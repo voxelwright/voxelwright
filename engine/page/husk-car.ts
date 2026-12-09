@@ -1,8 +1,10 @@
-// A generated car drawn as its HSK1 mesh on the street (#961), development only: `?huskCar=<name>`. Not the #961 car
-// format: a view on the way to it. The voxel record of the same name keeps the physics, collisions, seats, picks,
-// wheels and shadow; its pieces are left out of the colour passes (`Piece.meshDrawn`) while the pack's mesh is drawn
-// at its pose (husk-street.ts). This file holds what a check can reach without a GPU: the pose a street car gives,
-// the model matrix it makes, and the slot the frame reads; the GPU pass is imported only when the switch is on.
+// Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>` or `?huskCars=a,b,c` (plus a
+// config table ready for default SF rollout once look fixes land). The voxel record of each model keeps the physics,
+// collisions, seats, picks, wheels and shadow; its pieces are left out of the colour passes (`Piece.meshDrawn`) while
+// the car is intact and the pack's mesh is drawn at its pose (husk-street.ts). On impact/damage (`huskCarDamaged`),
+// the car hands off cleanly back to its voxel body so dents, glass cracks, charring, cut faces and flying debris show.
+// This file holds what a check can reach without a GPU: the switches, phone variant selection, pose maths, multi-model
+// LOD planner, damage handoff predicate, and the slot; the GPU pass is imported only when at least one model is active.
 //
 // Frames. The pack (sf/husk-pack.mjs): fine cells of 2.5 cm, x forward, y up, z right, origin at the outside box's
 // middle on the lowest tyre bottom. The record (sf/bake-mesh.mjs --wheels, the same manifest): body cells of 10 cm
@@ -11,6 +13,7 @@
 // wheels.ts poses the vehicle's own wheels.
 import type { Piece } from './pieces.ts'
 import type { VehicleLampAt } from './lights.ts'
+import type { HuskPaintOverride } from './husk-materials.ts'
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
@@ -18,7 +21,30 @@ type Q = readonly [number, number, number, number]
 /** World cells per pack unit. */
 export const HUSK_UNIT = 0.25
 
-/** A street car of the pack's model, as the frame draws it. */
+/** Pack variant: desktop carries L0..L4 with 2K textures; phone carries L1..L4 with 1K textures (<= 30 MB GPU). */
+export type HuskVariant = 'desktop' | 'phone'
+
+/** Hard per-model GPU memory ceiling on the phone variant (30 MB, #961). */
+export const HUSK_PHONE_MAX_BYTES = 30_000_000
+
+/** Street model entry for multi-model mesh car rollout (#961). */
+export interface HuskStreetModelConfig {
+  /** Street model id (`street.ts` `Car.model.id`, e.g. `rove`, `patrol`, `furia`). */
+  readonly id: string
+  /** Pack stem without extension (defaults to `id`: `husk/<pack>.bin` or `husk/<pack>.phone.bin`). */
+  readonly pack?: string
+  /** Whether enabled by default when no query override is present (default true inside the table). */
+  readonly enabled?: boolean
+}
+
+/**
+ * Default street models rendered as HSK1 meshes (#961). Empty until look fixes land so no packs are fetched by
+ * default; populate with `{ id: 'rove' }, { id: 'patrol' }, { id: 'furia' }` (or pass `?huskCars=rove,patrol,furia`)
+ * to enable multi-model mesh traffic.
+ */
+export const HUSK_STREET_MODELS: readonly HuskStreetModelConfig[] = Object.freeze([])
+
+/** A street car of a husk model, as the frame draws it. */
 export interface HuskCarPose {
   /** Stable while the car lives (a living thing's id, or a sleeping car's negative street id): keys its last pose. */
   readonly key: number
@@ -29,10 +55,43 @@ export interface HuskCarPose {
   readonly off: V3
   /** The record's box (body cells). */
   readonly size: V3
-  /** The pieces that draw its voxel look, hidden while the mesh is drawn. */
+  /** The pieces that draw its voxel look, hidden while the intact mesh is drawn. */
   readonly hide: readonly Piece[]
   /** Its voxel look's lamp state (pieces.ts `Piece.lamps`: brake, reverse, head, front axis), which the mesh's lamps show. */
   readonly lamps?: readonly [number, number, number, number]
+  /** Optional per-instance paint colour & finish override (`CarRec.paint` / `CarRec.finish`; omitted/null keeps baked livery). */
+  readonly paint?: HuskPaintOverride | null
+}
+
+/**
+ * Minimal crash-damage handoff predicate (#961): returns true once any piece of the car carries active visual or
+ * structural damage (dents, health loss, hood/corner damage, scuff, glass cracks, or charring). Damaged cars hand off
+ * to their deformable voxel body (`Piece.meshDrawn = false`) so dents, shattered glass, cut faces and detonated debris
+ * show cleanly; repaired cars return to their intact mesh once damage resets.
+ */
+export function huskCarDamaged(car: Pick<HuskCarPose, 'hide'>): boolean {
+  const hide = car.hide
+  for (let i = 0; i < hide.length; i++) {
+    const p = hide[i]
+    const d = p.deform
+    if (d) {
+      if (d.dentCount > 0 || d.health < 1 || d.hoodDamage > 0 || d.scuff > 0) return true
+      const corners = d.cornerDamage
+      if (corners) {
+        for (let j = 0; j < corners.length; j++) if (corners[j] > 0) return true
+      }
+      const glass = d.glassCrack
+      if (glass) {
+        for (let j = 0; j < glass.length; j++) if (glass[j] > 0) return true
+      }
+    }
+    if (p.charred !== undefined && p.charred > 0) return true
+    const cracks = p.cracks
+    if (cracks) {
+      for (let j = 0; j < cracks.length; j++) if (cracks[j]) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -87,7 +146,7 @@ export const HUSK_LEVEL_COUNT = 5
 export const HUSK_LEVEL_PX: readonly number[] = [400, 150, 50, 15]
 /** A car changes level only once its height has passed a threshold by this share, so a car at the edge does not flicker. */
 export const HUSK_HYSTERESIS = 0.1
-/** At most this many cars draw at level 0 (the nearest; the rest take level 1). */
+/** At most this many cars across all loaded models draw at level 0 on desktop (the nearest; the rest take level 1). */
 export const HUSK_MAX_L0 = 2
 
 /** A car `length` cells long at `dist` cells, on a viewport `viewportH` px tall with vertical half field of view `tanHalf`. */
@@ -105,61 +164,197 @@ export function huskLevelFor(px: number, last = -1): number {
 export interface HuskCamera { eye: readonly [number, number, number]; forward: readonly [number, number, number]; right: readonly [number, number, number]; up: readonly [number, number, number]; tanHalf: number }
 /** A car's level this frame, and whether any of its sphere is in the frustum. */
 export interface HuskPlanned { car: HuskCarPose; level: number; px: number; visible: boolean; d2: number }
+/** One model group passed to `planHuskLevelsMulti`. */
+export interface HuskPlanGroup {
+  readonly cars: readonly HuskCarPose[]
+  readonly lengthCells: number
+  readonly last: Map<number, number>
+  readonly out: HuskPlanned[]
+}
+
+const l0Scratch: { planned: HuskPlanned; score: number }[] = []
+const compareL0Score = (a: { score: number }, b: { score: number }) => a.score - b.score
 
 /**
- * Gives every car of the model a level (never none), by its height on screen with hysteresis (`last`: key to level,
+ * Plans LOD levels across one or more car models while enforcing a single global `maxL0` cap across all models combined
+ * (2 nearest visible cars total on desktop; 0 on phone). Refills each group's `out` in place with zero steady-state allocations.
+ */
+export function planHuskLevelsMulti(groups: readonly HuskPlanGroup[], cam: HuskCamera, width: number, height: number, maxL0 = HUSK_MAX_L0): void {
+  const aspect = width / Math.max(height, 1), th = cam.tanHalf, tw = th * aspect
+  const ky = Math.sqrt(1 + th * th), kx = Math.sqrt(1 + tw * tw)
+  l0Scratch.length = 0
+  for (let g = 0; g < groups.length; g++) {
+    const group = groups[g]
+    const { cars, lengthCells, last, out } = group
+    const r = lengthCells * 0.55
+    out.length = 0
+    for (let i = 0; i < cars.length; i++) {
+      const car = cars[i]
+      const rx = car.pos[0] - cam.eye[0], ry = car.pos[1] - cam.eye[1], rz = car.pos[2] - cam.eye[2]
+      const d2 = rx * rx + ry * ry + rz * rz, dist = Math.sqrt(d2)
+      const px = huskScreenPx(lengthCells, dist, height, th)
+      const prev = last.get(car.key) ?? -1
+      const level = huskLevelFor(px, prev)
+      const z = rx * cam.forward[0] + ry * cam.forward[1] + rz * cam.forward[2]
+      const x = rx * cam.right[0] + ry * cam.right[1] + rz * cam.right[2], y = rx * cam.up[0] + ry * cam.up[1] + rz * cam.up[2]
+      const visible = z + r > 0 && Math.abs(y) <= z * th + r * ky && Math.abs(x) <= z * tw + r * kx
+      const planned: HuskPlanned = { car, level, px, visible, d2 }
+      out.push(planned)
+      if (level === 0) {
+        if (visible) l0Scratch.push({ planned, score: d2 * (prev === 0 ? 0.81 : 1) })
+        else if (maxL0 >= 0) planned.level = 1
+      }
+    }
+  }
+  if (maxL0 >= 0 && l0Scratch.length > maxL0) {
+    l0Scratch.sort(compareL0Score)
+    for (let i = maxL0; i < l0Scratch.length; i++) l0Scratch[i].planned.level = 1
+  }
+  l0Scratch.length = 0
+  for (let g = 0; g < groups.length; g++) {
+    const { cars, last, out } = groups[g]
+    if (last.size > cars.length * 2 + 8) last.clear()
+    for (let i = 0; i < out.length; i++) last.set(out[i].car.key, out[i].level)
+  }
+}
+
+const singleGroupScratch: [HuskPlanGroup] = [{ cars: [], lengthCells: 44, last: new Map(), out: [] }]
+
+/**
+ * Gives every car of one model a level (never none), by its height on screen with hysteresis (`last`: key to level,
  * kept across frames), then caps level 0 at `maxL0` of the nearest visible cars (a car that held it keeps it on a tie).
  * `out` is refilled in place. A car outside the frustum has a level too (so it does not pop when it turns in) but is not `visible`.
  */
 export function planHuskLevels(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number, lengthCells: number, last: Map<number, number>, out: HuskPlanned[], maxL0 = HUSK_MAX_L0): void {
-  const r = lengthCells * 0.55, aspect = width / Math.max(height, 1), th = cam.tanHalf, tw = th * aspect
-  const ky = Math.sqrt(1 + th * th), kx = Math.sqrt(1 + tw * tw)
-  out.length = 0
-  for (const car of cars) {
-    const rx = car.pos[0] - cam.eye[0], ry = car.pos[1] - cam.eye[1], rz = car.pos[2] - cam.eye[2]
-    const d2 = rx * rx + ry * ry + rz * rz, dist = Math.sqrt(d2)
-    const px = huskScreenPx(lengthCells, dist, height, th)
-    const level = huskLevelFor(px, last.get(car.key) ?? -1)
-    const z = rx * cam.forward[0] + ry * cam.forward[1] + rz * cam.forward[2]
-    const x = rx * cam.right[0] + ry * cam.right[1] + rz * cam.right[2], y = rx * cam.up[0] + ry * cam.up[1] + rz * cam.up[2]
-    const visible = z + r > 0 && Math.abs(y) <= z * th + r * ky && Math.abs(x) <= z * tw + r * kx
-    out.push({ car, level, px, visible, d2 })
-  }
-  const l0 = out.filter((p) => p.level === 0 && p.visible)
-  if (l0.length > maxL0) {
-    l0.sort((a, b) => a.d2 * (last.get(a.car.key) === 0 ? 0.81 : 1) - b.d2 * (last.get(b.car.key) === 0 ? 0.81 : 1))
-    for (let i = maxL0; i < l0.length; i++) l0[i].level = 1
-  }
-  // A car out of view at level 0 would otherwise return at it past the cap: it takes level 1 too.
-  for (const p of out) if (p.level === 0 && !p.visible && maxL0 >= 0) p.level = 1
-  if (last.size > cars.length * 2 + 8) last.clear()
-  for (const p of out) last.set(p.car.key, p.level)
+  singleGroupScratch[0] = { cars, lengthCells, last, out }
+  planHuskLevelsMulti(singleGroupScratch, cam, width, height, maxL0)
 }
 
-/** What the frame asks of the pass (husk-street.ts), set once the pass is made. */
+/** Per-model stats reported inside `HuskStreetStats.models`. */
+export interface HuskModelStats {
+  cars: number
+  drawn: number
+  damaged: number
+  visible: number
+  culled: number
+  byLevel: number[]
+  draws: number
+  triangles: number
+  uploadQueueBytes: number
+  levelsReady: boolean[]
+  uploadError: string | null
+  gpuBytes: number
+  variant: HuskVariant
+  url: string | null
+}
+
+/** Aggregate + per-model stats reported by `engine.huskStreet()` and `HuskStreetPass.stats()`. */
+export interface HuskStreetStats {
+  cars: number
+  drawn: number
+  damaged: number
+  visible: number
+  culled: number
+  byLevel: number[]
+  levels: number[][]
+  draws: number
+  pipelines: number
+  triangles: number
+  velocity: boolean
+  auxFrames: number
+  uploadQueueBytes: number
+  levelsReady: boolean[]
+  uploadError: string | null
+  /** Sum of allocated GPU bytes across all loaded models. */
+  gpuBytes: number
+  variant: HuskVariant
+  models: Record<string, HuskModelStats>
+}
+
+/** What the frame asks of the pass (husk-street.ts), set once at least one model is loaded. */
 export interface HuskStreetPass {
+  /** First loaded model name (backwards-compatible with single-model callers such as street.ts). */
   readonly name: string
-  /** Takes this frame's cars of the model, gives each a level by its height on screen, and hides all their voxel looks. */
+  /** All loaded model names in registration order. */
+  readonly names: readonly string[]
+  /** Single-model collect (backwards-compatible): plans cars for `name` and hides their intact voxel looks. */
   collect(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
-  /**
-   * Cars of the model seen; `drawn` the cars drawn as the mesh (their voxel look hidden: every car once the pack is
-   * loaded), of which `visible` are in the frustum and submitted and `culled` are not; `byLevel` the visible cars per
-   * level; `levels` each visible car's [key, level, height in px, x, y, z (cells), turn x, y, z, w]; draws and triangles this frame (all husk triangles submitted); pipelines; whether the last frame wrote motion
-   * vectors; how many frames drew its TAA surface pass; the bytes of the pack not yet on the GPU (it goes up a slice a
-   * frame) and which levels are; draws are one per level and texture set, a level's cars its instances.
-   */
-  stats(): { cars: number; drawn: number; visible: number; culled: number; byLevel: number[]; levels: number[][]; draws: number; pipelines: number; triangles: number; velocity: boolean; auxFrames: number; uploadQueueBytes: number; levelsReady: boolean[]; uploadError: string | null }
-  /** Where the model's lamps are (its mask map), for the beams the street casts for every car of the model; null without one. */
+  /** Multi-model collect: fetches each loaded model's cars via `carsOf`, filters damaged cars, plans global LODs, and hides intact voxel looks. */
+  collectAll(carsOf: (name: string, out: HuskCarPose[]) => readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
+  stats(): HuskStreetStats
+  /** Lamp centres for `name` (backwards-compatible single-model accessor). */
   readonly lampAt: VehicleLampAt | null
+  /** Lamp centres for any loaded model by street model id, or null if unknown or maskless. */
+  lampAtFor(name: string): VehicleLampAt | null
 }
 
 let current: HuskStreetPass | null = null
-/** The pass, or null while the switch is off (nothing is imported, fetched or made then). */
+/** The pass, or null while no husk model is loaded (nothing is imported, fetched or made while off). */
 export const huskStreet = () => current
 export function setHuskStreet(pass: HuskStreetPass | null) { current = pass }
 
-/** The switch: `?huskCar=<name>` names the pack and the street model; absent, empty, `0` or `false` is off. */
-export function huskCarParam(query: URLSearchParams): string | null {
+const VALID_MODEL_NAME = /^[a-z0-9_-]{1,80}$/i
+const isValidName = (name: string) => VALID_MODEL_NAME.test(name) && name !== '0' && name !== 'false'
+
+/** The single-model switch: `?huskCar=<name>` names one pack and street model; absent, empty, `0` or `false` is off. */
+export function huskCarParam(query: Pick<URLSearchParams, 'get'>): string | null {
   const name = query.get('huskCar')?.trim() ?? ''
-  return /^[a-z0-9_-]{1,80}$/i.test(name) && name !== '0' && name !== 'false' ? name : null
+  return isValidName(name) ? name : null
+}
+
+/**
+ * Multi-model switch: `?huskCars=rove,patrol,furia` plus backwards-compatible `?huskCar=<name>`.
+ * Deduplicated in order; `?huskCars=0` or `?huskCars=false` explicitly returns `[]`.
+ */
+export function huskCarsParam(query: Pick<URLSearchParams, 'get'>): string[] {
+  const rawList = query.get('huskCars')?.trim() ?? ''
+  if (rawList === '0' || rawList === 'false') return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (name: string) => {
+    if (!isValidName(name) || seen.has(name)) return
+    seen.add(name)
+    out.push(name)
+  }
+  if (rawList) for (const part of rawList.split(',')) add(part.trim())
+  const single = huskCarParam(query)
+  if (single) add(single)
+  return out
+}
+
+/**
+ * Resolves the active street models from URL query overrides or the default config table (`HUSK_STREET_MODELS`).
+ * Explicit `?huskCars=0|false` or `?huskCar=0|false` (when `huskCars` is absent) forces off (`[]`).
+ */
+export function huskStreetModels(query: Pick<URLSearchParams, 'get'>, defaults: readonly HuskStreetModelConfig[] = HUSK_STREET_MODELS): HuskStreetModelConfig[] {
+  const rawList = query.get('huskCars')?.trim() ?? ''
+  const rawSingle = query.get('huskCar')?.trim() ?? ''
+  if (rawList === '0' || rawList === 'false') return []
+  if (!rawList && (rawSingle === '0' || rawSingle === 'false')) return []
+  const fromQuery = huskCarsParam(query)
+  if (fromQuery.length) {
+    return fromQuery.map((id) => {
+      const def = defaults.find((d) => d.id === id)
+      return { id, pack: def?.pack ?? id, enabled: true }
+    })
+  }
+  return defaults.filter((d) => d.enabled !== false).map((d) => ({ id: d.id, pack: d.pack ?? d.id, enabled: true }))
+}
+
+/** Selects the HSK1 pack variant for this device (`phone` on phone/constrained tier, overridable by `?huskVariant=`). */
+export function huskVariantFor(query: Pick<URLSearchParams, 'get'>, phone: boolean, budgetTier?: string): HuskVariant {
+  const explicit = query.get('huskVariant')?.trim().toLowerCase()
+  if (explicit === 'phone') return 'phone'
+  if (explicit === 'desktop') return 'desktop'
+  return phone || budgetTier === 'phone' ? 'phone' : 'desktop'
+}
+
+/**
+ * Candidate URLs for a pack stem in priority order.
+ * Phone requests `.phone.bin` only (never silently falls back to a 56 MB desktop `.bin`); desktop requests `.bin`.
+ */
+export function huskPackUrls(packName: string, variant: HuskVariant, baseHref?: string): string[] {
+  const rel = (path: string) => (baseHref ? new URL(path, baseHref).href : path)
+  const file = variant === 'phone' ? `${packName}.phone.bin` : `${packName}.bin`
+  return [rel(`husk/${file}`), `/workbench/asset/husk/${file}`]
 }

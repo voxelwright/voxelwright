@@ -1733,7 +1733,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           shade[o] = at[0] - anchor[0]; shade[o + 1] = at[1] - anchor[1]; shade[o + 2] = at[2] - anchor[2]; shade[o + 3] = (p.umbrella ? 5 : 2.6) + lying * 2
           shade[o + 4] = -sun[0] / flat; shade[o + 5] = -sun[2] / flat; shade[o + 6] = reach * (1 - lying * 0.8); shade[o + 7] = 0
         }
-        if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400) {
+        // A skinned body casts itself into the dynamic map (characters.ts, #1066); only voxel figures cast boxes.
+        if (shadowPeopleCount < MAX_SHADOW_PEOPLE && off < 1400 && !(claimedBySkinned && chars?.castsOwnShadows)) {
           const so = shadowPeopleCount++ * 6
           shadowPeople[so] = at[0]
           shadowPeople[so + 1] = at[1]

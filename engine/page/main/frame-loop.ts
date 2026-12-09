@@ -490,7 +490,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let giSunPending = false
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
-  const huskCarsScratch: HuskCarPose[] = []
+  let streetLifeForHusk: Street | null = null
+  const collectHuskCars = (id: string, out: HuskCarPose[]) => streetLifeForHusk!.huskCars(id, out)
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let coldShadeSeen = 0
   let lastColdShadeDrawAt = 0
@@ -622,11 +623,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const settlerSample: {
     dtMs: number; eligible: boolean; tier: QualityTier; driving: boolean
     scale: number; floor: number; shed: number; clocked: boolean
-    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number
+    totalGpuMs: number; budgetMs: number; lateShare: number; workCpuMs: number; given: boolean; whole: boolean
   } = {
     dtMs: 0, eligible: false, tier: getActiveTier(), driving: false,
     scale: 1, floor: 0.5, shed: 0, clocked: false,
-    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0,
+    totalGpuMs: 0, budgetMs: 16.67, lateShare: 0, workCpuMs: 0, given: false, whole: false,
   }
 
   // In-flight timestamp readback metadata (guarded by `clock.busy` so at most one readback runs at a time).
@@ -699,25 +700,26 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const onDissolveShown = () => farModel.shown()
 
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return
+    const resume = () => {
+      if (document.hidden || isLost()) return
       const now = performance.now()
       frameClock.resumed = true
       frameClock.last = now
+      frameRan = now
       world.resetWatchdog(now)
       if (getTicking() && getTickSentAt() > 0) setTickSentAt(now)
       // WebKit/iOS can invalidate the WebGPU canvas swapchain while backgrounded even when the device survives.
-      if (!isLost()) {
-        try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
-      }
-    })
+      try { context.configure({ device, format: gpu.format, alphaMode: getPortalAlpha() ? 'premultiplied' : 'opaque' }) } catch { /* handled on draw or device.lost */ }
+    }
+    document.addEventListener('visibilitychange', resume)
+    globalThis.addEventListener?.('pageshow', (event) => { if (event.persisted) resume() })
   }
 
   const frame = (now: number, inBurst?: boolean) => {
     if (isLost()) return
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
-    if (bursting && inBurst !== true) { requestAnimationFrame(frame); return }
+    if ((bursting || document.hidden) && inBurst !== true) { requestAnimationFrame(frame); return }
     streamProbe.raf(now)
     try {
       // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
@@ -869,9 +871,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           }
           // Posed now, so the wheels stepped below and the meshes drawn this frame agree.
           streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
-          // A generated car drawn as its mesh (#961, `?huskCar=`): after meshCars, which shows every voxel look again.
+          // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
           const husk = huskStreet()
-          if (husk && streetLife) husk.collect(streetLife.huskCars(husk.name, huskCarsScratch), v, to.size[0], to.size[1])
+          if (husk && streetLife) {
+            streetLifeForHusk = streetLife
+            try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null }
+          }
         }
         lap('street')
       } else {
@@ -1286,7 +1291,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           && !navigator.webdriver && !document.hidden
           && (!first || first.engaged) && !mapSys?.opaque && !globalThis.VW_LANDING && !podiumActive
           && !interiorSys?.active && !paused && !menuPaused && !resetInProgress && getResetWarmFrames() === 0
-          && seen.near > 0 && world.stats.stale === 0 && (now - lastColdShadeDrawAt > 4000),
+          // (Streaming frames count where the governor reads the frame's whole GPU cost: in a chase the world is
+          // nearly always arriving somewhere, and those frames are the play the tier must hold, #941. Late intervals
+          // alone, as a phone has, are not trusted while it arrives.)
+          && seen.near > 0 && (world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
         )
         settlerSample.tier = getActiveTier()
         settlerSample.driving = g.role === 'drive'
@@ -1299,6 +1307,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         settlerSample.budgetMs = settlerBudget
         settlerSample.lateShare = g.lateShare
         settlerSample.workCpuMs = workCpuMs
+        settlerSample.given = g.given
+        settlerSample.whole = g.whole
         autoDetectCtrl.tickSettler(settlerSample as AutoSettlerSample)
       }
       paceProbe.noteStructuralFrame(gap)

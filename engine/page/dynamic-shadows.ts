@@ -69,6 +69,11 @@ export interface DynamicShadowStats {
   readonly meshDraws: number
   readonly texelSizes: readonly [number, number]
   readonly cascadeRadii: readonly [number, number]
+  /**
+   * Light-space half-size (cells) within which a receiver reads cascade 0 alone: the start of the 0→1 cross-fade
+   * band, exactly as `sampleDynamicSunShadow` computes it. A caster wholly inside it need not be drawn into cascade 1.
+   */
+  readonly cascade0Alone: number
   readonly snappedOrigins: readonly [readonly [number, number, number], readonly [number, number, number]]
   readonly sunDir: readonly [number, number, number]
 }
@@ -570,6 +575,8 @@ export async function createDynamicShadows(
   uniformData[9] = normalBiasSlope
   uniformData[10] = depthBiasTexels
   uniformData[11] = outerFadeFraction
+  // `sampleDynamicSunShadow`'s blendStart: 1 - max(pcf + 1, 2) / res - blend, in units of cascade 0's radius.
+  const cascade0Alone = cascadeRadii[0] * Math.max(0, 1 - Math.max(pcfRadiusTexels + 1, 2) / res - cascadeBlendFraction)
 
   function updateView(eye: Vec3, sunDir: Vec3): void {
     const len = Math.hypot(sunDir[0], sunDir[1], sunDir[2])
@@ -865,6 +872,7 @@ export async function createDynamicShadows(
       meshDraws,
       texelSizes: [texelSizes[0], texelSizes[1]],
       cascadeRadii,
+      cascade0Alone,
       snappedOrigins: [
         [origins[0][0], origins[0][1], origins[0][2]],
         [origins[1][0], origins[1][1], origins[1][2]],

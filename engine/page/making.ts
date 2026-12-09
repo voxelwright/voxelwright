@@ -3,7 +3,7 @@
 import type { Ask, Asker, Done, Stage } from './ask.ts'
 import type { Hud } from './hud.ts'
 import { asksToDrive } from './living.ts'
-import { LOCAL } from './local.ts'
+import { LOCAL, realmQuery } from './local.ts'
 
 /** A few words for what was asked, for a label. */
 const called = (ask: Ask) => (ask.wish ? (ask.wish.length > 40 ? `${ask.wish.slice(0, 38)}…` : ask.wish) : ask.picture ? 'what the picture shows' : 'what the link shows')
@@ -209,7 +209,8 @@ export function making(hud: Hud, asker: Asker, eye: () => { eye: [number, number
   }
   button.onclick = () => void director(directing ? 'director off' : 'director on')
   holder.append(button)
-  if (new URLSearchParams(location.search).has('shared') || new URLSearchParams(location.search).has('realm')) { void shown(); setInterval(() => void shown(), 5000) }
+  const query = realmQuery()
+  if (query.has('shared') || query.has('realm')) { void shown(); setInterval(() => void shown(), 5000) }
   /** Whether the world this page is in has rules: people who may hear what is said and act on it. Asked of the world, and remembered a few seconds. */
   let ruledAt = 0, ruledSo = false, ruling: Promise<boolean> | null = null
   /** One question at a time: the bar's label and the ghost ask on the same key. */

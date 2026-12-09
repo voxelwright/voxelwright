@@ -6,7 +6,7 @@ import { loading } from '../loading.ts'
 import { LOCAL } from '../local.ts'
 import type { PodiumHost } from '../podium.ts'
 import type { Recorder } from '../recorder.ts'
-import type { Gpu } from '../../probe/gpu.ts'
+import { WebGpuUnavailable, type Gpu } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
@@ -62,7 +62,7 @@ export function failCard(o: FailCardOptions): void {
   document.documentElement.dataset.failed = '1'
   // The landing has the plain front page under it (deploy/landing.mjs): `data-failed` shows that, not a card.
   if (globalThis.VW_LANDING) return
-  document.querySelector('.vw-fail')?.remove()
+  document.querySelector('dialog.vw-fail')?.remove()
   document.querySelector<HTMLElement>('#boom')?.style.setProperty('display', 'none')
   // (A modal dialog, in the top layer: no dialog open on the page (the drive controls, Your AI, a report) covers it, and
   // what is under it cannot be reached. Escape does not put it away: it is the only way on. #385)
@@ -72,15 +72,19 @@ export function failCard(o: FailCardOptions): void {
   card.className = 'vw-fail'
   card.setAttribute('role', 'alertdialog')
   card.setAttribute('aria-labelledby', 'vw-fail-h')
+  card.setAttribute('aria-describedby', 'vw-fail-detail')
   card.addEventListener('cancel', (e) => e.preventDefault())
   h.id = 'vw-fail-h'
   h.textContent = o.title
-  card.append(h, ...o.lines.map((l) => {
+  const details = document.createElement('div')
+  details.id = 'vw-fail-detail'
+  details.append(...o.lines.map((l) => {
     if (typeof l !== 'string') return l
     const p = document.createElement('p')
     p.textContent = l
     return p
   }))
+  card.append(h, details)
   keys.className = 'keys'
   for (const k of o.keys) {
     const b = document.createElement('button')
@@ -110,7 +114,7 @@ export function failCard(o: FailCardOptions): void {
 
 /** Whether the page is in an app's own browser (X, Instagram, Facebook and the like), which most often leave WebGPU out. */
 export function inApp(): boolean {
-  return /\b(FBAN|FBAV|Instagram|Twitter|TwitterAndroid|LinkedInApp|Line\/|Snapchat|TikTok|musical_ly|GSA\/)|; wv\)/i.test(navigator.userAgent)
+  return /\b(FBAN|FBAV|Instagram|Twitter|TwitterAndroid|XApp|X\/\d|Reddit|Discord|LinkedInApp|Line\/|Snapchat|TikTok|musical_ly|GSA\/)|;\s*wv\)/i.test(navigator.userAgent)
 }
 
 /**
@@ -130,44 +134,45 @@ export async function copyLink(key: HTMLButtonElement): Promise<void> {
  * unless the page itself is unloading.
  */
 export function attachDeviceLoss(deps: DeviceLossDeps): DeviceLossState {
-  let lost = false
-  let lostWhy = ''
+  let lost: { reason: string; message: string } | null = null
+  let shown = false
   let pageUnloading = false
-  if (typeof addEventListener === 'function') {
-    addEventListener('pagehide', () => { pageUnloading = true })
-    addEventListener('pageshow', () => { pageUnloading = false })
-  }
-  // The device lost (#81: a GPU reset, a phone short of memory, a long while in the background): the frames stop and
-  // the visitor is told, with a key that opens the realm again, rather than a picture that silently stands still.
-  // WebKit/iOS tears down RemoteGPU on app switch or IPC timeout with `reason: 'destroyed'` (main.ts never calls
-  // `device.destroy()` itself), so only skip the card when the page itself is unloading (`pagehide`).
-  deps.gpu.onLost((info) => {
-    lost = true
-    lostWhy = `${info.reason}: ${info.message}`
-    deps.getTelemetry?.()?.deviceLost(info)
-    deps.report.notes.push(`device lost: ${info.reason}`)
-    if (pageUnloading) return
+  const showLoss = () => {
+    if (!lost || shown || pageUnloading) return
+    shown = true
     document.documentElement.classList.remove('arriving', 'entry-going')
     deps.dismissArrivalCover?.()
     deps.silenceAudio?.()
-    deps.podiumHost?.failed(info.message)
+    deps.podiumHost?.failed(lost.message)
     // The mouse is given back and the keys are the card's (#385): with the pointer held, the card could be read but not
     // pressed, and keys went on to a world that had stopped.
     try { document.exitPointerLock?.() } catch { /* nothing held */ }
     deps.controls.push({ name: 'lost', solid: true, text: true, terminal: true })
     const name = LOCAL?.name ?? 'The world'
-    if (!LOCAL) { deps.over.status(`The GPU was lost (${info.reason}). Reload to go on.`); return }
+    if (!LOCAL) { deps.over.status(`The GPU was lost (${lost.reason}). Reload to go on.`); return }
     loading.fail()
     tell('error', { message: 'the GPU was lost', fatal: true })
     failCard({
-      title: `${name} stopped drawing`,
-      lines: ['The graphics processor was reset. This happens when a phone runs short of memory, or a tab was in the background for a long time.'],
-      keys: [{ label: `Reload ${name}`, main: true, run: () => location.reload() }],
+      title: 'Ready to get back to the city?',
+      lines: [`The browser reset the graphics for ${name}. Reload the page to play again.`],
+      keys: [{ label: 'Reload game', main: true, run: () => location.reload() }],
     })
+  }
+  if (typeof addEventListener === 'function') {
+    addEventListener('pagehide', () => { pageUnloading = true })
+    // A device can be lost while this page is in the back-forward cache.
+    addEventListener('pageshow', () => { pageUnloading = false; showLoss() })
+  }
+  deps.gpu.onLost((info) => {
+    if (lost) return
+    lost = info
+    deps.getTelemetry?.()?.deviceLost(info)
+    deps.report.notes.push(`device lost: ${info.reason}`)
+    showLoss()
   })
   return {
-    isLost: () => lost,
-    why: () => lostWhy,
+    isLost: () => lost !== null,
+    why: () => lost ? `${lost.reason}: ${lost.message}` : '',
     isUnloading: () => pageUnloading,
   }
 }
@@ -182,16 +187,18 @@ export async function handleBootFailure(e: unknown, deps: BootFailureDeps): Prom
   if (LOCAL) {
     tell('error', { message: text.split('\n')[0] })
     const name = LOCAL.name
-    if (/webgpu/i.test(text)) {
-      const touch = navigator.maxTouchPoints > 0
+    if (e instanceof WebGpuUnavailable) {
       failCard({
-        title: `${name} needs WebGPU`,
+        title: 'The game couldn’t start WebGPU',
         lines: [
-          `This browser doesn't offer WebGPU here, so ${name} can't be drawn.`,
-          inApp() || touch ? 'Open this link in Safari or Chrome. Browsers inside apps, like X\'s, often leave WebGPU out.' : 'It opens in a recent Chrome, Edge or Safari.',
+          inApp()
+            ? 'Choose “Open in browser” from the app menu, or copy this link into Safari or Chrome.'
+            : 'Try reloading, or open this link in an up-to-date Safari, Chrome or Edge on a device with WebGPU support.',
         ],
-        keys: [{ label: 'Copy link', main: true, run: (k) => void copyLink(k) }],
-        links: [{ label: 'zahynailo.dev', href: 'https://zahynailo.dev' }, { label: 'Voxelwright on GitHub', href: 'https://github.com/voxelwright/voxelwright' }],
+        keys: [
+          { label: 'Reload game', main: true, run: () => location.reload() },
+          { label: 'Copy link', run: (k) => void copyLink(k) },
+        ],
       })
     } else {
       failCard({

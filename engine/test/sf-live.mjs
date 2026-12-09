@@ -2,11 +2,10 @@
 // test/sf.mjs measures the local folder, but from Chrome's own count of the bytes on the wire (CDP encodedDataLength,
 // headers included), since this host is not ours to ask.
 //
-//   node test/sf-live.mjs [--url https://voxelwright.world/] [--mbit 25] [--shots ~/.village/engine/deploy] [--headed]
+//   node test/sf-live.mjs [--url https://voxels.world/] [--mbit 25] [--shots ~/.village/engine/deploy]
 //
-// It fails unless: the park is shown within 10 MB over the wire on a cold cache (25 Mbit/s, 40 ms); one click on the
-// EXPLORE board opens the 3D map picker and Start enters the city; the credits are in Settings; and every board's link,
-// and the blog's own pages, answer without a 404. A local folder measured the same way: --url http://127.0.0.1:<port>/sf/index.html
+// It checks the default arrival, transfer budget, credits and public release cutline. A local folder can be
+// measured the same way: --url http://127.0.0.1:<port>/sf/index.html
 // beside `node player/serve.mjs --dir dist-sf --port <port>`.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -14,7 +13,7 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME } from './kit.mjs'
 
-const url = arg('url', 'https://voxelwright.world/'), mbit = Number(arg('mbit', '25')), shots = arg('shots', join(homedir(), '.village', 'engine', 'deploy'))
+const url = arg('url', 'https://voxels.world/'), mbit = Number(arg('mbit', '25')), shots = arg('shots', join(homedir(), '.village', 'engine', 'deploy'))
 const mb = (n) => Math.round((n / 1048576) * 100) / 100
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -47,22 +46,26 @@ const sent = (to) => {
 const results = { url, at: new Date().toISOString() }
 try {
   console.log(`${url}: first visit (cold cache, ${mbit} Mbit/s, 40 ms)`)
-  // The game draws no boards (page/boards-gate.ts): this check reads them, so it asks for them.
-  await page.goto(Object.assign(new URL(url), { search: new URLSearchParams([...new URL(url).searchParams, ['boards', '1']]).toString() }).href)
+  await page.goto(url)
   await page.waitForFunction(() => globalThis.engine?.seen?.first > 0, null, { timeout: 180_000 })
   await page.waitForFunction(() => globalThis.engine.seen.near > 0, null, { timeout: 240_000 })
   await page.waitForFunction(() => globalThis.engine.seen.whole > 0, null, { timeout: 300_000 })
   const t = await page.evaluate(() => ({ origin: performance.timeOrigin, ...globalThis.engine.seen }))
   results.load = { firstFrameMs: Math.round(t.first), placeShownMs: Math.round(t.near), wholeMs: Math.round(t.whole), untilFirstFrame: sent(t.origin + t.first), untilPlaceShown: sent(t.origin + t.near), untilWhole: sent(t.origin + t.whole) }
   const brotli = done.filter((d) => new URL(d.url).pathname.includes('/releases/')), squeezed = brotli.filter((d) => d.encoding === 'br').length
-  console.log(`  park shown at ${results.load.placeShownMs} ms: ${JSON.stringify(results.load.untilPlaceShown)}`)
+  console.log(`  place shown at ${results.load.placeShownMs} ms: ${JSON.stringify(results.load.untilPlaceShown)}`)
   console.log(`  first frame: ${JSON.stringify(results.load.untilFirstFrame)}; whole: ${JSON.stringify(results.load.untilWhole)}`)
   // Measured on 2026-12-01 (#427): 8.63 MB live (code 2.08 MB: core.wasm 0.82 + main/chunks 1.26; other 2.14 MB:
   // kerbs.bin 0.54 + places.json 0.43 + bridges.bin 0.03 + loader/assets; release 1.44 MB; tiles 2.97 MB).
-  check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the park is shown (bound 10 MB; measured 8.63 MB on 2026-12-01, #427)`)
+  check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the place is shown (bound 10 MB)`)
   check(brotli.length > 0 && squeezed === brotli.length, `${squeezed} of ${brotli.length} release files came as Brotli`)
-  await page.screenshot({ path: join(shots, 'park.png') })
+  await page.screenshot({ path: join(shots, 'opening.png') })
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+
+  const inside = await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet,
+    null, { timeout: 60_000 }).then(() => true, () => false)
+  check(inside, 'the default arrival puts the player on foot in the city')
+  await page.screenshot({ path: join(shots, 'explore.png') })
 
   // The credits, opened from Settings.
   await page.click('#realm .fold')
@@ -75,38 +78,31 @@ try {
   await page.keyboard.press('Escape')
   await page.click('#realm .fold')
 
-  // Every board's link, and the blog's own pages.
-  const boards = await page.evaluate(() => globalThis.engine.boards.records.filter((r) => r.to).map((r) => ({ id: r.id, to: new URL(r.to, location.href).href })))
-  const own = ['blog/', 'blog/tags/', 'blog/voxelmorphism/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js', 'robots.txt', 'CREDITS.txt'].map((p) => ({ id: p, to: new URL(p, new URL('/', url)).href }))
-  for (const b of [...boards, ...own]) {
-    const status = await fetch(b.to, { redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh) Chrome/140 Safari/537.36' } }).then((r) => r.status, (e) => `no answer (${e.message})`)
-    // LinkedIn answers 999, and others 403, to every client they take for a robot: not a missing page, but only
-    // another site's answer. This site's own pages must answer 2xx or 3xx.
-    const elsewhere = new URL(b.to).host !== new URL(url).host
-    check(typeof status === 'number' && (status < 400 || (elsewhere && (status === 999 || status === 403))), `${b.id} → ${b.to}: ${status}`)
+  const publicRelease = await page.locator('html').getAttribute('data-public-release') !== null
+  const host = new URL(page.url()).hostname
+  const publicHost = ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'].includes(host)
+  if (publicHost) check(publicRelease, 'the deployed realm uses the public shell')
+  if (publicRelease) {
+    const cut = await page.evaluate(() => ({
+      servers: !!document.querySelector('#realm .lobbies, #realm .esc-servers'),
+      tuner: !!globalThis.engine.raceTuner,
+      boards: globalThis.engine.boards?.records.length ?? 0,
+      alpha: !!document.querySelector('#alpha-notice, script[src="/alpha.js"]'),
+    }))
+    check(!cut.servers && !cut.tuner && !cut.boards && !cut.alpha, 'public gameplay hides servers, tuning, test boards and the alpha notice')
   }
-  results.boards = boards
-
-  // The way in (#99/#23): one click on the EXPLORE board opens the 3D map picker, then Start dives into the city.
-  await page.waitForFunction(() => globalThis.engine.boards && globalThis.engine.far.whole && globalThis.engine.explore && globalThis.engine.boards.where('explore'), null, { timeout: 120_000 })
-  const w = await page.evaluate(() => { const p = globalThis.engine.boards.where('explore'); return { x: p.x, y: p.y } })
-  const from = Date.now()
-  await page.mouse.click(w.x, w.y)
-  const pickerOpen = await page.waitForFunction(() => globalThis.engine.map?.open && globalThis.engine.map?.picking, null, { timeout: 15_000 }).then(() => true, () => false)
-  check(pickerOpen, `one click on EXPLORE opens the 3D map picker${pickerOpen ? ` (${Date.now() - from} ms)` : ' (timed out)'}`)
-  let inside = false
-  if (pickerOpen) {
-    await page.waitForFunction(() => globalThis.engine.map?.ready, null, { timeout: 30_000 }).catch(() => {})
-    await page.waitForTimeout(400)
-    await page.locator('#world-map .wm-visit').click()
-    const diveFrom = Date.now()
-    inside = await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.me.feet, null, { timeout: 60_000 }).then(() => true, () => false)
-    check(inside, `Start from the 3D map picker enters the city ${inside ? `after ${Date.now() - diveFrom} ms` : 'not within 60 s'}`)
-  } else {
-    check(false, 'Start from the 3D map picker skipped because picker did not open')
+  if (publicRelease || host === 'dev.voxels.world') {
+    for (const path of ['logo.png', 'icons/favicon.png', 'og.png', 'robots.txt', 'CREDITS.txt']) {
+      const response = await fetch(new URL(path, page.url()))
+      check(response.ok && (!path.endsWith('.png') || response.headers.get('content-type')?.startsWith('image/png')), `${path} serves its realm asset`)
+    }
   }
-  await page.waitForTimeout(2000)
-  await page.screenshot({ path: join(shots, 'explore.png') })
+  if (publicHost) {
+    for (const route of ['blog/', 'blog/tags/', 'blog/voxelmorphism/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js']) {
+      const response = await fetch(new URL(route, page.url()))
+      check(response.ok, `${route} reaches the blog`)
+    }
+  }
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
 } catch (e) {
   failures.push(String(e?.message ?? e))

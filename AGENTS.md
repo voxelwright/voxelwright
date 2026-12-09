@@ -66,11 +66,22 @@ shape comes from (#262).
   update `release/v1-vision.md` (and `release/rubric.json` if it changes a
   pillar's bar or subchecks) in a commit/PR before settling the thread — never
   leave product requirements only in chat. Track Public Release 1 blockers in
-  GitHub Milestone `Public Release 1` with `v1:*` labels, express hard
-  dependencies with GitHub's native `blocked_by` links, label claimed tickets
-  `in-progress` (and owner-gated tickets `needs-owner`), check progress with
-  `node scripts/release-status.mjs`, and pick next unblocked tasks via
-  `node scripts/release-status.mjs --next`.
+  GitHub Milestone `Public Release 1` with `v1:*` pillar labels and
+  `lane:gpu`/`lane:headless` hardware-lane labels (`release/lanes.json`),
+  express hard dependencies with GitHub's native `blocked_by` links, label
+  claimed tickets `in-progress` (and owner-gated tickets `needs-owner`), check
+  progress with `node scripts/release-status.mjs`, and pick next unblocked
+  tasks via `node scripts/release-status.mjs --next --lane <gpu|headless>`.
+- **Autonomous PR, CodeRabbit & merge loop:** Every worktree worker starts with
+  `node scripts/worktree-link.mjs`, runs only the targeted checks covering its
+  changes (never the full ~1 h drawing suite unless changing the full drawing
+  pipeline), opens a PR with `Closes #<issue>` in the body when completing the
+  issue (`Refs #<issue>` if partial) plus a plain-English `## Release notes`
+  section, watches GitHub CI and CodeRabbit review comments, fixes real
+  findings (or replies concisely on intentional design choices), and
+  squash-merges automatically once CI is green and reviews are resolved. For
+  non-trivial systems, rendering, or math PRs, run one cross-provider review
+  before merging.
 - **No real vehicle brand names in repo or issues:** Never write real-world
   car/vehicle brand or model names into GitHub issues, asset filenames, mesh
   IDs, or shipped JSON metadata. Stick strictly to in-game names (`hoshi_wrt`,
@@ -183,18 +194,23 @@ The owner had been first to spot six visible faults in 14 days.
     car retro it found more of the known defects than Opus at half the cost,
     with more false alarms, so it never passes or fails work by itself.
   - **ChatGPT/Codex** (`codex2`): `gpt-6.2-sol` and `gpt-6.2-astra` take
-    clearly defined coding tasks with a crisp stop condition, and Codex makes
-    new image assets: stand-in references where no photograph exists, and
-    concept art to turn into gameplay (owner, December 5, 2026).
+    clearly defined coding tasks with a crisp stop condition.
+  - **Image generation:** Strictly prefer the new **Nano Banana 3 via
+    Antigravity CLI** (`agy`, or the Antigravity `image-generator` subagent
+    when already in an Antigravity session) for all image generation work —
+    stand-in references, concept art, logos, share images, and visual assets
+    (owner, December 9, 2026). Do not default to Codex or older image models
+    when Nano Banana 3 via Antigravity CLI is available.
   - Say the model and why in each brief. Opus and Fable are for ambiguity,
     look work and faults whose cause is unknown, not for volume.
 - GPU-heavy jobs that do not need the owner's machines can run on his Google
   Colab GPUs (about 200 hours a month, reachable from a command line).
-- Reach a model only by a route its vendor's terms allow. Delegate to Neon
-  and Hydrogen through T3 Code's Antigravity provider only (`antigravity`,
-  model `gemini-4-neon` or `gemini-4-hydrogen`, option `thought_level`), and
-  never run or wrap its
-  command-line tool yourself.
+- Reach a model only by a route its vendor's terms allow. Delegate text and
+  coding work to Neon and Hydrogen through T3 Code's Antigravity provider only
+  (`antigravity`, model `gemini-4-neon` or `gemini-4-hydrogen`, option
+  `thought_level`), and never run or wrap its command-line tool yourself for
+  coding delegation (Nano Banana 3 image generation via Antigravity CLI is the
+  explicit exception above).
 - Pace usage across Opus, Neon, and Fable to each plan's limits. When one
   model family runs short, shift work toward the other active defaults. If no
   work remains, give Opus, Neon, or Fable a deep improvement task, such as

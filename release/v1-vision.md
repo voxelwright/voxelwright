@@ -4,7 +4,7 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
 
 - **Git owns WHAT & HOW WE PROVE IT:** this document (`release/v1-vision.md`) holds every product requirement, design decision, and cutline; [`release/rubric.json`](rubric.json) binds each pillar to automated gates, watched paths, and commit-stamped sign-offs.
 - **GitHub owns WORK IN FLIGHT:** Milestone [**Public Release 1**](https://github.com/voxelwright/voxelwright/milestone/14) (`#14`) tracks all launch-blocking issues using `v1:*` pillar labels.
-- **Live scorecard & next unblocked queue:** run `node scripts/release-status.mjs` (or `--html` / `--snapshot`) for the full scorecard, and `node scripts/release-status.mjs --next` (optional `--label v1:<pillar>`) to list unclaimed, unblocked `Public Release 1` tasks (`-is:blocked -linked:pr -label:in-progress -label:needs-owner`). Use GitHub's native `blocked_by` relationships for hard dependencies, label claimed tickets `in-progress`, and label tickets waiting on owner input/reference photos `needs-owner`.
+- **Live scorecard & next unblocked queue:** run `node scripts/release-status.mjs` (or `--html` / `--snapshot`) for the full scorecard, and `node scripts/release-status.mjs --next` (optional `--label v1:<pillar>` and/or `--lane <gpu|headless>`) to list unclaimed, unblocked `Public Release 1` tasks (`-is:blocked -linked:pr -label:in-progress -label:needs-owner`). Hardware lanes and multi-machine dispatch slot caps live in [`release/lanes.json`](lanes.json). Use GitHub's native `blocked_by` relationships for hard dependencies, label claimed tickets `in-progress`, and label tickets waiting on owner input/reference photos `needs-owner`.
 
 > **Goal:** Consistency and an enjoyable baseline experience across the whole vertical slice. The game does not need to be feature-complete for Launch 1, but every visible system must feel intentional, cohesive, and free of glaring rough edges or soft-locks.
 
@@ -167,6 +167,7 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
   - Graceful handling of WebGPU device loss, tab backgrounding/resume, private browsing / blocked `localStorage`.
 - **Branding & social sharing:**
   - Polished Open Graph share image (`/og.png`) for social media previews plus updated `voxels.world` logo and favicon.
+  - Use the approved voxel globe for the standalone mark, thumbnail and favicon. Set the full `voxels.world` wordmark in Vox Zakon with the globe between the words.
   - Visible credits and data attributions (`CREDITS.md` / `DATA-LICENSES.md`).
   - No dev banners, test rooftop boards, or debug overlays leaking into production.
 - **Cloudflare, CDN & Viral Cost Protection (CRITICAL):**

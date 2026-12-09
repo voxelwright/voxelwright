@@ -9,7 +9,7 @@ import { veil } from '../homecoming.ts'
 import { scopeZoomFovDeg } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import { loading } from '../loading.ts'
-import { LOCAL, type Local } from '../local.ts'
+import { LOCAL, PUBLIC_RELEASE, type Local } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Pose } from '../realms.ts'
 import type { World } from '../world.ts'
@@ -238,7 +238,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   const garagesWanted = !globalThis.VW_LANDING && (deliveryAsked || introAsked || query.get('garages') !== '0')
   const first = LOCAL ? firstView(!chosen && !directLL && !scenarioAsked && !deliveryAsked && !introAsked && query.get('first') !== '0' && query.get('boards') !== 'edit', { ...(soundEnabled ? { onRadio: () => openRadioPicker() } : {}), deferKit: afterNearPaint }) : null
   // The line of numbers is for whoever measures: a realm the page runs alone shows it only when asked (`?debug=1`; first.ts hides it).
-  if (LOCAL && query.get('debug') !== '1') document.documentElement.classList.add('plain')
+  if (LOCAL && (PUBLIC_RELEASE || query.get('debug') !== '1')) document.documentElement.classList.add('plain')
   if (BAY_ON) void whereabouts(() => [Math.round(pose.x * M), Math.round(pose.z * M)], farModel.listing?.credit ? [farModel.listing.credit] : [], first ? (credits) => first.credits(credits) : undefined, afterDissolve)
 
   // ── Moving ──────────────────────────────────────────────────────────────

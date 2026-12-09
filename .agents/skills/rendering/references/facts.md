@@ -118,9 +118,14 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   Vogel PCF kernel clamped along `visSurfTag` plane boundaries so penumbras soften cleanly without leaking across
   distinct voxel planes or thin walls. That is 8 texels of the map for a lit pixel away from any edge and 20 inside a
   penumbra: 5.7 to 8.0 a pixel of the whole picture at the Embarcadero and on Broadway at night (#704, counted).
-- Dynamic shadows (`dynamic-shadows.ts`): casters are only `falling.castShadows` and `folk.castShadows`; the only
-  receiver is the march (`sampleDynamicSunShadow` in `march-shade.ts`). Wheels, crumbs, rubble, smoke, grass, water
-  and the far model cast nothing; pieces, people, grass and water receive nothing.
+- Dynamic shadows (`dynamic-shadows.ts`): casters are `falling.castShadows`, `folk.castShadows` (two boxes per voxel
+  figure) and `characters.castShadows`/`recordShadow` (each skinned body, depth only, on the colour pass's joint palette,
+  drawn into cascade 0 inside its square and into cascade 1 only outside cascade 0's inner region; #1066). Receivers are
+  the march (`sampleDynamicSunShadow` in `march-shade.ts`) and skinned characters (`characters.ts`, gated by
+  `setDynamicShadowLive` so a map not drawn this frame is never read). Wheels, crumbs, rubble, smoke, grass, water and
+  the far model cast nothing; pieces, voxel figures, grass and water receive nothing. 38 skinned casters (304k
+  triangles) add 0.1 to 0.25 ms to the shadow pass on the M-series Mac at Ultra; `node test/character-shadow.mjs`
+  checks the shape and an occluder on the picture.
 - Analytic catenary wire shadows (`catenary-wires.ts` `renderShadows`, `#849`): 2-cascade texel-snapped light-space
   `rg16float` transmittance + coverage-weighted sun-offset map (`1024²` desktop, `512²` phone; 28 m and 102.4 m radii;
   f64 anchor-relative origins), sampled in `march-shade.ts` (`sampleCatenaryWireShadow` at `@group(3)` bindings 9–11)

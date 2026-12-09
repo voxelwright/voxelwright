@@ -33,6 +33,7 @@ import {
   resolveClipAliases,
   writeCharacterPack,
 } from '../page/character-format.ts'
+import { bakeCharacterAo } from './character-ao.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const SHIPPED_CHARACTERS_DIR = join(__dirname, 'characters')
@@ -694,7 +695,8 @@ export async function importCharacterGlb({
     clipAliases: resolveClipAliases(clips),
   }
 
-  const packed = writeCharacterPack(asset)
+  // Ambient occlusion in the bind pose, the same stage for every character (character-ao.mjs, #1066).
+  const packed = writeCharacterPack({ ...asset, ao: bakeCharacterAo(asset) })
   // The facet check's reference (#1065): how faceted the source's authored shading is (its own corner normals, no
   // map). The check measures the pack itself against this.
   const sourceFacets = facets ? roundFacets(facets.facetMetrics({ ...parsed, rootNorm }, null)) : null

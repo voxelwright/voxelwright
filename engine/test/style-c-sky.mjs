@@ -13,7 +13,7 @@
 // The frame is the hill-day-car anchor (engine/test/style-c-anchors.mjs) with its own sky patches, drawn with this
 // checkout's page code over a built SF folder, in Chrome with WebGPU, at a small window (preset as the host picks).
 //
-//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid]] [--self-check] [--headed]
+//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog]] [--self-check] [--headed]
 //
 // `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
 // own numbers (must pass) and main's measured day sky (must fail) with no GPU.
@@ -54,6 +54,48 @@ export function judgeCarHood(carHoodRgb) {
   const fails = []
   carHoodRgb.forEach((v, i) => { const tol = i === 2 ? HOOD_BLUE_TOLERANCE : HOOD_TOLERANCE; if (!(Math.abs(v - HOOD_MAIN[i]) <= tol)) fails.push(`hood ${'RGB'[i]} ${v} is ${Math.abs(v - HOOD_MAIN[i]).toFixed(1)} from main's ${HOOD_MAIN[i]} (> ${tol}): the sky tints the car's paint`) })
   return fails
+}
+
+/**
+ * Golden hour low sky (C-04, #1051 follow-up): over the sky band above the skyline (x 0..1, y 0.15..0.33 of the frame) the plate holds
+ * R/B 1.49 and 1% blue-dominant pixels (B - R > 20). Main's golden hour holds R/B 0.92-0.94 and 40-46% blue pixels (baseline-main, 3 runs).
+ * The floor here is "not bluer than neutral" (R/B >= 1.0), well short of the plate: a floor, not the target; the target is the plate's 1.49.
+ */
+export const GOLDEN_SKY_BAND = Object.freeze([0.0, 0.15, 1.0, 0.33])
+export const GOLDEN_RB_MIN = 1.0
+export function goldenSkyWarmth(pngBuf) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), b = GOLDEN_SKY_BAND
+  let n = 0, rs = 0, bs = 0, blue = 0
+  for (let y = Math.floor(b[1] * h); y < b[3] * h; y++) for (let x = Math.floor(b[0] * w); x < b[2] * w; x++) { const i = (y * w + x) * ch; n++; rs += data[i]; bs += data[i + 2]; if (data[i + 2] - data[i] > 20) blue++ }
+  return { redOverBlue: bs > 0 ? rs / bs : Infinity, blueShare: blue / n, mean: n ? (rs + bs) / (2 * n) : 0 }
+}
+/** Below this mean (0-255) of red and blue over the band there is no sky to measure (a black or failed capture), which fails rather than passes. */
+export const GOLDEN_MEASURABLE_MEAN = 24
+export function judgeGoldenSky({ redOverBlue, mean = 255 }) {
+  if (!(mean >= GOLDEN_MEASURABLE_MEAN) || !Number.isFinite(redOverBlue)) return [`golden-hour low sky not measurable (band mean ${Number(mean).toFixed(1)} < ${GOLDEN_MEASURABLE_MEAN}): a black or failed capture`]
+  return redOverBlue >= GOLDEN_RB_MIN ? [] : [`golden-hour low sky R/B ${redOverBlue.toFixed(3)} < ${GOLDEN_RB_MIN} (blue persists toward the sun; C-04 plate 1.49)`]
+}
+
+/**
+ * Fog dawn mint stripe (C-03, #1051 follow-up), bound about ten times the plate's share: bright (max channel >= 200), saturated (>= 0.1), green-dominant pixels (hue 110-170,
+ * G over R and B by 12) in the horizon rows (y 0.40..0.60). C-03's plate holds 0.001; p2a2f's frames held 0.107-0.110 (a mint band above the far shore).
+ */
+export const MINT_BAND = Object.freeze([0.0, 0.40, 1.0, 0.60])
+export const MINT_SHARE_MAX = 0.01
+export function mintStripeShare(pngBuf) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), b = MINT_BAND
+  let n = 0, mint = 0
+  for (let y = Math.floor(b[1] * h); y < b[3] * h; y++) for (let x = Math.floor(b[0] * w); x < b[2] * w; x++) {
+    const i = (y * w + x) * ch, r = data[i], g = data[i + 1], bl = data[i + 2], mx = Math.max(r, g, bl), mn = Math.min(r, g, bl)
+    n++
+    if (mx < 200 || (mx - mn) / mx < 0.1) continue
+    const hue = mx === g ? 60 * (2 + (bl - r) / (mx - mn)) : mx === r ? 60 * (((g - bl) / (mx - mn) + 6) % 6) : 60 * (4 + (r - g) / (mx - mn))
+    if (hue >= 110 && hue <= 170 && g >= r + 12 && g >= bl + 12) mint++
+  }
+  return mint / n
+}
+export function judgeFogDawn(mintShare) {
+  return mintShare <= MINT_SHARE_MAX ? [] : [`mint share ${mintShare.toFixed(4)} > ${MINT_SHARE_MAX} (a green-cyan band above the far shore; C-03 plate 0.001)`]
 }
 
 /**
@@ -110,11 +152,29 @@ if (has('self-check')) {
   if (judgeCarHood([155.3, 71.0, 155.0]).length === 0) bad.push('the repainted hood (155,71,155) should fail')
   if (judgeCarHood([178.9, 99.8, 155.6]).length === 0) bad.push('p2a\'s lavender-banded hood (178.9,99.8,155.6) should fail')
   if (judgeCarHood([180, 100, 148]).length) bad.push('a hood within 8 of main\'s blue (180,100,148) should pass')
+  if (judgeGoldenSky({ redOverBlue: 0.915 }).length === 0 || judgeGoldenSky({ redOverBlue: 0.94 }).length === 0) bad.push('main\'s golden-hour low sky (R/B 0.92-0.94) should fail')
+  if (judgeGoldenSky({ redOverBlue: 1.493 }).length) bad.push('the C-04 plate (R/B 1.49) should pass')
+  if (judgeGoldenSky({ redOverBlue: Infinity, mean: 0 }).length === 0) bad.push('an all-black golden-hour frame should fail')
+  if (judgeGoldenSky({ redOverBlue: 1.2, mean: 4 }).length === 0) bad.push('a near-black golden-hour frame should fail')
+  if (judgeFogDawn(0.107).length === 0) bad.push('p2a2f\'s mint stripe (0.107) should fail')
+  if (judgeFogDawn(0.0011).length) bad.push('the C-03 plate (0.001) should pass')
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }
 
 const png = arg('png', '')
+if (png && has('golden')) {
+  const m = goldenSkyWarmth(readFileSync(png)), fails = judgeGoldenSky(m)
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: low-sky R/B ${m.redOverBlue.toFixed(3)}, blue share ${m.blueShare.toFixed(3)}`)
+  for (const f of fails) console.log(`         ${f}`)
+  process.exit(fails.length ? 1 : 0)
+}
+if (png && has('fog')) {
+  const m = mintStripeShare(readFileSync(png)), fails = judgeFogDawn(m)
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: mint share ${m.toFixed(4)}`)
+  for (const f of fails) console.log(`         ${f}`)
+  process.exit(fails.length ? 1 : 0)
+}
 if (png && has('grid')) {
   const g = cloudGridPhases(readFileSync(png))
   console.log(`cloud grid (measurement only) ${png}: x ratio ${g.x.ratio} odd/even ${g.x.oddOverEven} [${g.x.phases.join(' ')}]; y ratio ${g.y.ratio} odd/even ${g.y.oddOverEven} [${g.y.phases.join(' ')}]`)
