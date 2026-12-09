@@ -12,6 +12,8 @@
 #    normals (300 rounds over the welded mesh, glass edges only) in the NORMAL accessor (GLASS_MODE=texel encodes them
 #    in the 8-bit map instead, which steps).
 #    Texels within 8 mm of anything that is not paint/glass keep the original bake, with an 8 mm feather after that.
+#    --nosrc flat (the uncut route, #1002): paint texels are exactly neutral, so the low mesh's own vertex normals shade the paint, and the feather is 0.5 mm.
+#    A baked paint delta is 8 bits, a whole code is 0.45 deg, and on a flat door (the normal turns 0.01 to 0.05 deg/mm) that moves a reflection line 10 to 40 mm.
 import sys, os, io, json, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
@@ -19,7 +21,7 @@ from scipy import ndimage, sparse
 from PIL import Image
 import glbx, glbw
 Image.MAX_IMAGE_PIXELS = None
-CAR_MM = float(os.environ['CAR_MM']); EXCL_MM, FEATHER_MM = 8.0, 8.0
+CAR_MM = float(os.environ['CAR_MM']); EXCL_MM = 8.0
 from zebra import weld, tangents
 
 def pane_normals(pos):
@@ -51,6 +53,7 @@ def raster(uv, idx, W, H):
     return tri, bary
 
 def main(inp, outp, nosrc=None, paint_rgb=None, base=None):
+    FEATHER_MM = 0.5 if nosrc == 'flat' else 8.0
     t0 = time.time(); J, B = glbw.load(inp); parts = glbx.read(inp); rep = {'in': inp, 'out': outp, 'panes': {}, 'body': {}}
     replace = {}
     allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
@@ -90,7 +93,7 @@ def main(inp, outp, nosrc=None, paint_rgb=None, base=None):
             dist[nme] = (np.clip((d - EXCL_MM) / FEATHER_MM, 0, 1) * R)
         new = nm.copy()
         # paint: nosrc bake
-        if nosrc == 'flat':  # diagnostic variant: no map on paint, the low mesh's own vertex normals shade it
+        if nosrc == 'flat':  # no map on paint: the low mesh's own vertex normals shade it
             ns = np.zeros((H, W, 3), np.float32) + np.array([0.5, 0.5, 1.0], np.float32)
             w = dist['paint'][..., None]; new = new * (1 - w) + ns * w
         elif nosrc:
