@@ -36,6 +36,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, getSkyControls, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -285,6 +286,10 @@ interface MutableMarchExtra {
   skyLutBlend: number
   skySunDir: readonly [number, number, number]
   skyExposure: number
+  visibleSkyGain: number
+  reflectedSkyGain: number
+  skyShExposure: number
+  aerialExposure: number
   skyOvercast: number
   aerialStrength: number
   camAltKm: number
@@ -480,6 +485,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     skyLutBlend: 0,
     skySunDir: shown.rawSun,
     skyExposure: DEFAULT_SKY_EXPOSURE,
+    visibleSkyGain: 1.0,
+    reflectedSkyGain: 1.0,
+    skyShExposure: DEFAULT_SKY_EXPOSURE,
+    aerialExposure: DEFAULT_SKY_EXPOSURE,
     skyOvercast: 0,
     aerialStrength: 0,
     camAltKm: 0.05,
@@ -505,6 +514,17 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     dt: 0,
     pushPos: null,
     forceRefresh: false,
+  }
+  const resolvedSkyScratch: ResolvedSkyExposures = {
+    visibleSkyGain: 1.0,
+    reflectedSkyGain: 1.0,
+    skyShGain: 1.0,
+    aerialGain: 1.0,
+    visibleSkyExposure: DEFAULT_SKY_EXPOSURE,
+    reflectedSkyExposure: DEFAULT_SKY_EXPOSURE,
+    skyShExposure: DEFAULT_SKY_EXPOSURE,
+    aerialExposure: DEFAULT_SKY_EXPOSURE,
+    atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
   }
   const recordShadowMeshesCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
     getFalling()?.recordShadowMeshes(shadowPass, cascade)
@@ -787,12 +807,13 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       }
 
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
+      const skyControls = getSkyControls()
       let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
         const altQuantKm = Math.round(Math.max(0.01, camAltKm) * 100) / 100
         // Cap warm Mie haze during fog so foreground glass reflects cool misty coastal slate-blue sky.
-        const atmoHaze = Math.max(0.65, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
+        const atmoHaze = Math.max(skyControls.atmoHazeFloor, Math.min(2.6, (march.air.haze ?? 1.0) * (1.0 + Math.min(0.35, fogLvl * 0.35) + march.rain * 0.55 + march.cloud * 0.30)))
         skyLutParamsScratch.sunDir = physSun
         skyLutParamsScratch.haze = atmoHaze
         skyLutParamsScratch.cameraAltitudeKm = altQuantKm
@@ -807,6 +828,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         skyExposure = (DEFAULT_SKY_EXPOSURE + 0.14 * shown.low) * (1.0 - 0.18 * overcast)
         aerialStrength = Math.exp(-Math.max(camAltKm - 1.0, 0) * 0.65) * dayFade * (1.0 - Math.min(1, fogLvl * 0.85)) * (1.0 - 0.38 * shown.low) * (1.0 - 0.35 * (froxelFogActive ? goldenHaze : 0))
       }
+      resolveSkyExposures(skyExposure, skyControls, resolvedSkyScratch)
 
       // 3. Quarter-res 4x4 temporally amortized Volumetric 3D Clouds (faded cleanly off at night).
       if (volCloudsActive && volClouds) {
@@ -960,6 +982,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.skyLutBlend = skyLutActive ? dayFade : 0.0
       marchExtraScratch.skySunDir = physSun
       marchExtraScratch.skyExposure = skyExposure
+      marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
+      marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
+      marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
+      marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
       marchExtraScratch.skyOvercast = overcast
       marchExtraScratch.aerialStrength = aerialStrength
       marchExtraScratch.camAltKm = camAltKm
@@ -1076,7 +1102,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.goldenHaze = goldenHaze
       out.podiumDarkroom = podiumDarkroom
       out.skyLutActive = skyLutActive
-      out.skyExposure = skyExposure
+      // Forward the decoupled diffuse SH / hero IBL exposure (`skyShExposure`) to overlays (#1042).
+      out.skyExposure = resolvedSkyScratch.skyShExposure
       out.froxelFogActive = froxelFogActive
       out.lampPhases = lampPhases
       out.aerialStrength = aerialStrength

@@ -57,7 +57,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `1 / (2^EV100 × 1.2)`. *Broken:* each pass gets its own multiplier; the sky drifts from the ground it lights,
    fog glows brighter than the sky behind it, GI outshines direct light after a tweak, and bloom thresholds stop
    meaning anything. *Spot:* a new bare constant multiplying radiance (`* 7.2`, `* 3.6`, `* 10.5`) or a second
-   exposure (`skyExposure` now shares `DEFAULT_SKY_EXPOSURE = 1.12` across `march.ts` and `main/frame-scene.ts`). *Does not apply:* we need not adopt lux; a fixed exposure makes
+   exposure (`DEFAULT_SKY_EXPOSURE = 1.12` and the decoupled sky/IBL/haze knobs `visibleSkyGain`, `reflectedSkyGain`, `skyShGain`, `aerialGain`, `atmoHazeFloor` have one owner in `engine/page/style.ts`, wired into `Globals.skyGain`, `ShadeExtra.skyExposures`, `main/frame-scene.ts`, and `main/frame-overlays.ts`, #1042). *Does not apply:* we need not adopt lux; a fixed exposure makes
    relative scales enough. Adding auto-exposure would change that, because absolute values then decide what is
    seen.
 

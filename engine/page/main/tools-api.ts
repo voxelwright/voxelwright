@@ -48,6 +48,7 @@ import { GOVERNOR_FEED_FIELDS, QUALITY_STEPS } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SkyLut } from '../sky-lut.ts'
+import { getSkyControls, resetSkyControls, setSkyControls, STYLE, STYLE_C, type SkyControls } from '../style.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Spell } from '../spells.ts'
 import type { Stunts } from '../stunts.ts'
@@ -852,6 +853,27 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
         get active() { return getLastSkyLutActive() },
         invalidate: () => getSkyLut()?.invalidate(),
         stats: () => getSkyLut()?.stats() ?? null,
+      },
+      style: {
+        name: STYLE,
+        c: STYLE_C,
+        get sky() { return getSkyControls() },
+        setSky: (patch: Partial<SkyControls>) => {
+          const prev = getSkyControls()
+          const next = setSkyControls(patch)
+          if (next.atmoHazeFloor !== prev.atmoHazeFloor) getSkyLut()?.invalidate()
+          march.invalidateEnvProbe()
+          resetTaa()
+          return next
+        },
+        resetSky: () => {
+          const prev = getSkyControls()
+          const next = resetSkyControls()
+          if (next.atmoHazeFloor !== prev.atmoHazeFloor) getSkyLut()?.invalidate()
+          march.invalidateEnvProbe()
+          resetTaa()
+          return next
+        },
       },
       envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) },
       setEnvProbeSize,

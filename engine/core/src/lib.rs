@@ -1095,6 +1095,13 @@ pub extern "C" fn bay_landmarks(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
+/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = default, non-zero = Style C.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_style(on: i32) {
+    bay::style(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
 /// Maximum padded cell volume for bake-time `hero_faces` calls (64M cells: safely above City Hall's ~23.5M far-bake
 /// block at step 4, while blocking the ~1.08B / 2.15 GiB `1025^3` allocation).
 const MAX_HERO_FACE_CELLS: usize = 1 << 26;
@@ -5818,9 +5825,28 @@ mod tests {
         check_invalidation("bay_bridges", &|| { let _ = bay_bridges(); });
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
+        check_invalidation("bay_style", &|| { bay_style(1); });
 
+        bay_landmarks(1);
+        bay_style(0);
         bay::clear();
         world_forget();
+    }
+
+    #[test]
+    fn bay_style_flag_toggles_bumps_gen_and_is_noop() {
+        bay_style(0);
+        assert!(!bay::is_style_c(), "bay_style must default to false");
+        let gen0 = bay::pack_gen();
+        bay_style(1);
+        assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
+        assert_ne!(bay::pack_gen(), gen0, "bay_style must bump pack_gen");
+        let gen1 = bay::pack_gen();
+        bay_style(-3);
+        assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
+        assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
+        bay_style(0);
+        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
     }
 
     #[test]
