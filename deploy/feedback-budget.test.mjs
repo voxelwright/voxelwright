@@ -119,13 +119,24 @@ test('a database that refuses (its daily limit) is a 503 the page can send again
   assert.equal(res.headers.get('Retry-After'), '3600')
 })
 
-test('a report whose row is refused gives its place in the day’s budget back', async () => {
+test('a report whose row is refused, with nothing stored in R2, gives its place in the day’s budget back', async () => {
   const { env } = world()
+  delete env.FEEDBACK_R2
   const db = env.FEEDBACK_DB
   await ensureFeedbackSchema(db)
   db.batch = async () => { throw new Error('D1_ERROR: database full') }
   assert.equal((await post(env)).status, 503)
   assert.equal(db.sql.prepare('SELECT reports FROM feedback_budget').get().reports, 0)
+})
+
+test('a refused row whose blob was stored keeps its place, so uploads stay inside the day’s budget', async () => {
+  const { env, blobs } = world()
+  const db = env.FEEDBACK_DB
+  await ensureFeedbackSchema(db)
+  db.batch = async () => { throw new Error('D1_ERROR: database full') }
+  assert.equal((await post(env)).status, 503)
+  assert.equal(blobs.length, 1)
+  assert.equal(db.sql.prepare('SELECT reports FROM feedback_budget').get().reports, 1)
 })
 
 test('an R2 upload that fails keeps the report once, with no key to a missing blob: a retry would store it twice', async () => {

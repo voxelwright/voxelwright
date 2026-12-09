@@ -113,7 +113,7 @@ What the endpoint can cost is bounded (`deploy/feedback-store.mjs`), whoever is 
 | Reports a day classified by a model (`FEEDBACK_DAILY_AI`) | 300 | The deterministic heuristic classifies |
 | Reports a day that keep a trace and screenshot in R2 (`FEEDBACK_DAILY_BLOBS`) | 75 | Only the D1 row is kept |
 
-A D1 write that is refused (a daily quota used up, or a full database) answers `503` with `Retry-After`, and gives its place in the day's budget back. An R2 upload that fails loses only that file: the report is still stored, without its key. The page keeps a report that got `429` or `503` and sends it again on a later visit or when the network returns. One address sending steadily can use up a day's 500 reports; the limit protects the bill, not the queue. Nothing prunes the database, which holds 500 MB on the Free plan, about 50,000 reports.
+A D1 write that is refused (a daily quota used up, or a full database) answers `503` with `Retry-After`, and tries to give its place in the day's budget back, unless one of its files already reached R2. An R2 upload that fails loses only that file: the report is still stored, without its key. The page keeps a report that got `429` or `503` and sends it again on a later visit or when the network returns. One address sending steadily can use up a day's 500 reports; the limit protects the bill, not the queue. Nothing prunes the database, which holds 500 MB on the Free plan, about 50,000 reports.
 
 Before turning R2 on, give the bucket a 30-day expiry, or its storage and bill only grow:
 

@@ -857,8 +857,9 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   try {
     await dbWrite()
   } catch {
-    // Give the claimed place back, so a storage fault does not leave the day's reports spent once storage recovers.
-    await db.prepare(RELEASE_BUDGET_SQL).bind(datePrefix).run().catch(() => {})
+    // Give the claimed place back, so a storage fault does not leave the day's reports spent once storage recovers;
+    // not when a blob was stored, which would let the day's uploads pass FEEDBACK_DAILY_BLOBS.
+    if (!traceKey && !shotKey) await db.prepare(RELEASE_BUDGET_SQL).bind(datePrefix).run().catch(() => {})
     return later(503, 3600, STORAGE_DOWN)
   }
 
