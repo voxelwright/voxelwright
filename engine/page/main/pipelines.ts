@@ -1,5 +1,6 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
+import { behind } from './behind-loader.ts'
 import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, type Source } from '../bay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -234,6 +235,14 @@ export interface PipelinesController {
   readonly loaderDone: Promise<void>
   readonly afterNearPaint: Promise<void>
   readonly afterDissolve: Promise<void>
+  /**
+   * The arrival (#711) keeps the loader up until the game is playable (owner, 2026-12-09: the loader ended long before
+   * the game had loaded, and the player was down 10-20 s before keys answered). This starts what waits for the
+   * loader's dissolve (`afterDissolve`) now, behind it, so that it is all loaded before the map is shown.
+   */
+  releaseBehindLoader(): void
+  /** Whether `releaseBehindLoader` was called: the loader is held for the arrival, and only the arrival lets it go. */
+  readonly heldForArrival: boolean
   readonly shaders: ShaderWarmupStatus
   firstPictured(): void
   nearPictured(): void
@@ -501,7 +510,12 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ? nearPicture.then(() => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(() => { ctrl.nearPainted = true; r() }, 50))))
     : nearPicture.then(() => { ctrl.nearPainted = true })
   // Resolves after the loader's 950 ms dissolve clears (`loading.done()`), keeping heavy background fetches off the dissolve animation and off arrival map downloads (#840).
-  const afterDissolve = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  // The arrival releases it early (`releaseBehindLoader`) so that all of it loads behind the loader instead of under the map and the player.
+  let releaseEarly!: () => void
+  const releasedEarly = new Promise<void>((r) => { releaseEarly = r })
+  let heldForArrival = false
+  const afterLoaderGone = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
+  const afterDissolve = LOCAL ? Promise.race([afterLoaderGone, releasedEarly]) : nearPicture
 
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
@@ -1016,7 +1030,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       if (settled) return
       shadersSkipped = true
       doneNow(true)
-      ctrl.finishLoading()
+      // (Held for the arrival, the loader goes when the map is shown: Skip only stops waiting for the shaders.)
+      if (!heldForArrival) ctrl.finishLoading()
     })
 
     timer = setTimeout(() => {
@@ -1039,7 +1054,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     }).then(() => {
       if (nextSliceIndex >= total && !deps.getLost()) {
         markShadersReady()
-        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed) {
+        // (Held for the arrival, the loader is not done with the shaders: it says "Ready" only once the map is shown.)
+        if (!loaderWarmStopped && !shadersSkipped && !loaderDismissed && !heldForArrival) {
           loading.step('shaders')
         }
         doneNow(false)
@@ -1086,7 +1102,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           ambient: false,
         }
         const h = rawHearing(voice, {
-          acoustics: deps.getPillars()?.acoustics ?? null,
+          // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
+          get acoustics() { return deps.getPillars()?.acoustics ?? null },
           ground: core.ground_at,
           paving: core.paving_at,
           rain: () => march.rain,
@@ -1241,6 +1258,13 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     loaderDone,
     afterNearPaint,
     afterDissolve,
+    releaseBehindLoader: () => {
+      heldForArrival = true
+      releaseEarly()
+      // (The sound is set up from the release too, behind the held loader, so its set-up does not stall the drops.)
+      if (soundEnabled && !globalThis.VW_LANDING) void behind('sound', new Promise<void>((r) => setTimeout(r, 0)).then(() => startSound()))
+    },
+    get heldForArrival() { return heldForArrival },
     shaders,
     firstPictured: () => { ctrl.firstDrawn = true; firstPicturedResolve?.(); firstPicturedResolve = null },
     nearPictured: () => { nearPicturedResolve?.(); nearPicturedResolve = null },
@@ -1333,7 +1357,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   void afterDissolve.then(() => { ctrl.dissolved = true })
   // (The landing starts it when the radio is asked for, #708: its first view needs none of the city's sound.
   // In a static realm, wait until `afterDissolve` so the 40+ AI audio MP3 prefetches never compete with initial world tiles or the loader dissolve.)
-  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterDissolve : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
+  // The arrival starts it behind its held loader instead (`releaseBehindLoader`): started 1 s after the loader went, its
+  // set-up (`sound()` and the hearing, one task of 220-340 ms on an M1 Pro) stalled the map's drops past 250 ms, #1063.
+  // Its MP3s are not fetched then either way: they warm once a tap or key lets the audio run (sound/ai.ts `maybeWarmup`).
+  if (soundEnabled && !globalThis.VW_LANDING) void (LOCAL ? afterLoaderGone : firstPicture).then(() => setTimeout(() => { void startSound() }, 0))
 
   return ctrl
 }
