@@ -723,7 +723,6 @@ export function createHuskGpu(device: GPUDevice) {
         const tex = device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
         textures.push(tex)
         j = { label: name, bytes, fmt, w, h, mips, tex, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: Math.round(w * h * 4 * 4 / 3), error: null }
-        live.add(j)
         jobs.set(`${slot}:${name}`, j)
       }
       j.sets.add(set)
@@ -778,6 +777,8 @@ export function createHuskGpu(device: GPUDevice) {
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
     if (error) throw new Error(`husk load: ${error.message}`)
+    // Only a pack that was made whole is held for `destroy`: a rejected one keeps none of its jobs (or its buffer).
+    for (const j of jobs.values()) live.add(j)
     const geometryBytes = plans.reduce((a, pl) => a + pl.vertices * (VERTEX_FLOATS + 9) * 4 + pl.indices * 4, 0)
     let failed: string | null = null
     let resolveReady: (() => void) | null = null, rejectReady: ((e: Error) => void) | null = null
