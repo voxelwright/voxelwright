@@ -10,8 +10,8 @@
 //      `repairVehicle` invalidate stale grids and clear torn `piece.opening` immediately.
 //   5. `createLivingWiring` wires `fx.engine` and `dropped(id)` cleanly through driving, garage suppression, repair,
 //      and removal without leaking detached emitters.
-//   6. `billows.ts` `FlameSiteRegistry` tracks owner-attached flame sites in place across 50 m of motion with zero
-//      asphalt trail, removes them instantaneously on repair/removal, and updates refreshed world buckets in place.
+//   6. `billows.ts` `FlameSiteRegistry` updates refreshed world buckets in place, expires and rewinds them, and
+//      stays within its site cap.
 //
 //   node engine/test/engine-fire-attach.mjs
 import assert from 'node:assert/strict'
@@ -284,7 +284,6 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
 {
   let capturedOpts = null
   const emitted = []
-  const removedAttached = []
   let garagePhase = 'idle'
   let nearGarage = false
   const moving = new Map([[42, { pos: [0, 0, 0], rot: [0, 0, 0, 1] }]])
@@ -308,7 +307,6 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
     falling: { add: () => ({}), refit() {} },
     smoke: {
       engine(at, level, dt, out, thermal) { emitted.push({ at: [...at], level, dt, out: out ? [...out] : undefined, thermal }) },
-      billows: { removeAttachedFlame(id) { removedAttached.push(id) } },
       tireSmoke() {}, exhaust() {}, glint() {}, crash() {},
     },
     debris: { spark() {}, dust() {}, burst() {} },
@@ -370,53 +368,16 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   capturedOpts.fx.engine([NaN, 0, 0], 0.95, 1 / 60, source)
   check(emitted.length === 1, `living-wiring rejects below-threshold and non-finite engine fire inputs`)
 
-  // Dropping/removing car clears moving map AND removes any attached flame site in billows
+  // Dropping/removing car clears it from the moving map
   capturedOpts.dropped(42)
-  check(!moving.has(42) && removedAttached.length === 1 && removedAttached[0] === 42, `living-wiring dropped(id) removes moving piece and attached billow flame site`)
+  check(!moving.has(42), `living-wiring dropped(id) removes the moving piece`)
 }
 
-// 7. billows.ts FlameSiteRegistry: moving attached flames leave ZERO asphalt trail & clear instantaneously on repair/removal.
+// 7. billows.ts FlameSiteRegistry: world buckets refresh in place, expire, rewind and stay within the cap.
 {
   const reg = new FlameSiteRegistry()
-  let clock = 1.0
-  const eye = [516500, 410, 664020]
-  let firstSeed = null
-  for (let i = 0; i < 60; i++) {
-    clock += 1 / 60
-    const at = [516467 + i * 8.5, 406, 664023 + i * 3.2] // > 50 m driven across dozens of 4-cell buckets
-    reg.setAttached(42, at, clock, 0.95, 10)
-    reg.prune(clock)
-    const site = reg.attached.get(42)
-    assert.ok(site)
-    if (firstSeed === null) firstSeed = site.seed
-    assert.equal(reg.size, 1, 'exactly 1 flame site while burning car drives 50 m')
-    assert.equal(site.seed, firstSeed, 'attached flame seed stays stable while car drives')
-    assert.ok(dist3([site.x, site.y, site.z], at) === 0, 'attached flame tracks exact vehicle world position')
-  }
-  check(reg.size === 1 && reg.world.size === 0, `attached vehicle flame crosses 50 m of street with zero detached asphalt sites (size=${reg.size})`)
-
-  // Immediate removal on repair/removal (no FLAME_TTL linger)
-  reg.removeAttached(42)
-  check(reg.size === 0 && !reg.hasClose(eye), `removeAttached clears vehicle flame immediately with zero TTL linger`)
-
-  // Setting heat <= 0 also clears attached site immediately
-  reg.setAttached(42, [516500, 406, 664020], clock, 0.9, 10)
-  reg.setAttached(42, [516500, 406, 664020], clock + 0.016, 0, 10)
-  check(reg.size === 0, `setAttached with heat=0 removes attached flame immediately`)
-
-  // Unrefreshed attached site expires cleanly after FLAME_TTL and respects Time Rewind pruneAfter
-  reg.setAttached(99, [516500, 406, 664020], clock, 0.9, 10)
-  reg.pruneAfter(clock - 0.01)
-  check(reg.size === 0, `pruneAfter drops future attached flame sites on Time Rewind`)
-  reg.setAttached(99, [516500, 406, 664020], clock, 0.9, 10)
-  reg.prune(clock + 0.25)
-  check(reg.size === 0, `prune expires unrefreshed attached flame site after FLAME_TTL`)
-
-  // Attached sites filling the registry leave no room for a new world site
-  for (let i = 0; i < 512; i++) reg.setAttached(1000 + i, [516500 + i, 406, 664020], clock, 0.9, 10)
-  reg.addWorld([100, 10, 200], clock, 0.9, 12)
-  check(reg.size === 512 && reg.world.size === 0, `addWorld refuses a new site when attached sites fill the registry (size=${reg.size})`)
-  reg.clear()
+  const clock = 1.0
+  const eye = [100, 10, 200]
 
   // World-bucketed addWorld updates position/heat/height in place on newer ticks and rejects NaN
   reg.addWorld([NaN, 10, 20], clock, 0.9, 12)
@@ -424,8 +385,21 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   reg.addWorld([100.2, 10.1, 200.2], clock, 0.95, 14)
   reg.addWorld([103.4, 10.8, 203.1], clock + 0.02, 0.60, 8) // same 4-cell bucket, newer tick
   const only = [...reg.world.values()][0]
-  check(reg.world.size === 1 && only.x === 103.4 && only.y === 10.8 && only.z === 203.1 && only.heat === 0.60 && only.height === 8,
+  check(reg.size === 1 && only.x === 103.4 && only.y === 10.8 && only.z === 203.1 && only.heat === 0.60 && only.height === 8,
     `addWorld updates bucket coordinates, heat, and height in place on refresh`)
+  check(reg.hasClose(eye), `a fresh site near the eye counts as work`)
+
+  // An unrefreshed site expires after FLAME_TTL and respects Time Rewind pruneAfter
+  reg.prune(clock + 0.25)
+  check(reg.size === 0 && !reg.hasClose(eye), `prune expires an unrefreshed flame site after FLAME_TTL`)
+  reg.addWorld([100, 10, 200], clock, 0.9, 12)
+  reg.pruneAfter(clock - 0.01)
+  check(reg.size === 0, `pruneAfter drops future flame sites on Time Rewind`)
+
+  // A full registry gives up its oldest site for a new one
+  for (let i = 0; i <= 512; i++) reg.addWorld([i * 4, 10, 200], clock, 0.9, 12)
+  const xs = [...reg.world.values()].map((s) => s.x)
+  check(reg.size === 512 && !xs.includes(0) && xs.includes(512 * 4), `addWorld stays within the site cap by dropping the oldest (size=${reg.size})`)
 }
 
 // 8. Voxel-skinned car parity: opens struck nose socket and tracks the exact same socket cells when the car turns.

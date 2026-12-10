@@ -514,28 +514,15 @@ const worldSiteKey = (x: number, y: number, z: number): number => {
   return qx * 0x40000000 + qy * 0x40000 + qz
 }
 
-const ownerSeed = (ownerId: string | number): number => {
-  if (typeof ownerId === 'number' && Number.isFinite(ownerId)) {
-    return frac(Math.sin(ownerId * 12.9898 + 78.233) * 43758.5453) * 100
-  }
-  const s = String(ownerId)
-  let h = 2166136261
-  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
-  return frac(Math.sin((h >>> 0) * 0.001 + 37.719) * 43758.5453) * 100
-}
-
 /**
  * Pure flame-site lifecycle manager shared by `createBillows` and headless regression checks (#1296).
  *
- * Separates world-bucketed burning cells (`addFlame`, refreshed in-place with updated coordinates) from
- * owner-attached moving flame sites (`setAttachedFlame` / `removeAttachedFlame`) so a moving, repaired,
- * or removed vehicle never leaves detached flames or smoke billows burning on the street behind it.
+ * Burning cells are bucketed by world position (`addFlame`) and refreshed in place with updated coordinates.
  */
 export class FlameSiteRegistry {
   readonly world = new Map<number, FlameSite>()
-  readonly attached = new Map<string | number, FlameSite>()
 
-  get size(): number { return this.world.size + this.attached.size }
+  get size(): number { return this.world.size }
 
   addWorld(at: readonly [number, number, number], clock: number, heat = 0.85, height = 14): void {
     if (!finitePoint3(at)) return
@@ -555,54 +542,11 @@ export class FlameSiteRegistry {
       return
     }
     if (this.size >= MAX_FLAME_SITES) {
-      // Attached sites outrank world ones: with no world site to give up, the new one is refused.
       const firstKey = this.world.keys().next().value
-      if (firstKey === undefined) return
-      this.world.delete(firstKey)
+      if (firstKey !== undefined) this.world.delete(firstKey)
     }
     const sd = frac(Math.sin(at[0] * 12.9898 + at[1] * 78.233 + at[2] * 37.719) * 43758.5453) * 100
     this.world.set(key, { x: at[0], y: at[1], z: at[2], heat: safeHeat, height: safeHeight, seed: sd, seenAt: clock })
-  }
-
-  setAttached(ownerId: string | number, at: readonly [number, number, number], clock: number, heat = 0.85, height = 14): void {
-    if (!finitePoint3(at)) {
-      this.attached.delete(ownerId)
-      return
-    }
-    const safeHeat = Number.isFinite(heat) ? heat : 0.85
-    const safeHeight = Number.isFinite(height) ? height : 14
-    if (safeHeat <= 0 || safeHeight <= 0) {
-      this.attached.delete(ownerId)
-      return
-    }
-    const existing = this.attached.get(ownerId)
-    if (existing) {
-      existing.x = at[0]
-      existing.y = at[1]
-      existing.z = at[2]
-      existing.heat = safeHeat
-      existing.height = safeHeight
-      existing.seenAt = clock
-      return
-    }
-    if (this.size >= MAX_FLAME_SITES) {
-      const oldestWorld = this.world.keys().next().value
-      if (oldestWorld !== undefined) {
-        this.world.delete(oldestWorld)
-      } else {
-        const oldestAttached = this.attached.keys().next().value
-        if (oldestAttached !== undefined) this.attached.delete(oldestAttached)
-      }
-    }
-    this.attached.set(ownerId, {
-      x: at[0], y: at[1], z: at[2],
-      heat: safeHeat, height: safeHeight,
-      seed: ownerSeed(ownerId), seenAt: clock,
-    })
-  }
-
-  removeAttached(ownerId: string | number): void {
-    this.attached.delete(ownerId)
   }
 
   prune(clock: number): void {
@@ -610,18 +554,11 @@ export class FlameSiteRegistry {
       const age = clock - s.seenAt
       if (age > FLAME_TTL || age < -FLAME_TTL * 4) this.world.delete(k)
     }
-    for (const [k, s] of this.attached) {
-      const age = clock - s.seenAt
-      if (age > FLAME_TTL || age < -FLAME_TTL * 4) this.attached.delete(k)
-    }
   }
 
   pruneAfter(t: number): void {
     for (const [k, s] of this.world) {
       if (s.seenAt > t) this.world.delete(k)
-    }
-    for (const [k, s] of this.attached) {
-      if (s.seenAt > t) this.attached.delete(k)
     }
   }
 
@@ -629,10 +566,6 @@ export class FlameSiteRegistry {
     if (this.size === 0) return false
     const maxD2 = maxDist * maxDist
     for (const s of this.world.values()) {
-      const dx = s.x - eye[0], dz = s.z - eye[2]
-      if (dx * dx + dz * dz <= maxD2) return true
-    }
-    for (const s of this.attached.values()) {
       const dx = s.x - eye[0], dz = s.z - eye[2]
       if (dx * dx + dz * dz <= maxD2) return true
     }
@@ -644,14 +577,10 @@ export class FlameSiteRegistry {
     for (const s of this.world.values()) {
       if (Math.hypot(s.x - eye[0], s.z - eye[2]) <= maxDist) out.push(s)
     }
-    for (const s of this.attached.values()) {
-      if (Math.hypot(s.x - eye[0], s.z - eye[2]) <= maxDist) out.push(s)
-    }
   }
 
   clear(): void {
     this.world.clear()
-    this.attached.clear()
   }
 }
 
@@ -668,10 +597,6 @@ export interface Billows {
   spawnBlast(at: readonly [number, number, number], radius: number): void
   /** Register a close-range burning cell (world cells) to emit 3D tapered flame tongues when within 24 m. */
   addFlame(at: readonly [number, number, number], heat?: number, height?: number): void
-  /** Update or attach a moving owner-tracked flame site (e.g. a vehicle engine bay) in place with zero street trail (#1296). */
-  setAttachedFlame?(ownerId: string | number, at: readonly [number, number, number], heat?: number, height?: number): void
-  /** Immediately remove an owner-tracked flame site (e.g. on vehicle repair, garage entry, or removal, #1296). */
-  removeAttachedFlame?(ownerId: string | number): void
   /** Advance simulation clock by `dt` seconds. */
   step(dt: number): void
   /** Set absolute clock (seconds) for Time Rewind; blasts evaluate purely from `age = clock - born`. */
@@ -897,12 +822,6 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
     },
     addFlame(at, heat = 0.85, height = 14) {
       flameSites.addWorld(at, clock, heat, height)
-    },
-    setAttachedFlame(ownerId, at, heat = 0.85, height = 14) {
-      flameSites.setAttached(ownerId, at, clock, heat, height)
-    },
-    removeAttachedFlame(ownerId) {
-      flameSites.removeAttached(ownerId)
     },
     step(dt) {
       if (Number.isFinite(dt) && dt > 0) clock += dt

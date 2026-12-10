@@ -253,10 +253,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         getMe().walk(true)
       }
     },
-    dropped: (id) => {
-      moving.delete(id)
-      smoke.billows?.removeAttachedFlame?.(id)
-    },
+    dropped: (id) => moving.delete(id),
     // Off by default; enabled via Settings -> Controls -> Experimental (`vw.experimentalDriverCam.v1`) or `?seat=1` (`?seat=0` forces off).
     seat: query.get('seat') === '0' ? false : query.get('seat') === '1' ? true : loadExperimentalDriverCam(),
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => setDriveLens(fovAdd, rollAdd, energy, driftBlur),
