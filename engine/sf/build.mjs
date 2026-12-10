@@ -55,6 +55,9 @@ import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
+import { findMissingValetPortraits } from './valet-podium.mjs'
+import { carColors, carModels } from '../page/summon.ts'
+import { meshFleet } from '../page/valet-models.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -158,6 +161,20 @@ while (todo.length) {
 }
 // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
 for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
+const missingPortraits = findMissingValetPortraits({
+  models: Object.keys(carModels),
+  mesh: meshFleet,
+  colors: Object.keys(carColors),
+  outDir: join(root, 'page/valet'),
+  rolesOutDir: join(root, 'test/fixtures/valet-roles'),
+})
+if (missingPortraits.missingFiles.length) {
+  const cmds = [
+    ...(missingPortraits.missingMeshIds.length ? [`node engine/sf/valet-podium.mjs ${missingPortraits.missingMeshIds.join(' ')}`] : []),
+    ...(missingPortraits.missingCellIds.length ? [`node engine/sf/valet-portraits.mjs ${missingPortraits.missingCellIds.join(' ')}`] : []),
+  ].join('; ')
+  fail(`Missing Valet portrait(s) or role fixture(s): ${missingPortraits.missingFiles.join(', ')}. Generate them with: ${cmds}`)
+}
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
@@ -249,7 +266,7 @@ if (staged) {
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
   const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
-  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: stage it (sf/release.md)`)
+  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
   mkdirSync(dirname(join(out, 'sf', 'current.json')), { recursive: true })
   copyFileSync(pointerAt, join(out, 'sf', 'current.json'))

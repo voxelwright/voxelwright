@@ -36,7 +36,7 @@ const SKIP_M = 20
 /** Named places along the chain, each where a way of that name is first driven. */
 const MARKS = [['anchorage', 'Route 80'], ['interchange', 'I-80 TO HWY 101 RAMP'], ['lick', 'James Lick Freeway']]
 
-if (!existsSync(join(release, 'graph'))) { console.error(`${release} holds no graph/: stage the release (sf/release.md) or pass --release`); process.exit(1) }
+if (!existsSync(join(release, 'graph'))) { console.error(`${release} holds no graph/: run 'node deploy/data.mjs fetch' to restore the pinned release, stage it (sf/release.md), or pass --release`); process.exit(1) }
 const fail = (why) => { console.error(why); process.exit(1) }
 /** A road that is still the freeway's own: a motorway, a link, or a way the city's street list names as a ramp. */
 const isRamp = (r) => /^motorway|_link$/.test(r.highway) || /\b(RAMP|HWY 101|I-\d+)\b/.test(r.name ?? '')

@@ -10,7 +10,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
 import { EXT, newJobId, slug, sniff } from './store.mjs'
@@ -673,6 +673,51 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return { name, url: `${engine}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}${assetParam}`, workbenchDir: config.workbenchDir }
   }
 
+  /** Builds the CLI args for photographing an added factory car's five podium Valet portraits. */
+  function portraitsArgs(id, opts = {}) {
+    const job = held(id)
+    if (job.status !== 'added' || !job.car?.pack || !existsSync(job.car.pack)) {
+      throw Object.assign(new Error(`job ${id} must be added to the game before photographing Valet portraits`), { status: 409 })
+    }
+    const args = [join(REPO, 'engine/sf/valet-podium.mjs'), '--husk', job.car.pack]
+    if (job.car.core && existsSync(job.car.core)) args.push('--core', job.car.core)
+    if (job.car.wheelId) {
+      const carWheel = join(job.car.dir ?? dirname(job.car.pack), `${job.car.wheelId}.wheel.bin`)
+      const wbWheel = config.workbenchDir ? join(config.workbenchDir, 'wheels', `${job.car.wheelId}.bin`) : null
+      const wheelPath = existsSync(carWheel) ? carWheel : (wbWheel && existsSync(wbWheel) ? wbWheel : null)
+      if (wheelPath) args.push('--wheel', wheelPath)
+    }
+    if (opts.outDir) args.push('--out', resolve(opts.outDir))
+    if (opts.rolesDir) args.push('--roles-dir', resolve(opts.rolesDir))
+    if (opts.check) args.push('--check')
+    args.push(job.car.id)
+    return { job, args }
+  }
+
+  let portraitQueue = Promise.resolve()
+  function portraits(id, opts = {}) {
+    const run = portraitQueue.then(async () => {
+      const { job, args } = portraitsArgs(id, opts)
+      const runPortraits = opts.runProgram ?? ((cmd, cmdArgs) => new Promise((resolveRun, rejectRun) => {
+        const child = spawn(cmd, cmdArgs, { cwd: REPO, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = '', err = ''
+        child.stdout.on('data', (d) => { out += d })
+        child.stderr.on('data', (d) => { err += d })
+        child.on('error', rejectRun)
+        child.on('close', (code) => code === 0 ? resolveRun(out) : rejectRun(new Error((err || out || `exit ${code}`).trim())))
+      }))
+      await runPortraits(process.execPath, args)
+      const outDir = resolve(opts.outDir ?? join(REPO, 'engine/page/valet'))
+      const rolesDir = resolve(opts.rolesDir ?? join(REPO, 'engine/test/fixtures/valet-roles'))
+      job.car.portraits = { outDir, rolesDir, updated: iso() }
+      log(job, `photographed Valet portraits for ${job.car.id} into ${outDir}`)
+      save(job)
+      return { id: job.car.id, outDir, rolesDir, portraits: job.car.portraits }
+    })
+    portraitQueue = run.catch(() => {})
+    return run
+  }
+
   /** Loads every job, puts interrupted steps right, and starts the queue. */
   function recover() {
     for (const id of store.listJobIds()) {
@@ -699,7 +744,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   }
 
   return {
-    recover, tick, createJob, retry, cancel, importStep, add, podium, summary,
+    recover, tick, createJob, retry, cancel, importStep, add, podium, portraitsArgs, portraits, summary,
     job: held,
     jobs: () => [...jobs.values()].sort((a, b) => b.id.localeCompare(a.id)),
     busy: () => ({ ...busy }), running: () => [...running.keys()],

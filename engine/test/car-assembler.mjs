@@ -67,12 +67,18 @@ assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender'
 assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope', route: 'twomesh' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
 console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault; reduce picks fast or blender')
 
-const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck')
-const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m' }
+const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('twomesh'))
+const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m', route: 'twomesh' }
 assert.equal(resolveNode(lampNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'lampmask is off without --key-views')
 assert.ok(resolveNode(paintNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'with key views the car is the masked one')
 assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the baked one')
-console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car')
+// #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
+const uncutPaint = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('uncut')), interiorNode = list.nodes.find((n) => n.name === 'interior')
+const uncutVals = { ...lampVals, route: 'uncut', lengthMm: 4470, gates: '/g' }
+assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-cabin.glb'), 'uncut: the car is the masked car with its cabin')
+assert.equal(resolveNode(interiorNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'interior is off without --key-views (no mask, no glass to fit)')
+assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).inputs.includes('{gates}/interiorgate.json'), 'the uncut gate reads the cabin row')
+console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car (with its cabin on uncut)')
 
 // The uncut route (#1002): one sealed mesh, no second mesh. No node of it may read the glass mesh, the labels, the classes, the panes or the split,
 // and the two-mesh nodes (the cabin, panes and pane gates) must be off.
