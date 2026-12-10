@@ -203,6 +203,46 @@ fn crush_severing_tall_street_tree_releases_upper_trunk_and_canopy() {
     assert!(bodies.list.len() <= CRASH_LUMPS);
 }
 
+#[test]
+fn crush_severing_29m_palm_tree_and_phone_tier_far_leaves_no_floating_canopy() {
+    for tier in [Tier::Desktop, Tier::Phone] {
+        let mut bodies = Bodies::new();
+        if tier == Tier::Phone {
+            bodies.set_budget(tier, 32, 48, 64);
+        }
+        // Mirror 488 Folsom St (#930): 26 m WOOD trunk (y = 2401..2660) with LEAVES crown starting at +22.4 m (2624..2688).
+        let cx = 760;
+        let cz = 4055;
+        let mut rows: Vec<Run> = Vec::new();
+        for z in cz - 24..=cz + 24 {
+            rows.push(Run { x0: cx - 24, x1: cx + 25, y: 2400, z, kind: kind(CONCRETE, OWN) });
+        }
+        for y in 2401..=2660 {
+            for z in cz - 1..=cz + 1 {
+                rows.push(Run { x0: cx - 1, x1: cx + 2, y, z, kind: kind(WOOD, OWN) });
+            }
+        }
+        for y in 2624..=2688 {
+            for z in cz - 14..=cz + 14 {
+                rows.push(Run { x0: cx - 14, x1: cx + 15, y, z, kind: kind(LEAVES, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(rows), false, None);
+        bodies.crush([cx, 2410, cz], 500_000.0, true);
+        for _ in 0..120 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            if bodies.support_jobs.is_empty() && bodies.far.is_empty() {
+                break;
+            }
+        }
+        assert!(bodies.support_jobs.is_empty(), "{tier:?}: tree crush support job did not finish");
+        assert!(!bodies.ground.solid(cx, 2560, cz), "{tier:?}: severed upper palm trunk remained floating");
+        assert!(!bodies.ground.solid(cx, 2660, cz), "{tier:?}: severed palm canopy remained floating");
+        assert!(!bodies.ground.solid(cx + 12, 2650, cz + 12), "{tier:?}: overhanging palm leaves remained floating");
+    }
+}
+
 /// Run alone on the target machine: cargo test --release car_crash_step_time -- --ignored --nocapture.
 /// Wall rebuilds/spawns are outside the timer; every advance, including collision and settlement, is inside.
 #[test]

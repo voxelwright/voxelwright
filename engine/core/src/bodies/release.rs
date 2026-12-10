@@ -506,9 +506,18 @@ impl Bodies {
 
     /// Synchronous support release used by `release()` (`bodies_release`).
     pub(super) fn release_box_below_sync(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
-        // Phone tier: cap every support-analysis box to 80x112x80 (~716K cells) so mover SupportScratch never blows Wasm linear memory (#255).
+        // Phone tier: cap every support-analysis box by volume (<= 80*112*80 = 716_800 cells) so tall, narrow
+        // tree boxes keep full height up to 36 m while mover SupportScratch never blows Wasm memory (#255, #930).
         let size = if self.tier == Tier::Phone {
-            [size[0].min(80), size[1].min(112), size[2].min(80)]
+            const PHONE_SYNC_MAX: usize = 80 * 112 * 80;
+            let sy = size[1].min(360);
+            if size[0] * sy * size[2] > PHONE_SYNC_MAX {
+                let cap_xz = ((PHONE_SYNC_MAX / sy.max(1)) as f64).sqrt().floor() as usize;
+                let s_xz = cap_xz.max(32);
+                [size[0].min(s_xz), sy, size[2].min(s_xz)]
+            } else {
+                [size[0].min(80), sy, size[2].min(80)]
+            }
         } else {
             size
         };
@@ -817,10 +826,18 @@ impl Bodies {
         if tests::SYNC_RELEASE_FOR_BENCH.with(|c| c.get()) {
             return self.release_box_below_sync(at, radius, size, below, max_bodies);
         }
-        // Phone tier: cap every support-analysis box (including secondary fuse blasts and
-        // release_in callers) to 64x96x64 (~393K cells) so in-flight SupportJob buffers stay <= ~4 MB (#255, #544).
+        // Phone tier: keep total SupportJob volume <= 64*96*64 (393_216 cells, <= ~4 MB in-flight #255, #544),
+        // shrinking horizontal width to preserve tall narrow tree heights up to 36 m (#930).
         let size = if self.tier == Tier::Phone {
-            [size[0].min(64), size[1].min(96), size[2].min(64)]
+            const PHONE_JOB_MAX: usize = 64 * 96 * 64;
+            let sy = size[1].min(360);
+            if size[0] * sy * size[2] > PHONE_JOB_MAX {
+                let cap_xz = ((PHONE_JOB_MAX / sy.max(1)) as f64).sqrt().floor() as usize;
+                let s_xz = cap_xz.max(32);
+                [size[0].min(s_xz), sy, size[2].min(s_xz)]
+            } else {
+                [size[0].min(64), sy, size[2].min(64)]
+            }
         } else {
             size
         };

@@ -335,6 +335,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
     if (garagesFeatMod && !far && garagesOpen.length) {
       const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
+        input: controls,
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
         open: garagesOpen,
         places: ensurePlacesPayload,

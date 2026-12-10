@@ -32,6 +32,7 @@ import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
+import { hexToPaint } from '../paint.ts'
 import type { RobotaxiModel } from '../robotaxi.ts'
 import type { CarKind } from '../save.ts'
 import type { Signs } from '../signs.ts'
@@ -165,7 +166,7 @@ export interface StreetKeptController {
   readonly carKinds: WeakMap<Thing, CarKind>
   streetMeshOn(): boolean
   setStreetMesh(on: boolean): void
-  decodeKept(file: string, m: Kept, paint?: number, matte?: boolean): Promise<Omit<Making, 'low'>>
+  decodeKept(file: string, m: Kept, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>>
   kerbside(x: number, z: number, size: readonly [number, number, number]): Promise<[number, number, number] | null>
   kerbSpotOf(k: { file: string; at: readonly [number, number, number] }, size: readonly [number, number, number]): Promise<[number, number, number] | null>
   nextFrame(): Promise<void>
@@ -225,11 +226,11 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     return out
   }
 
-  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false): Promise<Omit<Making, 'low'>> => {
+  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
     // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
-    const palette = (r: Runs) => r.palette.map((kind, i) => {
+    const palette = (r: Runs, keepPolish = !matte) => r.palette.map((kind, i) => {
       if (!kind || r.roles?.[i] !== 'paint') return kind
-      return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED_BIT) | (matte ? 0 : POLISHED_BIT)
+      return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED_BIT) | (keepPolish ? POLISHED_BIT : 0)
     })
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
@@ -243,7 +244,18 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         deps.setHeroVehicleMod(hv)
       }
       try {
-        hero = hv.vehicleHero(m, file, paint === undefined ? undefined : {}, cells)
+        // Keep POLISHED_BIT intact when sampling hero factory paint so Satin/Brushed resprays preserve factory colour when no custom colour is chosen (#930).
+        const heroCells = matte ? unrun({ ...m.body, palette: palette(m.body, true) }, m.size[0] * m.size[1] * m.size[2], Int32Array) : cells
+        // Pass undefined paint only when Factory colour is kept without an explicit coat so factory livery & colour stay intact (#930).
+        hero = hv.vehicleHero(m, file, paint === undefined && !respray?.hex ? undefined : {}, heroCells)
+        if (hero && respray) {
+          const [r, g, b] = respray.hex ? hexToPaint(respray.hex) : [0, 0, 0]
+          hero = {
+            ...hero,
+            ...(respray.hex ? { tint: [Math.min(r, 0.999), g, b, 1] as const } : {}),
+            ...(respray.finish !== null && respray.finish !== undefined ? { paintMaterialId: respray.finish } : {}),
+          }
+        }
         if (hero && !hero.restBox) {
           const primaryMeta = rawLooks?.[0]
           if (primaryMeta) {

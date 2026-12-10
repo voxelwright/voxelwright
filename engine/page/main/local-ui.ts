@@ -320,7 +320,7 @@ export interface LocalRealmUiDeps {
   readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getHeroMeshMod: () => typeof import('../hero-mesh.ts') | null
   readonly getNeighborhood: () => Neighborhood | null
-  readonly decodeKept: (file: string, m: Kept, paint?: number, matte?: boolean) => Promise<Omit<Making, 'low'>>
+  readonly decodeKept: (file: string, m: Kept, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }) => Promise<Omit<Making, 'low'>>
   readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
@@ -1339,13 +1339,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    loadFleetCar: async (id, paint, matte) => {
+    loadFleetCar: async (id, paint, matte, respray) => {
       // A mesh car (#584) comes from the release's cars folder (via cars.pack when packed, #1112), beside its mesh files; the page's copy is its voxel look.
       const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
       const url = releaseCars ? new URL(`${id}.json`, releaseCars) : new URL(`../valet/${id}.json`, import.meta.url)
       const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      return decodeKept(url.href, await response.json() as Kept, paint, matte)
+      return decodeKept(url.href, await response.json() as Kept, paint, matte, respray)
     },
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }

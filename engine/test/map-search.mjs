@@ -15,6 +15,8 @@ import {
   matchCategoryQuery,
   normalizeQuery,
 } from '../page/map-search.ts'
+import { computeRoute } from '../page/gps.ts'
+import { parseMap } from '../page/nav-data.ts'
 
 // Build real SF places payload from committed open-data catalog
 const built = buildPlaces()
@@ -184,6 +186,46 @@ assert.equal(clustered.items[0].count, 3)
 assert.equal(clustered.items[0].lead.poi.id, 'a')
 assert.equal(clustered.items[1].kind, 'single')
 assert.equal(clustered.items[1].lead.poi.id, 'far')
+
+// Verify parseMap promotes legacy 'MARKET ST' edges to Market Street tier=3 (yellow) and computes mainComp so
+// computeRoute does not get trapped snapping to a disconnected 1-edge island (#930).
+{
+  const nNodes = 5, nEdges = 3
+  const namesBuf = Buffer.from('Main St\0MARKET ST', 'utf8')
+  const namesPad = (namesBuf.length + 3) & ~3
+  const headerSize = 64
+  const total = headerSize + 4 + nNodes * 4 + nEdges * 8 + namesPad
+  const buf = new ArrayBuffer(total)
+  const dv = new DataView(buf)
+  dv.setInt32(0, 0x3150414d, true)
+  dv.setInt32(4, 1, true)
+  dv.setInt32(8, 0, true); dv.setInt32(12, 0, true)
+  dv.setInt32(16, 10000, true); dv.setInt32(20, 10000, true)
+  dv.setInt32(24, 1, true); dv.setInt32(28, 1, true)
+  dv.setUint32(32, nNodes, true); dv.setUint32(36, nEdges, true)
+  dv.setUint32(44, namesBuf.length, true)
+  let off = 64 + 4
+  const q = (m) => Math.round((m / 1000) * 65535)
+  // nodes 0, 1, 2 form main connected road; nodes 3, 4 form an isolated 150 m MARKET ST island nearby
+  for (const [x, z] of [[100, 100], [300, 100], [500, 100], [300, 110], [450, 110]]) {
+    dv.setUint16(off, q(x), true); dv.setUint16(off + 2, q(z), true); off += 4
+  }
+  dv.setUint16(off, 0, true); dv.setUint16(off + 2, 1, true); dv.setUint16(off + 4, 0, true); dv.setUint8(off + 6, 3 | (2 << 2)); off += 8
+  dv.setUint16(off, 1, true); dv.setUint16(off + 2, 2, true); dv.setUint16(off + 4, 0, true); dv.setUint8(off + 6, 3 | (2 << 2)); off += 8
+  dv.setUint16(off, 3, true); dv.setUint16(off + 2, 4, true); dv.setUint16(off + 4, 1, true); dv.setUint8(off + 6, 3 | (1 << 2)); off += 8
+  new Uint8Array(buf, off, namesBuf.length).set(namesBuf)
+  const parsed = parseMap(buf, 'Test')
+  assert.ok(parsed)
+  assert.equal(parsed.names[1], 'Market Street', 'legacy MARKET ST normalized to Market Street')
+  assert.equal((parsed.edgeFlags[2] >> 2) & 3, 3, 'legacy MARKET ST promoted to yellow tier 3')
+  // Clicking right on the disconnected island from main road snaps to Main St in mainComp instead of failing with routed=false
+  const r = computeRoute(parsed, 100, 100, 305, 110)
+  assert.equal(r.routed, true, 'computeRoute skips disconnected island and routes via main connected component')
+  // Two points sharing the same smaller road component route directly on that component without detouring
+  const rLocal = computeRoute(parsed, 305, 110, 445, 110)
+  assert.equal(rLocal.routed, true, 'computeRoute routes within smaller component when both endpoints share it')
+  assert.ok(rLocal.totalM < 160, `same-component route stays direct (got ${rLocal.totalM})`)
+}
 
 console.log(
   `PASS map-search: ${idx.pois.length} SF POIs indexed (${barbers.total} barbershops, ${idx.countForCategory('coffee')} coffee, ${idx.countForCategory('hospitals')} hospitals, ${idx.countForCategory('parks')} parks, ${idx.countForCategory('gas')} gas stations)`,

@@ -39,7 +39,7 @@ export interface SummonOptions {
   /** Optional citywide OSM street ways lookup (bay.ts `names`) for all 155 squares of San Francisco. */
   ways?(at: readonly [number, number], radius: number): Promise<{ ways: { line: readonly (readonly [number, number])[] }[] }[]>
   /** Loads the requested street or courier model with its original handling and cabin; `paint` is a kind whose colour its paint takes, and a `matte` one does not shine. */
-  loadFleetCar(model: keyof typeof fleetModels, paint?: number, matte?: boolean): Promise<Omit<Making, 'low'>>
+  loadFleetCar(model: keyof typeof fleetModels, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>>
   /** Off-thread sculpt and smooth face bake for the coupe and kart. */
   bakeCar?(model: 'coupe' | 'kart', paint: number): Promise<BakedCar>
   /** Optional hook called once when the sculpted sports coupe data is pre-warmed (lets caller register or pre-build smooth faces off-thread). */
@@ -278,8 +278,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     return null
   }
 
-  const buildCar = async (model: CarModel, paint: number): Promise<Omit<Making, 'low'>> => {
-    if (model !== 'coupe' && model !== 'kart') return opts.loadFleetCar(model, paint)
+  const buildCar = async (model: CarModel, paint: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
+    if (model !== 'coupe' && model !== 'kart') return opts.loadFleetCar(model, paint, matte, respray)
     const baked = await opts.bakeCar?.(model, paint).catch(() => null)
     const { cells, size } = baked ?? (model === 'kart' ? sculptKart({ paint }) : sculptCoupe({ ...GT_COUPE, paint }))
     const body = baked ? { kinds: baked.coarseKinds, size: baked.coarseSize } : coarser(cells, size, 4)
@@ -311,8 +311,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   /** A car's data in its own paint, or in a garage's respray (a fresh build: a respray is not kept in the cache). */
   const dataOf = (car: Remade): Promise<Omit<Making, 'low'>> => {
     const r = car.respray
-    if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED)) : loadCar(car)
-    return r ? opts.loadFleetCar(car.model, r.colour !== null ? r.colour << 8 : car.coat, r.matte) : opts.loadFleetCar(car.model, car.coat)
+    if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED), r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : loadCar(car)
+    return r ? opts.loadFleetCar(car.model, r.colour !== null ? r.colour << 8 : car.coat, r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : opts.loadFleetCar(car.model, car.coat)
   }
   const SKY = 3000
   const WEIGHS = [0, 1.6, 2.6, 1.0, 1.6, 1.0, 2.2, 2.4, 1.9, 1.6, 0.6, 2.4, 7.8, 0.15, 1.6, 1.9]

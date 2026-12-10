@@ -3635,17 +3635,21 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           if (d < best) { best = d; hit = pp.place }
         }
         hoveredPlace = hit
-        wmStage.style.cursor = hit ? 'pointer' : ''
         if (hit) {
+          wmStage.style.cursor = 'pointer'
           hoveredText = entrySession ? hit.name : `${hit.name} · Click to route`
         } else {
           const g = unprojectToGround(buildWmCamera(), px, py, r.width, r.height)
           if (g && g[0] >= map.x0 && g[0] <= map.x0 + map.spanX && g[1] >= map.z0 && g[1] <= map.z0 + map.spanZ) {
-            const snap = snapToRoad(map, g[0], g[1], 90)
+            const snap = entrySession
+              ? snapToRoad(map, g[0], g[1], 90)
+              : (snapToRoad(map, g[0], g[1], 90, true) ?? snapToRoad(map, g[0], g[1], 90))
+            wmStage.style.cursor = snap || !entrySession ? 'pointer' : ''
             hoveredText = snap?.street
               ? (entrySession ? snap.street : `${snap.street} · Click to set waypoint`)
               : (entrySession ? '' : describeSpot(map, g[0], g[1]))
           } else {
+            wmStage.style.cursor = ''
             hoveredText = ''
           }
         }

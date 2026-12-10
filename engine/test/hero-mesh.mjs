@@ -8,7 +8,9 @@ import { inflateRawSync } from 'node:zlib'
 import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { controlsOf, exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { createHeroFaceCoverer, heroFaceCovered, heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
+import { createHeroFaceCoverer, heroFaceCovered, heroPaintFinish, vehicleHero, mechanicalOwnership } from '../page/hero-vehicle.ts'
+import { coatOf } from '../page/paint.ts'
+import { createStreetAndKept } from '../page/main/street-kept.ts'
 import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
@@ -2811,4 +2813,73 @@ test('heroWindscreenFrit measures each car\'s own raked windscreen without clipp
   const tdv = new DataView(tinyPacked.buffer, tinyPacked.byteOffset, tinyPacked.byteLength)
   const tinyMesh = { vertices: new Uint8Array(tinyPacked.buffer, tinyPacked.byteOffset + 32 + 16, tdv.getUint32(8, true) * 20) }
   assert.equal(heroWindscreenFrit(tinyMesh, size, false, false), null, 'tiny synthetic glass quad skips windscreen frit')
+})
+
+test('decodeKept applies exact custom pink tint + brushed/OEM paintMaterialId instead of clearing POLISHED_BIT to white (#930)', async () => {
+  const prevLocation = globalThis.location
+  globalThis.location = { href: 'http://localhost/', hostname: 'localhost' }
+  try {
+    const hvMod = await import('../page/hero-vehicle.ts')
+    const { decodeKept } = createStreetAndKept({
+      query: new URLSearchParams('boards=0'),
+      far: null,
+      me: {},
+      getHeroVehicleMod: () => hvMod,
+      setHeroVehicleMod: () => {},
+    })
+    // RLE single run of 8 cells with paint role + red factory palette entry + POLISHED_BIT (128)
+    const kept = {
+      size: [2, 2, 2],
+      body: {
+        palette: [0, (20 << 8) | 12 | 128],
+        roles: ['air', 'paint'],
+        runs: Buffer.from([8, 1]).toString('base64'),
+      },
+      heroMesh: { url: 'abc.hms', sha256: 'abc', bytes: 100 },
+      heroCharts: [{ part: 0, chart: 0, bounds: [0, 0, 1, 1] }],
+      motor: { type: 'car', front: [0, 0, -1], power: 1, grip: 1 },
+    }
+    const pink = coatOf({ colour: '#ff69b4', finish: 3 })
+    const painted = await decodeKept('http://localhost/cars/suv.json', kept, pink.colour << 8, pink.matte, { hex: pink.hex, finish: pink.finish })
+    assert.ok(painted.hero, 'hero payload exists for mesh car')
+    assert.equal(painted.hero.paintMaterialId, 3, 'Brushed finish sets paintMaterialId 3')
+    assert.ok(painted.hero.tint && painted.hero.tint[0] > 0.9 && painted.hero.tint[1] < 0.25 && painted.hero.tint[2] > 0.4,
+      `pink brushed keeps pink tint rather than falling back to white (got ${JSON.stringify(painted.hero.tint)})`)
+
+    // Factory colour + Satin (finish 2, matte=true) with undefined paint keeps factory appearance + livery intact while overriding finish
+    const factorySatin = coatOf({ colour: '', finish: 2 })
+    const keptWhite = await decodeKept('http://localhost/cars/suv.json', kept, undefined, factorySatin.matte, { hex: factorySatin.hex, finish: factorySatin.finish })
+    assert.equal(keptWhite.hero.paintMaterialId, 2, 'finish-only sets paintMaterialId 2')
+    assert.equal(keptWhite.hero.tint, undefined, 'finish-only with Factory colour preserves default hero tint without reading voxel palette override')
+
+    // Coated factory colour + Satin (finish 2, matte=true) preserves coat palette colour instead of stripping POLISHED_BIT
+    const satined = await decodeKept('http://localhost/cars/suv.json', kept, 20 << 8, factorySatin.matte, { hex: factorySatin.hex, finish: factorySatin.finish })
+    assert.equal(satined.hero.paintMaterialId, 2, 'Satin finish sets paintMaterialId 2')
+    assert.ok(satined.hero.tint && satined.hero.tint[0] > satined.hero.tint[1] * 2, 'factory red stays red when matte/satin')
+
+    // Distinct material IDs for every OEM finish (Metallic=0, Pearl=1, Satin=2, Brushed=3, Gloss=4)
+    for (const id of [0, 1, 2, 3, 4]) {
+      const c = coatOf({ colour: '#2266cc', finish: id })
+      const out = await decodeKept('http://localhost/cars/suv.json', kept, c.colour << 8, c.matte, { hex: c.hex, finish: c.finish })
+      assert.equal(out.hero.paintMaterialId, id, `finish ${id} sets paintMaterialId=${id}`)
+    }
+
+    // Valet-summoned mesh car ('color' in car -> buildCar) forwards matte + respray { hex, finish } to loadFleetCar (#930).
+    let fleetArgs = null
+    const valSummon = createCarSummon({
+      land: { ground_at: () => 400, feet_at: () => 400, top_at: () => 7, world_kind: () => 0 },
+      alive: { vanish() {}, spawn: async () => 1, mount() {}, place() {}, where: () => ({ at: [0, 0, 0], front: [0, 0, -1], yaw: 0 }) },
+      hud: { notice() {} },
+      origin: () => ({ x: 1000, z: 2000, yaw: 0 }),
+      street: () => null,
+      loadFleetCar: async (model, paint, matte, respray) => {
+        fleetArgs = { model, paint, matte, respray }
+        return painted
+      },
+    })
+    await valSummon.remake({ model: 'suv', color: 'Red', respray: coatOf({ colour: '#ff69b4', finish: 3 }) }, { x: 1000, y: 400, z: 2000, yaw: 0 })
+    assert.deepEqual(fleetArgs, { model: 'suv', paint: 12 | (coatOf({ colour: '#ff69b4', finish: 3 }).colour << 8), matte: true, respray: { hex: '#ff69b4', finish: 3 } })
+  } finally {
+    globalThis.location = prevLocation
+  }
 })

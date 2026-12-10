@@ -3356,8 +3356,8 @@ pub fn far_box(blocks: &Blocks, loose: &[bool]) -> Option<([i32; 3], [i32; 3])> 
 }
 
 /// Takes out of `part` (the world's cells in the box `far_box` gave) every built cell of a loose block, as pieces
-/// and dust (see `release`). Leaves stay: in blocks a crown that brushes a wall is cut off by it, and trees are the
-/// narrow box's business.
+/// and dust (see `release`). Struck unheld tree crowns (`LEAVES` inside a loose, scar-reached coarse block) are
+/// also released/dusted so tall/wide severed trees never leave floating leaves behind (#930).
 pub fn release_far(part: &mut Region, blocks: &Blocks, loose: &[bool], still: impl FnMut([i32; 3]) -> bool) -> (Vec<Loose>, Vec<Run>) {
     let (pieces, dust, _) = release_far_waves(part, blocks, loose, false, false, still);
     (pieces, dust)
@@ -3397,7 +3397,7 @@ pub fn release_far_waves(
             for x in 0..nx {
                 let i = row_off + x;
                 let k = part.cells[i];
-                if k == 0 || is_ground(k) || material(k) == LEAVES {
+                if k == 0 || is_ground(k) {
                     continue;
                 }
                 let wx = part.low[0] + x as i32;

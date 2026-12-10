@@ -1844,6 +1844,7 @@ export function realmControls(page: RealmPage) {
           </div>
           <div class="part acts" role="group" aria-label="Actions">
             <div class="foot">
+              ${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report a bug</button>' : ''}
               <button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
               ${page.recovery ? '<button class="vx-button esc-unstuck" type="button" hidden>Unstuck</button>' : ''}
               <button class="vx-button vx-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="vx-hold-fill" aria-hidden="true"></span><span class="reset-lbl">Hold to reset world</span></button>
@@ -2526,7 +2527,7 @@ export function realmControls(page: RealmPage) {
   root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.servers))
   root.querySelector('button.ai')?.addEventListener('click', () => closeAndRun(page.ai))
   root.querySelector('button.radio')?.addEventListener('click', () => closeAndRun(page.radio))
-  root.querySelector('button.report')?.addEventListener('click', () => closeAndRun(page.report))
+  root.querySelectorAll<HTMLButtonElement>('button.report').forEach((btn) => btn.addEventListener('click', () => closeAndRun(page.report)))
   root.querySelector('button.controls')?.addEventListener('click', () => closeAndRun(page.driveControls))
   const installBtn = root.querySelector<HTMLButtonElement>('button.install')
   if (installBtn && page.install) {

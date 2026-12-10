@@ -49,8 +49,9 @@ export interface RouteProgress {
 }
 
 /** Snaps world metres (x, z) to the nearest road segment using the spatial bucket grid. */
-export function snapToRoad(map: MapData, x: number, z: number, maxRadiusM = 600): RoadSnap | null {
-  const { roadGrid: g, nodes, edgeA, edgeB, edgeName, names } = map
+export function snapToRoad(map: MapData, x: number, z: number, maxRadiusM = 600, connectedOnly = false): RoadSnap | null {
+  const { roadGrid: g, nodes, edgeA, edgeB, edgeName, names, nodeComp, mainComp } = map
+  const filterComp = connectedOnly && nodeComp && mainComp !== undefined && mainComp >= 0
   const cx = Math.floor(x / g.cell) - g.gx0
   const cz = Math.floor(z / g.cell) - g.gz0
   const maxRing = Math.ceil(maxRadiusM / g.cell)
@@ -69,6 +70,7 @@ export function snapToRoad(map: MapData, x: number, z: number, maxRadiusM = 600)
         for (let i = lo; i < hi; i++) {
           const ei = g.list[i]
           const a = edgeA[ei], b = edgeB[ei]
+          if (filterComp && nodeComp[a] !== mainComp) continue
           const ax = nodes[a * 2], az = nodes[a * 2 + 1], dx = nodes[b * 2] - ax, dz = nodes[b * 2 + 1] - az
           const l2 = dx * dx + dz * dz
           const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2)) : 0
@@ -139,9 +141,12 @@ export function computeRoute(map: MapData, sx: number, sz: number, dx: number, d
   }
   if (map.nEdges === 0 || Math.hypot(dx - sx, dz - sz) < 12) return straight()
 
-  const sSnap = snapToRoad(map, sx, sz, 700)
-  const gSnap = snapToRoad(map, dx, dz, 700)
-  if (!sSnap || !gSnap) return straight()
+  const rawS = snapToRoad(map, sx, sz, 700)
+  const rawG = snapToRoad(map, dx, dz, 700)
+  if (!rawS || !rawG) return straight()
+  const sameComp = !map.nodeComp || map.nodeComp[map.edgeA[rawS.edge]] === map.nodeComp[map.edgeA[rawG.edge]]
+  const sSnap = sameComp ? rawS : (snapToRoad(map, sx, sz, 700, true) ?? rawS)
+  const gSnap = sameComp ? rawG : (snapToRoad(map, dx, dz, 700, true) ?? rawG)
 
   // Same edge shortcut!
   if (sSnap.edge === gSnap.edge) {
