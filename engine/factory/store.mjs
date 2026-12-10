@@ -50,6 +50,7 @@ export function openStore(dir = DEFAULT_DATA) {
     uploads: join(root, 'uploads'),
     workflows: join(root, 'workflows'),
     garage: join(root, 'garage'),
+    wheels: join(root, 'wheels'),
     brands: join(root, 'brands'),
   }
   for (const p of Object.values(d)) mkdirSync(p, { recursive: true })

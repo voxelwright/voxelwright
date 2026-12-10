@@ -270,6 +270,7 @@ const HEROES = {
     // 275/40R20 (BMW's spec); its side reference reads .333 (sf/gates/tyres.mjs), the front tyre .334. Both fit the
     // split's arches (+3.8%, wheel-fit.mjs). Offsets nominal.
     wheels: {
+      wheelId: 'richter_k3',
       front: { tyre: '245/45R20', kind: 'performance', rim: 'split-5', finish: 'machined-silver', offset: 27 },
       rear: { tyre: '275/40R20', kind: 'performance', rim: 'split-5', finish: 'machined-silver', offset: 43 },
       caliper: [0.05, 0.20, 0.58], cap: [0.58, 0.12, 0.16],
@@ -334,6 +335,7 @@ const HEROES = {
     // the arches clear them (wheel-fit.mjs patrol). Offsets nominal. (The photos/ were Mustang GTs, the wrong car; an
     // earlier pass took their 255/40R19 and 275/40R19, which are not this car's.)
     wheels: {
+      wheelId: 'caliber_hawk',
       front: { tyre: '285/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 23 },
       rear: { tyre: '305/30R20', kind: 'performance', rim: 'split-5', finish: 'satin-black', offset: 43 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
@@ -404,6 +406,7 @@ const HEROES = {
     // Real car: Porsche 911 Turbo S (992) on 255/35ZR20 and 315/30ZR21. Both are worn as they are: the rear
     // clears its arch by 10.1 mm though it is 7.9% taller than the split's wheel (wheel-fit.mjs).
     wheels: {
+      wheelId: 'steiner_990',
       front: { tyre: '255/35R20', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 50 },
       rear: { tyre: '315/30R21', kind: 'performance', rim: 'split-5', finish: 'graphite', offset: 54 },
       caliper: [0.85, 0.66, 0.05], cap: [0.03, 0.031, 0.034],
@@ -463,6 +466,7 @@ const HEROES = {
     // Real car: Toyota Prius Limited (2023) on 195/50R19 all-season tyres, 6.8% taller than the split's wheel and clearing
     // its arches by 13.6 and 20.8 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
+      wheelId: 'kensho_pious',
       front: { tyre: '195/50R19', kind: 'all-season', rim: 'split-5', finish: 'machined-silver', offset: 40 },
       caliper: [0.20, 0.21, 0.22], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota Prius Limited (2023, XW60)', front: '195/50R19', rear: '195/50R19', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/Prius/2023/Limited (also mavis.com 2023 Limited; the 19 in wheel is the Limited, the photo-front-3q car)' },
@@ -521,6 +525,7 @@ const HEROES = {
     // Real car: Toyota RAV4 Hybrid XSE (2019-) on 225/60R18 all-season tyres, 5.2% taller than the split's wheel and clearing
     // its arches by 41 mm or more, so worn as they are (wheel-fit.mjs).
     wheels: {
+      wheelId: 'kensho_rove',
       front: { tyre: '225/60R18', kind: 'all-season', rim: 'split-5', finish: 'gloss-black', offset: 35 },
       caliper: [0.05, 0.05, 0.055], cap: [0.03, 0.031, 0.034],
       oem: { car: 'Toyota RAV4 Hybrid XSE (XA50, 2019-)', front: '225/60R18', rear: '225/60R18', source: 'https://www.goodyear.com/en-us/vehicles/Toyota/RAV4/2019/Hybrid-XSE (the two-tone roof and 18 in multi-spoke alloys of photo-front-3q; the XLE is on 225/65R17, so the old XLE label was wrong)' },
@@ -573,6 +578,7 @@ const HEROES = {
     // Real car: Tesla Cybertruck Foundation Series on 285/65R20 all-terrain tyres, 10.9% taller than the split's
     // wheel and clearing its arches by 34 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
+      wheelId: 'marconi_polygon',
       front: { tyre: '285/65R20', kind: 'all-terrain', rim: 'aero-6', finish: 'satin-black', offset: 40 },
       caliper: [0.10, 0.10, 0.11], cap: [0.030, 0.031, 0.034],
       oem: { car: 'Tesla Cybertruck Foundation Series', front: '285/65R20', rear: '285/65R20', source: 'https://www.tesla.cn/ownersmanual/cybertruck/en_ae/GUID-9284C9F2-A2F2-4604-83BF-6599F47766B7.html (20x9.0J ET58.5 all variants; 285/65R20 per shop.teslarati.com wheel and tyre guide)' },
@@ -623,6 +629,7 @@ const HEROES = {
     // Real car: Lamborghini Diablo SV (1998) on 245/40ZR17 and 335/35ZR17, 5.8% and 9.5% taller than the split's
     // wheels, clearing the arches by 11.4 and 21.8 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
+      wheelId: 'toro_furia',
       front: { tyre: '245/40R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 30 },
       rear: { tyre: '335/35R17', kind: 'performance', rim: 'star-5', finish: 'black', offset: 45 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],
@@ -672,6 +679,7 @@ const HEROES = {
     // Real car: Aston Martin Vantage (2019-) on 255/40ZR20 and 295/35ZR20, 4.8% and 5.2% taller than the split's
     // wheels, clearing the arches by 19.9 and 23.6 mm, so worn as they are (wheel-fit.mjs).
     wheels: {
+      wheelId: 'adler_v8',
       front: { tyre: '255/40R20', kind: 'performance', rim: 'split-5', finish: 'black', offset: 41 },
       rear: { tyre: '295/35R20', kind: 'performance', rim: 'split-5', finish: 'black', offset: 61 },
       caliper: [0.66, 0.07, 0.05], cap: [0.030, 0.031, 0.034],

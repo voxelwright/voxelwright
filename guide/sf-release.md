@@ -49,7 +49,7 @@ There are two pointers:
 
 The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/manifest.json` keeps a copy of each manifest that has been pinned. The tiles are never in git.
 
-`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or copied there before it can ship. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
+`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged, copied, or restored there with `node deploy/data.mjs fetch` before it can build, restock, or ship. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
 
 ## The manifest
 
@@ -232,6 +232,7 @@ During page startup (`engine/page/main.ts`, `engine/page/march.ts`, `engine/page
 | `<out>/bay/places.json` | JSON (served Brotli-compressed via `worker.mjs`) | `page/neighborhood.ts`: street-snapped storefronts (with configurable parody brands from `sf/brands.json`) and civic plazas (`sf/plazas.json`). Written by `sf/places.mjs`. |
 | `<out>/bay/heroes.json` | JSON | Landmarks made by rule in the core (`engine/core/src/heroes.rs`, sharing 10 cm Victorian moldings, dentil cornices, stained transoms, and 3D window interiors with ordinary SF residential facades via `engine/core/src/arch.rs`; `engine/page/march.ts` preserves painted `PLASTER` trim hues in `AUTOTILE` and renders overlapping shingle courses on `ROOFING`). |
 | `<out>/sf/husk/<id>.bin`, `<id>.phone.bin` | `HSK1` multi-LOD vehicle packs (`engine/sf/husk-pack.mjs`, `engine/sf/husk-read.mjs`) | Copied by `engine/sf/build.mjs --husk <file>` / `--husk-dir <dir>` on both `--fast` and release builds and listed in `#realm` (`LOCAL.husk`) so `huskStreetModels()` enables shipped models automatically per variant without 404s. `inspectHuskPackFile` checks HSK1 framing, phone L0 omission, the 30 MB phone GPU budget (including optional `material` maps), and Cloudflare's 25 MiB static asset cap on release builds. |
+| `<out>/sf/wheels/<id>.bin` | `WHL1` 3-LOD reusable wheel packs (`engine/sf/wheel-pack.mjs`, `engine/page/wheel-pack.ts`, #1094) | Copied by `engine/sf/build.mjs` from `engine/page/wheels/` plus optional `--wheel <file>` / `--wheels-dir <dir>` flags and listed in `#realm` (`realm.wheels`). `inspectWheelPackFile` enforces strictly in-game wheel IDs, outward CCW winding, zero degenerates, zero mixed-finish-kind triangles, and LOD1/LOD2 budgets. |
 
 ## How a release stays fixed
 

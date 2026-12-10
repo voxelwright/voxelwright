@@ -19,18 +19,20 @@
 // for meshoptimizer and MikkTSpace (npm packages of engine/, installed by `npm --prefix engine ci`).
 // Times: {out}/times.json keeps each node's last milliseconds across runs, so a run split into groups still sums.
 import { spawnSync } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { assertValidWheelId, isValidWheelId } from '../../page/wheel-pack.ts'
 
 export const HERE = dirname(fileURLToPath(import.meta.url))
 export const LIST = join(HERE, 'nodes.json')
 export const loadList = (path = LIST) => JSON.parse(readFileSync(path, 'utf8'))
 
 const camel = (flag) => flag.replace(/-(\w)/g, (_, c) => c.toUpperCase())
-const DERIVED = ['work', 'gates', 'here']
+const DERIVED = ['work', 'gates', 'here', 'wheelId']
 export const ROUTES = ['uncut', 'twomesh']
 /** The nodes a route runs, in order: a node with no `routes` runs on both. */
 export const routeNodes = (list, route) => (list.nodes ?? []).filter((n) => !n.routes || n.routes.includes(route))
@@ -137,7 +139,22 @@ export function resolveNode(base, vals, tools) {
   }
 }
 
-const mtime = (p) => { try { return statSync(p).mtimeMs } catch { return null } }
+const mtime = (p) => {
+  try {
+    const st = statSync(p)
+    if (!st.isDirectory()) return st.mtimeMs
+    let newest = st.mtimeMs
+    for (const name of readdirSync(p)) {
+      try {
+        const f = statSync(join(p, name))
+        if (f.mtimeMs > newest) newest = f.mtimeMs
+      } catch { /* ignore disappearing entry */ }
+    }
+    return newest
+  } catch {
+    return null
+  }
+}
 
 /** Why a node must run, or null when every output is newer than everything it reads. */
 export function staleBecause(r, extra = []) {
@@ -166,7 +183,8 @@ const OPTIONS = {
   'sheet-mesh-views': { type: 'string', description: 'optional: the views the glassless mesh was made from' },
   'key-views': { type: 'string', description: 'the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node, required on the uncut route' },
   'key-mesh-views': { type: 'string', description: 'with --key-views: the views the body was made from (uncut: --views when not given)' },
-  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png is read; no stage reads it): turns on the lampshape node, the tail-lamp shape row of the gate' },
+  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node and bespoke wheelpack generator' },
+  'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
@@ -201,7 +219,25 @@ function main() {
   const reduce = o.reduce ?? 'fast'
   const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
   if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
-  const vals = { out, work, gates, here: HERE, lengthMm, reduce, route }
+  const GENERIC_OUT = new Set(['out', 'output', 'dist', 'build', 'car', 'work'])
+  const toSlug = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 64)
+  let wheelId
+  if (o['wheel-id']) {
+    wheelId = assertValidWheelId(toSlug(o['wheel-id']))
+  } else if (process.env.VW_WHEEL_ID) {
+    const envSlug = toSlug(process.env.VW_WHEEL_ID)
+    wheelId = isValidWheelId(envSlug) ? envSlug : `wheel_${createHash('sha256').update(out).digest('hex').slice(0, 8)}`
+  } else {
+    const baseSlug = toSlug(basename(out))
+    const parentSlug = toSlug(basename(dirname(out)))
+    const candidate = !GENERIC_OUT.has(baseSlug) && isValidWheelId(baseSlug)
+      ? baseSlug
+      : (!GENERIC_OUT.has(parentSlug) && isValidWheelId(parentSlug)
+        ? parentSlug
+        : `wheel_${createHash('sha256').update(out).digest('hex').slice(0, 8)}`)
+    wheelId = candidate
+  }
+  const vals = { out, work, gates, here: HERE, lengthMm, reduce, route, wheelId }
   for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views', 'key-views', 'key-mesh-views', 'ref-views']) {
     if (!o[k]) continue
     const p = resolve(o[k])

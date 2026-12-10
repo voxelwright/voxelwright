@@ -51,7 +51,7 @@ export interface HuskLamps { head: ([number, number, number] | null)[] | null; t
 export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: number | string; zoneName?: string }[] }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
 export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][] }[] }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
 /** From this level the cabin is gone, the flat normal map is bound and panes draw as opaque dark parts. */
 export const HUSK_FLAT_FROM = 2
 
@@ -558,6 +558,7 @@ export function huskWheelVehicle(header: HuskHeader, pos: readonly [number, numb
   return {
     id: HUSK_VEHICLE_ID, pos, rot, size: [L, 20, W], low: [0, 0, 0], bornLow: [0, 0, 0], bornCom: [L / 2, 0, W / 2],
     front: 0, steerLimit: 0.55, topSpeed: 0, hasFine: true, fwdSpeed: 0,
+    ...(header.wheelId ? { look: { wheelId: header.wheelId } } : {}),
     feet: ws.map((w) => ({ at: [w.x + L / 2, w.y, w.z + W / 2] as [number, number, number], reach: 6, steers: w.front, drives: !w.front })),
     profile: { feet: ws.map((w) => ({ centerLat: w.z + W / 2, restHubY: w.y, minY: 0, maxBump: 0.85, radius: w.r, width: w.width })) },
   }
@@ -1319,7 +1320,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         const now = performance.now()
         wheels.step(lastStep ? Math.min(0.1, (now - lastStep) / 1000) : 1 / 60, [vehicle], groundUnder)
         lastStep = now
-        wheels.light(input.sun, 1, 1)
+        wheels.light(input.sun, 1, 1, input.sunColour, input.ambient)
       }
       drawWheels = wheels.prepare(input.target, v, input.temporal, input.main)
     }

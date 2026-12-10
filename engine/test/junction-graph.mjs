@@ -48,7 +48,7 @@ if (fallback && !process.argv.includes('--alloc-probe')) console.log(`junction-g
 const graphs = pilot ? join(ROOT, 'engine/sf/pilot-graph') : wholeCity
 if (!existsSync(graphs)) {
   console.error(`junction-graph: no street graphs at ${graphs}.
-  Stage the pinned SF release (engine/sf/release.md) or point VW_SF_GRAPHS at a folder of <square>.json graphs.
+  Run 'node deploy/data.mjs fetch' to restore the pinned SF release, stage it (engine/sf/release.md), or point VW_SF_GRAPHS at a folder of <square>.json graphs.
   --pilot runs on the six pilot squares, which does not prove whole-city timing.`)
   process.exit(1)
 }
