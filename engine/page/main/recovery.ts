@@ -96,6 +96,8 @@ interface Job {
   seated: ReturnType<Living['where']> | null
   at: ReadonlyArray<number> | undefined
   yaw: number
+  /** Wheel offsets for a car facing the given heading. */
+  wheelsFor(heading: number): Column[] | undefined
   body: Footprint
   ground: RecoveryGround
   footGround: RecoveryGround
@@ -342,15 +344,19 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     const from = origin ?? { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M }
     const car = (reason === 'unstuck' || reason === 'shore') && drive(initialRide) && seated ? initialRide : null
     const yaw = seated ? Math.atan2(seated.front[0], -seated.front[2]) : feet?.yaw ?? pose.yaw
-    const rotation = car ? headingQuat(car.motor.front, yaw - Math.PI / 2) : null
     const comX = seated?.com?.[0] ?? (car?.size[0] ?? 0) / 2
     const comZ = seated?.com?.[2] ?? (car?.size[2] ?? 0) / 2
-    const sin = rotation ? 2 * rotation[1] * rotation[3] : 0
-    const cos = rotation ? 1 - 2 * rotation[1] ** 2 : 1
-    const wheels = car?.motor.feet.map(({ at }) => {
-      const x = at[0] - comX, z = at[2] - comZ
-      return { x: x * cos + z * sin, z: z * cos - x * sin }
-    })
+    /** Where each wheel sits relative to the car's center when it faces `heading`. */
+    const wheelsFor = (heading: number) => {
+      if (!car) return undefined
+      const rotation = headingQuat(car.motor.front, heading - Math.PI / 2)
+      const sin = 2 * rotation[1] * rotation[3], cos = 1 - 2 * rotation[1] ** 2
+      return car.motor.feet.map(({ at }) => {
+        const x = at[0] - comX, z = at[2] - comZ
+        return { x: x * cos + z * sin, z: z * cos - x * sin }
+      })
+    }
+    const wheels = wheelsFor(yaw)
     const body: Footprint = car ? {
       // A damaged car's center of mass can shift away from the center of its hull.
       radius: Math.ceil(Math.max(Math.hypot(car.size[0], car.size[2]) * 0.6,
@@ -382,7 +388,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     })
     const ground = groundFor(car)
     job = {
-      reason, from, car, seated, at, yaw, body, ground, footGround: car ? groundFor(null) : ground,
+      reason, from, car, seated, at, yaw, wheelsFor, body, ground, footGround: car ? groundFor(null) : ground,
       choice: null, confirmed: null, attempt: 0, deferred: null, releaseInput: null, releaseGround: null,
     }
     go('fading')
@@ -465,7 +471,12 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     // Arrive facing open ground. The heading the player had can point at a wall, or at the water they just left.
     // A landing on a deck or in a tunnel keeps its heading: the street-level ground query cannot judge it.
     const body = moving ? move.body : ON_FOOT_LANDING
-    const yaw = move.choice!.level === undefined ? openHeading(moving ? move.ground : move.footGround, move.confirmed!, move.yaw, body, BAY_ON) : move.yaw
+    let yaw = move.yaw
+    if (move.choice!.level === undefined) {
+      const open = openHeading(moving ? move.ground : move.footGround, move.confirmed!, yaw, body, BAY_ON)
+      // The landing was confirmed with the wheels at the old heading. Turned, they must still stand on level ground, or the car keeps the old heading.
+      if (open === yaw || !moving || landingAt(move.ground, x, z, { ...body, wheels: move.wheelsFor(open) }, BAY_ON)) yaw = open
+    }
     if (moving) {
       // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
       alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))

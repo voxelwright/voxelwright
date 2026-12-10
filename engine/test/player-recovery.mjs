@@ -41,6 +41,29 @@ test('a body facing a wall turns to face open ground, and one already facing ope
   equal(openHeading(flat, land, 1.234, ON_FOOT_LANDING, false), 1.234)
 })
 
+test('a one-cell wall, and a corridor narrower than the body, do not count as open ground', () => {
+  const land = { x: 0, y: 11, z: 0 }
+  // A wall one cell thick at z = -22, between where a coarse ray would sample.
+  const thin = { ...flat, kind: (_x, y, z) => y <= 10 ? 7 : z === -22 ? 7 : 0 }
+  equal(clearAhead(thin, land, 0, ON_FOOT_LANDING, false), 21)
+  // Walls at |x| >= 3 from 1.5 m ahead leave a 5-cell gap, which the 8-cell footprint cannot pass.
+  const gap = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : Math.abs(x) >= 3 && z <= -15 ? 7 : 0 }
+  ok(clearAhead(gap, land, 0, ON_FOOT_LANDING, false) < CLEAR_AHEAD)
+  // A corridor as wide as the body stays open.
+  const wide = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : Math.abs(x) >= 6 && z <= -15 ? 7 : 0 }
+  equal(clearAhead(wide, land, 0, ON_FOOT_LANDING, false), CLEAR_AHEAD)
+})
+
+test('a landing that opens onto clear ground always has a heading that arrival finds', () => {
+  const land = { x: 0, y: 11, z: 0 }
+  // A corridor along yaw 0 that is closed at an angle: only the grid heading straight along it is clear.
+  const corridor = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : Math.abs(x) > 5 && Math.abs(z) > 10 ? 7 : 0 }
+  ok(opensOnto(corridor, land, ON_FOOT_LANDING, false))
+  for (const before of [Math.PI / 16, 0.3, 1, 2.5, -2]) {
+    ok(clearAhead(corridor, land, openHeading(corridor, land, before, ON_FOOT_LANDING, false), ON_FOOT_LANDING, false) >= CLEAR_AHEAD, `from ${before}`)
+  }
+})
+
 test('a car put back on a shore does not face the water it came out of', () => {
   const car = { radius: 34, height: 28, rise: 5 }, bank = room({ waterX: 40 }), land = { x: 0, y: 11, z: 0 }
   const intoWater = Math.PI / 2

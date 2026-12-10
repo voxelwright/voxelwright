@@ -127,16 +127,19 @@ export function findLanding(g: RecoveryGround, center: Column, from: Column, bod
 /** A person or a car arriving somewhere should see this much open ground ahead: 8 m, a short block's width. */
 export const CLEAR_AHEAD = 80
 const HEADINGS = 16
-const RAY_STEP = 5
+/** Picking a heading looks this many times further than the clear distance a landing needs. */
+const SCORE_REACH = 4
+/** One cell, so a wall or a drop a single cell thick cannot fall between two samples. */
+const RAY_STEP = 1
 
 /**
  * How far, in cells and up to `limit`, a body at `land` can go along `yaw` before something stops it: a wall,
  * a step taller than `rise`, water, a drop, or ground that has not loaded. Yaw follows the camera: 0 faces -z.
- * Three rays, the middle one and one at each side of the body, so a gap narrower than the body does not count as open.
+ * Three rays, the middle one and one at each edge of the body (a car's half-width is under 1.2 m whatever its footprint radius), so a gap narrower than the body does not count as open.
  */
 export function clearAhead(g: RecoveryGround, land: Landing, yaw: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
   const dx = Math.sin(yaw), dz = -Math.cos(yaw)
-  const side = Math.min(body.radius / 2, 10)
+  const side = Math.min(body.radius, 12)
   // Wall probes stay inside the body's own height, above the ground, below what a person's head clears.
   const heights = [land.y + 6, land.y + Math.min(body.height, 20) - 4]
   let nearest = limit
@@ -157,11 +160,14 @@ export function clearAhead(g: RecoveryGround, land: Landing, yaw: number, body: 
   return nearest
 }
 
-const turnsFrom = (prefer: number) => Array.from({ length: HEADINGS }, (_, i) => ({ yaw: prefer + (i / HEADINGS) * Math.PI * 2, turn: Math.abs(((i + HEADINGS / 2) % HEADINGS) - HEADINGS / 2) }))
+/** The sixteen headings, a fixed grid from yaw 0 so landing selection and arrival judge the same ones. */
+const HEADING_GRID = Array.from({ length: HEADINGS }, (_, i) => (i / HEADINGS) * Math.PI * 2)
+/** The angle between two headings, 0 to pi. */
+const turnBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
 
 /** Some heading from `land` has `limit` cells of open ground. A landing in a closed alley has none, and a better one may be a few steps away. */
 export function opensOnto(g: RecoveryGround, land: Landing, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): boolean {
-  return turnsFrom(0).some(({ yaw }) => clearAhead(g, land, yaw, body, bay, limit) >= limit)
+  return HEADING_GRID.some((yaw) => clearAhead(g, land, yaw, body, bay, limit) >= limit)
 }
 
 /** The nearest landing that opens onto clear ground, or the nearest landing at all where none does. Not for decks or tunnels, whose floor the street-level ground query cannot judge. */
@@ -171,14 +177,16 @@ export function findOpenLanding(g: RecoveryGround, center: Column, from: Column,
 
 /**
  * The heading to arrive with. A move that arrives already facing open ground keeps `prefer`; otherwise the
- * sixteenth-turn with the most open ground wins, the one nearest `prefer` on a tie. Facing the wall of the alley a hospital
+ * grid heading with the most open ground wins, the one nearest `prefer` on a tie. These are the headings `opensOnto` judges, so a landing it approved has one. Facing the wall of the alley a hospital
  * opens onto, or the Bay a car just left, is never the answer when another way is clear.
  */
 export function openHeading(g: RecoveryGround, land: Landing, prefer: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
   if (clearAhead(g, land, prefer, body, bay, limit) >= limit) return prefer
   let best = prefer, reach = -1, nearest = Infinity
-  for (const { yaw, turn } of turnsFrom(prefer)) {
-    const r = clearAhead(g, land, yaw, body, bay, limit)
+  // Score further out than the limit, so of two headings that are both clear for 8 m the one that runs on wins. A bank
+  // that is open for 8 m along the water's edge and then stops at the water loses to the street that keeps going.
+  for (const yaw of HEADING_GRID) {
+    const r = clearAhead(g, land, yaw, body, bay, limit * SCORE_REACH), turn = turnBetween(yaw, prefer)
     if (r > reach || (r === reach && turn < nearest)) { best = yaw; reach = r; nearest = turn }
   }
   return best
