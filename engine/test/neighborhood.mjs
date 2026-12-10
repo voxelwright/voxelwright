@@ -301,6 +301,7 @@ const device = (() => {
   assert.equal(crate, null, 'the old stand is removed immediately when the door is measured')
   assert.equal(neighborhood.built, false, 'and the neighborhood says so until the shop is built again')
   frameAt(shop.x, shop.z)
+  assert.ok(neighborhood.built, 'built again once the shop is back')
   assert.equal(neighborhood.pushOutFoot((fitted.doorX + nx) * 10, cy + 1, (fitted.doorZ + nz) * 10, 3.5, scratch), null, 'an already-streamed produce stand moves clear of a newly fitted, shifted doorway')
   assert.ok(crate, 'room exists on the opposite side of the doorway')
   fitted = undefined
