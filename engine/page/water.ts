@@ -593,17 +593,19 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       if (!oGroup) return
       const wDepth = waterDepthFor(to)
       const { group: wGroup, hasWorld } = worldFor()
-      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
+      const ax = Math.floor(view.eye[0] / 64) * 64
+      const ay = Math.floor(view.eye[1] / 64) * 64
+      const az = Math.floor(view.eye[2] / 64) * 64
       const sunLength = Math.hypot(sun[0], sun[1], sun[2])
-      f.set([view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf], 0)
-      f.set([view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1]], 4)
-      f.set([view.up[0], view.up[1], view.up[2], time], 8)
-      f.set([view.forward[0], view.forward[1], view.forward[2], day], 12)
-      f.set([sun[0] / sunLength, sun[1] / sunLength, sun[2] / sunLength, col], 16)
-      f.set([low[0] - anchor[0], base - anchor[1], low[1] - anchor[2], to.size[0]], 20)
-      u.set(box, 24)
+      f[0] = view.eye[0] - ax; f[1] = view.eye[1] - ay; f[2] = view.eye[2] - az; f[3] = view.tanHalf
+      f[4] = view.right[0]; f[5] = view.right[1]; f[6] = view.right[2]; f[7] = to.size[0] / to.size[1]
+      f[8] = view.up[0]; f[9] = view.up[1]; f[10] = view.up[2]; f[11] = time
+      f[12] = view.forward[0]; f[13] = view.forward[1]; f[14] = view.forward[2]; f[15] = day
+      f[16] = sun[0] / sunLength; f[17] = sun[1] / sunLength; f[18] = sun[2] / sunLength; f[19] = col
+      f[20] = low[0] - ax; f[21] = base - ay; f[22] = low[1] - az; f[23] = to.size[0]
+      u[24] = box[0]; u[25] = box[1]; u[26] = box[2]; u[27] = box[3]
       // Fallback sky colour (linear HDR by day) when no Marcher is bound.
-      f.set([0.38, 0.56, 0.82, to.size[1]], 28)
+      f[28] = 0.38; f[29] = 0.56; f[30] = 0.82; f[31] = to.size[1]
       u[32] = hasWorld; u[33] = 0; u[34] = 0; u[35] = 0
       device.queue.writeBuffer(uniforms, 0, block)
       const count = box[2] * box[3]
@@ -1125,21 +1127,26 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
         device.queue.writeTexture({ texture: rootTex, origin: [0, 0, sendFrom] }, cells, { offset: sendFrom * slice * 4, bytesPerRow: ROOT[0] * 4, rowsPerImage: ROOT[1] }, [ROOT[0], ROOT[1], sendTo - sendFrom + 1])
         sendFrom = ROOT[2]; sendTo = -1
       }
-      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
+      const ax = Math.floor(view.eye[0] / 64) * 64
+      const ay = Math.floor(view.eye[1] / 64) * 64
+      const az = Math.floor(view.eye[2] / 64) * 64
       const sunLength = Math.hypot(sun[0], sun[1], sun[2]), side = BRICK * col
-      f.set([view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf], 0)
-      f.set([view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1]], 4)
-      f.set([view.up[0], view.up[1], view.up[2], time], 8)
-      f.set([view.forward[0], view.forward[1], view.forward[2], day], 12)
-      f.set([sun[0] / sunLength, sun[1] / sunLength, sun[2] / sunLength, side], 16)
-      f.set([low[0] - anchor[0], by0 * side - anchor[1], low[1] - anchor[2], SDF_REACH * col], 20)
-      f.set([0.38, 0.56, 0.82], 24)
+      f[0] = view.eye[0] - ax; f[1] = view.eye[1] - ay; f[2] = view.eye[2] - az; f[3] = view.tanHalf
+      f[4] = view.right[0]; f[5] = view.right[1]; f[6] = view.right[2]; f[7] = to.size[0] / to.size[1]
+      f[8] = view.up[0]; f[9] = view.up[1]; f[10] = view.up[2]; f[11] = time
+      f[12] = view.forward[0]; f[13] = view.forward[1]; f[14] = view.forward[2]; f[15] = day
+      f[16] = sun[0] / sunLength; f[17] = sun[1] / sunLength; f[18] = sun[2] / sunLength; f[19] = side
+      f[20] = low[0] - ax; f[21] = by0 * side - ay; f[22] = low[1] - az; f[23] = SDF_REACH * col
+      f[24] = 0.38; f[25] = 0.56; f[26] = 0.82
       u[27] = version
-      u.set([ROOT[0], ROOT[1], ROOT[2], frame++], 28)
+      u[28] = ROOT[0]; u[29] = ROOT[1]; u[30] = ROOT[2]; u[31] = frame++
       // Each swell's phase at the corner, in f64 and wrapped a whole turn, so that sin(from the corner + phase) is
       // sin(from the world's own corner) wherever the eye is.
-      const turn = 2 * Math.PI, axis = [0, 2, 2, 0]
-      for (let k = 0; k < 4; k++) f[32 + k] = (((anchor[axis[k]] * SWELLS[k]) % turn) + turn) % turn
+      const turn = 2 * Math.PI
+      f[32] = (((ax * SWELLS[0]) % turn) + turn) % turn
+      f[33] = (((az * SWELLS[1]) % turn) + turn) % turn
+      f[34] = (((az * SWELLS[2]) % turn) + turn) % turn
+      f[35] = (((ax * SWELLS[3]) % turn) + turn) % turn
       device.queue.writeBuffer(uniforms, 0, block)
       // No depth is attached: the world's is read, and a ray stops where the world stands.
       const colour: GPURenderPassColorAttachment = { view: to.color, loadOp: 'load', storeOp: 'store' }

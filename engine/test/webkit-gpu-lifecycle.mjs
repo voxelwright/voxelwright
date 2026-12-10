@@ -499,8 +499,8 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   await new Promise((r) => setTimeout(r, 20))
   check(syncPipes.length === 0, `warmSecondarySteps() performs zero sync pipeline compiles (sync=${syncPipes.length})`)
   check(
-    createdMods.includes('march-vis-depth') && createdMods.includes('march-refl'),
-    `warmSecondarySteps() warms deferred GTAO depth and daytime reflection modules`,
+    !createdMods.includes('march-vis-depth') && createdMods.includes('gtao-prefilter-vis') && createdMods.includes('march-refl'),
+    `warmSecondarySteps() warms vis-direct GTAO (no march-vis-depth) and daytime reflection modules`,
   )
   check(
     !asyncCompute.some((p) => p.label.includes('podium')),
@@ -640,8 +640,16 @@ console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
     `far() + warmSecondary() pass WebKit fragment-target validation (${farPipelines.length} pipelines checked${farInitErr ? `; err=${farInitErr}` : farErrors.length ? `; ${farErrors.join('; ')}` : ''})`)
   check(farPipelines.some((p) => p.label === 'far fsSeed' && p.targetCount === 1),
     `far() compiled far fsSeed (1 target, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsSeedVel' && p.targetCount === 2),
+    `far() compiled far fsSeedVel (2 targets, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsBoundaryDepth' && p.targetCount === 1),
+    `far() compiled far fsBoundaryDepth (1 target, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsBoundaryDepthVel' && p.targetCount === 2),
+    `far() compiled far fsBoundaryDepthVel (2 targets, writeMask: 0)`)
   check(farPipelines.some((p) => p.label === 'far fsSeedPortal' && p.targetCount === 2),
     `warmSecondary() compiled far fsSeedPortal (2 targets, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsBoundaryDepthPortalVel' && p.targetCount === 3),
+    `warmSecondary() compiled far fsBoundaryDepthPortalVel (3 targets, writeMask: 0)`)
 
   // 4b: Static tree scan: no WGSL shader in engine/page, engine/blocks, or engine/probe may return bare @builtin(frag_depth)
   // outside depth-only (targets: []) shaders (only far.ts MERGE `fs` is allowed).

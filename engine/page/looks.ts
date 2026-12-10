@@ -848,11 +848,11 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     sampleUv = clamp(gridPx / srcSize, vec2f(0.0005), vec2f(0.9995));
   }
 
-  let srcLo = vec2f(0.0005);
+  let srcLo = max(vec2f(0.0005), u.srcStep.zw * 0.5);
   let srcHi = max(srcLo, u.uvClamp);
-  let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
+  let sprHi = max(vec2f(0.0005), u.spreadMax - vec2f(0.001));
   let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
-  let rawC = lookCleanRgb(textureSampleLevel(picture, smooth_, picUv, 0.0).rgb);
+  let rawC = lookCleanRgb(sampleScene(picUv, srcLo, srcHi));
 
   let auxPx = clamp(vec2i(floor(sampleUv * auxSize)), vec2i(0), auxMaxI);
   let surfC = loadSurfSample(auxPx, auxMaxI, hasVis, hasDepth);
@@ -1129,9 +1129,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     }
   }
 
-  // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), and cinema letterbox bars.
+  // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), folded rain, and cinema letterbox bars.
   let dither = select(dither8Bit(in.pos.xy), 0.0, mode == 5u && pixelGrid > 0.5);
-  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither), vec3f(0.0), vec3f(1.0));
+  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither) + rainStreak(in.uv), vec3f(0.0), vec3f(1.0));
   if (inBars) {
     finalRgb = vec3f(0.0);
   }

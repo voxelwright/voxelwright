@@ -122,6 +122,8 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
   /** The halos' cells: rebuilt when a board or what stands of it changes. */
   let cells: GPUBuffer | null = null, count = 0, stale = true, anchor: [number, number, number] = [0, 0, 0]
   const powers = new Float32Array(LIT_LETTERS * 4)
+  const stepData = new Float32Array((2 + 2 * LIT_LETTERS) * 4)
+  const drawUniforms = new Float32Array(16 + 4 * LIT_LETTERS)
   let lights = 0
   const clockOf = (id: string, i: number, n: number): Clock => {
     const r = (k: number) => seeded(id, i * 16 + k)
@@ -176,8 +178,9 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
     step(level, seen) {
       lights = level
       const t = now(), on = level >= 0.5, off = level < 0.4
-      const data = new Float32Array((2 + 2 * LIT_LETTERS) * 4)
-      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+      stepData.fill(0)
+      let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity
+      let hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity
       let i = 0
       for (const b of boards.values()) {
         b.seen ||= seen(b.id)
@@ -185,21 +188,41 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
         if (on && b.struck === null && b.seen) { b.struck = t; b.offAt = null }
         if (off && b.struck !== null) { b.was = b.letters.map((_, k) => (i + k < LIT_LETTERS ? powers[4 * (i + k)] : 0)); b.struck = null; b.offAt = t }
         const since = b.struck === null ? -1 : light.hold ?? t - b.struck, out = b.offAt === null ? 1 : Math.max(0, 1 - (t - b.offAt) / 0.35)
-        b.letters.forEach((l, k) => {
-          if (i >= LIT_LETTERS) { if (!told) { told = true; console.warn(`the lettering boards have more than ${LIT_LETTERS} letters: those past it are not lit (march.ts LIT_LETTERS)`) } return }
-          const standing = b.there[k].filter(Boolean).length * 2 > b.there[k].length
+        for (let k = 0; k < b.letters.length; k++) {
+          if (i >= LIT_LETTERS) { if (!told) { told = true; console.warn(`the lettering boards have more than ${LIT_LETTERS} letters: those past it are not lit (march.ts LIT_LETTERS)`) } break }
+          const l = b.letters[k]
+          const row = b.there[k]
+          let standingCount = 0
+          for (let m = 0; m < row.length; m++) if (row[m]) standingCount++
+          const standing = standingCount * 2 > row.length
           const p = !standing ? 0 : b.struck !== null ? shine(b.clocks[k], since) : b.offAt !== null ? b.was[k] * out : 0
           const hot = light.hot === b.id ? 1 : 0
-          powers.set([p * (1 + 0.1 * hot), b.clocks[k].hue, hot, 0], 4 * i)
-          data.set([l.lo[0], l.lo[1], l.lo[2], Math.min(1.25, p * (1 + 0.1 * hot)), l.hi[0], l.hi[1], l.hi[2], l.facing + 0.5 + b.clocks[k].hue * 0.45], 8 + 8 * i)
+          const pHot = p * (1 + 0.1 * hot)
+          const po = 4 * i
+          powers[po] = pHot
+          powers[po + 1] = b.clocks[k].hue
+          powers[po + 2] = hot
+          powers[po + 3] = 0
+          const dO = 8 + 8 * i
+          stepData[dO] = l.lo[0]; stepData[dO + 1] = l.lo[1]; stepData[dO + 2] = l.lo[2]; stepData[dO + 3] = Math.min(1.25, pHot)
+          stepData[dO + 4] = l.hi[0]; stepData[dO + 5] = l.hi[1]; stepData[dO + 6] = l.hi[2]; stepData[dO + 7] = l.facing + 0.5 + b.clocks[k].hue * 0.45
           // Its light reaches round it: two capitals out before it and down it, one each side, half a one over it.
           const size = l.hi[1] - l.lo[1]
-          for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], l.lo[a] - (a === 1 ? 2 : 1.2) * size); hi[a] = Math.max(hi[a], l.hi[a] + (a === 1 ? 0.5 : 1.2) * size) }
+          const padXZ = 1.2 * size
+          if (l.lo[0] - padXZ < lo0) lo0 = l.lo[0] - padXZ
+          if (l.lo[1] - 2 * size < lo1) lo1 = l.lo[1] - 2 * size
+          if (l.lo[2] - padXZ < lo2) lo2 = l.lo[2] - padXZ
+          if (l.hi[0] + padXZ > hi0) hi0 = l.hi[0] + padXZ
+          if (l.hi[1] + 0.5 * size > hi1) hi1 = l.hi[1] + 0.5 * size
+          if (l.hi[2] + padXZ > hi2) hi2 = l.hi[2] + padXZ
           i++
-        })
+        }
       }
-      if (i) data.set([lo[0], lo[1], lo[2], i, hi[0], hi[1], hi[2], ARMS ? 1 : 0], 0)
-      return data
+      if (i) {
+        stepData[0] = lo0; stepData[1] = lo1; stepData[2] = lo2; stepData[3] = i
+        stepData[4] = hi0; stepData[5] = hi1; stepData[6] = hi2; stepData[7] = ARMS ? 1 : 0
+      }
+      return stepData
     },
     draw(encoder, to, view, faced) {
       if (stale) {
@@ -218,11 +241,16 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
           device.queue.writeBuffer(cells, 0, new Float32Array(all))
         }
       }
-      if (!count || !cells || lights <= 0 || powers.every((v, k) => k % 4 !== 0 || v <= 0)) return
-      const f = new Float32Array(16 + 4 * LIT_LETTERS)
-      f.set([...view.right, view.tanHalf, ...view.up, to.size[0] / to.size[1], ...view.forward, Math.min(1, lights * 1.5), view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], (2 * view.tanHalf) / to.size[1]], 0)
-      f.set(powers, 16)
-      device.queue.writeBuffer(uniforms, 0, f)
+      if (!count || !cells || lights <= 0) return
+      let anyLit = false
+      for (let k = 0; k < powers.length; k += 4) if (powers[k] > 0) { anyLit = true; break }
+      if (!anyLit) return
+      drawUniforms[0] = view.right[0]; drawUniforms[1] = view.right[1]; drawUniforms[2] = view.right[2]; drawUniforms[3] = view.tanHalf
+      drawUniforms[4] = view.up[0]; drawUniforms[5] = view.up[1]; drawUniforms[6] = view.up[2]; drawUniforms[7] = to.size[0] / to.size[1]
+      drawUniforms[8] = view.forward[0]; drawUniforms[9] = view.forward[1]; drawUniforms[10] = view.forward[2]; drawUniforms[11] = Math.min(1, lights * 1.5)
+      drawUniforms[12] = view.eye[0] - anchor[0]; drawUniforms[13] = view.eye[1] - anchor[1]; drawUniforms[14] = view.eye[2] - anchor[2]; drawUniforms[15] = (2 * view.tanHalf) / to.size[1]
+      drawUniforms.set(powers, 16)
+      device.queue.writeBuffer(uniforms, 0, drawUniforms)
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthReadOnly: true } })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])

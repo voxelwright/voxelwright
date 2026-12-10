@@ -739,6 +739,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           ctrl.volClouds = pass
           ctrl.volCloudsMax = [needW, needH]
           ctrl.volCloudsNeedsReset = true
+          march.setExternalPasses({ volClouds: pass })
           deps.onVolCloudsReset?.()
         },
         (e: unknown) => { console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
@@ -753,9 +754,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .then(({ createVolumetricClouds }) => createVolumetricClouds(device, nextMax))
       .then(
         (nextPass) => {
-          ctrl.volClouds?.destroy()
+          const oldPass = ctrl.volClouds
           ctrl.volClouds = nextPass
           ctrl.volCloudsMax = nextMax
+          march.setExternalPasses({ volClouds: nextPass })
+          oldPass?.destroy()
         },
         (e: unknown) => { console.warn('volClouds resize failed:', e) },
       )
@@ -1364,6 +1367,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     dynShadows: ctrl.dynShadows,
     catenaryWires: ctrl.catenaryWires,
     skyLut: ctrl.skyLut,
+    volClouds: ctrl.volClouds,
     gi: ctrl.giPass,
     glow: blit,
     taa: ctrl.taaPass,

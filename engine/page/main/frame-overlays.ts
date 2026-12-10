@@ -553,6 +553,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     colorAttachments: heroProbeColorAttach,
   }
 
+  // Merged post-overlay colour-only depth-reading pass shared by puffs, combat-tools, and froxel-fog (#1182).
+  const postOverlayColorAttach: [GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+  ]
+  const postOverlayPassDesc: GPURenderPassDescriptor = {
+    label: 'post-overlays-color',
+    colorAttachments: postOverlayColorAttach,
+  }
+
   // Pre-allocated catenary and froxel fog parameter blocks.
   const catenarySunScratch: [number, number, number] = [0, 0, 0]
   const catenaryAmbientScratch: [number, number, number] = [0, 0, 0]
@@ -1424,14 +1433,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         census.piecesVisible = drawPieces ? ps.visible : 0
         census.pieceFaces = drawPieces ? ps.faces : 0
       }
-      if (smoke) {
-        smoke.billowsEnabled = billowsAsked && !off.has('billows')
-        // Smoke, steam and flames are effects, not surfaces: the material, normal and other debug views leave them out (#584).
-        if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') smoke.draw(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
-      }
-      if (combat && !off.has('combat')) combat.draw(encoder, to, v, seconds)
-
-      // 6. 3D Froxel Volumetric Fog & Clear-Day Golden-Hour Haze (composited onto linear HDR BEFORE TAA & bloom).
+      // Merge adjacent colour-only depth-reading passes (puffs, combat-tools, froxel-fog) into ONE render pass (#1182):
+      // hoist `march.updateFroxelFog` + `froxelFog.prepareApply` compute work before opening the shared pass.
+      let drawFroxel = false
       if (froxelFogActive && froxelFog && !studioDarkBackdrop) {
         march.localLights.feedFroxel(froxelFog, 64)
         const cloudMist = Math.max(0, march.cloud - 0.15)
@@ -1499,26 +1503,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const fogRefresh = froxelFogNeedsReset || taaReset || !shedding('fogHalfRate') || fogCarried >= 1
         if (!fogRefresh) { fogCarried++; fogCarriedDt += dt }
         if (fogRefresh) {
-          froxelUpdateParamsScratch.view = v
-          froxelUpdateParamsScratch.aspect = aspect
-          froxelUpdateParamsScratch.time = seconds
-          froxelUpdateParamsScratch.nearDist = nearDist
+          froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
+          froxelUpdateParamsScratch.time = seconds; froxelUpdateParamsScratch.nearDist = nearDist
           // Style C (#1160): a daytime/dawn low bank reaches out past the usual 600 m (`fogBankReach`) and breaks into banks (`fogBankBreakup`), leaving night fog (#1117) untouched.
           froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLowDay : 6000
           froxelUpdateParamsScratch.bankBreakup = skyC.fogBankBreakup * fogLowDay
-          froxelUpdateParamsScratch.baseDensity = baseDens
-          froxelUpdateParamsScratch.heightDensity = heightDens
+          froxelUpdateParamsScratch.baseDensity = baseDens; froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.heightBase = 0
           froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + (450 - 70 * fogLowDay) * fogLow
           froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + (160 + 320 * fogLowDay) * fogLow
-          froxelUpdateParamsScratch.noiseAmount = wNoise
-          froxelUpdateParamsScratch.extinctionScale = 1.0
-          froxelUpdateParamsScratch.sunDir = march.sun.s
-          froxelUpdateParamsScratch.sunAnisotropy = sunAniso
-          froxelUpdateParamsScratch.sunVisibility = sunVis
-          froxelUpdateParamsScratch.temporalAlpha = 0.10
-          froxelUpdateParamsScratch.dt = dt + fogCarriedDt
-          froxelUpdateParamsScratch.temporalJitter = true
+          froxelUpdateParamsScratch.noiseAmount = wNoise; froxelUpdateParamsScratch.extinctionScale = 1.0
+          froxelUpdateParamsScratch.sunDir = march.sun.s; froxelUpdateParamsScratch.sunAnisotropy = sunAniso
+          froxelUpdateParamsScratch.sunVisibility = sunVis; froxelUpdateParamsScratch.temporalAlpha = 0.10
+          froxelUpdateParamsScratch.dt = dt + fogCarriedDt; froxelUpdateParamsScratch.temporalJitter = true
           froxelUpdateParamsScratch.reset = taaReset || froxelFogNeedsReset
           if ((timedBase || timedPace) && clock) {
             froxelInjectTsScratch.querySet = clock.set
@@ -1553,32 +1550,42 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (deferFroxelAfterTaa) {
           deferredFroxelSkyWeight = fogSkyWeight
         } else {
-          froxelApplyParamsScratch.target = to.color
-          froxelApplyParamsScratch.format = sceneFormat
-          froxelApplyParamsScratch.depth = to.depth
-          froxelApplyParamsScratch.farDepth = farModel.depth
-          froxelApplyParamsScratch.viewportSize = to.size
-          froxelApplyParamsScratch.skyWeight = fogSkyWeight
-          froxelApplyParamsScratch.view = v
-          froxelApplyParamsScratch.aspect = aspect
-          froxelFog.apply(encoder, froxelApplyParamsScratch as FroxelFogApplyParams)
+          froxelApplyParamsScratch.target = to.color; froxelApplyParamsScratch.format = sceneFormat
+          froxelApplyParamsScratch.depth = to.depth; froxelApplyParamsScratch.farDepth = farModel.depth
+          froxelApplyParamsScratch.viewportSize = to.size; froxelApplyParamsScratch.skyWeight = fogSkyWeight
+          froxelApplyParamsScratch.view = v; froxelApplyParamsScratch.aspect = aspect
+          drawFroxel = froxelFog.prepareApply(encoder, froxelApplyParamsScratch as FroxelFogApplyParams)
         }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
         froxelFogRan = fogRefresh
       }
 
+      let drawPuffs = false
+      if (smoke) {
+        smoke.billowsEnabled = billowsAsked && !off.has('billows')
+        // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
+        if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
+          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
+        }
+      }
+      const drawCombat = Boolean(combat && !off.has('combat') && combat.prepare(to, v, seconds))
+      if (drawPuffs || drawCombat || drawFroxel) {
+        postOverlayColorAttach[0].view = to.color
+        const postPass = encoder.beginRenderPass(postOverlayPassDesc)
+        postPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+        postPass.setScissorRect(0, 0, to.size[0], to.size[1])
+        if (drawPuffs && smoke) smoke.record(postPass)
+        if (drawCombat && combat) combat.record(postPass)
+        if (drawFroxel && froxelFog) froxelFog.recordApply(postPass)
+        postPass.end()
+      }
+
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
       if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)
       staff?.draw(encoder, to, v, seconds)
-      if (activeProbe && shaderProbeGpu) {
-        shaderProbeGpu.captureHdr(encoder, to.color)
-        shaderProbeGpu.copyForReadback(encoder)
-      }
-
-      resultScratch.heroFrame = heroFrame
-      resultScratch.drewPieces = drewPieces
-      resultScratch.lastCatenaryActive = lastCatenaryActive
-      resultScratch.froxelFogRan = froxelFogRan
+      if (activeProbe && shaderProbeGpu) { shaderProbeGpu.captureHdr(encoder, to.color); shaderProbeGpu.copyForReadback(encoder) }
+      resultScratch.heroFrame = heroFrame; resultScratch.drewPieces = drewPieces
+      resultScratch.lastCatenaryActive = lastCatenaryActive; resultScratch.froxelFogRan = froxelFogRan
       resultScratch.deferredFroxelSkyWeight = deferredFroxelSkyWeight
       return resultScratch
     },

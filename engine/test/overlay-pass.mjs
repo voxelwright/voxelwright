@@ -104,6 +104,11 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
   const farSrc = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
   const heroSrc = readFileSync(new URL('../page/hero-mesh.ts', import.meta.url), 'utf8')
   const envProbeSrc = readFileSync(new URL('../page/env-probe.ts', import.meta.url), 'utf8')
+  const glowSrc = readFileSync(new URL('../page/glow.ts', import.meta.url), 'utf8')
+  const marchSrc = readFileSync(new URL('../page/march.ts', import.meta.url), 'utf8')
+  const marchShadeSrc = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const sceneSrc = readFileSync(new URL('../page/main/frame-scene.ts', import.meta.url), 'utf8')
+  const gtaoSrc = readFileSync(new URL('../page/gtao.ts', import.meta.url), 'utf8')
   const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
   const livingSrc = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
   check(/overlayAuxNeeded\s*=\s*Boolean\(isLookCompositeActive\(glowLook\)\s*\|\|\s*isDofActive\(glowLook\)\)/.test(loopSrc) && /const runOverlayAux = taaActive && overlayAuxNeeded/.test(src), 'overlay surfaceAux passes are gated on active look composite or DoF (skipped in normal play)')
@@ -113,22 +118,58 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
   const farVs = farSrc.slice(farSrc.indexOf('fn farVertex('), farSrc.indexOf('@vertex fn vs('))
   check(farVs.length > 0 && !/\bpow\s*\(/.test(farVs) && /dot\(n, baseWorld\) >= 0\.0/.test(farVs), 'far.ts farVertex avoids per-vertex pow() and rejects back-facing quads before projection')
   const fsOpaqueIdx = farSrc.indexOf('@fragment fn fsOpaque(')
-  const fsOpaqueEnd = farSrc.indexOf('@fragment fn fsPortal(', fsOpaqueIdx)
+  const fsOpaqueEnd = farSrc.indexOf('@fragment fn fsOpaqueVel(', fsOpaqueIdx)
   const fsOpaqueBody = fsOpaqueIdx > 0 && fsOpaqueEnd > fsOpaqueIdx ? farSrc.slice(fsOpaqueIdx, fsOpaqueEnd) : ''
+  const fsBoundaryColorIdx = farSrc.indexOf('@fragment fn fs(')
+  const fsBoundaryColorEnd = farSrc.indexOf('@fragment fn fsVel(', fsBoundaryColorIdx)
+  const fsBoundaryColorBody = fsBoundaryColorIdx > 0 && fsBoundaryColorEnd > fsBoundaryColorIdx ? farSrc.slice(fsBoundaryColorIdx, fsBoundaryColorEnd) : ''
   check(
     /@fragment fn fsSeed\(/.test(farSrc)
+    && /@fragment fn fsBoundaryDepth\(/.test(farSrc)
     && fsOpaqueBody.length > 0
     && !/\bdiscard\b/.test(fsOpaqueBody)
     && !/textureLoad\s*\(\s*marched/.test(fsOpaqueBody)
-    && /draws\.issueOpaque\(/.test(farSrc),
-    'far.ts pre-seeds marched depth and routes distant full-tile sections through zero-discard fsOpaque for hardware Early-Z/HSR (#1181)',
+    && fsBoundaryColorBody.length > 0
+    && !/\bdiscard\b/.test(fsBoundaryColorBody)
+    && /draws\.issueOpaque\(/.test(farSrc)
+    && !/march-patch-vel/.test(marchSrc)
+    && !/patchVelocity/.test(sceneSrc),
+    'far.ts restores Early-Z/HSR (depth-only boundary prepass + zero-discard equal colour pass + fsOpaque) and folds velocity without march-patch-vel (#1181)',
   )
-  const pfBody = envProbeSrc.slice(envProbeSrc.indexOf('prefilterMips(encoder) {'), envProbeSrc.indexOf('invalidate() {'))
+  const pfBody = envProbeSrc.slice(envProbeSrc.indexOf('prefilterMips(encoder'), envProbeSrc.indexOf('invalidate() {'))
   check(
     !/scratchTexture/.test(envProbeSrc)
     && !/copyTextureToTexture/.test(envProbeSrc)
-    && (pfBody.match(/beginComputePass/g)?.length ?? 0) === 1,
-    'env-probe.ts prefilters all mips in 1 compute pass with 0 texture copies and no scratch texture (#1182)',
+    && (pfBody.match(/beginComputePass/g)?.length ?? 0) === 1
+    && /envProbePrefilterFaces\(/.test(pfBody),
+    'env-probe.ts prefilters mips in 1 compute pass, 0 copies, with rolling single-face updates for mips >= 32px (#1182)',
+  )
+  check(
+    /override RCAS: bool = false;/.test(glowSrc)
+    && /override RAIN: bool = false;/.test(glowSrc)
+    && !/const RAIN = \/\* wgsl \*\//.test(glowSrc)
+    && /glowRcasSharp/.test(loopSrc),
+    'glow.ts folds RCAS and rain into the final display composite behind WGSL overrides (#1182)',
+  )
+  check(
+    /override USE_VOL_CLOUDS: bool = false;/.test(marchShadeSrc)
+    && /compositeVolumetricCloudsSky\(/.test(marchShadeSrc)
+    && !/volClouds\.compositeSky\(/.test(sceneSrc),
+    'volumetric clouds composite folds into march-shade.ts sky-miss branch behind USE_VOL_CLOUDS (#1182)',
+  )
+  check(
+    /label:\s*'post-overlays-color'/.test(src)
+    && /smoke\.prepare\(/.test(src)
+    && /combat\.prepare\(/.test(src)
+    && /froxelFog\.prepareApply\(/.test(src),
+    'frame-overlays.ts merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182)',
+  )
+  check(
+    !/['"]march-vis-depth['"]/.test(marchSrc)
+    && /visInput:\s*true/.test(marchSrc)
+    && /vis1Tex:\s*texture_2d<f32>/.test(gtaoSrc)
+    && /vis0Tex:\s*texture_2d<u32>/.test(gtaoSrc),
+    'march.ts eliminates march-vis-depth and dispatches vis-direct compute GTAO (#1182)',
   )
   check(
     /export const CAR_DRAWN = DEVICE === 'phone' \? 1400 : STREET_MESH_DIST/.test(streetSrc)

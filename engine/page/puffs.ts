@@ -433,6 +433,10 @@ export interface Puffs {
   /** Current simulation clock in seconds. */
   readonly clock: number
   step(dt: number): void
+  /** Uploads instance/uniform data and draws solid billows; returns true when billboard puffs are ready for `record(pass)`. */
+  prepare(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): boolean
+  /** Records prepared billboard puffs into an active colour-only render pass (viewport/scissor already set). */
+  record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Where the light comes from and how much of the day it is: smoke is lit by it. */
   light(sun: readonly number[], day: number): void
@@ -668,7 +672,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   }
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
-  return {
+  let preparedCount = 0
+  let preparedOwnBind: GPUBindGroup | null = null
+  let preparedWorldBind: GPUBindGroup | null = null
+  const self: Puffs = {
     warm,
     get live() { return live + (grid ? grid.activeCount : 0) },
     get smokeGrid() { return grid },
@@ -1182,7 +1189,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       billowsInst.step(h)
       syncPuffs(billowsInst.clock, h > 0)
     },
-    draw(encoder, to, view, velocityView = null, temporal) {
+    prepare(encoder, to, view, velocityView = null, temporal) {
+      preparedCount = 0
       if (dirty) syncPuffs(billowsInst.clock, false)
       lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
       hasEye = true
@@ -1201,8 +1209,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         }
       }
       const gridActive = !!grid && grid.activeCount > 0
-      if (!live && !gridActive) return
-      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
+      if (!live && !gridActive) return false
+      const ax = Math.floor(view.eye[0] / 64) * 64
+      const ay = Math.floor(view.eye[1] / 64) * 64
+      const az = Math.floor(view.eye[2] / 64) * 64
       // The furthest first: each covers what is behind it.
       let n = 0
       for (let i = 0; i < MOST; i++) {
@@ -1215,7 +1225,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const sorted = order.subarray(0, n).sort((a, b) => far[b] - far[a])
         for (let k = 0; k < n; k++) {
           const i = sorted[k], o = k * EACH
-          packed[o] = p[i * 3] - anchor[0]; packed[o + 1] = p[i * 3 + 1] - anchor[1]; packed[o + 2] = p[i * 3 + 2] - anchor[2]; packed[o + 3] = size[i]
+          packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
           packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = tone[i * 4 + 3]
           packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i]
         }
@@ -1255,14 +1265,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           const o = k * EACH
           if (tag < MOST) {
             const i = tag
-            packed[o] = p[i * 3] - anchor[0]; packed[o + 1] = p[i * 3 + 1] - anchor[1]; packed[o + 2] = p[i * 3 + 2] - anchor[2]; packed[o + 3] = size[i]
+            packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
             packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = tone[i * 4 + 3]
             packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i]
           } else {
             const g = tag - MOST
             const dens = gridDens[g]
             const grey = Math.max(0.14, 0.24 - Math.min(0.10, dens * 0.06))
-            packed[o] = gridX[g] - anchor[0]; packed[o + 1] = gridY[g] - anchor[1]; packed[o + 2] = gridZ[g] - anchor[2]; packed[o + 3] = gridSize[g]
+            packed[o] = gridX[g] - ax; packed[o + 1] = gridY[g] - ay; packed[o + 2] = gridZ[g] - az; packed[o + 3] = gridSize[g]
             packed[o + 4] = grey; packed[o + 5] = grey; packed[o + 6] = grey * 1.02; packed[o + 7] = Math.min(0.32, dens * 0.24)
             packed[o + 8] = gridHeat[g]; packed[o + 9] = gridSeed[g]; packed[o + 10] = 0.28; packed[o + 11] = 0
           }
@@ -1271,30 +1281,40 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         device.queue.writeBuffer(instances, 0, packed, 0, n * EACH)
       }
 
-      if (!n) return
-      if (!pipeline) { void warm(); return }
+      if (!n) return false
+      if (!pipeline) { void warm(); return false }
       const { group: wGroup, hasWorld } = worldFor()
-      uF32.set([
-        view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf,
-        view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
-        view.up[0], view.up[1], view.up[2], to.size[0],
-        view.forward[0], view.forward[1], view.forward[2], to.size[1],
-        sun[0] / sunLength, sun[1] / sunLength, sun[2] / sunLength, day,
-      ], 0)
+      uF32[0] = view.eye[0] - ax; uF32[1] = view.eye[1] - ay; uF32[2] = view.eye[2] - az; uF32[3] = view.tanHalf
+      uF32[4] = view.right[0]; uF32[5] = view.right[1]; uF32[6] = view.right[2]; uF32[7] = to.size[0] / to.size[1]
+      uF32[8] = view.up[0]; uF32[9] = view.up[1]; uF32[10] = view.up[2]; uF32[11] = to.size[0]
+      uF32[12] = view.forward[0]; uF32[13] = view.forward[1]; uF32[14] = view.forward[2]; uF32[15] = to.size[1]
+      uF32[16] = sun[0] / sunLength; uF32[17] = sun[1] / sunLength; uF32[18] = sun[2] / sunLength; uF32[19] = day
       uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = 0
       device.queue.writeBuffer(uniforms, 0, uBlock)
+      preparedOwnBind = ownFor(to.depth)
+      preparedWorldBind = wGroup
+      preparedCount = n
+      return true
+    },
+    record(pass) {
+      if (!preparedCount || !pipeline || !preparedOwnBind || !preparedWorldBind) return
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, preparedOwnBind)
+      pass.setBindGroup(1, preparedWorldBind)
+      pass.setVertexBuffer(0, instances)
+      pass.draw(4, preparedCount)
+    },
+    draw(encoder, to, view, velocityView = null, temporal) {
+      if (!self.prepare(encoder, to, view, velocityView, temporal)) return
       // No depthStencilAttachment: to.depth is bound as texture_depth_2d for soft-particle fade.
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, ownFor(to.depth))
-      pass.setBindGroup(1, wGroup)
-      pass.setVertexBuffer(0, instances)
-      pass.draw(4, n)
+      self.record(pass)
       pass.end()
     },
   }
+  return self
 }
