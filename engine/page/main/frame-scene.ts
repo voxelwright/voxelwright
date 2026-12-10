@@ -14,7 +14,7 @@ import type { Grass } from '../grass.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
 import { HERO_ALL_PARTS } from '../hero-limits.mjs'
 import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
-import type { HeroPosed } from '../hero-vehicle.ts'
+import { hasHeroEngineBay, type HeroPosed } from '../hero-vehicle.ts'
 import { huskStreet, type HuskStreetPass } from '../husk-car.ts'
 import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
 import {
@@ -556,6 +556,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     ejected: boolean
     planes: HeroShadowCaster['planes']
     live: HeroShadowCaster['live']
+    hasEngineBay: boolean
   }
   const heroShadowPool: MutableHeroShadowCaster[] = []
   const heroShadowCastersScratch: MutableHeroShadowCaster[] = []
@@ -575,6 +576,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         ejected: false,
         planes: undefined,
         live: undefined,
+        hasEngineBay: false,
       }
       heroShadowPool[idx] = slot
     }
@@ -608,6 +610,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     slot.ejected = Boolean(hero.ejected)
     slot.planes = hero.planes.length ? hero.planes : undefined
     slot.live = hero.live
+    slot.hasEngineBay = hasHeroEngineBay(hero)
     heroShadowCastersScratch.push(slot)
   }
 

@@ -17,7 +17,7 @@
     "sheetMeshViews": "the views the glassless mesh was made from",
     "keyViews": "the key-colour views (front, left, rear, right .png): glass magenta, head lamps green, tail lamps blue, markers and reflectors yellow (required on the uncut route)",
     "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)",
-    "refViews": "uncut: the plain reference views (rear.png is read), a picture no stage reads: turns on the lampshape node and the gate's tail-lamp shape row"
+    "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -186,15 +186,29 @@
       "outputs": ["{work}/pics/car-side.png", "{work}/pics/car-front34.png", "{work}/pics/car-rear34.png", "{work}/pics/car-front.png", "{work}/pics/car-rear.png", "{work}/pics/car-rearlow.png", "{work}/pics/car-reartop.png", "{work}/pics/car-screenbase.png", "{work}/pics/car-screen.png", "{work}/pics/car-quarter.png", "{work}/pics/car-wheel.png", "{work}/pics/car-wheelrear.png", "{work}/pics/car-handle.png", "{work}/pics/car-trim.png", "{work}/pics/car-panel.png"]
     },
     {
+      "name": "wheelpack", "routes": ["twomesh"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
+      "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{work}/views", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
+      "inputs": ["{work}/views/left.png", "{work}/views/right.png"],
+      "outputs": ["{out}/wheel.json"]
+    },
+    {
+      "name": "wheelpack", "routes": ["uncut"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
+      "when": "refViews",
+      "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{refViews}", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
+      "inputs": ["{refViews}"],
+      "outputs": ["{out}/wheel.json"]
+    },
+    {
       "name": "manifest", "routes": ["twomesh"], "tool": "python", "program": "manifest.py",
-      "args": ["{work}", "{out}", "{work}/stages.json", "gate"],
-      "inputs": ["{work}/reduce.json", "{work}/panes.json", "{work}/wheels.json", "{work}/split.json", "{work}/skinfix.json", "{out}/gate.json", "{work}/stages.json"],
+      "args": ["{work}", "{out}", "{work}/stages.json", "gate", "wheel={out}/wheel.json"],
+      "inputs": ["{work}/reduce.json", "{work}/panes.json", "{work}/wheels.json", "{work}/split.json", "{work}/skinfix.json", "{out}/gate.json", "{work}/stages.json", "{out}/wheel.json"],
       "outputs": ["{out}/car.json"]
     },
     {
       "name": "manifest", "routes": ["uncut"], "tool": "python", "program": "manifest.py",
       "args": ["{work}", "{out}", "{work}/stages.json", "uncut"],
       "inputs": ["{work}/reduce.json", "{work}/wheels.json", "{work}/stages.json"],
+      "optional": [{ "when": "refViews", "args": ["wheel={out}/wheel.json"], "inputs": ["{out}/wheel.json"] }],
       "outputs": ["{out}/car.json"]
     },
     {

@@ -51,7 +51,7 @@ export interface HuskLamps { head: ([number, number, number] | null)[] | null; t
 export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: number | string; zoneName?: string }[] }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
 export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][] }[] }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
 /** From this level the cabin is gone, the flat normal map is bound and panes draw as opaque dark parts. */
 export const HUSK_FLAT_FROM = 2
 
@@ -201,8 +201,99 @@ fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec
   sum += u.sunColour.rgb * (sunRet * 0.35);
   return tint * sum * (reflMask * 4.5);
 }
-// Coarse 10 cm carved occupancy texture (y-z-x stored as [w, d, h]; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141).
+// Coarse 10 cm carved occupancy texture (y-z-x stored as [w, d, h]; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141, #1146).
 @group(0) @binding(9) var occTex: texture_3d<u32>;
+fn litSampleOcc(cell: vec3i, dim: vec3i) -> u32 {
+  if (any(cell < vec3i(0)) || any(cell >= dim)) { return 0u; }
+  return textureLoad(occTex, cell.xzy, 0).r;
+}
+fn litFaceRimMask(v: u32) -> u32 {
+  return select(0u, v >> 2u, (v & 3u) == 2u);
+}
+fn litOccRimAt(q: vec3f, cell: vec3i, occVal: u32, dim: vec3i) -> vec4f {
+  let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
+  let mask = litFaceRimMask(occVal);
+  if (mask != 0u) {
+    let dNX = select(2.0, f.x, (mask & 1u) != 0u);
+    let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
+    let dNY = select(2.0, f.y, (mask & 4u) != 0u);
+    let dPY = select(2.0, 1.0 - f.y, (mask & 8u) != 0u);
+    let dNZ = select(2.0, f.z, (mask & 16u) != 0u);
+    let dPZ = select(2.0, 1.0 - f.z, (mask & 32u) != 0u);
+    let dX = min(dNX, dPX);
+    let dY = min(dNY, dPY);
+    let dZ = min(dNZ, dPZ);
+    var d = min(min(dX, dY), dZ);
+    let cVec = max(vec3f(0.5) - vec3f(dX, dY, dZ), vec3f(0.0));
+    let cLen = length(cVec);
+    if (cLen > 0.0001) { d = 0.5 - cLen; }
+    var hDir = vec3f(0.0);
+    if ((mask & 1u) != 0u) { hDir.x -= 1.0 / (dNX + 0.08); }
+    if ((mask & 2u) != 0u) { hDir.x += 1.0 / (dPX + 0.08); }
+    if ((mask & 4u) != 0u) { hDir.y -= 1.0 / (dNY + 0.08); }
+    if ((mask & 8u) != 0u) { hDir.y += 1.0 / (dPY + 0.08); }
+    if ((mask & 16u) != 0u) { hDir.z -= 1.0 / (dNZ + 0.08); }
+    if ((mask & 32u) != 0u) { hDir.z += 1.0 / (dPZ + 0.08); }
+    let hLen = length(hDir);
+    return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), d);
+  }
+  let fx0 = f.x; let fx1 = 1.0 - f.x;
+  let fy0 = f.y; let fy1 = 1.0 - f.y;
+  let fz0 = f.z; let fz1 = 1.0 - f.z;
+  let mNX = litFaceRimMask(litSampleOcc(cell + vec3i(-1, 0, 0), dim));
+  let mPX = litFaceRimMask(litSampleOcc(cell + vec3i( 1, 0, 0), dim));
+  let mNY = litFaceRimMask(litSampleOcc(cell + vec3i( 0,-1, 0), dim));
+  let mPY = litFaceRimMask(litSampleOcc(cell + vec3i( 0, 1, 0), dim));
+  let mNZ = litFaceRimMask(litSampleOcc(cell + vec3i( 0, 0,-1), dim));
+  let mPZ = litFaceRimMask(litSampleOcc(cell + vec3i( 0, 0, 1), dim));
+  var dBest = 2.0;
+  var hDir = vec3f(0.0);
+  if (((mNX & 4u) | (mNY & 1u)) != 0u) { let d = length(vec2f(fx0, fy0)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, -fy0, 0.0); } }
+  if (((mPX & 4u) | (mNY & 2u)) != 0u) { let d = length(vec2f(fx1, fy0)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, -fy0, 0.0); } }
+  if (((mNX & 8u) | (mPY & 1u)) != 0u) { let d = length(vec2f(fx0, fy1)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0,  fy1, 0.0); } }
+  if (((mPX & 8u) | (mPY & 2u)) != 0u) { let d = length(vec2f(fx1, fy1)); if (d < dBest) { dBest = d; hDir = vec3f( fx1,  fy1, 0.0); } }
+  if (((mNX & 16u) | (mNZ & 1u)) != 0u) { let d = length(vec2f(fx0, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, 0.0, -fz0); } }
+  if (((mPX & 16u) | (mNZ & 2u)) != 0u) { let d = length(vec2f(fx1, fz0)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, 0.0, -fz0); } }
+  if (((mNX & 32u) | (mPZ & 1u)) != 0u) { let d = length(vec2f(fx0, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, 0.0,  fz1); } }
+  if (((mPX & 32u) | (mPZ & 2u)) != 0u) { let d = length(vec2f(fx1, fz1)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, 0.0,  fz1); } }
+  if (((mNY & 16u) | (mNZ & 4u)) != 0u) { let d = length(vec2f(fy0, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(0.0, -fy0, -fz0); } }
+  if (((mPY & 16u) | (mNZ & 8u)) != 0u) { let d = length(vec2f(fy1, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(0.0,  fy1, -fz0); } }
+  if (((mNY & 32u) | (mPZ & 4u)) != 0u) { let d = length(vec2f(fy0, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(0.0, -fy0,  fz1); } }
+  if (((mPY & 32u) | (mPZ & 8u)) != 0u) { let d = length(vec2f(fy1, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(0.0,  fy1,  fz1); } }
+  if (dBest > 1.5 && (occVal & 3u) == 3u) {
+    let diagMask = occVal >> 2u;
+    if (diagMask != 0u) {
+      let hasX = (diagMask & 3u) != 0u;
+      let hasY = (diagMask & 12u) != 0u;
+      let hasZ = (diagMask & 48u) != 0u;
+      let dNX = select(2.0, fx0, (diagMask & 1u) != 0u);
+      let dPX = select(2.0, fx1, (diagMask & 2u) != 0u);
+      let dNY = select(2.0, fy0, (diagMask & 4u) != 0u);
+      let dPY = select(2.0, fy1, (diagMask & 8u) != 0u);
+      let dNZ = select(2.0, fz0, (diagMask & 16u) != 0u);
+      let dPZ = select(2.0, fz1, (diagMask & 32u) != 0u);
+      let vx = select(0.0, select(dPX, -dNX, dNX <= dPX), hasX);
+      let vy = select(0.0, select(dPY, -dNY, dNY <= dPY), hasY);
+      let vz = select(0.0, select(dPZ, -dNZ, dNZ <= dPZ), hasZ);
+      let dv = vec3f(vx, vy, vz);
+      let dl = length(dv);
+      if (dl < dBest) { dBest = dl; hDir = dv; }
+    }
+  }
+  let hLen = length(hDir);
+  return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), dBest);
+}
+fn litOccRimDist(restPos: vec3f, n: vec3f, inst: u32, status: u32) -> vec4f {
+  let dim = vec3i(textureDimensions(occTex)).xzy;
+  let oo = carOccOrigin(inst);
+  var q = restPos * oo.w - oo.xyz;
+  var c = vec3i(floor(q));
+  if (litSampleOcc(c, dim) == 0u) {
+    q = q - n * 0.25;
+    c = vec3i(floor(q));
+  }
+  return litOccRimAt(q, c, status, dim);
+}
 fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
   if (carHasOcc(inst) < 0.5) { return 1u; }
   // Texture dimensions are [w, d, h] (x, z, y) matching y-z-x upload layout.
@@ -210,16 +301,25 @@ fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
   let oo = carOccOrigin(inst);
   let q = restPos * oo.w - oo.xyz;
   let c0 = vec3i(floor(q));
-  if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
-    let v0 = textureLoad(occTex, c0.xzy, 0).r;
-    if (v0 != 0u) { return v0; }
+  var hitV = litSampleOcc(c0, dim);
+  var hitQ = q;
+  var hitC = c0;
+  if (hitV == 0u) {
+    let q1 = q - n * 0.25;
+    let c1 = vec3i(floor(q1));
+    if (any(c1 != c0)) {
+      hitV = litSampleOcc(c1, dim);
+      hitQ = q1;
+      hitC = c1;
+    }
   }
-  let c1 = vec3i(floor(q - n * 0.25));
-  if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
-    let v1 = textureLoad(occTex, c1.xzy, 0).r;
-    if (v1 != 0u) { return v1; }
+  if (hitV == 0u) { return 0u; }
+  if ((hitV & 3u) == 2u && (hitV >> 2u) != 0u) {
+    let rim = litOccRimAt(hitQ, hitC, hitV, dim);
+    let rip = (deformNoise(restPos * 1.15) - 0.5) * 0.06 + (deformNoise(restPos * 2.8) - 0.5) * 0.03;
+    if (rim.w + rip < 0.0) { return 0u; }
   }
-  return 0u;
+  return hitV;
 }
 `
 
@@ -353,6 +453,24 @@ struct HuskShadowCarvedV {
   return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, normal, inst);
 }
 
+fn huskShadowRimD(q: vec3f, cell: vec3i, mask: u32) -> f32 {
+  let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
+  let dNX = select(2.0, f.x, (mask & 1u) != 0u);
+  let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
+  let dNY = select(2.0, f.y, (mask & 4u) != 0u);
+  let dPY = select(2.0, 1.0 - f.y, (mask & 8u) != 0u);
+  let dNZ = select(2.0, f.z, (mask & 16u) != 0u);
+  let dPZ = select(2.0, 1.0 - f.z, (mask & 32u) != 0u);
+  let dX = min(dNX, dPX);
+  let dY = min(dNY, dPY);
+  let dZ = min(dNZ, dPZ);
+  var d = min(min(dX, dY), dZ);
+  let cVec = max(vec3f(0.5) - vec3f(dX, dY, dZ), vec3f(0.0));
+  let cLen = length(cVec);
+  if (cLen > 0.0001) { d = 0.5 - cLen; }
+  return d;
+}
+
 @fragment fn fs_shadow_carved(in: HuskShadowCarvedV) {
   let planeCount = u32(cars[in.instIdx].damage.w + 0.5);
   for (var k = 0u; k < planeCount; k++) {
@@ -363,18 +481,28 @@ struct HuskShadowCarvedV {
     let oo = cars[in.instIdx].occOrigin;
     let q = in.restPos * oo.w - oo.xyz;
     let c0 = vec3i(floor(q));
-    var solid = false;
+    var hitV = 0u;
+    var hitQ = q;
+    var hitC = c0;
     if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
-      if (textureLoad(occTex, c0.xzy, 0).r != 0u) { solid = true; }
+      hitV = textureLoad(occTex, c0.xzy, 0).r;
     }
-    if (!solid) {
+    if (hitV == 0u) {
       let n = normalize(in.restNormal);
-      let c1 = vec3i(floor(q - n * 0.25));
+      let q1 = q - n * 0.25;
+      let c1 = vec3i(floor(q1));
       if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
-        if (textureLoad(occTex, c1.xzy, 0).r != 0u) { solid = true; }
+        hitV = textureLoad(occTex, c1.xzy, 0).r;
+        hitQ = q1;
+        hitC = c1;
       }
     }
-    if (!solid) { discard; }
+    if (hitV == 0u) { discard; }
+    if ((hitV & 3u) == 2u && (hitV >> 2u) != 0u) {
+      let dRim = huskShadowRimD(hitQ, hitC, hitV >> 2u);
+      let rip = (deformNoise(in.restPos * 1.15) - 0.5) * 0.06 + (deformNoise(in.restPos * 2.8) - 0.5) * 0.03;
+      if (dRim + rip < 0.0) { discard; }
+    }
   }
 }
 `
@@ -430,6 +558,7 @@ export function huskWheelVehicle(header: HuskHeader, pos: readonly [number, numb
   return {
     id: HUSK_VEHICLE_ID, pos, rot, size: [L, 20, W], low: [0, 0, 0], bornLow: [0, 0, 0], bornCom: [L / 2, 0, W / 2],
     front: 0, steerLimit: 0.55, topSpeed: 0, hasFine: true, fwdSpeed: 0,
+    ...(header.wheelId ? { look: { wheelId: header.wheelId } } : {}),
     feet: ws.map((w) => ({ at: [w.x + L / 2, w.y, w.z + W / 2] as [number, number, number], reach: 6, steers: w.front, drives: !w.front })),
     profile: { feet: ws.map((w) => ({ centerLat: w.z + W / 2, restHubY: w.y, minY: 0, maxBump: 0.85, radius: w.r, width: w.width })) },
   }
@@ -1191,7 +1320,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         const now = performance.now()
         wheels.step(lastStep ? Math.min(0.1, (now - lastStep) / 1000) : 1 / 60, [vehicle], groundUnder)
         lastStep = now
-        wheels.light(input.sun, 1, 1)
+        wheels.light(input.sun, 1, 1, input.sunColour, input.ambient)
       }
       drawWheels = wheels.prepare(input.target, v, input.temporal, input.main)
     }

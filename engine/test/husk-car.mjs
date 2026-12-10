@@ -525,9 +525,29 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.deepEqual(occWrite.size, [cw, cd, ch], 'writeTexture copy extent uses [w, d, h]')
     assert.deepEqual(occWrite.layout, { bytesPerRow: cw, rowsPerImage: cd }, 'writeTexture layout matches y-z-x stride')
     assert.equal(occWrite.bytes.byteLength, cw * cd * ch, 'uploaded byte count equals w * d * h')
-    // Only cells bordering the removed pristine solid cell (3,1,2) get rim tag 2; outer air-bordering cell (1,1,1) stays 1.
-    assert.equal(occWrite.bytes[(1 * cd + 2) * cw + 2], 2, 'neighbor of carved hole gets crater rim tag 2u')
+    // Only cells bordering the removed pristine solid cell (3,1,2) get rim bits (face neighbors carry 2 | (faceMask << 2);
+    // diagonal neighbors carry 3 | (diagMask << 2)); outer air-bordering cell (1,1,1) stays 1.
+    assert.equal(occWrite.bytes[(1 * cd + 2) * cw + 2], 2 | (2 << 2), 'face neighbor (-X of carved hole) gets crater rim bit + +X carved-face mask')
+    assert.equal(occWrite.bytes[(1 * cd + 1) * cw + 2], 3 | ((2 | 32) << 2), 'diagonal 26-connected neighbor of carved hole gets diagonal rim tag + direction mask')
     assert.equal(occWrite.bytes[(1 * cd + 1) * cw + 1], 1, 'outer air-bordering intact cell stays 1u (no false rim soot)')
+    // Sparse diagonal-only shell (zero surviving face neighbors of removed cell) still tags its diagonal surviving neighbor.
+    const sparsePristine = new Uint16Array(cw * ch * cd)
+    sparsePristine[(1 * cd + 1) * cw + 2] = 12
+    sparsePristine[(1 * cd + 2) * cw + 3] = 12
+    const sparseCarved = sparsePristine.slice()
+    sparseCarved[(1 * cd + 2) * cw + 3] = 0
+    carList.rove.push({
+      key: 7, pos: [60, 0, -20], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [{ meshDrawn: false }],
+      coarseLive: { kinds: sparseCarved, size: [cw, ch, cd], origin: [0, 0, 0], revision: 1, pristine: sparsePristine, pristineSize: [cw, ch, cd] },
+    })
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    hs.prepare(input)
+    const sparseOcc = dev.texWrites.filter((w) => w.label === 'husk-occ-rove-7').at(-1)
+    assert.ok(sparseOcc, 'sparse diagonal-only carved shell uploads occupancy')
+    assert.equal(sparseOcc.bytes[(1 * cd + 1) * cw + 2], 3 | ((2 | 32) << 2), 'sparse diagonal-only surviving neighbor still gets diagonal rim tag + direction mask')
+    carList.rove.pop()
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    hs.prepare(input)
     usedPipes.length = 0
     hs.record({ setPipeline(p) { usedPipes.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {} })
     assert.ok(usedPipes.some((l) => l.startsWith('husk-lit-solid:')) && usedPipes.some((l) => l.startsWith('husk-lit:')), 'record() binds both lit-solid and carved lit pipelines')

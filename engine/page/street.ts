@@ -8072,6 +8072,17 @@ export function street(o: {
   const laps: Record<string, number> = {}
   const meshShown: StreetMeshCar[] = []
   const meshWheelList: WheelVehicle[] = []
+  const huskWheelLookCache = new WeakMap<Model, { wheelId: string; look: NonNullable<Motor['wheels']> }>()
+  const streetHuskWheelLook = (m: Model, motor: Motor, husk: NonNullable<ReturnType<typeof huskStreet>>) => {
+    if (motor.wheels?.wheelId) return motor.wheels
+    const wid = husk.wheelIdOf?.(m.id)
+    if (!wid) return motor.wheels
+    const hit = huskWheelLookCache.get(m)
+    if (hit && hit.wheelId === wid) return hit.look
+    const look = { ...(motor.wheels ?? {}), wheelId: wid }
+    huskWheelLookCache.set(m, { wheelId: wid, look })
+    return look
+  }
   const policeCarsPool: { id: number; x: number; y: number; z: number; heading: number; v: number }[] = []
   const self: Street = {
     folk,
@@ -8094,7 +8105,7 @@ export function street(o: {
             const profile = huskWheelsOf(m)
             meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
               bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-              look: motor.wheels, hasFine: true, ...(profile ? { profile } : {}) })
+              look: streetHuskWheelLook(m, motor, husk), hasFine: true, ...(profile ? { profile } : {}) })
           }
           continue
         }

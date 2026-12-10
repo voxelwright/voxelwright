@@ -647,26 +647,29 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         if (colour && (colour.length !== 3 || colour.some((v) => !Number.isFinite(v)))) throw new Error('setPaint colour must be [r,g,b]')
         const material = params.material === null ? null : params.material === undefined ? undefined : Number(params.material)
         if (material !== undefined && material !== null && !(Number.isInteger(material) && material >= 0 && material <= 4)) throw new Error('setPaint material must be 0..4 or null')
-        let painted = 0
+        let painted = 0, changed = 0
         for (const piece of pieces) {
           // A viewer-only override: the worn hero is read each frame by heroInstance, and the paint is never baked back.
           const hero = piece?.hero as { tint?: VehicleHero['tint']; paintMaterialId?: number } | undefined
           if (!hero) continue
           if (!paintOriginal.has(hero)) paintOriginal.set(hero, { tint: hero.tint, paintMaterialId: hero.paintMaterialId })
           if (params.reset) {
+            // Every workbench shot of a hero resets its paint (#938): a car never painted is left as it is, its frame history kept.
             const orig = paintOriginal.get(hero)!
+            if (hero.tint !== orig.tint || hero.paintMaterialId !== orig.paintMaterialId) changed++
             hero.tint = orig.tint
             hero.paintMaterialId = orig.paintMaterialId
             painted++
             continue
           }
+          changed++
           // Exactly [1,1,1] reads as "no custom colour" in hero-mesh, so nudge a pure white just below it.
           if (colour) hero.tint = [Math.min(colour[0], 0.999), colour[1], colour[2], 1]
           if (material === null) hero.paintMaterialId = paintOriginal.get(hero)!.paintMaterialId
           else if (material !== undefined) hero.paintMaterialId = material
           painted++
         }
-        if (painted) host.resetTaa?.()
+        if (changed) host.resetTaa?.()
         return { ok: painted > 0, painted }
       },
       async setDamage(handle, params) {

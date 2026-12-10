@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
 import { EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
+import { isValidWheelId } from '../page/wheel-pack.ts'
 
 export const ACTIVE = ['queued', 'running', 'waiting']
 export const PAID = (node) => node.kind !== 'program' && node.provider === 'fal'
@@ -101,6 +102,14 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return { inputs: inputsOf(job), outputs, dir: nodeDir(job, node.id), ...tools }
   }
 
+  /** Collision-free in-game wheel ID per job (suffix prevents clobbering sibling jobs or shadowing shipped page/wheels IDs). */
+  function wheelIdOf(job) {
+    const suffix = String(job.id ?? '').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(-6) || 'job'
+    const base = slug(job.inputs.name ?? job.inputs.brand?.name ?? 'car', 32).replace(/-/g, '_')
+    const candidate = `${base}_${suffix}`
+    return isValidWheelId(candidate) ? candidate : `wheel_${suffix}`
+  }
+
   /** What a step would be run with, and so whether its last result still holds. */
   function keyOf(job, node) {
     const ctx = ctxOf(job, node)
@@ -109,7 +118,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (node.kind === 'image') { def.prompt = fill(node.prompt, ctx); def.images = fill(node.images ?? [], ctx).map((p) => contentHash(p)) }
     if (node.kind === 'mesh') def.views = fill(node.views, ctx)
     if (node.kind === 'program') {
-      def.args = fill(node.args, ctx); def.env = fill(node.env ?? {}, ctx)
+      def.args = fill(node.args, ctx)
+      def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job) }
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
     def.upstream = upstreamOf(node).map((u) => job.nodes[u]?.key ?? null)
@@ -183,7 +193,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         : [process.execPath, program, ...args]
     if (!cmd[0]) throw new Error(`no ${node.tool} configured (set it in the factory's config.json)`)
     const env = cleanEnv()
-    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? '') })
+    const safeWheelId = wheelIdOf(job)
+    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
     writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
@@ -564,6 +575,22 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const coreSrc = asm.out.core ? join(asmDir, asm.out.core) : null
     const hasCore = Boolean(coreSrc && existsSync(coreSrc))
     if (hasCore) copyFileSync(coreSrc, join(dir, `${name}.json`))
+    const wheelBinSrc = join(asmDir, 'out', 'wheel.bin')
+    const wheelMetaSrc = join(asmDir, 'out', 'wheel.json')
+    let wheelId = null
+    if (existsSync(wheelBinSrc) && existsSync(wheelMetaSrc)) {
+      const wheelDoc = JSON.parse(readFileSync(wheelMetaSrc, 'utf8'))
+      if (isValidWheelId(wheelDoc?.id)) {
+        wheelId = wheelDoc.id
+        copyFileSync(wheelBinSrc, join(dir, `${wheelId}.wheel.bin`))
+        copyFileSync(wheelMetaSrc, join(dir, `${wheelId}.wheel.json`))
+        if (store.dirs.wheels) {
+          mkdirSync(store.dirs.wheels, { recursive: true })
+          copyFileSync(wheelBinSrc, join(store.dirs.wheels, `${wheelId}.bin`))
+          copyFileSync(wheelMetaSrc, join(store.dirs.wheels, `${wheelId}.json`))
+        }
+      }
+    }
     if (existsSync(join(asmDir, asm.out.pics))) cpSync(join(asmDir, asm.out.pics), join(dir, 'pics'), { recursive: true })
     const badge = job.inputs.brand?.badge ?? (job.nodes.badge?.status === 'done' ? join(nodeDir(job, 'badge'), nodeOf(job, 'badge').out.image) : null)
     if (badge && existsSync(badge)) copyFileSync(badge, join(dir, `badge${EXT[sniff(readFileSync(badge))] ?? '.png'}`))
@@ -571,11 +598,15 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
       copyFileSync(join(dir, `${name}.bin`), join(config.workbenchDir, 'husk', `${name}.bin`))
       if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
+      if (wheelId) {
+        mkdirSync(join(config.workbenchDir, 'wheels'), { recursive: true })
+        copyFileSync(wheelBinSrc, join(config.workbenchDir, 'wheels', `${wheelId}.bin`))
+      }
     }
-    const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
+    const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, ...(wheelId ? { wheelId } : {}), gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
     writeFileSync(join(dir, 'car-meta.json'), JSON.stringify(meta, null, 1) + '\n')
     job.status = 'added'
-    job.car = { id: name, dir, pack: join(dir, `${name}.bin`), ...(hasCore ? { core: join(dir, `${name}.json`) } : {}) }
+    job.car = { id: name, dir, pack: join(dir, `${name}.bin`), ...(hasCore ? { core: join(dir, `${name}.json`) } : {}), ...(wheelId ? { wheelId } : {}) }
     log(job, `added to the game as ${name} by ${by}`)
     save(job)
     return job
@@ -624,6 +655,17 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const coreSrc = asm?.out?.core ? join(nodeDir(job, asm.id), asm.out.core) : null
     const hasCore = Boolean(coreSrc && existsSync(coreSrc))
     if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
+    if (asm) {
+      const wheelBinSrc = join(nodeDir(job, asm.id), 'out', 'wheel.bin')
+      const wheelMetaSrc = join(nodeDir(job, asm.id), 'out', 'wheel.json')
+      if (existsSync(wheelBinSrc) && existsSync(wheelMetaSrc)) {
+        const wheelDoc = JSON.parse(readFileSync(wheelMetaSrc, 'utf8'))
+        if (isValidWheelId(wheelDoc?.id)) {
+          mkdirSync(join(config.workbenchDir, 'wheels'), { recursive: true })
+          copyFileSync(wheelBinSrc, join(config.workbenchDir, 'wheels', `${wheelDoc.id}.bin`))
+        }
+      }
+    }
     const engine = String(config.engine ?? 'http://127.0.0.1:5740').replace(/\/$/, '')
     const problem = await podiumProblem(engine, name)
     if (problem) throw Object.assign(new Error(problem), { status: 409 })

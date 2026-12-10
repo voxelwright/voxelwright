@@ -1261,6 +1261,26 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         return sourceDisplay.prepare(sourceDisplayInputScratch as SourceDisplayInput)
       }
 
+      // Share the exact city HDR envProbeTex, L2 sky SH, and calibrated overlay solar/ambient with carWheels (#1094)
+      // so wheels match the car body across day sun, overcast, rainy night street lamps, headlights, and Studio Podium.
+      if (carWheels && !indoors && !off.has('wheels')) {
+        if (envProbeNow) {
+          huskWorldEnvProbeScratch.texture = envProbeNow.texture
+          huskWorldEnvProbeScratch.sampler = envProbeNow.sampler
+          huskWorldEnvProbeScratch.weight = 1
+          huskWorldEnvProbeScratch.maxMip = envProbeNow.maxMip
+          huskWorldEnvProbeScratch.exposureScale = 1
+          huskWorldEnvProbeScratch.softboxGain = 1
+        }
+        if (skyLutActive && skyLut) {
+          huskWorldSkyShScratch.shBuffer = skyLut.shBuffer
+          huskWorldSkyShScratch.exposure = skyExposure
+          huskWorldSkyShScratch.blend = dayFade * (1 - 0.90 * overcast)
+        }
+        carWheels.setEnv?.(envProbeNow ? huskWorldEnvProbeScratch : null, skyLutActive && skyLut ? huskWorldSkyShScratch : null)
+        carWheels.light(march.sun.s, march.day, shownDirect, march.overlaySun, march.overlayAmbient)
+      }
+
       // Real-time planar wet-floor Studio Podium reflection (#630): render reflected vehicle (pieces + wheels) into a
       // half-res HDR target with an exact det=+1 Y-mirrored camera BEFORE main overlay prepare(), then composite onto
       // the wet concrete floor inside overlay-tbdr so the real car occludes its reflection cleanly.

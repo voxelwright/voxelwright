@@ -12,7 +12,7 @@ node engine/factory/server.mjs --offline       # never reads the fal key: no pai
 | Flag | What it is |
 | --- | --- |
 | `--port`, `--host` | Where it listens. The default is `127.0.0.1:5770`, this machine only. |
-| `--data` | The data folder (jobs, uploads, workflow versions, brands, garage). The default is `~/.village/engine/factory`. |
+| `--data` | The data folder (jobs, uploads, workflow versions, brands, garage, reusable wheels). The default is `~/.village/engine/factory`. |
 | `--python`, `--blender` | The assembler's Python venv and Blender. Otherwise `VW_ASSEMBLE_PYTHON` and `VW_BLENDER`, then `<data>/config.json`, then the [car assembler](../sf/assemble/README.md)'s defaults. A flag given once is kept in `<data>/config.json`. |
 | `--workbench-dir` | Where Add copies the game pack, as `<dir>/husk/<name>.bin`, for the workbench's `?husk=<name>`. |
 | `--engine` | The engine server that **Podium** opens. The default is `http://127.0.0.1:5740`, which is `npm run dev`. |
@@ -62,8 +62,8 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them.
 6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
 7. Fair it ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
-8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, arch-fitted wheels, the fine-skin-free 10 cm coarse core (`<out>/car-core.json`), renders and the seven uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `crease`, `coarse_core`, `tail_lamp_shape`).
-9. Pack it as HSK1 for the game (`engine/sf/husk-pack.mjs --core <out>/car-core.json`), binding damage panels and panes directly to the emitted 10 cm coarse core. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` so every factory car loads and drives on its own coarse core with zero 2.5 cm fine voxel skin (#1213).
+8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, arch-fitted wheels, a bespoke reusable `WHL1` wheel pack (`<out>/wheel.bin` + `<out>/wheel.json`, #1094) keyed by a collision-free in-game wheel ID (`VW_WHEEL_ID`, falling back cleanly to procedural wheels if detection fails), the fine-skin-free 10 cm coarse core (`<out>/car-core.json`, carrying `motor.wheels.wheelId`), renders and the seven uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `crease`, `coarse_core`, `tail_lamp_shape`).
+9. Pack it as HSK1 for the game (`engine/sf/husk-pack.mjs --core <out>/car-core.json`), recording `wheelId` in the pack header and binding damage panels and panes directly to the emitted 10 cm coarse core. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` and publish `<wheelId>.bin` into `<data>/wheels/` and `<workbench dir>/wheels/` so every factory car loads and drives on its own coarse core and bespoke wheels with zero 2.5 cm fine voxel skin (#1094, #1213).
 
 On fal that is four paid calls, about $1.20 a car, plus $0.15 when a badge is drawn.
 

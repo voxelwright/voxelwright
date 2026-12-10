@@ -54,6 +54,7 @@ import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { inspectHuskPackFile } from './husk-read.mjs'
+import { inspectWheelPackFile } from './wheel-pack.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -78,6 +79,16 @@ for (const dir of huskDirs) {
   if (!existsSync(dir)) fail(`--husk-dir ${dir} does not exist`)
   for (const name of readdirSync(dir).sort()) {
     if (/\.bin$/i.test(name)) huskPacks.push(join(dir, name))
+  }
+}
+const wheelPackArgs = process.argv.flatMap((a, i) => (a === '--wheel' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const wheelDirs = process.argv.flatMap((a, i) => (a === '--wheels-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const defaultWheelsDir = join(root, 'page', 'wheels')
+const wheelPacks = [...wheelPackArgs]
+for (const dir of [...(existsSync(defaultWheelsDir) ? [defaultWheelsDir] : []), ...wheelDirs]) {
+  if (!existsSync(dir)) fail(`--wheels-dir ${dir} does not exist`)
+  for (const name of readdirSync(dir).sort()) {
+    if (/\.bin$/i.test(name)) wheelPacks.push(join(dir, name))
   }
 }
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
@@ -238,7 +249,7 @@ if (staged) {
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
   const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
-  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: stage it (sf/release.md)`)
+  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
   mkdirSync(dirname(join(out, 'sf', 'current.json')), { recursive: true })
   copyFileSync(pointerAt, join(out, 'sf', 'current.json'))
@@ -482,6 +493,22 @@ if (huskPacks.length) {
       if (entry.desktop && !entry.phone) console.warn(`  warn --husk ${entry.id}: desktop pack shipped without ${entry.id}.phone.bin (phones will skip HSK1 for ${entry.id})`)
     }
   }
+}
+// ── Reusable WHL1 bespoke wheel asset library (#1094): copied to `sf/wheels/<id>.bin` and recorded in `realm.wheels` ──
+if (wheelPacks.length) {
+  const seenWheels = new Map()
+  mkdirSync(join(out, 'sf', 'wheels'), { recursive: true })
+  for (const file of wheelPacks) {
+    if (!existsSync(file)) fail(`--wheel ${file} does not exist`)
+    const bytes = readFileSync(file)
+    let info
+    try { info = inspectWheelPackFile(basename(file), bytes) } catch (e) { fail(`--wheel ${file}: ${e.message}`) }
+    if (seenWheels.has(info.id)) continue
+    seenWheels.set(info.id, info)
+    copyFileSync(file, join(out, 'sf', 'wheels', info.fileName))
+  }
+  realm.wheels = [...seenWheels.values()].sort((a, b) => a.id.localeCompare(b.id)).map((w) => w.id)
+  console.log(`  wheels library: ${realm.wheels.length} WHL1 packs (${realm.wheels.join(', ')})`)
 }
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')

@@ -49,7 +49,7 @@ There are two pointers:
 
 The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/manifest.json` keeps a copy of each manifest that has been pinned. The tiles are never in git.
 
-`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or copied there before it can ship. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
+`build.mjs` (by default) and `deploy/data.mjs pack` (always) read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged, copied, or restored there with `node deploy/data.mjs fetch` before it can build, restock, or ship. When a pre-generated AI audio pack exists at `engine/page/sound/ai/manifest.json`, `build.mjs` also copies `engine/page/sound/ai/` into the static build and rewrites the bundled manifest URL to point to it.
 
 ## The manifest
 
@@ -221,7 +221,7 @@ During page startup (`engine/page/main.ts`, `engine/page/march.ts`, `engine/page
 | File | Format | Read by |
 | --- | --- | --- |
 | `<out>/page/valet/*.json` | Drivable bodies with their paint roles, detailed looks and handling. `engine/sf/valet-fleet.mjs` takes the street models from the pinned fleet and includes the free Delivery Scooter (`scooter`). | Valet loads the selected model on request, including in solo towns without street traffic. |
-| `<out>/page/valet/*.webp` | WebP portraits from a low front three-quarter camera. `node engine/sf/valet-portraits.mjs` renders each model and finish from its vehicle cells (via ImageMagick or `ffmpeg`). | The phone’s Valet app loads the portrait for the current selection. |
+| `<out>/page/valet/*.webp` | WebP portraits, 600 x 273, one per model and Valet colour. A car with a mesh is photographed on the workbench podium in its three-quarter shot, in the tint it spawns with (`node engine/sf/valet-podium.mjs`, a running workbench daemon and the baked cars); `node engine/test/valet-portraits.mjs` decodes each in Chromium, as the page does, and checks it shows its lamps and glass where the podium's role frame (`engine/test/fixtures/valet-roles/`) has them. A car with no mesh is drawn from its vehicle cells from a low front three-quarter camera (`node engine/sf/valet-portraits.mjs`, via ImageMagick or `ffmpeg`). | The phone’s Valet app loads the portrait for the current selection. |
 | `<out>/bay/marks.bin` | `int32` words: `MARK` (`0x4b52414d`), square count, segment count, each square as x0, z0, x1, z1, each segment as x0, z0, x1, z1, style | `bay.rs` `marks` and `page/marks.ts`: lane lines, crossings and rails |
 | `<out>/bay/marks-squares.bin` | The same with no segments | Every core, before it makes a sector |
 | `<out>/bay/junctions.bin` | `VJG1` junction graph folded from the release's street graphs (layout at the top of `engine/bay/junction_graph.py`) | `junction-graph.ts` `loadJunctionRouter` (read and measured in `junction-maker.ts`, a worker), asked for when a race starts: the routes of rivals and police ([macro routing](/macro-routing)) |
@@ -232,6 +232,7 @@ During page startup (`engine/page/main.ts`, `engine/page/march.ts`, `engine/page
 | `<out>/bay/places.json` | JSON (served Brotli-compressed via `worker.mjs`) | `page/neighborhood.ts`: street-snapped storefronts (with configurable parody brands from `sf/brands.json`) and civic plazas (`sf/plazas.json`). Written by `sf/places.mjs`. |
 | `<out>/bay/heroes.json` | JSON | Landmarks made by rule in the core (`engine/core/src/heroes.rs`, sharing 10 cm Victorian moldings, dentil cornices, stained transoms, and 3D window interiors with ordinary SF residential facades via `engine/core/src/arch.rs`; `engine/page/march.ts` preserves painted `PLASTER` trim hues in `AUTOTILE` and renders overlapping shingle courses on `ROOFING`). |
 | `<out>/sf/husk/<id>.bin`, `<id>.phone.bin` | `HSK1` multi-LOD vehicle packs (`engine/sf/husk-pack.mjs`, `engine/sf/husk-read.mjs`) | Copied by `engine/sf/build.mjs --husk <file>` / `--husk-dir <dir>` on both `--fast` and release builds and listed in `#realm` (`LOCAL.husk`) so `huskStreetModels()` enables shipped models automatically per variant without 404s. `inspectHuskPackFile` checks HSK1 framing, phone L0 omission, the 30 MB phone GPU budget (including optional `material` maps), and Cloudflare's 25 MiB static asset cap on release builds. |
+| `<out>/sf/wheels/<id>.bin` | `WHL1` 3-LOD reusable wheel packs (`engine/sf/wheel-pack.mjs`, `engine/page/wheel-pack.ts`, #1094) | Copied by `engine/sf/build.mjs` from `engine/page/wheels/` plus optional `--wheel <file>` / `--wheels-dir <dir>` flags and listed in `#realm` (`realm.wheels`). `inspectWheelPackFile` enforces strictly in-game wheel IDs, outward CCW winding, zero degenerates, zero mixed-finish-kind triangles, and LOD1/LOD2 budgets. |
 
 ## How a release stays fixed
 

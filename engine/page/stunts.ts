@@ -154,7 +154,17 @@ const wrap = (a: number): number => {
   return a
 }
 
-const fmtScore = (n: number): string => Math.max(0, Math.round(n)).toLocaleString('en-US')
+/**
+ * A score with thousands commas ("12,345"), as `toLocaleString('en-US')` writes it, without it: its first call loads
+ * the browser's number formats and held the page's thread 9 ms in a traced chase on knz-omarchy (#958).
+ */
+export const fmtScore = (n: number): string => {
+  const v = Math.max(0, Math.round(n))
+  if (!Number.isFinite(v)) return '0'
+  // From 1e21 `String` writes an exponent; no score gets there, so the formatter is only loaded for one that does.
+  if (v >= 1e21) return v.toLocaleString('en-US')
+  return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
 
 const readRecords = (storage: Pick<Storage, 'getItem' | 'setItem'> | null, key: string): StuntRecords => {
   const empty: StuntRecords = { bestCombo: 0, longestDrift: 0, biggestJump: 0, totalBanked: 0 }

@@ -286,6 +286,8 @@ export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x
 export interface HeroOwnership {
   readonly size: V3
   readonly kinds: Uint16Array
+  /** Origin of `kinds` in the same rest-box coarse/fine frame as `hero.live.origin` (defaults to `[0, 0, 0]`). */
+  readonly origin?: V3
   readonly exteriorAir?: Uint8Array
   readonly cabinSill?: number
   readonly mechanical: (x: number, y: number, z: number) => boolean
@@ -739,6 +741,57 @@ function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
  * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes. While the
  * exterior draws its coarse far skin (`selectHeroSkin` with the same distance, cabin and `forceLod`) it carries none.
  */
+const structuralCarveCache = new WeakMap<HeroCrop, { readonly rev: number; readonly orig: Uint16Array | undefined; readonly carved: boolean }>()
+
+/**
+ * True when `hero.live` has removed at least one non-glass (`(kind & 15) !== 11`) structural body cell from
+ * `hero.original`. Shattering glass alone (`breakWindow`) creates `hero.live` without opening the body shell, so
+ * engine-bay sub-meshes stay hidden behind an intact closed hood (#1146).
+ */
+function heroHasStructuralCarve(hero: WornHero): boolean {
+  const live = hero.live
+  if (!live) return false
+  const orig = hero.original
+  const origKinds = orig?.kinds
+  const cached = structuralCarveCache.get(live)
+  if (cached && cached.rev === live.revision && cached.orig === origKinds) return cached.carved
+  let carved = false
+  if (!origKinds?.length || !orig?.size) {
+    carved = true
+  } else {
+    const [ow, oh, od] = orig.size
+    const [lw, lh, ld] = live.size
+    const [oox, ooy, ooz] = orig.origin ?? [0, 0, 0]
+    const ox = Math.round(live.origin[0] - oox), oy = Math.round(live.origin[1] - ooy), oz = Math.round(live.origin[2] - ooz)
+    if (ow === lw && oh === lh && od === ld && ox === 0 && oy === 0 && oz === 0) {
+      for (let i = 0; i < origKinds.length; i++) {
+        const k = origKinds[i]
+        if (k !== 0 && (k & 15) !== 11 && live.kinds[i] === 0) { carved = true; break }
+      }
+    } else {
+      const oSlice = ow * od, lSlice = lw * ld
+      outer: for (let y = 0; y < oh; y++) {
+        const ly = y - oy
+        const yIn = ly >= 0 && ly < lh
+        for (let z = 0; z < od; z++) {
+          const lz = z - oz
+          const yzIn = yIn && lz >= 0 && lz < ld
+          const oRow = y * oSlice + z * ow
+          const lRow = yzIn ? ly * lSlice + lz * lw : 0
+          for (let x = 0; x < ow; x++) {
+            const k = origKinds[oRow + x]
+            if (k === 0 || (k & 15) === 11) continue
+            const lx = x - ox
+            if (!yzIn || lx < 0 || lx >= lw || live.kinds[lRow + lx] === 0) { carved = true; break outer }
+          }
+        }
+      }
+    }
+  }
+  structuralCarveCache.set(live, { rev: live.revision, orig: origKinds, carved })
+  return carved
+}
+
 export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
   const hero = piece.hero
@@ -755,7 +808,7 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
     insideCabin: lodState.insideCabin ?? false,
     hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
     doorsOpen: lodState.doorsOpen ?? (mask & DOOR_BITS) !== DOOR_BITS,
-    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || (piece.charred ?? 0) > 0),
+    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || heroHasStructuralCarve(hero) || (piece.charred ?? 0) > 0),
   }
   const out: HeroInstance[] = []
   for (const { sub, skin } of hero.subs) {
