@@ -10,6 +10,8 @@
 //   5. Local-light metallic diffuse conservation (metals do not receive bogus Lambertian streetlamp diffuse).
 //   6. Retro-reflection on mask.a reflectors under view-aligned headlights vs off-axis viewing.
 //   7. Sky SH irradiance diffuse contribution and chassis-height / specular AO darkening.
+//   8. The octahedral normal map (#976): a tilted map on an identity tangent frame shades as a flat map on a frame tilted
+//      the same way (the vertex normal unchanged), differs from no tilt, `flip-green` mirrors y, and off ignores the map.
 //
 // Run with: node engine/test/husk-materials.mjs
 import { start } from './kit.mjs'
@@ -40,6 +42,7 @@ try {
       { createLocalLights, LIGHT_CAR, LIGHT_LAMP },
       { createWorkbenchKnobs },
       { TUBE_LIGHTS_BYTES },
+      { octEncode },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
       import('/page/env-probe.ts'),
@@ -50,6 +53,7 @@ try {
       import('/page/lights.ts'),
       import('/page/studio/workbench-knobs.ts'),
       import('/page/tube-lights.ts'),
+      import('/page/normal-oct.ts'),
     ])
 
     const { device } = await openGpu()
@@ -151,7 +155,8 @@ try {
         if (x === 2) return [48, 48, 48, 255]
         return [186, 186, 186, 255]
       })
-      const flatNormalTex = makeTex('hm-normal', 'rgba8unorm', () => [128, 128, 255, 255])
+      // The flat normal as the lit shader reads it (#976): octahedral (u, v) = (0, 0) in rg16float, 4 bytes a texel.
+      const flatNormalTex = makeTex('hm-normal', 'rg16float', () => [0, 0, 0, 0])
       const glassTintTex = makeTex('hm-glass-tint', 'rgba8unorm-srgb', () => [38, 42, 46, 140])
       // Material map A: row 0 cols 0..3 = [matte trim, glossy paint, metallic paint, bare chrome].
       const matTex = makeTex('hm-material', 'rgba8unorm', (x, y) => {
@@ -184,7 +189,7 @@ try {
       const buildQuads = (defs) => {
         const verts = [], frames = [], idx = []
         for (let q = 0; q < defs.length; q++) {
-          const { cx, cy, half = 1.6, u, v, wheel = 0 } = defs[q]
+          const { cx, cy, half = 1.6, u, v, wheel = 0, frame = [1, 0, 0, 0, 1, 0, 0, 0, 1] } = defs[q]
           const base = q * 4
           const pts = [
             [cx - half, cy - half, 0],
@@ -194,7 +199,7 @@ try {
           ]
           for (const [x, y, z] of pts) {
             verts.push(x, y, z, 0, 0, 1, u, v, wheel)
-            frames.push(1, 0, 0, 0, 1, 0, 0, 0, 1)
+            frames.push(...frame)
           }
           idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
         }
@@ -232,7 +237,7 @@ try {
       const bytesPerRow = Math.ceil((W * 8) / 256) * 256
       const readBuf = device.createBuffer({ size: bytesPerRow * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
 
-      const makeBg0 = (albedoView, materialView) => device.createBindGroup({
+      const makeBg0 = (albedoView, materialView, normalView = flatNormalTex.createView()) => device.createBindGroup({
         layout: gpu.bindLayout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuf } },
@@ -240,7 +245,7 @@ try {
           { binding: 2, resource: gpu.sampler },
           { binding: 3, resource: { buffer: tubeBuf } },
           { binding: 4, resource: { buffer: knobsGpu.buffer } },
-          { binding: 5, resource: flatNormalTex.createView() },
+          { binding: 5, resource: normalView },
           { binding: 6, resource: maskTex.createView() },
           { binding: 7, resource: { buffer: carsBuf } },
           { binding: 8, resource: materialView },
@@ -275,6 +280,8 @@ try {
         lookAt = [0, 0, 0],
         mode = 'lit',
         sampleCoords = null,
+        normalMap = 0,
+        greenSign = 1,
       }) => {
         const dx = lookAt[0] - eye[0], dy = lookAt[1] - eye[1], dz = lookAt[2] - eye[2]
         const dl = Math.hypot(dx, dy, dz)
@@ -298,7 +305,7 @@ try {
         words.set(sunColour, 76)
         words.set(ambient, 80)
         words[84] = -1e9; words[85] = 0.35; words[86] = 1.0; words[87] = 0.03
-        words[88] = 0; words[89] = 1
+        words[88] = normalMap; words[89] = greenSign
         device.queue.writeBuffer(uniformBuf, 0, words)
 
         const recs = new Float32Array(instances.length * CAR_REC_WORDS)
@@ -495,6 +502,32 @@ try {
       const withSkySh = await renderAndSample({ strip: pbrStrip, instances: inst50, useEnvProbe: false, useSkySh: true, sun: [0, 1, 0, 0] })
       const lowChassis = await renderAndSample({ strip: lowStrip, instances: [{ world: identityWorld(0, -2, 0) }], useEnvProbe: true, sun: [0, 1, 0, 0] })
 
+      // ── 8. Octahedral normal map (#976) through the lit shader ──
+      const tilt = (() => { const v = [0.35, 0.2, 1], l = Math.hypot(...v); return v.map((c) => c / l) })()
+      const octTex = (n) => {
+        const [u, v] = octEncode(n[0], n[1], n[2])
+        const tex = device.createTexture({ size: [4, 4], format: 'rg16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        const data = new Uint16Array(32)
+        for (let i = 0; i < 16; i++) { data[i * 2] = f32ToF16(u); data[i * 2 + 1] = f32ToF16(v) }
+        device.queue.writeTexture({ texture: tex }, data, { bytesPerRow: 16 }, [4, 4])
+        return tex
+      }
+      const tiltTex = octTex(tilt), flipTex = octTex([tilt[0], -tilt[1], tilt[2]])
+      // A frame whose N is the tilt: T is x made orthogonal to it, B = N x T (as the identity frame's z x x = y).
+      const T = (() => { const d = tilt[0], v = [1 - d * tilt[0], -d * tilt[1], -d * tilt[2]], l = Math.hypot(...v); return v.map((c) => c / l) })()
+      const B = [tilt[1] * T[2] - tilt[2] * T[1], tilt[2] * T[0] - tilt[0] * T[2], tilt[0] * T[1] - tilt[1] * T[0]]
+      const glossyQuad = buildQuads([{ cx: 0, cy: 50, u: 0.375, v: 0.125 }])
+      const tiltedFrameQuad = buildQuads([{ cx: 0, cy: 50, u: 0.375, v: 0.125, frame: [...T, ...B, ...tilt] }])
+      const nmCase = { instances: inst50, useEnvProbe: true, sun: [0.25, 0.55, 0.80, 1.0], sampleCoords: [[0, 0, 0]], normalMap: 1 }
+      const [nmMapped] = await renderAndSample({ ...nmCase, strip: glossyQuad, bg: makeBg0(albedoTex.createView(), matTex.createView(), tiltTex.createView()) })
+      const [nmFramed] = await renderAndSample({ ...nmCase, strip: tiltedFrameQuad })
+      const [nmFlat] = await renderAndSample({ ...nmCase, strip: glossyQuad })
+      const [nmFlip] = await renderAndSample({ ...nmCase, strip: glossyQuad, greenSign: -1, bg: makeBg0(albedoTex.createView(), matTex.createView(), flipTex.createView()) })
+      const [nmOff] = await renderAndSample({ ...nmCase, strip: glossyQuad, normalMap: 0, bg: makeBg0(albedoTex.createView(), matTex.createView(), tiltTex.createView()) })
+      const normalMapCase = { nmMapped, nmFramed, nmFlat, nmFlip, nmOff }
+      tiltTex.destroy(); flipTex.destroy()
+      for (const q of [glossyQuad, tiltedFrameQuad]) { q.vb.destroy(); q.fb.destroy(); q.ib.destroy() }
+
       envProbe.destroy()
       knobsGpu.buffer.destroy()
       localLights.buffer.destroy()
@@ -512,7 +545,7 @@ try {
         goldDiel, goldMetal, clearcoatPeak,
         recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
         localDiel, localMetal,
-        retroAligned, retroOffAxis, withSkySh, lowChassis,
+        retroAligned, retroOffAxis, withSkySh, lowChassis, normalMapCase,
       }
     } finally {
       device.destroy()
@@ -630,6 +663,17 @@ try {
     lum(results.lowChassis[1]) < lum(glossyEnv) * 0.92 && lum(results.lowChassis[3]) < lum(chromeEnv) * 0.90,
     `chassis-height & specular AO darken lower sills vs roof (lowGlossy=${lum(results.lowChassis[1]).toFixed(3)} vs roof=${lum(glossyEnv).toFixed(3)}, lowChrome=${lum(results.lowChassis[3]).toFixed(3)} vs roof=${lum(chromeEnv).toFixed(3)})`,
   )
+
+  // 8. Octahedral normal map (#976)
+  const { nmMapped, nmFramed, nmFlat, nmFlip, nmOff } = results.normalMapCase
+  const rel = (a, b) => diff3(a, b) / Math.max(lum(b), 1e-3)
+  const fmt3 = (c) => c.slice(0, 3).map((v) => v.toFixed(3))
+  check(
+    rel(nmMapped, nmFramed) < 0.01 && rel(nmMapped, nmFlat) > 0.05,
+    `a tilted octahedral normal map shades as a flat map on a frame tilted the same way (map=${fmt3(nmMapped)} frame=${fmt3(nmFramed)}), not as no tilt (${fmt3(nmFlat)})`,
+  )
+  check(rel(nmFlip, nmMapped) < 0.01, `flip-green mirrors the map's y (flipped map, green -1: ${fmt3(nmFlip)} vs ${fmt3(nmMapped)})`)
+  check(rel(nmOff, nmFlat) < 0.01, `with the map off the shader ignores it (${fmt3(nmOff)} vs flat ${fmt3(nmFlat)})`)
 } catch (error) {
   check(false, error.stack ?? String(error))
 }

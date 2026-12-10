@@ -656,6 +656,7 @@
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)",
+    "engine/core/src/bake.rs": "file",
     "engine/core/src/bodies/ballast.rs": "lines:^(pub )?const |fn (fit|weigh|weight_at)\\(|mass_scale = |turn_scale\\[a\\] = |b\\.grad = |heaviest > HEAVIEST|inertia\\[a\\]\\[c\\] \\*="
   },
   "guide/engine-looks.md": {
@@ -865,6 +866,7 @@
     "engine/mind/voice.mjs": "lines:^export function voices?\\(",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/page/living.ts": "types:Controls",
+    "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
     "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",

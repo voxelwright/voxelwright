@@ -10,7 +10,7 @@
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL } from './deform.ts'
-import { createHuskMaterialDefaults, estimateBitmapRefLuminance, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
+import { createHuskMaterialDefaults, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
@@ -18,6 +18,9 @@ import type { Piece } from './pieces.ts'
 import type { HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
+import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
+import type { HuskDecodeAsk, HuskDecodeReply } from './husk-decode.ts'
+import { decodeHuskMips } from './husk-mips.ts'
 
 export const VERTEX_FLOATS = 9
 const FINE = 0.25 // world cells per fine cell
@@ -30,7 +33,9 @@ interface PartMeta {
   indexCount: number
   triangles: number
   colour: string | null
+  /** Its normal map's section: `<part>.normalOct` with `normalMap` (#976), or a legacy pack's 8-bit RGB PNG `<part>.normal`. */
   normal: string | null
+  normalMap?: NormalOctMeta | null
   /** Its mask map (sf/husk-pack.mjs, #961): R glass, G head lamp, B tail lamp, A reflector stored inverted. */
   mask?: string | null
   /** Optional PBR material map (#961): linear RGBA8 (R paintMask, G rough, B metal, A coat). */
@@ -398,7 +403,7 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
     if (z !== undefined && z >= 0 && z < 4) paneZone.set(pn.id, z)
   }
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
-  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; material: string | null; tint: number[] | null; ranges: HuskPartRange[] }[] = []
+  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; normalMap: NormalOctMeta | null; mask: string | null; material: string | null; tint: number[] | null; ranges: HuskPartRange[] }[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}|${r.part.material ?? ''}` : `part:${r.part.name}`
@@ -411,7 +416,7 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
       last.indexCount += r.part.indexCount; last.parts.push(r.part.name); last.ranges.push(...partRanges)
     } else {
-      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint, ranges: partRanges })
+      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, normalMap: flat ? null : r.part.normalMap ?? null, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint, ranges: partRanges })
     }
   }
   return { level, order, ranges, draws, vertices, indices }
@@ -457,7 +462,11 @@ export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView
 export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; ranges?: readonly HuskPartRange[]; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
 export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[] }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
-export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number }
+export interface HuskLoaded {
+  vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number
+  /** Stops uploads still under way (frees their staging textures); `destroy` calls it. */
+  cancel?: () => void
+}
 /** The upload of a pack in slices (#961): what is on the GPU, and the queue that puts the rest there a frame at a time. */
 export interface HuskSlices {
   loaded: HuskLoaded
@@ -479,6 +488,9 @@ export const HUSK_COPY_PIXELS = 1 << 20
 
 interface TexJob {
   label: string; bytes: Uint8Array; fmt: GPUTextureFormat; w: number; h: number; mips: number; tex: GPUTexture
+  /** A normal map (#976): its source, and its upload once begun (a band of rows a step, the chain built on the GPU at the end). */
+  normal: { source: NormalSource; upload: NormalUpload | null } | null
+  cancelled: boolean
   /** The first mip of the view that level 2 and below sample from (mip 2: 512 px), until the whole chain is in. */
   lowBase: number
   state: 'idle' | 'decoding' | 'copying' | 'done'
@@ -488,6 +500,8 @@ interface TexJob {
   left: number
   error: string | null
   onRefLum?: (lum: number) => void
+  /** Its pack was let go: whatever is still decoded for it is closed, not queued. */
+  dropped?: boolean
 }
 interface LevelUpload { level: number; v: number; i: number; plan: ReturnType<typeof huskDrawPlan>; chunks: { buffer: GPUBuffer; at: number; data: Uint8Array }[]; assembled: boolean; geometryDone: boolean; jobs: TexJob[]; lowOnly: boolean; done: boolean; bytes: number }
 
@@ -594,9 +608,9 @@ export function createHuskGpu(device: GPUDevice) {
   device.queue.writeTexture({ texture: dummyOcc }, new Uint8Array([1]), { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1])
   const dummyOccView = dummyOcc.createView({ dimension: '3d' })
 
-  const flat = device.createTexture({ label: 'husk-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-  device.queue.writeTexture({ texture: flat }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
-  const flatView = flat.createView()
+  // Normal maps are octahedral rg16float (#976, page/normal-oct.ts); the flat one is (u, v) = (0, 0).
+  const normalGpu = createNormalOctGpu(device)
+  const flatView = normalGpu.flat('husk-flat-normal').createView()
   // No mask: nothing is glass or lamp (alpha is stored inverted, so 255 is no reflector).
   const noMask = device.createTexture({ label: 'husk-no-mask', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: noMask }, new Uint8Array([0, 0, 0, 255]), { bytesPerRow: 4 }, [1, 1])
@@ -609,22 +623,76 @@ export function createHuskGpu(device: GPUDevice) {
     return tex
   }
 
-  /** Decodes a texture's PNG and its mips (off the page's thread), smallest first, into its copy queue. */
-  async function decode(job: TexJob) {
-    job.state = 'decoding'
+  // The decode worker (husk-decode.ts), shared by every pack this GPU loads and made on the first texture. Chrome
+  // resizes an ImageBitmap on the thread that asks, so the eleven mips of a 2K map are made there, not here (#961).
+  // Where no worker can run (Node's checks) or it fails to start, a texture is decoded on this thread as before.
+  let decoder: Worker | null = null, decoderDown = typeof Worker === 'undefined' || typeof document === 'undefined', decodeAsks = 0
+  const decoding = new Map<number, TexJob>()
+  const decodes = { worker: 0, thread: 0, fellBack: 0 }
+  const live = new Set<TexJob>()
+  const closeQueue = (job: TexJob) => { for (const m of job.queue) m.bitmap.close(); job.queue.length = 0 }
+  const onDecoded = (m: HuskDecodeReply) => {
+    const job = decoding.get(m.id)
+    if (!job) { if ('bitmap' in m) m.bitmap.close(); return }
+    // A decode the worker could not do is tried once here; this thread's own failure is the texture's error.
+    if ('error' in m) { decoding.delete(m.id); retryHere(job); return }
+    if ('done' in m) { decoding.delete(m.id); job.state = 'copying'; return }
+    if (m.refLum !== undefined && job.onRefLum) { job.onRefLum(m.refLum); job.onRefLum = undefined }
+    job.queue.push({ level: m.level, bitmap: m.bitmap })
+    // The full size is the last mip: the job is the worker's no longer (a failure after it decodes nothing again).
+    if (m.level === 0) { decoding.delete(m.id); job.state = 'copying' }
+  }
+  function decodeWorker(): Worker | null {
+    if (decoder || decoderDown) return decoder
     try {
-      const full = await createImageBitmap(new Blob([job.bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-      for (let level = job.mips - 1; level >= 0; level--) {
-        const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
-        const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-        if (job.onRefLum && (level === 0 || (w <= 32 && h <= 32 && Math.max(w, h) >= 16))) {
-          job.onRefLum(estimateBitmapRefLuminance(bitmap))
-          job.onRefLum = undefined
-        }
-        job.queue.push({ level, bitmap })
+      const w = new Worker(new URL('./husk-decode.ts', import.meta.url), { type: 'module' })
+      w.onmessage = (e: MessageEvent<HuskDecodeReply>) => onDecoded(e.data)
+      w.onerror = (ev) => {
+        ev.preventDefault?.()
+        // A worker that will not start or has died: what it held is decoded again here, and so is every later texture.
+        decoderDown = true; decoder = null; w.terminate()
+        const held = [...decoding.values()]
+        decoding.clear()
+        for (const job of held) retryHere(job)
       }
+      decoder = w
+    } catch { decoderDown = true }
+    return decoder
+  }
+  function retryHere(job: TexJob) { decodes.fellBack++; job.left = Math.round(job.w * job.h * 4 * 4 / 3); void decodeHere(job) }
+  /** Decodes on this thread: where no worker runs, or as the worker's fallback (levels already copied are copied again). */
+  async function decodeHere(job: TexJob) {
+    decodes.thread++
+    closeQueue(job)
+    try {
+      await decodeHuskMips(job.bytes.slice(), job.mips, job.onRefLum !== undefined, (level, bitmap, lum) => {
+        if (job.dropped) { bitmap.close(); return }
+        if (lum !== undefined && job.onRefLum) { job.onRefLum(lum); job.onRefLum = undefined }
+        job.queue.push({ level, bitmap })
+      })
       job.state = 'copying'
-    } catch (e) { job.error = e instanceof Error ? e.message : String(e) }
+    } catch (e) { closeQueue(job); job.error = e instanceof Error ? e.message : String(e) }
+  }
+  /** Decodes a texture's PNG and its mips off the page's thread, smallest first, into its copy queue. */
+  function decode(job: TexJob) {
+    job.state = 'decoding'
+    if (job.normal) {
+      // A normal map: undone a band of rows a step into a staging texture, its chain built on the GPU (copyOne).
+      void normalGpu.begin(job.tex, job.normal.source).then((upload) => {
+        if (job.cancelled || job.dropped) { upload.cancel(); return }
+        job.normal!.upload = upload
+        job.state = 'copying'
+      }, (e) => { job.error = e instanceof Error ? e.message : String(e) })
+      return
+    }
+    const w = decodeWorker()
+    if (!w) { void decodeHere(job); return }
+    decodes.worker++
+    const id = ++decodeAsks
+    decoding.set(id, job)
+    // A copy of the PNG's bytes goes (`job.bytes` is a view on the pack, which later levels' geometry still reads).
+    const bytes = job.bytes.slice().buffer
+    w.postMessage({ id, bytes, mips: job.mips, refLum: job.onRefLum !== undefined } satisfies HuskDecodeAsk, [bytes])
   }
   /**
    * A slice of a texture to the GPU: a mip level, or at most `HUSK_COPY_PIXELS` of its rows (a 2K mip is one
@@ -632,6 +700,16 @@ export function createHuskGpu(device: GPUDevice) {
    * then the whole chain are in.
    */
   function copyOne(job: TexJob) {
+    const show = (view: GPUTextureView) => { for (const set of job.sets) { set[job.slot] = view; set.version++ } }
+    const nu = job.normal?.upload
+    if (nu) {
+      let more: boolean
+      try { more = nu.step(HUSK_COPY_PIXELS) } catch (e) { job.error = e instanceof Error ? e.message : String(e); nu.cancel(); return }
+      job.left = Math.max(0, job.left - Math.min(HUSK_COPY_PIXELS, job.w * job.h) * 4)
+      // The chain is built in the step that takes the last rows: it goes on whole, like a colour map's mip 0.
+      if (!more) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
+      return
+    }
     const m = job.queue[0]
     const w = Math.max(1, job.w >> m.level), h = Math.max(1, job.h >> m.level)
     const y = m.y ?? 0, rows = Math.min(h - y, Math.max(1, Math.floor(HUSK_COPY_PIXELS / w)))
@@ -640,7 +718,6 @@ export function createHuskGpu(device: GPUDevice) {
     if (y + rows < h) { m.y = y + rows; return }
     job.queue.shift()
     m.bitmap.close()
-    const show = (view: GPUTextureView) => { for (const set of job.sets) { set[job.slot] = view; set.version++ } }
     if (m.level === job.lowBase && job.lowBase > 0) { show(job.tex.createView({ baseMipLevel: job.lowBase })); job.low = true }
     if (m.level === 0) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
   }
@@ -668,14 +745,21 @@ export function createHuskGpu(device: GPUDevice) {
     const textures: GPUTexture[] = []
     const sets = new Map<string, HuskTextureSet>()
     const jobs = new Map<string, TexJob>()
-    const job = (name: string, slot: TexJob['slot'], fmt: GPUTextureFormat, set: HuskTextureSet): TexJob => {
+    const job = (name: string, slot: TexJob['slot'], fmt: GPUTextureFormat, set: HuskTextureSet, normalMap?: NormalOctMeta | null): TexJob => {
       let j = jobs.get(`${slot}:${name}`)
       if (!j) {
-        const bytes = section(name), { w, h } = pngSize(bytes)
+        const bytes = section(name)
+        // A normal map is an octahedral section when the part's meta says so (#976), else a legacy pack's 8-bit RGB PNG.
+        const nm = slot === 'normal' ? (normalMap ?? null) : null
+        const source: NormalSource | null = slot !== 'normal' ? null
+          : nm ? { kind: 'oct', bytes, width: nm.width, height: nm.height } : { kind: 'png', bytes }
+        const size = source ? normalSourceSize(source) : null
+        const w = size ? size.width : pngSize(bytes).w, h = size ? size.height : pngSize(bytes).h
         const mips = Math.floor(Math.log2(Math.max(w, h))) + 1
-        const tex = device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
+        const tex = source ? normalGpu.texture(`husk-${slot}-${name}`, w, h)
+          : device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
         textures.push(tex)
-        j = { label: name, bytes, fmt, w, h, mips, tex, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: Math.round(w * h * 4 * 4 / 3), error: null }
+        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: mipChainBytes(w, h, 4), error: null }
         jobs.set(`${slot}:${name}`, j)
       }
       j.sets.add(set)
@@ -694,7 +778,7 @@ export function createHuskGpu(device: GPUDevice) {
           sets.set(setKey, set)
           if (d.glass || d.opaque) set.colour = solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`).createView()
           else job(d.colour!, 'colour', 'rgba8unorm-srgb', set)
-          if (d.normal) job(d.normal, 'normal', 'rgba8unorm', set)
+          if (d.normal) job(d.normal, 'normal', 'rg16float', set, d.normalMap)
           if (d.mask) job(d.mask, 'mask', 'rgba8unorm', set)
           if (d.material) job(d.material, 'material', 'rgba8unorm', set)
         }
@@ -730,8 +814,10 @@ export function createHuskGpu(device: GPUDevice) {
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
     if (error) throw new Error(`husk load: ${error.message}`)
+    // Only a pack that was made whole is held for `destroy`: a rejected one keeps none of its jobs (or its buffer).
+    for (const j of jobs.values()) live.add(j)
     const geometryBytes = plans.reduce((a, pl) => a + pl.vertices * (VERTEX_FLOATS + 9) * 4 + pl.indices * 4, 0)
-    let failed: string | null = null
+    let failed: string | null = null, cancelled = false
     let resolveReady: (() => void) | null = null, rejectReady: ((e: Error) => void) | null = null
     const readyPromise = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej })
     readyPromise.catch(() => {})
@@ -741,11 +827,23 @@ export function createHuskGpu(device: GPUDevice) {
       for (const u of uploads) { u.done = u.geometryDone && texturesOk(u); if (!u.done) all = false }
       if (all) resolveReady?.()
     }
-    const loaded: HuskLoaded = { vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header, paintRefLum: HUSK_DEFAULT_REF_LUM }
+    const loaded: HuskLoaded = {
+      vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header, paintRefLum: HUSK_DEFAULT_REF_LUM,
+      cancel: () => {
+        if (cancelled) return
+        cancelled = true
+        for (const j of jobs.values()) { j.cancelled = true; j.normal?.upload?.cancel() }
+        if (!failed) {
+          failed = 'cancelled'
+          const err = new Error('husk load cancelled'); err.name = 'AbortError'
+          rejectReady?.(err)
+        }
+      },
+    }
     const outsideColour = jobs.get('colour:outside.colour') ?? [...jobs.values()].find((j) => j.slot === 'colour')
     if (outsideColour) outsideColour.onRefLum = (lum) => { loaded.paintRefLum = lum }
     function step(budgetBytes = HUSK_UPLOAD_CHUNK) {
-      if (failed) return false
+      if (cancelled || failed) return false
       device.pushErrorScope('validation')
       let worked = false
       for (const u of order) {
@@ -766,8 +864,8 @@ export function createHuskGpu(device: GPUDevice) {
           if (j.error) { failed = `${j.label}: ${j.error}`; break }
           // Level 2 and below take the 512 px mips and go on; levels 0 and 1 wait for the whole chain.
           if (u.lowOnly ? j.low : j.full) continue
-          if (j.state === 'idle') void decode(j)
-          else if (j.queue.length) { copyOne(j); copied = true; break }
+          if (j.state === 'idle') decode(j)
+          else if (j.queue.length || (j.state === 'copying' && j.normal?.upload)) { copyOne(j); copied = true; break }
         }
         if (copied) { worked = true; break }
         if (failed) break
@@ -784,7 +882,7 @@ export function createHuskGpu(device: GPUDevice) {
         n += u.assembled ? u.chunks.reduce((a, c) => a + c.data.byteLength, 0) : (u.plan.vertices * (VERTEX_FLOATS + 9) + u.plan.indices) * 4
       }
       for (const j of jobs.values()) n += j.left
-      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + Math.round(j.w * j.h * 4 * 4 / 3), 0)))
+      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + mipChainBytes(j.w, j.h, 4), 0)))
     }
     return {
       loaded, bytes: buf.byteLength, queueBytes, step, failed: () => failed, whenReady: () => readyPromise,
@@ -915,9 +1013,20 @@ export function createHuskGpu(device: GPUDevice) {
     shadowCascadeCache = null
   }
 
-  const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
+  const destroy = (l: HuskLoaded) => {
+    l.cancel?.()
+    // Its textures' decodes are let go too: queued mips closed, what the worker still sends for them closed as it comes.
+    for (const job of live) {
+      if (!l.textures.includes(job.tex)) continue
+      job.dropped = true; closeQueue(job); live.delete(job)
+      for (const [id, j] of decoding) if (j === job) decoding.delete(id)
+    }
+    l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy()
+  }
   return {
     sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy,
+    /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
+    decodeStats: () => ({ ...decodes }),
     defaultMatView: matDefaults.defaultMatView, dummyOccView,
     shadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
   }

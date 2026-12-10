@@ -354,16 +354,26 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) Buffer.from(rgba).copy(raw, y * (w * 4 + 1) + 1 + x * 4)
     return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
   }
-  const quadPart = (basePng, normalPng) => ({
+  const quadPart = (basePng, normalPng, maskPng = null) => ({
     name: 'outside',
     positions: Float32Array.from([-2.3, 0, -0.9, 2.3, 0, -0.9, 2.3, 1, 0.9, -2.3, 1, 0.9]),
     normals: Float32Array.from([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
     uvs: Float32Array.from([0, 0, 1, 0, 1, 1, 0, 1]),
     indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
-    basePng, normalPng, roughness: 0.4,
+    basePng, normalPng, maskPng, roughness: 0.4,
   })
   const bigPack = packHusk([quadPart(makePng(2048, 2048, [180, 90, 60, 255]), makePng(2048, 2048, [128, 128, 255, 255]))], manifest, { variant: 'desktop' })
   const smallPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255]))], manifest, { variant: 'phone' })
+  const cabinQuad = (basePng) => ({
+    name: 'cabin',
+    positions: Float32Array.from([-1, 0.3, -0.5, 1, 0.3, -0.5, 1, 0.9, 0.5, -1, 0.9, 0.5]),
+    normals: Float32Array.from([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    uvs: Float32Array.from([0, 0, 1, 0, 1, 1, 0, 1]),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    basePng, normalPng: null, roughness: 0.6,
+  })
+  // Two PNG textures across two levels (outside.colour at L2, cabin.colour at L1) alongside the octahedral normal map (#976, which builds on the GPU, not via createImageBitmap).
+  const maskedPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255])), cabinQuad(makePng(16, 16, [40, 40, 45, 255]))], manifest, { variant: 'phone' })
   const glassPanePart = {
     name: 'pane_windscreen',
     positions: Float32Array.from([-0.5, 0.8, -0.6, 0.5, 0.8, -0.6, 0.5, 1.3, 0.6, -0.5, 1.3, 0.6]),
@@ -379,7 +389,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   globalThis.createImageBitmap = async (_src, opts) => ({ width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} })
-  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack]])
+  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack], ['/p3.phone.bin', maskedPhonePack]])
   globalThis.fetch = async (url) => {
     const b = packs.get(String(url))
     return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) } : { ok: false, status: 404 }
@@ -393,15 +403,23 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createShaderModule: () => ({}),
-      createRenderPipeline: (d) => ({ label: d.label }),
+      createRenderPipeline: (d) => ({ label: d.label, getBindGroupLayout: () => ({}) }),
+      // The normal map's convert and mip passes (#976, page/normal-oct.ts).
+      createRenderPipelineAsync: async (d) => ({ label: d.label, getBindGroupLayout: () => ({}) }),
+      createCommandEncoder: () => ({ beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }), finish: () => ({}) }),
       createBindGroup: (d) => ({ label: d.label }),
       createBuffer: (d) => ({ label: d.label, size: d.size, destroyed: false, destroy() { this.destroyed = true; destroyed.push(d.label) } }),
-      createTexture: (d) => ({ label: d.label, size: d.size, width: d.size[0], height: d.size[1], destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
+      createTexture: (d) => ({ label: d.label, size: d.size, width: d.size[0], height: d.size[1], format: d.format, mipLevelCount: d.mipLevelCount ?? 1, destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
       pushErrorScope: () => {},
       popErrorScope: async () => null,
       queue: {
         writeBuffer: (buf) => { if (/^husk-(vertex|frame|index)$/.test(buf.label)) uploadCallsThisFrame++ },
-        writeTexture: (dst, data, layout, size) => { texWrites.push({ label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data), layout, size }) },
+        writeTexture: (dst, data, layout, size) => {
+          // A normal map's band of rows into its staging texture is an upload like a colour map's copy.
+          if (/-oct-staging$/.test(dst.texture.label)) uploadCallsThisFrame++
+          texWrites.push({ label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength), layout, size })
+        },
+        submit: () => {},
         copyExternalImageToTexture: () => { uploadCallsThisFrame++ },
         onSubmittedWorkDone: async () => {},
       },
@@ -566,6 +584,76 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(pRoveHit.meshDrawn, false)
     assert.equal(pPatrolOk.meshDrawn, false)
     ok('husk-street non-GPU runtime test: phone >30 MB rejection + destroy, <=1 upload slice/frame, unified mesh damage + Early-Z split + carved routing + unload')
+
+    // 4. On a page, textures are decoded in the decode worker (#961): Chrome makes a resized ImageBitmap on the thread
+    // that asks, and a 2K map's mips held the page's thread ~400 ms over a three-car load. The page's own
+    // `createImageBitmap` is never called; a worker that fails hands its textures back to the page's thread, and the
+    // load still finishes.
+    const decodeRun = async (mode) => {
+      let onThread = 0, closed = 0
+      const asks = []
+      const prevDoc = globalThis.document, prevWorker = globalThis.Worker, prevCib = globalThis.createImageBitmap
+      globalThis.createImageBitmap = async (_src, opts) => { onThread++; return { width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} } }
+      globalThis.document = { createElement: () => ({ getContext: () => null }) }
+      globalThis.Worker = class {
+        constructor(url) { assert.match(String(url), /husk-decode\.ts$/, 'the worker is husk-decode.ts') }
+        postMessage(m, transfer) {
+          asks.push(m)
+          assert.ok(transfer?.[0] === m.bytes && m.bytes instanceof ArrayBuffer, 'the PNG bytes are a transferred copy, not the pack')
+          setTimeout(() => {
+            if (mode === 'die') { this.onerror?.({ preventDefault() {} }); return }
+            if (mode === 'reply-error') { this.onmessage?.({ data: { id: m.id, error: 'the worker could not decode it' } }); return }
+            for (let level = m.mips - 1; level >= 0; level--) this.onmessage?.({ data: { id: m.id, level, bitmap: { width: 16 >> level || 1, height: 16 >> level || 1, close() { closed++ } }, ...(level === 0 && m.refLum ? { refLum: 0.2 } : {}) } })
+            // Dying after the last mip but before `done`: the texture is whole and must not be decoded again.
+            if (mode === 'die-after') { this.onerror?.({ preventDefault() {} }); return }
+            this.onmessage?.({ data: { id: m.id, done: true } })
+          }, 0)
+        }
+        terminate() {}
+      }
+      try {
+        const d2 = makeFakeDevice()
+        const hs2 = createHuskStreet(d2, ['rove'], { variant: 'phone' })
+        await hs2.loadModel('rove', '/p3.phone.bin')
+        for (let f = 0; f < 200 && hs2.stats().uploadQueueBytes > 0; f++) { hs2.prepare(input); await new Promise((r) => setTimeout(r, 0)) }
+        await hs2.whenReady()
+        const queue = hs2.stats().uploadQueueBytes, decodes = hs2.stats().decodes
+        hs2.unload()
+        return { onThread, asks, decodes, queue, closed }
+      } finally {
+        globalThis.document = prevDoc; globalThis.Worker = prevWorker; globalThis.createImageBitmap = prevCib
+      }
+    }
+    const inWorker = await decodeRun('ok')
+    assert.equal(inWorker.onThread, 0, 'no createImageBitmap on the page\'s thread when the decode worker runs')
+    assert.ok(inWorker.asks.length >= 2 && inWorker.decodes?.worker === inWorker.asks.length && inWorker.decodes.thread === 0, `every texture went to the worker (${JSON.stringify(inWorker.decodes)})`)
+    const died = await decodeRun('die')
+    assert.ok(died.onThread > 0 && died.decodes?.fellBack > 0 && died.decodes.thread >= died.decodes.fellBack, `a failed worker hands its textures back to the page's thread and the load finishes (${JSON.stringify(died.decodes)})`)
+    const replyError = await decodeRun('reply-error')
+    assert.ok(replyError.queue === 0 && replyError.decodes?.fellBack === replyError.asks.length && replyError.decodes.thread === replyError.asks.length, `a texture the worker reports it could not decode is decoded once on the page's thread and the load finishes (${JSON.stringify(replyError.decodes)})`)
+    const diedAfter = await decodeRun('die-after')
+    assert.ok(diedAfter.decodes?.fellBack === 0 && diedAfter.decodes.worker === 1 && diedAfter.decodes.thread === 1 && diedAfter.queue === 0, `a worker that dies after a texture's last mip does not decode it again (only the next texture goes to the page's thread) and leaves no bytes queued (${JSON.stringify(diedAfter)})`)
+    ok('husk textures decode off the page\'s thread, with a page-thread fallback when the worker fails')
+
+    // 5. Replacing a model mid-upload (both while begin() is pending and after stepping a band) rejects the old
+    //    whenModelReady() waiter with AbortError instead of stranding it (#976 review).
+    const d3 = makeFakeDevice()
+    const hs3 = createHuskStreet(d3, ['rove'], { variant: 'phone' })
+    await hs3.loadModel('rove', '/p1.phone.bin')
+    const pPending = hs3.whenModelReady('rove')
+    hs3.prepare(input) // begins upload without draining
+    await hs3.loadModel('rove', '/p1.phone.bin') // replace while begin() is pending
+    await assert.rejects(pPending, (e) => e?.name === 'AbortError', 'replacing a model while upload is pending rejects prior whenModelReady with AbortError')
+    const pBand = hs3.whenModelReady('rove')
+    hs3.prepare(input)
+    await new Promise((r) => setTimeout(r, 0))
+    hs3.prepare(input) // step one band
+    await hs3.loadModel('rove', '/p1.phone.bin') // replace mid-upload
+    await assert.rejects(pBand, (e) => e?.name === 'AbortError', 'replacing a model after stepping a band rejects prior whenModelReady with AbortError')
+    for (let f = 0; f < 200 && hs3.stats().uploadQueueBytes > 0; f++) { hs3.prepare(input); await new Promise((r) => setTimeout(r, 0)) }
+    await hs3.whenModelReady('rove')
+    hs3.unload()
+    ok('replacing a husk model mid-upload rejects prior whenModelReady with AbortError instead of stranding it')
   } finally {
     Object.assign(globalThis, prevGlobals)
   }

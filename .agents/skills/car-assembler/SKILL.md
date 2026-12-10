@@ -155,7 +155,7 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
   crease pixels, half of them inside the arches). `--wheels` puts the default tyres in; `--wells <wells/car.json>` gives the front end (without it zebra assumes the front is x>0).
 - One step makes the car's normal map (#976): `normals` (`normalbake.py`) bakes the faired source's geometry normals onto the
   packed car's UVs in the frame the page decodes in (`frames.py` calls the engine's `vertexTangentFrames` through `frames.mjs`;
-  no Python port), auto-doubling up to 4096 px until texel pitch is at most 2.0 mm (`PITCH_MM`, `MAX_SIDE`), and writes them at 16 bits (`png16.py`). The generator's own normal texture is not read anywhere: it is 8-bit,
+  no Python port), auto-doubling up to 4096 px until texel pitch is at most 2.0 mm (`PITCH_MM`, `MAX_SIDE`), and writes them at 16 bits (`png16.py`). `engine/sf/husk-pack.mjs` reads that 16-bit PNG and ships it as octahedral 12-bit (as clean as float: 5.9 / 14.0 mm on the Rove, where 10 bits gave 10.7), and the page draws it as `rg16float` with fold-safe trilinear filtering (`engine/page/normal-oct.ts`, #1238). The generator's own normal texture is not read anywhere: it is 8-bit,
   crumpled and carries fake relief (the patrol's livery lettering). Three frames were in use before (MikkTSpace in `reduce_fast.py`,
   unweighted per-pixel frames in `zebra.py`, the page's per-vertex ones), so a gate could pass a map the game draws wrong. Where the
   source normal turns over 3 deg between texels the texel takes the mean over 2 x 2 layout-cast points of its footprint (point-sampled

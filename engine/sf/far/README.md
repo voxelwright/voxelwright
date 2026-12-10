@@ -79,7 +79,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `?farreach=` | 500 | Metres from the eye where faces begin. 0 turns the far model off. |
 | `?farnear=` | 100 | Metres from the eye where faces begin inside the wedge |
 | `?farlight=fill,gain` | the listing's `light` | The faces' light |
-| `?fardetail=` | 0.75 | How many pixels across a face must be to be drawn |
+| `?fardetail=` | 0.75 (High/Ultra; 1.5 Med, 2.0 Min) | How many pixels across a face must be to be drawn |
 | `?farfaces=` | 12000000 (6M tablet, 3M phone) | The most faces held (clamped to 100,000–20,000,000) |
 | `?farlanding=URL` | | A first-view cut's listing, for a release without one |
 | `?farcutfit=` | 1.6 | How much taller than its tallest picture the first-view cut is still trusted. zahynailo.dev's landing sets `cutAlone` (`far.ts`): there the cut is the far model at its eye on every lens and picture size, because its folder holds no bands |

@@ -40,7 +40,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
+import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
 import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
 import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
@@ -1132,7 +1132,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   }
   assertHeroLod1(t, bake)
   assert.equal(bake.stats.coarseOnly, true, 'reviewed hero bake uses direct 10 cm coarse-core path (#1213)')
-  assert.ok(bake.stats.coarseCells >= 2500 && bake.stats.coarseCells < 6500, `coarse core populates hollow-cabin 10 cm body cells directly from the mesh (got ${bake.stats.coarseCells})`)
+  assert.ok(bake.stats.coarseCells >= 2500 && bake.stats.coarseCells < 7500, `coarse core populates 2-cell hollow-cabin 10 cm body cells directly from the mesh (got ${bake.stats.coarseCells})`)
   assert.equal(bake.stats.surfaceCorners, 0, 'no 2.5 cm smooth surface corners emitted')
   assert.equal(bake.stats.cabinCells, 0, 'no 2.5 cm/1.1 cm voxel cabin emitted')
 })
@@ -2042,7 +2042,7 @@ test('far cars on their coarse skin cost one draw a pass each and keep every ran
     }
     const opaque = passOf(), glass = passOf(), aux = passOf()
     frame.recordOpaque(opaque)
-    frame.recordGlass(glass, {}, new Set(instances.map((x) => x.skin)), 1)
+    frame.recordGlass(glass, new Set(instances.map((x) => x.skin)), 1)
     frame.recordAux(aux)
     frame.discard()
     const perCar = (opaque.draws + glass.draws + aux.draws) / CARS
@@ -2061,6 +2061,91 @@ test('far cars on their coarse skin cost one draw a pass each and keep every ran
     })
     // Rule 11: the merged pipelines were compiled ahead, never on the frame that first needs them.
     assert.deepEqual(syncPipelines.filter((l) => l.endsWith('/merged')), [], `no merged pipeline is compiled on the frame (warmed: ${warmed.filter((l) => l.endsWith('/merged')).join(', ')})`)
+    renderer.destroy()
+  } finally {
+    Object.assign(globalThis, prevGpuDefs)
+  }
+})
+
+test('see-through glass blends in the pass that drew the scene: no copy, a multiply then an add a range (#1155)', async () => {
+  // Near cars' panes read a full-screen copy of the scene in two passes of their own (`hero-glass`, #957). They now
+  // draw at the tail of the overlay pass: each pane range a multiply by its per-channel transmittance (the solar tint)
+  // then an add of its reflection, src0 + src1 * dst in two hardware blends, with TAA's velocity target beside them.
+  const prevGpuDefs = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  try {
+    const descs = new Map(), sceneBindings = []
+    const mockDevice = {
+      limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+      lost: new Promise(() => {}),
+      pushErrorScope() {}, popErrorScope: async () => null,
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}),
+      createBindGroup: (d) => { if (d.entries.map((e) => e.binding).join() === '0,1,2,3') sceneBindings.push(d); return {} },
+      createBuffer: ({ size, label }) => ({ size, label, destroy() {} }),
+      createTexture: (desc) => ({ ...desc, createView: () => ({ label: desc.label }), destroy() {} }),
+      createRenderPipeline: (desc) => { descs.set(desc.label, desc); return { label: desc.label } },
+      createRenderPipelineAsync: async (desc) => { descs.set(desc.label, desc); return { label: desc.label } },
+      queue: { writeBuffer() {}, writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve() },
+    }
+    // Four ranges, one triangle each: body, glass, trim, glass.
+    const layers = [0, 1, 2, 1]
+    const vertices = [], tags = [], ranges = [], indices = []
+    layers.forEach((layer, r) => {
+      ranges.push(indices.length, 3, layer, 0)
+      for (let k = 0; k < 3; k++) {
+        indices.push(vertices.length / 8)
+        vertices.push(r * 2 + (k === 1), k === 2 ? 1 : 0, 0, 0, 0, -1, k === 1 ? .1 : 0, k === 2 ? .1 : 0)
+        tags.push(layer, 0, 0, 0)
+      }
+    })
+    const packed = packHeroMesh({ vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags), ranges: Uint32Array.from(ranges),
+      indices: Uint16Array.from(indices), atlas: new Uint8Array(128 * 128 * 4) })
+    const charts = [...new Set(layers)].map((layer) => [layer, 0, layer * .1, .05, .08, .9])
+    const sha = createHash('sha256').update(packed).digest('hex')
+    const payload = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength)
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const baseline = { size: [4, 4, 4], kinds: new Uint16Array(64).fill(0x010c) }
+    const parent = await renderer.loadSkin('model:near', 1, { descriptor: { version: 1, url: '/near.hms', sha256: sha, byteLength: packed.byteLength }, baseline, charts })
+    const instances = [0, 1].map((i) => ({ skin: renderer.forkSkin(parent, `near:${i}`, 1), worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 6 * i, 0, 20, 1] }))
+    const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
+    const frame = renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, instances)
+    const passOf = () => {
+      const p = { pipelines: [], setPipeline(pipeline) { p.current = pipeline.label }, setBindGroup() {}, setIndexBuffer() {}, setVertexBuffer() {},
+        setScissorRect() {}, drawIndexed() { p.pipelines.push(p.current) }, draw() { p.pipelines.push(p.current) } }
+      return p
+    }
+    const opaque = passOf(), glass = passOf()
+    frame.recordOpaque(opaque)
+    const skins = new Set(instances.map((x) => x.skin))
+    assert.doesNotThrow(() => { frame.recordGlass(glass, skins, 1); frame.recordGlass(glass, skins, 2) }, 'glass needs no copy of the scene behind it')
+    frame.discard()
+    const panes = instances.length * layers.filter((l) => l === 1).length
+    assert.equal(glass.pipelines.length, 2 * 2 * panes, `each pane range draws twice on each side (${glass.pipelines.join(', ')})`)
+    for (let i = 0; i < glass.pipelines.length; i += 2) {
+      assert.ok(glass.pipelines[i].endsWith('/glass1') && glass.pipelines[i + 1].endsWith('/glass2'), `the multiply comes first, the add right after (${glass.pipelines[i]}, ${glass.pipelines[i + 1]})`)
+    }
+    const half = glass.pipelines.length / 2
+    assert.ok(glass.pipelines.slice(0, half).every((l) => l.includes('/solid/front/')) && glass.pipelines.slice(half).every((l) => l.includes('/solid/back/')),
+      'side 1 draws the far panes (front faces culled), side 2 the near ones')
+    assert.ok(opaque.pipelines.every((l) => !/\/glass\d$/.test(l)), 'the opaque draws stay unblended')
+    const multiply = descs.get(glass.pipelines[0]), add = descs.get(glass.pipelines[1])
+    assert.deepEqual(multiply.fragment.targets[0].blend, GLASS_BLEND[1], 'stage 1 multiplies the target by the pane\'s transmittance')
+    assert.deepEqual(GLASS_BLEND[1].color, { srcFactor: 'zero', dstFactor: 'src', operation: 'add' })
+    assert.deepEqual(add.fragment.targets[0].blend, GLASS_BLEND[2], 'stage 2 adds the reflection')
+    assert.deepEqual(GLASS_BLEND[2].color, { srcFactor: 'one', dstFactor: 'one', operation: 'add' })
+    assert.equal(multiply.fragment.constants.GLASS_STAGE, 1); assert.equal(add.fragment.constants.GLASS_STAGE, 2)
+    assert.equal(multiply.fragment.targets.length, 2, 'the velocity target rides beside the colour (why not dual-source blending)')
+    assert.equal(multiply.fragment.targets[1].writeMask, 0, 'the multiply leaves motion alone')
+    assert.ok(add.fragment.targets[1].writeMask === undefined, 'the add writes the pane\'s motion')
+    assert.ok(!multiply.depthStencil.depthWriteEnabled && multiply.depthStencil.depthCompare === 'less', 'the multiply only tests depth')
+    assert.ok(add.depthStencil.depthWriteEnabled && add.depthStencil.depthCompare === 'less', 'the add passes where the multiply did, never where it failed, and lays the pane\'s depth')
+    assert.ok(!/opaqueScene|textureLoad\(opaqueScene/.test(HERO_SHADER) && sceneBindings.length === 0, 'the shader reads no scene texture and no bind group carries one')
     renderer.destroy()
   } finally {
     Object.assign(globalThis, prevGpuDefs)

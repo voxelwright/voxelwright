@@ -348,6 +348,8 @@ export interface HuskStreetStats {
   velocity: boolean
   auxFrames: number
   uploadQueueBytes: number
+  /** Textures decoded in the decode worker, on the page's thread, and handed back when the worker failed (#961). */
+  decodes?: { worker: number; thread: number; fellBack: number }
   levelsReady: boolean[]
   uploadError: string | null
   /** Sum of allocated GPU bytes across all loaded models. */
