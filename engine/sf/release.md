@@ -83,13 +83,13 @@ $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 
 Restock `--far` first, then cut the first view (`landing.mjs`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
 
-To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's `cars/` (running `node deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), bakes each `--add` car from its GLB, restocks, and with `--pin` pins, builds and bundles. One car is one command:
+To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's `cars/` (running `node deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), bakes each `--add` car from its GLB, restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, builds and bundles. One car is one command:
 
 ```sh
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --baked GLB_DIR --add steiner --pin
 ```
 
-Then run `node engine/sf/valet-fleet.mjs <release>/cars` so the garage lists the same cars; a mesh car is summoned from the release's own `cars/` (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
+If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--portraits --husk-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own `cars/` (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
 
 A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.png` its record names) as objects of the release. A restock checks the base manifest against its digest and stages the changed library in its own directory. macOS clones files on APFS and Linux copies them. A successful restock prints the new digest. It keeps the base tiles and can reuse their panel.
 
