@@ -14,7 +14,8 @@
 //   node engine/test/webkit-gpu-lifecycle.mjs
 import { strict as assert } from 'node:assert'
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Safari' },
@@ -644,7 +645,7 @@ console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
 
   // 4b: Static tree scan: no WGSL shader in engine/page, engine/blocks, or engine/probe may return bare @builtin(frag_depth)
   // outside depth-only (targets: []) shaders (only far.ts MERGE `fs` is allowed).
-  const engineRoot = new URL('..', import.meta.url).pathname
+  const engineRoot = fileURLToPath(new URL('..', import.meta.url))
   const walkTs = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? walkTs(join(dir, e.name)) : e.name.endsWith('.ts') ? [join(dir, e.name)] : [])
   const bareDepthSites = []
@@ -658,7 +659,7 @@ console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
         while (i < src.length && depth > 0) { if (src[i] === '(') depth++; else if (src[i] === ')') depth--; i++ }
         const tail = src.slice(i, src.indexOf('{', i)).trim()
         if (/^->\s*@builtin\s*\(\s*frag_depth\s*\)/.test(tail)) {
-          const rel = file.slice(engineRoot.length)
+          const rel = relative(engineRoot, file).replace(/\\/g, '/')
           bareDepthSites.push(`${rel}:${m[1]}`)
         }
       }
