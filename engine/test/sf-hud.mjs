@@ -470,8 +470,8 @@ try {
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
         if (!phone && mode === 'default') {
           // The HUD scales with the screen (#1184): the owner found the minimap "comically small" at 3384 x 1289, where it
-          // stayed 164 x 102 px. On a 1080p screen and on his window it is at least 12% of the height, the health bar
-          // under it stays clear of it, and nothing the HUD shows runs off the screen.
+          // stayed 164 x 102 px. On a 1080p screen and on his window it is between 1/7 and 1/5 of the height, the health
+          // bar under it stays clear of it, and nothing the HUD shows runs off the screen.
           for (const [w, h] of [[1920, 1080], [3384, 1289]]) {
             await page.setViewportSize({ width: w, height: h })
             await page.waitForTimeout(400)
@@ -504,7 +504,7 @@ try {
               }
               return { frac: m ? m.height / innerHeight : 0, meets, off: off.slice(0, 4), glass }
             })
-            check(big.frac >= 0.12, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (at least 12%, #1184)`)
+            check(big.frac >= 1 / 7 && big.frac <= 1 / 5, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (14.3% to 20%, #1184)`)
             check(!big.meets, `stand ${w}x${h}: the health bar stays clear of the minimap`)
             check(!big.off.length, `stand ${w}x${h}: no HUD panel runs off the screen${big.off.length ? ` (${big.off.join('; ')})` : ''}`)
             if (big.glass) check(Math.abs(big.glass[0] - w) <= 1 && Math.abs(big.glass[1] - h) <= 1, `stand ${w}x${h}: the cockpit glass fills the screen exactly (${big.glass.join(' x ')})`)

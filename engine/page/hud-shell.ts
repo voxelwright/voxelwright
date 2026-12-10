@@ -277,14 +277,27 @@ export function hudScaleFor(width: number, height: number, uiScale: number, fine
   return Math.round(Math.min(3, Math.max(1, Math.min(height / 730, width / 1300))) * ui * 1e4) / 1e4
 }
 
-let hudScaleNow = 1, hudUiScale = 1
+/**
+ * How far in from each side the corner pieces stand with the 16:9 frame on, in screen px: half of what a window has
+ * past 16:9, so on an ultrawide screen the minimap and the keys sit where a 16:9 screen would have them. 0 with the
+ * frame off, by touch, and on a window no wider than 16:9.
+ */
+export function hudInsetFor(width: number, height: number, framed: boolean, fine: boolean): number {
+  if (!framed || !fine || !(width > 0) || !(height > 0)) return 0
+  return Math.max(0, Math.round((width - height * 16 / 9) / 2))
+}
 
-/** Works the HUD scale out for the window as it is and writes it to `--hud-scale`; says so on `window` when it changed. */
+let hudScaleNow = 1, hudUiScale = 1, hudFramed = false
+
+/** Works the HUD scale out for the window as it is and writes it to `--hud-scale`; says so on `window` when it changed.
+ *  Writes `--hud-inset` too (the 16:9 frame), in the zoomed roots' own px, which is where play-hud.ts uses it. */
 export function updateHudScale(root: HTMLElement = document.documentElement): number {
   const fine = typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches
   const next = hudScaleFor(innerWidth, innerHeight, hudUiScale, fine)
   const changed = next !== hudScaleNow || root.style.getPropertyValue('--hud-scale') === ''
   hudScaleNow = next
+  const inset = `${Math.round(hudInsetFor(innerWidth, innerHeight, hudFramed, fine) / next * 100) / 100}px`
+  if (root.style.getPropertyValue('--hud-inset') !== inset) root.style.setProperty('--hud-inset', inset)
   if (changed) {
     root.style.setProperty('--hud-scale', String(next))
     dispatchEvent(new Event(HUD_SCALE_EVENT))
@@ -407,6 +420,8 @@ export interface UiAccessPrefs {
   readonly reducedMotion: boolean
   readonly reducedTransparency: boolean
   readonly clickSfx: boolean
+  /** Keep the desktop HUD within a 16:9 frame on wider screens. */
+  readonly frame16x9: boolean
 }
 
 export const UI_ACCESS_PREF = 'vw.uiAccess.v1' as const
@@ -418,6 +433,7 @@ export const DEFAULT_UI_ACCESS: UiAccessPrefs = {
   reducedMotion: false,
   reducedTransparency: false,
   clickSfx: true,
+  frame16x9: false,
 }
 
 const VALID_VISION = new Set<ColorVisionMode>(['none', 'protanopia', 'deuteranopia', 'tritanopia'])
@@ -437,6 +453,7 @@ export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccess
       reducedMotion: Boolean(p.reducedMotion),
       reducedTransparency: Boolean(p.reducedTransparency),
       clickSfx: p.clickSfx === undefined ? true : Boolean(p.clickSfx),
+      frame16x9: Boolean(p.frame16x9),
     }
   } catch { return DEFAULT_UI_ACCESS }
 }
@@ -449,6 +466,7 @@ export function saveUiAccess(prefs: UiAccessPrefs, storage: StorageLike | null =
 export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document.documentElement): void {
   root.style.setProperty('--vw-ui-scale', String(prefs.scale))
   hudUiScale = prefs.scale
+  hudFramed = prefs.frame16x9
   if (root === document.documentElement && hudScaleWatched) updateHudScale(root)
   if (prefs.vision === 'none') delete root.dataset.vxVision
   else root.dataset.vxVision = prefs.vision

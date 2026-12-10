@@ -72,8 +72,14 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel
   and the slide's mark beside Boost, or when left-handed a driving cluster only as tall as two short rows). `sf-hud.mjs` counts it among the controls that must not meet; `sf-drive-touch.mjs` shows it over
   each scheme in both hands.
+- **Desk size (#1184):** the HUD is laid out for a window 730 px tall and zoomed by `--hud-scale`
+  (`hud-shell.ts`). The minimap's base is 188 × 117, which is 16% of the height; keep it between 1/7 and 1/5
+  (`test/hud-scale.mjs`). Resize the whole HUD through the scale, never one panel by viewport units.
+- **16:9 HUD (#1184, off by default):** on a wider screen `--hud-inset` brings the corner pieces to the edges of a
+  16:9 band. It is a margin on each piece (the two lists beside the zoom rule in `play-hud.ts`), never on a root, so
+  marks on the world and the crosshair stay put. A new piece anchored to a side joins its list.
 - **A narrow desk window (#712):** with a fine pointer the minimap stays bottom left and the speed (`drive-hud`) bottom
-  right, so the minimap narrows with the window (`--mm-w: min(244px, 100vw - 250px)`, 140 × 86 at 390 px wide) to keep
+  right, so the minimap narrows with the window (`--mm-w: min(188px, 100vw - 250px)`, 140 × 87 at 390 px wide) to keep
   clear of the speed with DRIFT lit; the street's name and the wand's key over it stand on `--mm-h`. A browser check
   sized like a phone without touch emulation gets this layout, not the phone's (`test/intro-hud.mjs` checks the two
   apart in the intro's chase).

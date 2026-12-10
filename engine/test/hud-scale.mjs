@@ -1,0 +1,162 @@
+// The desktop HUD reads from a sofa and, if asked, stays near the middle of a wide screen (#1184), in headless Chrome with
+// no GPU: the real HUD modules and stylesheets, measured as drawn.
+//   - the minimap is between 1/7 and 1/5 of the window's height at 1080p, 1440p, 4K and the owner's 3384 x 1289;
+//   - the 16:9 HUD switch is off by default, shows only on a screen wider than 16:9, and when on brings every corner
+//     piece inside a 16:9 band in the middle while the crosshair stays put;
+//   - by touch nothing is scaled or brought in.
+//
+//   node test/hud-scale.mjs [--shots <dir>]
+import { mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { arg, here, serve } from './kit.mjs'
+
+const shots = arg('shots', null)
+if (shots) mkdirSync(shots, { recursive: true })
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+const index = readFileSync(join(here, 'page', 'index.html'), 'utf8')
+const styles = [...index.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n')
+// The minimap draws with WebGPU, so its box is stood in for; its stylesheet is the real one.
+const mapStyle = /const STYLE = \/\* css \*\/ `([\s\S]*?)`/.exec(readFileSync(join(here, 'page', 'minimap.ts'), 'utf8'))?.[1]
+if (!mapStyle?.includes('--mm-w')) throw new Error('page/minimap.ts: its stylesheet was not found')
+
+const HARNESS = `<!doctype html>
+<html data-hud class="arrived"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>${styles}</style><style>${mapStyle}</style></head>
+<body><canvas id="c" style="position:fixed;inset:0;width:100vw;height:100vh"></canvas>
+<div id="hud" hidden></div><div id="aim"></div><div id="tools"></div>
+<div id="minimap"><div class="mm-clip"></div></div>
+<div id="where" style="position:fixed;left:16px;bottom:14px;font:600 15px system-ui,sans-serif;color:#fff"><div>24th Street at Valencia</div></div>
+<script type="module">
+  import { input } from '/page/input.ts'
+  import { hud } from '/page/hud.ts'
+  import { realmControls } from '/page/realm-ui.ts'
+  import { playHud } from '/page/play-hud.ts'
+  import { createPoliceHud } from '/page/police-ui.ts'
+  import { offerEnter } from '/page/hud-enter.ts'
+  const controls = input(document.getElementById('c'))
+  const over = hud(controls)
+  const watchers = new Set()
+  const tools = ['Hammer', 'Charge', 'Rifle', 'Laser']
+  let hour = 12, tool = 0
+  const ui = realmControls({
+    march: { sun: { angle: 0 }, day: 1, rain: 0, fog: 0, cloud: 0, sky: null }, controls, hour: () => hour, setHour: (h) => { hour = h }, east: () => 0,
+    tools, tool: () => tool, pickTool: (i) => { tool = i }, reset: () => {}, watch: (fn) => watchers.add(fn),
+  })
+  const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
+  playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
+  // The speed panel, the radio's card and the police marks, as the page puts them up.
+  document.documentElement.classList.add('riding', 'driving')
+  over.panel('drive-hud').innerHTML = '<div class="dh-top"><span class="dh-spd">42</span><span class="dh-gear">3</span></div>'
+  const radio = over.panel('radio-toast')
+  radio.textContent = 'Now playing'
+  radio.classList.add('show')
+  createPoliceHud(over.panel('police')).update({
+    phase: 'pursuit', stars: 3, heat: 3, seen: true, health: 70, maxHealth: 100, barProgress: 0, barKind: 'none',
+    vehicleSwappedUnseen: false, layingLowIndoors: false, fixerReady: true, fixerCooldown: 0, fixerDialing: false,
+    cruisers: 2, officers: 2, officersDown: 0, cruisersWrecked: 0, lastKnown: [0, 0, 0], time: 1, hitFlash: 0, outcomeTimer: 0,
+  })
+  offerEnter('beside', { verb: 'drive', name: 'Toro Furia', enter: () => {} })
+  for (const fn of watchers) fn(16)
+  window.__ready = true
+</script></body></html>`
+
+// What stands at a side of the screen, and must be on the page for the check to mean something.
+const CORNERS = ['#minimap', '#where', '.police-hud .ph-health', '.police-hud .ph-wanted', '#realm .fold', '[data-panel="drive-hud"]', '[data-panel="radio-toast"]', '.vw-enter-hint']
+
+const server = await serve()
+const browser = await chromium.launch({ headless: true })
+const errors = []
+const open = async (options) => {
+  const ctx = await browser.newContext(options)
+  const page = await ctx.newPage()
+  page.on('pageerror', (e) => errors.push(String(e)))
+  await page.route('**/__hud-scale__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: HARNESS }))
+  await page.goto(`${server.url}/__hud-scale__?kit=plain`)
+  await page.waitForFunction(() => window.__ready === true)
+  await page.waitForTimeout(700)
+  return { ctx, page }
+}
+const measure = (page) => page.evaluate((selectors) => {
+  const box = (sel) => {
+    const el = document.querySelector(sel)
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).display !== 'none' ? { left: r.left, right: r.right, top: r.top, height: r.height, width: r.width } : null
+  }
+  const root = document.documentElement
+  const row = document.querySelector('.acc-frame-row')
+  return {
+    boxes: Object.fromEntries(selectors.map((s) => [s, box(s)])),
+    aim: box('#aim'),
+    scale: Number(root.style.getPropertyValue('--hud-scale') || 1),
+    inset: parseFloat(root.style.getPropertyValue('--hud-inset') || '0'),
+    row: row ? getComputedStyle(row).display !== 'none' : null,
+    checked: document.querySelector('input.acc-frame')?.checked ?? null,
+  }
+}, CORNERS)
+const frame = async (page, on) => {
+  await page.evaluate((v) => { const el = document.querySelector('input.acc-frame'); el.checked = v; el.dispatchEvent(new Event('change')) }, on)
+  await page.waitForTimeout(700)
+}
+
+try {
+  console.log('\nthe minimap against the height of the window')
+  for (const [width, height] of [[1920, 1080], [1920, 1200], [2560, 1440], [3840, 2160], [3384, 1289]]) {
+    const { ctx, page } = await open({ viewport: { width, height } })
+    const map = (await measure(page)).boxes['#minimap']
+    const part = map ? map.height / height : 0
+    check(part >= 1 / 7 && part <= 1 / 5, `${width} x ${height}: the minimap is ${map ? Math.round(map.height) : 0} px, ${(part * 100).toFixed(1)}% of the height (14.3% to 20%)`)
+    if (shots) await page.screenshot({ path: join(shots, `scale-${width}x${height}.png`) })
+    await ctx.close()
+  }
+
+  console.log('\nthe 16:9 frame on 3440 x 1440')
+  const wide = await open({ viewport: { width: 3440, height: 1440 } })
+  const off = await measure(wide.page)
+  const missing = CORNERS.filter((s) => !off.boxes[s])
+  check(missing.length === 0, `every corner piece is on the page${missing.length ? `: missing ${missing.join(', ')}` : ''}`)
+  check(off.checked === false && off.inset === 0, `off by default (checked ${off.checked}, inset ${off.inset})`)
+  check(off.row === true, `its switch is offered on a screen wider than 16:9 (${off.row})`)
+  check((off.boxes['#minimap']?.left ?? 999) < 80, `off, the minimap is at the screen's edge (${Math.round(off.boxes['#minimap']?.left ?? -1)} px in)`)
+  if (shots) await wide.page.screenshot({ path: join(shots, 'frame-off.png') })
+  await frame(wide.page, true)
+  const on = await measure(wide.page)
+  const edge = (3440 - 1440 * 16 / 9) / 2
+  for (const sel of CORNERS) {
+    const b = on.boxes[sel]
+    check(!!b && b.left >= edge - 1 && b.right <= 3440 - edge + 1, `on, ${sel} is inside ${edge}..${3440 - edge} (${b ? `${Math.round(b.left)}..${Math.round(b.right)}` : 'gone'})`)
+  }
+  const gap = (m) => m.boxes['#minimap'].left
+  check(Math.abs(gap(on) - gap(off) - edge) <= 2, `the minimap came in by the frame's edge (${Math.round(gap(on) - gap(off))} of ${edge} px)`)
+  check(JSON.stringify(on.aim) === JSON.stringify(off.aim), 'the crosshair did not move')
+  if (shots) await wide.page.screenshot({ path: join(shots, 'frame-on.png') })
+  await wide.page.reload()
+  await wide.page.waitForFunction(() => window.__ready === true)
+  await wide.page.waitForTimeout(700)
+  const again = await measure(wide.page)
+  check(again.checked === true && Math.abs(gap(again) - gap(on)) <= 2, `it is remembered after a reload (checked ${again.checked})`)
+  await wide.page.setViewportSize({ width: 1920, height: 1080 })
+  await wide.page.waitForTimeout(700)
+  const narrow = await measure(wide.page)
+  check(narrow.inset === 0 && narrow.row === false && narrow.boxes['#minimap'].left < 60, `on a 16:9 window it does nothing and is not offered (inset ${narrow.inset}, switch ${narrow.row})`)
+  await frame(wide.page, false)
+  await wide.ctx.close()
+
+  console.log('\nby touch, on its side')
+  const phone = await open({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true })
+  await frame(phone.page, true)
+  const t = await measure(phone.page)
+  check(t.scale === 1 && t.inset === 0 && t.row === false, `no scale, no frame, no switch (scale ${t.scale}, inset ${t.inset}, switch ${t.row})`)
+  await frame(phone.page, false)
+  await phone.ctx.close()
+} finally {
+  await browser.close()
+  server.stop()
+}
+check(errors.length === 0, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
+console.log(failures.length ? `\n${failures.length} check(s) failed` : '\nall passed')
+process.exit(failures.length ? 1 : 0)
