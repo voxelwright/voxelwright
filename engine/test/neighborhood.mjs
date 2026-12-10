@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../sf/places.mjs'
 import { neighborhoodPropKit } from '../page/neighborhood-props.ts'
+import { createNeighborhood } from '../page/neighborhood.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -212,6 +213,82 @@ for (const [name, asset] of assets) {
 // Festoon string lights must use 5 cm voxels (cell = 0.5 world cells, per = 2) so the sagging catenary wire never drops voxels between hanging bulbs.
 assert.equal(kit.festoon.cell, 0.5, `festoon must use 5 cm (cell=0.5 world cells) grid, got ${kit.festoon.cell}`)
 assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be continuous (>= 300 voxels), got ${kit.festoon.born.cells}`)
+
+// Walk towards a produce display on an angled storefront at SF-scale coordinates.
+{
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUBufferUsage = { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 }
+  const device = {
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createRenderPipelineAsync: async () => ({}),
+    createSampler: () => ({}), createTexture: () => ({ createView: () => ({}) }), createBuffer: () => ({}),
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ end() {} }), finish: () => ({}) }),
+    queue: { submit() {} },
+  }
+  const yaw = Math.PI / 5
+  const nx = Math.sin(yaw), nz = Math.cos(yaw)
+  const shop = { n: 'Market', c: 'grocery', x: 51600, z: 66400, nx, nz, w: 10, sw: 3, h: 8, p: 'grocery', s: 0, bl: 0 }
+  let ground = 180
+  const shocks = []
+  let blocked = 'none'
+  let crate = null
+  const neighborhood = await createNeighborhood({
+    device, format: 'rgba16float',
+    pieces: { add(born) {
+      const piece = { pos: [0, 0, 0], destroy() { if (crate === piece) crate = null } }
+      if (born === kit.groceryCrates.born) crate = piece
+      return piece
+    } },
+    land: { ground_at: () => ground, top_at: () => 7, world_kind: () => 0 },
+    keepClear: (x, z) => blocked === 'both' || (blocked === 'right' && (x - shop.x) * nz - (z - shop.z) * nx > 0),
+    hour: () => 12, shocks,
+    loadPayload: async () => ({ shops: [shop], plazas: [] }),
+  })
+  const frameAt = (x, z) => neighborhood.frame({ eye: [x * 10, ground + 17, z * 10] })
+  frameAt(shop.x, shop.z)
+  await Promise.resolve()
+  frameAt(shop.x, shop.z)
+  assert.ok(crate, 'the grocery shop streams a visible produce display')
+  const [cx, cy, cz] = crate.pos
+  const scratch = [0, 0, 0]
+  const contact = (across, out, feet = cy + 1) =>
+    neighborhood.pushOutFoot?.(cx + nz * across + nx * out, feet, cz - nx * across + nz * out, 3.5, scratch) ?? null
+  for (let out = 0; out <= 30; out++) {
+    const x = shop.x * 10 + nx * out, z = shop.z * 10 + nz * out
+    assert.equal(neighborhood.pushOutFoot?.(x, cy + 1, z, 3.5, scratch) ?? null, null, 'a player can approach the doorway directly')
+  }
+  assert.equal(contact(0, 8), null, 'sidewalk clear in front of the display')
+  assert.equal(contact(0, 5), scratch, 'walking into the visible display meets a solid footprint')
+  assert.ok(Math.abs(scratch[0] - nx * 1.5) < 1e-8 && Math.abs(scratch[2] - nz * 1.5) < 1e-8, 'contact pushes back along the rotated outer face')
+  assert.equal(contact(0, 6.51), null, 'contact ends outside the footprint plus the player radius')
+  assert.equal(contact(12, 0), null, 'walking around the end remains clear')
+  assert.equal(contact(0, 0, cy + 10), null, 'another level above the display remains clear')
+  assert.equal(contact(0, 0, cy - 20), null, 'another level below the display remains clear')
+  frameAt(shop.x + 150, shop.z)
+  assert.equal(crate, null, 'streaming away removes the rendered display')
+  assert.equal(contact(0, 5), null, 'streaming away clears the collision footprint')
+  frameAt(shop.x, shop.z)
+  assert.equal(contact(0, 5), scratch, 'returning to the shop restores collision')
+  ground += 20
+  shocks.push({})
+  frameAt(shop.x, shop.z)
+  assert.equal(crate?.pos[1], ground, 'a terrain change reseats the display')
+  assert.equal(contact(0, 5), null, 'rebuilding removes collision at the old level')
+  assert.equal(contact(0, 5, ground + 1), scratch, 'rebuilding registers collision at the new level')
+  ground = cy
+  neighborhood.reset()
+  assert.equal(crate, null, 'reset removes the rendered display')
+  assert.equal(contact(0, 5), null, 'reset clears the collision footprint')
+  blocked = 'right'
+  frameAt(shop.x, shop.z)
+  assert.ok(crate && (crate.pos[0] / 10 - shop.x) * nz - (crate.pos[2] / 10 - shop.z) * nx < 0, 'the display uses the other side when the first side must stay clear')
+  blocked = 'both'
+  neighborhood.reset()
+  frameAt(shop.x, shop.z)
+  assert.equal(crate, null, 'no display is placed when both sides must stay clear')
+  console.log('PASS storefront collision: rotated contact, doorway and sidewalk clearance, unload, reload and reset')
+}
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)
 void root
