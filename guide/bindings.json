@@ -649,7 +649,8 @@
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =",
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
     "engine/core/.cargo/config.toml": "file",
-    "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)"
+    "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)",
+    "engine/core/src/bodies/ballast.rs": "lines:^(pub )?const |fn (fit|weigh|weight_at)\\(|mass_scale = |turn_scale\\[a\\] = |b\\.grad = |heaviest > HEAVIEST|inertia\\[a\\]\\[c\\] \\*="
   },
   "guide/engine-looks.md": {
     "engine/page/looks.ts": "lines:^export (const (LOOK_THEME_IDS|LOOK_THEMES|MOTION_TILE_K)|function (getLookTheme|isLookThemeId|loadSavedLookTheme|saveLookTheme|prefersReducedMotion|isMotionBlurActive|isDofActive|isLookCompositeActive|packLookUniforms)|interface (LookThemeSpec|LookBuffers|DofSettings|GlowLookInput))",

@@ -916,6 +916,7 @@ fn finalize_carve(
         }
 
         let old_cells = std::mem::take(&mut body.cells);
+        let old_ballast = body.ballast.clone();
         let mut split_bodies = Vec::with_capacity(s.comps.len() - 1);
 
         for idx_c in 0..s.comps.len() {
@@ -993,6 +994,7 @@ fn finalize_carve(
                     island_id: 0,
                     touched: 0,
                     hold: Default::default(),
+                    ballast: old_ballast.clone(),
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [
@@ -1236,9 +1238,9 @@ fn copy_component_wide(
     }
 }
 
-/// Recomputes `count`, `stuff`, `com`, `inv_mass`, `inv_inertia`, `points`, `turned`, and `radius`
-/// from `body.cells`, `body.size`, and `body.rot`.
-fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
+/// Passes 1 and 2 of `rebuild_physics` for a body weighed by its materials alone: count, materials, mass, middle of
+/// mass and inertia about it.
+fn weigh_plain(body: &mut Body) {
     let [sx, sy, sz] = body.size;
     let stride_y = sx * sz;
     let cells = &body.cells;
@@ -1310,6 +1312,27 @@ fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
     }
     let inertia = [[i_xx, i_xy, i_xz], [i_xy, i_yy, i_yz], [i_xz, i_yz, i_zz]];
     body.inv_inertia = invert(&inertia);
+}
+
+/// Recomputes `count`, `stuff`, `com`, `inv_mass`, `inv_inertia`, `points`, `turned`, and `radius`
+/// from `body.cells`, `body.size`, `body.rot` and a car's `body.ballast`.
+fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
+    let [sx, sy, sz] = body.size;
+    let stride_y = sx * sz;
+
+    if let Some(ballast) = body.ballast.as_deref() {
+        // A car told its weight (ballast.rs): its cells weighed with it.
+        let w = super::ballast::weigh(&body.cells, body.size, body.born, Some(ballast));
+        body.count = w.count;
+        body.stuff = super::made_of(&w.mats);
+        body.com = w.com;
+        body.inv_mass = if w.mass > 0.0 { 1.0 / w.mass } else { 0.0 };
+        body.inv_inertia = invert(&w.inertia);
+    } else {
+        weigh_plain(body);
+    }
+    let com = body.com;
+    let cells = &body.cells;
 
     rebuild_surface_points(body, sharp, flat);
 }

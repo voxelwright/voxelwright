@@ -2279,6 +2279,32 @@ impl Bodies {
         true
     }
 
+    /// Tells a whole living vehicle its mass, middle of mass and moments (ballast.rs, #1149): fitted as a weight over
+    /// its cells, so it weighs what it is told whole and a cut still takes the weight of what it cut. Its cells stay
+    /// where they are in the world; a moment that is not a number is left as its cells give it. False if there is no
+    /// such whole vehicle, or its mass or middle is not finite.
+    pub fn set_mass_spec(&mut self, id: u32, spec: super::ballast::MassSpec) -> bool {
+        let finite = spec.mass.is_none_or(f32::is_finite) && spec.com.is_none_or(|c| c.iter().all(|v| v.is_finite()));
+        let Some(idx) = self.list.iter().position(|b| b.id == id && b.live.as_ref().is_some_and(|l| !l.carved && !l.figure && !l.ghost)) else { return false };
+        if !finite {
+            return false;
+        }
+        let b = &mut self.list[idx];
+        let Some(ballast) = super::ballast::fit(&b.cells, b.size, b.born, spec) else { return false };
+        let (old_born, old_com) = (b.born, b.com);
+        b.ballast = Some(Box::new(ballast));
+        super::carve::reweigh(b);
+        // Its middle moved within its cells: its joints are kept on the cells they held, and it is told as born again
+        // so the page places its cells from the new middle (as a charred body is, `solver_step`).
+        self.keep_joints_on(idx, old_born, old_com);
+        self.broadphase_stale = true;
+        self.list[idx].rouse();
+        let b = &self.list[idx];
+        let faces = super::carve::rebuild_faces(b);
+        self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
+        true
+    }
+
     /// Sets a living vehicle's explicit handling traits (`sport` and `heavy`, each `0..1`), decoupled from `top`
     /// and `wheelbase` (#307 box 19). Returns false if not found or non-finite.
     pub fn set_traits(&mut self, id: u32, sport: f32, heavy: f32) -> bool {
@@ -3454,7 +3480,7 @@ pub mod tests {
         out
     }
 
-    pub(super) fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
+    pub(crate) fn records(out: &[u32], tag: u32) -> Vec<Vec<u32>> {
         let (mut i, mut found) = (0, Vec::new());
         while i < out.len() {
             let n = out[i + 1] as usize;

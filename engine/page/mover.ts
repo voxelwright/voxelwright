@@ -84,6 +84,8 @@ interface Core {
   living_last(): number
   living_motor(id: number, count: number): number
   living_traits?(id: number, sport: number, heavy: number): number
+  /** A whole car's mass (kg), middle of mass (its grid's cells) and moments (kg·m²), #1149: a mass or moment of 0, or a middle not finite, keeps what its cells give. */
+  living_mass?(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
   living_repair(id: number): number
