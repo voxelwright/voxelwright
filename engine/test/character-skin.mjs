@@ -528,8 +528,10 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.ok(dotSpine > 0.999, `upper-body spine keeps exact Rifle Aim world facing while walking (dot=${dotSpine.toFixed(4)})`)
 
   // Hit reaction, Vault (with XZ hips pinned & end-clamped), Prone hold, and Get Up Prone
+  // A push is reeled procedurally (#1131): the hit clip, which threw both hands before the face, is not played for it.
   const hitPlan = chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, struck: { t: 0.15, way: [0, 0, 1] } })
-  assert.equal(nameOf(hitPlan.base.clip), 'Hit Reaction Armed')
+  assert.equal(nameOf(hitPlan.base.clip), 'Idle')
+  assert.equal(hitPlan.upper, null)
 
   const vaultPlan = chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, vaulting: { t: 0.5, duration: 1.15 } })
   assert.equal(nameOf(vaultPlan.base.clip), 'Vault Low Cover')

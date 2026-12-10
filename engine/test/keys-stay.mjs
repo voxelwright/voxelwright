@@ -43,6 +43,8 @@ try {
     return ref
   }
   const ride = async () => {
+    // On foot F gets on only a car that is looked at (#1277): the eye is turned to the nearest.
+    await page.evaluate(() => { const e = globalThis.engine, f = e.me.feet?.at; if (!f) return; const to = e.alive.things.map((t) => e.alive.where(t)?.at).filter(Boolean).sort((a, b) => Math.hypot(a[0] - f[0], a[2] - f[2]) - Math.hypot(b[0] - f[0], b[2] - f[2]))[0]; if (to) e.pose.yaw = Math.atan2(to[0] - f[0], -(to[2] - f[2])) })
     const near = await page.waitForFunction(() => globalThis.engine.alive.near?.ref ?? null, null, { timeout: 10_000 }).then((h) => h.jsonValue(), () => null)
     await tap('KeyF')
     const on = await page.waitForFunction(() => globalThis.engine.alive.riding?.ref ?? null, null, { timeout: 3000 }).then((h) => h.jsonValue(), () => null)

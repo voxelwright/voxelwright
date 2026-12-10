@@ -470,8 +470,8 @@ try {
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
         if (!phone && mode === 'default') {
           // The HUD scales with the screen (#1184): the owner found the minimap "comically small" at 3384 x 1289, where it
-          // stayed 164 x 102 px. On a 1080p screen and on his window it is at least 12% of the height, the health bar
-          // under it stays clear of it, and nothing the HUD shows runs off the screen.
+          // stayed 164 x 102 px. On a 1080p screen and on his window it is between 1/7 and 1/5 of the height, the health
+          // bar under it stays clear of it, and nothing the HUD shows runs off the screen.
           for (const [w, h] of [[1920, 1080], [3384, 1289]]) {
             await page.setViewportSize({ width: w, height: h })
             await page.waitForTimeout(400)
@@ -504,7 +504,7 @@ try {
               }
               return { frac: m ? m.height / innerHeight : 0, meets, off: off.slice(0, 4), glass }
             })
-            check(big.frac >= 0.12, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (at least 12%, #1184)`)
+            check(big.frac >= 1 / 7 && big.frac <= 1 / 5, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (14.3% to 20%, #1184)`)
             check(!big.meets, `stand ${w}x${h}: the health bar stays clear of the minimap`)
             check(!big.off.length, `stand ${w}x${h}: no HUD panel runs off the screen${big.off.length ? ` (${big.off.join('; ')})` : ''}`)
             if (big.glass) check(Math.abs(big.glass[0] - w) <= 1 && Math.abs(big.glass[1] - h) <= 1, `stand ${w}x${h}: the cockpit glass fills the screen exactly (${big.glass.join(' x ')})`)
@@ -1424,31 +1424,27 @@ try {
           const sx = stuck.x + Math.cos(stuck.heading + Math.PI / 2) * 18
           const sz = stuck.z + Math.sin(stuck.heading + Math.PI / 2) * 18
           e.me.walk(false)
-          Object.assign(e.pose, { x: sx / 10, z: sz / 10, y: e.ground(sx / 10, sz / 10) + 1.8, yaw: Math.atan2(-(stuck.x - sx), stuck.z - sz), pitch: -0.05 })
+          Object.assign(e.pose, { x: sx / 10, z: sz / 10, y: e.ground(sx / 10, sz / 10) + 1.8, yaw: Math.atan2(stuck.x - sx, -(stuck.z - sz)), pitch: -0.05 })
           e.me.walk(true)
-          let cueText = ''
-          for (let i = 0; i < 30; i++) {
+          let offered = false
+          for (let i = 0; i < 30 && !offered; i++) {
             await new Promise((r) => setTimeout(r, 100))
-            const p = document.querySelector('#over > #cues p:not([hidden])')
-            if (p?.textContent?.includes('Take the')) { cueText = p.textContent.trim(); break }
+            offered = e.input.live('take') || e.input.live('beside')
           }
-          return { skipped: false, ok: !!cueText, cueText }
+          return { skipped: false, ok: offered, floating: document.querySelectorAll('#over > #cues p').length }
         })
         if (!reEnabled.skipped) {
-          check(reEnabled.ok && reEnabled.cueText.startsWith('F  Take the '), `stopped nearby traffic car prompts F instead of stealing E (${JSON.stringify(reEnabled)})`)
-          const m = await measure(page, safe)
-          const cueOver = m.over.filter((s) => s.path.includes('cues'))
-          check(cueOver.length === 0, `traffic car cue does not overlap the body (${cueOver.length})`)
+          check(reEnabled.ok && reEnabled.floating === 0, `beside a stopped traffic car and facing it, F takes it, with no label over the car (${JSON.stringify(reEnabled)})`)
           await page.keyboard.down('Tab')
           await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {})
-          const afterE = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, riding: !!globalThis.engine.alive.riding, cueHidden: [...document.querySelectorAll('#over > #cues p')].every((p) => !p.checkVisibility({ visibilityProperty: true, opacityProperty: true })) }))
-          check(afterE.choosing && !afterE.riding && afterE.cueHidden, `beside a stopped traffic car, Tab opens the radial tool wheel and hides world cues (${JSON.stringify(afterE)})`)
+          const afterE = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, riding: !!globalThis.engine.alive.riding }))
+          check(afterE.choosing && !afterE.riding, `beside a stopped traffic car, Tab opens the radial tool wheel (${JSON.stringify(afterE)})`)
           await page.keyboard.press('Escape'); await page.keyboard.up('Tab')
           await page.waitForTimeout(150)
           await page.evaluate(() => { globalThis.engine.street.enabled = false })
           await page.waitForTimeout(150)
-          const afterDisable = await page.evaluate(() => document.querySelectorAll('#over > #cues p').length)
-          check(afterDisable === 0, `disabling street life clears any active traffic cue (${afterDisable})`)
+          const afterDisable = await page.evaluate(() => globalThis.engine.input.live('take'))
+          check(!afterDisable, `disabling street life takes back the offer of its car (F still bound: ${afterDisable})`)
         }
       }
         check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)

@@ -673,6 +673,9 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_",
+    "engine/page/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(",
+    "engine/test/character-motion.mjs": "lines:^ok\\(",
     "scripts/race-pilot.mjs": "file",
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",
@@ -975,7 +978,8 @@
       "forwardPorts"
     ],
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
-    "engine/page/street.ts": "lines:Take the \\$\\{carName",
+    "engine/page/street.ts": "lines:offerEnter\\('take', \\{ verb",
+    "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\""
   },
@@ -1023,10 +1027,10 @@
     "engine/page/sound/audio-prefs.ts": "lines:^export const (AUDIO_PREFS_KEY|DEFAULT_AUDIO_PREFS)|^export (function|interface|type)",
     "engine/kit/src/core/sound.js": "lines:^export function (volume|sound|uiSound)|visibilitychange",
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound|^const most = reach|^return \\{ gain, pan: side|^for \\(const type of|^if \\(session\\)",
-    "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(",
+    "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(|^let shut = scene\\.entered|^const waiting = scene\\.entered|^if \\(waiting !== shut\\)|^if \\(shut\\)",
     "engine/page/sound/music/compose.ts": "lines:^export const (TRIES|MOODS|PACE|RADIO_MOODS)|^name: '(baydrive|twinpeaks|fillmore)'",
     "engine/page/main/local-ui.ts": "lines:query\\.get\\('sound'\\)",
-    "engine/page/main/pipelines.ts": "lines:query\\.get\\('sound'\\)",
+    "engine/page/main/pipelines.ts": "lines:query\\.get\\('sound'\\)|^entered: \\(\\) =>",
     "engine/page/main/tools-api.ts": "lines:query\\.has\\('voices'\\)",
     "engine/ears/score.py": "lines:^\"(music|mix|oneshot|bed|tone|instrument)\": \\[|^lo, hi = \\(np\\.percentile|\"clip_ppm\", \"dc\", \"heard_median\"|^s = 100",
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
