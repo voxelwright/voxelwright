@@ -13,7 +13,7 @@
 //
 //   node engine/test/specialist-npcs.mjs
 import assert from 'node:assert/strict'
-import { createDeliveryEngine, enrichWalkInPerson } from '../page/delivery.ts'
+import { createDeliveryEngine, enrichWalkInPerson, rawShopToMeta } from '../page/delivery.ts'
 import { createInteriorSystem, synthesizeInteriorBlueprint } from '../page/interiors.ts'
 import { createNeighborhood } from '../page/neighborhood.ts'
 import {
@@ -249,41 +249,51 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
     corner_store: SF_SPECIALIST_SKINS.clerk,
   }
 
-  for (const place of walkInPlaces) {
+  // A places payload for one store, and the store as the game names it: the delivery engine only knows
+  // a hydrated walk-in's roles when its id is the one `rawShopToMeta` gives the payload's shop.
+  const storeFrom = (spec) => {
+    const payload = {
+      version: 1,
+      frame: 'sf',
+      styles: [['#1c2432', '#f8f5ec', '#f59e0b', '#0f141d', 'bold', 1]],
+      shops: [{ n: spec.name, c: spec.category, t: spec.category, x: spec.x, z: spec.z, nx: spec.nx, nz: spec.nz, w: spec.widthM, sw: 3, h: spec.heightM, s: 0, p: 'none', bl: 0 }],
+      plazas: [],
+    }
+    return { payload, place: rawShopToMeta(payload.shops[0], payload) }
+  }
+  const deliveryAt = (place, payload) => createDeliveryEngine({
+    land: bldgLand,
+    alive: { things: [], riding: null, where: () => null, struck: [], spawn: async () => ({ alive: false }), mount() {} },
+    hud: mockHud,
+    pieces: mockPieces,
+    phone: {
+      registerApp() {},
+      openPhone() {},
+      closePhone() {},
+      notify() {},
+      setStatusChip() {},
+      get open() { return false },
+    },
+    interiors,
+    walkIn,
+    map: () => null,
+    street: () => null,
+    places: () => payload,
+    player: () => ({ x: place.x, y: 40, z: place.z + 2, yaw: 0, driving: false, onFoot: true }),
+    engaged: () => true,
+    hour: () => 13,
+    wallet: { balance: 100, earned: 0, spent: 0, credit() {}, debit: () => true, subscribe: () => () => {} },
+  })
+  const viewAt = (place) => ({ eye: [place.x * 10, 417, (place.z + 2) * 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 })
+
+  for (const spec of walkInPlaces) {
+    const { payload, place } = storeFrom(spec)
     walkIn.reset()
     const fit = walkIn.ensureShop(place, 2)
     check(!!fit, `walkIn.ensureShop(${place.category}) fitted physical storefront`)
-    const del = createDeliveryEngine({
-      land: bldgLand,
-      alive: { things: [], riding: null, where: () => null, struck: [], spawn: async () => ({ alive: false }), mount() {} },
-      hud: mockHud,
-      pieces: mockPieces,
-      phone: {
-        registerApp() {},
-        openPhone() {},
-        closePhone() {},
-        notify() {},
-        setStatusChip() {},
-        get open() { return false },
-      },
-      interiors,
-      walkIn,
-      map: () => null,
-      street: () => null,
-      places: () => ({
-        version: 1,
-        frame: 'sf',
-        styles: [['#1c2432', '#f8f5ec', '#f59e0b', '#0f141d', 'bold', 1]],
-        shops: [{ n: place.name, c: place.category, t: place.category, x: place.x, z: place.z, nx: 0, nz: 1, w: 10, sw: 3, h: 9, s: 0, p: 'none', bl: 0 }],
-        plazas: [],
-      }),
-      player: () => ({ x: place.x, y: 40, z: place.z + 2, yaw: 0, driving: false, onFoot: true }),
-      engaged: () => true,
-      hour: () => 13,
-      wallet: { balance: 100, earned: 0, spent: 0, credit() {}, debit: () => true, subscribe: () => () => {} },
-    })
+    const del = deliveryAt(place, payload)
     del.frame(0.016, 1)
-    const folk = del.folk({ eye: [place.x * 10, 417, (place.z + 2) * 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }, 2)
+    const folk = del.folk(viewAt(place), 2)
     const workers = folk.filter((p) => p.look?.wear?.some((w) => w.startsWith('apron')))
     const couriers = folk.filter((p) => p.look?.wear?.some((w) => w.startsWith('helmet')))
     const patrons = folk.filter((p) => !p.look)
@@ -299,6 +309,34 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
     check(
       patrons.every((p) => p.sfResident === true && !p.sfSpecialist),
       `walkIn via delivery.folk(${place.category}) marks ${patrons.length} seated/shopping patrons as sfResident`,
+    )
+  }
+
+  // A bakery's two workers differ only by blueprint id (the cook is a chef), which the look and the
+  // nearest-store fallback cannot tell apart: this passes only when roles come from the hydrated store's seeds.
+  {
+    const { payload, place } = storeFrom({ name: 'Sourdough Bakehouse', category: 'bakery', x: 51600, z: 66402, nx: 0, nz: 1, widthM: 10, heightM: 9 })
+    walkIn.reset()
+    walkIn.ensureShop(place, 2)
+    const del = deliveryAt(place, payload)
+    del.frame(0.016, 1)
+    const skins = del.folk(viewAt(place), 2).filter((p) => p.look?.wear?.some((w) => w.startsWith('apron'))).map((p) => p.sfSpecialist).sort()
+    check(
+      skins.join() === [SF_SPECIALIST_SKINS.barista, SF_SPECIALIST_SKINS.chef].sort().join(),
+      `walkIn bakery keeps a barista and a chef by blueprint role (got ${skins.join(', ')})`,
+    )
+
+    // The room is let go, an authored blueprint turns the counter worker into a courier, and it is made again.
+    const workerSeed = interiors.blueprintFor(place, 2).npcs.find((n) => n.id === 'worker-main').seed
+    walkIn.reset()
+    del.folk(viewAt(place), 3)
+    const bp = interiors.blueprintFor(place, 2)
+    interiors.registerOverride(place.id, { ...bp, npcs: bp.npcs.map((n) => (n.id === 'worker-main' ? { ...n, role: 'delivery_driver' } : n)) })
+    walkIn.ensureShop(place, 2)
+    const again = del.folk(viewAt(place), 4).find((p) => p.seed === workerSeed)
+    check(
+      again?.sfSpecialist === SF_SPECIALIST_SKINS.courier,
+      `a rebuilt walk-in takes its roles from the new blueprint (got ${again?.sfSpecialist})`,
     )
   }
 

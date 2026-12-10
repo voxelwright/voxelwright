@@ -2562,6 +2562,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (walkPeople.length) {
         syncWalkInRoles()
         for (const wp of walkPeople) folkBuf.push(enrichWalkInPerson(wp, walkInSeedRoles, walkInCandidates))
+      } else {
+        // No room stands: a store made again may have a new blueprint, so its roles are read again.
+        walkInRoleKey = ''
+        walkInSeedRoles.clear()
       }
     }
     const eyeXM = view.eye[0] / M, eyeZM = view.eye[2] / M
