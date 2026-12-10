@@ -517,6 +517,7 @@
   "engine/sf/release.md": {
     "engine/sf/release.py": "lines:cli.add_argument|receipt\\[\"release\"\\] != digest|\\(\"coreSha256\", core\\)|panel-floors.json|already exists",
     "engine/sf/build.mjs": "lines:^const STAGED =|pointer.release !== pinned.release|holds no release",
+    "engine/sf/ship-cars.mjs": "lines:^export function ensureStagedRelease|--no-fetch",
     "engine/bay/run-city.sh": "lines:release.py",
     "engine/bay/compact_store.py": "lines:parser.add_argument"
   },

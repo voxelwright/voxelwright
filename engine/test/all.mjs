@@ -218,6 +218,7 @@ let checks = [
   ['wheel-pack', 'node', ['--test', 'test/wheel-pack.mjs'], false, here, { noCore: true }],
   ['wheel-materials', 'node', ['test/wheel-materials.mjs'], true],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
+  ['ship-cars', 'node', ['--test', 'test/ship-cars.mjs'], false, here, { noCore: true }],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
   ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],

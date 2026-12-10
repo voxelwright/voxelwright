@@ -249,7 +249,7 @@ if (staged) {
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
   const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
-  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: stage it (sf/release.md)`)
+  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
   mkdirSync(dirname(join(out, 'sf', 'current.json')), { recursive: true })
   copyFileSync(pointerAt, join(out, 'sf', 'current.json'))
