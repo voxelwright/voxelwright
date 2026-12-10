@@ -122,6 +122,20 @@ The wobble is in the generated surface itself, and fairing barely moves it. The 
 
 Both still fail: wobble over 1.5 deg, stray over 1.0 mm, and a crease run over 1.1 m kept under half its turn. That run is there before `seamfair` and not in the packed car (35.9 mm, crease turn kept 0.98): it comes from `paint` leaving the paint texels flat, or the Furia's bake without the source's normal texture, and only a finer paint encoding brings it back. Paint reflection improves a little (Rove 11.9 / 14.0 to 10.4 / 13.2 mm, Furia 11.2 / 10.9 to 11.0 / 10.8). The crease row drops: Rove 0.78 to 0.72 (already failing), Furia 0.93 to 0.90 (still passing). Gaps still wobble most, and why is not established: the 3.3M source carries 6.2 to 6.6 deg on gaps itself, so a finer map alone would likely keep it, while a synthetic gap about a texel and a half wide fairs well. The patrol keeps its rows (reflection 13.0 / 9.9 to 13.6 / 9.7 mm, crease 0.87 to 0.86). Built by the runner (`--from seamfair`), the Rove reads the same 2.18 deg and its gate rows are unchanged.
 
+What the gate can read at all (December 9, 2026, `seam_floor_rows` in `selftest.py`, about 2 s). An analytic panel, no mesh, carries one perfectly smooth recessed groove: a 1.5 m arc at 30 deg to the texel grid. Its dark line is 5.5 mm wide at half depth, the median over 1,571 gap-centre pixels on `uncut11`'s `body-faired.glb` in the side view. Its walls tilt to 26 deg at 1.83 mm from the centre, chosen so the gate's own turn-across measure (`seamgate.swing`) reads a median of 34.9 deg, against 35.3 on the Rove's gaps (quartiles 20 to 56). Seams, their kinds (with the gate's own `paint_mask`) and the reference turn come from the exact render, as `--ref` does; every seam pixel is then a gap or a border, as on the car. The test checks each row's verdict and which side of the wobble limit it lands on:
+
+| the smooth gap, read from | gap wobble | gap turn kept | verdict |
+| --- | --- | --- | --- |
+| exact normals (the gate's own floor) | 0.70 | 1.00 | PASS |
+| an 8-bit map at 1.83 mm texels, bilinear | 0.90 | 0.94 | PASS |
+| an 8-bit map at 3.65 mm texels, bilinear (today's 2048 px map) | 3.46 | 0.76 | FAIL |
+| the same, nearest texel | 10.1 | 0.88 | FAIL |
+| the groove redrawn wider (walls 3.65 mm out, 30 deg), today's map | 1.02 | 1.32 | PASS |
+
+On today's map a perfectly smooth groove of the Rove's width and turn reads 3.46 deg. The groove is narrower than a texel, so bilinear filtering of an oblique groove on a 3.65 mm grid wobbles by itself. The rows scale with the tilt: 20 deg walls (turn median 27) read 2.64, 30 deg (40) read 4.00, all over the limit. The Rove's gaps read 6.77 before `seamfair` and 4.98 after. So sampling accounts for about 3.5 deg of what is left, and the other 1.5 is not explained: about two thirds of the Rove's gap pixels lean the same way on both sides, like a step, which this symmetric groove does not model. Fairing that keeps the groove's width and turn can at best reach this row, not pass. A same-width groove would have to be about 11 deg to pass (estimated from the tilt scaling, not run), and against the Rove's reference that keeps well under half the turn, which the gate fails as smoothed away. Two ways pass on the ideal: twice the texel density at the seams, or the groove redrawn along a smoothed centre line at a width a texel can carry, which keeps its turn and costs no memory but draws a softer, wider gap. These rows are a lower bound: UV chart seams, mesh facets and texels locally coarser than the mean all add to them.
+
+Round 4's output (December 8: groove erased, gap drawn as a dark line in the colour only, on the older two-mesh route) read with today's gate against `rove-v1-fair.glb`: gaps 3.83 to 1.17 deg, gap+crease 2.58 to 2.04, gap stray p90 1.27 to 1.15 mm, but the gaps keep 0.34 of their turn and a 427 mm run of gap is flat. It fails as smoothed away, and the erase-only copy reads the same, so the colour line adds nothing to the shape.
+
 ## Material map (uncut route, #961; standalone, no node runs it yet)
 
 ```sh
