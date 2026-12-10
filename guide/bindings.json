@@ -697,7 +697,8 @@
     "engine/page/recorder.ts": "lines:^export const CRASH_",
     "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|catastrophicDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^export const MIN_QUALITY_MAX_CANVAS_PIXELS|^export function shouldDefaultTo30Fps|^const gpuLonger|^const (rescueBudget|catastrophic|catastrophicNeed)|s\\.totalGpuMs > rescueBudget|winMeanMs > rescueBudget|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
     "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^lowerRate\\(fps\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
-    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier"
+    "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier",
+    "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function selectWheelLod|^export function buildWheelMeshIndexed|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\("
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
@@ -795,7 +796,7 @@
     "engine/page/summon.ts": "lines:^const MAX_R =|^if \\(opts\\.land\\.feet_at|^if \\(maxG - minG >|^candidates\\.sort|^if \\(w && Math\\.hypot|^front: 0, grip:",
     "engine/page/cockpit.ts": "lines:^const (WIPER_PARK|WIPER_PEAK|RAIN_ON|NIGHT_ON) =|^const (sweepDur|dwell) =",
     "engine/page/wheel-carve.ts": "lines:^export function carveWheelWells|^export const rollsOnCarWheels",
-    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export function wheelsFirst",
+    "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export const WHEEL_LOD_SEGS|^export function wheelsFirst|primitive: \\{ topology: 'triangle-list', frontFace:",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS =",
     "engine/page/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
     "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
