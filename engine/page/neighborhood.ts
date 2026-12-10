@@ -7,11 +7,13 @@
 import type { Target } from '../probe/gpu.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
-import { neighborhoodPropKit, type PropAsset, type PropKit } from './neighborhood-props.ts'
+import { neighborhoodPropKit, type PropAsset, type PropKit, type PropSolid } from './neighborhood-props.ts'
 import type { Person } from './people.ts'
 import type { Me } from './person.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Shock } from './residents.ts'
+import { entranceCorridor, footprintsMeet, storefrontId, type Footprint } from './storefront-layout.ts'
+import type { WalkInPlacement } from './walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
 import { BLADE_H, bladePlace, bladeSpec, fasciaSize, fasciaSpec, hash01, hashStr, shopSeed, signConflicts, type WallMeasure } from './sign-slots.ts'
 
@@ -122,6 +124,10 @@ export interface NeighborhoodOptions {
   loadPayload?: () => Promise<PlacesPayload | null>
   /** Where nothing is set down (metres): the pavement before a garage's door (garages.ts `beforeDoor`). */
   keepClear?: (xM: number, zM: number) => boolean
+  /** Latest measured walk-in doorway, available before the shell is laid. */
+  placementFor?: (placeId: string) => WalkInPlacement | undefined
+  /** Actual player feet in world cells, so a seat stays reserved until the player has stood and moved clear. */
+  playerFeet?: () => readonly [number, number, number] | null
 }
 
 export interface Neighborhood {
@@ -166,8 +172,9 @@ export interface Neighborhood {
   folk(view: View, seconds: number): readonly Person[]
   /** The people the last `folk` call gave, who stay where they are: street.ts walkers keep clear of them (#255). */
   settled(): readonly Person[]
-  /** Horizontal separation from streamed produce stands, in world cells. */
+  /** Horizontal separation from streamed storefront furniture, in world cells. */
   pushOutFoot: NonNullable<Me['footPushOut']>
+  pushOutPlayer: NonNullable<Me['footPushOut']>
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
@@ -180,7 +187,9 @@ export interface Neighborhood {
    */
   spots(xM: number, zM: number, radiusM: number): { x: number; y: number; z: number; yaw: number; kind: 'bench' | 'patio' | 'shop'; name?: string }[]
   /** Keeps away the neighbour who would sit or stand at a place (cells) while the player is there; null lets them back. */
-  claim(at: { x: number; z: number } | null): void
+  claim(at: { x: number; z: number; kind?: string } | null): void
+  /** Clear props in a newly fitted approach immediately, before the shell is laid. */
+  entranceFitted(fit: WalkInPlacement): void
   /** Builds round this place (metres) rather than round the eye, until null (#711: while the camera comes down onto it). */
   hold(at: { x: number; z: number } | null): void
   /** Whether everything round where it builds is built (no builds left over for later frames). */
@@ -228,6 +237,7 @@ interface CrowdSpot {
   yaw: number
   seed: number
   role: 'sit' | 'chat' | 'browse' | 'perform' | 'listen'
+  vacant?: boolean
   /** Minimum crowd activity level [0..1] needed for this spot to be occupied. */
   threshold: number
   /** Only active during daytime/market hours when true. */
@@ -245,6 +255,8 @@ interface BuiltPlaza {
 }
 
 interface BuiltShop {
+  fittedDoors: readonly WalkInPlacement[]
+  propFootprints: readonly Footprint[]
   shop: RawShop
   pieces: Piece[]
   signs: SignSpec[]
@@ -272,7 +284,31 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const plazaGrid = new Map<string, RawPlaza[]>()
   const activeShops = new Map<string, BuiltShop>()
   const activePlazas = new Map<string, BuiltPlaza>()
-  const crateColliders = new Map<Piece, PropKit['groceryCrates']['solid'] & { cos: number; sin: number }>()
+  const propColliders = new Map<Piece, { cos: number; sin: number; solids: readonly (PropSolid & { across?: number })[] }>()
+  const propDoors = (shop: RawShop) => {
+    if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
+    const doors: RawShop[] = []
+    // Compact walk-in rooms can move up to 20 m along the outward axis and 9 m across it.
+    const reach = 36
+    for (let gx = Math.floor((shop.x - reach) / GRID_CELL); gx <= Math.floor((shop.x + reach) / GRID_CELL); gx++) {
+      for (let gz = Math.floor((shop.z - reach) / GRID_CELL); gz <= Math.floor((shop.z + reach) / GRID_CELL); gz++) {
+        for (const candidate of shopGrid.get(bucketKey(gx, gz)) ?? []) {
+          if (Math.hypot(candidate.x - shop.x, candidate.z - shop.z) <= reach) doors.push(candidate)
+        }
+      }
+    }
+    return doors
+  }
+  const fittedDoors = (doors: readonly RawShop[]) => {
+    const fits: WalkInPlacement[] = []
+    if (o.placementFor) for (const door of doors) {
+      const fit = o.placementFor(storefrontId(door))
+      if (fit) fits.push(fit)
+    }
+    return fits
+  }
+  const fittedCorridor = (fit: WalkInPlacement, sidewalk: number) =>
+    entranceCorridor(fit.doorX, fit.doorZ, fit.nx, fit.nz, sidewalk, fit.recessM)
   let activeSignSpecs: SignSpec[] = []
   let activePeopleCount = 0
 
@@ -408,7 +444,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   /** Build signs, sidewalk props, and patrons for one storefront. */
-  const buildShop = (s: RawShop): BuiltShop | null => {
+  const buildShop = (s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[]): BuiltShop | null => {
     const sig = shopSig(s)
     if (sig === null) return null
     const gWall = groundCells(s.x, s.z)
@@ -524,113 +560,112 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
 
-    // Sidewalk character props & patrons (strictly clear of asphalt road & existing walls!)
-    const sw = s.sw
-    const propType = s.p
+    const sw = s.sw, propType = s.p
     const propBaseOut = Math.min(0.65, outOffsetM)
-    if (propType && propType !== 'none' && sw >= 1.6) {
+    const occupied: Footprint[] = []
+    if (doors.length) {
+      const corridors = [
+        ...doors.map(d => entranceCorridor(d.x, d.z, d.nx, d.nz, d.sw)),
+        ...fitted.map(f => fittedCorridor(f, sw)),
+      ]
+      const place = (asset: PropAsset, across: number, out: number, turn = 0, solids?: readonly (PropSolid & { across?: number })[]) => {
+        const x = s.x + s.nx * out + rx * across, z = s.z + s.nz * out + rz * across
+        const yaw = faceYaw + turn, cos = Math.cos(yaw), sin = Math.sin(yaw)
+        const halfWidth = asset.born.size[0] * asset.cell / (2 * M), halfDepth = asset.born.size[2] * asset.cell / (2 * M)
+        const area = { x, z, cos, sin, halfWidth, halfDepth }
+        if (corridors.some(c => footprintsMeet(area, c)) || occupied.some(p => footprintsMeet(area, p))) return null
+        for (const u of [-halfWidth, 0, halfWidth]) {
+          for (const v of [-halfDepth, 0, halfDepth]) {
+            if (isRoadOrBlocked(x + u * cos + v * sin, z - u * sin + v * cos, true)) return null
+          }
+        }
+        const piece = spawnProp(asset, x, z, yaw)
+        if (!piece) return null
+        occupied.push(area)
+        pieces.push(piece)
+        if (solids) propColliders.set(piece, { cos, sin, solids })
+        return piece
+      }
+      const ownFit = o.placementFor?.(storefrontId(s))
+      let left = s.w / 2, right = left
+      if (ownFit && !ownFit.compact && ownFit.nx * s.nx + ownFit.nz * s.nz > 0.95) {
+        const shift = (ownFit.doorX - s.x) * rx + (ownFit.doorZ - s.z) * rz
+        left = Math.max(left, ownFit.widthM - ownFit.doorLocalX - shift)
+        right = Math.max(right, ownFit.doorLocalX + shift)
+      }
+      const sides = (at: number, halfWidth: number, first = 1) => {
+        const offsets: number[] = []
+        for (let u = at; u + halfWidth <= Math.max(left, right) + 1e-6; u += 0.35) {
+          for (const dir of [first, -first]) {
+            if (u + halfWidth <= (dir < 0 ? left : right) + 1e-6) offsets.push(dir * u)
+          }
+        }
+        return offsets
+      }
       if ((propType === 'cafe' || propType === 'patio') && sw >= 2.2) {
-        // Place 1–2 café patio umbrella tables cleanly on the sidewalk!
-        const nTables = sw >= 2.8 && s.w >= 5.2 ? 2 : 1
-        const offsets = nTables === 2 ? [-1.25, 1.25] : [0]
-        const colorIdx = s.c === 'coffee' ? 0 : Math.floor(hash01(seed, 11) * kkit.cafePatios.length)
-        const patioAsset = kkit.cafePatios[colorIdx % kkit.cafePatios.length]
-        const outD = Math.min(sw - 0.95, Math.max(1.30, propBaseOut + 1.05))
-        for (let ti = 0; ti < offsets.length; ti++) {
-          const px = s.x + s.nx * outD + rx * offsets[ti]
-          const pz = s.z + s.nz * outD + rz * offsets[ti]
-          if (isRoadOrBlocked(px, pz, true)) continue
-          const piece = spawnProp(patioAsset, px, pz, faceYaw)
+        const color = s.c === 'coffee' ? 0 : Math.floor(hash01(seed, 11) * kkit.cafePatios.length)
+        const patio = kkit.cafePatios[color]
+        const halfWidth = patio.born.size[0] * patio.cell / (2 * M)
+        const out = Math.min(sw - 0.95, Math.max(1.30, propBaseOut + 1.05))
+        const solids = [patio.table, patio.pole, ...patio.seats.map(across => ({ ...patio.chair, across }))]
+        const maxTables = sw >= 2.8 && s.w >= 5.2 ? 2 : 1
+        let tables = 0
+        for (const u of sides(1.27 + halfWidth, halfWidth)) {
+          const piece = place(patio, u, out, 0, solids)
           if (!piece) continue
-          pieces.push(piece)
-          const gSeat = groundCells(px, pz)
-          if (gSeat !== null) {
-            // Two seated patrons facing the bistro table along +/- right axis
-            for (const dir of [-1, 1]) {
-              if (hash01(seed, 20 + ti * 3 + (dir > 0 ? 1 : 0)) > 0.78) continue
-              const sx = px + rx * dir * 0.56
-              const sz = pz + rz * dir * 0.56
-              crowd.push({
-                x: sx * M,
-                y: gSeat,
-                z: sz * M,
-                yaw: Math.atan2(-rx * dir, -(-rz * dir)),
-                seed: (seed + ti * 97 + (dir > 0 ? 13 : 41)) >>> 0,
-                role: 'sit',
-                threshold: 0.25 + ti * 0.2,
-              })
+          for (const across of patio.seats) {
+            const dir = Math.sign(across)
+            crowd.push({
+              x: piece.pos[0] + rx * across,
+              y: piece.pos[1],
+              z: piece.pos[2] + rz * across,
+              yaw: Math.atan2(-rx * dir, rz * dir),
+              seed: (seed + tables * 97 + (dir > 0 ? 13 : 41)) >>> 0,
+              role: 'sit',
+              threshold: 0.25 + tables * 0.2,
+              vacant: hash01(seed, 20 + tables * 3 + (dir > 0 ? 1 : 0)) > 0.78,
+            })
+          }
+          if (++tables >= maxTables) break
+        }
+      }
+      const asset = propType === 'florist' ? kkit.floristStand : propType === 'books' ? kkit.bookCart
+        : propType === 'grocery' ? kkit.groceryCrates : propType === 'planter' ? kkit.planter : kkit.aframe
+      const browsing = propType === 'florist' || propType === 'books' || propType === 'grocery'
+      const out = Math.min(sw - (browsing ? 0.65 : 0.55), propBaseOut + 0.55)
+      const solids = asset === kkit.groceryCrates ? [kkit.groceryCrates.solid] : undefined
+      const turn = asset === kkit.aframe ? 0.18 : 0
+      const first = hash01(seed, 7) < 0.5 && !browsing ? -1 : 1
+      const putDisplay = () => {
+        // A tight frontage can fit a produce stand turned end-on beside the door.
+        for (const yaw of solids ? [0, Math.PI / 2] : [turn]) {
+          const cos = Math.cos(yaw), sin = Math.sin(yaw)
+          const [width, , depth] = asset.born.size
+          const halfWidth = (width * cos + depth * sin) * asset.cell / (2 * M)
+          const halfDepth = (width * sin + depth * cos) * asset.cell / (2 * M)
+          for (const u of sides(1.27 + halfWidth, halfWidth, first)) {
+            for (const distance of solids ? [out, Math.min(sw - halfDepth - 0.35, out + 0.35)] : [out]) {
+              if (distance < halfDepth + 0.1) continue
+              const piece = place(asset, u, distance, yaw, solids)
+              if (piece) return piece
             }
           }
         }
-        // Plus an A-frame chalkboard menu beside the doorway if room
-        if (s.w >= 4.0) {
-          const ax = s.x + s.nx * (propBaseOut + 0.65) + rx * (nTables === 2 ? 0 : 1.35)
-          const az = s.z + s.nz * (propBaseOut + 0.65) + rz * (nTables === 2 ? 0 : 1.35)
-          if (!isRoadOrBlocked(ax, az, true)) {
-            const p = spawnProp(kkit.aframe, ax, az, faceYaw + 0.25)
-            if (p) pieces.push(p)
-          }
-        }
-      } else if (propType === 'florist' || propType === 'books' || propType === 'grocery') {
-        const asset = propType === 'florist' ? kkit.floristStand : propType === 'books' ? kkit.bookCart : kkit.groceryCrates
-        const outD = Math.min(sw - 0.65, propBaseOut + 0.55)
-        const solid = propType === 'grocery' ? kkit.groceryCrates.solid : null
-        const halfWidth = (solid?.halfWidth ?? 0) / M, halfDepth = (solid?.halfDepth ?? 0) / M
-        // A 1.8 m door plus room for the player's radius on either side of its approach.
-        const shift = 1.25 + halfWidth
-        const candidates: [across: number, outward: number][] = []
-        if (solid) {
-          const fartherOut = Math.min(sw - 0.65, outD + 0.35)
-          for (const u of [shift, shift + 0.6, shift + 1.2]) {
-            if (u + halfWidth > s.w / 2) break
-            candidates.push([u, outD], [-u, outD])
-            if (fartherOut > outD) candidates.push([u, fartherOut], [-u, fartherOut])
-          }
-        } else {
-          candidates.push([0, outD])
-        }
-        for (const [u, out] of candidates) {
-          const px = s.x + s.nx * out + rx * u
-          const pz = s.z + s.nz * out + rz * u
-          if (isRoadOrBlocked(px, pz, true)) continue
-          if (solid && [-halfWidth, halfWidth].some(w => [-halfDepth, halfDepth].some(d =>
-            isRoadOrBlocked(px + rx * w + s.nx * d, pz + rz * w + s.nz * d, true),
-          ))) continue
-          const piece = spawnProp(asset, px, pz, faceYaw)
-          if (!piece) continue
-          pieces.push(piece)
-          if (solid) crateColliders.set(piece, { ...solid, cos: Math.cos(faceYaw), sin: Math.sin(faceYaw) })
-          // Occasional shopper browsing the florist stand / book cart / produce crates
-          const bx = px + s.nx * 0.85
-          const bz = pz + s.nz * 0.85
-          const gB = groundCells(bx, bz)
-          if (gB !== null && !isRoadOrBlocked(bx, bz, false)) {
-            crowd.push({
-              x: bx * M,
-              y: gB,
-              z: bz * M,
-              yaw: Math.atan2(-s.nx, s.nz),
-              seed: (seed + 313) >>> 0,
-              role: 'browse',
-              threshold: 0.35,
-            })
-          }
-          break
-        }
-      } else if (propType === 'aframe' || propType === 'planter') {
-        const asset = propType === 'aframe' ? kkit.aframe : kkit.planter
-        const outD = Math.min(sw - 0.55, propBaseOut + 0.50)
-        const shift = (hash01(seed, 7) < 0.5 ? -1 : 1) * Math.min(1.1, s.w * 0.25)
-        const px = s.x + s.nx * outD + rx * shift
-        const pz = s.z + s.nz * outD + rz * shift
-        if (!isRoadOrBlocked(px, pz, true)) {
-          const piece = spawnProp(asset, px, pz, faceYaw + (propType === 'aframe' ? 0.18 : 0))
-          if (piece) pieces.push(piece)
+        return null
+      }
+      const display = putDisplay()
+      if (browsing && display) {
+        const bx = display.pos[0] / M + s.nx * 0.85, bz = display.pos[2] / M + s.nz * 0.85
+        const g = groundCells(bx, bz)
+        const patron = { x: bx, z: bz, cos: 1, sin: 0, halfWidth: 0.30, halfDepth: 0.30 }
+        if (g !== null && !corridors.some(c => footprintsMeet(patron, c)) && !isRoadOrBlocked(bx, bz, false)) {
+          crowd.push({ x: bx * M, y: g, z: bz * M, yaw: Math.atan2(-s.nx, s.nz), seed: (seed + 313) >>> 0, role: 'browse', threshold: 0.35 })
         }
       }
+
     }
 
-    return { shop: s, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning }
+    return { shop: s, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
   }
 
   /** Build civic architecture, real OSM benches/bookcases/fountains, market stalls & gathering crowd for one plaza/square. */
@@ -1059,7 +1094,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const destroyShop = (b: BuiltShop) => {
     for (const p of b.pieces) {
-      crateColliders.delete(p)
+      propColliders.delete(p)
       p.destroy()
     }
   }
@@ -1166,7 +1201,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         if (buildBudget <= 0) { morePending = true; continue }
         const curSig = shopSig(s)
         if (curSig === null) continue
-        const built = buildShop(s)
+        const doors = propDoors(s)
+        const built = buildShop(s, doors, fittedDoors(doors))
         buildBudget--
         if (built) {
           activeShops.set(k, built)
@@ -1180,10 +1216,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       if (!shocked && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
       revalidated++
       const curSig = shopSig(s)
-      if (curSig === null || existing.sig === curSig) continue
+      if (curSig === null) continue
+      const doors = propDoors(s), fitted = fittedDoors(doors)
+      if (existing.sig === curSig && fitted.length === existing.fittedDoors.length && fitted.every((fit, i) => fit === existing.fittedDoors[i])) continue
       if (buildBudget <= 0) { morePending = true; continue }
       destroyShop(existing)
-      const built = buildShop(s)
+      const built = buildShop(s, doors, fitted)
       buildBudget--
       if (built) {
         activeShops.set(k, built)
@@ -1235,12 +1273,16 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   const folkList: Person[] = []
-  /** Where the player is (`claim`): nobody else is drawn there, nor at the same bench or table (within CLAIM_CLEAR cells). */
-  let claimed: { x: number; z: number } | null = null
-  const CLAIM_CLEAR = 25
+  let claimed: { x: number; z: number; kind?: string; standing: boolean } | null = null
+  const reserved = (x: number, z: number) => claimed !== null
+    && Math.hypot(x - claimed.x, z - claimed.z) < (claimed.kind === 'patio' ? 6 : 25)
   const folk = (view: View, seconds: number): readonly Person[] => {
     folkList.length = 0
     if (!enabled || !ready) { activePeopleCount = 0; return folkList }
+    if (claimed?.standing) {
+      const feet = o.playerFeet?.()
+      if (!feet || Math.hypot(feet[0] - claimed.x, feet[2] - claimed.z) >= 9) claimed = null
+    }
     const hr = o.hour()
     const rain = o.rain()
     const activity = crowdActivity(hr, rain)
@@ -1249,7 +1291,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const eyeX = view.eye[0], eyeZ = view.eye[2]
 
     const emitSpot = (sp: CrowdSpot) => {
-      if (claimed && Math.abs(sp.x - claimed.x) < CLAIM_CLEAR && Math.abs(sp.z - claimed.z) < CLAIM_CLEAR) return
+      if (sp.vacant || reserved(sp.x, sp.z)) return
       if (sp.dayOnly && !isDay) return
       if (sp.threshold > activity) return
       const dx = sp.x - eyeX, dz = sp.z - eyeZ
@@ -1313,41 +1355,46 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return folkList
   }
 
+  const pushOut = (x: number, y: number, z: number, radius: number, out: [number, number, number], player = false) => {
+    let px = x, pz = z
+    for (const [piece, { cos, sin, solids }] of propColliders) for (const { halfWidth, halfDepth, height, across } of solids) {
+      const [x0, cy, z0] = piece.pos
+      const cx = x0 + cos * (across ?? 0), cz = z0 - sin * (across ?? 0)
+      if (player && across !== undefined && claimed?.kind === 'patio' && !claimed.standing && reserved(cx, cz)) continue
+      if (y >= cy + height || y + 17 <= cy) continue
+      const dx = px - cx, dz = pz - cz
+      if (Math.max(Math.abs(dx), Math.abs(dz)) >= halfWidth + halfDepth + radius) continue
+
+      // In the render piece's local frame, find the nearest point of its footprint.
+      const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
+      const ex = lx - Math.max(-halfWidth, Math.min(halfWidth, lx))
+      const ez = lz - Math.max(-halfDepth, Math.min(halfDepth, lz))
+      const distance = Math.hypot(ex, ez)
+      if (distance >= radius) continue
+      let sx: number, sz: number
+      if (distance > 0) {
+        const push = radius / distance - 1
+        sx = ex * push
+        sz = ez * push
+      } else {
+        const toSide = halfWidth - Math.abs(lx), toEnd = halfDepth - Math.abs(lz)
+        sx = toSide < toEnd ? (toSide + radius) * (lx < 0 ? -1 : 1) : 0
+        sz = toSide < toEnd ? 0 : (toEnd + radius) * (lz < 0 ? -1 : 1)
+      }
+      px += sx * cos + sz * sin
+      pz += sz * cos - sx * sin
+    }
+    if (px === x && pz === z) return null
+    out[0] = px - x
+    out[1] = 0
+    out[2] = pz - z
+    return out
+  }
+
   return {
     settled: () => folkList,
-    pushOutFoot(x, y, z, radius, out) {
-      let px = x, pz = z
-      for (const [piece, { halfWidth, halfDepth, height, cos, sin }] of crateColliders) {
-        const [cx, cy, cz] = piece.pos
-        if (y >= cy + height || y + 17 <= cy) continue
-        const dx = px - cx, dz = pz - cz
-        if (Math.max(Math.abs(dx), Math.abs(dz)) >= halfWidth + halfDepth + radius) continue
-
-        // In the render piece's local frame, find the nearest point of its footprint.
-        const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
-        const ex = lx - Math.max(-halfWidth, Math.min(halfWidth, lx))
-        const ez = lz - Math.max(-halfDepth, Math.min(halfDepth, lz))
-        const distance = Math.hypot(ex, ez)
-        if (distance >= radius) continue
-        let sx: number, sz: number
-        if (distance > 0) {
-          const push = radius / distance - 1
-          sx = ex * push
-          sz = ez * push
-        } else {
-          const toSide = halfWidth - Math.abs(lx), toEnd = halfDepth - Math.abs(lz)
-          sx = toSide < toEnd ? (toSide + radius) * (lx < 0 ? -1 : 1) : 0
-          sz = toSide < toEnd ? 0 : (toEnd + radius) * (lz < 0 ? -1 : 1)
-        }
-        px += sx * cos + sz * sin
-        pz += sz * cos - sx * sin
-      }
-      if (px === x && pz === z) return null
-      out[0] = px - x
-      out[1] = 0
-      out[2] = pz - z
-      return out
-    },
+    pushOutFoot: pushOut,
+    pushOutPlayer: (x, y, z, radius, out) => pushOut(x, y, z, radius, out, true),
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return
@@ -1420,7 +1467,24 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       return out
     },
-    claim(at) { claimed = at ? { x: at.x, z: at.z } : null },
+    claim(at) {
+      if (at) {
+        claimed = { ...at, standing: false }
+        for (let i = folkList.length - 1; i >= 0; i--) {
+          if (reserved(folkList[i].at[0], folkList[i].at[2])) folkList.splice(i, 1)
+        }
+      } else if (claimed) claimed.standing = true
+    },
+    entranceFitted(fit) {
+      for (const [key, shop] of activeShops) {
+        if (!shop.propFootprints.length) continue
+        const clear = fittedCorridor(fit, shop.shop.sw)
+        if (!shop.propFootprints.some(prop => footprintsMeet(prop, clear))) continue
+        destroyShop(shop)
+        activeShops.delete(key)
+        lastSyncX = -1e9
+      }
+    },
     hold(at) { heldAt = at ? { x: at.x, z: at.z } : null; if (at) pending = true },
     get built() { return ready && !pending },
     visibleSigns() {
@@ -1466,6 +1530,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       return { plazas, shops }
     },
     reset() {
+      claimed = null
       clearAll()
     },
   }
