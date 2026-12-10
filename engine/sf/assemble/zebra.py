@@ -133,9 +133,9 @@ def scene_of(parts, wheels, lo, hi, MM, front):
 
 def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
     """Cast one view's rays and shade every hit as the game does: the interpolated vertex normal, turned by the normal map in the
-    vertex tangent frame. Returns per-pixel N (shading normal, facing the eye), C (base colour), G (glass part), P (hit point),
-    valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture as the game does (zebra's own paint test
-    reads the nearest texel)."""
+    vertex tangent frame, flipped only on geometric back-faces (matching @builtin(front_facing)). Returns per-pixel N (shading normal),
+    C (base colour), G (glass part), P (hit point), valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture
+    as the game does (zebra's own paint test reads the nearest texel)."""
     H, W = D.shape[:2]
     rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
@@ -148,6 +148,11 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
         tri = p['idx'][prim[sel]]; b1 = bu[sel, 0:1]; b2 = bu[sel, 1:2]; b0 = 1 - b1 - b2
         n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
         n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+        # Double-sided back-face flip follows the triangle's geometric winding (matching @builtin(front_facing) in
+        # oracle-glb.ts), never the post-map normal: a normal map tilting a grazing pixel past 90 deg from the eye
+        # must not flip it 180 deg.
+        fn = np.cross(p['pos'][tri[:, 1]] - p['pos'][tri[:, 0]], p['pos'][tri[:, 2]] - p['pos'][tri[:, 0]])
+        flip = (fn * Dv[sel]).sum(1) > 0
         if 'uv' in p:
             uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
             C[sel] = sample(p['col'], uv, bilinear_colour) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
@@ -158,7 +163,7 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
                 bt = np.cross(n, t) * p['tsign'][tri[:, 0], None]; tn = sample(p['nmap'], uv) * 2 - 1
                 n = t * tn[:, 0:1] + bt * tn[:, 1:2] + n * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         else: C[sel] = p['colf'][:3]
-        flip = (n * Dv[sel]).sum(1) > 0; n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
+        n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
     for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
         sel = valid & (gidh == len(parts) + k)
         if not sel.any(): continue
