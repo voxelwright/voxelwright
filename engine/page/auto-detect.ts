@@ -673,10 +673,11 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
         catastrophicMs = 0
         return null
       }
-      // Reject discontinuity spikes (>500 ms, matching `stepFrameClock`) so tab-switch or GC hitches never accumulate dwell,
-      // while real 150-350 ms slideshow frames count honest wall time (#941).
-      if (!Number.isFinite(s.dtMs) || s.dtMs <= 0 || s.dtMs > 500) return null
-      const dt = s.dtMs
+      // Trust real 150-500 ms slideshow intervals at honest wall time (#941), while clamping discontinuity frames
+      // (>500 ms, matching `stepFrameClock`) to 100 ms so isolated tab-switch/GC hitches cannot reach the 900 ms
+      // catastrophic dwell yet sustained >500 ms GPU overload still advances both catastrophic and ordinary dwells.
+      if (!Number.isFinite(s.dtMs) || s.dtMs <= 0) return null
+      const dt = s.dtMs > 500 ? 100 : s.dtMs
 
       if (cooldownMs > 0) {
         cooldownMs = Math.max(0, cooldownMs - dt)

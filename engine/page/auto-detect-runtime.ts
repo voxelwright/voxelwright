@@ -173,6 +173,8 @@ export interface AutoDetectControllerDeps {
   ) => void | Promise<ApplyTierOutcome | boolean | void>
   /** Session-only locked 30 fps fallback once `'min'` cannot hold 60 fps (#941). */
   readonly applyLock30?: () => void
+  /** Reads the active session-only lowered frame rate (`30` or `null`) so async completion skips stale 30 fps notices. */
+  readonly getSessionRate?: () => number | null
   /** Optional subtle player-facing notice when the runtime settler steps quality down. */
   readonly notify?: (message: string) => void
   /** Optional telemetry hook. */
@@ -356,8 +358,9 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
           })
           return
         }
+        const locked30Active = newlyLocked30 && (deps.getSessionRate ? deps.getSessionRate() === 30 : settler.locked30)
         deps.notify?.(
-          newlyLocked30
+          locked30Active
             ? `Adjusted graphics to ${TIER_LABEL[next]} (30 fps) for smoother play`
             : `Adjusted graphics to ${TIER_LABEL[next]} for smoother play`,
         )
@@ -368,7 +371,7 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
           shed: sample.shed,
           lateShare: Math.round(sample.lateShare * 100) / 100,
           downshifts: settler.downshifts,
-          ...(newlyLocked30 ? { rate: 30 } : {}),
+          ...(locked30Active ? { rate: 30 } : {}),
         })
       }
       let applied: void | Promise<ApplyTierOutcome | boolean | void>

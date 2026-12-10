@@ -432,6 +432,27 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
     shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
   }), null)
   assert.equal(sHitch.locked30, false, 'two >500 ms discontinuity hitches must not trigger catastrophic rescue')
+
+  // Sustained >500 ms frames (real <2 fps GPU overload) must still advance both catastrophic and ordinary dwells (#941).
+  const sSlowCat = createAutoSettler()
+  let slowCatTier = null
+  for (let i = 0; i < 12 && !slowCatTier; i++) {
+    slowCatTier = sSlowCat.update({
+      ...play, dtMs: 650, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.9, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(slowCatTier, 'min', 'sustained >500 ms overload must still trigger catastrophic rescue')
+  assert.equal(sSlowCat.locked30, true)
+
+  const sSlowFloor = createAutoSettler({ warmupMs: 200, floorDwellMs: 300, lock30DwellMs: 300 })
+  for (let i = 0; i < 12 && !sSlowFloor.locked30; i++) {
+    sSlowFloor.update({
+      ...play, dtMs: 650, tier: 'min', whole: false, clocked: false, scale: 0.35, floor: 0.35,
+      shed: 4, lateShare: 0.9, budgetMs: 16.67, canLock30: true,
+    })
+  }
+  assert.equal(sSlowFloor.locked30, true, 'sustained >500 ms overload at min must still trigger locked-30 fallback')
 })
 
 check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min while keeping fast GPUs and XR at 60+', () => {
@@ -686,6 +707,43 @@ await (async () => {
     resolveCat('ok')
     await new Promise((r) => setTimeout(r, 0))
     assert.deepEqual(catNotices, ['Adjusted graphics to Min (30 fps) for smoother play'])
+
+    // If the player clears the 30 fps fallback (e.g. selects 60 fps limit) while tier apply is pending, completion omits "(30 fps)" and rate: 30.
+    const clearedNotices = []
+    const clearedTele = []
+    let resolveCleared = null
+    let sessionRate = null
+    const clearedCtrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard', fingerprint: 'uhd-cat-cleared',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(), probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      applyAutoTier: () => new Promise((r) => { resolveCleared = r }),
+      applyLock30: () => { sessionRate = 30 },
+      getSessionRate: () => sessionRate,
+      notify: (msg) => clearedNotices.push(msg),
+      telemetry: (event, data) => clearedTele.push({ event, data }),
+    })
+    let clearedTier = null
+    for (let i = 0; i < 12 && !clearedTier; i++) {
+      clearedTier = clearedCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67,
+        shed: 7, clocked: true, totalGpuMs: 85, budgetMs: 16.67, lateShare: 0.9, workCpuMs: 4, whole: true, canLock30: true,
+      })
+    }
+    assert.equal(clearedTier, 'min')
+    assert.equal(sessionRate, 30)
+    sessionRate = null // simulates choice.setLimit(60) while applyAutoTier is pending
+    resolveCleared('ok')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.deepEqual(clearedNotices, ['Adjusted graphics to Min for smoother play'])
+    const settledEvt = clearedTele.find((e) => e.event === 'auto_tier_settled')
+    assert.ok(settledEvt)
+    assert.equal('rate' in settledEvt.data, false, 'stale rate: 30 must not be emitted once sessionRate was cleared')
 
     // Superseded, rejected, and synchronously throwing applies never flash "Adjusted graphics".
     for (const kind of ['superseded', 'reject', 'throw']) {
