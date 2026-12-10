@@ -6,7 +6,8 @@
 // over a fixed citywide sample of level-0 tiles: every `--every`th tile (sorted by key; `--every 1` is the whole city,
 // about 15 minutes), or every tile in `--box`. Each tile is read every 50 cm where the core draws it
 // (`bay_street_probe`), with 10 m of its neighbours round it so a mound across a seam is read whole: the drawn class
-// after the surveyed kerbs, the ground's top, and what stands there. A mound is counted in the tile holding its peak.
+// after the surveyed kerbs, the ground's top, and what stands there. A mound is counted once, in the sampled tile
+// holding its peak or else the first sampled tile it reaches into.
 //
 // The street's surface is fitted from the street itself: the opening of the drawn ground over road and pavement
 // samples drawn in asphalt or concrete (no building, no flight of steps, no bank drawn as grass) with a 6.5 m square. A plane or a steady grade is its own opening; a lump
@@ -69,6 +70,7 @@ const keys = box
   ? all.filter((k) => { const [i, j] = k.split('_').map(Number); return (i + 1) * size > box[0] && i * size < box[2] && (j + 1) * size > box[1] && j * size < box[3] })
   : all.filter((_, n) => n % every === 0)
 if (!keys.length) throw Error('no level-0 tiles in this sample: nothing would be read')
+const sampled = new Set(keys)
 
 const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports
 if (!api.bay_street_probe) throw Error('page/core.wasm has no bay_street_probe: npm run core')
@@ -94,7 +96,8 @@ const hold = (key) => {
 }
 
 // A tile is read with a margin of 10 m past each edge (its neighbours are held), so a mound across a seam is one
-// mound, fitted with the street on both sides; it is counted in the tile that holds its peak, so once.
+// mound, fitted with the street on both sides. It is counted once: in the tile that holds its peak when that tile is
+// in the sample, else in the first sampled tile it reaches into.
 const MARGIN = 20
 const T = size / S, W = T + 2 * MARGIN, N = W * W
 const g = new Int16Array(N), street = new Uint8Array(N), raw = new Int16Array(N), sort = new Uint8Array(N), stem = new Uint8Array(N)
@@ -185,8 +188,12 @@ for (const key of keys) {
     }
     const area = above * (S / 10) ** 2
     if (area < AREA) continue
-    const [pa, pb] = [at % W, Math.floor(at / W)]
-    if (pa < MARGIN || pb < MARGIN || pa >= MARGIN + T || pb >= MARGIN + T) continue // its peak is a neighbour's
+    // Counted once: in the sampled tile that holds its peak, else (its peak's tile not in the sample) in the first
+    // sampled tile, by key, that it reaches into.
+    const tileOf = (c) => `${ti + Math.floor(((c % W) - MARGIN) / T)}_${tj + Math.floor((Math.floor(c / W) - MARGIN) / T)}`
+    const peakTile = tileOf(at)
+    if (sampled.has(peakTile)) { if (peakTile !== key) continue }
+    else if ([...new Set(comp.map(tileOf))].filter((t) => sampled.has(t)).sort()[0] !== key) continue
     const [x, z] = [x0 + (at % W) * S, z0 + Math.floor(at / W) * S]
     const bridge = api.bay_bridge_y(x, z, 0) > g[at] || api.bay_bridge_y(x, z, 1) > g[at]
     const m1 = {
