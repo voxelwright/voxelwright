@@ -4,7 +4,10 @@
 // for phone reading (Regression 6) in headless Chrome with zero external asset files required.
 //
 //   node test/character-gpu.mjs
-import { shotBuffer, start, still } from './kit.mjs'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { serve, shotBuffer, start, still } from './kit.mjs'
 import { parseGlbCharacter, writeCharacterPack } from '../page/character-format.ts'
 
 /** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */
@@ -158,13 +161,8 @@ const waitFrames = (page, n = 4) => page.evaluate(async (count) => {
   for (let i = 0; i < count; i++) await new Promise((r) => requestAnimationFrame(r))
 }, n)
 
-const { city, check, failures, finish } = await start()
-try {
-  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
-  const consoleErrors = []
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
-
-  // Step onto feet on a sunlit street
+/** Steps onto feet on a sunlit street. */
+const standOnStreet = async (page) => {
   await page.evaluate(() => {
     const e = globalThis.engine
     e.hour = 13.5
@@ -175,6 +173,15 @@ try {
   })
   await page.waitForFunction(() => Boolean(globalThis.engine.me.feet), null, { timeout: 15_000 })
   await still(page)
+}
+
+const { browser, city, check, failures, finish } = await start()
+try {
+  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
+  const consoleErrors = []
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
+
+  await standOnStreet(page)
 
   // 1. Zero-cost default before any avatar is loaded + Regression 4 (no auto-vault on voxel figure)
   const init = await page.evaluate(() => ({
@@ -228,6 +235,24 @@ try {
   check(phone.drawn === 1 && !Object.keys(phone.declined ?? {}).length, `the player stays skinned while reading a phone (${phone.drawn} drawn, declined ${JSON.stringify(phone.declined)})`)
   await page.evaluate(() => { globalThis.engine.me.phoneReading = false })
   await waitFrames(page, 4)
+
+  // Settings holds the game, the character's clip with it (#1135: it ran on in place behind the menu).
+  const clipTime = () => page.evaluate(() => globalThis.engine.avatar.status().activePlayerTime)
+  await page.evaluate(() => { globalThis.closeTestSettings = globalThis.engine.input.push({ name: 'settings', solid: true, text: true, still: true }) })
+  await waitFrames(page, 4)
+  const held = [await clipTime()]
+  for (const ms of [370, 260]) { await page.waitForTimeout(ms); await waitFrames(page, 2); held.push(await clipTime()) }
+  check(await page.evaluate(() => globalThis.engine.menuPaused) && held.every((t) => t === held[0]), `the player's clip stands still while Settings is open (${held.join(', ')} s)`)
+  // Closed again it goes on from there: not from where the wall clock has got to.
+  const resumed = await page.evaluate(async () => {
+    const e = globalThis.engine, began = performance.now()
+    globalThis.closeTestSettings()
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    return { time: e.avatar.status().activePlayerTime, ran: (performance.now() - began) / 1000 }
+  })
+  // (The synthetic clips are one second long and loop.)
+  const went = (resumed.time - held[0] + 1) % 1
+  check(went > 0 && went <= resumed.ran + 0.05, `closing Settings carries the clip on from where it stopped (+${went.toFixed(3)} s in ${resumed.ran.toFixed(3)} s)`)
 
   // 5. Bug 3 regression: corrupt texture rejects cleanly, pops error scope, and leaves GPU healthy for next load
   const corruptChr = packSyntheticChr({ color: [1, 1, 1, 1], corruptImage: true })
@@ -286,6 +311,25 @@ try {
   // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.
   check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && slugs.includes(assigned[2]) && assigned[3] === chef && assigned[4] === 'remote-player-test',
     `the roster assigns distinct resident skins by seed, gives unnamed people one too, and selects specialist skins by role (${assigned.join(', ')})`)
+  // A world a server keeps goes on behind the menu, so its characters do too (#1135).
+  const file = join(mkdtempSync(join(tmpdir(), 'engine-character-')), 'world.log')
+  const server = await serve('/dev/null', ['--world', file])
+  try {
+    const shared = await (await browser.newContext({ viewport: { width: 640, height: 360 } })).newPage()
+    await shared.goto(`${server.url}/city?fly=0&shared=1&tier=desktop&scale=0.5&fire=0&people=0&rest=0`)
+    await shared.waitForFunction(() => globalThis.engine, null, { timeout: 90_000 })
+    await standOnStreet(shared)
+    await shared.evaluate(async (bytes) => {
+      await globalThis.engine.avatar.loadFile(new File([new Uint8Array(bytes)], 'shared-hero.chr'), { equip: true })
+    }, redChr)
+    await shared.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 1, null, { timeout: 15_000 })
+    await shared.evaluate(() => { globalThis.engine.input.push({ name: 'settings', solid: true, text: true, still: true }) })
+    const ran = []
+    for (const ms of [0, 370, 260]) { await shared.waitForTimeout(ms); await waitFrames(shared, 4); ran.push(await shared.evaluate(() => globalThis.engine.avatar.status().activePlayerTime)) }
+    check(new Set(ran).size > 1, `in a shared world the player's clip keeps running with Settings open (${ran.join(', ')} s)`)
+  } finally {
+    server.stop()
+  }
   check(consoleErrors.length === 0, `zero console/WebGPU errors (${consoleErrors.length}${consoleErrors.length ? ': ' + consoleErrors.join('; ') : ''})`)
 } catch (e) {
   failures.push(String(e.stack ?? e))

@@ -48,6 +48,7 @@ import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
+import { playClock } from '../play-clock.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import type { RealmLook, ShownLight } from './atmosphere.ts'
@@ -801,6 +802,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
       const menuPaused = isMenuPaused()
+      // Never on a server's line (`?shared`, `?realm=`, which `isMenuPaused` counts as alone): its world goes on, so others' clips and a knockdown's end must too.
+      playClock.hold(menuPaused && !ph?.getFar(), now)
       getEars()?.setPaused(menuPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused

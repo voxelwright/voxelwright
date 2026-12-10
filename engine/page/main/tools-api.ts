@@ -1187,7 +1187,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const middle = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
     return { march: middle(alone), withFar: middle(both), withFog: fogged.length ? middle(fogged) : null, size: [canvas.width, canvas.height], ...farModel.stats }
   }
-  Object.assign(engineObj, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { setPaused(on) }, get menuPaused() { return isMenuPaused() } })
+  Object.assign(engineObj, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { setPaused(on) } })
+  // (Defined, not assigned: `Object.assign` copies what a getter says once, and this read false for good.)
+  Object.defineProperty(engineObj, 'menuPaused', { get: isMenuPaused, enumerable: true, configurable: true })
   // How thick the marine layer is, 0 to 1 (fog.ts): a property, as the hour and the rain are.
   Object.defineProperty(engineObj, 'fog', { get: () => marine.strength, set: (v: number) => { marine.strength = Math.max(0, Math.min(1, v)) } })
 

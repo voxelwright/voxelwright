@@ -40,6 +40,7 @@ import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
 import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { playClock } from '../play-clock.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
@@ -1011,7 +1012,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
       ph?.syncWeapon(dt, v, worldRate)
       folkSeen.clear()
-      const drawPeople = Boolean(folkRef && (seen.first > 0 || eagerAll) && !off.has('people') && folkRef.prepare(to, v, seconds, dynShadowActive, overlayTemporal))
+      const drawPeople = Boolean(folkRef && (seen.first > 0 || eagerAll) && !off.has('people') && folkRef.prepare(to, v, (playClock.at(now) - started) / 1000, dynShadowActive, overlayTemporal))
       ph?.stepFight(dt, v, worldRate)
 
       // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + mesh LOD cars + people -> sampled in march-shade.ts).
