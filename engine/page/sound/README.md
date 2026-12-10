@@ -17,7 +17,7 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | `audio-prefs.ts` | persists Master, SFX, and Music sliders plus quick Mute state (`vw.audioPrefs.v1`) via `save.ts` |
 | `ai.ts` | the recorded and generated sample loader and Web Audio mixer: replaces place music, car radio FM stations, ambient/vehicle beds, and built-in SFX when `ai/manifest.json` is present, with seamless fallback to `dsp.ts` |
 | `world.ts` | `hearing()`: turns what the page knows (tools, blasts, the solver's report, weather, steps, the driven vehicle, rules' sounds) into plays and bed levels each frame, and picks the place's music |
-| `environment.ts` | maps player foot contacts to surface samples and drives splashes, passing cars, thunder, recorded vocal reactions and location-dependent ambience |
+| `environment.ts` | maps player foot contacts to surface samples and drives splashes, passing cars/trams/trains/trucks, dog barks, thunder, recorded vocal reactions and location-dependent ambience (city, crowd, playground, park, night, falling water and pier boat idle) |
 | `mixer.ts` | the racing mix: four priority tiers (player, world, radio, city) ducked and dulled by five race flags, with attack and release; pure numbers, no allocation, handed to `dsp.ts` (`DUCK`) and the sample layer by `sound.ts`. Checked by `ears/race-mix.mjs` |
 | `radio.ts` | the car radio's stations, ducking and station memory, and the pass-by whooshes heard driving fast |
 | `kinds.ts` | the world's own patches: `HIT` and `BREAK` for each of the core's materials, `WORLD` for steps, blasts, tools, vehicle foley, and damped body/car impacts (`bodyBump`, `carBump`, `carCrunch`) |

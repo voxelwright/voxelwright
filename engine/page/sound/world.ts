@@ -32,6 +32,10 @@ export interface Scene {
   afoot?(): boolean
   /** Where flowing water lands, in cells. */
   falls?(): readonly (readonly [number, number, number])[]
+  /** Pier and harbor moorings, in cells, for idling boat engine ambience. */
+  piers?(): readonly (readonly [number, number, number])[]
+  /** Nearby sidewalk and plaza pedestrian count around the listener for crowd chatter ambience. */
+  crowd?(eye: readonly [number, number, number]): number
   /** What sort of ground is under someone on foot there (the core's `paving_at`: block sort 0..5, plus 8 when paved). */
   paving(x: number, z: number): number
   rain(): number
@@ -422,7 +426,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       voice.set(SET.turboBoost, v?.boost ?? 0)
     },
     /** Plays a one-shot vehicle foley sound routed by powertrain (combustion vs electric car vs electric scooter). */
-    carEvent(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force = 0.75, powertrain: VehiclePowertrain = 'combustion') {
+    carEvent(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit' | 'handbrake' | 'stop' | 'window' | 'seatbelt' | 'trunk' | 'wiper', force = 0.75, powertrain: VehiclePowertrain = 'combustion') {
       const f = Math.min(1, Math.max(0.15, force)) * (0.92 + 0.16 * Math.random())
       const sz = 0.94 + 0.12 * Math.random()
       let patch: Patch | null = null
@@ -431,19 +435,28 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         else if (kind === 'exit') patch = WORLD.scooterLock
         else if (kind === 'pop') patch = WORLD.scooterBoost
         else if (kind === 'thump') patch = WORLD.scooterThump
-        // Electric scooters have no car door or gearbox shift.
+        // Electric scooters have no car door, cabin glass, seat belt, trunk, wiper or gearbox shift.
       } else if (powertrain === 'electric') {
         if (kind === 'door' || kind === 'exit') patch = WORLD.evDoor
         else if (kind === 'start') patch = WORLD.evStart
         else if (kind === 'pop') patch = WORLD.evBoost
         else if (kind === 'thump') patch = WORLD.carThump
-        // Electric cars use direct-drive reduction gears — no combustion shift burble.
+        else if (kind === 'handbrake') patch = WORLD.carHandbrake
+        else if (kind === 'window') patch = WORLD.carWindow
+        else if (kind === 'seatbelt') patch = WORLD.carSeatbelt
+        else if (kind === 'trunk') patch = WORLD.carTrunk
+        else if (kind === 'wiper') patch = WORLD.carWiper
+        // Electric cars use direct-drive reduction gears — no combustion engine stop or shift burble.
       } else {
-        const map = { door: WORLD.carDoor, exit: WORLD.carDoor, start: WORLD.carStart, shift: WORLD.carShift, pop: WORLD.carPop, thump: WORLD.carThump } as const
+        const map = {
+          door: WORLD.carDoor, exit: WORLD.carDoor, start: WORLD.carStart, stop: WORLD.carStop,
+          handbrake: WORLD.carHandbrake, window: WORLD.carWindow, seatbelt: WORLD.carSeatbelt,
+          trunk: WORLD.carTrunk, wiper: WORLD.carWiper, shift: WORLD.carShift, pop: WORLD.carPop, thump: WORLD.carThump,
+        } as const
         patch = map[kind]
       }
       if (!patch) return
-      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
+      voice.play(patch, { force: f, size: sz, gain: kind === 'wiper' ? 0.55 : 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
     /** Plays a damped vehicle impact/crash at a world position (chassis thud, sheet-metal crunch at speed, glass shatter when severe). */

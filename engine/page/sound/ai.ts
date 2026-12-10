@@ -163,7 +163,7 @@ export interface AiAudio {
   /** Immediately hushes/stops all active AI music tracks (used by `voice.hush(BUS.music)`). */
   hushMusic(fadeSec?: number): void
   /** Fade the recorded environment beds towards the listener's current surroundings. */
-  setAmbience(levels: Readonly<Record<AmbienceBed, number>>): void
+  setAmbience(levels: Partial<Readonly<Record<AmbienceBed, number>>>): void
   ambienceGain(gain: number): void
   /** Whether a sample is ready. An available sample is prefetched when first needed. */
   hasSample(cue: string): boolean
@@ -228,7 +228,7 @@ export function makeCeilingCurve(samples = 4097, ceiling = CEILING): Float32Arra
   return curve
 }
 
-const AMBIENCE = ['amb_city', 'amb_city_night', 'amb_park', 'amb_night', 'amb_water'] as const
+const AMBIENCE = ['amb_city', 'amb_city_night', 'amb_park', 'amb_night', 'amb_water', 'amb_crowd', 'amb_playground', 'amb_boat'] as const
 type AmbienceBed = typeof AMBIENCE[number]
 const ambienceBeds: ReadonlySet<string> = new Set(AMBIENCE)
 const isAmbience = (name: BedName): name is AmbienceBed => ambienceBeds.has(name)
@@ -244,6 +244,7 @@ type BedName =
   | 'engine_high'
   | 'turbo'
   | 'tire'
+  | 'tire_gravel'
   | 'road'
   | 'ev_hum'
   | 'ev_motor'
@@ -265,6 +266,7 @@ const ALL_BEDS: readonly BedName[] = [
   'engine_high',
   'turbo',
   'tire',
+  'tire_gravel',
   'road',
   'ev_hum',
   'ev_motor',
@@ -537,7 +539,9 @@ export function createAiAudio(
   setVals[SET.head] = 1
   setVals[SET.master] = 1
   let lastSimRpm = NaN, lastSimLoad = NaN, lastSimLevel = NaN
-  const surroundings: Record<AmbienceBed, number> = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0 }
+  const surroundings: Record<AmbienceBed, number> = {
+    amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0,
+  }
   let ambienceDuck = 1
   let bedsDirty = false
   let bedsFlushQueued = false
@@ -643,7 +647,17 @@ export function createAiAudio(
     'radio_whoosh',
     'world_car_door',
     'world_car_start',
+    'world_car_stop',
+    'world_car_handbrake',
+    'world_car_window',
+    'world_car_seatbelt',
+    'world_car_trunk',
+    'world_car_wiper',
     'world_car_horn',
+    'world_pass_tram',
+    'world_pass_train',
+    'world_pass_truck',
+    'world_dog_bark',
     'world_ev_door',
     'world_ev_start',
     'world_ev_boost',
@@ -1017,7 +1031,7 @@ export function createAiAudio(
     src.connect(filter)
     filter.connect(panner)
     panner.connect(gain)
-    const driven = name === 'engine' || name === 'engine_high' || name === 'turbo' || name === 'tire' || name === 'road' ||
+    const driven = name === 'engine' || name === 'engine_high' || name === 'turbo' || name === 'tire' || name === 'tire_gravel' || name === 'road' ||
       name === 'ev_hum' || name === 'ev_motor' || name === 'scooter_motor' || name === 'scooter_roll'
     gain.connect(driven && opts.vehicleInput ? opts.vehicleInput : worldInput)
     src.start(context.currentTime, Math.random() * Math.max(0.01, buf.duration * 0.5))
@@ -1104,7 +1118,20 @@ export function createAiAudio(
         if (engineKind !== 2) return 0
         return clamp(setVals[SET.roadRoll], 0, 1) * 0.28
       }
-      case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * (engineKind === 2 ? 0.18 : 0.36)
+      case 'tire': {
+        const slip = clamp(setVals[SET.tireSlip], 0, 1)
+        const rough = clamp(setVals[SET.roadRough], 0, 1)
+        const hasGravel = !!(manifest?.beds.tire_gravel && cache.has(manifest.beds.tire_gravel.file))
+        // rollingOn sets shallow water to rough=0.50 and loose dirt/grass/leaves to 0.90; clear water cleanly.
+        const gravel = hasGravel ? clamp((rough - 0.58) / 0.24, 0, 1) : 0
+        return slip * (1 - gravel) * (engineKind === 2 ? 0.18 : 0.36)
+      }
+      case 'tire_gravel': {
+        const slip = clamp(setVals[SET.tireSlip], 0, 1)
+        const rough = clamp(setVals[SET.roadRough], 0, 1)
+        const gravel = clamp((rough - 0.58) / 0.24, 0, 1)
+        return slip * gravel * (engineKind === 2 ? 0.2 : 0.4)
+      }
       case 'road': return engineKind === 2 ? 0 : clamp(setVals[SET.roadRoll], 0, 1) * 0.24
     }
   }
@@ -1232,7 +1259,7 @@ export function createAiAudio(
         const roll = clamp(setVals[SET.roadRoll], 0, 1)
         setRate(bed, 0.84 + 0.42 * roll, 0.06)
         setFreq(bed, 1400 + 4800 * rough, 0.07)
-      } else if (name === 'tire') {
+      } else if (name === 'tire' || name === 'tire_gravel') {
         const slip = clamp(setVals[SET.tireSlip], 0, 1)
         setRate(bed, 0.92 + 0.18 * slip, 0.05)
       } else if (name === 'road') {
@@ -1358,6 +1385,9 @@ export function createAiAudio(
     } else if (which === SET.policeSiren && value > 0.005 && context.state === 'running') {
       const companion: BedName = bedName === 'police_yelp' ? 'police_wail' : 'police_yelp'
       const comp = manifest.beds[companion]
+      if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
+    } else if (which === SET.tireSlip && value > 0.005 && setVals[SET.roadRough] >= 0.35 && context.state === 'running') {
+      const comp = manifest.beds.tire_gravel
       if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
     }
 
@@ -1575,7 +1605,7 @@ export function createAiAudio(
       if (activeBeds.has('fire') || activeBeds.has('waymo_avas') || activeBeds.has('police_wail') || activeBeds.has('police_yelp')) refreshBeds()
     },
     setAmbience(levels) {
-      for (const name of AMBIENCE) surroundings[name] = clamp(levels[name], 0, 1)
+      for (const name of AMBIENCE) surroundings[name] = clamp(levels[name] ?? 0, 0, 1)
       scheduleRefreshBeds()
     },
     ambienceGain(gain) {

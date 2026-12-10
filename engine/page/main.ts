@@ -214,7 +214,7 @@ async function main() {
     getActiveFeatures: () => graphics.activeFeatures, getScale: () => graphics.scale,
     getLost: () => deviceLoss?.isLost() ?? false, getHour: () => atmos.hour,
     getFlames: () => slots.flames, getBodies: () => slots.bodies,
-    getPlayHooks: () => slots.playHooks, getPillars: () => slots.getPillars(),
+    getPlayHooks: () => slots.playHooks, getStreetLife: () => slots.getStreetLife(), getPillars: () => slots.getPillars(),
     getFirst: () => camera?.first ?? null, getSyncRadioTriggers: () => slots.getSyncRadioTriggers(),
     setSilenceAudio: (fn) => { silenceAudioFn = fn },
     getUpscaleMode: () => graphics.upscaleMode,

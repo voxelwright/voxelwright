@@ -208,7 +208,7 @@
       ],
       "subchecks": [
         { "id": "sound-coverage", "text": "Every player and world action has passable sampled audio. Synthesized stand-ins count as gaps.", "done": false },
-        { "id": "sound-shipped-recordings", "text": "The player build plays the Sonniss city day and night beds, passing vehicles, thunder, concrete and steel impacts, and broken glass.", "done": false },
+        { "id": "sound-shipped-recordings", "text": "The player build plays the Sonniss city/crowd/playground/pier-boat beds, passing vehicles (cars/trams/trains/trucks), gravel skids, dog barks, thunder, concrete/steel/glass, and Nox vehicle foley.", "done": false },
         { "id": "sound-hygiene", "text": "Master/SFX/Music sliders, mute toggle, tab-blur mute & iOS unlock verified", "done": false }
       ],
       "signoffs": []

@@ -368,7 +368,7 @@ try {
       await page.goto(wbServer.url, { waitUntil: 'networkidle' })
       await page.waitForSelector('.item-row', { timeout: 10_000 })
       const sfxRows = await page.locator('.item-row').count()
-      check(sfxRows === 101, `SFX tab renders all ${sfxRows} cues in sidebar`)
+      check(sfxRows === FAL_SFX_ITEMS.length, `SFX tab renders all ${sfxRows} cues in sidebar`)
 
       // Search & open a cue inspector.
       await page.fill('.search-input', 'horn')

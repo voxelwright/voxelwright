@@ -18,6 +18,7 @@ import { RADIO_PATCHES } from '../page/sound/radio.ts'
 import { DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND } from '../page/garages.ts'
 import { AUDIO_PREFS_KEY, DEFAULT_AUDIO_PREFS, clampAudioGain, loadAudioPrefs, sanitizeAudioPrefs, saveAudioPrefs } from '../page/sound/audio-prefs.ts'
 import { createAiAudio } from '../page/sound/ai.ts'
+import { cockpit } from '../page/cockpit.ts'
 import { person } from '../page/person.ts'
 import { PREFS } from '../page/save.ts'
 import { readFileSync } from 'node:fs'
@@ -124,7 +125,7 @@ class MockAudioContext {
   createWaveShaper() { return { curve: null, oversample: 'none', connect(d) { return d }, disconnect() {} } }
   createDelay() { return { delayTime: { value: 0, setValueAtTime() {} }, connect(d) { return d } } }
   createStereoPanner() { return { pan: { value: 0, setValueAtTime() {}, setTargetAtTime() {} }, connect(d) { return d } } }
-  createBufferSource() { return { buffer: null, loop: false, playbackRate: { value: 1 }, connect(d) { return d }, start() {}, stop() {}, disconnect() {} } }
+  createBufferSource() { return { buffer: null, loop: false, playbackRate: { value: 1, setValueAtTime(v) { this.value = v }, setTargetAtTime(v) { this.value = v } }, connect(d) { return d }, start() {}, stop() {}, disconnect() {} } }
   suspend() {
     this.suspendCalls++
     this.state = 'suspended'
@@ -641,6 +642,12 @@ try {
 // Real dsp.ts Synth render audit across all player & world action categories
 const actionPatches = {
   'driving:carStart': WORLD.carStart,
+  'driving:carStop': WORLD.carStop,
+  'driving:carHandbrake': WORLD.carHandbrake,
+  'driving:carWindow': WORLD.carWindow,
+  'driving:carSeatbelt': WORLD.carSeatbelt,
+  'driving:carTrunk': WORLD.carTrunk,
+  'driving:carWiper': WORLD.carWiper,
   'driving:carShift': WORLD.carShift,
   'driving:horn': WORLD.carHorn,
   'boost:evBoost': WORLD.evBoost,
@@ -679,6 +686,113 @@ for (const [label, p] of Object.entries(actionPatches)) {
   }
   const rmsDb = 20 * Math.log10(Math.sqrt(sumSq / l.length) + 1e-12)
   check(finite && peak <= CEILING + 1e-6 && rmsDb > -55, `${label} renders finite audio under CEILING (${rmsDb.toFixed(1)} dB, peak ${peak.toFixed(3)})`)
+}
+
+// Vehicle foley routing across combustion, electric, and scooter powertrains
+{
+  const playedCues = []
+  const orig = v.play
+  v.play = (patch, how) => { playedCues.push(patch); return orig(patch, how) }
+  for (const kind of ['stop', 'handbrake', 'window', 'seatbelt', 'trunk', 'wiper']) {
+    sceneWorld.carEvent(kind, 0.75, 'combustion')
+  }
+  const combCount = playedCues.length
+  playedCues.length = 0
+  sceneWorld.carEvent('stop', 0.75, 'electric')
+  sceneWorld.carEvent('handbrake', 0.75, 'electric')
+  sceneWorld.carEvent('handbrake', 0.75, 'scooter')
+  v.play = orig
+  check(combCount === 6 && playedCues.length === 1, 'carEvent routes stop/handbrake/window/seatbelt/trunk/wiper cleanly by powertrain')
+}
+
+// Shallow water (rough = 0.5) must not trigger tire_gravel, whereas loose offroad (rough = 0.9) must
+{
+  const gravelFetch = globalThis.fetch
+  const loadedFiles = new Set()
+  globalThis.fetch = async (url) => {
+    const s = String(url)
+    if (s.endsWith('manifest.json')) {
+      return {
+        ok: true,
+        json: async () => ({
+          version: 1,
+          music: {},
+          radio: {},
+          stations: [],
+          beds: {
+            tire: { file: 'beds/tire.mp3' },
+            tire_gravel: { file: 'beds/tire_gravel.mp3' },
+          },
+          sfx: {},
+        }),
+      }
+    }
+    loadedFiles.add(new URL(s).pathname)
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) }
+  }
+  try {
+    const aiCtx = new MockAudioContext()
+    aiCtx.state = 'running'
+    const ai = createAiAudio(aiCtx, { manifestUrl: 'http://127.0.0.1/ai/manifest.json', initialMode: 'ai' })
+    await ai.ready
+    ai.set(SET.tireSlip, 0.9)
+    ai.set(SET.roadRough, 0.5)
+    await new Promise((r) => setTimeout(r, 20))
+    const waterActivatedGravel = ai.stats.activeBeds.includes('tire_gravel')
+    ai.set(SET.roadRough, 0.9)
+    await new Promise((r) => setTimeout(r, 20))
+    const looseActivatedGravel = ai.stats.activeBeds.includes('tire_gravel')
+    check(!waterActivatedGravel && looseActivatedGravel && loadedFiles.has('/ai/beds/tire_gravel.mp3'),
+      'shallow water (rough 0.5) does not trigger tire_gravel while loose ground (rough 0.9) does')
+  } finally {
+    globalThis.fetch = gravelFetch
+  }
+}
+
+// Heavy rain (rain = 1, zero dwell) must emit wiperStarted on every sweep cycle, not only the first
+{
+  const noop = () => {}
+  const mockCtx2d = {
+    setTransform: noop, clearRect: noop, save: noop, restore: noop, beginPath: noop, closePath: noop,
+    moveTo: noop, lineTo: noop, quadraticCurveTo: noop, clip: noop, stroke: noop, fill: noop,
+    ellipse: noop, arc: noop, fillRect: noop,
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+    strokeStyle: '', fillStyle: '', lineWidth: 0, lineCap: 'butt',
+  }
+  const origCreateEl = globalThis.document.createElement
+  const origInnerW = globalThis.innerWidth
+  const origInnerH = globalThis.innerHeight
+  const origDpr = globalThis.devicePixelRatio
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+  globalThis.devicePixelRatio = 1
+  globalThis.document.createElement = (tag) => {
+    const el = origCreateEl ? origCreateEl.call(globalThis.document, tag) : { className: '', hidden: false, style: {}, append: noop, setAttribute: noop }
+    if (tag === 'canvas') {
+      el.width = 0; el.height = 0; el.getContext = () => mockCtx2d
+    }
+    return el
+  }
+  try {
+    const fakePanel = { hidden: true, style: {}, parentElement: { prepend: noop }, append: noop }
+    const cp = cockpit({ panel: () => fakePanel })
+    let sweeps = 0
+    for (let i = 0; i < 60; i++) {
+      const pose = cp.frame({
+        dt: 0.05, longAcc: 0, latSpeed: 0, fwdSpeed: 50, vertVel: 0, steer: 0,
+        rough: 0, rain: 1, day: 1, rpm: 0.4, drifting: false,
+        reducedMotion: false, isDrive: true, topSpeed: 200,
+      })
+      if (pose.wiperStarted) sweeps++
+    }
+    check(sweeps >= 3, `cockpit heavy rain (zero dwell) emits multiple wiperStarted sweeps (got ${sweeps})`)
+  } finally {
+    globalThis.document.createElement = origCreateEl
+    globalThis.innerWidth = origInnerW
+    globalThis.innerHeight = origInnerH
+    globalThis.devicePixelRatio = origDpr
+  }
 }
 
 assert.equal(failures, 0, `sound-audit failed (${failures} failure${failures === 1 ? '' : 's'})`)

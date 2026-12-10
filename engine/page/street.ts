@@ -142,6 +142,7 @@ interface Car {
   /** Last horizontal distance squared to a listener on foot, in cells squared. */
   passDistance?: number
   passHeard?: boolean
+  routeKey?: string
   id: number; model: Model; paint: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; seed: number
   /** A streetcar's line. */
   track?: TramLine
@@ -1621,7 +1622,7 @@ export function street(o: {
   /** Called when a nearby traffic car honks back after the player honks or at a stuck robotaxi. */
   onHorn?: (info: TrafficHorn) => void
   /** A nearby moving vehicle has reached the closest point of its pass. */
-  onPass?: (at: readonly [number, number, number], kmh: number) => void
+  onPass?: (at: readonly [number, number, number], kmh: number, kind: 'car' | 'truck' | 'tram' | 'train') => void
   /** Called when a bystander yells at a stuck robotaxi blocking an intersection or narrow street. */
   onShout?: (info: CrowdShout) => void
   /** Called when an autonomous robotaxi emits an exterior/stuck sound cue (stuck alert, hazard tick, LiDAR scan, brake sigh, support chime, reverse warble, yield). */
@@ -5038,15 +5039,24 @@ export function street(o: {
 
   // ── Traffic ──
   const traffic: Car[] = []
+  const passKind = (car: Car, kmh: number): 'car' | 'truck' | 'tram' | 'train' => {
+    // Express light-rail stretches (>= 32 km/h) use the heavier train pass-by; slower city streetcar and cable-car segments stay 'tram'.
+    if (car.kind === 'tram') return kmh >= 32 ? 'train' : 'tram'
+    if (car.kind === 'cable' || car.model.kind === 'trolley') return 'tram'
+    if (car.model.kind === 'truck' || car.model.kind === 'bus') return 'truck'
+    return 'car'
+  }
   const passBy = (car: Car, eye: readonly number[], listen: boolean) => {
     const d2 = (car.x - eye[0]) ** 2 + (car.z - eye[2]) ** 2
     const prior = car.passDistance
     car.passDistance = d2
+    const kmh = car.v * 0.36
+    const minKmh = car.kind === 'tram' || car.kind === 'cable' ? 12 : 20
     if (!listen || d2 > 200 ** 2) car.passHeard = false
     else if (prior !== undefined && d2 > prior && prior < 125 ** 2 &&
-             !car.passHeard && car.v >= 20 / 0.36 && Math.abs(car.y - eye[1]) < 45) {
+             !car.passHeard && kmh >= minKmh && Math.abs(car.y - eye[1]) < 45) {
       car.passHeard = true
-      o.onPass?.([car.x, car.y + 8, car.z], car.v * 0.36)
+      o.onPass?.([car.x, car.y + 8, car.z], kmh, passKind(car, kmh))
     }
   }
   let rng = 0x2545f491
@@ -7258,6 +7268,7 @@ export function street(o: {
           if (obbOverlap(P.x, P.z, P.tx, P.tz, halfL, halfW, prev.x, prev.z, Math.cos(prev.heading), Math.sin(prev.heading), prev.model.long / 2, prev.model.wide / 2) < 1) return
         }
         const c = (cables[n] ??= { id: ids++, model: m, paint: -1, kind: 'cable', seed: n, x: 0, y: 0, z: 0, heading: 0, pitch: 0, v: 0, piece: null, shown: '' })
+        if (c.routeKey !== key) { c.routeKey = key; c.passDistance = undefined; c.passHeard = false }
         c.x = P.x; c.z = P.z; c.heading = Math.atan2(P.tz, P.tx); c.v = v
         settle(c)
         n++
@@ -8128,6 +8139,8 @@ export function street(o: {
         const listener = feet ?? eye
         const listen = Boolean(feet) && simDt > 0
         for (const car of traffic) passBy(car, listener, listen && !car.thing?.alive)
+        for (const tram of trams) passBy(tram, listener, listen)
+        for (const cable of cables) passBy(cable, listener, listen)
       }
       lap('feet')
       shaken(view)

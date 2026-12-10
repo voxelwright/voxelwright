@@ -31,10 +31,16 @@ const extra = {
   landingVoice: { ...WORLD.bodyBump },
   npcLaugh: { ...WORLD.stepSoft },
   pass: { ...WORLD.stepLoose, pitch: 62, air: { from: 1100, to: 180, for: 0.65, gain: 0.7 } },
+  passTram: { ...WORLD.stepLoose, pitch: 82, air: { from: 950, to: 160, for: 0.75, gain: 0.7 } },
+  passTrain: { ...WORLD.stepLoose, pitch: 96, air: { from: 1300, to: 210, for: 0.85, gain: 0.75 } },
+  passTruck: { ...WORLD.stepLoose, pitch: 48, air: { from: 700, to: 110, for: 0.75, gain: 0.75 } },
+  dogBark: { ...WORLD.bodyBump, pitch: 240 },
   thunder: { ...WORLD.boom, pitch: 37 },
 } satisfies Record<string, import('./patch.ts').Patch>
 tagCues(extra, (key) => 'world_' + key.replace(/[A-Z]/g, (ch) => '_' + ch.toLowerCase()))
 export const ENVIRONMENT_SFX = extra
+
+export type PassVehicleKind = 'car' | 'truck' | 'tram' | 'train'
 
 const HARD = [WORLD.step, extra.land] as const
 const SOFT = [WORLD.stepSoft, extra.landSoft] as const
@@ -75,10 +81,13 @@ const LANDING_GAIN_SPEED_CELLS_PER_SECOND = 170
 const THUNDER_OFFSET_CELLS = 1100
 const THUNDER_HEIGHT_CELLS = 350
 const WATERFALL_RADIUS_CELLS = 280
+const PIER_RADIUS_CELLS = 1600
 /** Terrain sampling radii, in cells. */
 const TERRAIN_PROBES = [80, 220] as const
 /** Seconds between thunder sounds while the storm is active. */
 const stormDelay = () => 25 + 35 * Math.random()
+/** Seconds between distant neighborhood dog barks in calm weather. */
+const barkDelay = () => 24 + 34 * Math.random()
 
 export function environmentSound(voice: Sound, scene: Scene) {
   const play = (patch: Patch, how: Play) => voice.play(patch, { ...how, sampleOnly: true })
@@ -87,12 +96,16 @@ export function environmentSound(voice: Sound, scene: Scene) {
   let nextLook = 0
   let nextPass = 0
   let nextLaugh = 0
+  let nextBark = 0
   let side = -1
   let thunderIn = stormDelay()
+  let barkIn = barkDelay()
   let wet: boolean | undefined
   let waterTime = 0
   let lastSplash = -Infinity
-  const levels = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0 }
+  let lastBuilt = 0
+  let lastGrown = 0
+  const levels = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0 }
 
   return {
     feet(event: FootSound) {
@@ -107,11 +120,20 @@ export function environmentSound(voice: Sound, scene: Scene) {
         if (event.speed > GRUNT_SPEED_CELLS_PER_SECOND && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
       }
     },
-    /** Vehicle position in cells and speed in kilometres per hour. */
-    pass(at: readonly [number, number, number], kmh: number) {
+    /** Vehicle position in cells, speed in kilometres per hour, and vehicle class. */
+    pass(at: readonly [number, number, number], kmh: number, kind: PassVehicleKind = 'car') {
       if (!scene.afoot?.() || scene.riding?.() || scene.under() || clock < nextPass) return
       nextPass = clock + 1.8
-      play(extra.pass, { at, force: 0.4 + 0.45 * unit((kmh - 20) / 45), reach: 15, travels: false, bus: BUS.ambient })
+      const patch = kind === 'tram' ? extra.passTram : kind === 'train' ? extra.passTrain : kind === 'truck' ? extra.passTruck : extra.pass
+      const base = kind === 'tram' ? 12 : 20
+      const reach = kind === 'train' || kind === 'truck' ? 22 : kind === 'tram' ? 18 : 15
+      play(patch, { at, force: 0.4 + 0.45 * unit((kmh - base) / 45), reach, travels: false, bus: BUS.ambient })
+    },
+    bark(at: readonly [number, number, number]) {
+      const cue = cueOf(extra.dogBark)
+      if (!cue || !voice.ai?.hasSample(cue) || clock < nextBark || scene.under()) return
+      nextBark = clock + 4
+      play(extra.dogBark, { at, force: 0.46 + 0.2 * Math.random(), reach: 14, travels: false, bus: BUS.ambient })
     },
     laugh(at: readonly [number, number, number]) {
       const cue = cueOf(extra.npcLaugh)
@@ -146,6 +168,13 @@ export function environmentSound(voice: Sound, scene: Scene) {
         const at = [eye[0] + THUNDER_OFFSET_CELLS * Math.cos(side), eye[1] + THUNDER_HEIGHT_CELLS, eye[2] + THUNDER_OFFSET_CELLS * Math.sin(side)] as const
         play(extra.thunder, { at, force: cabin ? 0.45 : 0.75, reach: 140, travels: false, bus: BUS.ambient })
       }
+      if (rain < 0.7 && !under && high < 60 && (lastBuilt > 0.12 || lastGrown > 0.12) && (barkIn -= dt) <= 0) {
+        barkIn = barkDelay()
+        const angle = Math.random() * Math.PI * 2
+        const dist = 120 + 160 * Math.random()
+        const at = [eye[0] + dist * Math.cos(angle), eye[1], eye[2] + dist * Math.sin(angle)] as const
+        play(extra.dogBark, { at, force: cabin ? 0.28 : 0.5, reach: 14, travels: false, bus: BUS.ambient })
+      }
 
       if (!voice.ai || clock < nextLook) return
       nextLook = clock + 0.5
@@ -165,16 +194,31 @@ export function environmentSound(voice: Sound, scene: Scene) {
       const outdoors = under ? 0 : (1 - unit(high / 100)) * (cabin ? 0.45 : 1)
       const built = unit(urban / Math.max(land, 1) * 1.6) * outdoors
       const grown = unit(green / Math.max(land, 1) * 1.6) * outdoors * (1 - rain * 0.7)
+      lastBuilt = built
+      lastGrown = grown
       let water = 0
       if (outdoors > 0) for (const at of scene.falls?.() ?? []) {
         const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
         water = Math.max(water, unit(1 - d / WATERFALL_RADIUS_CELLS))
       }
+      let boat = 0
+      if (outdoors > 0) for (const at of scene.piers?.() ?? []) {
+        const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
+        boat = Math.max(boat, unit(1 - d / PIER_RADIUS_CELLS))
+      }
+      const busy = scene.crowd ? unit((scene.crowd(eye) - 2) / 14) * outdoors * (1 - rain * 0.75) : 0
+      // Playground chatter only carries in inhabited city parks/neighborhoods, never empty forested hills.
+      const crowdCount = scene.crowd ? scene.crowd(eye) : 0
+      const inhabited = unit((built * 1.4 + Math.min(1, crowdCount / 4) - 0.15) / 0.45)
+      const playChatter = unit((grown - 0.15) / 0.85) * inhabited * (1 - night) * (1 - rain * 0.85)
       levels.amb_city = built * (1 - night)
       levels.amb_city_night = built * night
       levels.amb_park = grown * (1 - night)
       levels.amb_night = grown * night
       levels.amb_water = water * outdoors
+      levels.amb_crowd = busy
+      levels.amb_playground = playChatter
+      levels.amb_boat = boat * outdoors
       voice.ai.setAmbience(levels)
     },
   }
