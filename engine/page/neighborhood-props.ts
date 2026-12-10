@@ -96,6 +96,11 @@ export interface PropAsset {
   cell: number
 }
 
+interface CrateAsset extends PropAsset {
+  /** Stand footprint and height in world cells, centred at the prop origin on the sidewalk. */
+  solid: { halfWidth: number; halfDepth: number; height: number }
+}
+
 function finish(g: Grid, com: [number, number, number] = [g.W / 2, 0, g.D / 2]): PropAsset {
   let filled = 0
   for (let i = 0; i < g.cells.length; i++) if (g.cells[i]) filled++
@@ -129,7 +134,7 @@ export interface PropKit {
   aframe: PropAsset
   floristStand: PropAsset
   bookCart: PropAsset
-  groceryCrates: PropAsset
+  groceryCrates: CrateAsset
   bladeBracket: PropAsset
 }
 
@@ -497,15 +502,24 @@ export function neighborhoodPropKit(): PropKit {
   // 17. Grocery / Corner Store Produce Crate Stand (1.55 m x 1.05 m x 0.7 m, per=2)
   const groceryCrates = (() => {
     const g = makeGrid(1.55, 1.05, 0.7, 2)
-    g.box(0.06, 1.49, 0.0, 0.56, 0.06, 0.64, CEDAR_DARK)
+    const x0 = 0.06, x1 = 1.49, z0 = 0.06, z1 = 0.64, top = 0.94
+    g.box(x0, x1, 0.0, 0.56, z0, z1, CEDAR_DARK)
     const crates: [number, number][] = [
       [0.10, ORANGE_FRUIT], [0.46, APPLE_RED], [0.82, TURF], [1.18, LEMON],
     ]
     for (const [cx, fruit] of crates) {
       g.box(cx, cx + 0.32, 0.56, 0.78, 0.10, 0.60, OAK)
-      g.box(cx + 0.04, cx + 0.28, 0.70, 0.94, 0.14, 0.54, fruit)
+      g.box(cx + 0.04, cx + 0.28, 0.70, top, 0.14, 0.54, fruit)
     }
-    return finish(g)
+    const asset = finish(g)
+    return {
+      ...asset,
+      solid: {
+        halfWidth: (g.c(x1) - g.c(x0)) * asset.cell / 2,
+        halfDepth: (g.c(z1) - g.c(z0)) * asset.cell / 2,
+        height: g.c(top) * asset.cell,
+      },
+    }
   })()
 
   // 18. Wrought-Iron Projecting Blade Sign Bracket (0.95 m along x, 0.25 m tall, 0.14 m deep, per=2)

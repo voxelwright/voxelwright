@@ -210,7 +210,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
     !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
   ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
-    me.footPushOut = (x, y, z, radius, out) => deps.getStreetLife()?.pushOutFoot(x, y, z, radius, out) ?? null
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
