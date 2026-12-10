@@ -765,6 +765,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b",
     "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
     "engine/page/main/recovery.ts": "file",
     "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",

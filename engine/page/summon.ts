@@ -4,7 +4,7 @@
 import { actions } from './actions.ts'
 import { fleetModels } from './valet-models.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
-import type { Coat } from './paint.ts'
+import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing } from './living.ts'
@@ -66,6 +66,15 @@ export interface CarSummon {
    * old car (`old`, and the car this kept) goes: the player gets out of it there. Null if it could not be made.
    */
   remake(car: Remade, at: { x: number; y: number; z: number; yaw: number }, old?: Thing | null, swap?: () => void, keep?: boolean): Promise<Thing | null>
+  /**
+   * Brings a car out to be looked at (an Auto Store's showroom, #1088): parked along the shop front `front` (cells,
+   * facing `nx, nz` into the street) on its own side of the road, else at the nearest clear kerb, and returned with
+   * where it stands (`y` the road's top, facing `yaw`, 0 north) so `remake` can put another in its place. It is not
+   * the player's: the car this keeps stays where it is. Null if it could not be made or parked.
+   */
+  showcase(car: Remade, front: Front): Promise<Shown | null>
+  /** Makes a car shown by `showcase` the one this keeps: the player took it. The car kept before goes. */
+  adopt(thing: Thing): void
   /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
@@ -77,7 +86,11 @@ export interface CarSummon {
 export const carModels = { ...fleetModels, coupe: 'Sports coupe', kart: 'Racing kart' } as const
 export const carColors = { Red: 20, Blue: 180, Green: 100, White: 1, Silver: 5 } as const
 export type CarModel = keyof typeof carModels
-export interface CarChoice { model: CarModel; color: keyof typeof carColors }
+export interface CarChoice { model: CarModel; color: keyof typeof carColors; /** A bought car's own coat, worn instead of `color`. */ respray?: Respray }
+/** A shop front (cells), facing `nx, nz` out into its street. */
+export interface Front { x: number; z: number; nx: number; nz: number }
+/** A car brought out to be looked at, and where it stands (cells, facing 0 north). */
+export interface Shown { thing: Thing; at: { x: number; y: number; z: number; yaw: number } }
 export const defaultCar: CarChoice = { model: 'coupe', color: 'Red' }
 
 function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyKinds: Uint16Array, bodySize: [number, number, number]): Omit<Making, 'low'> {
@@ -133,7 +146,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
    * Verifies that `(cx, cz)` oriented along `heading` (radians: front at cos, 0, sin) sits on open street-level
    * asphalt — never on a building roof or inside an overhang, tree, pole, or another living vehicle.
    */
-  const spotAt = (cx: number, cz: number, heading: number, size: readonly [number, number, number]): { x: number; y: number; z: number; heading: number } | null => {
+  const spotAt = (cx: number, cz: number, heading: number, size: readonly [number, number, number], goes: Thing | null = active): { x: number; y: number; z: number; heading: number } | null => {
     const ix = Math.round(cx), iz = Math.round(cz)
     if (!isAsphalt(ix, iz)) return null
     const g0 = opts.land.ground_at(ix, iz)
@@ -151,7 +164,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       }
     }
     for (const t of opts.alive.things) {
-      if (!t.alive || t === active) continue
+      if (!t.alive || t === goes) continue
       const w = opts.alive.where(t)
       if (w && Math.hypot(w.at[0] - cx, w.at[2] - cz) < 55) return null
     }
@@ -185,22 +198,22 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   /** Steps from a road centerline toward the right/left kerb to park cleanly beside the road, or uses the lane if narrow. */
-  const tryRoadPoint = (px: number, pz: number, heading: number, size: readonly [number, number, number]) => {
+  const tryRoadPoint = (px: number, pz: number, heading: number, size: readonly [number, number, number], goes: Thing | null) => {
     const rx = -Math.sin(heading), rz = Math.cos(heading)
     const wide = size[2] / 2 + 3
     for (const side of [1, -1]) {
       let out = 0
       while (out < 120 && isAsphalt(px + rx * side * (out + 3), pz + rz * side * (out + 3))) out += 3
       if (out >= wide) {
-        const kSpot = spotAt(px + rx * side * Math.max(0, out - wide), pz + rz * side * Math.max(0, out - wide), heading, size)
+        const kSpot = spotAt(px + rx * side * Math.max(0, out - wide), pz + rz * side * Math.max(0, out - wide), heading, size, goes)
         if (kSpot) return kSpot
       }
     }
-    return spotAt(px, pz, heading, size)
+    return spotAt(px, pz, heading, size, goes)
   }
 
-  /** Finds the nearest clear street asphalt spot within ~60 m (600 cells) at true street level. */
-  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number], ahead?: number) => {
+  /** Finds the nearest clear street asphalt spot within ~60 m (600 cells) at true street level. `goes` is a car the new one replaces, which does not block it. */
+  const findStreetSpot = async (ox: number, oz: number, size: readonly [number, number, number], ahead?: number, goes: Thing | null = active) => {
     const MAX_R = 600 // 60 m in 10 cm cells
     const candidates: { x: number; z: number; heading: number; far: number }[] = []
 
@@ -248,7 +261,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     const behind = (c: { x: number; z: number }) => (ahead !== undefined && (c.x - ox) * Math.cos(ahead) + (c.z - oz) * Math.sin(ahead) < 0 ? 60 : 0)
     candidates.sort((a, b) => Math.abs(a.far - 55) + behind(a) - (Math.abs(b.far - 55) + behind(b)))
     for (const c of candidates) {
-      const hit = tryRoadPoint(c.x, c.z, c.heading, size)
+      const hit = tryRoadPoint(c.x, c.z, c.heading, size, goes)
       if (hit) return hit
     }
 
@@ -271,7 +284,19 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
           }
           if (run > bestRun) { bestRun = run; bestH = h }
         }
-        const hit = tryRoadPoint(px, pz, bestH, size)
+        const hit = tryRoadPoint(px, pz, bestH, size, goes)
+        if (hit) return hit
+      }
+    }
+    return null
+  }
+
+  /** A clear place along a shop front, broadside to it: nearest its door first, and no further out than 9 m. */
+  const frontSpot = (f: Front, size: readonly [number, number, number]) => {
+    const heading = Math.atan2(f.nx, -f.nz)
+    for (const along of [0, 40, -40, 70, -70, 100, -100]) {
+      for (let out = 30; out <= 90; out += 10) {
+        const hit = spotAt(f.x + f.nx * out - f.nz * along, f.z + f.nz * out + f.nx * along, heading, size, null)
         if (hit) return hit
       }
     }
@@ -311,7 +336,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   /** A car's data in its own paint, or in a garage's respray (a fresh build: a respray is not kept in the cache). */
   const dataOf = (car: Remade): Promise<Omit<Making, 'low'>> => {
     const r = car.respray
-    if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED), r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : loadCar(car)
+    if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED), r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : loadCar({ model: car.model, color: car.color })
     return r ? opts.loadFleetCar(car.model, r.colour !== null ? r.colour << 8 : car.coat, r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : opts.loadFleetCar(car.model, car.coat)
   }
   const SKY = 3000
@@ -393,6 +418,21 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       active = thing
       return thing
     },
+    async showcase(car, front) {
+      // (Not counted in `generation`: looking at a car does not cancel the one on its way to the player.)
+      const data = await dataOf(car).catch((e: unknown) => { console.warn(`the car could not be brought out: ${String(e)}`); return null })
+      if (!data) return null
+      const spot = frontSpot(front, data.size) ?? await findStreetSpot(front.x + front.nx * 50, front.z + front.nz * 50, data.size, undefined, null)
+      if (!spot) return null
+      const thing = await deliver(data, spot)
+      return thing ? { thing, at: { x: spot.x, y: spot.y, z: spot.z, yaw: spot.heading + Math.PI / 2 } } : null
+    },
+    adopt(thing) {
+      generation++
+      dismissNotice()
+      if (active?.alive && active !== thing && opts.alive.riding !== active) opts.alive.vanish(active)
+      active = thing
+    },
     async remake(car, at, old, swap, keep = false) {
       const request = ++generation
       dismissNotice()
@@ -423,7 +463,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       busy = true
       lastAt = now
       try {
-        const data = await loadCar(choice)
+        const data = await (choice?.respray ? dataOf({ model: choice.model, color: choice.color, respray: coatOf(choice.respray) }) : loadCar(choice))
         const o = opts.origin()
         const spot = await findStreetSpot(o.x, o.z, data.size)
         if (request !== generation || opts.alive.riding) return null

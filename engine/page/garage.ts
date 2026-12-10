@@ -1,5 +1,8 @@
 // Vehicle portraits load when the phone app opens. The same choice powers the on-foot quick summon.
+// A car bought at an Auto Store (#1088, save.ts `owned`) is marked as the player's and offers the paint it was bought in.
+import { paintName } from './paint.ts'
 import type { PhoneApp } from './phone.ts'
+import { save, type OwnedCarRecord } from './save.ts'
 import { carColors, carModels, type CarChoice } from './summon.ts'
 import { freeValetModels } from './valet-models.ts'
 
@@ -11,7 +14,7 @@ const finishes = {
   Silver: { name: 'Sterling', chip: '#a6a9ac' },
 } satisfies Record<CarChoice['color'], { name: string; chip: string }>
 
-export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown>, unavailable: () => string | null): PhoneApp {
+export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown>, unavailable: () => string | null, owned: () => readonly OwnedCarRecord[] = () => save.get('owned')?.cars ?? []): PhoneApp {
   return {
     id: 'garage', name: 'Valet', accent: 'linear-gradient(140deg,#384239,#121713)', order: 20,
     iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
@@ -48,6 +51,8 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           .garage legend strong { float:right; color:#ebe6d9; font:500 12px/1.2 system-ui,sans-serif; text-transform:none; letter-spacing:0; }
           .garage-colors { display:flex; justify-content:space-between; }
           .garage-swatch { position:relative; display:grid; place-items:center; width:44px; height:44px; cursor:pointer; }
+          .garage-swatch[hidden] { display:none; }
+          .garage-own i { border:2px dashed var(--gold); }
           .garage-swatch input { position:absolute; inset:0; opacity:0; margin:0; width:100%; height:100%; cursor:pointer; }
           .garage-swatch i { width:22px; height:22px; border-radius:50%; background:linear-gradient(155deg,#ffffff55,transparent 48%,#0003),var(--paint); box-shadow:inset 0 0 0 1px #ffffff38; }
           .garage-swatch input:checked+i { outline:1px solid var(--gold); outline-offset:4px; }
@@ -78,21 +83,53 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         radio.name = 'valet-finish'
         radio.setAttribute('aria-label', key)
         radio.checked = choice.color === key
-        radio.onchange = () => { ctx?.sfx('tap'); choice.color = key; updateVehicle() }
+        radio.onchange = () => { ctx?.sfx('tap'); choice.color = key; delete choice.respray; updateVehicle() }
         label.append(radio, document.createElement('i'))
         chips.append(label)
       }
+      const colorRadios = [...chips.querySelectorAll('input')]
+      const own = document.createElement('label')
+      own.className = 'garage-swatch garage-own'
+      own.title = 'Your paint'
+      own.innerHTML = '<input type="radio" name="valet-finish" aria-label="Your paint"><i></i>'
+      const ownRadio = own.querySelector('input')!
+      chips.append(own)
       model.value = choice.model
+      const mine = () => owned().find((c) => c.model === choice.model) ?? null
+      /** A bought car comes out in the paint it was bought in; any other in the colour picked here. */
+      const wearOwn = () => {
+        const paint = mine()?.respray
+        if (paint) choice.respray = paint
+        else delete choice.respray
+      }
       const updateVehicle = () => {
-        const paint = finishes[choice.color]
-        finish.textContent = paint.name
-        freeBadge.hidden = !freeValetModels.includes(choice.model)
+        const paint = finishes[choice.color], bought = mine(), worn = choice.respray
+        const name = worn ? `Your paint${paintName(worn) ? ` · ${paintName(worn)}` : ''}` : paint.name
+        finish.textContent = name
+        own.hidden = !bought?.respray
+        own.style.setProperty('--paint', bought?.respray?.colour || paint.chip)
+        for (const r of colorRadios) r.checked = !worn && r.getAttribute('aria-label') === choice.color
+        ownRadio.checked = !!worn
+        freeBadge.textContent = bought ? 'Owned' : 'Free'
+        freeBadge.hidden = !bought && !freeValetModels.includes(choice.model)
         portrait.src = new URL(`../page/valet/${choice.model}-${choice.color}.webp`, import.meta.url).href
-        portrait.alt = `${carModels[choice.model]} in ${paint.name}`
+        portrait.alt = `${carModels[choice.model]} in ${name}`
         status.value = ''
       }
-      model.onchange = () => { ctx?.sfx('tap'); choice.model = model.value as CarChoice['model']; updateVehicle() }
+      ownRadio.onchange = () => { ctx?.sfx('tap'); wearOwn(); updateVehicle() }
+      model.onchange = () => { ctx?.sfx('tap'); choice.model = model.value as CarChoice['model']; wearOwn(); updateVehicle() }
+      /** What was bought since the app was last looked at: the list marks it, and the car picked puts its paint on. */
+      let known = ''
+      const showOwned = () => {
+        const cars = owned(), now = JSON.stringify(cars)
+        if (now === known) return
+        known = now
+        for (const o of model.options) o.text = `${carModels[o.value as CarChoice['model']]}${cars.some((c) => c.model === o.value) ? ' · Owned' : ''}`
+        wearOwn()
+        updateVehicle()
+      }
       updateVehicle()
+      showOwned()
       let busy = false
       const refresh = () => {
         const reason = unavailable()
@@ -119,7 +156,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           refresh()
         }
       }
-      return { onShow: refresh, onTick: refresh }
+      return { onShow: () => { showOwned(); refresh() }, onTick: refresh }
     },
   }
 }

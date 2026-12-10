@@ -144,6 +144,7 @@ let checks = [
   ['homecoming', 'node', ['test/homecoming.mjs'], false, here, { noCore: true }],
   ['behind-loader', 'node', ['test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['test/garages.mjs'], false, here, { noCore: true }],
+  ['auto-stores', 'node', ['test/auto-stores.mjs'], false, here, { noCore: true }],
   ['police', 'node', ['test/police.mjs'], false, here, { noCore: true }],
   ['combat-aim-rig', 'node', ['test/combat-aim-rig.mjs'], false, here, { noCore: true }],
   ['player-recovery', 'node', ['--test', 'test/player-recovery.mjs'], false, here, { noCore: true }],

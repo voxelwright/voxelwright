@@ -1,0 +1,370 @@
+// The Auto Stores (#1088, release/v1-vision.md Pillar 10), without a page: where they are and what their signs say,
+// buying with too little and enough money, the bought car kept across a reload, the free test drive, that every way out
+// gives the screen back, the podium's Palm Split lights going up and coming down, a card with none of the podium's
+// developer controls, the Buy button's note word for word, and where the car on show is parked.
+//
+//   node test/auto-stores.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { AUTO_STORES, BUY_NOTE, DWELL_S, STORE_CARS, SWING_MOST, ZONE, autoStore, buyCar, ownedCars, storeAt, storeEye, storeKind, storeRemade } from '../page/auto-stores.ts'
+import { autoStoreHtml } from '../page/auto-store-ui.ts'
+import { autoStoresFeature, rigYaw } from '../page/features/auto-stores.ts'
+import { GARAGES, isMechanic } from '../page/garages.ts'
+import { headingOf } from '../page/homecoming.ts'
+import { STARTING_MONEY, createWallet } from '../page/money.ts'
+import { openSave } from '../page/save.ts'
+import { SHOWROOM_PRESET, showroomLight } from '../page/showroom-light.ts'
+import { carModels, createCarSummon } from '../page/summon.ts'
+import { STUDIO_LIGHT_PRESETS, buildPresetState } from '../page/workbench-lights.ts'
+import { compileBrandRules, loadRawPlaces } from '../sf/places.mjs'
+import { here } from './kit.mjs'
+
+const failures = []
+const check = async (what, fn) => {
+  try { await fn(); console.log(`  ok   ${what}`) } catch (err) { console.log(`  FAIL ${what}: ${err instanceof Error ? err.message : String(err)}`); failures.push(what) }
+}
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+/** A browser's storage that outlives the page: each `open` is a fresh visit. */
+function browser() {
+  const map = new Map()
+  const storage = { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => { map.set(k, String(v)) }, removeItem: (k) => { map.delete(k) } }
+  return { open: () => openSave({ storage }) }
+}
+const out = (s, metres, along = 0) => ({ x: s.x + s.nx * metres - s.nz * along, z: s.z + s.nz * metres + s.nx * along })
+const [first] = AUTO_STORES
+
+/* ── Where they are ── */
+
+await check('a car at a store\'s kerb and a person at its door are at that store; the pavement and the next block are not', () => {
+  for (const s of AUTO_STORES) {
+    const kerb = out(s, 5), door = out(s, 1.5), pavement = out(s, ZONE.foot.out + 1), away = out(s, 30), by = out(s, 3, ZONE.drive.along + 1)
+    assert.equal(storeAt(kerb.x, kerb.z, true)?.id, s.id)
+    assert.equal(storeAt(door.x, door.z, false)?.id, s.id)
+    assert.equal(storeAt(pavement.x, pavement.z, false), null)
+    assert.equal(storeAt(away.x, away.z, true), null)
+    assert.equal(storeAt(by.x, by.z, true), null)
+  }
+})
+await check('no store shares its forecourt with a garage', () => {
+  for (const s of AUTO_STORES) for (const g of GARAGES) assert.ok(Math.hypot(g.x - s.x, g.z - s.z) > 40, `${s.id} is beside ${g.id}`)
+})
+await check('each store stands at a real place in the city data, whose sign now carries the store\'s own name', () => {
+  const rules = compileBrandRules(JSON.parse(readFileSync(join(here, 'sf/brands.json'), 'utf8')))
+  const shops = loadRawPlaces().shops
+  for (const s of AUTO_STORES) {
+    const at = shops.filter((p) => p.a === s.address && Math.hypot(p.x - s.x, p.z - s.z) < 1)
+    assert.ok(at.length, `no place at ${s.address}`)
+    for (const p of at) assert.equal(rules.resolve(p).name, s.name)
+    assert.equal(isMechanic({ n: 'AUTO STORE', fn: s.name, c: rules.resolve(at[0]).category }), false, `${s.name} would be read as a garage`)
+  }
+})
+await check('the renamed signs are only those at the stores (an address that merely ends the same keeps its name)', () => {
+  const rules = compileBrandRules(JSON.parse(readFileSync(join(here, 'sf/brands.json'), 'utf8')))
+  const renamed = loadRawPlaces().shops.filter((p) => AUTO_STORES.some((s) => rules.resolve(p).name === s.name))
+  for (const p of renamed) assert.ok(AUTO_STORES.some((s) => p.a === s.address && Math.hypot(p.x - s.x, p.z - s.z) < 45), `${p.a} was renamed`)
+})
+await check('the stores sell cars under the names the Valet has for them, none for free', () => {
+  assert.equal(new Set(STORE_CARS.map((c) => c.model)).size, STORE_CARS.length)
+  for (const c of STORE_CARS) {
+    assert.equal(c.name, carModels[c.model])
+    assert.ok(c.price > STARTING_MONEY, `${c.model} costs less than a new player holds`)
+  }
+})
+
+/* ── Buying ── */
+
+const TEAL = { colour: '#1f7f7a', finish: 1 }
+await check('with too little money nothing is bought and nothing is taken', () => {
+  const store = browser().open(), wallet = createWallet(store), owned = ownedCars(store)
+  assert.deepEqual(buyCar(wallet, owned, 'saloon', TEAL), { ok: false, why: 'funds', short: 1200 - STARTING_MONEY })
+  assert.equal(wallet.balance, STARTING_MONEY)
+  assert.equal(owned.list().length, 0)
+})
+await check('with enough money the car is bought once, and it and the money survive a reload', () => {
+  const b = browser(), store = b.open(), wallet = createWallet(store, 5000), owned = ownedCars(store, () => 42)
+  assert.deepEqual(buyCar(wallet, owned, 'saloon', TEAL), { ok: true, price: 1200 })
+  assert.equal(wallet.balance, 3800)
+  assert.deepEqual(buyCar(wallet, owned, 'saloon', null), { ok: false, why: 'owned' })
+  assert.equal(wallet.balance, 3800)
+  assert.deepEqual(buyCar(wallet, owned, 'paymo', null), { ok: false, why: 'unknown' })
+  const again = b.open()
+  assert.deepEqual(ownedCars(again).list(), [{ model: 'saloon', bought: 42, respray: TEAL }])
+  assert.equal(createWallet(again, 5000).balance, 3800)
+})
+await check('a car driven off the lot is saved as what it is, in its paint', () => {
+  const b = browser(), store = b.open()
+  for (const model of ['saloon', 'coupe', 'kart']) {
+    store.set('car', { car: storeKind(model, TEAL), pose: { x: 1, y: 2, z: 3, yaw: 0 }, left: 5, realm: 'sf', release: null })
+    store.flush()
+    assert.deepEqual(b.open().get('car')?.car, storeKind(model, TEAL))
+    assert.equal(storeRemade(model, TEAL).respray?.hex, TEAL.colour)
+  }
+})
+
+/* ── A visit ── */
+
+/** A store's world, faked: the player stands where `at` says; `cars` are made when `deliver` is called. */
+function visit(o = {}) {
+  const store = browser().open(), wallet = createWallet(store, o.money), owned = ownedCars(store)
+  const w = { at: { ...out(first, 40), speed: 0, driving: true }, closed: null, entered: 0, released: 0, removed: [], driven: [], notices: [], views: [], pending: [], made: 0 }
+  const s = autoStore({
+    player: () => w.at,
+    closedBecause: () => w.closed,
+    enter: () => { w.entered++; return () => { w.released++ } },
+    show: (_site, model, paint, old) => new Promise((resolve) => w.pending.push({ model, paint, old, resolve })),
+    there: (car) => !car.gone,
+    remove: (car) => { car.gone = true; w.removed.push(car) },
+    drive: (car, model, paint) => w.driven.push({ car, model, paint }),
+    notice: (t) => w.notices.push(t),
+    render: (v) => w.views.push(v),
+  }, wallet, owned)
+  const deliver = async () => {
+    const p = w.pending.shift()
+    if (p.old) p.old.gone = true
+    const car = { id: ++w.made, model: p.model }
+    p.resolve(car)
+    await settle()
+    return car
+  }
+  const driveUp = (speed = 0) => {
+    w.at = { ...out(first, 40), speed: 8, driving: true }
+    s.tick(0.1)
+    w.at = { ...out(first, 5), speed, driving: true }
+    for (let t = 0; t <= DWELL_S + 0.2; t += 0.1) s.tick(0.1)
+  }
+  return { s, w, wallet, owned, deliver, driveUp }
+}
+
+await check('a store opens for a car that pulls up, not for one going past, nor for a player who starts at its door', () => {
+  const v = visit()
+  v.w.at = { ...out(first, 5), speed: 0, driving: true }
+  for (let i = 0; i < 30; i++) v.s.tick(0.1)
+  assert.equal(v.s.site, null)
+  v.driveUp(12)
+  assert.equal(v.s.site, null)
+  v.driveUp(0)
+  assert.equal(v.s.site?.id, first.id)
+  assert.equal(v.w.entered, 1)
+})
+await check('a free test drive: the car is handed over, nothing is paid or owned, and the screen is given back', async () => {
+  const v = visit()
+  v.driveUp()
+  assert.equal(v.s.testDrive(), false, 'there is no car yet')
+  const car = await v.deliver()
+  assert.equal(v.s.testDrive(), true)
+  assert.deepEqual(v.w.driven, [{ car, model: 'saloon', paint: null }])
+  assert.equal(car.gone, undefined)
+  assert.equal(v.wallet.balance, STARTING_MONEY)
+  assert.equal(v.wallet.spent, 0)
+  assert.equal(v.owned.list().length, 0)
+  assert.equal(v.w.released, 1)
+  assert.equal(v.s.site, null)
+  assert.equal(v.w.views.at(-1), null)
+})
+await check('it does not open again under the car as it pulls away, and does once the player has been away', () => {
+  const v = visit()
+  v.driveUp()
+  v.s.leave()
+  v.w.at = { ...out(first, 5), speed: 0, driving: true }
+  for (let i = 0; i < 40; i++) v.s.tick(0.1)
+  assert.equal(v.w.entered, 1)
+  v.driveUp()
+  assert.equal(v.w.entered, 2)
+})
+await check('leaving takes the car on show away, and one still on its way is let go when it arrives', async () => {
+  const v = visit()
+  v.driveUp()
+  const car = await v.deliver()
+  v.s.leave()
+  assert.deepEqual(v.w.removed, [car])
+  assert.equal(v.w.released, 1)
+  v.driveUp()
+  v.s.leave()
+  const late = await v.deliver()
+  assert.equal(late.gone, true)
+  assert.equal(v.w.released, 2)
+})
+await check('colours picked while a car is on its way are made one at a time, ending on the last', async () => {
+  const v = visit()
+  v.driveUp()
+  v.s.pick('adler')
+  v.s.paint(TEAL)
+  assert.equal(v.w.pending.length, 1)
+  const one = await v.deliver()
+  assert.equal(v.s.testDrive(), false, 'what is on show is not what is picked')
+  assert.deepEqual([v.w.pending.length, v.w.pending[0].model, v.w.pending[0].paint, v.w.pending[0].old], [1, 'adler', TEAL, one])
+  await v.deliver()
+  assert.equal(v.s.view.loading, false)
+  assert.equal(v.s.testDrive(), true)
+})
+await check('Buy says what is still needed, or that the car is in the Valet', async () => {
+  const poor = visit()
+  poor.driveUp()
+  await poor.deliver()
+  assert.equal(poor.s.buy()?.ok, false)
+  assert.match(poor.s.view.said, /You need \$1,125 more/)
+  const rich = visit({ money: 2000 })
+  rich.driveUp()
+  await rich.deliver()
+  assert.equal(rich.s.buy()?.ok, true)
+  assert.match(rich.s.view.said, /in your Valet/)
+  assert.equal(rich.s.view.owned, true)
+  assert.equal(rich.s.view.balance, 800)
+})
+await check('a store stays shut with a reason, and shuts at once if one turns up', async () => {
+  const v = visit()
+  v.w.closed = 'The police are after you.'
+  v.driveUp()
+  assert.equal(v.s.site, null)
+  assert.deepEqual(v.w.notices, ['The police are after you.'])
+  v.w.closed = null
+  v.driveUp()
+  const car = await v.deliver()
+  v.w.closed = 'The police are after you.'
+  v.s.tick(0.1)
+  assert.equal(v.s.site, null)
+  assert.equal(v.w.released, 1)
+  assert.equal(car.gone, true)
+})
+
+/* ── The lights ── */
+
+function sky() {
+  const shown = { sun: [0.3, 0.8, 0.2], rawSun: [0.3, 0.8, 0.2], day: 1, low: 0 }
+  const s = {
+    hour: 14, shown, grade: [1, 0], lit: null, config: null, resets: 0,
+    setHour(h) { s.hour = h },
+    setSunAngles(_az, el) { shown.day = el < 0 ? 0 : 1 },
+    lightBy(sun, day) { shown.day = day; s.lit = [...sun] },
+  }
+  const march = { tubeLights: { setConfig: (c) => { s.config = c }, clear: () => { s.config = null } }, rain: 0.6, moon: null, invalidateEnvProbe: () => {} }
+  const fog = { strength: 0.4 }
+  return { s, march, fog, light: showroomLight({ march, fog, sky: s, resetTaa: () => { s.resets++ } }) }
+}
+await check('the showroom is lit by the Car Podium\'s Palm Split preset, and everything is put back after', () => {
+  assert.equal(STUDIO_LIGHT_PRESETS.find((p) => p.id === SHOWROOM_PRESET)?.label, 'Palm Split')
+  const { s, march, fog, light } = sky()
+  light.on([100, 5, 200], 30)
+  const preset = buildPresetState(SHOWROOM_PRESET)
+  assert.equal(s.config.tubes.length, preset.tubes.length)
+  assert.equal(s.config.darkBackdrop, preset.darkBackdrop)
+  assert.deepEqual(s.config.stageCenter, [100, 5, 200])
+  assert.deepEqual([s.shown.day, march.rain, fog.strength], [0, 0, 0])
+  s.shown.day = 1 // The real sky moved on.
+  light.keep()
+  assert.equal(s.shown.day, 0)
+  light.on([100, 5, 200], 30) // A second car: what was there before the first is still what comes back.
+  light.off()
+  assert.equal(s.config, null)
+  assert.deepEqual([s.hour, s.shown.day, march.rain, fog.strength, s.lit], [14, 1, 0.6, 0.4, [0.3, 0.8, 0.2]])
+  assert.equal(light.up, false)
+})
+await check('the eye stays on the street side of the car however far it is turned, and the lights face it', () => {
+  for (const site of AUTO_STORES) {
+    for (const swing of [-9, -SWING_MOST, 0, SWING_MOST, 9]) for (const tall of [false, true]) {
+      const e = storeEye(site, [0, 0, 0], swing, tall)
+      assert.ok(e.at[0] * site.nx + e.at[2] * site.nz > 15, `${site.id} swing ${swing}`)
+    }
+    for (const heading of [0, 1, 2.5, 4]) {
+      const yaw = (rigYaw(site, heading) * Math.PI) / 180
+      assert.ok(-Math.sin(yaw) * site.nx + Math.cos(yaw) * site.nz >= 0)
+    }
+  }
+})
+
+/* ── The card ── */
+
+await check('the card has Buy, Test Drive and the paint picker, and none of the podium\'s developer controls', () => {
+  const html = autoStoreHtml()
+  for (const want of ['>Buy</button>', '>Test Drive</button>', 'paint-swatches', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
+  assert.doesNotMatch(html, /type="range"|data-tab|<select|podium|optics|wireframe|exposure|branch|commit/i)
+})
+await check('the Buy button\'s note is the owner\'s words', () => {
+  const vision = readFileSync(join(here, '..', 'release/v1-vision.md'), 'utf8')
+  const said = vision.match(/Buy button hover note:\*\*\s*\*"([^"]+)"\*/)?.[1]
+  assert.ok(said, 'release/v1-vision.md no longer gives the note')
+  assert.equal(BUY_NOTE.replaceAll('’', '\''), said.replaceAll('’', '\''))
+})
+
+/* ── In the world ── */
+
+/** summon.ts over flat open street, with `things` already standing in it. */
+function street(things = []) {
+  const placed = [], gone = []
+  const alive = {
+    things, riding: null,
+    where: (t) => t.at ? { at: t.at } : null,
+    spawn: async () => { const t = { alive: true, motor: { front: 0, feet: [] } }; things.push(t); return t },
+    place: (t, at) => { t.at = at; placed.push(at) },
+    vanish: (t) => { t.alive = false; gone.push(t) },
+  }
+  const summon = createCarSummon({
+    land: { ground_at: () => 0, feet_at: () => 0, top_at: () => 6, world_kind: () => 0 },
+    alive, hud: { notice: () => () => {} },
+    origin: () => ({ x: 0, z: 0, yaw: 0 }), street: () => null,
+    loadFleetCar: async () => ({ name: 'car', size: [45, 15, 20], cells: new Int32Array(45 * 15 * 20), controls: 'drive' }),
+  })
+  return { summon, alive, placed, gone }
+}
+await check('the car on show is parked along the store\'s front, broadside, clear of the car the player came in', async () => {
+  const site = first, front = { x: 1000, z: 2000, nx: site.nx, nz: site.nz }
+  const empty = street()
+  const shown = await empty.summon.showcase({ model: 'saloon' }, front)
+  const from = (at) => ({ out: (at.x - front.x) * front.nx + (at.z - front.z) * front.nz, along: (at.z - front.z) * front.nx - (at.x - front.x) * front.nz })
+  assert.ok(from(shown.at).out >= 20 && from(shown.at).out <= 95, `out ${from(shown.at).out}`)
+  assert.ok(Math.abs(from(shown.at).along) < 2)
+  const h = headingOf(shown.at.yaw)
+  assert.ok(Math.abs(Math.cos(h) * front.nx + Math.sin(h) * front.nz) < 0.05, 'the car is not broadside to the front')
+  assert.equal(empty.summon.car, null, 'a car on show is not yet the player\'s')
+  // The player's own kept car stands where the showroom car would.
+  const world = street()
+  const own = (await world.summon.showcase({ model: 'saloon' }, front)).thing
+  world.summon.adopt(own)
+  const next = await world.summon.showcase({ model: 'saloon' }, front)
+  assert.ok(Math.hypot(next.thing.at[0] - own.at[0], next.thing.at[2] - own.at[2]) >= 50, 'the two cars are in each other')
+  assert.equal(own.alive, true)
+  world.summon.adopt(next.thing)
+  assert.equal(own.alive, false, 'one car is kept')
+  assert.equal(world.summon.car, next.thing)
+})
+await check('in the world: the keys and the car are held while the store is open, and all given back on the way out', async () => {
+  const log = []
+  let card = null, eye = { at: [1, 2, 3], yaw: 0.5, pitch: -0.1 }, fov = 70, shot = null, at = { ...out(first, 40), speed: 8, driving: true }, lit = false
+  const mine = { alive: true }, shownCar = { alive: true }
+  autoStoresFeature.init({
+    input: { push: () => { log.push('keys taken'); return () => log.push('keys back') } },
+    player: () => at, closedBecause: () => null, riding: () => mine,
+    hold: (on) => log.push(on ? 'held' : 'let go'),
+    cars: { showcase: async () => ({ thing: shownCar, at: { x: 10, y: 0, z: 20, yaw: 0 } }), remake: async () => null, adopt: () => log.push('adopted') },
+    there: (c) => c.alive, remove: () => log.push('removed'),
+    drive: (car, kind) => log.push(`driving ${kind.from} ${kind.model}${car === shownCar ? '' : ' (wrong car)'}`),
+    notice: () => {},
+    light: { on: () => { lit = true }, keep: () => {}, off: () => { lit = false }, up: false },
+    shot: (by) => { shot = by }, eye: () => eye, setEye: (a, yaw, pitch) => { eye = { at: [...a], yaw, pitch } },
+    fov: () => fov, setFov: (v) => { fov = v }, tall: () => false,
+    wallet: createWallet(browser().open()), owned: ownedCars(browser().open()),
+    ui: (needs) => { card = needs; return { show: () => {}, destroy: () => {} } },
+  })
+  try {
+    autoStoresFeature.onTick(0.1)
+    at = { ...out(first, 5), speed: 0, driving: true }
+    for (let i = 0; i < 12; i++) autoStoresFeature.onTick(0.1)
+    await settle()
+    assert.equal(autoStoresFeature.open, true)
+    assert.equal(lit, true)
+    for (let i = 0; i < 20; i++) shot.after(0.1)
+    assert.notDeepEqual(eye.at, [1, 2, 3])
+    card.testDrive()
+    assert.deepEqual(log, ['keys taken', 'held', 'keys back', 'let go', 'driving street saloon', 'adopted'])
+    assert.deepEqual([autoStoresFeature.open, lit, shot, fov, eye.at], [false, false, null, 70, [1, 2, 3]])
+    assert.equal(autoStoresFeature.markers().length, AUTO_STORES.length)
+  } finally {
+    autoStoresFeature.destroy()
+  }
+})
+
+if (failures.length) { console.error(`\nauto-stores: ${failures.length} FAILED`); process.exit(1) }
+console.log('\nauto-stores: all checks passed')
+process.exit(0)
