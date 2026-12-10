@@ -26,16 +26,26 @@ def _paeth(a, b, c):
 def read(data):
     """PNG bytes (16-bit grayscale/LA/RGB/RGBA, any standard row filter) -> uint16 [H, W, 3]."""
     if not is16(data): raise ValueError('png16: not a 16-bit PNG')
-    at, idat, W = 8, [], 0
+    at, idat, W, seen_ihdr, seen_iend = 8, [], 0, False, False
     while at < len(data):
+        if at + 12 > len(data): raise ValueError('png16: truncated PNG chunk header')
         n, t = struct.unpack_from('>I4s', data, at)
+        end = at + 12 + n
+        if end > len(data): raise ValueError(f'png16: truncated {t!r} chunk')
+        want_crc = struct.unpack_from('>I', data, at + 8 + n)[0]
+        got_crc = zlib.crc32(data[at + 4:at + 8 + n]) & 0xffffffff
+        if got_crc != want_crc: raise ValueError(f'png16: CRC mismatch in {t!r} chunk')
         if t == b'IHDR':
+            if n != 13: raise ValueError(f'png16: bad IHDR length {n}')
             W, H, depth, ctype, _, _, inter = struct.unpack_from('>IIBBBBB', data, at + 8)
-            if ctype not in (0, 2, 4, 6) or inter: raise ValueError(f'png16: colour type {ctype}, interlace {inter} not read')
-            C = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
+            if depth != 16 or ctype not in (0, 2, 4, 6) or inter: raise ValueError(f'png16: depth {depth}, colour type {ctype}, interlace {inter} not read')
+            C = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]; seen_ihdr = True
         elif t == b'IDAT': idat.append(data[at + 8:at + 8 + n])
-        elif t == b'IEND': break
-        at += 12 + n
+        elif t == b'IEND':
+            if n != 0: raise ValueError(f'png16: bad IEND length {n}')
+            seen_iend = True; break
+        at = end
+    if not seen_ihdr or not seen_iend: raise ValueError('png16: incomplete PNG (missing IHDR or IEND)')
     bpp = C * 2
     raw = np.frombuffer(zlib.decompress(b''.join(idat)), np.uint8).reshape(H, 1 + W * bpp)
     f = raw[:, 0]

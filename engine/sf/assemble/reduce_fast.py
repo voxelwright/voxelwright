@@ -209,11 +209,18 @@ def transfer(name, p):
     foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / max(int(inside.sum()), 1))
     k = min(2 ** int(np.floor(np.log2(max(foot, 1.0)))), max(1, min(col.shape[0], col.shape[1])))
     if k > 1:
+        # Box-filter in linear light (matching husk-pack.mjs) so high-contrast markings and gap edges are not darkened by sRGB averaging.
         Hc, Wc = col.shape[:2]
+        u = np.arange(256, dtype=np.float32) / 255.0
+        s2l = np.where(u <= 0.04045, u / 12.92, ((u + 0.055) / 1.055) ** 2.4).astype(np.float32)
+        lin = s2l[np.clip(col, 0, 255).astype(np.uint8)]
         if Hc % k == 0 and Wc % k == 0:
-            col = col.astype(np.float32).reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
+            lin = lin.reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
         else:
-            col = np.asarray(Image.fromarray(col).resize((max(1, round(Wc / k)), max(1, round(Hc / k))), Image.Resampling.BOX), dtype=np.float32)
+            nw, nh = max(1, round(Wc / k)), max(1, round(Hc / k))
+            lin = np.stack([np.asarray(Image.fromarray(lin[..., c], mode='F').resize((nw, nh), Image.Resampling.BOX), dtype=np.float32) for c in range(lin.shape[2])], axis=-1)
+        lin = np.clip(lin, 0.0, 1.0)
+        col = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * (lin ** (1.0 / 2.4)) - 0.055) * 255.0
     save(fill(sample(col, Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
     p['colour_prefilter'] = k
     if want_nrm:

@@ -66,7 +66,7 @@ jobs held the load average at 4 to 10. Times are in seconds:
 
 The total is 329 s with the optional sheet node. No node takes 5 minutes; `reduce` (Blender) and `render` (pictures for
 people) were 60% of it. (*December 9–10, #976: `paintcolour`, `paint` and `seamfair` (134 s on the Rove) are replaced by
-`sourceref` (zebra on the source, 8.8 s) and `normals` (12.9 s at 4096 px / 1.81 mm pitch on the Rove, 12.1 s Patrol, 12.7 s Furia; budget 20 s); a forced uncut Rove run takes ~236 s, `fairdark` 57 s and `render` 70 s of it.) Since #1002 `reduce` runs the fast route by default: 26.9 s on that car and 26.3 s on a second, against 118 s
+`sourceref` (zebra on the source, 8.8 s) and `normals` (15.2 s at 4096 px / 1.81 mm pitch on the Rove, 16.9 s Patrol, 16.1 s Furia; budget 20 s); a forced uncut Rove run takes ~240 s, `fairdark` 57 s and `render` 70 s of it.) Since #1002 `reduce` runs the fast route by default: 26.9 s on that car and 26.3 s on a second, against 118 s
 and 134 s for `--reduce blender` (a forced Rove run at load 6 to 12; at load 40 the same node took 84 s). The table above is the Blender
 `reduce` (118.1 s), so the total with the fast route is about 240 s.
 
@@ -161,7 +161,7 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
   source normal turns over 3 deg between texels the texel takes the mean over 2 x 2 layout-cast points of its footprint (point-sampled
   at 2K, the door gap and shoulder crease drew beads and dots), and the 1-ring UV chart border gutter is extrapolated into the source
   surface along the closest chart edge's tangent plane before distance-transform fill (copying interior normals across UV seams that xatlas
-  places on creases drew bright loops on the Rove's shoulder crease). 12.9 s on the Rove (12.1 s Patrol, 12.7 s Furia); budget 20 s (`budgetS`, the runner fails a node over it).
+  places on creases drew bright loops on the Rove's shoulder crease). 15.2 s on the Rove (16.9 s Patrol, 16.1 s Furia); budget 20 s (`budgetS`, the runner fails a node over it).
 - `crease.py` and `seamgate.py` take the faired source drawn from its geometry (`--no-nmap`) as the reference, never the packed
   car: the packed car carried the generator's 8-bit texture, so the gate scored closeness to the fault. `seamgate.py` erodes smooth
   paint components by 3 mm before keeping body panels (`>= 0.005 m²`) and scales its dark-gap threshold to the car's paint luminance

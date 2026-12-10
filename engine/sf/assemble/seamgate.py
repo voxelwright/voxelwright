@@ -175,7 +175,7 @@ def summarise(rows):
 
 def public(summary): return {k: {kk: vv for kk, vv in v.items() if not kk.startswith('_')} for k, v in summary.items()}
 
-def verdict(car, cover, ref_has_gaps, kept=None, runs=None, ref_car=None):
+def verdict(car, cover, ref_has_gaps, kept=None, runs=None, ref_car=None, edge_cover=None):
     """car: summarise()'s rows; cover: share of the reference's pixels of each kind (gap, crease) the tested mesh gave a reading
     for, over the kinds the reference has. Returns (worst gap/crease edge stray p90 in mm, fails). Each kind is checked on its own
     against LIMIT_EDGE_MM (raised to the reference's own reading, capped at 2.0 mm, when the reference itself exceeds LIMIT_EDGE_MM
@@ -185,13 +185,19 @@ def verdict(car, cover, ref_has_gaps, kept=None, runs=None, ref_car=None):
     flattened into a plain panel reads no wobble) fails under MIN_SWING_SHARE. runs: flat_runs()'s longest flattened run of each
     kind over the views (mm), so one flattened crease fails even while the rest keep the kind's ratio up."""
     fails = [f'measured {c:.2f} of the reference {k} pixels < {MIN_COVERAGE}' for k, c in cover.items() if c < MIN_COVERAGE]
+    fails += [f'measured {c:.2f} of the reference {k} edge-stray pixels < {MIN_COVERAGE}' for k, c in (edge_cover or {}).items() if c < MIN_COVERAGE]
     fails += [f'{k} seams keep {c:.2f} of the reference normal turn across them < {MIN_SWING_SHARE} (smoothed away)'
               for k, c in (kept or {}).items() if c < MIN_SWING_SHARE]
     fails += [f'a {r} mm run of {k} seam keeps under {MIN_SWING_SHARE} of the reference turn (> {MAX_FLAT_RUN_MM} mm: flattened)'
               for k, r in (runs or {}).items() if r > MAX_FLAT_RUN_MM]
     edges = {k: car[k].get('edge_mm_p90') for k in ('gap', 'crease') if car[k].get('edge_mm_p90') is not None}
+    for k in ('gap', 'crease'):
+        ref_needs = (ref_car is not None and ref_car.get(k, {}).get('edge_mm_p90') is not None) or (k in cover)
+        if ref_needs and k not in edges:
+            fails.append(f'the reference has {k} seams but the tested mesh gave no edge stray reading')
     ep = max(edges.values(), default=None)
-    if ep is None: fails.append('no gap or crease edge stray reading')
+    if ep is None:
+        if not any('edge stray reading' in f for f in fails): fails.append('no gap or crease edge stray reading')
     else:
         for k, v in edges.items():
             rk = ref_car[k].get('edge_mm_p90') if ref_car and k in ref_car else None
@@ -212,12 +218,13 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     rpaint, pcol = paint_mask(rper); plum = float(pcol @ LUMA)
     res = {'tag': tag, 'glb': path, 'ref': ref, 'control': control, 'normal_map': use_nmap, 'mm_per_px': mmpx,
            'limit_edge_mm': LIMIT_EDGE_MM, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
-    rows = []; ref_rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]; ref_sw = [0.0, 0.0, 0.0]; got_sw = [0.0, 0.0, 0.0]; runs = {}
+    rows = []; ref_rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]; ref_epx = [0, 0, 0]; got_epx = [0, 0, 0]; ref_sw = [0.0, 0.0, 0.0]; got_sw = [0.0, 0.0, 0.0]; runs = {}
     for vn in views:
         v, rv = per[vn], rper[vn]
         if v['N'].shape != rv['N'].shape: raise ValueError(f'seamgate: {vn} renders differ in size {v["N"].shape} vs {rv["N"].shape}')
         sm = seams(rv, rpaint[vn]); wob, stray, edge = measure(v, sm, paint_lum=plum)
         row = dict(wob=wob, stray=stray, edge=edge, kind=sm['kind'], mmpx=mmpx); rows.append(row)
+        re = None
         if ref:
             rw, rs2, re = measure(rv, sm, paint_lum=plum)
             ref_rows.append(dict(wob=rw, stray=rs2, edge=re, kind=sm['kind'], mmpx=mmpx))
@@ -225,6 +232,8 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
         for kk, r in flat_runs(rs, ts_, sm['kind'], sm['ys'], sm['xs'], rv['N'].shape[:2], mmpx).items(): runs[kk] = max(runs.get(kk, 0.0), r)
         for k in range(3):
             m = sm['kind'] == k; ref_px[k] += int(m.sum()); got_px[k] += int((m & np.isfinite(wob)).sum())
+            if re is not None:
+                rm = m & np.isfinite(re); ref_epx[k] += int(rm.sum()); got_epx[k] += int((rm & np.isfinite(edge)).sum())
             ref_sw[k] += float(rs[m].sum()); got_sw[k] += float(ts_[m].sum())
         res['views'][vn] = public(summarise([row]))
         img = np.zeros(v['N'].shape[:2] + (3,), np.float32)
@@ -235,9 +244,10 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     ref_car = summarise(ref_rows) if ref_rows else None
     if ref_car: res['ref_car'] = public(ref_car)
     cover = {KINDS[k]: round(got_px[k] / ref_px[k], 3) for k in range(2) if ref_px[k]}
+    edge_cover = {KINDS[k]: round(got_epx[k] / ref_epx[k], 3) for k in range(2) if ref_epx[k]}
     kept = {KINDS[k]: round(got_sw[k] / ref_sw[k], 3) for k in range(2) if ref_sw[k] > 0}
-    wl, fails = verdict(car, cover, ref_px[0] > 0, kept, runs, ref_car=ref_car)
-    res['gap_crease_edge_mm_p90'] = wl; res['coverage'] = cover; res['swing_kept'] = kept; res['longest_flat_run_mm'] = runs
+    wl, fails = verdict(car, cover, ref_px[0] > 0, kept, runs, ref_car=ref_car, edge_cover=edge_cover)
+    res['gap_crease_edge_mm_p90'] = wl; res['coverage'] = cover; res['edge_coverage'] = edge_cover; res['swing_kept'] = kept; res['longest_flat_run_mm'] = runs
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
     json.dump(res, open(f'{out}/seam-{tag}.json', 'w'), indent=1)
     print(tag, res['verdict'], res['gap_crease_edge_mm_p90'], json.dumps(res['car']), res['seconds'], 's', flush=True)

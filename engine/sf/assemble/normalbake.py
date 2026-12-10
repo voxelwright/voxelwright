@@ -19,7 +19,7 @@
 import sys, os, json, time, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, open3d as o3d
-from scipy import ndimage
+from scipy import ndimage, sparse
 import glbw, glbx, frames, png16
 
 CAGE, RAY = 0.003, 0.012      # source units, as reduce_fast.py's transfer
@@ -48,7 +48,7 @@ def bake(low, T, B, hs, hnf, W, H):
     xs = np.tile(np.arange(W, dtype=np.float32) + .5, H); ys = np.repeat(np.arange(H, dtype=np.float32) + .5, W)
     at, tri, w = on_layout(xs, ys); del xs, ys   # the low triangle under each texel's centre
     if not len(at): sys.exit(f'normalbake: no texel centre of the {W}x{H} map falls on a triangle of the UV layout')
-    def high_pts(X, N):   # the high surface's interpolated normal (unit) under 3D points X along N, and the share with no agreeing hit
+    def high_pts(X, N):   # the high surface's interpolated normal (unit) under 3D points X along N, and per-point miss mask
         X = X.astype(np.float32); N = N.astype(np.float32)
         best = np.full(len(X), np.inf, np.float32); bf = np.zeros(len(X), np.int64); bu = np.zeros((len(X), 2), np.float32)
         for sgn, tmax in ((1.0, CAGE), (-1.0, RAY)):
@@ -73,11 +73,15 @@ def bake(low, T, B, hs, hnf, W, H):
         miss = ~np.isfinite(best)
         if miss.any():
             c = hs.compute_closest_points(O(X[miss])); bf[miss] = c['primitive_ids'].numpy(); bu[miss] = c['primitive_uvs'].numpy()
-        return unit(at3(hnf, bf, np.c_[1.0 - bu[:, 0] - bu[:, 1], bu])), float(miss.mean())
+        return unit(at3(hnf, bf, np.c_[1.0 - bu[:, 0] - bu[:, 1], bu])), miss
     def high(tri, w): return high_pts(at3(lpf, tri, w), unit(at3(lnf, tri, w)))
-    Hn, m0 = high(tri, w)
+    Hn, m0 = high(tri, w); used_miss = m0.astype(np.float32)
+    # Connected UV-chart label per triangle (via shared UV vertex indices) so supersampling never mixes disconnected charts across a narrow gutter.
+    nv = len(luv); rr_u = np.concatenate([li[:, 0], li[:, 1], li[:, 2]]); cc_u = np.concatenate([li[:, 1], li[:, 2], li[:, 0]])
+    _, vchart = sparse.csgraph.connected_components(sparse.csr_matrix((np.ones(len(rr_u), np.int8), (rr_u, cc_u)), shape=(nv, nv)), directed=False)
+    fchart = vchart[li[:, 0]]
     # Where the high normal turns fast (gaps, creases, trim edges) a texel's normal is the mean of the high normals over its footprint
-    # (SS x SS points, each on the low triangle under it), not the one under its centre: a gap narrower than a texel, point-sampled,
+    # (SS x SS points on the centre's UV chart), not the one under its centre: a gap narrower than a texel, point-sampled,
     # lands on one wall or the other from texel to texel, and filtered it draws a row of beads. Elsewhere one sample is the mean.
     G = np.zeros((H * W, 3), np.float32); G[at] = Hn; G = G.reshape(H, W, 3); cv = np.zeros(H * W, bool); cv[at] = True; cv = cv.reshape(H, W)
     c = np.float32(np.cos(np.radians(EDGE_DEG))); edge = np.zeros((H, W), bool)
@@ -87,22 +91,36 @@ def bake(low, T, B, hs, hnf, W, H):
     fast = ndimage.binary_dilation(edge).ravel()[at]; sel = np.nonzero(fast)[0]
     if len(sel):
         px, py = (at[sel] % W).astype(np.float32), (at[sel] // W).astype(np.float32); acc = np.zeros((len(sel), 3), np.float32)
+        sel_chart = fchart[tri[sel]]; miss_acc = np.zeros(len(sel), np.float32); cnt = np.zeros(len(sel), np.int32)
         for i in range(SS):
             for j in range(SS):
-                hit, f, wb = on_layout(px + np.float32((i + .5) / SS), py + np.float32((j + .5) / SS))   # points off the layout (the gutter) add nothing
-                if len(hit): acc[hit] += high(f, wb)[0]
-        Hn[sel] = unit(acc + np.float32(1e-7) * Hn[sel])
+                hit, f, wb = on_layout(px + np.float32((i + .5) / SS), py + np.float32((j + .5) / SS))
+                if len(hit):
+                    same = fchart[f] == sel_chart[hit]   # allow neighbour triangles in the same chart; never mix disconnected charts
+                    hit, f, wb = hit[same], f[same], wb[same]
+                if len(hit):
+                    hn_s, ms_s = high(f, wb)
+                    acc[hit] += hn_s; miss_acc[hit] += ms_s; cnt[hit] += 1
+        got = cnt > 0
+        if got.any():
+            Hn[sel[got]] = unit(acc[got] + np.float32(1e-7) * Hn[sel[got]])
+            used_miss[sel[got]] = miss_acc[got] / cnt[got]
     # tn solves [T B N] tn = Hn with the columns as the page interpolates them; the inverse's rows are the columns' cross products
-    # over the determinant, and tn is normalised after, so only the determinant's sign is kept. Where the frame is near singular
-    # (a mirrored seam's tangent flipping inside a triangle, a sliver), tn is the plain projection, so the solve cannot blow up.
+    # over the determinant, and tn is normalised after, so only the determinant's sign is kept. Where |det| < SINGULAR (either collinear
+    # columns OR a cancelled/shrunk interpolated T/B/N across a mirrored seam), solve with Tikhonov-damped normal equations so tn stays
+    # accurate in the well-conditioned subspace without blowing up the vanished axis before 16-bit quantisation.
     def solve_tn(tri_, w_, Hn_):
         a, b, n, h = at3(Tf, tri_, w_), at3(Bf, tri_, w_), at3(lnf, tri_, w_), Hn_
         def cross(u, v): return np.stack([u[:, 1] * v[:, 2] - u[:, 2] * v[:, 1], u[:, 2] * v[:, 0] - u[:, 0] * v[:, 2], u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]], 1)
         def dot(u, v): return np.einsum('ij,ij->i', u, v)
         bc = cross(b, n); det = dot(a, bc)
         tn_ = np.stack([dot(bc, h), dot(cross(n, a), h), dot(cross(a, b), h)], 1) * np.sign(det)[:, None]
-        bad = np.abs(det) < np.float32(SINGULAR) * np.sqrt(dot(a, a) * dot(b, b) * dot(n, n))
-        if bad.any(): tn_[bad] = np.stack([dot(a[bad], h[bad]), dot(b[bad], h[bad]), dot(n[bad], h[bad])], 1)
+        bad = np.abs(det) < np.float32(SINGULAR)
+        if bad.any():
+            M = np.stack([a[bad], b[bad], n[bad]], 2).astype(np.float64)
+            MtM = np.einsum('nij,nik->njk', M, M) + np.eye(3, dtype=np.float64) * 1e-2
+            Mth = np.einsum('nij,ni->nj', M, h[bad].astype(np.float64))
+            tn_[bad] = np.linalg.solve(MtM, Mth[..., None])[..., 0].astype(np.float32)
         return unit(tn_)
     tn = solve_tn(tri, w, Hn)
     img = np.zeros((H * W, 3), np.float32); img[:, 2] = 1; img[at] = tn
@@ -132,7 +150,7 @@ def bake(low, T, B, hs, hnf, W, H):
         img[bat] = solve_tn(bf, bw, Hnb); cov2.ravel()[bat] = True
     img = img.reshape(H, W, 3)
     _, (iy, ix) = ndimage.distance_transform_edt(~cov2, return_indices=True)
-    return img[iy, ix], cv, m0, float(fast.mean())
+    return img[iy, ix], cv, float(used_miss.mean()), float(fast.mean())
 
 def main(lowp, highp, outp, only=None):
     t0 = time.time(); ph = {}; last = [t0]

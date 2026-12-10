@@ -72,7 +72,7 @@
       "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true, "incremental": true,
       "about": "the car assembler (engine/sf/assemble, uncut route): paint, mask map for glass and lamps, arch wheels, 10 cm coarse core, the gates and the renders",
       "program": "engine/sf/assemble/run.mjs",
-      "deps": ["engine/sf/assemble", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
+      "deps": ["engine/sf/assemble", "engine/sf/oracle-diff.mjs", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
       "args": ["--body", "{fair.glb}", "--views", "{cut.views}", "--key-views", "{cut.key}", "--ref-views", "{cut.ref}", "--length-mm", "{input.lengthMm}",
         "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}"],
       "out": { "car": "out/car.glb", "manifest": "out/car.json", "core": "out/car-core.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "coregate": "out/gates/coregate.json", "gates": "out/gates", "pics": "out/work/pics" }

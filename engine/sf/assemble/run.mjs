@@ -236,7 +236,9 @@ function main() {
     if (i < from || i > to || (only && !only.has(node.name))) continue
     const r = resolveNode(node, vals, tools)
     if (!r) { console.log(`  ${node.name.padEnd(12)} off       (needs --${node.when.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`); continue }
-    const why = o.force ? 'forced' : staleBecause(r, [argsPath])
+    const prevMs = times[node.name]?.ms
+    const overBudget = node.budgetS != null && prevMs != null && prevMs > node.budgetS * 1000
+    const why = o.force ? 'forced' : overBudget ? `previous run ${(prevMs / 1000).toFixed(1)} s exceeded ${node.budgetS} s budget` : staleBecause(r, [argsPath])
     if (!why) { skipped++; console.log(`  ${node.name.padEnd(12)} fresh`); continue }
     if (node.name === 'manifest') {   // what manifest reads as seconds per stage: the nodes' last times, taken now
       writeFileSync(join(work, 'stages.json'), JSON.stringify(Object.fromEntries(Object.entries(times).map(([k, v]) => [`${k}_ms`, v.ms]))) + '\n')

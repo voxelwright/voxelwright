@@ -338,12 +338,51 @@ def normal_bake(bad):
         xw = (pos[tri, 0] * bw).sum(); want_n = np.array([-0.22 if xw < 0.5 else 0.22, 0.1, 1.0]); want_n /= np.linalg.norm(want_n)
         ang_err = float(np.degrees(np.arctan2(np.linalg.norm(np.cross(dec, want_n)), np.dot(dec, want_n))))
         gutter_ok = np.linalg.norm(img[0, 0] - np.array([0, 0, 1])) > 0.05
-        # Singular frame check: B flips sign so det(M) crosses 0 inside the triangle; must not raise or emit NaN
-        Bt_sing = Bt.copy(); Bt_sing[0] = -Bt_sing[0]
-        img_s, _, _, _ = NB.bake(dict(pos=pos, nrm=lnrm, uv=luv, idx=idx), T, Bt_sing, hs, hnrm[hidx], 32, 32)
-        if ang_err > 0.05 or not gutter_ok or not np.isfinite(img_s).all():
-            bad.append(f'normal bake non-trivial test: decode err {ang_err:.3f} deg, gutter_ok={gutter_ok}, singular_finite={np.isfinite(img_s).all()}')
-        else: print(f'  ok   normal bake mirrored/skewed frame decodes within {ang_err:.4f} deg, supersampled {share:.1%}, gutter filled, singular frame safe')
+        # Singular frame check (#976 review): B flips sign across a mirrored seam so |B| -> 0 while staying orthogonal to T and N;
+        # after 16-bit quantisation, decoding must stay within 0.5 deg of the 5.7 deg tilted source normal (old scaled det test gave 45.3 deg).
+        pos_q = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], np.float64)
+        idx_q = np.array([[0, 1, 2], [1, 3, 2]], np.int64)
+        uv_q = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], np.float64)
+        n_q = np.tile(np.array([0.0, 0.0, 1.0]), (4, 1))
+        T_q = np.tile(np.array([1.0, 0.0, 0.0]), (4, 1))
+        B_q = np.array([[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]])   # cancels along x=0.5!
+        want_s = np.array([0.1, 0.0, 1.0]); want_s /= np.linalg.norm(want_s)   # 5.7 deg in span(T, N)
+        hs_s = o3d.t.geometry.RaycastingScene(); hs_s.add_triangles(o3d.core.Tensor(pos_q.astype(np.float32)), o3d.core.Tensor(idx_q.astype(np.uint32)))
+        img_s, _, _, _ = NB.bake(dict(pos=pos_q, nrm=n_q, uv=uv_q, idx=idx_q), T_q, B_q, hs_s, np.tile(want_s.astype(np.float32), (2, 3, 1)), 4, 4)
+        q16 = np.round((img_s * 0.5 + 0.5) * 65535).astype(np.uint16)
+        dec_tn = (q16.astype(np.float64) / 65535.0) * 2.0 - 1.0
+        # Decode at texel (1, 1) and (2, 1) near the B=0 seam using the interpolated (T, B, N)
+        max_sing_err = 0.0
+        for py_s in range(4):
+            for px_s in range(4):
+                ux, uy = (px_s + 0.5) / 4.0, (py_s + 0.5) / 4.0
+                bi_s = np.array([0.0, 1.0 - 2.0 * ux, 0.0])
+                tn_s = dec_tn[py_s, px_s]
+                dv = np.array([1.0, 0.0, 0.0]) * tn_s[0] + bi_s * tn_s[1] + np.array([0.0, 0.0, 1.0]) * tn_s[2]
+                dv /= np.linalg.norm(dv)
+                max_sing_err = max(max_sing_err, float(np.degrees(np.arctan2(np.linalg.norm(np.cross(dv, want_s)), np.dot(dv, want_s)))))
+        # Disconnected UV charts 0.1 texel apart must never mix during supersampling (#976 review)
+        pos_c = np.array([[0,0,0],[1,0,0],[0,1,0],[1,1,0], [2,0,0],[3,0,0],[2,1,0],[3,1,0]], np.float64)
+        idx_c = np.array([[0,1,2],[1,3,2], [4,5,6],[5,7,6]], np.int64)
+        uv_c = np.array([[0.0,0.0],[0.495,0.0],[0.0,1.0],[0.495,1.0], [0.505,0.0],[1.0,0.0],[0.505,1.0],[1.0,1.0]], np.float64)
+        n_c = np.tile(np.array([0.0, 0.0, 1.0]), (8, 1))
+        T_c, B_c = FR.vertex_frames(pos_c, n_c, uv_c, idx_c)
+        hn_c = np.zeros((4, 3, 3), np.float32); hn_c[:2] = np.array([0.0, 0.0, 1.0], np.float32); hn_c[2:] = np.array([0.8, 0.0, 0.6], np.float32)
+        hs_c = o3d.t.geometry.RaycastingScene(); hs_c.add_triangles(o3d.core.Tensor(pos_c.astype(np.float32)), o3d.core.Tensor(idx_c.astype(np.uint32)))
+        img_c, _, _, _ = NB.bake(dict(pos=pos_c, nrm=n_c, uv=uv_c, idx=idx_c), T_c, B_c, hs_c, hn_c, 16, 16)
+        chart_err = float(np.degrees(np.arccos(np.clip(img_c[8, 7, 2], -1, 1))))   # right edge of chart 0 (x=7) beside chart 1 (x=8)
+        # png16 integrity check: truncated IEND and corrupted CRC must raise ValueError (#976 review)
+        import png16 as P16
+        good_png = P16.write(q16)
+        trunc_ok = crc_ok = False
+        try: P16.read(good_png[:-12])
+        except ValueError: trunc_ok = True
+        bad_crc = bytearray(good_png); bad_crc[-1] ^= 0xff
+        try: P16.read(bytes(bad_crc))
+        except ValueError: crc_ok = True
+        if ang_err > 0.05 or not gutter_ok or not np.isfinite(img_s).all() or max_sing_err > 0.5 or chart_err > 0.1 or not (trunc_ok and crc_ok):
+            bad.append(f'normal bake non-trivial test: decode err {ang_err:.3f} deg, gutter_ok={gutter_ok}, sing_err={max_sing_err:.2f} deg, chart_err={chart_err:.2f} deg, png16 trunc={trunc_ok} crc={crc_ok}')
+        else: print(f'  ok   normal bake mirrored/skewed frame decodes within {ang_err:.4f} deg, supersampled {share:.1%}, gutter filled, singular seam {max_sing_err:.3f} deg, chart isolation {chart_err:.3f} deg, png16 CRC/IEND checked')
 def paint_over_source(bad):
     # #976: gate_uncut.py's paint and glass reflection rows, on the Rove's measured readings (stripe-edge p95, mm, side / front34):
     # the 15 mm limit passed the 8-bit paint car (11.9 / 14.0), which adds 6.5 mm over the faired source (5.4 / 13.8) and must fail;
@@ -361,9 +400,14 @@ def paint_over_source(bad):
                      ('before', zj(11.9, 14.0, 64.0, 25.8, 'mask')),
                      ('baked', zj(5.4, 13.7, 18.3, 11.2, 'mask')),
                      ('null_edge', zj(None, 13.7, 18.3, None, 'mask')),
-                     ('heur_glass', zj(5.4, 13.7, 18.3, 11.2, 'heuristic'))):
+                     ('heur_glass', zj(5.4, 13.7, 18.3, 11.2, 'heuristic')),
+                     ('lost_view', {'limit_edge_mm_p95': 15.0, 'glass_source': 'mask',
+                                    'views': {'side': {'mm_per_px': 2.84, 'paint': {'edge_mm_p95': 5.4, 'measured_m2': 1.1}, 'glass': {'edge_mm_p95': 18.3, 'measured_m2': 0.34}},
+                                              'front34': {'mm_per_px': 3.81, 'paint': {'edge_mm_p95': 99.0, 'measured_m2': 0.049}, 'glass': {'edge_mm_p95': 99.0, 'measured_m2': 0.049}}}}),
+                     ('dropped_view', {'limit_edge_mm_p95': 15.0, 'glass_source': 'mask',
+                                       'views': {'side': {'mm_per_px': 2.84, 'paint': {'edge_mm_p95': 5.4, 'measured_m2': 1.1}, 'glass': {'edge_mm_p95': 18.3, 'measured_m2': 0.34}}}})):
         json.dump(js, open(f'{d}/{name}.json', 'w'))
-    for tag, want_p, want_g in (('before', False, False), ('baked', True, True), ('null_edge', False, False), ('heur_glass', True, False)):
+    for tag, want_p, want_g in (('before', False, False), ('baked', True, True), ('null_edge', False, False), ('heur_glass', True, False), ('lost_view', False, False), ('dropped_view', False, False)):
         subprocess.run([sys.executable, '-I', '-B', f'{here}/gate_uncut.py', f'{d}/maskgate.json', f'{d}/lampgate.json', f'{d}/wheelgate.json', f'{d}/{tag}.json',
                         f'{d}/crease.json', f'{d}/gate-{tag}.json', '--source-zebra', f'{d}/source.json'], check=True, capture_output=True)
         rows = json.load(open(f'{d}/gate-{tag}.json'))['rows']
@@ -515,13 +559,15 @@ def seam_verdict(bad):
     row = lambda w, s, m: {'length_m': m, 'wobble_deg_mean': w, 'wobble_deg_p90': w, 'stray_mm_p50': s, 'stray_mm_p90': s, 'edge_mm_p90': s}
     whole = {'gap': row(0.8, 0.5, 9.0), 'crease': row(0.7, 0.3, 1.0), 'border': row(3.0, 1.0, 50.0)}
     no_crease = dict(whole, crease=row(None, None, 0.0))
+    missing_crease_edge = dict(whole, crease={**row(0.7, 0.3, 1.0), 'edge_mm_p90': None})
     cases = (('smooth whole car', whole, {'gap': 1.0, 'crease': 1.0}, True),
              ('creases flattened into plain panel (smooth, fully read)', whole, {'gap': 1.0, 'crease': 1.0}, False),
              ('crease readings lost', no_crease, {'gap': 1.0, 'crease': 0.0}, False),
-             ('gap readings lost', dict(whole, gap=row(None, None, 0.0)), {'gap': 0.0, 'crease': 1.0}, False))
+             ('gap readings lost', dict(whole, gap=row(None, None, 0.0)), {'gap': 0.0, 'crease': 1.0}, False),
+             ('crease edge stray missing at 100% wobble coverage', missing_crease_edge, {'gap': 1.0, 'crease': 1.0}, False))
     for name, car, cover, want in cases:
         kept = {'gap': 0.9, 'crease': 0.1 if 'flattened' in name else 0.95}
-        _, fails = seamgate.verdict(car, cover, True, kept)
+        _, fails = seamgate.verdict(car, cover, True, kept, ref_car=whole)
         if (not fails) != want: bad.append(f'seamgate verdict, {name}: {"PASS" if not fails else "FAIL"} {fails}, want {"PASS" if want else "FAIL"}')
         else: print(f'  ok   seamgate verdict, {name}: {"PASS" if not fails else "FAIL " + "; ".join(fails)}')
     # Dark-paint grille & gap check (#976): on a black car (lum ~0.06), a black honeycomb grille (dense normal-edge cells < 50 cm2)

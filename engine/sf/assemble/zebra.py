@@ -179,10 +179,13 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     scene, tyre = scene_of(parts, wheels, lo, hi, MM, front)
     VW = views_of(lo, hi, front); per = {}
     for vname in views: per[vname] = shade(parts, scene, tyre, *rays(*VW[vname]))
+    # Borrowed glass mask (--glass-from): apply BEFORE dominant paint colour and paint mask so glass never votes as paint on dark cars.
+    if glass_from:
+        for vname, v in per.items(): v['G'] = v['valid'] & np.load(f'{glass_from}-{vname}.npz')['glass'].astype(bool)
     # dominant body colour over all views (non-glass, non-tyre hits)
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
-    paint_col = cols[key == mode].mean(0); has_glass = any(p['glass'] or p.get('mask') is not None for p in parts)
+    paint_col = cols[key == mode].mean(0); has_glass = bool(glass_from) or any(p['glass'] or p.get('mask') is not None for p in parts)
     res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
            'glass_source': 'from' if glass_from else ('pane' if any(p['glass'] for p in parts) else ('mask' if has_glass else 'heuristic')),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
@@ -202,8 +205,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
             crease[:H - sh[0], :W - sh[1]] |= c; crease[sh[0]:, sh[1]:] |= c
         lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
         paint = valid & ~v['G'] & ~v['T'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
-        if glass_from: glass = valid & np.load(f'{glass_from}-{vname}.npz')['glass'].astype(bool)
-        elif has_glass: glass = valid & v['G']
+        if has_glass: glass = valid & v['G']
         else:
             g0 = valid & ~v['T'] & (lum < 0.55) & ~paint & (chroma < 0.12) & (hgt > 0.5) & (np.abs((N * up).sum(-1)) < 0.9)
             lab, nl = ndimage.label(g0); area = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1)) * (mmpx ** 2) / 1e6
