@@ -1114,13 +1114,15 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
-    if (hasScope || ext?.reloading) adsZoom = false
-    const zoomStage: ZoomStage = hasScope
+    // Knocked down, nobody aims: the zoom and the optic end with the first-person view.
+    const downed = (me.figure?.down ?? 0) > 0.1
+    if (hasScope || ext?.reloading || downed) adsZoom = false
+    const zoomStage: ZoomStage = hasScope && !downed
       ? (ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage)
       : 0
     const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (adsZoom ? ADS_ZOOM_FACTOR : 1)
     const ads = hasScope ? zoomStage > 0 : adsZoom
-    me.scoped = Boolean(ads && me.on && !alive.riding && !me.feet?.frame && !((me.figure?.down ?? 0) > 0.1))
+    me.scoped = Boolean(ads && me.on && !alive.riding && !me.feet?.frame)
     let zoomBlend = getShooterZoomBlend()
     zoomBlend = reduce ? zoomFactor : zoomBlend + (zoomFactor - zoomBlend) * (1 - Math.exp(-dt / 0.035))
     if (Math.abs(zoomBlend - zoomFactor) < 1e-3) zoomBlend = zoomFactor
