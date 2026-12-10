@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -118,6 +118,24 @@ test('hymotion_colab.py enforces VRAM minimums, separates HF repo/variant, and r
   ].join('\n')
   const res = spawnSync('python3', ['-c', pyCheck], { encoding: 'utf8' })
   assert.equal(res.status, 0, res.stderr || res.stdout)
+})
+
+test('hymotion_colab.py writes the hips height once: a zero root offset, the full height in the channel', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-bvh-'))
+  const bvh = join(dir, 'still.bvh')
+  const py = [
+    'import importlib.util, pathlib, sys',
+    'spec = importlib.util.spec_from_file_location("h", sys.argv[1]); h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)',
+    'h.write_smpl_to_mixamo_bvh(pathlib.Path(sys.argv[2]), [[[0.0, 0.0, 0.0]] * 22], [[0.0, 0.0, 0.0]])',
+  ].join('\n')
+  const res = spawnSync('python3', ['-c', py, PY_SCRIPT, bvh], { encoding: 'utf8' })
+  assert.equal(res.status, 0, res.stderr)
+  const lines = readFileSync(bvh, 'utf8').trim().split('\n')
+  const rootOffset = lines.find((l) => l.trim().startsWith('OFFSET')).trim().split(/\s+/).slice(1).map(Number)
+  const [, height] = lines.at(-1).split(/\s+/).map(Number)
+  rmSync(dir, { recursive: true, force: true })
+  assert.deepEqual(rootOffset, [0, 0, 0])
+  assert.equal(height, 96)
 })
 
 test('CLI --dry-run runs cleanly without invoking colab', () => {

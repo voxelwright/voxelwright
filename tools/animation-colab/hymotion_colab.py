@@ -247,7 +247,9 @@ def axis_angle_to_rotmat(rx: float, ry: float, rz: float):
 def write_bvh_hierarchy(lines: list[str], joint: int, depth: int) -> None:
     indent = "  " * depth
     name = SMPL_TO_MIXAMO[joint]
-    ox, oy, oz = MIXAMO_TPOSE_OFFSETS_CM[joint]
+    # The root's offset is zero and its position channels are absolute: readers disagree on whether the channels add to
+    # the offset (three.js) or replace it (Blender), and with a zero offset both put the hips at the same height.
+    ox, oy, oz = (0.0, 0.0, 0.0) if depth == 0 else MIXAMO_TPOSE_OFFSETS_CM[joint]
     header = "ROOT" if depth == 0 else "JOINT"
     lines.append(f"{indent}{header} {name}")
     lines.append(f"{indent}{{")
@@ -332,8 +334,8 @@ def run_hymotion(args: argparse.Namespace) -> Path:
 
     ckpt_root = Path("/content/ckpts")
     ckpt_dir = ckpt_root / variant
-    if not ckpt_dir.exists() or not any(ckpt_dir.iterdir()):
-        snapshot_download(repo_id=hf_repo, allow_patterns=[f"{variant}/*"], local_dir=str(ckpt_root))
+    # Called every time: files already complete are not fetched again, and a download cut short is finished.
+    snapshot_download(repo_id=hf_repo, allow_patterns=[f"{variant}/*"], local_dir=str(ckpt_root))
 
     work_dir = Path("/content/hymotion_work")
     prompt_dir = work_dir / "prompts"
