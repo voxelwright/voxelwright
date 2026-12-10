@@ -2570,17 +2570,19 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     glassFrame.discard()
 
     // 3b. Adding a cut plane that owns all carved cells invalidates cached rim tags on the SAME revision and clears all rim bits.
+    const occWritesBeforePlane = texWrites.filter((w) => w.label === 'hero-r8uint').length
     const planeFrame = renderer.prepare(view, target, temporal, [{
       skin, worldMat,
       live: { kinds: capCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 },
       planes: [[1, 0, 0, -25 * 4]],
     }])
-    const planeOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
-    assert.ok(planeOccWrite && planeOccWrite !== occWrite, 'changing cut planes refreshes cached crater rim tags on the same revision')
+    const occWritesAfterPlane = texWrites.filter((w) => w.label === 'hero-r8uint')
+    assert.equal(occWritesAfterPlane.length, occWritesBeforePlane + 1, 'changing cut planes uploads a fresh occupancy texture on the same revision')
+    const planeOccWrite = occWritesAfterPlane.at(-1)
     assert.ok(planeOccWrite.bytes.every((b) => (b & 2) === 0), 'planar Cleave plane owning all carved cells clears all non-planar rim bits')
     planeFrame.discard()
 
-    // 3c. Non-planar structural carve opens engineBay sub-mesh visibility, while shattering glass alone keeps it hidden (#1146).
+    // 3c. Non-planar structural carve opens engineBay sub-mesh visibility, while shattering glass alone (including shifted rest-box origin) keeps it hidden (#1146).
     const { heroSubMeshInstances } = await import('../page/hero-vehicle.ts')
     const subPiece = (more) => ({
       cell: 1, rot: [0, 0, 0, 1], pos: [0, 0, 0], born: { com: [0, 0, 0], size: restSize },
@@ -2592,10 +2594,51 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     assert.equal(heroSubMeshInstances(subPiece({}), [0, 0, 0]).length, 0, 'intact hood keeps engineBay sub-mesh hidden')
     assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 } }), [0, 0, 0]).length, 0,
       'shattering glass alone never exposes engineBay sub-mesh while body panels stay intact (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({
+      original: { kinds: glassBaseline, size: coarseSize, origin: [-1, 0, 0] },
+      live: { kinds: shattered, size: coarseSize, origin: [-1, 0, 0], scale: 0.25, revision: 1 },
+    }), [0, 0, 0]).length, 0,
+      'shattering glass alone with a shifted heroRestBox.low origin still keeps engineBay hidden (#1146)')
     assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 1,
       'non-planar structural carve exposes engineBay sub-mesh behind carved holes (#1146)')
     assert.equal(heroSubMeshInstances(subPiece({ ejected: true, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 0,
       'ejected plane-less carved debris chunk still carries zero sub-meshes')
+
+    // 3d. A small triangle below maxSubEdge whose 3 vertices are all covered still emits a 3D collar (even with backWall=false)
+    // when an edge clips across a removed cell corner (#1146).
+    const clipPacked = packHeroMesh({
+      vertices: Float32Array.of(
+        0.9, 1.2, 0.5, 0, 0, -1, 0, 0,
+        1.2, 0.9, 0.5, 0, 0, -1, 1, 0,
+        0.9, 0.9, 0.5, 0, 0, -1, 0, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const clipBuf = clipPacked.buffer.slice(clipPacked.byteOffset, clipPacked.byteOffset + clipPacked.byteLength)
+    const clipSha = createHash('sha256').update(new Uint8Array(clipBuf)).digest('hex')
+    const clipRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => clipBuf }), 'rgba16float')
+    const clipSize = [2, 2, 2]
+    const clipBase = new Uint16Array(8).fill(12)
+    const clipSkin = await clipRenderer.loadSkin('corner-clip', 1, {
+      descriptor: { version: 1, url: '/clip.hms', sha256: clipSha, byteLength: clipBuf.byteLength },
+      baseline: { size: clipSize, kinds: clipBase, restSize: clipSize, per: 1, origin: [0, 0, 0] },
+    })
+    const clipLive = clipBase.slice()
+    // Remove cell (1, 1, 0) and (1, 1, 1); triangle edge (0.9,1.2) -> (1.2,0.9) crosses (1.05,1.05) inside (1,1,0).
+    clipLive[(1 * 2 + 0) * 2 + 1] = 0
+    clipLive[(1 * 2 + 1) * 2 + 1] = 0
+    const clipFrame = clipRenderer.prepare(view, target, temporal, [{
+      skin: clipSkin, worldMat, live: { kinds: clipLive, size: clipSize, origin: [0, 0, 0], scale: 1, revision: 1 },
+    }])
+    clipFrame.recordOpaque(pass)
+    assert.ok(clipFrame.drawn.carvedCalls >= 2 && clipFrame.drawn.triangles > 1,
+      'small corner-clipping triangle emits 3D collar cap even when all three vertices are covered and backWall is false')
+    clipFrame.discard()
+    clipSkin.release()
+    clipRenderer.destroy()
 
     // 4. Ejected opaqueGlass skins skip the backface-culled merged solid pipeline so inner faces stay visible.
     const ejectedSkin = await renderer.loadSkin('coarse-car-ejected', 1, {

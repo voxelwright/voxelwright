@@ -286,6 +286,8 @@ export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x
 export interface HeroOwnership {
   readonly size: V3
   readonly kinds: Uint16Array
+  /** Origin of `kinds` in the same rest-box coarse/fine frame as `hero.live.origin` (defaults to `[0, 0, 0]`). */
+  readonly origin?: V3
   readonly exteriorAir?: Uint8Array
   readonly cabinSill?: number
   readonly mechanical: (x: number, y: number, z: number) => boolean
@@ -759,7 +761,8 @@ function heroHasStructuralCarve(hero: WornHero): boolean {
   } else {
     const [ow, oh, od] = orig.size
     const [lw, lh, ld] = live.size
-    const [ox, oy, oz] = live.origin
+    const [oox, ooy, ooz] = orig.origin ?? [0, 0, 0]
+    const ox = live.origin[0] - oox, oy = live.origin[1] - ooy, oz = live.origin[2] - ooz
     if (ow === lw && oh === lh && od === ld && ox === 0 && oy === 0 && oz === 0) {
       for (let i = 0; i < origKinds.length; i++) {
         const k = origKinds[i]

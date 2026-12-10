@@ -647,6 +647,26 @@ fn litCarveStatus(in: LitV) -> u32 {
   return LitVelOut(vec4f(litShade(in, front, status), 1.0), litMotion(in));
 }
 
+fn litCarvedRimAlbedo(in: LitV, baseCol: vec3f, rimStatus: u32, isGlass: bool) -> vec3f {
+  if ((rimStatus & 2u) == 0u || isGlass) { return baseCol; }
+  let restN = normalize((vec4f(in.worldNormal, 0.0) * carWorld(in.instIdx)).xyz);
+  let rim = litOccRimDist(in.restPos, restN, in.instIdx, rimStatus);
+  let dRaw = rim.w;
+  if (dRaw >= 0.995) { return baseCol; }
+  let nCoarse = deformNoise(in.restPos * 0.72);
+  let nFine = deformNoise(in.restPos * 2.15 + vec3f(7.3, 3.1, 11.7));
+  let ripNoise = ((nCoarse - 0.5) * 0.16 + (nFine - 0.5) * 0.08) * smoothstep(0.96, 0.15, dRaw);
+  let d = max(dRaw + ripNoise, 0.0);
+  let lipW = 1.0 - smoothstep(0.05, 0.20, d);
+  let charW = (1.0 - smoothstep(0.24, 0.74, d)) * (0.84 + 0.16 * nCoarse);
+  let haloW = (1.0 - smoothstep(0.45, 0.98, d)) * (0.55 + 0.45 * nCoarse);
+  let soot = mix(vec3f(0.032, 0.034, 0.038), vec3f(0.115, 0.120, 0.130), nCoarse * 0.65 + nFine * 0.35);
+  let lipCol = mix(vec3f(0.30, 0.32, 0.35), vec3f(0.50, 0.53, 0.57), nFine);
+  var col = mix(baseCol, soot, clamp(charW + haloW * 0.32, 0.0, 1.0));
+  col = mix(col, lipCol, lipW);
+  return col;
+}
+
 @fragment fn fs_aux(in: LitV) -> @location(0) vec4f {
   let albedo = litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv));
   return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
@@ -655,7 +675,9 @@ fn litCarveStatus(in: LitV) -> u32 {
 @fragment fn fs_aux_carved(in: LitV) -> @location(0) vec4f {
   let status = litCarveStatus(in);
   if (status == 0u) { discard; }
-  let albedo = litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv));
+  let mask = litMask(in.uv);
+  let baseAlbedo = litBaseAlbedo(in, mask, litMaterial(in.uv));
+  let albedo = litCarvedRimAlbedo(in, baseAlbedo, status, mask.r >= 0.5);
   return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `

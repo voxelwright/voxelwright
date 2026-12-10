@@ -501,7 +501,12 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
                       }
                     }
                   }
-                  if (diagMask !== 0) bytes[idx] = 3 | (diagMask << 2)
+                  if (diagMask !== 0) {
+                    // Clear ambiguous opposite-sign masks (e.g. opposite carved corners on a sparse shell) so the decoder
+                    // never combines signs from distinct diagonal neighbors into an uncarved corner.
+                    if ((diagMask & 3) === 3 || (diagMask & 12) === 12 || (diagMask & 48) === 48) diagMask = 0
+                    bytes[idx] = 3 | (diagMask << 2)
+                  }
                 }
               }
             }

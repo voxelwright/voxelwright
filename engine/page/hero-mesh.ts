@@ -4116,7 +4116,42 @@ function makeCarveCaps(
     if (finCount < 2) return
     const pts: SubV[] = []
     if (finCount === 3) {
-      if ((ds[0] >= 0 && ds[1] >= 0 && ds[2] >= 0) || (ds[0] < 0 && ds[1] < 0 && ds[2] < 0)) return
+      if (ds[0] < 0 && ds[1] < 0 && ds[2] < 0) return
+      if (ds[0] >= 0 && ds[1] >= 0 && ds[2] >= 0) {
+        // A small triangle below maxSubEdge can still clip a corner of a removed cell between two covered vertices.
+        // Check midpoints of cross-cell edges before rejecting an all-covered leaf.
+        if (depthLeft > 0) {
+          const sameCell = (u: SubV, w: SubV) =>
+            Math.floor(u.s[0] * occScale - ox) === Math.floor(w.s[0] * occScale - ox)
+            && Math.floor(u.s[1] * occScale - oy) === Math.floor(w.s[1] * occScale - oy)
+            && Math.floor(u.s[2] * occScale - oz) === Math.floor(w.s[2] * occScale - oz)
+          if (!sameCell(a, b)) {
+            const m = lerpSubV(a, b, 0.5)
+            const dm = scalarAt(m)
+            if (Number.isFinite(dm) && dm < 0) {
+              processTri(a, m, c, depthLeft - 1); processTri(m, b, c, depthLeft - 1)
+              return
+            }
+          }
+          if (!sameCell(b, c)) {
+            const m = lerpSubV(b, c, 0.5)
+            const dm = scalarAt(m)
+            if (Number.isFinite(dm) && dm < 0) {
+              processTri(a, b, m, depthLeft - 1); processTri(a, m, c, depthLeft - 1)
+              return
+            }
+          }
+          if (!sameCell(c, a)) {
+            const m = lerpSubV(c, a, 0.5)
+            const dm = scalarAt(m)
+            if (Number.isFinite(dm) && dm < 0) {
+              processTri(a, b, m, depthLeft - 1); processTri(m, b, c, depthLeft - 1)
+              return
+            }
+          }
+        }
+        return
+      }
       for (let j = 0; j < 3; j++) {
         const k = (j + 1) % 3
         if ((ds[j] < 0) === (ds[k] < 0)) continue
@@ -5016,6 +5051,7 @@ interface SkinState {
     readonly carveBox: readonly [number, number, number, number, number, number] | null
   }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
+  capPrefs?: { readonly thick: number; readonly backWall: boolean }
   /** Cached per-slot `objectGroup` keyed by `slot.instances` buffer + bound views to avoid per-frame `createBindGroup`. */
   objGroups?: WeakMap<GPUBuffer, { occ: GPUTextureView; heat: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>
 }
@@ -5087,6 +5123,8 @@ export interface HeroShadowCaster {
   readonly ejected?: boolean
   readonly planes?: readonly HeroPlane[]
   readonly live?: HeroCrop
+  readonly sheetThickness?: number
+  readonly hasEngineBay?: boolean
 }
 
 export interface HeroShadowStats {
@@ -5296,7 +5334,12 @@ function buildCarvedOccupancy(
             }
           }
         }
-        if (diagMask !== 0) out[row + x] = 3 | (diagMask << 2)
+        if (diagMask !== 0) {
+          // If removed diagonals sit on opposite sides of any axis, clear diagMask to 0 (tag 3) so the decoder never
+          // combines opposite signs from different diagonal neighbors into a phantom uncarved corner.
+          if ((diagMask & 3) === 3 || (diagMask & 12) === 12 || (diagMask & 48) === 48) diagMask = 0
+          out[row + x] = 3 | (diagMask << 2)
+        }
       }
     }
   }
@@ -6250,6 +6293,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           const parts = packLivery(partMask, instance.livery, instance.liveryOn)
           const thick = capThickness(instance.sheetThickness)
           const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay))
+          state.capPrefs = { thick, backWall }
           ensureSkinCap(state, asset, allPlanes, live, occScaleVal, parts[0], thick, backWall)
 
           const offset = j*stride
@@ -6703,8 +6747,12 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         if (occupancy) shadowRetained.push(occupancy.gpu.retain())
         if (crash?.gpu) shadowRetained.push(crash.gpu.retain())
         const carved = Boolean(occupancy || planeCount > 0)
-        const shadowCapHeld = carved
-          ? ensureSkinCap(state, asset, allPlanes, live, occScaleVal, partMask, capThickness(undefined), asset.gridPer > 1 || (!!caster.ejected && asset.mesh.hasEngineBay))
+        const shadowThick = caster.sheetThickness !== undefined ? capThickness(caster.sheetThickness) : (state.capPrefs?.thick ?? capThickness(undefined))
+        const shadowBackWall = caster.hasEngineBay !== undefined
+          ? (asset.gridPer > 1 || (!!caster.ejected && caster.hasEngineBay))
+          : (state.capPrefs?.backWall ?? (asset.gridPer > 1 || (!!caster.ejected && asset.mesh.hasEngineBay)))
+        const shadowCapHeld = carved && shadowThick > 0
+          ? ensureSkinCap(state, asset, allPlanes, live, occScaleVal, partMask, shadowThick, shadowBackWall)
           : null
         if (shadowCapHeld) shadowRetained.push(shadowCapHeld.retain())
         shadowDraws.push({ asset, objGroup, offset, carved, cap: shadowCapHeld?.value ?? null, mask })

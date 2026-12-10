@@ -1462,6 +1462,7 @@ export function living(o: {
         const [root, ...subRoots] = loaded
         const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
         // Compute outsideAir lazily only if a voxel fallback / carve actually inspects heroFaceCovered (#929).
+        const origShift = orig.coarseHero ? fineShiftOf(orig, thing.id) : null
         orig.hero = {
           root,
           subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })),
@@ -1470,6 +1471,7 @@ export function living(o: {
           original: {
             kinds: orig.kinds,
             size: orig.coarseHero ? orig.coarseSize : orig.size,
+            ...(origShift ? { origin: [-origShift[0], -origShift[1], -origShift[2]] as const } : {}),
             mechanical,
             get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.coarseHero ? orig.coarseSize : orig.size)) },
             cabinSill,

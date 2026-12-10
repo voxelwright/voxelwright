@@ -700,8 +700,9 @@
     "engine/page/crash-field.ts": "lines:^export const (CRASH_IMPACT_FLOATS|CRASH_RIG_OUT_FLOATS|CRASH_MODES|CRASH_MAX_IMPACTS)|^export class VehicleDeformation|^recordImpact\\(|^repairVehicle\\(|^export function (buildCrashField|crashPointCpu|showCrashGrid|hideCrashGrid|crashGridShown|crashGridActiveBounds|crashSupportBox)",
     "engine/page/puffs.ts": "lines:^export function engineVent\\(",
     "engine/page/pieces.ts": "lines:^const pieceCrashFor =|pieceCrashBend\\(|@binding\\(4\\) var crashGrid",
-    "engine/page/husk-street.ts": "lines:^const crashEntryFor =",
-    "engine/page/oracle-glb.ts": "lines:^fn carCrashBend\\(|^fn carCrashDetail\\(",
+    "engine/page/husk-street.ts": "lines:^const (crashEntryFor|occEntryFor) =",
+    "engine/page/husk-view.ts": "lines:^fn (litOccRimAt|litOccRimDist|litOccStatus)\\(",
+    "engine/page/oracle-glb.ts": "lines:^fn (carCrashBend|carCrashDetail|litCarvedRimAlbedo)\\(|^@fragment fn fs_aux_carved\\(",
     "engine/page/living.ts": "lines:^const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =|^repair\\(thing\\)",
     "engine/page/build-tools.ts": "lines:^export (const (SHAPES|SIZES)|function (stampRuns|rakeRuns|snapPlacement)|class EditUndoStack|type SnapMode)|^constructor\\(depth",
     "engine/page/wand.ts": "lines:^buildPreview\\?:",
@@ -717,7 +718,8 @@
     "engine/page/play-clock.ts": "file",
     "engine/page/person.ts": "lines:playClock\\.",
     "engine/page/main/frame-loop.ts": "lines:^const MENU_MODES =|^const isMenuPaused =|playClock\\.hold\\(",
-    "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove|heroWindscreenFrit)|HERO_LAYER_ID\\.GLASS|forwardN <= 0\\.12|return \\{ yFoot, yHeader|^export const HERO_INSTANCE_BYTES =|let wsMask =",
+    "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove|heroWindscreenFrit)|^function (buildCarvedOccupancy|makeCarveCaps)\\(|^fn (carvedRimDist|applyCarvedRim)\\(|HERO_LAYER_ID\\.GLASS|forwardN <= 0\\.12|return \\{ yFoot, yHeader|^export const HERO_INSTANCE_BYTES =|let wsMask =",
+    "engine/page/hero-vehicle.ts": "lines:^function heroHasStructuralCarve\\(|^export function heroSubMeshInstances\\(",
     "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function (selectWheelLod|buildWheelMeshIndexed|wheelCrashBend)|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\("
   },
   "guide/engine-plugins.md": {
