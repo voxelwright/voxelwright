@@ -611,7 +611,7 @@
     ]
   },
   "guide/deploy.md": {
-    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate",
+    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate|FEEDBACK_DB",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
     "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
     "engine/page/recorder.ts": "lines:const permanent = res.status|addEventListener\\('online'",
@@ -622,7 +622,7 @@
     "deploy/make-icons.mjs": "lines:^const (globe|bold|skyline) =",
     "deploy/ship.mjs": "lines:const known =|steps.push|fetch\\('https",
     "deploy/data.mjs": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
-    "deploy/publish.sh": "lines:pages=|rollback|grep -qi",
+    "deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
     ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.mjs",
     "deploy/zahynailo-realm-rule-a.json": [
