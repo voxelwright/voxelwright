@@ -6754,6 +6754,10 @@ struct OwnedColumn {
     ground: Kind,
     kerb: i32,
     curb: Option<CurbCarve>,
+    /// In cells of 20 cm and more, a street's (road's or pavement's) true top at the column's middle, in 10 cm cells,
+    /// and how it rises a 10 cm cell along x and along z: the plane its top cell is graded to (`coarse_grade_rows`,
+    /// #1114). None elsewhere and at 10 cm (`road_top4`).
+    graded: Option<[f32; 3]>,
     what: OwnedWhat,
     fixtures: Vec<FixtureSpan>,
     heroes: [Option<(Hero, f32, f32)>; 2],
@@ -6941,7 +6945,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let picked = pack_indices.iter().copied().find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
         .or_else(|| pack_indices.iter().copied().find(|&pi| packs[pi].holds(x, z)));
     let Some(pi) = picked else {
-        return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
+        return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, graded: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
     };
     let p = &packs[pi];
     let tread = tread_ground(&heroes[..hero_n as usize]);
@@ -7086,6 +7090,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     };
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
+    // Coarse cells snap a street's top to whole cells of 20, 40 or 80 cm: a graded street is drawn as terraces from 51 m
+    // (#1114). Its top cell is graded instead, as `road_top4` grades a 10 cm one.
+    let graded = (size > 1 && size <= GRADED_MOST && tread.is_none() && matches!(class & 7, ROAD | PAVEMENT) && !p.steps(x, z, class)
+        && !bridges.has_deck() && matches!(what, OwnedWhat::Open)).then(|| {
+        let h = size / 2;
+        let (gx, gz) = ((p.ground_height(x + h, z) - p.ground_height(x - h, z)) / size as f32, (p.ground_height(x, z + h) - p.ground_height(x, z - h)) / size as f32);
+        // The bare earth's own slope across a cell, so a step of lidar in it is no plane: a street is never steeper than 40%.
+        let (gx, gz) = (gx.clamp(-0.4, 0.4), gz.clamp(-0.4, 0.4));
+        [ground_height + 1.0, gx, gz]
+    });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
         let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
@@ -7105,7 +7119,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
-    OwnedColumn { g, road_top4, ground, kerb, curb, fixtures, what, heroes, hero_n, bridges }
+    OwnedColumn { g, road_top4, ground, kerb, curb, graded, fixtures, what, heroes, hero_n, bridges }
 }
 
 /// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
@@ -9896,6 +9910,72 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
     }
 }
 
+/// The coarsest cells whose street tops are graded (`coarse_grade_rows`): 20 cm, drawn from 51 m, where a terrace a
+/// cell high is four pixels. At 40 and 80 cm it takes the street check's risers from 206 and 104 a km to 11 and 9, but
+/// triples a street sector's tree (32 to 97 KiB): those wait on a measure of the GPU pool and frame on a phone (#1114).
+const GRADED_MOST: i32 = 2;
+
+/// In cells of `size` (20 to 80 cm), grade a street's top cell to its true top (`graded`: the top at the column's
+/// middle and its rise along x and z), each quarter of it each way to its own height in quarters of the cell (5 to
+/// 20 cm), as `grade_rows` does a 10 cm column: a coarse cell is what its middle is, so a graded street's top snaps to
+/// whole cells and is drawn as terraces a cell high (#1114). The cells at and round its true top are filled from the
+/// ground's kind or carved to air, only where they are that ground or air: never into a trunk, a step or a landmark.
+/// `cx`, `cz` count the sector's cells; the rows are in eighths of them (`sector_fine_runs`, shift 3).
+fn coarse_grade_rows(c: &Column, graded: [f32; 3], x: i32, z: i32, size: i32, cx: i32, cz: i32, low_y: i32, rows: &mut Vec<Run>) {
+    for slot in 0..c.hero_n as usize {
+        if let Some((h, u, w)) = c.heroes[slot] {
+            if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, size as f32 * 0.1).is_some() {
+                return;
+            }
+        }
+    }
+    let [mid, gx, gz] = graded;
+    let top = (mid / size as f32).floor() as i32;
+    let kinds = [top - 2, top - 1, top, top + 1, top + 2].map(|y| kind_at(c, x, y * size, z, size));
+    // A graded top is the ground's: the ground under it and air over it, as the coarse cells have it.
+    if kinds[0] != c.ground || kinds[4] != 0 {
+        return;
+    }
+    // Each sub-column's true top, in eighths of a cell, from the plane through the column's middle: in quarters of the
+    // cell each way and in height, so the tree keeps each block at 4 a side (3 words, not 17: tree.rs `encode_fine`).
+    let mut t8 = [[0i32; 8]; 8];
+    let step = size as f32 / 8.0;
+    for (sz, row) in t8.iter_mut().enumerate() {
+        for (sx, t) in row.iter_mut().enumerate() {
+            let (dx, dz) = (((sx & !1) as f32 - 3.0) * step, ((sz & !1) as f32 - 3.0) * step);
+            *t = 2 * ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
+        }
+    }
+    for (n, y) in (top - 1..=top + 1).enumerate() {
+        let had = kinds[n + 1];
+        if had != 0 && had != c.ground || y < low_y || y >= low_y + SIDE as i32 {
+            continue;
+        }
+        if c.fixtures.iter().any(|f| f.low < (y + 1) * size && y * size <= f.high) {
+            continue;
+        }
+        // What changes: ground over a sub-column's top is carved to air; air under it is filled with the ground.
+        let (kind, change) = if had == c.ground { (0, true) } else { (c.ground, false) };
+        for sy in 0..8 {
+            for sz in 0..8 {
+                let mut sx = 0;
+                while sx < 8 {
+                    let flips = |sx: usize| ((t8[sz][sx] - y * 8 <= sy) == change);
+                    if !flips(sx) {
+                        sx += 1;
+                        continue;
+                    }
+                    let start = sx;
+                    while sx < 8 && flips(sx) {
+                        sx += 1;
+                    }
+                    rows.push(Run { x0: cx * 8 + start as i32, x1: cx * 8 + sx as i32, y: y * 8 + sy as i32, z: cz * 8 + sz as i32, kind });
+                }
+            }
+        }
+    }
+}
+
 /// Carve a kerb-straddling 10 cm column at 1.25 cm (8x8x8, shift 3) so diagonal block edges and rounded corners
 /// run straight and smooth instead of 10 cm staircases (#150). Returns true when fine runs were emitted.
 fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
@@ -10021,6 +10101,8 @@ pub fn make(s: &mut Scratch) {
     let low_y = s.low[1] << k;
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let fine_cables = s.finer && s.fine_detail && k <= 2;
+    let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
+    let mut graded_rows = Vec::new();
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
     let skip_cables = fine_cables || k > 0;
 
@@ -10103,6 +10185,12 @@ pub fn make(s: &mut Scratch) {
                             tunnel_rail_rows(x, z, s.low[1], &mut curbs);
                         }
                     }
+                    if graded_lod {
+                        if let Some(graded) = oc.graded {
+                            let c = oc.as_column(packs);
+                            coarse_grade_rows(&c, graded, x, z, size, s.low[0] + cx, s.low[2] + cz, s.low[1], &mut graded_rows);
+                        }
+                    }
                     if fine_cables && has_fixtures {
                         for fixture in &oc.fixtures {
                             if fixture.rod[6] <= 3 {
@@ -10173,6 +10261,7 @@ pub fn make(s: &mut Scratch) {
     if !road.is_empty() { s.fine_runs(&road, 2); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
+    if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 3); }
 }
 
 #[cfg(test)]
@@ -10391,6 +10480,54 @@ mod tests {
             assert_eq!((material(sector), (sector >> 8) as u8), (ASPHALT, grey), "the sector's road at x {x}");
         }
         clear();
+    }
+
+    #[test]
+    fn a_graded_road_is_no_terrace_in_cells_of_20_cm() {
+        // The pack's road (z under 100) climbs 20% along x. In cells of 20 cm a coarse cell is what its middle is, so
+        // the road's top snapped to whole cells and was drawn as terraces 20 cm high every metre (#1114): its top cell
+        // is now graded, a quarter of the cell (5 cm) at a time, to the ground's plane.
+        with_pack(|| {
+            let mut s = Scratch::new();
+            s.finer = true;
+            s.start(2, 1, 0, 1);
+            make(&mut s);
+            // The drawn top of a sub-column (in eighths of a 20 cm cell from the world's floor), finer cells included.
+            let top8 = |cx: usize, cz: usize, sx: usize, sz: usize| -> i32 {
+                for y in (0..SIDE).rev() {
+                    let n = at(cx, y, cz);
+                    let cell = s.cells[n];
+                    if cell == 0 {
+                        continue;
+                    }
+                    let Some(&b) = s.fine_of.get(&(n as u32)).filter(|_| cell & crate::kinds::FINE != 0) else {
+                        return (64 + y as i32) * 8 + 8;
+                    };
+                    for sy in (0..8).rev() {
+                        if s.fine[b as usize][sx + 8 * sz + 64 * sy] != 0 {
+                            return (64 + y as i32) * 8 + sy as i32 + 1;
+                        }
+                    }
+                }
+                panic!("air at column {cx}");
+            };
+            let mut worst = 0;
+            let mut prev = None;
+            for cx in 4..60 {
+                for sx in 0..8 {
+                    let t = top8(cx, 25, sx, 4);
+                    let x = (256 + cx * 2) as f32 + (sx as f32 + 0.5) / 4.0;
+                    let truth = (100.0 + x * 0.2 + 1.0) * 4.0; // eighths of 20 cm are quarters of 10 cm
+                    assert!((t as f32 - truth).abs() <= 3.0, "the drawn top at x {x} is {t} eighths, the ground's {truth}");
+                    if let Some(p) = prev {
+                        worst = worst.max(t - p);
+                    }
+                    prev = Some(t);
+                }
+            }
+            println!("the largest step along the road: {worst} eighths of 20 cm");
+            assert!(worst <= 2, "a step of {worst} eighths (2.5 cm each) across a graded road in cells of 20 cm");
+        });
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // City streets as a driver sees them up close: clean kerbs, even asphalt, smooth slopes and true widths (#1114).
 //
-//   node sf/check-streets.mjs [--dist dist-sf] [--every 24] [--box x0,z0,x1,z1] [--json report.json] [--only a,b,c,d] [--strict-slopes]
+//   node sf/check-streets.mjs [--dist dist-sf] [--every 24] [--box x0,z0,x1,z1] [--json report.json] [--only a,b,c,d,e]
+//                             [--levels 0,1,2,3] [--core page/core.wasm] [--strict-slopes]
 //
 // It reads a built San Francisco folder through this checkout's core (`npm run core`), as sf/check-carriageway.mjs
 // does, over a fixed citywide sample of level-0 tiles: every `--every`th tile (sorted by key) that holds a ground
@@ -30,7 +31,11 @@
 //     streets (a cell's quantising and a kerb's fine carve are a few centimetres; a lane's width off is a metre);
 //     the surveyed-vs-lanes share is reported, not failed (OSM's lane counts are guesses on many streets).
 //
-// Exit 1 when (a), (b) or (d) is over its bound, or (c) with `--strict-slopes`. `--only` limits it to some of the measures.
+// (e) Levels of detail, asked for with `--only e` (a sector is made for each sample, so it takes a minute a level): what
+//     the page draws at 10, 20, 40 and 80 cm (`--levels`), read back from `make_sector`, for risers on graded lanes.
+//     See its own note below. `--core` reads another build of the core (for a before and after).
+//
+// Exit 1 when (a), (b), (d) or (e) is over its bound, or (c) with `--strict-slopes`. `--only` limits it to some of the measures.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -101,7 +106,7 @@ for (const [n, [a, b]] of kerbSegs.entries())
       (kerbBuckets.get(i * 100003 + j) ?? kerbBuckets.set(i * 100003 + j, []).get(i * 100003 + j)).push(n)
 
 // ── The core, holding what every core of the page holds, and the tiles as asked for (as check-carriageway.mjs).
-const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports
+const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(resolve(here, arg('core', 'page/core.wasm')))))).exports
 if (!api.surface4_at) throw Error('page/core.wasm has no surface4_at: npm run core')
 const give = (bytes, call, what) => {
   const at = api.bay_room(bytes.length)
@@ -242,6 +247,104 @@ if (only.has('b') || only.has('c')) {
     report.slopes = { km, risers, perKm }
     console.log(`(c) slopes: ${km.toFixed(2)} km of graded lane read every 10 cm; ${risers} risers of 10 cm or more (${perKm.toFixed(1)} a km, bound ${BOUND.risersPerKm}) ${fail ? (process.argv.includes('--strict-slopes') ? 'FAIL' : 'over (listed; --strict-slopes fails it)') : 'pass'}`)
     for (const w of worstC.sort((p, q) => q.n - p.n).slice(0, 6)) console.log(`    ${w.n} on ${w.name ?? 'unnamed'} (${(w.grade * 100).toFixed(0)}%) at [${w.at}]`)
+  }
+}
+
+// ── (e) What each level of detail draws: the measures above read the finest column (`surface4_at`); the page draws
+// cells of 20, 40 and 80 cm from 51, 102 and 205 m (a box of 16 sectors of 64 cells round the eye, each level twice
+// the last). Along the same graded lanes, every 10 cm, the top a sector of each level draws (`make_sector`, read
+// back by `sector_top8` at the sub-column there, its finer cells included), and the same riser as (c): 10 cm or more
+// between neighbouring 10 cm columns, which a graded road never is. Bound: as (c), under one riser a km, per level.
+const LEVELS = (arg('levels', '0,1,2,3')).split(',').map(Number)
+if (only.has('e')) {
+  if (!api.sector_top8) throw Error('page/core.wasm has no sector_top8: npm run core')
+  api.fine_cells(1)
+  const lanesOf = []
+  for (const s of streets) {
+    const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1])
+    const skip = s.lanes * 17.5 + 50
+    if (len < 2 * skip + 50) continue
+    const rise = Math.abs(surf(s.b[0] - (s.b[0] - s.a[0]) / len * skip, s.b[1] - (s.b[1] - s.a[1]) / len * skip) - surf(s.a[0] + (s.b[0] - s.a[0]) / len * skip, s.a[1] + (s.b[1] - s.a[1]) / len * skip)) / 4 / (len - 2 * skip)
+    if (rise < 0.03 || !Number.isFinite(rise)) continue
+    const [tx, tz] = [(s.b[0] - s.a[0]) / len, (s.b[1] - s.a[1]) / len]
+    for (let k = 0; k < s.lanes; k++) {
+      const off = (-s.lanes / 2 + k + 0.5) * 35
+      const pts = []
+      for (let d = skip; d <= len - skip; d += 1) pts.push([s.a[0] + tx * d - tz * off, s.a[1] + tz * d + tx * off])
+      lanesOf.push({ s, rise, pts })
+    }
+  }
+  report.levels = {}
+  for (const lod of LEVELS) {
+    const size = 1 << lod, span = 64 << lod
+    // Every sample's sector, by its finest top; samples grouped by sector so each is made once.
+    const bySector = new Map()
+    const heights = lanesOf.map((l) => new Float64Array(l.pts.length).fill(NaN))
+    lanesOf.forEach((l, li) => l.pts.forEach(([x, z], pi) => {
+      const t = top(x, z)
+      if (!isAsphalt(t)) return
+      const y = surf(x, z) / 4 / size
+      const key = `${Math.floor(x / span)},${Math.floor(y / 64)},${Math.floor(z / span)}`
+      ;(bySector.get(key) ?? bySector.set(key, []).get(key)).push([li, pi])
+    }))
+    let made = 0, words = 0
+    // Read up to two cells over the finest surface, so a crown or a wire over the lane is not its top.
+    const read = (sx, sy, sz, x, z) => {
+      const cx = Math.floor(x / size) - sx * 64, cz = Math.floor(z / size) - sz * 64
+      const sub = Math.floor(((x / size) % 1) * 8) + 8 * Math.floor(((z / size) % 1) * 8)
+      const below = Math.max(0, Math.min(64, Math.floor(surf(x, z) / 4 / size) + 2 - sy * 64))
+      const w = api.sector_top8(cx, cz, sub, below)
+      return w ? { y: (sy * 64 * 8 + (w >>> 16) - 1) * size / 8, kind: w & 0xffff } : null
+    }
+    for (const [key, list] of bySector) {
+      const [sx, sy0, sz] = key.split(',').map(Number)
+      for (const [cx, cz] of [[0, 0], [1, 0], [0, 1], [1, 1]]) loaded(sx * span + cx * (span - 1), sz * span + cz * (span - 1))
+      // Down where the sector is all air at a sample, up where its top meets the sector's ceiling.
+      let pending = list, sy = sy0, dir = 0
+      while (pending.length && Math.abs(sy - sy0) <= 1) {
+        words += api.make_sector(sx, sy, sz, lod)
+        made++
+        const down = [], up = []
+        for (const [li, pi] of pending) {
+          const [x, z] = lanesOf[li].pts[pi]
+          const r = read(sx, sy, sz, x, z)
+          if (!r) down.push([li, pi])
+          else if (r.y >= (sy + 1) * 64 * size - 1e-6) up.push([li, pi])
+          else heights[li][pi] = r.y
+        }
+        if (dir === 0) { if (down.length && up.length) up.forEach(([li, pi]) => { heights[li][pi] = (sy + 1) * 64 * size }) }
+        if (dir <= 0 && down.length) { pending = down; dir = -1; sy-- }
+        else if (dir >= 0 && up.length) { pending = up; dir = 1; sy++ }
+        else break
+      }
+    }
+    // A riser is an edge the road does not have: the drawn top changes between neighbouring 10 cm columns by more
+    // than the true top does (`surface4_at`), by more than a cell (10 cm, as (c)) at level 0, and from level 1 by more than a pixel at
+    // the level's nearest distance (51 m, then twice as far each level) on a 1080-line, 60-degree view: 0.97 mrad,
+    // 5, 10 and 20 cm. A step under a pixel is not seen as an edge; the 20 cm terraces of level 1 are four pixels.
+    // The true top is known to a quarter cell (`surface4_at`), so from level 1 a step must pass the pixel by that too.
+    const edge = lod === 0 ? 1 : (51.2 * 2 ** (lod - 1) * (Math.PI / 3 / 1080)) * 10 + 0.25
+    let cells = 0, risers = 0
+    const worst = new Map()
+    lanesOf.forEach((l, li) => {
+      const h = heights[li]
+      const t = l.pts.map(([x, z]) => surf(x, z) / 4)
+      for (let i = 1; i < h.length; i++) {
+        if (!Number.isFinite(h[i]) || !Number.isFinite(h[i - 1])) continue
+        cells++
+        if (Math.abs((h[i] - h[i - 1]) - (t[i] - t[i - 1])) > edge + 1e-6) {
+          risers++
+          const name = `${l.s.name ?? 'unnamed'} (${(l.rise * 100).toFixed(0)}%) at [${l.s.a.map(Math.round)}]`
+          worst.set(name, (worst.get(name) ?? 0) + 1)
+        }
+      }
+    })
+    const km = cells / 10000, perKm = km ? risers / km : 0
+    const fail = perKm > BOUND.risersPerKm
+    failed ||= fail
+    report.levels[lod] = { km, risers, perKm, edge: edge / 10, sectors: made, words }
+    console.log(`(e) level ${lod} (${size * 10} cm cells): ${km.toFixed(2)} km of graded lane as drawn, every 10 cm; ${risers} risers over ${(edge * 10).toFixed(1)} cm past the true grade (${perKm.toFixed(1)} a km, bound ${BOUND.risersPerKm}) ${fail ? 'FAIL' : 'pass'} (${made} sectors, ${(words * 4 / made / 1024).toFixed(1)} KiB a sector)`)
+    for (const [n, c] of [...worst].sort((p, q) => q[1] - p[1]).slice(0, 4)) console.log(`    ${c} on ${n}`)
   }
 }
 
