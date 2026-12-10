@@ -247,6 +247,7 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
     const rimTop = modeH + Math.max(9, rim)
     let maxStray = 0
     const edgeHeights = []
+    let edgeCells = 0 // outline cells sampled, whatever height they turned out to be
     let checkedEdges = 0
     for (let ei = 0; ei < b.ringEnd; ei++) {
       const ai = (b.first + ei) * 3
@@ -270,6 +271,7 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
         if (inTile(x0, z0)) {
           const pr0 = probeBuilding(verts, b, x0, z0)
           if (pr0.inside && pr0.far <= 1.0 && !ownedByEarlier(bi, x0, z0)) {
+            edgeCells++
             const h0 = api.feet_at(x0, z0) - 1
             if (h0 >= b.base + 22 && h0 <= rimTop) edgeHeights.push(h0)
           }
@@ -287,17 +289,20 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
         }
       }
     }
-    if (checkedEdges > 0 && edgeHeights.length >= 4) {
+    // A declared rim with enough outline to look at is judged even when too few of those cells hold a height
+    // a rim could have: skipping it would pass a roof whose rim never got drawn.
+    const rimUnseen = rim > 0 && edgeCells >= 4 && edgeHeights.length < 4
+    if (checkedEdges > 0 && (edgeHeights.length >= 4 || rimUnseen)) {
       stats.parapetChecked++
       const minE = Math.min(...edgeHeights)
       const maxE = Math.max(...edgeHeights)
-      const spread = maxE - minE
+      const spread = edgeHeights.length ? maxE - minE : 0
       if (maxStray > stats.maxParapetStrayCells) stats.maxParapetStrayCells = maxStray
       if (spread > stats.maxParapetSpreadCells) stats.maxParapetSpreadCells = spread
       const strayBad = maxStray > 1.05
       const jaggedBad = spread > 0
       // A roof the fitter gave a rim must show it: a bare deck edge has no spread either.
-      const missingBad = rim > 0 && minE !== modeH + rim
+      const missingBad = rimUnseen || (rim > 0 && minE !== modeH + rim)
       if (strayBad) stats.parapetStrayFail++
       if (jaggedBad) stats.parapetJaggedFail++
       if (missingBad) stats.parapetMissingFail++

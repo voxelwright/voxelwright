@@ -579,6 +579,7 @@
     "scripts/checks.mjs": "checks"
   },
   "guide/cells.md": {
+    "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/core/src/tree.rs": "lines:^//! |^pub const (SIDE|CELLS|UNIFORM|CHILD)|^pub type Kind|^pub fn encode",
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn (kind|material|colour|grey)",
     "engine/core/src/bay.rs": "lines:^//! The frame|^fn pick\\(|^pub fn least_step",
@@ -653,6 +654,7 @@
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
+    "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
