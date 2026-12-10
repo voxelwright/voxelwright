@@ -6,6 +6,7 @@ import type { Target } from '../probe/gpu.ts'
 import { actions } from './actions.ts'
 import { DEVICE } from './bay.ts'
 import type { Hud, Project } from './hud.ts'
+import { hudZoom } from './hud-shell.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { OverlayTemporal, View } from './march.ts'
@@ -258,7 +259,7 @@ const INTERIOR_HUD_STYLE = /* css */ `
   top: max(18px, calc(env(safe-area-inset-top, 0px) + 14px));
   left: max(18px, calc(env(safe-area-inset-left, 0px) + 14px));
   z-index: 12;
-  width: min(246px, calc(100vw - 36px));
+  width: min(246px, calc(calc(100vw / var(--hud-scale, 1)) - 36px));
   pointer-events: auto;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
   color: #f3f6fb;
@@ -278,7 +279,7 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
   [data-panel="store-checklist"] {
     top: calc(env(safe-area-inset-top, 0px) + 128px);
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
-    width: min(232px, calc(100vw - 28px));
+    width: min(232px, calc(calc(100vw / var(--hud-scale, 1)) - 28px));
   }
   html.phone-open [data-panel="store-checklist"] { display: none !important; }
 }
@@ -287,7 +288,7 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
     top: auto;
     bottom: calc(env(safe-area-inset-bottom, 0px) + 76px);
     left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
-    width: min(264px, calc(100vw - 28px));
+    width: min(264px, calc(calc(100vw / var(--hud-scale, 1)) - 28px));
   }
   html:has(#notices p) [data-panel="store-checklist"] {
     top: auto;
@@ -300,7 +301,7 @@ html.choosing [data-panel="store-checklist"] { display: none !important; }
     left: auto;
     right: max(14px, calc(env(safe-area-inset-right, 0px) + 14px));
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-    width: min(242px, 30vw);
+    width: min(242px, calc(30vw / var(--hud-scale, 1)));
   }
   html:has(#notices p) [data-panel="store-checklist"] {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 72px);
@@ -1916,8 +1917,9 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         }
       }
       el.onclick = isNear && t.onAct ? t.onAct : null
-      const hw = Math.max(76, (el.offsetWidth || 152) * 0.5 + 4)
-      const hh = Math.max(15, (el.offsetHeight || 26) * 0.5 + 4)
+      const zoom = hudZoom(el)
+      const hw = Math.max(76, (el.offsetWidth || 152) * zoom * 0.5 + 4)
+      const hh = Math.max(15, (el.offsetHeight || 26) * zoom * 0.5 + 4)
       const cx = Math.max(hw + 8, Math.min(vw - hw - 8, proj[0]))
       let cy = Math.max(46, Math.min(vh - 46, proj[1]))
       for (let tries = 0; tries < 4; tries++) {
@@ -1927,7 +1929,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         cy = above >= 46 ? above : Math.min(vh - 46, hit.y + hh + hit.hh + 2)
       }
       placedBoxes.push({ x: cx, y: cy, hw, hh })
-      el.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px) translate(-50%, -50%)`
+      el.style.transform = `translate(${(cx / zoom).toFixed(1)}px, ${(cy / zoom).toFixed(1)}px) translate(-50%, -50%)`
     }
   }
 

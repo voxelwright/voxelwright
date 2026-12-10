@@ -6,7 +6,7 @@ import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
-import { isWorstData, WORST_DATA } from './hud-shell.ts'
+import { hudZoom, isWorstData, WORST_DATA } from './hud-shell.ts'
 import {
   SEARCH_CATEGORIES,
   buildSearchIndex,
@@ -3710,7 +3710,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (cssW < 10 || cssH < 10) return
     const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
-    const dpr = Math.min(2.5, devicePixelRatio || 1)
+    // Backing pixels follow the HUD zoom too (#1184): clientWidth is in the minimap's own unzoomed px.
+    const dpr = Math.min(2.5, (devicePixelRatio || 1) * hudZoom(mmRoot))
     const pw = Math.round(ovW * dpr), ph = Math.round(ovH * dpr)
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
@@ -4459,7 +4460,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (cssW < 10 || cssH < 10) return
     const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
-    const dpr = Math.min(2.5, devicePixelRatio || 1)
+    // Backing pixels follow the HUD zoom too (#1184): clientWidth is in the minimap's own unzoomed px.
+    const dpr = Math.min(2.5, (devicePixelRatio || 1) * hudZoom(mmRoot))
     const pw = Math.round(ovW * dpr), ph = Math.round(ovH * dpr)
     if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
 
@@ -4739,7 +4741,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
 
     const fwdX = Math.sin(mmYaw), fwdZ = -Math.cos(mmYaw)
-    const dpr = Math.min(2, devicePixelRatio || 1)
+    const dpr = Math.min(2, (devicePixelRatio || 1) * hudZoom(mmRoot))
     const w = Math.round(cssW * dpr)
     const h = Math.round(cssH * dpr)
     const routeAlong = progress?.alongM ?? 0

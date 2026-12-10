@@ -5,6 +5,7 @@
 import type { Target } from '../probe/gpu.ts'
 import { actions } from './actions.ts'
 import { DEVICE } from './bay.ts'
+import { hudZoom } from './hud-shell.ts'
 import { boxes as editBoxes, rows as editRows, type Edit } from './edits.ts'
 import type { Hud, Project } from './hud.ts'
 import type { Input } from './input.ts'
@@ -1438,7 +1439,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         dist.textContent = distStr
         el.append(dot, name, dist)
       }
-      el.style.transform = `translate(${proj[0].toFixed(1)}px, ${proj[1].toFixed(1)}px) translate(-50%, -50%)`
+      const zoom = hudZoom(el)
+      el.style.transform = `translate(${(proj[0] / zoom).toFixed(1)}px, ${(proj[1] / zoom).toFixed(1)}px) translate(-50%, -50%)`
     }
   }
 
