@@ -4527,7 +4527,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     /** The rig input that build used, kept for the next build of this state when its skin brings none. */
     readonly rigIn: Float32Array | null; used: number
     /** The main frame it was built on (`CRASH_FIELD_GAP`). */
-    readonly built: number }
+    readonly built: number
+    /** The copy of this grid the CPU reads (`showCrashGrid`), so dropping it never hides another renderer's. */
+    readonly cpu: CrashGridShown | null }
   const crashGrids = new Map<DeformState,CrashEntry>()
   let crashFrame = 0
   /** Main views prepared (`HeroTemporal.main`): the clock `CRASH_FIELD_GAP` and the slabs ahead (`pumpWarm`) go by. */
@@ -4567,9 +4569,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       } else {
         entry?.gpu?.release()
       }
-      showCrashGrid(state, built)
+      const cpu = built ? showCrashGrid(state, built) : null
+      if (!built) hideCrashGrid(state, entry?.cpu ?? null)
       entry = { revision: state.revision, settings: settingsRevision, gpu, view, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
-        rigAsked: !!rigIn, rigIn, used: crashFrame, built: mainFrame }
+        rigAsked: !!rigIn, rigIn, used: crashFrame, built: mainFrame, cpu }
       crashGrids.set(state,entry)
     }
     if (!entry) return undefined
@@ -4582,7 +4585,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       if (!all && crashFrame - entry.used < 600) continue
       entry.gpu?.release()
       crashGrids.delete(state)
-      hideCrashGrid(state)
+      hideCrashGrid(state, entry.cpu)
     }
   }
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })

@@ -5,8 +5,9 @@
 // against the grid's own texels, read straight from the core's memory:
 //
 // * `crashPointCpu` moves a point by the texel it stands on (texel centres) and by their mean between two;
-// * `heroCrashMovePos` (picking) does the same for plain body panels in rest space, keeps a rigid kidney rigid and
-//   lifts the hood only away from its hinge;
+// * `heroCrashMovePos` (picking) does the same for plain body panels in rest space, and matches the rig's documented
+//   layout for the kidneys, the headlamps, the bridge between the kidneys, the bumper's spring-back, the door seam and
+//   the hood's lift;
 // * `wheelCrashBend` reads zero body move round every tyre (the field keeps their envelopes still), so the struck
 //   corner's wheel bends by its `cornerDamage` alone, where the dents had pushed it into the arch;
 // * while a grid is shown none of them evaluates the six dents, and without one (refused, legacy mode) they do, as
@@ -17,7 +18,7 @@ import { VehicleDeformation, deformPointCpu } from '../page/deform.ts'
 import { buildCrashField, CRASH_RIG_IN_FLOATS, crashCpuCounts, crashGridShown, crashPointCpu, hideCrashGrid, setCrashMode, showCrashGrid } from '../page/crash-field.ts'
 import { getFineCore } from '../page/fine-core.ts'
 import { heroCrashMovePos, heroPickMove } from '../page/hero-mesh.ts'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
 import { wheelCrashBend } from '../page/wheels.ts'
 
 const core = getFineCore()
@@ -39,10 +40,10 @@ function crashed() {
   for (const [p, n, v] of blows) state = tracker.recordImpact(1, body, p.map(x => x / per), n, v, 20000, undefined, wheels)
   return state
 }
-// The rig a hero skin asks for, in the field's fine cells: two kidneys in the grille, no headlamps, a hood hinged at
+// The rig a hero skin asks for, in the field's fine cells: two kidneys in the grille, two headlamps, a hood hinged at
 // x = 120 with its lip at 176, no fender or door edges.
 const rigIn = new Float32Array(CRASH_RIG_IN_FLOATS)
-rigIn.set([176, 18, 28, 2, 4, 5, 176, 18, 44, 2, 4, 5], 0)
+rigIn.set([176, 18, 28, 2, 4, 5, 176, 18, 44, 2, 4, 5, 174, 26, 10, 2, 3, 4, 174, 26, 62, 2, 3, 4], 0)
 rigIn.set([120, 176, 8, 64, 34, 0, NaN, NaN], 24)
 
 /** Builds and shows the state's grid, returning the core's own texels (decoded by `Float16Array`, not our table). */
@@ -53,6 +54,18 @@ function show(state) {
   const oracle = { dims: built.dims, texel: built.texel, at: (x, y, z) => { const k = ((z * built.dims[1] + y) * built.dims[0] + x) * 4; return [texels[k], texels[k + 1], texels[k + 2]] }, copy: Array.from(texels) }
   showCrashGrid(state, built)
   return oracle
+}
+const mean2 = (a, b) => a.map((v, i) => (v + b[i]) / 2)
+/** Trilinear displacement at a fine point from the core's own texels, clamped as the sampler is. */
+function sampleOracle(o, p) {
+  const out = [0, 0, 0], i0 = [], f = []
+  for (let a = 0; a < 3; a++) { const q = Math.min(Math.max(p[a] / o.texel - 0.5, 0), o.dims[a] - 1); i0[a] = Math.floor(q); f[a] = q - i0[a] }
+  for (let k = 0; k < 8; k++) {
+    const idx = [0, 1, 2].map(a => Math.min(i0[a] + (k >> a & 1), o.dims[a] - 1)), w = [0, 1, 2].reduce((m, a) => m * (k >> a & 1 ? f[a] : 1 - f[a]), 1)
+    const d = o.at(idx[0], idx[1], idx[2])
+    for (let a = 0; a < 3; a++) out[a] += w * d[a]
+  }
+  return out
 }
 const close = (a, b, eps, what) => { for (let i = 0; i < 3; i++) assert.ok(Math.abs(a[i] - b[i]) <= eps, `${what}: ${a.map(v => v.toFixed(4))} against ${b.map(v => v.toFixed(4))}`) }
 
@@ -72,6 +85,20 @@ test('crashPointCpu moves a point by the grid texel it stands on, and by their m
       close(crashPointCpu(state, q, [0, 1, 0]).pos.map((v, i) => v - q[i]), d.map((v, i) => (v + e[i]) / 2), 1e-5, `between ${x},${y},${z} and the next`)
     }
   }
+  // Between texels on every axis (y and z as well as x), at the corner of eight, and clamped past the grid's edges.
+  const mean = (...ds) => [0, 1, 2].map(a => ds.reduce((sum, d) => sum + d[a], 0) / ds.length)
+  const offset = q => crashPointCpu(state, q, [0, 1, 0]).pos.map((v, i) => v - q[i])
+  for (const [x, y, z] of [[40, 4, 1], [42, 5, 3], [43, 6, 8], [20, 2, 10]]) {
+    const c = [(x + 0.5) * t, (y + 0.5) * t, (z + 0.5) * t]
+    close(offset([c[0], (y + 1) * t, c[2]]), mean(oracle.at(x, y, z), oracle.at(x, y + 1, z)), 1e-5, `between ${x},${y},${z} and the next up`)
+    close(offset([c[0], c[1], (z + 1) * t]), mean(oracle.at(x, y, z), oracle.at(x, y, z + 1)), 1e-5, `between ${x},${y},${z} and the next across`)
+    const eight = []
+    for (let k = 0; k < 8; k++) eight.push(oracle.at(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2 & 1)))
+    close(offset([(x + 1) * t, (y + 1) * t, (z + 1) * t]), mean(...eight), 1e-5, `the corner of eight at ${x},${y},${z}`)
+  }
+  close(offset([-3 * t, -3 * t, -3 * t]), oracle.at(0, 0, 0), 1e-6, 'clamped below the grid')
+  close(offset([(nx + 3) * t, (ny + 3) * t, (nz + 3) * t]), oracle.at(nx - 1, ny - 1, nz - 1), 1e-6, 'clamped above the grid')
+  close(offset([(nx + 3) * t, 2.5 * t, -3 * t]), oracle.at(nx - 1, 2, 0), 1e-6, 'clamped on two axes')
   assert.ok(moved > 20, `the blows moved ${moved} texels more than a fine cell`)
   assert.equal(crashCpuCounts.dents - before.dents, 0, 'no dent evaluation while a grid is shown')
   // The two models part here: a point the grid crushed 8 fine cells that the dents move 2.
@@ -79,7 +106,7 @@ test('crashPointCpu moves a point by the grid texel it stands on, and by their m
   assert.ok(Math.hypot(...field.map((v, i) => v - dents[i])) > 2, `grid and dents disagree at ${p}: ${field} against ${dents}`)
 })
 
-test('picking moves plain panels by the grid in rest space, keeps a kidney rigid and lifts the hood only off its hinge', () => {
+test('picking moves each vertex as crashMove draws it: panels by the grid, kidneys and lamps whole, the bridge blended, the bumper sprung back, doors held under their seam, the hood lifted off its hinge', () => {
   setCrashMode('field')
   const state = crashed(), oracle = show(state), g = crashGridShown(state)
   assert.ok(g?.rig, 'the core returned a rig')
@@ -92,22 +119,53 @@ test('picking moves plain panels by the grid in rest space, keeps a kidney rigid
     close(heroCrashMovePos(g, rest, 0, 0, HERO_PART_ID.BODY, origin, scale), want, 1e-5, `body panel at texel ${x},${y},${z}`)
     close(heroPickMove(state, rest, 0, 0, HERO_PART_ID.BODY, origin, scale), want, 1e-5, `picking at texel ${x},${y},${z}`)
   }
-  // Two chrome points in the low kidney keep their distance: the kidney moves whole.
-  const chrome = 3, rest = p => p.map((v, i) => origin[i] + v * scale)
-  const a = rest([175.5, 17, 27]), b = rest([177, 20, 30])
-  const ma = heroCrashMovePos(g, a, chrome, 0, HERO_PART_ID.FRONT_BUMPER, origin, scale), mb = heroCrashMovePos(g, b, chrome, 0, HERO_PART_ID.FRONT_BUMPER, origin, scale)
-  const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])
-  assert.ok(Math.abs(gap(ma, mb) - gap(a, b)) < 1e-4, `the kidney's chrome keeps its shape (${gap(a, b)} -> ${gap(ma, mb)})`)
-  assert.ok(gap(ma, a) > 0.1, 'and is moved by the crush')
-  // The hood: at the hinge exactly the field's move; at the lip the field's move and a lift that is never down.
-  const hoodAt = (x, z) => {
-    const r = rest([x, 34, z]), field = heroCrashMovePos(g, r, 0, 0, HERO_PART_ID.BODY, origin, scale)
-    return [field, heroCrashMovePos(g, r, 0, 0, HERO_PART_ID.HOOD, origin, scale)]
+  // The rig as `crash_field.rs` documents it (RIG_OUT_FLOATS): group g's rotation columns at 16g (centre in each
+  // fourth lane), translation at 16g + 12, presence at 16g + 15; the hood at 64; the seams at 72.
+  const R = g.rig, rest = p => p.map((v, i) => origin[i] + v * scale), fine = r => r.map((v, i) => (v - origin[i]) / scale)
+  const rigid = (k, q) => {
+    const b = 16 * k, c = [R[b + 3], R[b + 7], R[b + 11]], d = q.map((v, i) => v - c[i])
+    return [0, 1, 2].map(a => origin[a] + (c[a] + R[b + 12 + a] + R[b + a] * d[0] + R[b + 4 + a] * d[1] + R[b + 8 + a] * d[2]) * scale)
   }
+  for (const k of [0, 1, 2, 3]) assert.equal(R[16 * k + 15], 1, `rig group ${k} is present`)
+  const turn = Math.max(...[0, 1, 2].flatMap(a => [0, 1, 2].map(j => Math.abs(R[a * 4 + j] - R[j * 4 + a]))))
+  assert.ok(turn > 1e-4, `the low kidney turns (asymmetry ${turn}), so a transposed rotation would show`)
+  const L = { BODY_PAINT: 0, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4 }, P = HERO_PART_ID
+  const move = (p, layer, part, sub = 0) => heroCrashMovePos(g, rest(p), layer, sub, part, origin, scale)
+  // Kidneys and headlamps move whole, each by its own group.
+  close(move([175.5, 17, 27], L.CHROME_METAL, P.FRONT_BUMPER), rigid(0, [175.5, 17, 27]), 1e-5, 'low kidney chrome')
+  close(move([177, 20, 46], L.CHROME_METAL, P.FRONT_BUMPER), rigid(1, [177, 20, 46]), 1e-5, 'high kidney chrome')
+  close(move([175, 19, 29], L.TRIM_MATTE, P.FRONT_BUMPER), rigid(0, [175, 19, 29]), 1e-5, 'low kidney slats inside its box')
+  close(move([174, 26, 10], L.LAMP, P.LAMPS_FRONT, HERO_SUBROLES.LAMP.FL), rigid(2, [174, 26, 10]), 1e-5, 'front-left headlamp')
+  close(move([174, 26, 62], L.LAMP, P.LAMPS_FRONT, HERO_SUBROLES.LAMP.FR), rigid(3, [174, 26, 62]), 1e-5, 'front-right headlamp')
+  // At the grille's bridge (the kidneys' bisector, z = 36) chrome takes the mean of both kidneys' moves.
+  const bridge = [176, 18, 36]
+  close(move(bridge, L.CHROME_METAL, P.FRONT_BUMPER), mean2(rigid(0, bridge), rigid(1, bridge)), 1e-5, "the bridge's chrome")
+  // Bumper paint far from the kidneys springs back out of the crush: the field's move less min(pop gain, cap / move).
+  for (const q of [[178, 10, 4], [178, 12, 70]]) {
+    const d = sampleOracle(oracle, q), len = Math.hypot(...d), back = Math.min(R[73], R[72] / Math.max(len, 1e-4))
+    assert.ok(len > 1, `the crush moved the bumper corner at ${q} (${len})`)
+    close(move(q, L.BODY_PAINT, P.FRONT_BUMPER), rest(q.map((v, i) => v + d[i] * (1 - back))), 1e-4, `bumper paint at ${q}`)
+  }
+  // A door holds still under the fender's bleed (move under seam z) and takes a real dent whole (over seam w).
+  assert.ok(R[75] > R[74], `the door seam is set (${R[74]}..${R[75]})`)
+  let still = 0, whole = 0
+  for (let z = 0; z < oracle.dims[2]; z++) for (let y = 0; y < oracle.dims[1]; y++) for (let x = 0; x < oracle.dims[0]; x++) {
+    const q = [(x + 0.5) * t, (y + 0.5) * t, (z + 0.5) * t], d = oracle.at(x, y, z), len = Math.hypot(...d)
+    if (len > 1e-3 && len <= R[74]) { still++; close(move(q, L.BODY_PAINT, P.DOOR_FL), rest(q), 1e-5, `door at texel ${x},${y},${z} under the seam`) }
+    else if (len >= R[75]) { whole++; close(move(q, L.BODY_PAINT, P.DOOR_FL), rest(q.map((v, i) => v + d[i])), 1e-4, `door at texel ${x},${y},${z} over the seam`) }
+  }
+  assert.ok(still > 0 && whole > 0, `doors checked still at ${still} texels and whole at ${whole}`)
+  // The hood: at the hinge exactly the field's move; at the lip lifted by t * mix(low lift, high lift, s) body cells.
+  const hoodAt = (x, z) => [move([x, 34, z], L.BODY_PAINT, P.BODY), move([x, 34, z], L.BODY_PAINT, P.HOOD)]
   const [hingeField, hinge] = hoodAt(120, 20)
   close(hinge, hingeField, 1e-6, 'the hood at its hinge')
-  const [lipField, lip] = hoodAt(176, 20)
-  assert.ok(lip[1] >= lipField[1] - 1e-6 && Math.abs(lip[0] - lipField[0]) < 1e-6 && Math.abs(lip[2] - lipField[2]) < 1e-6, `the hood's lip lifts (${lipField[1]} -> ${lip[1]})`)
+  for (const z of [20, 36, 60]) {
+    const [lipField, lip] = hoodAt(176, z), q = fine(rest([176, 34, z]))
+    const along = Math.min(1, Math.max(0, (q[0] - R[64]) / Math.max(R[65] - R[64], 1))), s = Math.min(1, Math.max(0, (q[2] - R[68]) / Math.max(R[69] - R[68], 1)))
+    const lift = along * (R[66] + (R[67] - R[66]) * s) * scale
+    assert.ok(lift > 0.05, `the fixture lifts the hood's lip at z ${z} (${lift})`)
+    close(lip, [lipField[0], lipField[1] + lift, lipField[2]], 1e-5, `the hood's lip at z ${z}`)
+  }
   assert.equal(crashCpuCounts.dents - before.dents, 0, 'no dent evaluation while a grid is shown')
 })
 
@@ -146,9 +204,14 @@ test('with no grid shown (refused, legacy mode, never struck through the core) t
   assert.equal(crashCpuCounts.dents, before + 1)
   setCrashMode('field')
   assert.ok(crashGridShown(state), 'field mode shows the grid again')
-  showCrashGrid(state, null)
-  assert.equal(crashGridShown(state), undefined, 'a refused build leaves the dents')
-  show(state); hideCrashGrid(state)
+  // A renderer drops only the grid it showed: a replacement renderer's newer grid stays (a lost device's late teardown).
+  const older = crashGridShown(state)
+  show(state)
+  const newer = crashGridShown(state)
+  assert.notEqual(newer, older)
+  hideCrashGrid(state, older)
+  assert.equal(crashGridShown(state), newer, "dropping an older grid leaves the newer renderer's")
+  hideCrashGrid(state, newer)
   assert.equal(crashGridShown(state), undefined, 'a dropped grid leaves the dents')
   // Dent-only states (blasts, splits: no impacts) never read a grid.
   const blast = { ...state, impactCount: 0 }

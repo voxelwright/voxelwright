@@ -133,14 +133,18 @@ export interface CrashGridShown {
   readonly rig: Float32Array<ArrayBuffer> | null
 }
 const shown = new WeakMap<DeformState, CrashGridShown>()
-/** The renderer's upload site calls this with each build: a grid (copied before anything else calls the core) or
- * null when the core refused it and the renderer draws the dents. */
-export function showCrashGrid(state: DeformState, built: CrashBuild | null): void {
-  if (!built) { shown.delete(state); return }
-  shown.set(state, { revision: state.revision, dims: [built.dims[0], built.dims[1], built.dims[2]], texel: built.texel, grid: built.view.slice(), rig: built.rig })
+/** The renderer's upload site calls this with each grid it builds, copied before anything else calls the core. It
+ * returns the copy, which the renderer hands back to `hideCrashGrid`. */
+export function showCrashGrid(state: DeformState, built: CrashBuild): CrashGridShown {
+  const g = { revision: state.revision, dims: [built.dims[0], built.dims[1], built.dims[2]] as const, texel: built.texel, grid: built.view.slice(), rig: built.rig }
+  shown.set(state, g)
+  return g
 }
-/** The renderer dropped a state's grid. */
-export const hideCrashGrid = (state: DeformState): void => { shown.delete(state) }
+/** The renderer dropped its grid `g` for a state, or the core refused a rebuild of it: the CPU reads the dents again,
+ * unless another renderer (a replacement after a lost device) has shown a newer grid since. */
+export function hideCrashGrid(state: DeformState, g: CrashGridShown | null): void {
+  if (g && shown.get(state) === g) shown.delete(state)
+}
 /** The grid drawn for `state`, under the renderer's own rule (`hero-mesh.ts` `crashGridFor` and the shader's
  * `crashActive`): field mode, some impacts, and a grid built more than one texel wide. Undefined means the renderer
  * draws the six dents. */
