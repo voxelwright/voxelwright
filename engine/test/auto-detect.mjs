@@ -453,6 +453,54 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
     })
   }
   assert.equal(sSlowFloor.locked30, true, 'sustained >500 ms overload at min must still trigger locked-30 fallback')
+
+  // Periodic isolated peaks on an unclocked 120 Hz device (ten 8.33 ms frames + one 200 ms frame = 38.8 fps mean)
+  // must NOT accumulate catastrophic dwell or rescue (#941).
+  const sPeak120 = createAutoSettler()
+  for (let cycle = 0; cycle < 40; cycle++) {
+    for (let j = 0; j < 10; j++) {
+      assert.equal(sPeak120.update({
+        ...play, dtMs: 8.33, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+        shed: 0, lateShare: 0.1, budgetMs: 8.33, canLock30: true, detectedTier: 'min', defaultLock30: true,
+      }), null)
+    }
+    assert.equal(sPeak120.update({
+      ...play, dtMs: 200, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.1, budgetMs: 8.33, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null, 'periodic 200 ms spikes inside 38.8 fps throughput must not trigger catastrophic rescue')
+  }
+  assert.equal(sPeak120.locked30, false)
+
+  // Unclocked phone GPU stall with a 15 ms CPU spike inside a 200 ms stall + brief cold-shader pause still rescues cleanly,
+  // while genuine CPU-bound overload (50 ms CPU inside 66.7 ms frames) does NOT trigger GPU rescue.
+  const sPhoneSpike = createAutoSettler()
+  let phoneSpikeTier = null
+  const spikeBurstDts = [16.7, 16.7, 200]
+  for (let i = 0; i < 18 && !phoneSpikeTier; i++) {
+    if (i === 5) {
+      // Brief cold-shader compile frame pauses without wiping accumulated catastrophic progress.
+      sPhoneSpike.update({
+        ...play, eligible: false, dtMs: 200, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+        shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+      })
+      continue
+    }
+    const dtMs = spikeBurstDts[i % 3]
+    phoneSpikeTier = sPhoneSpike.update({
+      ...play, dtMs, workCpuMs: dtMs > 100 ? 15.7 : 3, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.35, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(phoneSpikeTier, 'min', '15 ms CPU inside a 200 ms unclocked GPU stall must not wipe catastrophic rescue')
+  assert.equal(sPhoneSpike.locked30, true)
+
+  const sTrueCpu = createAutoSettler()
+  for (let i = 0; i < 30; i++) {
+    assert.equal(sTrueCpu.update({
+      ...play, dtMs: 66.7, workCpuMs: 50, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.9, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null, 'genuine CPU-bound 15 fps frames must not trigger GPU catastrophic rescue')
+  }
 })
 
 check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min while keeping fast GPUs and XR at 60+', () => {

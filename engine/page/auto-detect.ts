@@ -629,7 +629,27 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
   let lowScaleMs = 0
   let floorMs = 0
   let catastrophicMs = 0
-  let avgFrameMs = 0
+  // Sliding wall-time window (exact arithmetic mean `winSumMs / winCount`) for unclocked sustained-throughput rescue (#941).
+  const WIN_CAP = 256
+  const winTargetMs = Math.min(500, Math.max(100, Math.floor(c.catastrophicDwellMs * 0.6)))
+  const winDts = new Float64Array(WIN_CAP)
+  let winHead = 0, winCount = 0, winSumMs = 0
+  const clearWin = () => { winHead = 0; winCount = 0; winSumMs = 0 }
+  const pushWin = (dt: number) => {
+    if (winCount === WIN_CAP) {
+      winSumMs -= winDts[winHead]!
+      winHead = (winHead + 1) % WIN_CAP
+      winCount--
+    }
+    winDts[(winHead + winCount) % WIN_CAP] = dt
+    winCount++
+    winSumMs += dt
+    while (winCount > 1 && winSumMs - winDts[winHead]! >= winTargetMs) {
+      winSumMs -= winDts[winHead]!
+      winHead = (winHead + 1) % WIN_CAP
+      winCount--
+    }
+  }
   let cooldownMs = 0
   let downshifts = 0
   let locked30 = false
@@ -646,22 +666,24 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
     get exhaustedMs() { return exhaustedMs },
     update(s: AutoSettlerSample, detectedArg?: AutoQualityTier, defaultLock30Arg?: boolean): AutoQualityTier | null {
       // Another tier (the settler's own step, or one the player chose) starts its dwell from nothing.
-      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0; catastrophicMs = 0; avgFrameMs = 0; if (s.tier !== 'min') locked30 = false }
+      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0; catastrophicMs = 0; clearWin(); if (s.tier !== 'min') locked30 = false }
       // If the player returns to >30 fps while staying on `min`, re-arm the locked-30 fallback (#941).
       const wantCanLock30 = !!s.canLock30
       if (wantCanLock30 && !lastCanLock30 && locked30) { locked30 = false; floorMs = 0 }
       lastCanLock30 = wantCanLock30
       // Not play (a menu, the map, a cold pipeline): the time is not counted. Where the GPU's whole cost is read, what
       // was counted is kept (it was cleared, so a chase with a cold draw every few seconds never added up to a dwell,
-      // #941); on late intervals alone (a phone) it is cleared, as the late frames around such a frame are not trusted.
+      // #941); on late intervals alone (a phone) ordinary dwells are cleared while catastrophic throughput pauses so a
+      // brief cold-shader draw during setup does not reset an active overload rescue.
       if (!s.eligible) {
-        if (!s.whole) { lowScaleMs = 0; floorMs = 0; catastrophicMs = 0; avgFrameMs = 0 }
+        if (!s.whole) { lowScaleMs = 0; floorMs = 0 }
         return null
       }
       if (!s.driving) {
         lowScaleMs = 0
         floorMs = 0
         catastrophicMs = 0
+        clearWin()
         return null
       }
       const next = lowerQualityTier(s.tier)
@@ -671,6 +693,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
         lowScaleMs = 0
         floorMs = 0
         catastrophicMs = 0
+        clearWin()
         return null
       }
       // Trust real 150-500 ms slideshow intervals at honest wall time (#941), while clamping discontinuity frames
@@ -684,38 +707,45 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
         lowScaleMs = 0
         floorMs = 0
         catastrophicMs = 0
+        clearWin()
         return null
       }
 
       const budget = s.budgetMs > 0 ? s.budgetMs : 16.67
-      avgFrameMs = avgFrameMs > 0 ? avgFrameMs + (dt - avgFrameMs) * 0.25 : dt
+      pushWin(dt)
+      const winMeanMs = winCount > 0 ? winSumMs / winCount : dt
 
       // The thread's work over its share of the frame is CPU-bound, unless the GPU's whole cost is both over the frame
       // and longer than the thread's: then fewer pixels do buy the rate (#941: a Steam Deck's thread works 10 to 11 ms
       // of every 16.7 at Ultra while its GPU takes 19 to 23, and the guard alone kept Ultra for the whole session).
       const gpuLonger = !!s.whole && s.totalGpuMs > budget && s.totalGpuMs > s.workCpuMs
       const cpuBound = s.workCpuMs > budget * c.cpuBoundShare && !gpuLonger
+      // On unclocked devices, a 12-16 ms CPU frame inside a 150-250 ms GPU stall is still overwhelmingly GPU-bound.
+      const catastrophicCpuBound = cpuBound && (!!s.whole || s.workCpuMs > Math.max(winMeanMs, dt) * 0.5)
 
       // Catastrophic overload rescue (#941): when a saved/chosen tier is above the hardware-probed `detectedTier` and
-      // running at >3x a 60 fps frame (>50 ms whole GPU) or <21 fps sustained on an unclocked device (including
-      // swapchain-burst frames), rescue directly to `detectedTier` (+ locked 30 when `defaultLock30`) without forcing
-      // 15-45 s of slideshow. Flooring the reference at 16.67 ms prevents high-refresh (144/240 Hz) displays from
-      // misclassifying healthy 45-80 fps gameplay as catastrophic.
+      // running at >3x a 60 fps frame (>50 ms whole GPU) or <21 fps sustained over the sliding throughput window on an
+      // unclocked device (including swapchain-burst frames without firing on periodic spikes), rescue directly to
+      // `detectedTier` (+ locked 30 when `defaultLock30`). Flooring the reference at 16.67 ms prevents high-refresh
+      // (144/240 Hz) displays from misclassifying healthy 45-80 fps gameplay as catastrophic.
       const detected = s.detectedTier ?? detectedArg
       const wantDefaultLock30 = s.defaultLock30 ?? defaultLock30Arg ?? false
-      if (canDropTier && !cpuBound && detected && tierRank(detected) < tierRank(s.tier)) {
+      if (canDropTier && detected && tierRank(detected) < tierRank(s.tier)) {
         const rescueBudget = Math.max(budget, 1000 / 60)
-        const catastrophic = s.whole
+        const catastrophic = !catastrophicCpuBound && (s.whole
           ? s.totalGpuMs > rescueBudget * 3.0
-          : !s.clocked && avgFrameMs > rescueBudget * 2.8 && (s.lateShare > 0.25 || dt > rescueBudget * 2.8)
+          : !s.clocked && winSumMs >= winTargetMs && winMeanMs > rescueBudget * 2.8)
+        const catastrophicNeed = s.whole
+          ? c.catastrophicDwellMs
+          : Math.max(100, c.catastrophicDwellMs - winTargetMs)
         if (catastrophic) {
           catastrophicMs += dt
-          if (catastrophicMs >= c.catastrophicDwellMs) {
+          if (catastrophicMs >= catastrophicNeed) {
             downshifts++
             lowScaleMs = 0
             floorMs = 0
             catastrophicMs = 0
-            avgFrameMs = 0
+            clearWin()
             cooldownMs = c.cooldownMs
             if (detected === 'min' && !!s.canLock30 && wantDefaultLock30) locked30 = true
             return detected
@@ -787,7 +817,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       lowScaleMs = 0
       floorMs = 0
       catastrophicMs = 0
-      avgFrameMs = 0
+      clearWin()
       cooldownMs = 0
       downshifts = 0
       locked30 = false
