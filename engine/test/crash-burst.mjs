@@ -10,11 +10,8 @@
 // A car's crash field is built on its first blow's frame, and the blows after it are gathered into one build every few
 // frames: a chase's crash lands a blow a frame, and each build (2.3 to 7.5 ms on the Ally) ran in seven of the eleven.
 //
-// A dented voxel car's faces are sorted again for its blows the same way: the first on its own frame, the rest at most
-// once in four frames, its last bent faces drawn in between (2.9 to 11.3 ms a sort on the Ally, in four of the frames).
-//
-// A hero piece's voxel faces (each row split to cells, every cell asked of the hero's coverer) are sorted a slice a
-// frame, one piece at a time, where the whole sort held one frame 5 to 12 ms on the Ally, in four of the crash's frames.
+// Dent rebuilds and hero-filtered voxel faces sort in slices and share a frame's face writes with refits.
+// Keep drawing a complete mesh while its replacement is pending, and only advance it in the main view.
 //
 // A blow's scorch on a burning car (`HeroHeat.owe`) is laid a third of its rows a drawn frame, oldest blow first and
 // before any burn that reaches the same rows, where laying it whole on the car's exterior, sub-meshes and far skin
@@ -41,6 +38,13 @@ const AHEAD_CELLS = 131_072
 const FIELD_EVERY = 4
 // What a frame may ask a hero's coverer: 25,000 cells, about half a millisecond on an M1 Pro and 1.2 on the Ally.
 const COVERED_A_FRAME = 25_000
+const FACE_BYTES_A_FRAME = 192 * 1024
+const copyFaceBytes = (buffer, offset, data, from = 0, words = data.length - from) => {
+  const bytes = new Uint8Array(data.buffer, data.byteOffset + from * 4, words * 4)
+  buffer.bytes.set(bytes, offset)
+  buffer.uploaded = (buffer.uploaded ?? 0) + bytes.length
+  return bytes.length
+}
 const at = (x, y, z) => (y * D + z) * W + x
 
 /** A box of body (kind 12) with a pane of glass (kind 11) along one side, as a car's look holds them. */
@@ -233,13 +237,13 @@ test('a car struck on frame after frame builds its crash field on the first blow
   })
 })
 
-test('a voxel car dented on frame after frame sorts its bent faces on the first blow, then at most once in four frames, never drawing them unbent', async () => {
+test('a voxel car rebuilds in slices and draws a complete mesh through repeated blows', async () => {
   const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
   globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
   globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
   try {
-    const bent = []
+    const writes = []
     const device = {
       limits: { minUniformBufferOffsetAlignment: 256 },
       createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
@@ -248,10 +252,8 @@ test('a voxel car dented on frame after frame sorts its bent faces on the first 
       createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
       createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
       queue: {
-        writeBuffer(buf, offset, data) {
-          if (buf.label !== 'piece faces') return
-          buf.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset)
-          bent.push(buf)
+        writeBuffer(buf, offset, data, from, words) {
+          if (buf.label === 'piece faces') writes.push(copyFaceBytes(buf, offset, data, from, words))
         },
         writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
       },
@@ -262,32 +264,46 @@ test('a voxel car dented on frame after frame sorts its bent faces on the first 
     const rows = 4000, faces = new Uint32Array(rows * 2)
     for (let i = 0; i < rows; i++) { faces[i * 2] = ((i % 20) * 8) | ((i / 20 | 0) % 40 << 10) | ((i / 800 | 0) << 20); faces[i * 2 + 1] = 8 | (12 << 16) }
     const born = { faces, low: [0, 0, 0], size: [160, 40, 5], com: [0, 0, 0] }
-    const car = ps.add(born)
+    const car = ps.add(born, true)
     const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
-    const frame = () => { const before = bent.length; ps.prepare(to, cam, [0, 1, 0]); return bent.length - before }
-    frame()
-    // Its damage, as crash-field.ts keeps it: a blow a frame on its side.
-    const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
-    let state
-    const sorts = [], drawn = []
-    for (let i = 0; i < 12; i++) {
-      state = tracker.recordImpact(1, body, [60 + i * 2, 20, 0], [0, 0, 1], 60, 2000)
-      car.deform = state
-      sorts.push(frame())
-      drawn.push(ps.faces)
+    const frame = (main = true) => {
+      const before = writes.length
+      ps.prepare(to, cam, [0, 1, 0], true, undefined, undefined, undefined, main)
+      let drawn
+      ps.record({ setPipeline() {}, setBindGroup() {}, setVertexBuffer(_slot, b) { drawn = b }, draw() {} })
+      assert.ok(drawn.uploaded >= drawn.size, 'only a whole buffer is drawn')
+      return { bytes: writes.slice(before).reduce((total, n) => total + n, 0), drawn }
     }
-    assert.equal(sorts[0], 1, 'the first dent is sorted on its own frame')
-    const total = sorts.reduce((a, b) => a + b, 0)
-    assert.ok(total <= Math.ceil(sorts.length / FIELD_EVERY), `twelve blows on twelve frames sort at most ${Math.ceil(sorts.length / FIELD_EVERY)} times (sorted ${total}: ${sorts.join('')})`)
-    assert.ok(drawn.every((n) => n > rows), `every frame draws bent faces, split where dented, never the ${rows} unbent rows (${drawn.join(', ')})`)
-    const after = []
-    for (let i = 0; i < FIELD_EVERY + 2; i++) after.push(frame())
-    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are sorted within ${FIELD_EVERY} frames (${after.join('')})`)
-    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is sorted once the faces hold every blow')
-    const want = sortFaces(born, state, [])
-    const got = new Uint32Array(bent.at(-1).bytes.buffer, 0, want.count * 6)
-    assert.equal(ps.faces, want.count, 'the faces drawn are the last blow\'s')
-    assert.deepEqual([...got], [...want.sorted], 'word for word')
+    const original = frame().drawn
+    const other = ps.add({ ...born, faces: faces.slice(0, 16) })
+    other.cell = 0
+    // Keep a long refit in flight while the car's crash mesh also needs the queue.
+    const refitFaces = new Uint32Array(90_000 * 2)
+    ps.refit(other, refitFaces, undefined, sortFaces({ faces: refitFaces }, undefined, []))
+    const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
+    const blow = (i) => tracker.recordImpact(1, body, [60 + i * 2, 20, 0], [0, 0, 1], 60, 2000)
+    const totals = []
+    const publications = []
+    let last = original
+    let visiblyDented = false
+    for (let i = 0; i < 28; i++) {
+      if (i < 12) car.deform = blow(i)
+      const { bytes, drawn } = frame()
+      totals.push(bytes)
+      if (drawn !== last) publications.push(i)
+      if (visiblyDented) assert.notEqual(drawn, original, 'keep drawing the last bent mesh through another blow')
+      visiblyDented ||= drawn !== original
+      assert.equal(frame(false).bytes, 0, 'secondary views never pump buffered uploads')
+      last = drawn
+    }
+    assert.ok(Math.max(...totals) <= FACE_BYTES_A_FRAME, `worst crash upload frame ${Math.max(...totals)} B`)
+    assert.equal(publications[0] > 0, true, 'the blow frame keeps the original mesh')
+    assert.equal(other.count, 90_000, 'the simultaneous refit also finishes')
+    assert.ok(publications.length > 1, 'a second mesh is published as the remaining blows are processed')
+    assert.ok(publications.slice(1).every((f, i) => f - publications[i] >= FIELD_EVERY), 'successive rebuilds are spaced out')
+    const want = sortFaces(born, car.deform, [])
+    assert.equal(ps.faces - other.count, want.count, 'the final mesh reflects every blow')
+    assert.deepEqual(new Uint32Array(last.bytes.buffer), want.sorted, 'the staged mesh matches a whole sort word for word')
   } finally {
     Object.assign(globalThis, prev)
   }
@@ -308,7 +324,9 @@ test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in 
       createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
       createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
       queue: {
-        writeBuffer(buf, offset, data) { if (buf.label !== 'piece faces') return; buf.bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset); written.push(buf) },
+        writeBuffer(buf, offset, data, from, words) {
+          if (buf.label === 'piece faces') written.push({ buf, bytes: copyFaceBytes(buf, offset, data, from, words) })
+        },
         writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
       },
     }
@@ -324,14 +342,23 @@ test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in 
     const total = asked
     asked = 0
     const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
-    const frame = () => { asked = 0; ps.prepare(to, cam, [0, 1, 0]); return asked }
+    let worstBytes = 0
+    const frame = () => {
+      asked = 0
+      const before = written.length
+      ps.prepare(to, cam, [0, 1, 0])
+      const bytes = written.slice(before).reduce((total, w) => total + w.bytes, 0)
+      worstBytes = Math.max(worstBytes, bytes)
+      return asked
+    }
     const piece = ps.add(born)
     piece.hero = heroOf()
     const perFrame = []
     for (let i = 0; i < 60 && ps.faces === 0; i++) perFrame.push(frame())
     assert.equal(ps.faces, want.count, `the piece draws its sorted faces in the end (${ps.faces} of ${want.count})`)
     assert.ok(Math.max(...perFrame) <= COVERED_A_FRAME, `no frame asks the coverer of more than ${COVERED_A_FRAME} cells (asked ${perFrame.join(', ')} of ${total})`)
-    const got = new Uint32Array(written.at(-1).bytes.buffer, 0, want.count * 6)
+    assert.ok(worstBytes <= FACE_BYTES_A_FRAME, `worst hero upload frame ${worstBytes} B`)
+    const got = new Uint32Array(written.at(-1).buf.bytes.buffer, 0, want.count * 6)
     assert.deepEqual([...got], [...want.sorted], 'word for word what one sort makes')
     // A second car of the model, worn the same way: it takes the first's faces, sorting nothing.
     const twin = ps.add({ ...born })
@@ -342,10 +369,10 @@ test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in 
     assert.equal(written.length, writes, 'and writes no voxel faces of its own')
     assert.equal(ps.faces, 2 * want.count, 'both draw them')
     // Three pieces of other faces wait their turn, one sort at a time: the last draws once all their slices are done,
-    // a frame for each slice of each and one to begin each, and never later (#958: the wait is bounded by the work).
+    // a frame for each sort and upload slice, plus one to begin each.
     const units = (f) => { let n = 0; for (let i = 0; i < f.length / 2; i++) n += 1 + ((f[i * 2 + 1] & 255) || 1); return n }
     const queued = [0, 1, 2].map(() => { const p = ps.add({ ...born, faces: born.faces.slice() }); p.hero = heroOf(); return p })
-    const bound = queued.reduce((sum, p) => sum + Math.ceil(units(p.born.faces) / COVERED_A_FRAME) + 2, 0)
+    const bound = queued.reduce((sum, p) => sum + Math.ceil(units(p.born.faces) / (COVERED_A_FRAME - 1000)) + Math.ceil(want.sorted.byteLength / FACE_BYTES_A_FRAME) + 1, 0)
     let frames = 0
     while (frames < 200 && ps.faces < 5 * want.count) { frame(); frames++ }
     assert.equal(ps.faces, 5 * want.count, 'all five draw their faces in the end')
