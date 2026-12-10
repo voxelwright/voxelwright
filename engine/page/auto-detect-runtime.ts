@@ -71,6 +71,8 @@ export function shouldSkipBootProbe(opts: {
   readonly adapterHints: AdapterHints
 }): boolean {
   if (opts.adapterHints.isFallbackAdapter || opts.adapterHints.hasCompute === false) return true
+  // Apple mobile WebKit is `min` whatever a probe reads (`selectQualityTier`), so probing only compiles wasted shaders (#1272).
+  if (opts.adapterHints.isAppleMobileWebKit) return true
   const bench = opts.query.get('bench')
   if (bench === '0') return true
   // Explicit tier or quality pins skip boot probing unless `?bench=1` opts in.
@@ -107,7 +109,7 @@ export async function resolveBootAutoDetect(input: BootAutoDetectInput): Promise
   let probed = false
   let probeResult: GpuProbeResult | null = null
 
-  if (!rates && !shouldSkipBootProbe(input) && input.probe) {
+  if (!rates && !shouldSkipBootProbe({ ...input, adapterHints: effectiveHints }) && input.probe) {
     probeResult = await input.probe(input.gpu, {
       budgetMs: BOOT_BUDGET_MS,
       batches: BOOT_BATCHES,
@@ -138,7 +140,7 @@ export async function resolveBootAutoDetect(input: BootAutoDetectInput): Promise
     ? initialDecision
     : selectQualityTier(rates, input.display, memoryTier, effectiveHints)
   const budgetTier = memoryTierToBudgetTier(memoryTier, !!input.display.xr)
-  ;(globalThis as { __vwBoot?: unknown }).__vwBoot = { display: input.display, tier: decision.tier, probed, breakdown: decision.breakdown.map((b) => `${b.tier} ${b.predictedMs}/${Math.round(b.targetMs * TARGET_HEADROOM_SHARE * 100) / 100}`) }
+  ;(globalThis as { __vwBoot?: unknown }).__vwBoot = { display: input.display, tier: decision.tier, reason: decision.reason, probed, breakdown: decision.breakdown.map((b) => `${b.tier} ${b.predictedMs}/${Math.round(b.targetMs * TARGET_HEADROOM_SHARE * 100) / 100}`) }
 
   return {
     memoryTier,
