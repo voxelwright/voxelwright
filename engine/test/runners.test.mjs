@@ -110,6 +110,22 @@ test('sf.mjs opens the supplied absolute build directory before starting the bro
   }
 })
 
+test('SF runners preserve existing directories when building to --dist', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'sf-keep-dist-'))
+  try {
+    const marker = join(dist, 'keep.txt')
+    writeFileSync(marker, 'keep the existing output')
+    for (const runner of ['sf', 'sf-look', 'sf-loader']) {
+      const result = runNode(`test/${runner}.mjs`, ['--dist', dist, '--shots', dist])
+      assert.equal(result.status, 1, `${runner}: ${result.stderr}`)
+      assert.ok(result.stderr.includes(`Output already exists at ${dist}`), result.stderr)
+      assert.equal(readFileSync(marker, 'utf8'), 'keep the existing output')
+    }
+  } finally {
+    rmSync(dist, { recursive: true, force: true })
+  }
+})
+
 test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --changed, and picks changed soaks', () => {
   for (const args of [['--only', 'bogus'], ['--only', 'sf-drive,bogus'], ['--only=bogus'], ['--only']]) {
     const r = runNode('test/sf-suite.mjs', args)

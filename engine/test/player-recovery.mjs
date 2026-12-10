@@ -102,7 +102,8 @@ for (const [outcome, x, z, message, loading] of [
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'map'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'terrain'],
-]) test(`${outcome} ${loading ? `waits for the ${loading} without blocking play` : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async (t) => {
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'blocked'],
+]) test(`${outcome} ${loading === 'blocked' ? 'reselects a landing that became occupied while staging' : loading ? `waits for the ${loading} without blocking play` : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async (t) => {
   const elements = recoveryDocument()
   const lateMap = loading === 'map', lateGround = loading === 'terrain'
   let now = performance.now()
@@ -123,7 +124,8 @@ for (const [outcome, x, z, message, loading] of [
   let startGround, finishGround
   const groundStarted = new Promise((resolve) => { startGround = resolve })
   const groundLoad = new Promise((resolve) => { finishGround = resolve })
-  let groundRequests = 0
+  const staged = []
+  let releasedFirst = false
   const controller = createRecovery({
     core: { ground_at: flat.ground, feet_at: flat.feet, world_kind: flat.kind, world_solid: () => 0 },
     inner: () => ({}),
@@ -139,12 +141,14 @@ for (const [outcome, x, z, message, loading] of [
     map: () => mapReady ? { places: hospitals } : null,
     ensureMap: () => { mapRequests++; return mapLoad },
     available: () => available, promptAllowed: () => true, outcomePending: () => false,
-    occupied: () => false,
-    async prepare() {
-      if (lateGround && ++groundRequests === 1) {
+    occupied: (x, _y, z) => loading === 'blocked' && staged[0]?.[0] === x && staged[0]?.[1] === z,
+    async prepare(x, z) {
+      staged.push([x, z])
+      if (lateGround && staged.length === 1) {
         startGround()
         return groundLoad
       }
+      if (loading === 'blocked' && staged.length === 1) return () => { releasedFirst = true }
       return () => {}
     },
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
@@ -181,8 +185,15 @@ for (const [outcome, x, z, message, loading] of [
       controller.frame(0.02)
     }
     await arrived
+    const [lx, lz] = staged.at(-1)
+    if (loading === 'blocked') {
+      equal(staged.length, 2)
+      equal(releasedFirst, true)
+      deepEqual(staged[0], [x, z])
+      ok(Math.hypot(lx - x, lz - z) > 0 && Math.hypot(lx - x, lz - z) <= 30)
+    } else deepEqual([lx, lz], [x, z])
     deepEqual(calls.slice(-2), [
-      ['walk', true, x / 10, z / 10],
+      ['walk', true, lx / 10, lz / 10],
       ['mount', null, { keepEyePosition: true }],
     ])
     deepEqual(notes, lateMap ? ['Finding the nearest hospital…', message] : [message])
@@ -192,11 +203,19 @@ for (const [outcome, x, z, message, loading] of [
   }
 })
 
-test('falling into the Bay triggers a shore move while recovery prompts are hidden', { timeout: 4000 }, async () => {
+for (const driving of [false, true]) test(driving ? 'a narrow shore can recover the driver on foot without a map' :
+  'falling into the Bay triggers a shore move while recovery prompts are hidden', { timeout: 4000 }, async () => {
   equal(ON, true)
   const elements = recoveryDocument()
-  const ground = (x) => x <= 0 ? -30 : 10
+  const ground = (x) => x > 900 || (x > 0 && (!driving || x < 27)) ? 10 : -30
   const notes = []
+  const vehicle = { alive: true, controls: 'drive', size: [20, 15, 45] }
+  const alive = {
+    riding: driving ? vehicle : null,
+    where: () => ({ at: [0, -4, 0], rot: [0, 0, 0, 1], front: [0, 0, -1] }),
+    mount(thing) { this.riding = thing },
+  }
+  let mapRequests = 0
   const pose = { x: 0, y: -0.4, z: 0, yaw: 0, pitch: 0 }
   let relocated
   const arrived = new Promise((resolve) => { relocated = resolve })
@@ -205,10 +224,10 @@ test('falling into the Bay triggers a shore move while recovery prompts are hidd
     inner: () => ({}),
     controls: { push: () => () => {}, always: () => () => {} },
     me: { on: true, feet: { at: [0, -4, 0], yaw: 0 }, walk() {}, down() {} },
-    alive: { riding: null },
-    pose, home: { x: 100, z: 0 },
+    alive,
+    pose, home: { x: 1000, z: 0 },
     hud: { notice: (message) => notes.push(message) },
-    map: () => null, ensureMap: async () => false,
+    map: () => null, ensureMap: async () => { mapRequests++; return false },
     available: () => true, promptAllowed: () => false, outcomePending: () => false,
     occupied: () => false, prepare: async () => () => {},
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
@@ -219,6 +238,8 @@ test('falling into the Bay triggers a shore move while recovery prompts are hidd
     ok(elements.get('recovery-fade').classList.has('covered'))
     await arrived
     ok(pose.x > 0 && pose.x < 10)
+    equal(mapRequests, 0)
+    equal(alive.riding, null)
     deepEqual(notes, ['Back on dry ground.'])
   } finally {
     controller.reset()

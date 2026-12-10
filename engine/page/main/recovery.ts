@@ -6,7 +6,7 @@ import type { Living, Thing } from '../living.ts'
 import type { LandingGroundAsk } from '../mover.ts'
 import type { MapData } from '../nav-data.ts'
 import type { Me } from '../person.ts'
-import { findLanding, hospitalNear, LANDING_REACH, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped, type Column, type Footprint, type RecoveryGround } from '../player-recovery.ts'
+import { findLanding, hospitalNear, landingAt, LANDING_REACH, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped, type Column, type Footprint, type Landing, type RecoveryGround } from '../player-recovery.ts'
 import type { Pose } from '../realms.ts'
 import { SF_POLICE_STATIONS } from '../sf-police-stations.ts'
 import { wasmView } from '../wasm.ts'
@@ -173,11 +173,8 @@ export function createRecovery(o: RecoveryOptions) {
       }
       return landing
     }
-    let releaseGround: (() => void) | null = null
-    let destination = '', land = null, keepCar = !!car
-    try {
-      await wait(160)
-      if (!current()) return
+    const search = async () => {
+      let destination = '', land = null, keepCar = !!car, level: number | undefined
       if (reason === 'busted') {
         const station = nearestPlace(stations, from, (p) => p.frame === FRAME)
         if (station) {
@@ -188,7 +185,7 @@ export function createRecovery(o: RecoveryOptions) {
         const map = o.map()
         if (!map) {
           pendingOutcome = { kind: reason, from }
-          return
+          return null
         }
         const hospital = hospitalNear(map.places, from)
         if (hospital) {
@@ -198,14 +195,20 @@ export function createRecovery(o: RecoveryOptions) {
       } else {
         const min = reason === 'unstuck' ? Math.max(10, body.radius) : 0
         if (reason === 'unstuck' && at) {
-          const level = Math.round(at[1] - (seated?.com?.[1] ?? 0))
+          const floor = Math.round(at[1] - (seated?.com?.[1] ?? 0))
           const gx = Math.round(from.x), gz = Math.round(from.z)
           const tunnel = core.bay_tunnel_y?.(gx, gz) ?? -Infinity
-          if (level > core.ground_at(gx, gz) + 18 || Math.abs(tunnel - level) <= 18) {
-            land = findLanding(ground, from, from, body, BAY_ON, min, level)
+          if (floor > core.ground_at(gx, gz) + 18 || Math.abs(tunnel - floor) <= 18) {
+            land = findLanding(ground, from, from, body, BAY_ON, min, floor)
+            if (land) level = floor
           }
         }
         land ??= findLanding(ground, from, from, body, BAY_ON, min)
+        // A narrow bank may fit a person even when the car cannot land there.
+        if (!land && reason === 'shore' && car) {
+          land = findLanding(ground, from, from, ON_FOOT_LANDING, BAY_ON)
+          if (land) keepCar = false
+        }
         if (!land && reason === 'shore') {
           if (!o.map()) await Promise.race([o.ensureMap(), wait(1800)])
           const map = o.map(), shore = map ? shoreNear(map, from) : null
@@ -219,25 +222,50 @@ export function createRecovery(o: RecoveryOptions) {
           }
         }
       }
-      if (pendingOutcome && (reason === 'busted' || reason === 'wasted')) return
+      if (pendingOutcome && (reason === 'busted' || reason === 'wasted')) return null
       if (current() && !land && lastDry) land = await searchThere(lastDry)
       if (current() && !land) land = await searchThere(o.home)
-      if (!current()) return
-      if (!land) {
-        o.hud.notice('No clear ground found. Try Unstuck again.', 3000)
+      return land ? { land, destination, keepCar, level } : null
+    }
+    const retry = (message: string) => {
+      if (!retryFacility()) {
+        o.hud.notice(message, 3000)
         retryDelay = 2
-        return
       }
-      const { x, y, z } = land
-      releaseGround = await o.prepare(x, z, keepCar ? body.radius : ON_FOOT_LANDING.radius)
+    }
+    let releaseGround: (() => void) | null = null
+    try {
+      await wait(160)
       if (!current()) return
-      if (!releaseGround) {
-        if (!retryFacility()) {
-          o.hud.notice('Ground is still loading. Try Unstuck again.', 3000)
-          retryDelay = 2
+      let choice: Awaited<ReturnType<typeof search>> = null
+      let confirmed: Landing | null = null
+      for (let attempt = 0; attempt < 2; attempt++) {
+        choice = await search()
+        if (!current()) return
+        if (!choice) {
+          if (!pendingOutcome) retry('No clear ground found. Try Unstuck again.')
+          return
         }
+        const footprint = choice.keepCar ? body : ON_FOOT_LANDING
+        const { x, z } = choice.land
+        releaseGround = await o.prepare(x, z, footprint.radius)
+        if (!current()) return
+        if (!releaseGround) {
+          retry('Ground is still loading. Try Unstuck again.')
+          return
+        }
+        // Traffic or a world edit can enter the footprint while the mover stages its terrain.
+        confirmed = landingAt(ground, x, z, footprint, BAY_ON, choice.level)
+        if (confirmed) break
+        releaseGround()
+        releaseGround = null
+      }
+      if (!confirmed || !choice) {
+        retry('The landing became blocked. Try Unstuck again.')
         return
       }
+      const { x, y, z } = confirmed
+      const { destination, keepCar } = choice
       if (keepCar && car?.alive && alive.riding === car && seated) {
         // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
         alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
@@ -259,8 +287,7 @@ export function createRecovery(o: RecoveryOptions) {
     } catch (error) {
       if (current()) {
         console.warn('Player recovery could not finish:', error)
-        o.hud.notice('Recovery could not finish. Try Unstuck again.', 3000)
-        retryDelay = 2
+        retry('Recovery could not finish. Try Unstuck again.')
       }
     } finally {
       releaseGround?.()
@@ -294,13 +321,13 @@ export function createRecovery(o: RecoveryOptions) {
     if (!stuck || !o.promptAllowed() || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return false
     return unstuck()
   }
-  let unbind = controls.always(key, keydown)
+  let unbind = key ? controls.always(key, keydown) : undefined
   actions.onChange(() => {
     const next = actions.codeOf('unstuck')
     if (key === next) return
     unbind?.()
     key = next
-    unbind = controls.always(key, keydown)
+    unbind = key ? controls.always(key, keydown) : undefined
   })
 
   return {
@@ -370,7 +397,7 @@ export function createRecovery(o: RecoveryOptions) {
       stuck = jam.tick(dt, car?.id ?? -me.id, x, y, z, wantsMove, embedded)
       const device = controls.device
       const keyboard = device !== 'pad' && device !== 'touch'
-      const text = stuck ? (keyboard ? `Stuck? Press ${actions.glyph('unstuck', 'keyboard')} to recover` : device === 'pad' ? 'Stuck? Open Menu and choose Unstuck' : '') :
+      const text = stuck ? (keyboard && key ? `Stuck? Press ${actions.glyph('unstuck', 'keyboard')} to recover` : device !== 'touch' ? 'Stuck? Open Menu and choose Unstuck' : '') :
         overturned ? (keyboard ? `Hold ${actions.glyph('moveLeft', 'keyboard')} or ${actions.glyph('moveRight', 'keyboard')} to flip` :
           device === 'pad' ? 'Hold the left stick sideways to flip' : 'Steer left or right to flip') : ''
       if (label.textContent !== text) label.textContent = text

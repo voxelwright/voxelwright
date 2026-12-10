@@ -278,12 +278,21 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
 
   load()
 
-  const codeOf = (id: ActionId): string => map.get(id) ?? BY_ID.get(id)!.defaultCode
+  const savedCodeOf = (id: ActionId): string => map.get(id) ?? BY_ID.get(id)!.defaultCode
   const dynamicCodeOf = (id: string): string => {
     const s = dynSpecs.get(id)
     if (!s) return dynMap.get(id) ?? ''
     if (!s.rebindable) return s.defaultCode
     return dynMap.get(id) ?? s.defaultCode
+  }
+  const codeOf = (id: ActionId): string => {
+    const code = savedCodeOf(id)
+    if (id !== 'unstuck') return code
+    // Existing remaps have priority over the new recovery shortcut.
+    const allocated = new Set(DEFAULT_ACTIONS.filter((a) => a.id !== id).map((a) => savedCodeOf(a.id)))
+    for (const value of dynMap.values()) allocated.add(value)
+    for (const dynamic of dynSpecs.keys()) allocated.add(dynamicCodeOf(dynamic))
+    return [code, 'BracketLeft', 'BracketRight', 'Quote', 'Insert', 'Numpad0'].find((key) => !allocated.has(key)) ?? ''
   }
 
   const sameDynamicSpec = (a: ResolvedDynamicActionSpec | undefined, b: ResolvedDynamicActionSpec): boolean =>
@@ -366,6 +375,7 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
       let swappedWith: ActionId | undefined
       if (conflicts.length === 1) {
         const other = conflicts[0]
+        if (!prev) return { ok: false, reason: `Rebind ${other.label} first` }
         for (const x of DEFAULT_ACTIONS) {
           if (x.id === id || x.id === other.id || !scopesConflict(other.scope, x.scope)) continue
           if (codeOf(x.id) === prev) return { ok: false, reason: `Rebind ${other.label} first` }

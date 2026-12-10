@@ -209,6 +209,22 @@ check('actions.ts formats glyphs across keyboard, touch, and gamepad', () => {
   assert.equal(isValidBindCode('KeyZ'), true)
 })
 
+check('Unstuck preserves saved bindings and falls back to an unused key', () => {
+  const storage = memStorage()
+  const original = { vehicle: 'Backslash', 'dyn:offer': 'BracketLeft' }
+  storage.setItem(KEYBINDS_PREF, JSON.stringify(original))
+  const store = createActions(storage)
+  assert.equal(store.codeOf('vehicle'), 'Backslash')
+  assert.equal(store.codeOf('unstuck'), 'BracketRight')
+  assert.deepEqual(JSON.parse(storage.getItem(KEYBINDS_PREF)), original)
+  store.registerDynamic({ id: 'another-offer', label: 'Another offer', defaultCode: 'BracketRight' })
+  assert.equal(store.codeOf('unstuck'), 'Quote')
+  assert.deepEqual(store.rebind('unstuck', 'F7'), { ok: true })
+  assert.equal(createActions(storage).codeOf('unstuck'), 'F7')
+  store.reset()
+  assert.equal(store.codeOf('unstuck'), 'Backslash')
+})
+
 check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets cleanly', () => {
   const storage = memStorage()
   const store = createActions(storage)

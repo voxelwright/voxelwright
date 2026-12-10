@@ -82,6 +82,8 @@ Two small files tie a checkout to its data:
 
 To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node deploy/data.mjs pack-local PIN DIRECTORY`.
 
+Use `npm --prefix engine run sf -- --dist DIRECTORY` to build a test copy in a new directory. Add `--no-build` to run the checks against an existing SF build at that path.
+
 A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node deploy/data.mjs fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
 
 ## Promotion

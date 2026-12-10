@@ -86,7 +86,17 @@ const js = (text) => text.replace(NAMED, '$1$2$3.js')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 const fail = (why) => { console.error(why); process.exit(1) }
-rmSync(out, { recursive: true, force: true })
+if (process.argv.includes('--fresh-out')) {
+  mkdirSync(dirname(out), { recursive: true })
+  try {
+    mkdirSync(out)
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+    fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
+  }
+} else {
+  rmSync(out, { recursive: true, force: true })
+}
 
 // The release pins both the producer indexes and every file they name. Keep their relative URLs.
 const streetManifest = arg('street-manifest', '')
