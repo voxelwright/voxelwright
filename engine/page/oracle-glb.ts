@@ -183,6 +183,7 @@ fn carBoxOffset(i: u32) -> vec4f { return vec4f(0.0); }
 fn carPlane(i: u32, k: i32) -> vec4f { return vec4f(0.0); }
 fn carOccOrigin(i: u32) -> vec4f { return vec4f(0.0, 0.0, 0.0, 0.25); }
 fn carHasDeform(i: u32) -> bool { return false; }
+fn carCrashDetail(i: u32) -> f32 { return 1.0; }
 fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult { return DeformResult(p, n, 0.0, 0.0); }
 `
 export const CAR_REC_STRUCT_WGSL = /* wgsl */ `
@@ -216,6 +217,7 @@ fn carBoxOffset(i: u32) -> vec4f { return cars[i].boxOffset; }
 fn carPlane(i: u32, k: i32) -> vec4f { return cars[i].planes[k]; }
 fn carOccOrigin(i: u32) -> vec4f { return cars[i].occOrigin; }
 fn carHasDeform(i: u32) -> bool { return cars[i].crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u; }
+fn carCrashDetail(i: u32) -> f32 { return cars[i].crashInfo.z; }
 fn carCrashAt(q: vec3f, texel: f32) -> vec4f {
   let dim = vec3f(textureDimensions(crashGrid));
   return textureSampleLevel(crashGrid, crashSampler, q / (dim * texel), 0.0);
@@ -473,7 +475,7 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   let scuffAmt = max(in.wheelScuff.y, dmg.y * 0.35);
   let creaseAmt = in.wheelScuff.z;
   if ((scuffAmt > 0.02 || creaseAmt > 0.02) && paintMask > 0.1) {
-    let dp = deformPaint(baseCol0, scuffAmt, creaseAmt, in.restPos * 0.12);
+    let dp = deformPaintSeen(baseCol0, scuffAmt, creaseAmt, in.restPos * 0.12, carCrashDetail(in.instIdx));
     baseCol0 = mix(baseCol0, dp.albedo, paintMask);
     rough = clamp(rough + dp.roughBoost * paintMask, HUSK_MIN_ROUGH, 0.98);
     coat *= mix(1.0, dp.clearcoatKeep, paintMask);

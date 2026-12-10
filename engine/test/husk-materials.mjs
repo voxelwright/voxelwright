@@ -250,6 +250,8 @@ try {
           { binding: 7, resource: { buffer: carsBuf } },
           { binding: 8, resource: materialView },
           { binding: 9, resource: gpu.dummyOccView },
+          { binding: 10, resource: gpu.dummyCrashView },
+          { binding: 11, resource: gpu.crashSampler },
         ],
       })
       const bg0 = makeBg0(albedoTex.createView(), matTex.createView())

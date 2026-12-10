@@ -60,6 +60,8 @@ export const CRASH_WHEEL_FLOATS = 6
 export const CRASH_WHEEL_LANES = { center: 0, radius: 3, halfWidth: 4, axis: 5 } as const
 /** Most wheel envelopes the core reads (`MAX_WHEELS`). */
 export const CRASH_MAX_WHEELS = 16
+/** Maximum impact history length accepted by `crash_field.rs` (`MAX_IMPACTS = 1024`). */
+export const CRASH_MAX_IMPACTS = 1024
 
 /** One tyre's envelope in the struck mesh's fine cells: a cylinder round its axle (`axis` 0, 1 or 2), clearance included. */
 export interface CrashWheel { readonly center: DeformVec3; readonly radius: number; readonly halfWidth: number; readonly axis: 0 | 1 | 2 }
@@ -67,6 +69,8 @@ export interface CrashWheel { readonly center: DeformVec3; readonly radius: numb
 export interface DeformState {
   /** Changes on impact, reframe, or repair so attached effects and GPU grids know when to rebuild. */
   revision: number
+  /** Incremented by `repairVehicle` so renderers rebuild immediately on the next hit instead of waiting 4 frames. */
+  repairEpoch?: number
   front: 0 | 1 | 2 | 3
   health: number
   hoodDamage: number
@@ -96,6 +100,7 @@ const finite3 = (v: ArrayLike<number>) => Number.isFinite(v[0]) && Number.isFini
 function fresh(): DeformState {
   return {
     revision: 0,
+    repairEpoch: 0,
     front: 0,
     health: 1,
     hoodDamage: 0,
@@ -110,22 +115,34 @@ function fresh(): DeformState {
   }
 }
 
-/** Appends one local-space crash impact record to `s.impacts`, growing the backing buffer as needed. */
+/** Appends one local-space crash impact record to `s.impacts`, growing the backing buffer up to `CRASH_MAX_IMPACTS`.
+ * Once full (1,024 blows, matching `crash_field.rs` `MAX_IMPACTS`), replaces the lowest-severity existing blow so the
+ * core never refuses the history and accumulated damage never disappears (#1147). */
 export function pushCrashImpact(s: DeformState, point: DeformVec3, inward: DeformVec3, closingSpeed: number, impulse: number): void {
-  const count = s.impactCount
+  const count = s.impactCount, L = CRASH_IMPACT_LANES
   let list = s.impacts
-  if ((count + 1) * CRASH_IMPACT_FLOATS > list.length) {
-    const grown = new Float32Array(Math.max(CRASH_IMPACT_FLOATS * 8, list.length * 2))
+  let slot = count
+  if (count >= CRASH_MAX_IMPACTS) {
+    let minSlot = 0, minSev = Infinity
+    for (let i = 0; i < count; i++) {
+      const o = i * CRASH_IMPACT_FLOATS
+      const sev = impactSeverity(list[o + L.closingSpeed], list[o + L.impulse])
+      if (sev < minSev) { minSev = sev; minSlot = i }
+    }
+    slot = minSlot
+  } else if ((count + 1) * CRASH_IMPACT_FLOATS > list.length) {
+    const cap = Math.min(CRASH_MAX_IMPACTS * CRASH_IMPACT_FLOATS, Math.max(CRASH_IMPACT_FLOATS * 8, list.length * 2))
+    const grown = new Float32Array(cap)
     grown.set(list)
     list = grown
   }
-  const r = count * CRASH_IMPACT_FLOATS, L = CRASH_IMPACT_LANES
+  const r = slot * CRASH_IMPACT_FLOATS
   list.set(point, r + L.point)
   list.set(inward, r + L.inward)
   list[r + L.closingSpeed] = closingSpeed
   list[r + L.impulse] = impulse
   s.impacts = list
-  s.impactCount = count + 1
+  if (count < CRASH_MAX_IMPACTS) s.impactCount = count + 1
 }
 
 /** Keeps the latest wheel envelopes; a malformed one is left out (the core would refuse the whole build). */
@@ -155,6 +172,7 @@ export class VehicleDeformation {
     const s = this.vehicles.get(id)
     if (!s) return
     s.revision++
+    s.repairEpoch = (s.repairEpoch ?? 0) + 1
     s.impactCount = 0
     s.wheelCount = 0
     s.health = 1
@@ -457,18 +475,14 @@ fn deformNoise(p: vec3f) -> f32 {
 fn deformPaint(albedo: vec3f, scuff: f32, crease: f32, p: vec3f) -> DeformPaint { return deformPaintSeen(albedo, scuff, crease, p, 1.0); }
 // At the crushed centre a lamp loses its light. A lamp on the shoulder stays lit.
 fn deformLamp(scuff: f32) -> f32 { return smoothstep(0.58, 0.88, scuff); }
-// A crushed paint edge lifts in a short, irregular patch. Only its deepest chips expose metal.
+// A crushed paint edge lifts in irregular patches driven by crash-field strain; position-invariant over rest space p.
 fn deformPaintSeen(albedo: vec3f, scuff: f32, crease: f32, p: vec3f, detail: f32) -> DeformPaint {
   if (scuff <= 0.0 && crease <= 0.0) { return DeformPaint(albedo, 0.0, 1.0); }
-  let x = (p.x + 0.35) / 3.25;
-  let tip = max(0.0, 1.0 - x*x);
-  let grain = deformNoise(p * vec3f(2.8,5.3,2.2));
-  let flake = deformNoise(p * vec3f(1.1,1.9,1.1) + vec3f(9.4,2.5,0.3));
-  let path = 0.11*x - 0.10*x*x + 0.25*(flake - 0.5);
-  let edge = abs(p.y - path) - tip * (0.13 + 0.26*(1.0 - smoothstep(-0.65,0.66,x)) + 0.32*(flake - 0.5));
-  let scar = tip * (1.0 - smoothstep(-0.06,0.06,edge + 0.15*(grain-0.5)));
+  let grain = deformNoise(p * vec3f(2.8, 5.3, 2.2));
+  let flake = deformNoise(p * vec3f(1.1, 1.9, 1.1) + vec3f(9.4, 2.5, 0.3));
+  let scar = smoothstep(0.30, 0.72, flake * 0.65 + grain * 0.35);
   let rubbed = smoothstep(0.10, 0.46, scuff) * scar * detail;
-  // Crisp sheet-metal buckle fold contrast: inside the contact strip expose dark primer & scraped bare steel;
+  // Crisp sheet-metal buckle fold contrast: inside high-strain strips expose dark primer & scraped bare steel;
   // across the wider fold crease craze roughness and strip factory clearcoat without staining paint outside contact.
   let foldCrease = smoothstep(0.32, 0.84, crease) * detail;
   let scratchLine = smoothstep(0.54, 0.82, deformNoise(p * vec3f(7.5, 1.8, 7.5) + vec3f(2.1, 0.4, 5.8))) * foldCrease;

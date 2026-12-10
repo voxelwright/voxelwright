@@ -1821,6 +1821,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     view: GPUTextureView | null
     dims: readonly [number, number, number] | null
     revision: number
+    repairEpoch: number
     settings: number
     texel: number
     seen: number
@@ -1836,13 +1837,16 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     if (!state || !state.impactCount) return null
     let entry = pieceCrashGrids.get(state)
     const settingsRev = crashSettingsRevision()
-    const needsRebuild = !entry || entry.settings !== settingsRev
+    const repEpoch = state.repairEpoch ?? 0
+    const needsRebuild = !entry || entry.settings !== settingsRev || entry.repairEpoch !== repEpoch
       || (entry.revision !== state.revision && drawnFrame - entry.built >= PIECE_CRASH_GAP)
     if (needsRebuild) {
       const built = buildCrashField(state, crashSettings().halfRes)
       let texture: GPUTexture | null = null
       let view: GPUTextureView | null = null
       let dims: readonly [number, number, number] | null = null
+      let texel = 1
+      let cpu: CrashGridShown | null = null
       if (built) {
         dims = [built.dims[0], built.dims[1], built.dims[2]]
         const canReuse = entry?.texture && entry.dims
@@ -1867,18 +1871,27 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           view = texture.createView({ dimension: '3d' })
         }
         device.queue.writeTexture({ texture: texture! }, built.view, { bytesPerRow: built.dims[0] * 8, rowsPerImage: built.dims[1] }, built.dims)
-      } else if (entry?.texture) {
-        const oldTex = entry.texture
-        const done = device.queue.onSubmittedWorkDone?.()
-        if (done) void done.then(() => oldTex.destroy(), () => oldTex.destroy())
-        else oldTex.destroy()
+        texel = built.texel
+        // Hero pieces share `piece.deform` with `hero-mesh.ts`, which owns the rigged `showCrashGrid` entry (#1147).
+        // Only non-hero voxel pieces publish or hide the CPU-visible grid so hero picking never loses its stage-2 rig.
+        cpu = publishCpu ? showCrashGrid(state, built) : null
+      } else if (entry?.texture && entry.repairEpoch === repEpoch) {
+        texture = entry.texture
+        view = entry.view
+        dims = entry.dims
+        texel = entry.texel
+        cpu = entry.cpu
+      } else {
+        if (entry?.texture) {
+          const oldTex = entry.texture
+          const done = device.queue.onSubmittedWorkDone?.()
+          if (done) void done.then(() => oldTex.destroy(), () => oldTex.destroy())
+          else oldTex.destroy()
+        }
+        if (publishCpu) hideCrashGrid(state, entry?.cpu ?? null)
       }
-      // Hero pieces share `piece.deform` with `hero-mesh.ts`, which owns the rigged `showCrashGrid` entry (#1147).
-      // Only non-hero voxel pieces publish or hide the CPU-visible grid so hero picking never loses its stage-2 rig.
-      const cpu = publishCpu && built ? showCrashGrid(state, built) : null
-      if (publishCpu && !built) hideCrashGrid(state, entry?.cpu ?? null)
       const reusedBind = entry?.view === view && entry?.bindGen === ownBindGen ? entry.bind : null
-      entry = { texture, view, dims, revision: state.revision, settings: settingsRev, texel: built?.texel ?? 1, seen: drawnFrame, built: drawnFrame, cpu, bind: reusedBind, bindGen: ownBindGen }
+      entry = { texture, view, dims, revision: state.revision, repairEpoch: repEpoch, settings: settingsRev, texel, seen: drawnFrame, built: drawnFrame, cpu, bind: reusedBind, bindGen: ownBindGen }
       pieceCrashGrids.set(state, entry)
     }
     if (!entry) return null
@@ -2511,6 +2524,19 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const t0 = performance.now()
       if (advanceHistory) { drawnFrame++; pumpHeroSort(t0) }
       pumpRefits()
+      if ((drawnFrame & 63) === 0 && pieceCrashGrids.size) {
+        for (const [st, entry] of pieceCrashGrids) {
+          if (drawnFrame - entry.seen < 600) continue
+          if (entry.texture) {
+            const oldTex = entry.texture
+            const done = device.queue.onSubmittedWorkDone?.()
+            if (done) void done.then(() => oldTex.destroy(), () => oldTex.destroy())
+            else oldTex.destroy()
+          }
+          hideCrashGrid(st, entry.cpu)
+          pieceCrashGrids.delete(st)
+        }
+      }
       const n = liveList.length
       if (!n || !pipeline || !pipelineVel || !piecesMod || !nearest || !tint || !glint || !nearestVel || !tintVel || !glintVel) {
         visibleCount = 0
@@ -2716,19 +2742,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         visibleBinds[visibleCount] = crash?.bind ?? ownBind
         visibleOpaqueGlass[visibleCount] = opaqueGlass
         visibleCount++
-      }
-      if ((drawnFrame & 63) === 0 && pieceCrashGrids.size) {
-        for (const [st, entry] of pieceCrashGrids) {
-          if (drawnFrame - entry.seen < 600) continue
-          if (entry.texture) {
-            const oldTex = entry.texture
-            const done = device.queue.onSubmittedWorkDone?.()
-            if (done) void done.then(() => oldTex.destroy(), () => oldTex.destroy())
-            else oldTex.destroy()
-          }
-          hideCrashGrid(st, entry.cpu)
-          pieceCrashGrids.delete(st)
-        }
       }
       // Clear trailing slots so destroyed pieces and their `skin`/mesh buffers are never pinned across frames (#544).
       if (visiblePieces.length > visibleCount) {

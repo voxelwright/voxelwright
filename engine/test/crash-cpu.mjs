@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
-  buildCrashField, CRASH_RIG_IN_FLOATS, crashCpuCounts, crashFieldStatus, crashGridShown, crashPointCpu,
+  buildCrashField, CRASH_MAX_IMPACTS, CRASH_RIG_IN_FLOATS, crashCpuCounts, crashFieldStatus, crashGridShown, crashPointCpu,
   hideCrashGrid, pushCrashImpact, setCrashMode, showCrashGrid, VehicleDeformation,
 } from '../page/crash-field.ts'
 import { getFineCore } from '../page/fine-core.ts'
@@ -233,13 +233,28 @@ test('no mesh-car or CPU path falls back to legacy 6-dent deform.ts, and burned 
   const roof = [size[0] * 0.56, size[1] * 0.94, size[2] * 0.36]
   assert.ok(crashPointCpu(hulk, roof, [0, 1, 0]).pos[1] < roof[1] - 0.5, 'burned hulk roof buckles downward through crash_field.rs')
 
-  // 4. Refused builds (e.g. oversize texel volume) return null and surface `crashFieldStatus().last.failed` with zero 6-dent fallback.
+  // 4. Impact history caps at CRASH_MAX_IMPACTS (1024) by replacing the weakest blow, so 1025+ hits and hulks stay buildable,
+  // and repairVehicle bumps repairEpoch so renderers rebuild immediately on the next hit instead of waiting 4 frames.
+  const heavy = new VehicleDeformation()
+  const hBody = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1 / per, born: { com: [0, 0, 0], size }, front: 0 }
+  for (let i = 0; i < CRASH_MAX_IMPACTS + 10; i++) {
+    heavy.recordImpact(9, hBody, [size[0] / per, 3, (i % 7) * 2], [1, 0, 0], 25 + (i % 40), 1500 + (i % 5) * 500)
+  }
+  const heavyState = heavy.get(9)
+  assert.equal(heavyState.impactCount, CRASH_MAX_IMPACTS, 'impactCount caps at CRASH_MAX_IMPACTS (1024)')
+  assert.ok(buildCrashField(heavyState, false), 'capped 1024-impact history still builds cleanly in crash_field.rs')
+  const prevEpoch = heavyState.repairEpoch ?? 0
+  heavy.repairVehicle(9)
+  assert.equal(heavyState.repairEpoch, prevEpoch + 1, 'repairVehicle increments repairEpoch')
+  assert.equal(heavyState.impactCount, 0)
+
+  // 5. Refused builds (e.g. oversize texel volume) return null and surface `crashFieldStatus().last.failed` with zero 6-dent fallback.
   const oversize = { ...hulk, fineSize: new Float64Array([10000, 10000, 10000]), per: 1 }
   assert.equal(buildCrashField(oversize, false), null, 'oversize volume is refused by crash_field.rs')
   assert.ok(typeof crashFieldStatus().last?.failed === 'string' && crashFieldStatus().last.failed.length > 0, 'refused build surfaces crashFieldStatus().last.failed reason')
   assert.equal(crashCpuCounts.dents, 0, 'refused build triggers zero legacy dent evaluations')
 
-  // 5. Static gate: zero mesh-car or voxel renderer imports deform.ts or evaluates 6-dent functions.
+  // 6. Static gate: zero mesh-car or voxel renderer imports deform.ts or evaluates 6-dent functions.
   const forbidden = /\b(deformPointCpu|deformPoint|deformSmooth|deformPosition|packDeformUniforms|packRestDeform|DEFORM_STRUCT|DEFORM_SMOOTH_WGSL)\b|['"]\.\/deform\.ts['"]/
   for (const file of ['hero-mesh.ts', 'oracle-glb.ts', 'husk-view.ts', 'husk-street.ts', 'pieces.ts', 'wheels.ts', 'puffs.ts', 'living.ts', 'crash-field.ts']) {
     const src = readFileSync(new URL(file, pageDir), 'utf8')

@@ -4509,7 +4509,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   const dummyCrash = device.createTexture({ label: 'hero-no-crash', size: [1,1,1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyCrashView = dummyCrash.createView()
   const crashSampler = device.createSampler({ label: 'hero-crash', minFilter: 'linear', magFilter: 'linear' })
-  interface CrashEntry { readonly revision: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly view: GPUTextureView | null; readonly dims: readonly [number, number, number] | null; readonly texel: number
+  interface CrashEntry { readonly revision: number; readonly repairEpoch: number; readonly settings: number; readonly gpu: Held<GPUTexture> | null; readonly view: GPUTextureView | null; readonly dims: readonly [number, number, number] | null; readonly texel: number
     /** The rig read from the same grid (`CRASH_RIG_OUT_FLOATS`), in the field's cells, shared by every skin of the car. */
     readonly rig: Float32Array<ArrayBuffer> | null
     /** A rig input was given to this build (asked once: a refused field or a core with no rig is not asked again). */
@@ -4524,9 +4524,12 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   let crashFrame = 0
   /** Main views prepared (`HeroTemporal.main`): the clock `CRASH_FIELD_GAP` and the slabs ahead (`pumpWarm`) go by. */
   let mainFrame = 0
-  /** Its blows changed since its build, which was under `CRASH_FIELD_GAP` main frames ago: its next build waits (#958). */
-  const crashGridWaits = (entry: CrashEntry, revision: number, settings: number, rig: Float32Array | null) =>
-    entry.revision !== revision && entry.settings === settings && (entry.rigAsked || !rig) && mainFrame - entry.built < CRASH_FIELD_GAP
+  /** State rebuilt during `castShadows` this frame so beauty + shadow passes share one 1-car rebuild budget (#1147). */
+  let shadowRebuiltState: DeformState | null = null
+  /** Its blows changed since its build, which was under `CRASH_FIELD_GAP` main frames ago: its next build waits (#958).
+   * A repair (`repairEpoch` changed) bypasses the delay so the first hit after repair stays synchronized on CPU and GPU. */
+  const crashGridWaits = (entry: CrashEntry, state: DeformState, settings: number, rig: Float32Array | null) =>
+    entry.revision !== state.revision && entry.repairEpoch === (state.repairEpoch ?? 0) && entry.settings === settings && (entry.rigAsked || !rig) && mainFrame - entry.built < CRASH_FIELD_GAP
   /** The state's grid, rebuilt in the core only when its impacts or the settings change. */
   // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
   // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
@@ -4534,12 +4537,16 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     if (!state || !state.impactCount) return undefined
     let entry = crashGrids.get(state)
     const settingsRevision = crashSettingsRevision()
-    if ((!entry || (crashGridStale(entry, state.revision, settingsRevision, rig) && !crashGridWaits(entry, state.revision, settingsRevision, rig))) && allowRebuild) {
+    const repEpoch = state.repairEpoch ?? 0
+    if ((!entry || (crashGridStale(entry, state.revision, settingsRevision, rig) && !crashGridWaits(entry, state, settingsRevision, rig))) && allowRebuild) {
       const rigIn = crashRigInput(rig, entry?.rigIn)
       const built = buildCrashField(state,crashSettings().halfRes,rigIn)
       let gpu: Held<GPUTexture> | null = null
       let view: GPUTextureView | null = null
       let dims: readonly [number, number, number] | null = null
+      let texel = 0
+      let rigOut: Float32Array<ArrayBuffer> | null = null
+      let cpu: CrashGridShown | null = null
       if (built) {
         dims = [built.dims[0], built.dims[1], built.dims[2]]
         const canReuse = entry?.gpu && entry.dims
@@ -4556,12 +4563,22 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         }
         // `built.view` lives in the core's memory: upload (and keep the CPU's copy) before anything else calls the core.
         device.queue.writeTexture({ texture: gpu!.value }, built.view, { bytesPerRow: built.dims[0]*8, rowsPerImage: built.dims[1] }, built.dims)
+        texel = built.texel
+        rigOut = built.rig
+        cpu = showCrashGrid(state, built)
+      } else if (entry?.gpu && entry.repairEpoch === repEpoch) {
+        // Preserve the last valid deformation when a subsequent rebuild is refused so accumulated damage never disappears.
+        gpu = entry.gpu
+        view = entry.view
+        dims = entry.dims
+        texel = entry.texel
+        rigOut = entry.rig
+        cpu = entry.cpu
       } else {
         entry?.gpu?.release()
+        hideCrashGrid(state, entry?.cpu ?? null)
       }
-      const cpu = built ? showCrashGrid(state, built) : null
-      if (!built) hideCrashGrid(state, entry?.cpu ?? null)
-      entry = { revision: state.revision, settings: settingsRevision, gpu, view, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
+      entry = { revision: state.revision, repairEpoch: repEpoch, settings: settingsRevision, gpu, view, dims, texel, rig: rigOut,
         rigAsked: !!rigIn, rigIn, used: crashFrame, built: mainFrame, cpu }
       crashGrids.set(state,entry)
     }
@@ -5253,8 +5270,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       if (temporal.main) { mainFrame++; settleHeroHeat() }
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
-      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929),
-      // and one car's to one every `CRASH_FIELD_GAP` frames after its first (#958).
+      // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame across both `castShadows` and `prepare`,
+      // prioritizing the nearest car to the camera (#929), and one car's to one every `CRASH_FIELD_GAP` frames after its first (#958).
+      const alreadyShadowBuilt = shadowRebuiltState
+      if (temporal.main) shadowRebuiltState = null
       let priorityCrashState: DeformState | null = null
       let priorityCrashRig: Float32Array | null = null
       let priorityCrashDistSq = Infinity
@@ -5265,11 +5284,13 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           const inst = instances[k]
           const st = inst.deform
           if (!st || !(st.impactCount ?? 0)) continue
+          // If `castShadows` already spent this frame's 1-car rebuild budget, only allow upgrading that same state's rig.
+          if (alreadyShadowBuilt && st !== alreadyShadowBuilt) continue
           const skinState = skins.get(inst.skin.id)
           if (!skinState || skinState.skin !== inst.skin) continue
           const rig = crashRigLocalOf(skinState.lineage.value.asset.mesh, inst.deformOrigin ?? ZERO_V3_LOCAL, inst.deformScale ?? 1)
           const entry = crashGrids.get(st)
-          if (entry && (!crashGridStale(entry, st.revision, settingsRevision, rig) || crashGridWaits(entry, st.revision, settingsRevision, rig))) continue
+          if (entry && (!crashGridStale(entry, st.revision, settingsRevision, rig) || crashGridWaits(entry, st, settingsRevision, rig))) continue
           const dx = inst.worldMat[12] - ex, dy = inst.worldMat[13] - ey, dz = inst.worldMat[14] - ez
           const distSq = dx * dx + dy * dy + dz * dz
           if (st === priorityCrashState) {
@@ -5614,6 +5635,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       shadowDrawCount = 0
       shadowSolidDrawCount = 0
       shadowCarvedDrawCount = 0
+      shadowRebuiltState = null
       if (dead || !casters.length) return false
       const st = shadows.stats()
       const [sx, sy, sz] = st.sunDir
@@ -5682,6 +5704,34 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       }
       shadowWordsF32.fill(0, 0, needBytes / 4)
 
+      // Enforce the same 1-car-per-frame crash-grid rebuild budget in shadow casters as in `prepare()` (#1147):
+      // pick at most the single nearest stale/unbuilt caster; others reuse their last valid grid until the next frame.
+      let priorityShadowState: DeformState | null = null
+      let priorityShadowRig: Float32Array | null = null
+      let priorityShadowDistSq = Infinity
+      const shadowSettingsRev = crashSettingsRevision()
+      for (let j = 0; j < keep.length; j++) {
+        const { caster, asset } = keep[j]
+        const st = caster.deform
+        if (!st || !st.impactCount) continue
+        const deformOrigin = caster.deformOrigin ?? ZERO_V3_LOCAL
+        const deformScale = caster.deformScale ?? 1
+        const rig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
+        const entry = crashGrids.get(st)
+        if (entry && (!crashGridStale(entry, st.revision, shadowSettingsRev, rig) || crashGridWaits(entry, st, shadowSettingsRev, rig))) continue
+        const m = caster.worldMat
+        const dx = m[12] - o0[0], dy = m[13] - o0[1], dz = m[14] - o0[2]
+        const distSq = dx * dx + dy * dy + dz * dz
+        if (st === priorityShadowState) {
+          if (distSq < priorityShadowDistSq) priorityShadowDistSq = distSq
+          if (!priorityShadowRig && rig) priorityShadowRig = rig
+        } else if (distSq < priorityShadowDistSq) {
+          priorityShadowState = st
+          priorityShadowDistSq = distSq
+          priorityShadowRig = rig
+        }
+      }
+
       for (let j = 0; j < keep.length; j++) {
         const { caster, state, asset, mask } = keep[j]
         const base = j * shadowStrideFloats
@@ -5718,9 +5768,12 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         const deformOrigin = caster.deformOrigin ?? ZERO_V3_LOCAL
         const deformScale = caster.deformScale ?? 1
         const localRig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
-        // Build missing grids for off-screen crumpled casters too; `rigAsked` stays false if `localRig` is null
-        // (e.g. LOD1 skin), so the full skin's `prepare()` still rebuilds with the stage-2 rig immediately.
-        const crash = crashGridFor(caster.deform, localRig, true)
+        const allowShadowRebuild = caster.deform === priorityShadowState
+        const prevShadowEntry = allowShadowRebuild && caster.deform ? crashGrids.get(caster.deform) : undefined
+        const crash = crashGridFor(caster.deform, allowShadowRebuild ? (priorityShadowRig ?? localRig) : localRig, allowShadowRebuild)
+        if (allowShadowRebuild && caster.deform && crashGrids.get(caster.deform) !== prevShadowEntry) {
+          shadowRebuiltState = caster.deform
+        }
         shadowWordsF32[base + 36] = deformOrigin[0]
         shadowWordsF32[base + 37] = deformOrigin[1]
         shadowWordsF32[base + 38] = deformOrigin[2]

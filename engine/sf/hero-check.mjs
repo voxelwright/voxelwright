@@ -1,5 +1,5 @@
 import { getFineCore } from '../page/fine-core.ts'
-import { buildCrashField, CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, impactSeverity, sampleCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
+import { buildCrashField, CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, crashFieldStatus, impactSeverity, sampleCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
 import { heroViewEvidence } from './hero-segment.mjs'
 import { blend, cross, difference, dot, heroSurface, pointAt } from './hero-mesh.mjs'
 
@@ -71,8 +71,11 @@ function gridOf(state) {
   const prev = cachedGrids.get(state)
   if (prev && prev.revision === state.revision) return prev.grid
   const built = buildCrashField(state, false)
+  if (!built) {
+    throw new Error(`hero-check: crash_field.rs refused to build deformation grid (${crashFieldStatus().last?.failed ?? 'unknown error'})`)
+  }
   // Keep a local snapshot without mutating the page's global `showCrashGrid` table.
-  const grid = built ? { dims: [built.dims[0], built.dims[1], built.dims[2]], texel: built.texel, grid: built.view.slice(), rig: built.rig ? built.rig.slice() : null } : null
+  const grid = { dims: [built.dims[0], built.dims[1], built.dims[2]], texel: built.texel, grid: built.view.slice(), rig: built.rig ? built.rig.slice() : null }
   cachedGrids.set(state, { revision: state.revision, grid })
   return grid
 }

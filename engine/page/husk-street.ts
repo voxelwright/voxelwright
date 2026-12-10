@@ -92,6 +92,7 @@ interface HuskCrashEntry {
   view: GPUTextureView | null
   dims: readonly [number, number, number] | null
   revision: number
+  repairEpoch: number
   settings: number
   texel: number
   seen: number
@@ -322,13 +323,16 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     if (!state || !state.impactCount) return null
     let entry = m.crash.get(state)
     const settingsRev = crashSettingsRevision()
-    const needsRebuild = !entry || entry.settings !== settingsRev
+    const repEpoch = state.repairEpoch ?? 0
+    const needsRebuild = !entry || entry.settings !== settingsRev || entry.repairEpoch !== repEpoch
       || (entry.revision !== state.revision && occEpoch - entry.built >= HUSK_CRASH_GAP)
     if (needsRebuild && allowRebuild) {
       const built = buildCrashField(state, crashSettings().halfRes)
       let texture: GPUTexture | null = null
       let view: GPUTextureView | null = null
       let dims: readonly [number, number, number] | null = null
+      let texel = 1
+      let cpu: CrashGridShown | null = null
       if (built) {
         dims = [built.dims[0], built.dims[1], built.dims[2]]
         const canReuse = entry?.texture && entry.dims
@@ -351,13 +355,22 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           view = texture.createView({ dimension: '3d' })
         }
         device.queue.writeTexture({ texture: texture! }, built.view, { bytesPerRow: built.dims[0] * 8, rowsPerImage: built.dims[1] }, built.dims)
-      } else if (entry?.texture) {
-        const oldTex = entry.texture
-        void device.queue.onSubmittedWorkDone().then(() => oldTex.destroy(), () => oldTex.destroy())
+        texel = built.texel
+        cpu = showCrashGrid(state, built)
+      } else if (entry?.texture && entry.repairEpoch === repEpoch) {
+        texture = entry.texture
+        view = entry.view
+        dims = entry.dims
+        texel = entry.texel
+        cpu = entry.cpu
+      } else {
+        if (entry?.texture) {
+          const oldTex = entry.texture
+          void device.queue.onSubmittedWorkDone().then(() => oldTex.destroy(), () => oldTex.destroy())
+        }
+        hideCrashGrid(state, entry?.cpu ?? null)
       }
-      const cpu = built ? showCrashGrid(state, built) : null
-      if (!built) hideCrashGrid(state, entry?.cpu ?? null)
-      entry = { texture, view, dims, revision: state.revision, settings: settingsRev, texel: built?.texel ?? 1, seen: occEpoch, built: occEpoch, cpu }
+      entry = { texture, view, dims, revision: state.revision, repairEpoch: repEpoch, settings: settingsRev, texel, seen: occEpoch, built: occEpoch, cpu }
       m.crash.set(state, entry)
     }
     if (!entry) return null
@@ -728,6 +741,16 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           m.occ.delete(k)
         }
       }
+      for (const [st, e] of m.crash) {
+        if (e.seen < occEpoch - 600) {
+          if (e.texture) {
+            const oldTex = e.texture
+            void device.queue.onSubmittedWorkDone().then(() => oldTex.destroy(), () => oldTex.destroy())
+          }
+          hideCrashGrid(st, e.cpu)
+          m.crash.delete(st)
+        }
+      }
     }
   }
 
@@ -954,11 +977,6 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       device.queue.writeBuffer(m.cars, 0, m.recs.buffer, 0, m.shown.length * CAR_REC_WORDS * 4)
       if (m.last.size > 2 * m.carsSeen + 8) for (const [k, l] of m.last) if (l.seen < frameNo - 2) m.last.delete(k)
       for (const [k, e] of m.occ) if (e.seen < occEpoch - 2) { e.texture.destroy(); m.occ.delete(k) }
-      for (const [st, e] of m.crash) if (e.seen < occEpoch - 600) {
-        if (e.texture) { const oldTex = e.texture; void device.queue.onSubmittedWorkDone().then(() => oldTex.destroy(), () => oldTex.destroy()) }
-        hideCrashGrid(st, e.cpu)
-        m.crash.delete(st)
-      }
       for (let li = 0; li < m.loaded.levels.length; li++) {
         const L = m.loaded.levels[li]
         const n = m.countOf[L.level]
