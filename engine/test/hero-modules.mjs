@@ -1629,6 +1629,7 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   assert.equal(placed(cabin, undefined), cabin, 'no transform, the mesh as baked')
   const halved = placed(cabin, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2])
   assert.equal(halved.positions[0], cabin.positions[0] / 2, 'the homogeneous w divides')
+  assert.throws(() => placed(cabin, [-1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1]), /w = -1/, 'a vertex at w <= 0 has no place')
   const t0 = performance.now()
   cabinFill(exterior, [placed(cabin, [100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1])], { eye, seats })
   const took = performance.now() - t0

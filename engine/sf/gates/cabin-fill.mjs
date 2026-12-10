@@ -270,7 +270,8 @@ export function hollowWhere(fill, hollowAt, perMetre = 40) {
 
 /**
  * `mesh` where the page draws it: a sub-mesh's `transform` (column-major 4x4 in the parent's fine cells, as
- * `hero-vehicle.ts` multiplies it onto the parent) applied to its positions. No transform returns `mesh` itself.
+ * `hero-vehicle.ts` multiplies it onto the parent) applied to its positions. No transform returns `mesh` itself; a
+ * transform that sends any vertex to w <= 0 throws.
  */
 export function placed(mesh, transform) {
   if (!transform) return mesh
@@ -278,6 +279,8 @@ export function placed(mesh, transform) {
   for (let i = 0; i < P.length; i += 3) {
     const x = P[i], y = P[i + 1], z = P[i + 2]
     const w = m[3] * x + m[7] * y + m[11] * z + m[15]
+    // A vertex at or behind w = 0 has no place in the car (the page's clipper drops it): not measurable.
+    if (!(w > 0)) throw new Error(`sub-mesh transform puts a vertex at w = ${w}, not in front of w = 0`)
     out[i] = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w
     out[i + 1] = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w
     out[i + 2] = (m[2] * x + m[6] * y + m[10] * z + m[14]) / w
@@ -287,13 +290,17 @@ export function placed(mesh, transform) {
 
 /**
  * The decoded cockpit sub-meshes a baked record names (`heroSubMeshes`, slot `cockpit`), and the ids of any it names
- * whose file is not there (`missing`): measuring without one would judge a cabin the bake did not ship.
+ * whose file is not there or whose transform places no vertex in front of w = 0 (`missing`): measuring without one would judge a cabin the bake did not ship.
  */
 export function readCockpits(bakeDir, record) {
   const named = (record.heroSubMeshes ?? []).filter((s) => s.slot === 'cockpit')
   const missing = named.filter((s) => !s.descriptor?.url || !existsSync(join(bakeDir, s.descriptor.url))).map((s) => s.id)
-  const meshes = named.filter((s) => !missing.includes(s.id)).map((s) => placed(decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))), s.transform))
-  return { meshes, missing }
+  const meshes = [], unplaced = []
+  for (const s of named) {
+    if (missing.includes(s.id)) continue
+    try { meshes.push(placed(decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))), s.transform)) } catch { unplaced.push(s.id) }
+  }
+  return { meshes, missing: [...missing, ...unplaced] }
 }
 
 export const gate = {
@@ -307,7 +314,7 @@ export const gate = {
     if (!bake) return { status: 'unmeasured', measure: null, limit: null, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }
     const limit = { share: FILL_FLOOR, worst: FILL_WORST, seats: SEAT_FLOOR }
     const cockpits = readCockpits(bakeDir, bake.record)
-    if (cockpits.missing.length) return { status: 'unmeasured', measure: null, limit, where: null, note: `${id} names cockpit sub-meshes with no file: ${cockpits.missing.join(', ')}` }
+    if (cockpits.missing.length) return { status: 'unmeasured', measure: null, limit, where: null, note: `${id} names cockpit sub-meshes with no file or no place: ${cockpits.missing.join(', ')}` }
     const fill = cabinFill(bake.mesh, cockpits.meshes, { eye: bake.record.eye, seats: bake.record.seats })
     if (!fill) return { status: 'unmeasured', measure: null, limit, where: null, note: `${id} has no side glass to look through` }
     const { ok, note } = cabinFillHolds(fill)
