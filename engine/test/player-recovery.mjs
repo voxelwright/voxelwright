@@ -794,6 +794,97 @@ test('an arrest or death does not wait for a map that never loads', { timeout: 4
   r.controller.dispose()
 })
 
+// What is owed has its own clock. An Unstuck or a cooldown in between must not move it.
+
+test('a failed Unstuck during an arrest retry does not delay the arrest', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.prepareFails = true
+  await startAt(r, 'staging')
+  r.g.prepareGate.resolve()
+  await r.enter('cooldown')
+  r.g.prepareFails = false
+  r.g.prepareGate = null
+  r.clock.now += 1500
+  r.g.dry = false
+  const cooldown = r.enter('cooldown', true)
+  equal(r.controller.unstuck(), true)
+  await cooldown
+  // Past the arrest's retry time, still inside the cooldown of the failed Unstuck.
+  r.clock.now += 600
+  r.g.dry = true
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('a failed Unstuck during the map wait keeps Unstuck available and does not announce the wait again', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null, dry: false })
+  r.controller.release('wasted', there)
+  const cooldown = r.enter('cooldown')
+  r.controller.unstuck()
+  await cooldown
+  equal(r.controller.canRecover(), true, 'only the map is missing')
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap')
+  deepEqual(r.g.notes, ['Finding the nearest hospital…', 'No clear ground nearby.'])
+  r.controller.dispose()
+})
+
+test('a map that arrives during a cooldown starts the owed death at once', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null, dry: false })
+  r.controller.release('wasted', there)
+  const cooldown = r.enter('cooldown')
+  r.controller.unstuck()
+  await cooldown
+  r.g.map = { places: [clinic] }
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('once the map wait is given up, a failed move retries after the cooldown without waiting again', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  r.clock.now += 12_100
+  r.g.prepareFails = true
+  const cooldown = r.enter('cooldown')
+  r.controller.frame(0.02)
+  await cooldown
+  r.g.prepareFails = false
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  deepEqual(r.g.notes, ['Finding the nearest police station…'])
+  r.controller.dispose()
+})
+
+test('an Unstuck during the map wait does not restart its time limit', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  r.controller.frame(0.02)
+  r.clock.now += 10_000
+  const back = r.enter('waitingForMap', true)
+  r.controller.unstuck()
+  await back
+  r.clock.now += 2500
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('a pause before the map was ever asked for does not use up its time limit', (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  r.controller.frame(0)
+  r.clock.now += 12_100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap')
+  equal(r.g.mapRequests, 1)
+  r.controller.dispose()
+})
+
 // A busy state that loses the world ends in one of three places. An arrest goes back in line (cooldown). An Unstuck
 // ends in idle, or back in the map wait when a death was already waiting there. A move in progress ignores new arrests and deaths.
 for (const where of ['fading', 'searching', 'staging']) for (const [how, leave] of [['an arrest', 'cooldown'], ['an Unstuck', 'idle'], ['an Unstuck during the map wait', 'waitingForMap']]) {
