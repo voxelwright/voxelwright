@@ -48,6 +48,7 @@ import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
 import { bundlePage } from './bundle.mjs'
+import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
@@ -87,7 +88,13 @@ const js = (text) => text.replace(NAMED, '$1$2$3.js')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 const fail = (why) => { console.error(why); process.exit(1) }
-rmSync(out, { recursive: true, force: true })
+if (process.argv.includes('--fresh-out')) {
+  if (!createFreshSfOutput(out)) {
+    fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
+  }
+} else {
+  rmSync(out, { recursive: true, force: true })
+}
 
 // The release pins both the producer indexes and every file they name. Keep their relative URLs.
 const streetManifest = arg('street-manifest', '')

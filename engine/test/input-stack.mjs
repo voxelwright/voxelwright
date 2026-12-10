@@ -242,6 +242,27 @@ try {
   p = await plog()
   check(p.jump === 1 && p.menu === 1, `in play the pad's A still jumps (${p.jump}) and Menu asks for the page's menu (${p.menu})`)
 
+  const recoveryAxes = await pad.evaluate(() => {
+    const controls = window.__controls, gamepad = window.__pad
+    gamepad.buttons[7] = { pressed: true, value: 1 }
+    gamepad.axes[0] = 0.8
+    controls.poll(0.016)
+    const before = controls.driveAxes?.go
+    const pop = controls.push({ name: 'recovery', solid: true, neutralMovement: true })
+    controls.poll(0.016)
+    const covered = { drive: controls.driveAxes, stick: [...controls.stick] }
+    pop()
+    controls.poll(0.016)
+    const after = controls.driveAxes?.go
+    gamepad.buttons[7] = { pressed: false, value: 0 }
+    gamepad.axes[0] = 0
+    controls.poll(0.016)
+    return { before, covered, after }
+  })
+  check(recoveryAxes.before > 0.9 && recoveryAxes.covered.drive === null &&
+    recoveryAxes.covered.stick.every((axis) => axis === 0) && recoveryAxes.after > 0.9,
+    'recovery neutralizes analog movement while covered and restores it afterward')
+
   // An open dialog: d-pad and A press its keys, B puts it away.
   await pad.evaluate(() => document.getElementById('dlg').showModal())
   await tap(DOWN)

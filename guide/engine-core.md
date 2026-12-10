@@ -88,6 +88,7 @@ The exports fall into groups by prefix:
 
 | Prefix | Use |
 | --- | --- |
+| `bay_load_staged` | Load terrain for a possible relocation while keeping phone-tier edit pruning focused on the active simulation. Normal streaming updates the focus after the move. |
 | `edits_room`, `merge_rows`, `merged_words` | Edits in, and edits merged into rows for a coarser copy. `merge_rows` streams directly over the wire-encoded edit buffer without duplicating `Vec<Edit>` or out-of-column runs, and `edits_room(0)` shrinks oversized edit scratch back down immediately (`worker.ts` calls it after each column ask). |
 | `make_sector`, `make_finer`, `tree_words`, `sector_span`, `fine_cells`, `fine_refused` | Making sectors. `make_sector` streams wire-encoded edits filtered to the sector's bounds (skipping `Scratch::track()` on untouched coarse sectors) so repeated column builds never ratchet WASM linear memory. `sector_span` says which sectors of a column hold anything. |
 | `bay_*`, `hero_*` | Loading San Francisco packs (`bay_room`, `bay_load`, plus `bay_cook` / `bay_cooked` to pre-cook raw `BAY1` bytes once into flat `BAYC` packs for sub-millisecond ingestion across cores), surveyed vector kerbs (`bay_kerbs`), elevated bridges and viaducts (`bay_bridges`, `bay_bridge_y`), excavated Broadway Tunnel roadbed heights (`bay_tunnel_y`), drawing landmark cells and identifying the mapped trees a landmark replaces. |
