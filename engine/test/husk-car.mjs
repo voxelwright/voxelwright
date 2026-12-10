@@ -584,6 +584,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
           assert.ok(transfer?.[0] === m.bytes && m.bytes instanceof ArrayBuffer, 'the PNG bytes are a transferred copy, not the pack')
           setTimeout(() => {
             if (mode === 'die') { this.onerror?.({ preventDefault() {} }); return }
+            if (mode === 'reply-error') { this.onmessage?.({ data: { id: m.id, error: 'the worker could not decode it' } }); return }
             for (let level = m.mips - 1; level >= 0; level--) this.onmessage?.({ data: { id: m.id, level, bitmap: { width: 16 >> level || 1, height: 16 >> level || 1, close() { closed++ } }, ...(level === 0 && m.refLum ? { refLum: 0.2 } : {}) } })
             // Dying after the last mip but before `done`: the texture is whole and must not be decoded again.
             if (mode === 'die-after') { this.onerror?.({ preventDefault() {} }); return }
@@ -610,6 +611,8 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.ok(inWorker.asks.length >= 2 && inWorker.decodes?.worker === inWorker.asks.length && inWorker.decodes.thread === 0, `every texture went to the worker (${JSON.stringify(inWorker.decodes)})`)
     const died = await decodeRun('die')
     assert.ok(died.onThread > 0 && died.decodes?.fellBack > 0 && died.decodes.thread >= died.decodes.fellBack, `a failed worker hands its textures back to the page's thread and the load finishes (${JSON.stringify(died.decodes)})`)
+    const replyError = await decodeRun('reply-error')
+    assert.ok(replyError.queue === 0 && replyError.decodes?.fellBack === replyError.asks.length && replyError.decodes.thread === replyError.asks.length, `a texture the worker reports it could not decode is decoded once on the page's thread and the load finishes (${JSON.stringify(replyError.decodes)})`)
     const diedAfter = await decodeRun('die-after')
     assert.ok(diedAfter.decodes?.fellBack === 0 && diedAfter.decodes.worker === 1 && diedAfter.decodes.thread === 1 && diedAfter.queue === 0, `a worker that dies after a texture's last mip does not decode it again (only the next texture goes to the page's thread) and leaves no bytes queued (${JSON.stringify(diedAfter)})`)
     ok('husk textures decode off the page\'s thread, with a page-thread fallback when the worker fails')

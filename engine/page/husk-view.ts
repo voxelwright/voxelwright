@@ -624,7 +624,8 @@ export function createHuskGpu(device: GPUDevice) {
   const onDecoded = (m: HuskDecodeReply) => {
     const job = decoding.get(m.id)
     if (!job) { if ('bitmap' in m) m.bitmap.close(); return }
-    if ('error' in m) { decoding.delete(m.id); closeQueue(job); job.error = m.error; return }
+    // A decode the worker could not do is tried once here; this thread's own failure is the texture's error.
+    if ('error' in m) { decoding.delete(m.id); retryHere(job); return }
     if ('done' in m) { decoding.delete(m.id); job.state = 'copying'; return }
     if (m.refLum !== undefined && job.onRefLum) { job.onRefLum(m.refLum); job.onRefLum = undefined }
     job.queue.push({ level: m.level, bitmap: m.bitmap })
@@ -642,12 +643,13 @@ export function createHuskGpu(device: GPUDevice) {
         decoderDown = true; decoder = null; w.terminate()
         const held = [...decoding.values()]
         decoding.clear()
-        for (const job of held) { decodes.fellBack++; job.left = Math.round(job.w * job.h * 4 * 4 / 3); void decodeHere(job) }
+        for (const job of held) retryHere(job)
       }
       decoder = w
     } catch { decoderDown = true }
     return decoder
   }
+  function retryHere(job: TexJob) { decodes.fellBack++; job.left = Math.round(job.w * job.h * 4 * 4 / 3); void decodeHere(job) }
   /** Decodes on this thread: where no worker runs, or as the worker's fallback (levels already copied are copied again). */
   async function decodeHere(job: TexJob) {
     decodes.thread++
