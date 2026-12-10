@@ -101,10 +101,17 @@ function routeFaults(list, route, exists) {
       else made.set(p, { node: node.name, when: node.when })
     }
     if (!writes.length) faults.push(`${at}: writes nothing the runner can see`)
+    if ('budgetS' in node && !(typeof node.budgetS === 'number' && node.budgetS > 0)) faults.push(`${at}: budgetS ${node.budgetS} is not a positive number of seconds`)
   }
   return faults
 }
 
+/** The nodes of a route whose last time in `times` ({name: {ms}}, as {out}/times.json keeps them) is over their `budgetS`, as sentences.
+ * When `selected` (a Set of node names) is given, only nodes in `selected` are checked (so `--only`/`--to`/`--from` partial runs don't fail on stale entries of skipped nodes). */
+export function budgetFaults(list, route, times, selected = null) {
+  return routeNodes(list, route).filter((n) => (!selected || selected.has(n.name)) && n.budgetS && times[n.name]?.ms > n.budgetS * 1000)
+    .map((n) => `node ${n.name} took ${(times[n.name].ms / 1000).toFixed(1)} s, over its budget of ${n.budgetS} s (nodes.json budgetS)`)
+}
 /** A node's command, environment and files with every {name} filled in from `vals`; null when its `when` is not given. */
 export function resolveNode(base, vals, tools) {
   if (base.routes && !base.routes.includes(vals.route)) return null   // a node of the other route
@@ -212,10 +219,6 @@ function main() {
   const argsPath = join(work, 'args.json')
   const argsText = JSON.stringify({ ...vals, here: undefined, tools }, null, 1) + '\n'
   if (!existsSync(argsPath) || readFileSync(argsPath, 'utf8') !== argsText) writeFileSync(argsPath, argsText)
-  // Track seamfair's effective env toggle separately so toggling VW_SEAMFAIR=off reruns only seamfair and downstream nodes.
-  const seamModePath = join(work, 'seamfair-mode.txt')
-  const seamModeText = `${process.env.VW_SEAMFAIR === 'off' ? 'off' : 'on'}\n`
-  if (!existsSync(seamModePath) || readFileSync(seamModePath, 'utf8') !== seamModeText) writeFileSync(seamModePath, seamModeText)
 
   const nodes = routeNodes(list, route)
   const names = nodes.map((n) => n.name)
@@ -233,7 +236,9 @@ function main() {
     if (i < from || i > to || (only && !only.has(node.name))) continue
     const r = resolveNode(node, vals, tools)
     if (!r) { console.log(`  ${node.name.padEnd(12)} off       (needs --${node.when.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`); continue }
-    const why = o.force ? 'forced' : staleBecause(r, node.name === 'seamfair' ? [argsPath, seamModePath] : [argsPath])
+    const prevMs = times[node.name]?.ms
+    const overBudget = node.budgetS != null && prevMs != null && prevMs > node.budgetS * 1000
+    const why = o.force ? 'forced' : overBudget ? `previous run ${(prevMs / 1000).toFixed(1)} s exceeded ${node.budgetS} s budget` : staleBecause(r, [argsPath])
     if (!why) { skipped++; console.log(`  ${node.name.padEnd(12)} fresh`); continue }
     if (node.name === 'manifest') {   // what manifest reads as seconds per stage: the nodes' last times, taken now
       writeFileSync(join(work, 'stages.json'), JSON.stringify(Object.fromEntries(Object.entries(times).map(([k, v]) => [`${k}_ms`, v.ms]))) + '\n')
@@ -258,7 +263,10 @@ function main() {
     ran++
     console.log(`  ${node.name.padEnd(12)} ${String(ms).padStart(7)} ms   (${why})`)
   }
+  const selected = new Set(nodes.filter((node, i) => !(i < from || i > to || (only && !only.has(node.name)))).map((n) => n.name))
   const total = Object.values(times).reduce((a, t) => a + t.ms, 0)
+  const over = budgetFaults(list, route, times, selected)
+  if (over.length) throw new Error(`over budget (the car is built; the stage is too slow):\n  ${over.join('\n  ')}`)
   console.log(`ran ${ran}, skipped ${skipped} in ${Date.now() - t0} ms; last full times sum to ${total} ms (${timesPath})`)
   console.log(`car: ${join(out, 'car.glb')}  manifest: ${join(out, 'car.json')}  gates: ${join(out, 'gate.json')}, ${join(out, 'wheelgate.json')}, ${gates}/`)
 }

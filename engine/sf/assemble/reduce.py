@@ -73,16 +73,7 @@ for name, keep, target, tex, want_nrm in PARTS:
     if want_nrm:
         nrm = bpy.data.images.new(f'{name}_normal', tex, tex, alpha=False); nrm.colorspace_settings.name = 'Non-Color'
         tnrm = nt.nodes.new('ShaderNodeTexImage'); tnrm.image = nrm; nmap = nt.nodes.new('ShaderNodeNormalMap')
-        tcol.select = False; nt.nodes.active = tnrm; tnrm.select = True; bpy.ops.object.bake(type='NORMAL'); mark(f'{name}-bake-normal')
-        if os.environ.get('NOSRC_BAKE', '1') == '1':  # husk10b (#976): second bake without the generator's own normal texture -> {name}-normal-nosrc.png
-            ws = np.empty(tex * tex * 4, np.float32); nrm.pixels.foreach_get(ws); keep_links = []
-            for hh in [o for o in bpy.context.selected_objects if o is not low]:
-                for sl in hh.material_slots:
-                    hn_ = sl.material.node_tree; hb_ = next(n for n in hn_.nodes if n.type == 'BSDF_PRINCIPLED')
-                    for l in list(hb_.inputs['Normal'].links): keep_links.append((hn_, l.from_socket, hb_.inputs['Normal'])); hn_.links.remove(l)
-            bpy.ops.object.bake(type='NORMAL'); nrm.filepath_raw = f'{out}/{name}-normal-nosrc.png'; nrm.file_format = 'PNG'; nrm.save()
-            for hn_, a_, b_ in keep_links: hn_.links.new(a_, b_)
-            nrm.pixels.foreach_set(ws); nrm.update(); mark(f'{name}-bake-normal-nosrc')  # the part keeps the with-texture bake; paint takes the clean one later (smoothshade.py)
+        tcol.select = False; nt.nodes.active = tnrm; tnrm.select = True; bpy.ops.object.bake(type='NORMAL'); mark(f'{name}-bake-normal')   # a stand-in: the `normals` node bakes the game's map after pack (#976)
         nt.links.new(tnrm.outputs['Color'], nmap.inputs['Color']); nt.links.new(nmap.outputs['Normal'], bsdf.inputs['Normal'])
         nrm.filepath_raw = f'{out}/{name}-normal.png'; nrm.file_format = 'PNG'; nrm.save()
     bsdf.inputs['Roughness'].default_value = 0.35 if name == 'outside' else 0.6

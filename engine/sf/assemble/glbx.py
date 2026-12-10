@@ -3,6 +3,9 @@
 import json, struct, io
 import numpy as np
 from PIL import Image
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import png16
 Image.MAX_IMAGE_PIXELS = None
 CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4, 'MAT4': 16}
@@ -34,7 +37,8 @@ def read(path, images=True):
         src = J['textures'][tex['index']]['source']
         if src not in imcache:
             v = J['bufferViews'][J['images'][src]['bufferView']]; o = v.get('byteOffset', 0)
-            imcache[src] = np.asarray(Image.open(io.BytesIO(B[o:o + v['byteLength']])).convert('RGB'), dtype=np.float32) / 255.0
+            data = B[o:o + v['byteLength']]   # a 16-bit normal map (#976) keeps its 16 bits; Pillow would drop 8 of them
+            imcache[src] = png16.read(data).astype(np.float32) / 65535.0 if png16.is16(data) else np.asarray(Image.open(io.BytesIO(data)).convert('RGB'), dtype=np.float32) / 255.0
         return imcache[src]
     parts = []
     for node in J['nodes']:
@@ -58,6 +62,7 @@ def read(path, images=True):
             pbr = mat.get('pbrMetallicRoughness', {})
             part['col'] = image(pbr.get('baseColorTexture')); part['colf'] = np.array(pbr.get('baseColorFactor', [1, 1, 1, 1]))
             part['nmap'] = image(mat.get('normalTexture'))
+            part['mask'] = image((mat.get('extras') or {}).get('maskTexture'))
             part['alpha_blend'] = mat.get('alphaMode') == 'BLEND'
             parts.append(part)
     return parts
