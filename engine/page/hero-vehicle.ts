@@ -668,16 +668,21 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const mask = piece.lampMask ?? [1, 1, 1, 1]
   const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
   const running = piece.charred || piece.parked ? 0 : 0.23
-  const damaged = !piece.charred && (piece.deform?.dentCount ?? 0) > 0
+  const damaged = !piece.charred && (piece.deform?.impactCount ?? 0) > 0
   const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
   let zone = 0
   const crack = piece.deform?.glassCrack
   if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
   const center = piece.cracks?.[zone]
   const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
+  const coarse = skin === hero.lod1
+  const hasCockpit = hasHeroCockpit(hero)
+  const openCabin = Boolean(lod?.insideCabin || hero.hulk || hero.ejected || piece.charred || hero.planes.length > 0
+    || ((hero.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS)
   return {
-    // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
-    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    // A coarse far skin or a closed intact hero with no cockpit sub-mesh has nothing behind its panes:
+    // draw dark smoked privacy glass instead of a see-through void onto the road (#584, #1137).
+    skin, coarse, opaqueGlass: coarse || (!hasCockpit && !openCabin), wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
@@ -755,7 +760,7 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   const out: HeroInstance[] = []
   for (const { sub, skin } of hero.subs) {
     if (!computeHeroSubMeshVisible(sub, lod)) continue
-    out.push({ ...parent, skin, live: undefined, partMask: HERO_ALL_PARTS,
+    out.push({ ...parent, skin, coarse: false, opaqueGlass: false, live: undefined, partMask: HERO_ALL_PARTS,
       worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
       cabin: sub.visibility === 'cabin' })
   }

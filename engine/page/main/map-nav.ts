@@ -87,6 +87,7 @@ export interface MapNavController {
   ensurePlacesPayload(): Promise<PlacesPayload | null>
   ensureMapSystem(): Promise<MapSystem | null>
   ensureMap(): Promise<boolean>
+  ensureCarplay(): void
   classicVisit(x: number, z: number, name: string): Promise<void>
 }
 
@@ -223,6 +224,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
   }
 
   const startCarplay = () => {
+    if (!alive.seatEnabled) return
     if (features.started('carplay')) return
     features.start('carplay', {
       device, format: gpu.sceneFormat, living: alive,
@@ -231,6 +233,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       hour: () => getHour() ?? 12,
       district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
       cameraFeed: (id: string) => getPillars()?.cameraFeed(id) ?? null,
+      enabled: () => alive.seatEnabled,
     })
   }
 
@@ -280,6 +283,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     ensurePlacesPayload,
     ensureMapSystem,
     ensureMap,
+    ensureCarplay: startCarplay,
     classicVisit,
   }
 }

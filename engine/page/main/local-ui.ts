@@ -41,6 +41,7 @@ import type { WindowEffect } from '../eggs-pictures.ts'
 import type { EntryController } from '../entry.ts'
 import type { Explore } from '../explore.ts'
 import type { Far } from '../far.ts'
+import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FeedbackUi } from '../feedback.ts'
 import type { First } from '../first.ts'
@@ -227,6 +228,8 @@ export interface LocalRealmUiDeps {
   readonly getMapSys: () => MapSystem | null
   readonly ensureMapSystem: () => Promise<MapSystem | null>
   readonly ensureMap: () => Promise<boolean>
+  readonly carplay: Pick<CarPlayFeature, 'unit'>
+  readonly ensureCarplay: () => void
   readonly getPillars: () => PillarsLoop | null
   readonly startPillars: () => Promise<PillarsLoop | null>
   readonly makesHere: boolean
@@ -466,6 +469,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getMapSys,
     ensureMapSystem,
     ensureMap,
+    carplay,
+    ensureCarplay,
     getPillars,
     startPillars,
     makesHere,
@@ -1045,6 +1050,11 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             if (experimentalNames.has(getTools()[getTool()]?.name ?? '')) pickTool(0)
           }
         },
+        onExperimentalDriverCam: (enabled) => {
+          alive.setSeat(enabled)
+          carplay.unit?.setEnabled(enabled)
+          if (enabled) ensureCarplay()
+        },
         say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
         ...(!globalThis.VW_LANDING ? {
           onLookTheme: (theme: LookThemeId) => {
@@ -1091,6 +1101,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         } : {}),
       })
       realmUiRef = realmUi
+      if (alive.seatEnabled !== realmUi.experimentalDriverCam) realmUi.syncExperimentalDriverCam(alive.seatEnabled)
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
       if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
       entryCtrl?.syncUi()
@@ -1121,7 +1132,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             const car = alive.riding
             if (!car || alive.race.keep) return false
             const dmg = alive.damage(car)
-            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.dentCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
+            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
           },
           toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
           stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
@@ -1374,9 +1385,12 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   })
 
   const garageChoice: CarChoice = { ...defaultCar }
-  const summonCarNow = () => {
+  const summonCarNow = async () => {
     getTelemetry()?.event('summon')
-    return carSummon.summon(garageChoice)
+    const choice: CarChoice = { model: garageChoice.model, color: garageChoice.color }
+    const thing = await carSummon.summon(choice)
+    if (thing) carKinds.set(thing, { from: 'summon', model: choice.model, color: choice.color })
+    return thing
   }
 
   /**

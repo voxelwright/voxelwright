@@ -290,7 +290,7 @@ await withDomShims(async () => {
   resolveFine(sculpted)
   await new Promise((r) => setTimeout(r, 30))
   const dmg = h1.alive.damage(thing)
-  check(h1.alive.look(thing).parts.length === 1 && !!dmg && dmg.dentCount > 0, `stand-in crash routes to dent() and replays when fine look arrives (parts=${h1.alive.look(thing).parts.length}, dents=${dmg?.dentCount ?? 0})`)
+  check(h1.alive.look(thing).parts.length === 1 && !!dmg && dmg.impactCount > 0, `stand-in crash routes to dent() and replays when fine look arrives (parts=${h1.alive.look(thing).parts.length}, impacts=${dmg?.impactCount ?? 0})`)
 
   // Reset loader cleanly.
   setFineCarLoader(null, { clearCache: true })

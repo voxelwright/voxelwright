@@ -1436,7 +1436,11 @@ export interface People {
   /** Queues nearby prepared people as OBB shadow casters into `DynamicShadows` (zero GC). Call after `prepare()`. */
   castShadows(shadows: DynamicShadows): number
   /** How many people and boxes the last frame drew, and what working them out cost this thread (ms, smoothed). */
-  readonly drawn: { people: number; boxes: number; ms: number }
+  /**
+   * Last frame: people drawn, their boxes, people drawn as the voxel figure (`figures`: only those with no character, or
+   * under an open canopy), people with a character left undrawn (`hidden`, #1097), and the smoothed time it took.
+   */
+  readonly drawn: { people: number; boxes: number; figures: number; hidden: number; ms: number }
   /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
   characters?: CharacterRenderer | null
   /** While the player's own character is still loading (#1059), their voxel figure is not drawn, so it never shows for a moment and swaps. */
@@ -1601,7 +1605,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     painter: options?.painter ?? signPainter(), slots: SLOTS[0] * SLOTS[1], size: [SLOT[0], SLOT[1]], asks: MAX_PLATE_ASKS_PER_FRAME,
     upload: (bitmap, slot) => device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT),
   })
-  const drawn = { people: 0, boxes: 0, ms: 0 }
+  const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
   let preparedSkinned = false
   let preparedPanes: GPUTextureView | null = null
@@ -1627,12 +1631,13 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       preparedSkinned = false
       shadowPeopleCount = 0
       personSeenTick++
+      drawn.figures = 0; drawn.hidden = 0
       ANCHOR_SCRATCH[0] = Math.floor(view.eye[0] / 64) * 64
       ANCHOR_SCRATCH[1] = Math.floor(view.eye[1] / 64) * 64
       ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
       const anchor: V3 = ANCHOR_SCRATCH
       const chars = self.characters ?? null
-      chars?.beginFrame(anchor, seconds)
+      chars?.beginFrame(anchor, seconds, view.tanHalf)
       const sun = march.sun.s
       // Which way a shadow lies on the ground, and how long a figure's is: no longer than six of its heights.
       const flat = Math.hypot(sun[0], sun[2]) || 1, reach = sun[1] > 0.02 ? Math.min(100, 17 * flat / sun[1]) : 0
@@ -1675,10 +1680,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (p.own && self.hideOwn) continue
         // If a skinned character avatar claims this person, skip procedural voxel body boxes while keeping
         // their right-hand carried weapon/item boxes, ground shadow, dynamic sun shadow caster, and nameplate.
-        const claimedBySkinned = Boolean(chars?.claim(p, off))
+        // Someone with a character the renderer leaves out this frame (range, crowd budget, still loading) is not drawn
+        // at all, shadow, name and all: never as the voxel figure (#1097).
+        const placed = chars ? chars.claim(p, off) : 'figure'
+        if (placed === 'hidden') { drawn.hidden++; continue }
+        const claimedBySkinned = placed === 'skinned'
         const boxBefore = n / EACH
         if (!claimedBySkinned) {
           n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+          drawn.figures++
         } else {
           n = drawHandCarry(p, packed, n, anchor)
         }

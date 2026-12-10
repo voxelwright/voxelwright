@@ -40,9 +40,8 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
-import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
-import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
+import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, ENGINE_FIRE, VehicleDeformation } from '../page/crash-field.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
 import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
 import { outsideAir, outsideAirJs } from '../page/car-sculpt.ts'
@@ -57,20 +56,23 @@ const tetra = [
 const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
 const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
 
-// One dent at the origin; its field pushes the origin 2.765 fine cells along +z and leaves everything past 10 cells still.
-const deformDent = () => ({ dentCount: 1, front: 0, dents: [{ center: [0, 0, 0], radius: 10, depth: 3, dir: [0, 0, 1] }] })
+// One impact at [40, 20, 0] pushing along +z into an 80x40x40 box; crash_field.rs crushes the middle along +z.
+const deformDent = () => {
+  const t = new VehicleDeformation()
+  return t.recordImpact(1, { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [80, 40, 40] }, front: 0 }, [40, 20, 0], [0, 0, -1], 120, 12000, { min: [35, 18, 28], max: [45, 22, 36] })
+}
 const deformMesh = (positions, indices) => ({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: new Uint8Array(indices.length / 3) })
-// A large flat source face whose centroid is the dent's centre and whose corners are all outside it.
-const bigFace = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0], [0, 1, 2])
+// A large flat source face whose centroid is the impact's centre [40, 20, 0] and whose corners are outside its core.
+const bigFace = deformMesh([10, 10, 0, 70, 10, 0, 40, 40, 0], [0, 1, 2])
 
-test('the deform gate reads the dent field at a large flat source face, not the face\'s own blend', () => {
-  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside a dent, so their blend
+test('the deform gate reads the crash field at a large flat source face, not the face\'s own blend', () => {
+  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside an impact, so their blend
   // of warped corners stays flat while the field pushes their middle in. A reduced mesh that follows the field passes.
   const state = deformDent()
   // A dense grid, shifted by a fraction of a step so no sample lands on one of its vertices: the reduced mesh is read
   // by interpolation, as a baked car's is.
   const n = 48, step = 0.75, positions = [], indices = []
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(-17.71 + i * step, -17.63 + j * step, 0)
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(22.29 + i * step, 2.37 + j * step, 0)
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const a = j * (n + 1) + i
     indices.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1)
@@ -80,25 +82,23 @@ test('the deform gate reads the dent field at a large flat source face, not the 
   const flat = heroDeformError(bigFace, bigFace, state)
   assert.ok(flat.deformedSurface > 1, `the undented face itself fails: ${JSON.stringify(flat)}`)
   assert.equal(error.status, 'measured')
-  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the dent: ${JSON.stringify(error)}`)
+  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the crash field: ${JSON.stringify(error)}`)
 })
 
-test('the deform gate sees a reduced face that carries the dent past its support', () => {
-  // The cold review of #584: fan the big face around a vertex at the dent's centre. The field is right at that vertex
-  // (a check of centroids alone reads 0), but halfway to the corner (30, -10, 0), 15.8 cells out where the field is
-  // still, the fan moves the surface 1.38 cells; just outside the dent's rim it moves it 1.9.
-  const fan = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0, 0, 0, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
+test('the deform gate sees a reduced face that carries the crush past its support', () => {
+  // The cold review of #584: fan the big face around a vertex at the impact's centre. The field is right at that vertex
+  // (a check of centroids alone reads near 0), while halfway to the corner where the field fades, the fan drags the surface.
+  const fan = deformMesh([10, 10, 0, 70, 10, 0, 40, 40, 0, 40, 20, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
   const error = heroDeformError(bigFace, fan, deformDent())
   assert.ok(error.deformedSurface >= 0.5, `the fan fails: ${JSON.stringify(error)}`)
-  assert.ok(error.deformedSurface > 1.5, `measured just outside the rim: ${JSON.stringify(error)}`)
   assert.equal(error.status, 'measured')
-  assert.ok(error.centroids < 0.01, `the centroid alone reads nothing: ${JSON.stringify(error)}`)
+  assert.ok(error.centroids < 0.5, `the centroid alone misses the rim: ${JSON.stringify(error)}`)
 })
 
-test('the deform gate takes a long face that crosses a dent with its centre outside it', () => {
-  // A sliver from x -40 to 40 through the dent: its centroid (13.3, 0, 0) is past the dent's radius plus two cells,
-  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by 2.7 cells.
-  const sliver = deformMesh([-40, 0, 0, 40, 0.5, 0, 40, -0.5, 0], [0, 1, 2])
+test('the deform gate takes a long face that crosses an impact with its centre outside it', () => {
+  // A sliver from x 0 to 80 through the impact: its centroid (53.3, 20, 0) is past the impact's core,
+  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by >1 cell.
+  const sliver = deformMesh([0, 20, 0, 80, 20.5, 0, 80, 19.5, 0], [0, 1, 2])
   const error = heroDeformError(sliver, sliver, deformDent())
   assert.ok(error.deformedSurface > 1, `the undented sliver fails: ${JSON.stringify(error)}`)
   assert.equal(error.status, 'measured')
@@ -106,12 +106,12 @@ test('the deform gate takes a long face that crosses a dent with its centre outs
 })
 
 test('the deform gate reports no samples as its own state, and skips zero-area faces', () => {
-  // Far from the dent nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
-  const far = deformMesh([100, 0, 0, 110, 0, 0, 100, 10, 0], [0, 1, 2])
+  // Far from the impact nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
+  const far = deformMesh([140, 20, 0, 150, 20, 0, 140, 30, 0], [0, 1, 2])
   const none = heroDeformError(far, far, deformDent())
   assert.equal(none.status, 'unsampled', JSON.stringify(none))
   assert.equal(none.deformedSurface, undefined)
-  const zero = deformMesh([-5, 0, 0, 0, 0, 0, 5, 0, 0], [0, 1, 2])
+  const zero = deformMesh([35, 20, 0, 40, 20, 0, 45, 20, 0], [0, 1, 2])
   const skipped = heroDeformError(zero, bigFace, deformDent())
   assert.deepEqual([skipped.status, skipped.samples, skipped.degenerate], ['unsampled', 0, 1], JSON.stringify(skipped))
   // The bake's gate passes a measurement under half a cell and nothing else.
@@ -1402,11 +1402,16 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 832 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize and coarse occupancy transform')
+  assert.equal(HERO_INSTANCE_BYTES, 448 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform and windscreen frit bounds (zero legacy Deform structs)')
+  // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
+  assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
+  assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)
+  assert.doesNotMatch(src, /forwardN > \.3/)
+  assert.doesNotMatch(src, /\.874\*size\.y|\.614\*size\.y/)
   // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
-  assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
-  assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
-  assert.doesNotMatch(src, /crashPosition\(/)
+  assert.match(src, /if \(crashActive\(\)\) \{ bent = crashMove\(p, n, tags\); \}/)
+  assert.match(src, /prev = view\.prevVP \* \(obj\.prevWorldMat \* vec4f\(bent\.pos, 1\)\);/)
+  assert.doesNotMatch(src, /crashPosition\(|deformSmooth\(|deformPosition\(/)
   // A rigid group's normal turns with its rotation, not with the field's gradient.
   assert.match(src, /return DeformResult\(obj\.crash\.xyz \+ moved \* obj\.crash\.w, r \* n, 0\.0, 0\.0\);/)
   // The hood lifts by t (0 at the hinge) times the corners' lifts, which the core caps.
@@ -2154,8 +2159,8 @@ test('see-through glass blends in the pass that drew the scene: no copy, a multi
 
 test('pieces bentMeshStale skips bent.mesh rebuilds when piece.hero is active (#929)', () => {
   const hero = { skin: {}, original: {}, front: 0, planes: [] }
-  const d1 = { revision: 1, dentCount: 1 }
-  const d2 = { revision: 2, dentCount: 2 }
+  const d1 = { revision: 1, impactCount: 1 }
+  const d2 = { revision: 2, impactCount: 2 }
   assert.equal(bentMeshStale({ hero, nose: undefined, state: undefined, revision: undefined }, hero, d1, undefined), false, 'active hero ignores initial dent state transition')
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, hero, d2, undefined), false, 'active hero ignores subsequent dent revision increments')
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), true, 'switching to voxel fallback rebuilds bent.mesh')
@@ -2272,8 +2277,8 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     const d1 = ps.add(bornB, true)
     const d2 = ps.add(bornC, true)
     d1.pos = [14, 5, 0]; d2.pos = [16, 5, 0]
-    d1.deform = { dentCount: 1, revision: 1, dents: [{ center: [2, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
-    d2.deform = { dentCount: 1, revision: 1, dents: [{ center: [3, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+    d1.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([2, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
+    d2.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([3, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
     const beforeDirtyPrep = faceBufCreates
     ps.prepare(to, cam, [0, 1, 0])
     assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'dirty bent uploads are budgeted to at most 1 per frame')
@@ -2574,7 +2579,138 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
       'HERO_SHADOW_WGSL defines crashMove exactly once via shared HERO_CRASH_MOVE_WGSL')
     assert.equal(HERO_SHADOW_WGSL.includes('shadowCrashPos'), false,
       'HERO_SHADOW_WGSL keeps zero duplicate shadowCrashPos copy')
+    assert.ok(HERO_SHADER.includes(`let coarse = (mode & ${1 << 18}u) != 0u;`),
+      'liverySecondary checks COARSE_SKIN rather than OPAQUE_GLASS so full-skin opaqueGlass cars keep per-part livery')
   } finally {
     Object.assign(globalThis, prevG)
   }
+})
+
+test('heroWindscreenFrit measures each car\'s own raked windscreen without clipping high windscreens or side glass (#1137)', () => {
+  const smoothstep = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
+  // Build a Marconi-Polygon-like high shallow-raked windscreen (y 48..70 out of 76 = 0.63..0.92, forwardN ~0.30),
+  // plus side windows (|nz| ~0.97) and a rear window (nx ~-0.35), packed through packHeroMesh.
+  const size = [228, 76, 96]
+  const verts = [], tags = [], idx = []
+  const addQuad = (pts, n) => {
+    const base = verts.length / 8
+    for (let i = 0; i < 4; i++) {
+      verts.push(pts[i][0], pts[i][1], pts[i][2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+      tags.push(1, 0, 0, 11) // layer GLASS, part GLASS_FIXED
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  }
+  const [nySteps, nzSteps] = [10, 12]
+  const y0 = 48.5, y1 = 70.1, xFoot = 196.5, xHead = 130.5, hwFoot = 33.8, hwHead = 29.7
+  for (let iy = 0; iy < nySteps; iy++) {
+    for (let iz = 0; iz < nzSteps; iz++) {
+      const pt = (u, v) => {
+        const y = y0 + (y1 - y0) * v
+        const x = xFoot + (xHead - xFoot) * v
+        const hw = hwFoot + (hwHead - hwFoot) * v
+        return [x, y, 48 + (u * 2 - 1) * hw]
+      }
+      // Subtle normal ripple across the old 0.30 cliff (0.27..0.33), exactly as on the Polygon's upper windscreen.
+      const nx = 0.27 + 0.06 * ((iy + iz) % 2)
+      const ny = Math.sqrt(1 - nx * nx)
+      addQuad([pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+        pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)], [nx, ny, 0])
+    }
+  }
+  // Side glass + rear glass that must never receive windscreen frit.
+  addQuad([[130, 50, 14], [190, 50, 14], [190, 66, 18], [130, 66, 18]], [0.02, 0.24, -0.97])
+  addQuad([[130, 50, 82], [190, 50, 82], [190, 66, 78], [130, 66, 78]], [0.02, 0.24, 0.97])
+  addQuad([[20, 44, 24], [20, 44, 72], [42, 58, 68], [42, 58, 28]], [-0.35, 0.94, 0])
+  const packed = packHeroMesh({
+    vertices: new Float32Array(verts), tags: new Uint8Array(tags),
+    ranges: new Uint32Array([0, idx.length, 1, 0]), indices: new Uint16Array(idx),
+    atlas: new Uint8Array(128 * 128 * 4),
+  })
+  const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
+  const vCount = dv.getUint32(8, true), rCount = dv.getUint32(16, true)
+  const vOff = 32 + rCount * 16
+  const mesh = { vertices: new Uint8Array(packed.buffer, packed.byteOffset + vOff, vCount * 20) }
+
+  const frit = heroWindscreenFrit(mesh, size, false, false)
+  assert.ok(frit, 'measures windscreen frit bounds for a real windscreen')
+  assert.ok(Math.abs(frit.yFoot - y0) < 1.0, `yFoot ${frit.yFoot} matches ${y0}`)
+  assert.ok(Math.abs(frit.yHeader - y1) < 1.0, `yHeader ${frit.yHeader} matches ${y1}`)
+  assert.ok(Math.abs(frit.halfWFoot - hwFoot) < 1.5, `halfWFoot ${frit.halfWFoot} matches ${hwFoot}`)
+  assert.ok(Math.abs(frit.halfWHeader - hwHead) < 1.5, `halfWHeader ${frit.halfWHeader} matches ${hwHead}`)
+  assert.ok(frit.rake > 2.8 && frit.rake < 3.6, `rake ${frit.rake} reflects shallow Polygon angle`)
+
+  // Mirror the WGSL shader frit evaluation: upper windscreen interior above 0.874*size.y (y=67.5) stays clear (0 frit)
+  // regardless of forwardN crossing 0.30, while the actual header edge (y=69.9) gets frit, and side/rear glass stay 0.
+  const evalFrit = (x, y, z, nx, nz) => {
+    const wsMask = smoothstep(0.04, 0.14, nx) * smoothstep(0.55, 0.35, Math.abs(nz))
+      * smoothstep(frit.alongMin - 2, frit.alongMin + 1, x)
+    if (wsMask <= 0) return 0
+    const lat = Math.abs(z - size[2] * 0.5)
+    const tY = Math.max(0, Math.min(1, (y - frit.yFoot) / Math.max(frit.yHeader - frit.yFoot, 1)))
+    const hw = frit.halfWFoot + (frit.halfWHeader - frit.halfWFoot) * tY
+    const edge = Math.min(Math.min((y - frit.yFoot) * frit.rake / 4.0, (frit.yHeader - y) * frit.rake / 3.2), (hw - lat) / 2.4)
+    return (1 - smoothstep(1.0, 1.6, edge)) * wsMask
+  }
+  // Upper interior (y = 67.5 > 0.874 * 76 = 66.4!) with forwardN = 0.33 (above old 0.3 cliff): must stay clear!
+  assert.equal(evalFrit(140, 67.5, 48, 0.33, 0), 0, 'upper windscreen interior above 0.874*H stays clear')
+  assert.equal(evalFrit(140, 67.5, 34, 0.33, 0), 0, 'upper windscreen off-center interior stays clear')
+  // Actual header perimeter (y = 69.9) gets ceramic frit.
+  assert.ok(evalFrit(132, 69.9, 48, 0.30, 0) > 0.8, 'actual windscreen header edge receives frit')
+  // Side glass & rear glass stay 0.
+  assert.equal(evalFrit(160, 58, 16, 0.02, -0.97), 0, 'side glass receives zero windscreen frit')
+  assert.equal(evalFrit(30, 52, 48, -0.35, 0), 0, 'rear glass receives zero windscreen frit')
+
+  // Reversed (-X, frontNegative=true) and Z-facing (+Z, frontZ=true) cars measure the same windscreen bounds,
+  // and gently bowed upper corners stay inside alongMin without pulling in side windows.
+  const buildOriented = (transformPos, transformNorm, bow = 0) => {
+    const ov = [], ot = [], oi = []
+    for (let iy = 0; iy < nySteps; iy++) {
+      for (let iz = 0; iz < nzSteps; iz++) {
+        const pt = (u, v) => {
+          const y = y0 + (y1 - y0) * v
+          const latFrac = Math.abs(u * 2 - 1)
+          const x = xFoot + (xHead - xFoot) * v - bow * v * latFrac * latFrac
+          const hw = hwFoot + (hwHead - hwFoot) * v
+          return transformPos([x, y, 48 + (u * 2 - 1) * hw])
+        }
+        const n = transformNorm([0.30, Math.sqrt(1 - 0.09), 0])
+        const base = ov.length / 8
+        for (const [i, p] of [pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+          pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)].entries()) {
+          ov.push(p[0], p[1], p[2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+          ot.push(1, 0, 0, 11)
+        }
+        oi.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      }
+    }
+    const p = packHeroMesh({
+      vertices: new Float32Array(ov), tags: new Uint8Array(ot),
+      ranges: new Uint32Array([0, oi.length, 1, 0]), indices: new Uint16Array(oi),
+      atlas: new Uint8Array(128 * 128 * 4),
+    })
+    const pdv = new DataView(p.buffer, p.byteOffset, p.byteLength)
+    return { vertices: new Uint8Array(p.buffer, p.byteOffset + 32 + 16, pdv.getUint32(8, true) * 20) }
+  }
+  const negMesh = buildOriented(([x, y, z]) => [size[0] - x, y, z], ([nx, ny, nz]) => [-nx, ny, nz], 3)
+  const negFrit = heroWindscreenFrit(negMesh, size, false, true)
+  assert.ok(negFrit, 'measures frontNegative (-X) windscreen')
+  assert.ok(Math.abs(negFrit.yFoot - y0) < 1.0 && Math.abs(negFrit.yHeader - y1) < 1.0, 'frontNegative y bounds match')
+  assert.ok(negFrit.alongMin <= xHead - 2.0, `bowed upper corners included in alongMin (${negFrit.alongMin} <= ${xHead - 2})`)
+
+  const zSize = [size[2], size[1], size[0]]
+  const zMesh = buildOriented(([x, y, z]) => [z, y, x], ([nx, ny, nz]) => [nz, ny, nx])
+  const zFrit = heroWindscreenFrit(zMesh, zSize, true, false)
+  assert.ok(zFrit, 'measures frontZ (+Z) windscreen')
+  assert.ok(Math.abs(zFrit.yFoot - y0) < 1.0 && Math.abs(zFrit.yHeader - y1) < 1.0, 'frontZ y bounds match')
+  assert.ok(Math.abs(zFrit.halfWFoot - hwFoot) < 1.5 && Math.abs(zFrit.halfWHeader - hwHead) < 1.5, 'frontZ width bounds match')
+
+  // Tiny 2-triangle test pane returns null (no spurious frit on unit test quads).
+  const tinyVerts = Float32Array.of(0, 0, 0, 0.4, 0.9, 0, 0, 0, 10, 0, 0, 0.4, 0.9, 0, 1, 0, 10, 10, 10, 0.4, 0.9, 0, 1, 1)
+  const tinyPacked = packHeroMesh({
+    vertices: tinyVerts, tags: Uint8Array.of(1, 0, 0, 11, 1, 0, 0, 11, 1, 0, 0, 11),
+    ranges: Uint32Array.of(0, 3, 1, 0), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4),
+  })
+  const tdv = new DataView(tinyPacked.buffer, tinyPacked.byteOffset, tinyPacked.byteLength)
+  const tinyMesh = { vertices: new Uint8Array(tinyPacked.buffer, tinyPacked.byteOffset + 32 + 16, tdv.getUint32(8, true) * 20) }
+  assert.equal(heroWindscreenFrit(tinyMesh, size, false, false), null, 'tiny synthetic glass quad skips windscreen frit')
 })

@@ -11,7 +11,8 @@ import { join } from 'node:path'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
 import { GLASS_WGSL, HUSK_WORLD_WGSL, huskDrawPlan } from '../page/husk-view.ts'
-import { LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
+import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
+import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
 
 const { HUSK_UNIT, HUSK_STREET_MODELS, huskCarHasDamage, huskCarNeedsCarved, huskCarParam, huskCarsParam, huskModelMatrix, huskPackUrls, huskStreetModels, huskVariantFor, huskVisibleRanges, planHuskLevelsMulti, transformPoint } = huskCar
@@ -276,10 +277,10 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 // ── Unified HSK1 mesh damage & Early-Z split (#1141): zero huskCarDamaged voxel pop-back ──
 {
   assert.equal('huskCarDamaged' in huskCar, false, 'legacy huskCarDamaged voxel fallback is removed (#1141)')
-  const intactDeform = { dentCount: 0, health: 1, hoodDamage: 0, scuff: 0, cornerDamage: new Float32Array(4), glassCrack: new Float64Array(4) }
+  const intactDeform = { impactCount: 0, impacts: new Float32Array(64), health: 1, hoodDamage: 0, scuff: 0, cornerDamage: new Float32Array(4), glassCrack: new Float64Array(4), cabin: new Float64Array(6), fineSize: new Float64Array(3), per: 4, front: 0, revision: 0 }
   const intactPiece = { deform: intactDeform, charred: 0, cracks: [null, null, null, null] }
   assert.equal(huskCarHasDamage({ hide: [intactPiece] }), false, 'intact car has no damage')
-  assert.equal(huskCarHasDamage({ hide: [{ deform: { ...intactDeform, dentCount: 1 } }] }), true, 'dented car tracked as damaged while staying on mesh')
+  assert.equal(huskCarHasDamage({ hide: [{ deform: { ...intactDeform, impactCount: 1 } }] }), true, 'dented car tracked as damaged while staying on mesh')
   assert.equal(huskCarHasDamage({ hide: [{ deform: { ...intactDeform, health: 0.7 } }] }), true, 'health-damaged car tracked')
   assert.equal(huskCarHasDamage({ hide: [{ deform: { ...intactDeform, hoodDamage: 0.2 } }] }), true, 'hood-damaged car tracked')
   assert.equal(huskCarHasDamage({ hide: [{ deform: { ...intactDeform, scuff: 0.15 } }] }), true, 'scuffed car tracked')
@@ -465,9 +466,13 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.deepEqual(hs.stats().levelsReady, [false, true, true, true, true], 'phone levelsReady has L0 false and L1..L4 true')
 
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),
-    // routes crumpled/detached cars to Early-Z solid pipelines, and routes cleaved/carved cars to the carved pipeline (#1141).
+    // routes crumpled/detached cars to Early-Z solid pipelines (binding a crash_field.rs 3D texture, #1147),
+    // and routes cleaved/carved cars to the carved pipeline (#1141).
+    assert.equal(CAR_REC_WORDS, 76, 'CarRec shrinks from 124 to 76 floats once legacy 6-dent Deform is replaced by crashInfo (#1147)')
     const pRoveOk = { meshDrawn: false }
-    const pRoveHit = { meshDrawn: false, deform: { dentCount: 1, health: 0.8, hoodDamage: 0.3, scuff: 0.2, front: 0, dents: [{ center: new Float64Array([160, 20, 40]), radius: 22, dir: new Float64Array([-1, 0, 0]), depth: 4 }], cornerDamage: new Float32Array(4), glassCrack: new Float64Array(4) } }
+    const hitTracker = new VehicleDeformation()
+    const hitDeform = hitTracker.recordImpact(42, { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 0.25, born: { com: [0, 0, 0], size: [176, 56, 80] }, front: 0 }, [40, 5, 10], [1, 0, 0], 110, 9000, { min: [56, 18, 16], max: [124, 52, 64] })
+    const pRoveHit = { meshDrawn: false, deform: hitDeform }
     const pRoveCleaved = { meshDrawn: false }
     const pPatrolOk = { meshDrawn: false }
     const carList = {
@@ -490,10 +495,13 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(st.byLevel[0], 0, 'phone never assigns L0')
     assert.equal(hs.prepare(input), true)
     assert.ok(hs.stats().solidDraws > 0 && hs.stats().carvedDraws === 0, 'intact + crumpled cars use Early-Z solid pipeline exclusively')
+    assert.ok(crashGridShown(hitDeform), 'crumpled HSK1 car uploads and registers its crash_field.rs grid for wheels and CPU readers (#1147)')
+    const crashWrite = dev.texWrites.filter((w) => w.label === 'husk-crash-rove').at(-1)
+    assert.ok(crashWrite && crashWrite.texSize[0] > 1, 'crumpled HSK1 car uploads 3D crash_field.rs displacement texture')
     const drawnCalls = []
     const usedPipes = []
     hs.record({ setPipeline(p) { usedPipes.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed: (...a) => drawnCalls.push(a) })
-    assert.equal(drawnCalls.length, 2, 'intact + crumpled cars batch into one instanced draw per active model/level')
+    assert.equal(drawnCalls.length, 3, 'intact cars batch per model/level and crumpled car draws with its crash_field.rs 3D texture on Early-Z solid')
     assert.ok(usedPipes.every((l) => l.startsWith('husk-lit-solid:')), `crumpled cars bind lit-solid Early-Z pipeline (got ${usedPipes.join(', ')})`)
 
     // Adding a carved car with non-square coarseLive (h=4 != d=6) verifies [w, d, h] 3D upload layout & baseline-diff rim tagging.
@@ -561,17 +569,17 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       },
     }, 1)
     assert.ok(shadowPipesC0.includes('husk-shadow-solid') && shadowPipesC0.includes('husk-shadow-carved'), 'Cascade 0 binds vertex-only husk-shadow-solid for intact/crumpled cars and husk-shadow-carved for carved car')
-    assert.ok(shadowDrawsC0.some((d) => d.instances >= 2), 'intact/crumpled HSK1 cars shadow-draw in an instanced batch')
+    assert.ok(shadowDrawsC0.some((d) => d.instances >= 2), 'intact HSK1 cars shadow-draw in an instanced batch')
     assert.ok(shadowPipesC1.includes('husk-shadow-solid') && !shadowPipesC1.includes('husk-shadow-carved'), 'Cascade 1 binds husk-shadow-solid only (near carved car skipped)')
     assert.equal(shadowDrawsC1.length, 1, 'Cascade 1 emits exactly one batch draw for the single mid-range Rove')
     assert.equal(shadowDrawsC1[0].instances, 1, 'Cascade 1 draws 1 instance (mid-range Rove)')
-    assert.equal(shadowDrawsC1[0].firstInstance, 3, 'Cascade 1 draws mid-range Rove slot (after 3 C0 Rove cars), not Patrol (slot 0) or near cars')
+    assert.equal(shadowDrawsC1[0].firstInstance, 2, 'Cascade 1 draws mid-range Rove slot (after 2 intact C0 Rove cars), not Patrol (slot 0) or near cars')
     carList.rove.pop()
     carList.rove.pop()
     carList.rove.pop()
 
     // Repair clears damage count; skipping castShadows resets published shadow stats to 0; unload restores all voxel pieces.
-    pRoveHit.deform.dentCount = 0; pRoveHit.deform.health = 1; pRoveHit.deform.hoodDamage = 0; pRoveHit.deform.scuff = 0
+    hitTracker.repairVehicle(42)
     hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
     assert.equal(hs.stats().shadowCasters, 0, 'collectAll clears published shadowCasters when dynamic shadows are skipped')
     assert.equal(hs.stats().shadowDraws, 0, 'collectAll clears published shadowDraws when dynamic shadows are skipped')

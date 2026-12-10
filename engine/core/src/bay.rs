@@ -5329,6 +5329,7 @@ impl Pack {
 
     /// Borrow measured road brightness from nearby ROAD samples when a surveyed kerb reclassifies a 50 cm PAVEMENT
     /// pixel back to ROAD (or paints the road half of a kerb-straddling sub-cell column), avoiding dark OWN triangles.
+    #[allow(dead_code)]
     fn nearby_asphalt(&self, x: i32, z: i32) -> Option<u8> {
         let here = self.cell(x, z)?;
         let tw = self.tw as usize;
@@ -6786,6 +6787,10 @@ struct OwnedColumn {
     ground: Kind,
     kerb: i32,
     curb: Option<CurbCarve>,
+    /// In cells of 20 cm and more, a street's (road's or pavement's) true top at the column's middle, in 10 cm cells,
+    /// and how it rises a 10 cm cell along x and along z: the plane its top cell is graded to (`coarse_grade_rows`,
+    /// #1114). None elsewhere and at 10 cm (`road_top4`).
+    graded: Option<[f32; 3]>,
     what: OwnedWhat,
     fixtures: Vec<FixtureSpan>,
     heroes: [Option<(Hero, f32, f32)>; 2],
@@ -6973,14 +6978,13 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let picked = pack_indices.iter().copied().find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
         .or_else(|| pack_indices.iter().copied().find(|&pi| packs[pi].holds(x, z)));
     let Some(pi) = picked else {
-        return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
+        return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, graded: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
     };
     let p = &packs[pi];
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
-    let raw_sort = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here] & 7);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -6989,22 +6993,13 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     }
     let graphed = class & 7 == ROAD && marks.iter().any(|c| x >= c[0] && z >= c[1] && x < c[2] && z < c[3]);
     if graphed { class &= !96; }
-    let road_grey = |_: u8| MEASURED_ASPHALT; // as `column_for_min_y`'s (#1114)
-    let asphalt = if class & 159 == 128 && (1..=15).contains(&tint) {
-        Some(road_grey(tint))
-    } else if class & 31 == CANOPY && measured_foliage(tint) && !p.under_leaf_road.is_empty() {
-        p.cell(x, z).map(|i| {
-            let w = p.tw as usize;
-            road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
-        })
-    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
-        p.nearby_asphalt(x, z).map(road_grey)
-    } else { None };
+    // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), including unmeasured aerial cells
+    // under cars/shadows/foliage that previously fell back to dark `OWN` and left dark blotches across lanes (#1114).
     let (mut ground, mut kerb) = match class & 7 {
         _ if tread.is_some() => (kind(CONCRETE, colour(2, 7)), 0),
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
-        ROAD => (kind(ASPHALT, asphalt.unwrap_or(OWN)), 0),
+        ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
         PAVEMENT => (kind(CONCRETE, grey(5)), 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
@@ -7046,7 +7041,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
             }
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
-                ground = kind(ASPHALT, p.nearby_asphalt(x, z).map(road_grey).unwrap_or(OWN));
+                ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
             OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
@@ -7118,9 +7113,21 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     };
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
+    // Coarse cells snap a street's top to whole cells of 20 cm: a graded street is drawn as terraces from 51 m
+    // (#1114). Its top cell is graded instead, as `road_top4` grades a 10 cm one — including under overhanging tree
+    // crowns, palms, and building eaves (`What::Crown`, `What::Palm`, `What::By`), keeping the 10 cm kerb height at L1.
+    let graded = (size > 1 && size <= GRADED_MOST && tread.is_none() && matches!(class & 7, ROAD | PAVEMENT) && !p.steps(x, z, class)
+        && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..))).then(|| {
+        let h = size / 2;
+        let (gx, gz) = ((p.ground_height(x + h, z) - p.ground_height(x - h, z)) / size as f32, (p.ground_height(x, z + h) - p.ground_height(x, z - h)) / size as f32);
+        // The bare earth's own slope across a cell, so a step of lidar in it is no plane: a street is never steeper than 40%.
+        let (gx, gz) = (gx.clamp(-0.4, 0.4), gz.clamp(-0.4, 0.4));
+        let kerb_add = if size <= 2 { kerb as f32 } else { 0.0 };
+        [ground_height + 1.0 + kerb_add, gx, gz]
+    });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
-        let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
+        let road_kind = kind(ASPHALT, MEASURED_ASPHALT);
         let pave_kind = kind(CONCRETE, grey(5));
         if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
             Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: None })
@@ -7137,7 +7144,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
-    OwnedColumn { g, road_top4, ground, kerb, curb, fixtures, what, heroes, hero_n, bridges }
+    OwnedColumn { g, road_top4, ground, kerb, curb, graded, fixtures, what, heroes, hero_n, bridges }
 }
 
 /// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
@@ -7506,7 +7513,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
-    let kerb_eligible = size <= 2 && matches!(raw_class & 7, ROAD | PAVEMENT);
+    let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0);
     let skipped_kerbs = kerb_eligible && !need_kerbs;
     let raw_sdf = if need_kerbs {
@@ -7514,7 +7521,6 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     } else {
         None
     };
-    let raw_sort = raw_class & 7;
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -7524,25 +7530,13 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     // Where the graph's marks are drawn, the bake's paint and rails are not (`Marks`).
     let graphed = class & 7 == ROAD && marked_place(x, z);
     if graphed { class &= !96; }
-    // A measured asphalt (bay/surface_detail.py's byte: the aerial saw road here) is the city's one asphalt grey, darker
-    // than its pavement as the street photographs' road is (#450, sf/street_checks.py); read as the road's own colour
-    // the stretched-bright aerial made every street as pale as its pavement. One grey, not the aerial's step (#1114).
-    let road_grey = |_: u8| MEASURED_ASPHALT;
-    let asphalt = if class & 159 == 128 && (1..=15).contains(&tint) {
-        Some(road_grey(tint))
-    } else if class & 31 == CANOPY && measured_foliage(tint) && !p.under_leaf_road.is_empty() {
-        p.cell(x,z).map(|i| {
-            let w = p.tw as usize;
-            road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
-        })
-    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
-        p.nearby_asphalt(x, z).map(road_grey)
-    } else { None };
+    // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), darker than pavement as in street
+    // photographs (#450) and free of both aerial-tint blotches and dark `OWN` fallbacks under shadows/cars (#1114).
     let (mut ground, mut kerb) = match class & 7 {
         _ if tread.is_some() => (kind(CONCRETE, colour(2, 7)), 0),
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
-        ROAD => (kind(ASPHALT, asphalt.unwrap_or(OWN)), 0),
+        ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Pavement a grey step under the concrete's own: in sun it read brighter than the street photographs' (#450).
         // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
         PAVEMENT => (kind(CONCRETE, grey(5)), 1),
@@ -7594,7 +7588,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             }
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
-                ground = kind(ASPHALT, p.nearby_asphalt(x, z).map(road_grey).unwrap_or(OWN));
+                ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
             What::In(b, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
@@ -9933,6 +9927,78 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
     }
 }
 
+/// The coarsest cells whose street tops are graded (`coarse_grade_rows`): 20 cm (L1, 51–102 m), where an ungraded
+/// terrace is four pixels tall. Measured on `test/play-gate.mjs` (desktop & phone auto min, AMD RDNA-3): L1 passes
+/// smoothly (0 stalls), while turning on L2 (40 cm) adds +2.3 s boot and a reproducible 167 ms chase stall at 5.5 s (#1114).
+const GRADED_MOST: i32 = 2;
+
+/// In cells of `size` (20 to 80 cm), grade a street's top cell to its true top (`graded`: the top at the column's
+/// middle and its rise along x and z), each quarter of it each way to its own height in quarters of the cell (5 to
+/// 20 cm), as `grade_rows` does a 10 cm column: a coarse cell is what its middle is, so a graded street's top snaps to
+/// whole cells and is drawn as terraces a cell high (#1114). The cells at and round its true top are filled from the
+/// ground's kind or carved to air, only where they are that ground or air: never into a trunk, a step or a landmark.
+/// `cx`, `cz` count the sector's cells; the rows are in eighths of them (`sector_fine_runs`, shift 3).
+fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: i32, z: i32, size: i32, cx: i32, cz: i32, low_y: i32, rows: &mut Vec<Run>) {
+    for slot in 0..c.hero_n as usize {
+        if let Some((h, u, w)) = c.heroes[slot] {
+            if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, size as f32 * 0.1).is_some() {
+                return;
+            }
+        }
+    }
+    let [mid, gx, gz] = graded;
+    let top = (mid / size as f32).floor() as i32;
+    let kinds = [top - 2, top - 1, top, top + 1, top + 2].map(|y| kind_at(c, x, y * size, z, size));
+    // A graded top rests on solid ground underneath. Check the cell above each carved layer per-y below so an
+    // overhanging tree crown (`What::Crown`) several cells above the street does not disable road grading (#1114).
+    if kinds[0] != c.ground {
+        return;
+    }
+    // Each sub-column's true top, in eighths of a cell, from the plane through the column's middle: in quarters of the
+    // cell each way and in height, so the tree keeps each block at 4 a side (3 words, not 17: tree.rs `encode_fine`).
+    let mut t8 = [[0i32; 8]; 8];
+    let step = size as f32 / 8.0;
+    for (sz, row) in t8.iter_mut().enumerate() {
+        for (sx, t) in row.iter_mut().enumerate() {
+            let (dx, dz) = (((sx & !1) as f32 - 3.0) * step, ((sz & !1) as f32 - 3.0) * step);
+            *t = 2 * ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
+        }
+    }
+    for (n, y) in (top - 1..=top + 1).enumerate() {
+        let had = kinds[n + 1];
+        if had != 0 && had != c.ground || y < low_y || y >= low_y + SIDE as i32 {
+            continue;
+        }
+        // When carving down a ground cell, never carve beneath a solid non-ground structure (trunk, pole, building).
+        let above = kinds[n + 2];
+        if had == c.ground && above != 0 && above != c.ground {
+            continue;
+        }
+        if fixtures.iter().any(|f| f.low < (y + 1) * size && y * size <= f.high) {
+            continue;
+        }
+        // What changes: ground over a sub-column's top is carved to air; air under it is filled with the ground.
+        let (kind, change) = if had == c.ground { (0, true) } else { (c.ground, false) };
+        for sy in 0..8 {
+            for sz in 0..8 {
+                let mut sx = 0;
+                while sx < 8 {
+                    let flips = |sx: usize| (t8[sz][sx] - y * 8 <= sy) == change;
+                    if !flips(sx) {
+                        sx += 1;
+                        continue;
+                    }
+                    let start = sx;
+                    while sx < 8 && flips(sx) {
+                        sx += 1;
+                    }
+                    rows.push(Run { x0: cx * 8 + start as i32, x1: cx * 8 + sx as i32, y: y * 8 + sy as i32, z: cz * 8 + sz as i32, kind });
+                }
+            }
+        }
+    }
+}
+
 /// Carve a kerb-straddling 10 cm column at 1.25 cm (8x8x8, shift 3) so diagonal block edges and rounded corners
 /// run straight and smooth instead of 10 cm staircases (#150). Returns true when fine runs were emitted.
 fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
@@ -10058,6 +10124,8 @@ pub fn make(s: &mut Scratch) {
     let low_y = s.low[1] << k;
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let fine_cables = s.finer && s.fine_detail && k <= 2;
+    let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
+    let mut graded_rows = Vec::new();
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
     let skip_cables = fine_cables || k > 0;
 
@@ -10078,7 +10146,7 @@ pub fn make(s: &mut Scratch) {
                 let sector_marks: Vec<[i32; 4]> = MARKS.with_borrow(|m| {
                     m.covers.iter().copied().filter(|c| x_max >= c[0] && z_max >= c[1] && x_min < c[2] && z_min < c[3]).collect()
                 });
-                cache.kerbs = if size <= 2 {
+                cache.kerbs = if size <= 4 {
                     KERBS.with_borrow(|kb| kb.for_box(x_min, z_min, x_max, z_max))
                 } else {
                     Vec::new()
@@ -10138,6 +10206,12 @@ pub fn make(s: &mut Scratch) {
                         if sector_tunnel {
                             tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut road);
                             tunnel_rail_rows(x, z, s.low[1], &mut curbs);
+                        }
+                    }
+                    if graded_lod {
+                        if let Some(graded) = oc.graded {
+                            let c = oc.as_column(packs);
+                            coarse_grade_rows(&c, &oc.fixtures, graded, x, z, size, s.low[0] + cx, s.low[2] + cz, s.low[1], &mut graded_rows);
                         }
                     }
                     if fine_cables && has_fixtures {
@@ -10210,6 +10284,7 @@ pub fn make(s: &mut Scratch) {
     if !road.is_empty() { s.fine_runs(&road, 2); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
+    if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 3); }
 }
 
 #[cfg(test)]
@@ -10428,6 +10503,160 @@ mod tests {
             assert_eq!((material(sector), (sector >> 8) as u8), (ASPHALT, grey), "the sector's road at x {x}");
         }
         clear();
+    }
+
+    #[test]
+    fn a_graded_road_is_no_terrace_in_cells_of_20_cm() {
+        // The pack's road (z under 100) climbs 20% along x. In cells of 20 cm a coarse cell is what its middle is, so
+        // the road's top snapped to whole cells and was drawn as terraces 20 cm high every metre (#1114): its top cell
+        // is now graded, a quarter of the cell (5 cm) at a time, to the ground's plane.
+        with_pack(|| {
+            let mut s = Scratch::new();
+            s.finer = true;
+            s.start(2, 1, 0, 1);
+            make(&mut s);
+            // The drawn top of a sub-column (in eighths of a 20 cm cell from the world's floor), finer cells included.
+            let top8 = |cx: usize, cz: usize, sx: usize, sz: usize| -> i32 {
+                for y in (0..SIDE).rev() {
+                    let n = at(cx, y, cz);
+                    let cell = s.cells[n];
+                    if cell == 0 {
+                        continue;
+                    }
+                    let Some(&b) = s.fine_of.get(&(n as u32)).filter(|_| cell & crate::kinds::FINE != 0) else {
+                        return (64 + y as i32) * 8 + 8;
+                    };
+                    for sy in (0..8).rev() {
+                        if s.fine[b as usize][sx + 8 * sz + 64 * sy] != 0 {
+                            return (64 + y as i32) * 8 + sy as i32 + 1;
+                        }
+                    }
+                }
+                panic!("air at column {cx}");
+            };
+            let mut worst = 0;
+            let mut prev = None;
+            for cx in 4..60 {
+                for sx in 0..8 {
+                    let t = top8(cx, 25, sx, 4);
+                    let x = (256 + cx * 2) as f32 + (sx as f32 + 0.5) / 4.0;
+                    let truth = (100.0 + x * 0.2 + 1.0) * 4.0; // eighths of 20 cm are quarters of 10 cm
+                    assert!((t as f32 - truth).abs() <= 3.0, "the drawn top at x {x} is {t} eighths, the ground's {truth}");
+                    if let Some(p) = prev {
+                        worst = worst.max(t - p);
+                    }
+                    prev = Some(t);
+                }
+            }
+            println!("the largest step along the road: {worst} eighths of 20 cm");
+            assert!(worst <= 2, "a step of {worst} eighths (2.5 cm each) across a graded road in cells of 20 cm");
+        });
+    }
+
+    #[test]
+    fn unmeasured_road_uses_measured_asphalt_not_own() {
+        // An unmeasured ROAD sample (no bit 128, e.g. under a car or shadow in aerial imagery) must still use
+        // MEASURED_ASPHALT instead of falling back to dark OWN (`col=0`), which left dark square blotches (#1114).
+        let mut bytes = pack();
+        let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        for j in 0..20 {
+            for i in 0..128 {
+                bytes[classes + j * 128 + i] = ROAD;
+                bytes[tints + j * 128 + i] = 0;
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        let g = ground(100, 50);
+        let col = top(100, 50);
+        assert_eq!((material(col), (col >> 8) as u8), (ASPHALT, MEASURED_ASPHALT));
+        let mut s = Scratch::new();
+        s.start(100i32.div_euclid(64), g.div_euclid(64), 50i32.div_euclid(64), 0);
+        make(&mut s);
+        let sec = s.cells[at(100i32.rem_euclid(64) as usize, g.rem_euclid(64) as usize, 50i32.rem_euclid(64) as usize)];
+        assert_eq!((material(sec), (sec >> 8) as u8), (ASPHALT, MEASURED_ASPHALT));
+        clear();
+    }
+
+    #[test]
+    fn a_graded_road_under_a_tree_crown_stays_graded_at_20_cm() {
+        // An overhanging tree crown (`What::Crown`) several metres above a sloped road must not disable L1 grading
+        // and punch a 20 cm terrace drop under the canopy (#1114).
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        for z in 12..24 {
+            for x in 56..68 {
+                let i = z * 128 + x;
+                bytes[tops + 2 * i..tops + 2 * i + 2].copy_from_slice(&280_i16.to_le_bytes());
+                bytes[classes + i] = if z < 20 { ROAD | CANOPY } else { PAVEMENT | CANOPY };
+            }
+        }
+        // Move pack()'s trunk from (500, 500) to (300, 105) on the pavement beside the road (23 cells from z=82)
+        // so `tree_what` actually produces `TreeWhat::Crown` over the road strip at z=82 (cz=41).
+        let trunk_at = bytes.len() - 16;
+        for (k, v) in [300i32, 105, 280, (48 << 8) | 2 | TRUNK_SPECIES_KNOWN].into_iter().enumerate() {
+            bytes[trunk_at + k * 4..trunk_at + (k + 1) * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(street_probe(300, 82)[3], 3, "road column (300, 82) must be under What::Crown (tag 3)");
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(2, 1, 0, 1);
+        make(&mut s);
+        // x = 300 (cx = 22), z = 82 (cz = 41) lies inside the canopy-marked strip (x/5 = 60, z/5 = 16).
+        let top8 = |cx: usize, cz: usize, sx: usize, sz: usize| -> i32 {
+            // Read under the crown (y < 32 in this sector, road is around y = 16).
+            for y in (0..32).rev() {
+                let n = at(cx, y, cz);
+                let cell = s.cells[n];
+                if cell == 0 { continue; }
+                let Some(&b) = s.fine_of.get(&(n as u32)).filter(|_| cell & crate::kinds::FINE != 0) else {
+                    return (64 + y as i32) * 8 + 8;
+                };
+                for sy in (0..8).rev() {
+                    if s.fine[b as usize][sx + 8 * sz + 64 * sy] != 0 {
+                        return (64 + y as i32) * 8 + sy as i32 + 1;
+                    }
+                }
+            }
+            panic!("air under crown at cx {cx}");
+        };
+        let mut worst: i32 = 0;
+        let mut prev: Option<i32> = None;
+        for cx in 18..30 {
+            for sx in 0..8 {
+                let t = top8(cx, 41, sx, 4);
+                if let Some(p) = prev { worst = worst.max((t - p).abs()); }
+                prev = Some(t);
+            }
+        }
+        clear();
+        assert!(worst <= 2, "a step of {worst} eighths under a tree crown at 20 cm");
+    }
+
+    #[test]
+    fn surveyed_kerbs_hold_at_40_cm_lod2() {
+        // Surveyed kerbs must still override the raster ROAD/PAVEMENT boundary at LOD 2 (40 cm cells, 102-205 m) so
+        // distant diagonal kerbs do not revert to 50 cm raster staircases (#1114).
+        with_pack(|| {
+            // Pack raster has ROAD for z < 100 and PAVEMENT for z >= 100. Shift the kerb south to z = 112.
+            assert_eq!(take_kerbs(&[(false, vec![[0, 112], [600, 112]])]), 1);
+            let mut s = Scratch::new();
+            s.start(0, 0, 0, 2);
+            make(&mut s);
+            // Column cz = 26 covers z in [104, 108) (middle z = 106): raster is PAVEMENT, kerb settles it as ROAD.
+            let cx = 25usize; // x = 102
+            let cz = 26usize; // z = 106
+            let mut found = 0u16;
+            for y in (0..SIDE).rev() {
+                let c = s.cells[at(cx, y, cz)];
+                if c != 0 { found = c; break; }
+            }
+            assert_eq!(material(found), ASPHALT, "LOD 2 column inside surveyed kerb should be ROAD asphalt, got {}", material(found));
+        });
     }
 
     #[test]

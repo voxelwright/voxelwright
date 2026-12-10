@@ -83,13 +83,27 @@ export type IntroRecord = { state: 'unseen' } | { state: 'skipped'; stage: strin
 /** The loading sequence the player chose (#710). */
 export interface LoaderRecord { id: string }
 
-/** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710). */
+/**
+ * The player's unified in-game money balance (#1087): credited by deliveries and spent on
+ * delivery upgrades, garage services, and Auto Stores.
+ */
+export interface MoneyRecord {
+  /** Current spendable balance in dollars (finite, >= 0, rounded to cents). */
+  balance: number
+  /** Cumulative lifetime earnings in dollars (finite, >= 0). */
+  earned: number
+  /** Cumulative lifetime spend in dollars (finite, >= 0). */
+  spent: number
+}
+
+/** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710); money — money.ts (#1087). */
 export interface Records {
   place: PlaceRecord
   car: CarRecord
   visit: VisitRecord
   intro: IntroRecord
   loader: LoaderRecord
+  money: MoneyRecord
 }
 export type RecordName = keyof Records
 
@@ -126,6 +140,7 @@ export const PREFS = {
   'vw.mousePrefs.v1': 'input.ts',
   'vw.shooterPrefs.v1': 'hud-shell.ts',
   'vw.experimentalTools.v1': 'hud-shell.ts',
+  'vw.experimentalDriverCam.v1': 'hud-shell.ts',
   'vw.audioPrefs.v1': 'sound/audio-prefs.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
@@ -208,6 +223,7 @@ const CHECKS: { [K in RecordName]: (v: unknown) => v is Records[K] } = {
   visit: (v): v is VisitRecord => obj(v) && finite(v.first) && finite(v.last) && Number.isInteger(v.count) && (v.count as number) >= 0,
   intro: (v): v is IntroRecord => obj(v) && typeof v.state === 'string' && INTRO_STATES.has(v.state) && (v.state !== 'skipped' || str(v.stage, 64)),
   loader: (v): v is LoaderRecord => obj(v) && str(v.id, 64),
+  money: (v): v is MoneyRecord => obj(v) && finite(v.balance) && (v.balance as number) >= 0 && finite(v.earned) && (v.earned as number) >= 0 && finite(v.spent) && (v.spent as number) >= 0,
 }
 const isRecordName = (n: string): n is RecordName => Object.hasOwn(CHECKS, n)
 const PREF = 'pref:'

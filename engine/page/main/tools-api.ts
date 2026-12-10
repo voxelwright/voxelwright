@@ -880,7 +880,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       },
       envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) },
       setEnvProbeSize,
-      /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */
+      /** Always `field` (the 10 cm crash field, #584; legacy 6-dent mode removed in #1147). */
       setCrashMode,
       /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */
       setSurfaceMask: applyHeroSurfaceMask,

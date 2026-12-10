@@ -8,8 +8,7 @@ import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, typ
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
-import { ENGINE_FIRE, type DeformState } from './deform.ts'
-import { crashGridShown, crashPointCpu, type CrashGridShown } from './crash-field.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, ENGINE_FIRE, crashGridShown, crashPointCpu, impactSeverity, type CrashGridShown, type DeformState } from './crash-field.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
@@ -29,7 +28,7 @@ const vents = new WeakMap<Piece, { state: DeformState; revision: number; grid: C
 /** Find the grille, lamp or trim face nearest the front impact, then carry it with the car. */
 export function engineVent(piece: Piece, bonnet: readonly [number, number, number]): readonly [number, number, number] {
   const state = piece.deform
-  if (!state?.dentCount || !piece.cell) return bonnet
+  if (!state?.impactCount || !piece.cell) return bonnet
   const { faces, size, com } = piece.born
   let vent = vents.get(piece)
   const grid = crashGridShown(state)
@@ -39,11 +38,15 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
     const front = state.front < 2 ? 0 : 2, across = 2 - front
     const sign = state.front % 2 === 0 ? 1 : -1, nose = sign > 0 ? size[front] : 0
     let beside = hood[across], deepest = -1
-    for (let i = 0; i < state.dentCount; i++) {
-      const dent = state.dents[i]
-      if (sign * (dent.center[front] - size[front] / 2) > 0 && dent.depth > deepest) {
-        beside = dent.center[across]
-        deepest = dent.depth
+    const impacts = state.impacts, count = state.impactCount
+    if (impacts) for (let i = 0; i < count; i++) {
+      const o = i * CRASH_IMPACT_FLOATS
+      if (sign * (impacts[o + front] - size[front] / 2) > 0) {
+        const sev = impactSeverity(impacts[o + CRASH_IMPACT_LANES.closingSpeed], impacts[o + CRASH_IMPACT_LANES.impulse])
+        if (sev > deepest) {
+          beside = impacts[o + across]
+          deepest = sev
+        }
       }
     }
     // A part without an opaque nose face vents over the front edge of its bounds.
@@ -73,7 +76,7 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
 /** Original-rest counterpart to the world-space vent, for thermal deposition. */
 export function engineVentRest(piece: Piece, bonnet: readonly [number,number,number], origin: readonly [number, number, number], scale = 1): Point {
   engineVent(piece,bonnet)
-  const rest = piece.cell && piece.deform?.dentCount ? vents.get(piece)?.rest : undefined
+  const rest = piece.cell && piece.deform?.impactCount ? vents.get(piece)?.rest : undefined
   const fallback = rotate([bonnet[0]-piece.pos[0],bonnet[1]-piece.pos[1],bonnet[2]-piece.pos[2]],piece.rot,true)
   const p = rest ?? fallback.map((v,i) => piece.born.com[i]+v/(piece.cell || 1))
   return [origin[0]+p[0]*scale,origin[1]+p[1]*scale,origin[2]+p[2]*scale]

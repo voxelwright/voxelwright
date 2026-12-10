@@ -16,7 +16,7 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { applyUiAccess, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
@@ -146,6 +146,8 @@ export interface RealmPage extends RealmLookOptions {
   onShooterPrefs?(prefs: ShooterPrefs): void
   /** Called when the opt-in Experimental weapon wheel slot preference changes in Settings. */
   onExperimentalTools?(enabled: boolean): void
+  /** Called when the opt-in Experimental behind-the-wheel camera preference changes in Settings. */
+  onExperimentalDriverCam?(enabled: boolean): void
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
 }
@@ -999,7 +1001,8 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   padding: 5px 7px 4px;
   font: 600 10px/1 var(--vx-mono);
 }
-#realm-sky .mouse-aim {
+#realm-sky .mouse-aim,
+#realm-sky .esc-experimental {
   padding-block-end: 8px;
   border-block-end: 1px solid var(--vx-hw-rule);
 }
@@ -1505,6 +1508,7 @@ export function realmControls(page: RealmPage) {
   applyUiAccess(uiAccess, html)
   let shooterPrefs: ShooterPrefs = loadShooterPrefs()
   let experimentalTools = loadExperimentalTools()
+  let experimentalDriverCam = loadExperimentalDriverCam()
   let fallbackAudio: AudioPrefs = page.audio ? page.audio.get() : loadAudioPrefs()
   const audioApi = page.audio ?? {
     get: () => fallbackAudio,
@@ -1686,9 +1690,17 @@ export function realmControls(page: RealmPage) {
                   <input type="checkbox" role="switch" class="acc-hitmarkers"${shooterPrefs.combatHitmarkers ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
+              </div>
+              <div class="esc-field esc-experimental">
+                <div class="esc-field-hdr"><h2>Experimental</h2></div>
                 <label class="vx-toggle">
-                  <span class="esc-toggle-copy"><strong>Experimental tools (opt-in)</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
+                  <span class="esc-toggle-copy"><strong>Experimental weapons &amp; tools</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
                   <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
+                <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Behind-the-wheel camera</strong><small>Allow first-person driver’s seat view and CarPlay in landscape (off by default)</small></span>
+                  <input type="checkbox" role="switch" class="acc-experimental-driver-cam"${experimentalDriverCam ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
               </div>
@@ -2002,6 +2014,7 @@ export function realmControls(page: RealmPage) {
   const zoomSensNum = $<HTMLInputElement>('input.zoom-sens-num')
   const accHitmarkers = $<HTMLInputElement>('input.acc-hitmarkers')
   const accExperimentalTools = $<HTMLInputElement>('input.acc-experimental-tools')
+  const accExperimentalDriverCam = $<HTMLInputElement>('input.acc-experimental-driver-cam')
   syncSliderVisual(sensRange)
   syncSliderVisual(zoomSensRange)
 
@@ -2048,6 +2061,11 @@ export function realmControls(page: RealmPage) {
     experimentalTools = accExperimentalTools.checked
     saveExperimentalTools(experimentalTools)
     page.onExperimentalTools?.(experimentalTools)
+  })
+  accExperimentalDriverCam.addEventListener('change', () => {
+    experimentalDriverCam = accExperimentalDriverCam.checked
+    saveExperimentalDriverCam(experimentalDriverCam)
+    page.onExperimentalDriverCam?.(experimentalDriverCam)
   })
 
   // ── Key Rebinding table (CONTROLS tab, wired to actions.ts) ──
@@ -2988,6 +3006,13 @@ export function realmControls(page: RealmPage) {
     syncExperimentalTools(enabled: boolean) {
       experimentalTools = Boolean(enabled)
       accExperimentalTools.checked = experimentalTools
+    },
+    /** Whether the opt-in Experimental behind-the-wheel camera is enabled. */
+    get experimentalDriverCam() { return experimentalDriverCam },
+    /** Syncs the Experimental behind-the-wheel camera preference in the Settings UI when toggled externally. */
+    syncExperimentalDriverCam(enabled: boolean) {
+      experimentalDriverCam = Boolean(enabled)
+      accExperimentalDriverCam.checked = experimentalDriverCam
     },
     /** Current Master / SFX / Music volume & Mute state (#1085). */
     get audioPrefs() { return audioApi.get() },

@@ -9,7 +9,7 @@
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
-import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL } from './deform.ts'
+import { CRASH_SHADING_WGSL } from './crash-field.ts'
 import { createHuskMaterialDefaults, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
@@ -285,9 +285,7 @@ fn shadeGlass(in: LitV, front: bool) -> vec4f {
  */
 export const HUSK_SHADOW_WGSL = /* wgsl */ `
 ${DYN_SHADOW_STRUCTS_WGSL}
-${DEFORM_STRUCT}
-${DEFORM_WGSL}
-${DEFORM_SMOOTH_WGSL}
+${CRASH_SHADING_WGSL}
 ${CAR_REC_STRUCT_WGSL}
 
 struct HuskShadowCascade {
@@ -300,11 +298,20 @@ struct HuskShadowCascade {
 
 @group(1) @binding(0) var<storage, read> cars: array<CarRec>;
 @group(1) @binding(1) var occTex: texture_3d<u32>;
+@group(1) @binding(2) var crashGrid: texture_3d<f32>;
+@group(1) @binding(3) var crashSampler: sampler;
 
+fn huskCrashActive(inst: u32) -> bool {
+  return cars[inst].crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
+}
+fn huskCrashAt(q: vec3f, texel: f32) -> vec4f {
+  let dim = vec3f(textureDimensions(crashGrid));
+  return textureSampleLevel(crashGrid, crashSampler, q / (dim * texel), 0.0);
+}
 fn huskShadowMovePos(pos: vec3f, inst: u32) -> vec3f {
-  if (cars[inst].deform.status.x > 0.5) {
+  if (huskCrashActive(inst)) {
     let boxOff = cars[inst].boxOffset;
-    return deformPosition(pos + boxOff.xyz, cars[inst].deform, boxOff.w > 0.5) - boxOff.xyz;
+    return pos + huskCrashAt(pos + boxOff.xyz, cars[inst].crashInfo.x).xyz;
   }
   return pos;
 }
@@ -341,15 +348,9 @@ struct HuskShadowCarvedV {
 ) -> HuskShadowCarvedV {
   let boxOff = cars[inst].boxOffset;
   let restPos = pos + boxOff.xyz;
-  var p = pos;
-  var n = normal;
-  if (cars[inst].deform.status.x > 0.5) {
-    let bent = deformSmooth(restPos, normal, cars[inst].deform, boxOff.w > 0.5);
-    p = bent.pos - boxOff.xyz;
-    n = bent.norm;
-  }
+  let p = huskShadowMovePos(pos, inst);
   let worldPos = (cars[inst].world * vec4f(p, 1.0)).xyz;
-  return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, n, inst);
+  return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, normal, inst);
 }
 
 @fragment fn fs_shadow_carved(in: HuskShadowCarvedV) {
@@ -526,6 +527,9 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       // Coarse 10 cm carved occupancy texture (1x1x1 dummy for intact/crumpled Early-Z draws; per-car crop only when carved, #1141).
       { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '3d' } },
+      // 10 cm Rust/Wasm crash displacement grid (1x1x1 dummy for intact draws; per-car grid when crumpled, #1147).
+      { binding: 10, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 11, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -607,6 +611,10 @@ export function createHuskGpu(device: GPUDevice) {
   const dummyOcc = device.createTexture({ label: 'husk-dummy-occ', size: [1, 1, 1], dimension: '3d', format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: dummyOcc }, new Uint8Array([1]), { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1])
   const dummyOccView = dummyOcc.createView({ dimension: '3d' })
+  const dummyCrash = device.createTexture({ label: 'husk-dummy-crash', size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: dummyCrash }, new Uint16Array(4), { bytesPerRow: 8, rowsPerImage: 1 }, [1, 1, 1])
+  const dummyCrashView = dummyCrash.createView({ dimension: '3d' })
+  const crashSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' })
 
   // Normal maps are octahedral rg16float (#976, page/normal-oct.ts); the flat one is (u, v) = (0, 0).
   const normalGpu = createNormalOctGpu(device)
@@ -964,6 +972,8 @@ export function createHuskGpu(device: GPUDevice) {
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '3d' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'float', viewDimension: '3d' } },
+        { binding: 3, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
       ],
     })
     const shadowLayout = device.createPipelineLayout({ label: 'husk-shadow-layout', bindGroupLayouts: [cascadeLayout, modelLayout] })
@@ -1030,7 +1040,7 @@ export function createHuskGpu(device: GPUDevice) {
     shadowSelU32[3] = cascade
     device.queue.writeBuffer(sg.selBufs[cascade], 0, shadowSelData)
   }
-  const shadowModelGroup = (carsBuf: GPUBuffer, occView?: GPUTextureView | null) => {
+  const shadowModelGroup = (carsBuf: GPUBuffer, occView?: GPUTextureView | null, crashView?: GPUTextureView | null) => {
     const sg = ensureShadowGpu()
     return device.createBindGroup({
       label: 'husk-shadow-model-bg',
@@ -1038,6 +1048,8 @@ export function createHuskGpu(device: GPUDevice) {
       entries: [
         { binding: 0, resource: { buffer: carsBuf } },
         { binding: 1, resource: occView ?? dummyOccView },
+        { binding: 2, resource: crashView ?? dummyCrashView },
+        { binding: 3, resource: crashSampler },
       ],
     })
   }
@@ -1064,7 +1076,7 @@ export function createHuskGpu(device: GPUDevice) {
     sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy,
     /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
     decodeStats: () => ({ ...decodes }),
-    defaultMatView: matDefaults.defaultMatView, dummyOccView,
+    defaultMatView: matDefaults.defaultMatView, dummyOccView, dummyCrashView, crashSampler,
     shadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
   }
 }
@@ -1127,7 +1139,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.set.colour }, { binding: 2, resource: sampler },
         { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.set.normal },
         { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } }, { binding: 8, resource: d.set.material },
-        { binding: 9, resource: gpu.dummyOccView },
+        { binding: 9, resource: gpu.dummyOccView }, { binding: 10, resource: gpu.dummyCrashView }, { binding: 11, resource: gpu.crashSampler },
       ] })
     }
     const v = input.view

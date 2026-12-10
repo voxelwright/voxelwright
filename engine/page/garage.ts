@@ -1,6 +1,7 @@
 // Vehicle portraits load when the phone app opens. The same choice powers the on-foot quick summon.
 import type { PhoneApp } from './phone.ts'
 import { carColors, carModels, type CarChoice } from './summon.ts'
+import { freeValetModels } from './valet-models.ts'
 
 const finishes = {
   Red: { name: 'Garnet', chip: '#922d37' },
@@ -20,7 +21,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
           <div class="garage-hero"><img alt=""></div>
           <main>
-            <label class="garage-model"><span>Your vehicle · ${Object.keys(carModels).length} models</span><select aria-label="Model"></select></label>
+            <label class="garage-model"><span>Your vehicle · ${Object.keys(carModels).length} models <em class="garage-free" hidden>Free</em></span><select aria-label="Model"></select></label>
             <fieldset><legend>Finish <strong></strong></legend><div class="garage-colors"></div></fieldset>
             <button type="button" class="garage-call"><span>Request vehicle</span><b aria-hidden="true">→</b></button>
             <output aria-live="polite"></output>
@@ -37,6 +38,8 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           .garage main { padding:14px 16px 10px; }
           .garage-model { position:relative; display:block; border-bottom:1px solid #3d4039; }
           .garage-model span,.garage legend { font:600 10px/1.4 system-ui,sans-serif; text-transform:uppercase; letter-spacing:.13em; color:#bcb8a9; }
+          .garage-free { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-style:normal; font-size:9px; letter-spacing:.1em; color:#18241f; background:#7ce4d2; vertical-align:1px; }
+          .garage-free[hidden] { display:none; }
           .garage-model select { appearance:none; display:block; padding:0 28px 4px 0; width:100%; min-height:44px; border:none; border-radius:0; color:#f4eee0; background:transparent; font:normal 29px/1.15 Georgia,serif; }
           .garage-model select option { background:#191d1a; color:#fff; font:16px system-ui; }
           .garage-model::after { content:''; pointer-events:none; position:absolute; right:6px; bottom:20px; width:7px; height:7px; border:solid var(--gold); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
@@ -56,6 +59,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           .garage output:not(:empty) { margin-top:8px; }
         </style>`
       const model = container.querySelector('select')!
+      const freeBadge = container.querySelector<HTMLElement>('.garage-free')!
       const colors = container.querySelector('fieldset')!
       const chips = colors.querySelector('.garage-colors')!
       const finish = colors.querySelector('strong')!
@@ -82,6 +86,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       const updateVehicle = () => {
         const paint = finishes[choice.color]
         finish.textContent = paint.name
+        freeBadge.hidden = !freeValetModels.includes(choice.model)
         portrait.src = new URL(`../page/valet/${choice.model}-${choice.color}.webp`, import.meta.url).href
         portrait.alt = `${carModels[choice.model]} in ${paint.name}`
         status.value = ''

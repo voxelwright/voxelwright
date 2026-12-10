@@ -14,7 +14,7 @@
 // Panes. On a route that cuts panes (`pane_*` nodes) each pane node is one pane. On the uncut route the glass is the
 // mask map's R channel over the sealed body: glass triangles (R over half at the middle) are split into connected
 // pieces (welded by position, since the atlas splits vertices at chart seams), and each piece of at least
-// MIN_PANE_CM2 is a pane. Every pane has the window zone page/deform.ts cracks and living.ts shatters
+// MIN_PANE_CM2 is a pane. Every pane has the window zone page/crash-field.ts cracks and living.ts shatters
 // (`glassCrack[z]`, `shatteredGlass` bit z: 0 front, 1 rear, 2 left, 3 right), from its area-weighted normal.
 // Glass triangles take part GLASS_FIXED, before any panel.
 //
@@ -44,7 +44,7 @@ const PANEL_FACING = Object.freeze([
   (n) => n[2] < -0.3,                 // left door: left
   (n) => n[2] > 0.3,                  // right door: right
 ])
-/** Window zones as page/deform.ts numbers them. */
+/** Window zones as page/crash-field.ts numbers them. */
 export const WINDOW_ZONES = Object.freeze(['front', 'rear', 'left', 'right'])
 /** A glass piece smaller than this (cm²) is a speck of the mask, not a pane. */
 export const MIN_PANE_CM2 = 150

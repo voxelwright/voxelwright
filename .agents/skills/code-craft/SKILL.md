@@ -46,8 +46,8 @@ Checked against the code at `f6c6b401` (2026-12-01). The code wins if it has mov
   runs `npx tsc --noEmit` on `engine/`.
 - **The wasm edge.** 390 exports, `#[unsafe(no_mangle)] pub extern "C" fn` over numbers and addresses:
   286 in `lib.rs`, 17 in `melee_ffi.rs`, 17 in `water_ffi.rs`, 10 in `source_gate.rs`, 7 in `crash_field.rs`, 50 in the hero mesh modules (`hero_topology.rs` 36,
-  `hero_format.rs` 8, `hero_preqem.rs` 6), 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads) and
-  1 in `bodies/living.rs` (`crush_depth_for_impact_export`, for `test/wasm-parity.mjs`) (one, `melee_pose`, is `pub unsafe extern "C"`
+  `hero_format.rs` 8, `hero_preqem.rs` 6), and 2 in `abi_check.rs` (the layout table `test/ffi-abi.mjs` reads; one export,
+  `melee_pose`, is `pub unsafe extern "C"`
   with a `# Safety` contract). Most state is one `thread_local!` `RefCell<Instance>` reached by
   `INSTANCE.with_borrow_mut`; about ten more `thread_local!` blocks hold their own state (`bay.rs`'s packs and
   caches, `melee_ffi.rs` `ARENA`, `water_ffi.rs` `ROOM`, scratch buffers). The host writes input into memory the core hands

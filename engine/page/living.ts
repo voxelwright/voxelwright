@@ -13,7 +13,7 @@ import type { HuskCarPose } from './husk-car.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, pushCrashImpact, VehicleDeformation, type CrashWheel, type DeformState } from './crash-field.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
@@ -481,6 +481,10 @@ export interface Living {
   mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
+  /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */
+  readonly seatEnabled: boolean
+  /** Enables or disables the behind-the-wheel driver's seat camera live (exiting the seat immediately when disabled). */
+  setSeat(enabled: boolean): void
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
@@ -546,7 +550,7 @@ export interface Living {
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */
   readonly cockpit: CockpitState
-  /** How a vehicle's look is dented (#37, deform.ts): the dents of its first part, or null if it was never struck hard. */
+  /** How a vehicle's look is dented (#37, #1147, crash-field.ts): the damage state of its first part, or null if never struck hard. */
   damage(thing: Thing): DeformState | null
   /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. */
   hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
@@ -893,9 +897,10 @@ export function living(o: {
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void
   /**
-   * Whether the eye may be put in the seat at all (`?seat=1`). Off by default (#255): from the seat the car's own
-   * flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside lies against the glass, and a
-   * face is made only onto air) and its side mirror floated; the view is kept for its work to go on.
+   * Whether the eye may be put in the seat at all (Experimental Settings toggle or `?seat=1`). Off by default: from
+   * the seat the car's own flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside
+   * lies against the glass, and a face is made only onto air) and its side mirror floated; the view is kept as an
+   * opt-in experimental toggle for its work to go on.
    */
   seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
@@ -1080,7 +1085,7 @@ export function living(o: {
     if (!o.world && thing.state?.needsRepair) return true
     for (let i = 0; i < (worn?.length ?? 1); i++) {
       const d = dents.get(dentId(thing, i))
-      if (d && (d.dentCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
+      if (d && (d.impactCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
     }
     return false
   }
@@ -1579,23 +1584,20 @@ export function living(o: {
     }
     return [...params]
   }
-  const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number], includeCrashField = true): DeformState | undefined => {
-    if (!src || src.dentCount === 0) return undefined
+  const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number]): DeformState | undefined => {
+    if (!src || src.impactCount === 0) return undefined
     const [tx, ty, tz] = texOffset
-    const impactCount = includeCrashField ? (src.impactCount ?? 0) : 0
-    let impacts: Float32Array | undefined
-    if (includeCrashField && src.impacts && impactCount > 0) {
-      impacts = src.impacts.slice(0, impactCount * CRASH_IMPACT_FLOATS)
-      if (tx !== 0 || ty !== 0 || tz !== 0) {
-        for (let i = 0; i < impactCount; i++) {
-          const o = i * CRASH_IMPACT_FLOATS
-          impacts[o] -= tx; impacts[o + 1] -= ty; impacts[o + 2] -= tz
-        }
+    const impactCount = src.impactCount
+    const impacts = src.impacts.slice(0, Math.max(CRASH_IMPACT_FLOATS * 8, impactCount * CRASH_IMPACT_FLOATS))
+    if (tx !== 0 || ty !== 0 || tz !== 0) {
+      for (let i = 0; i < impactCount; i++) {
+        const o = i * CRASH_IMPACT_FLOATS
+        impacts[o] -= tx; impacts[o + 1] -= ty; impacts[o + 2] -= tz
       }
     }
-    const wheelCount = includeCrashField ? (src.wheelCount ?? 0) : 0
+    const wheelCount = src.wheelCount ?? 0
     let wheels: Float32Array | undefined
-    if (includeCrashField && src.wheels && wheelCount > 0) {
+    if (src.wheels && wheelCount > 0) {
       wheels = src.wheels.slice(0, wheelCount * CRASH_WHEEL_FLOATS)
       if (tx !== 0 || ty !== 0 || tz !== 0) {
         for (let i = 0; i < wheelCount; i++) {
@@ -1605,13 +1607,6 @@ export function living(o: {
       }
     }
     return {
-      dents: src.dents.map((d) => ({
-        center: new Float64Array([d.center[0] - tx, d.center[1] - ty, d.center[2] - tz]),
-        radius: d.radius,
-        dir: new Float64Array(d.dir),
-        depth: d.depth,
-      })),
-      dentCount: src.dentCount,
       revision: src.revision,
       front: src.front,
       health: src.health,
@@ -1623,12 +1618,54 @@ export function living(o: {
         src.cabin[0] - tx, src.cabin[1] - ty, src.cabin[2] - tz,
         src.cabin[3] - tx, src.cabin[4] - ty, src.cabin[5] - tz,
       ]),
-      maxCrushCells: src.maxCrushCells,
-      ...(impacts ? { impacts, impactCount } : {}),
+      impacts,
+      impactCount,
       ...(wheels ? { wheels, wheelCount } : {}),
-      ...(includeCrashField && src.fineSize ? { fineSize: new Float64Array(src.fineSize) } : {}),
-      ...(includeCrashField && src.per !== undefined ? { per: src.per } : {}),
+      fineSize: new Float64Array(src.fineSize),
+      per: src.per,
     }
+  }
+  const makeHulkDeform = (
+    parentDef: DeformState | undefined,
+    texOffset: readonly [number, number, number],
+    size: readonly [number, number, number],
+    per: number,
+    front: 0 | 1 | 2 | 3,
+  ): DeformState => {
+    const [rw, rh, rd] = size
+    const baseDef = cloneDeform(parentDef, texOffset)
+    const out: DeformState = baseDef
+      ? {
+          ...baseDef,
+          revision: baseDef.revision + 1,
+          health: 0,
+          hoodDamage: 1,
+          scuff: 1,
+          glassCrack: new Float64Array([1, 1, 1, 1]),
+          cornerDamage: new Float32Array([1, 1, 1, 1]),
+          cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
+          fineSize: new Float64Array([rw, rh, rd]),
+          per: per > 0 ? per : (baseDef.per > 0 ? baseDef.per : 4),
+        }
+      : {
+          revision: 1,
+          front,
+          health: 0,
+          hoodDamage: 1,
+          glassCrack: new Float64Array([1, 1, 1, 1]),
+          cornerDamage: new Float32Array([1, 1, 1, 1]),
+          scuff: 1,
+          cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
+          impacts: new Float32Array(CRASH_IMPACT_FLOATS * 8),
+          impactCount: 0,
+          fineSize: new Float64Array([rw, rh, rd]),
+          per: per > 0 ? per : 4,
+        }
+    // Shallow roof/pillar blast buckling impacts so the greenhouse visibly buckles via crash_field.rs
+    // while keeping the wreck's own silhouette (#584, #1147).
+    pushCrashImpact(out, [rw * 0.56, rh * 0.94, rd * 0.36], [0.12, -0.96, 0.24], 38, 4000)
+    pushCrashImpact(out, [rw * 0.28, rh * 0.90, rd * 0.68], [-0.14, -0.92, -0.34], 38, 4000)
+    return out
   }
   const repairLook = (thing: Thing) => {
     pendingDents.delete(thing)
@@ -1714,7 +1751,7 @@ export function living(o: {
   }
   /** What the core says of how near the driven car is to breaking (#704): its look's health falls to nothing over a
    * few contacts the chassis shrugs off, and the core's wear is what breaks it. A car the page struck while parked
-   * has no such word, and its look's health stands in (deform.ts `engineLevel`). */
+   * has no such word, and its look's health stands in (crash-field.ts `engineLevel`). */
   const chassisOf = (thing: Thing) => (thing === riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
@@ -2011,7 +2048,7 @@ export function living(o: {
       && snap.charred <= 0
       && snap.glassCrack.every((g) => g <= 0)
     if (isClean) {
-      if ((thing.appliedDamageRev ?? 0) > 0 || (dents.get(dentId(thing, 0))?.dentCount ?? 0) > 0) repairLook(thing)
+      if ((thing.appliedDamageRev ?? 0) > 0 || (dents.get(dentId(thing, 0))?.impactCount ?? 0) > 0) repairLook(thing)
       thing.appliedSnapImpacts = 0
       thing.unmatchedLiveImpacts = undefined
       thing.appliedDamageRev = snap.rev
@@ -2830,12 +2867,13 @@ export function living(o: {
     return { size: f.size, per: f.per, low: f.low, kept }
   }
   // The eye in the seat (V while riding): at the driver's eye, turning and leaning with the thing; the head still turns.
-  // Offered only with `o.seat` (#255, `?seat=1`), and never on an upright screen, whose tall lens put the dashboard over
-  // 60% of the picture. Where it is not offered there is no Seat key, Cam goes round the other views, V does nothing,
-  // and an eye in the seat when the screen turns upright goes back behind.
+  // Offered only when `seatEnabled` is true (Experimental Settings toggle or `?seat=1`), and never on an upright
+  // screen, whose tall lens put the dashboard over 60% of the picture. Where it is not offered there is no Seat key,
+  // Cam goes round the other views, V does nothing, and an eye in the seat when disabled or turned upright goes back behind.
+  let seatEnabled = Boolean(o.seat)
   let inside = false
   const upright = matchMedia('(orientation: portrait)')
-  const offered = () => !!o.seat && !upright.matches
+  const offered = () => seatEnabled && !upright.matches
   upright.addEventListener('change', () => {
     if (seat) seat.hidden = !offered()
     if (!offered() && inside) { view(false, undefined, true); refreshCard?.() }
@@ -3123,8 +3161,21 @@ export function living(o: {
     showButtons(scheme || null)
   }
 
+  const setSeat = (enabled: boolean) => {
+    const next = Boolean(enabled)
+    if (next === seatEnabled) return
+    seatEnabled = next
+    if (seat) seat.hidden = !offered()
+    const camBtn = buttons.querySelector<HTMLButtonElement>('.drive-util [data-act="cam"]')
+    camBtn?.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
+    if (!offered() && inside) view(false, undefined, true)
+    else if (!offered() && cam.mode === 'seat') cam.setMode(outside)
+    refreshCard?.()
+  }
+
   return {
-    things, struck, where, mount, view,
+    things, struck, where, mount, view, setSeat,
+    get seatEnabled() { return seatEnabled },
     carved: isCarved,
     corners: (thing) => {
       const all: [number, number, number][] = []
@@ -3577,18 +3628,7 @@ export function living(o: {
           piece.charred = charred
           piece.lampMask = [0, 0, 0, 0]
           if (isHulk) {
-            const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), [0, 0, 0], false) : undefined
-            const [rw, rh, rd] = orig.size
-            const blastDents = [
-              { center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]), radius: Math.max(12, rw * 0.24), dir: new Float64Array([0.12, -0.96, 0.24]), depth: Math.min(2.2, Math.max(1.6, rh * 0.032)) },
-              { center: new Float64Array([rw * 0.28, rh * 0.90, rd * 0.68]), radius: Math.max(10, rw * 0.21), dir: new Float64Array([-0.14, -0.92, -0.34]), depth: Math.min(2.0, Math.max(1.6, rh * 0.026)) },
-            ]
-            if (baseDef) {
-              const combined = [...baseDef.dents.slice(0, 4), ...blastDents]
-              piece.deform = { ...baseDef, dents: combined, dentCount: combined.length, revision: baseDef.revision + 1, cabin: new Float64Array([0, 0, 0, 0, 0, 0]), maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.10) }
-            } else {
-              piece.deform = { dents: blastDents, dentCount: blastDents.length, revision: 1, front: orig.front, health: 0, hoodDamage: 1, glassCrack: new Float64Array([1, 1, 1, 1]), cornerDamage: new Float32Array([1, 1, 1, 1]), scuff: 1, cabin: new Float64Array([0, 0, 0, 0, 0, 0]), maxCrushCells: Math.max(4, rh * 0.10) }
-            }
+            piece.deform = makeHulkDeform(parentThing ? dents.get(dentId(parentThing, 0)) : undefined, [0, 0, 0], orig.size, orig.per, orig.front)
           } else if (clip.cutKind <= 3) {
             const baseDef = splitSrc ? splitSrc.deform : (parentThing ? dents.get(dentId(parentThing, 0)) : undefined)
             piece.deform = cloneDeform(baseDef, [0, 0, 0])
@@ -3785,49 +3825,8 @@ export function living(o: {
         // lose electrical power immediately (`lampMask = [0,0,0,0]`) so severed headlights never stay lit!
         piece.lampMask = [0, 0, 0, 0]
         if (isHulk) {
-          // Clone any prior crash dents AND add shallow blast roof/pillar buckling dents: the greenhouse visibly buckles
-          // but the wreck keeps its own silhouette (an SUV stays an SUV, never a flattened box) (#584).
-          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset, false) : undefined
-          const [rw, rh, rd] = res.size
-          const blastDents = [
-            {
-              center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]),
-              radius: Math.max(12, rw * 0.24),
-              dir: new Float64Array([0.12, -0.96, 0.24]),
-              depth: Math.min(2.2, Math.max(1.6, rh * 0.032)),
-            },
-            {
-              center: new Float64Array([rw * 0.28, rh * 0.90, rd * 0.68]),
-              radius: Math.max(10, rw * 0.21),
-              dir: new Float64Array([-0.14, -0.92, -0.34]),
-              depth: Math.min(2.0, Math.max(1.6, rh * 0.026)),
-            },
-          ]
-          if (baseDef) {
-            const combined = [...baseDef.dents.slice(0, 4), ...blastDents]
-            piece.deform = {
-              ...baseDef,
-              dents: combined,
-              dentCount: combined.length,
-              revision: baseDef.revision + 1,
-              cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
-              maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.10),
-            }
-          } else {
-            piece.deform = {
-              dents: blastDents,
-              dentCount: blastDents.length,
-              revision: 1,
-              front: orig.front,
-              health: 0,
-              hoodDamage: 1,
-              glassCrack: new Float64Array([1, 1, 1, 1]),
-              cornerDamage: new Float32Array([1, 1, 1, 1]),
-              scuff: 1,
-              cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
-              maxCrushCells: Math.max(4, rh * 0.10),
-            }
-          }
+          // Clone any prior crash impacts AND add shallow blast roof/pillar buckling impacts via crash_field.rs (#584, #1147).
+          piece.deform = makeHulkDeform(parentThing ? dents.get(dentId(parentThing, 0)) : undefined, res.texOffset, res.size, orig.per, orig.front)
         }
         let cabinPiece: Piece | undefined
         let cabinPer: number | undefined
@@ -4063,7 +4062,7 @@ export function living(o: {
         body.lampMask = deform ? computeLampMask(deform, lampClock, thing.id) : undefined
       }
       // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front:
-      // how far it goes is deform.ts `engineLevel`'s, by how near the car is to breaking (#704).
+      // how far it goes is crash-field.ts `engineLevel`'s, by how near the car is to breaking (#704).
       if (o.fx?.engine) {
         for (const [thing, worn] of looks) {
           let level = 0, source: Piece | undefined

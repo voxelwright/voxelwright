@@ -5,6 +5,7 @@
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from './character-format.ts'
 import { applyRagdollPose, blendSimilarity, ragdollRigFor } from './character-ragdoll.ts'
 import { NAMED } from './moves.ts'
+import { chance } from './residents.ts'
 import { weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from './people.ts'
 
 /** Cross-fade duration (seconds) between locomotion / stance clips. */
@@ -65,10 +66,47 @@ export interface LayeredClipPlan {
   readonly upper: ClipChoice | null
 }
 
+/**
+ * How one person in a crowd differs from the next wearing the same pack (#1097): every pack is normalized to 1.76 m and
+ * plays the same clips, so without this a street of them stands the same height and sways and steps in unison.
+ */
+export interface CrowdVariety {
+  /** Standing height over the pack's (about 0.91 to 1.09): the person's own ±6% times the pack's own ±2%. */
+  readonly heightScale: number
+  /** Where in a looping, free-running clip they start (0..1 of it), offset per clip so idle and walk do not line up. */
+  readonly phase: number
+  /** Idle playback rate (about 0.92 to 1.08), so people standing together do not breathe in time. */
+  readonly idleRate: number
+}
+
+/** Each person's own height spread, either way (±6%), and each pack's (±2%). */
+export const CROWD_HEIGHT_SPREAD = 0.06
+export const PACK_HEIGHT_SPREAD = 0.02
+/** Idle playback rate spread, either way. */
+const IDLE_RATE_SPREAD = 0.08
+
+/** The same person (by seed) wearing the same pack (by id) always gets the same variety. */
+export function crowdVariety(seed: number, packId: string): CrowdVariety {
+  let h = 0x811c9dc5
+  for (let i = 0; i < packId.length; i++) h = Math.imul(h ^ packId.charCodeAt(i), 0x01000193)
+  // Two draws averaged: most people near the middle, a few at either end, as heights are.
+  const own = (chance(seed, 1097) + chance(seed, 1098)) - 1
+  const pack = chance(h >>> 0, 1099) * 2 - 1
+  return {
+    heightScale: (1 + own * CROWD_HEIGHT_SPREAD) * (1 + pack * PACK_HEIGHT_SPREAD),
+    phase: chance(seed, 1100),
+    idleRate: 1 + (chance(seed, 1101) * 2 - 1) * IDLE_RATE_SPREAD,
+  }
+}
+
+const NO_VARIETY: CrowdVariety = { heightScale: 1, phase: 0, idleRate: 1 }
+
 /** Per-character persistent animation state (one per visible player or NPC seed). */
 export interface CharacterAnimInstance {
   /** The pack it plays. Swapped in place (same skeleton) when the pack is lent more clips (`character-borrow.ts`). */
   asset: CharacterAsset
+  /** This person's height, start phase and idle rate (`crowdVariety`); the player's is none. */
+  readonly variety: CrowdVariety
   activeClip: number
   activeTime: number
   activeLoop: boolean
@@ -141,7 +179,17 @@ export interface CharacterAnimInstance {
   seenFrame: number
 }
 
-export function createAnimInstance(asset: CharacterAsset): CharacterAnimInstance {
+/**
+ * Where a looping, free-running clip starts for this person (seconds): the player's from 0, everyone else's at their own
+ * phase, turned by the golden ratio per clip so one person's idle and walk start at unrelated points.
+ */
+function startTime(variety: CrowdVariety, asset: CharacterAsset, clip: number): number {
+  const c = clip >= 0 ? asset.clips[clip] : undefined
+  if (!c || variety.phase === 0) return 0
+  return ((variety.phase + clip * 0.618034) % 1) * c.duration
+}
+
+export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety | null = null): CharacterAnimInstance {
   const nNodes = asset.nodes.length
   const nJoints = Math.max(1, asset.jointNodes.length)
   const currJoints = new Float32Array(nJoints * 16)
@@ -151,10 +199,12 @@ export function createAnimInstance(asset: CharacterAsset): CharacterAnimInstance
     prevJoints[j * 16] = 1; prevJoints[j * 16 + 5] = 1; prevJoints[j * 16 + 10] = 1; prevJoints[j * 16 + 15] = 1
   }
   const idleIdx = asset.clipAliases.idle ?? (asset.clips.length > 0 ? 0 : -1)
+  const v = variety ?? NO_VARIETY
   return {
     asset,
+    variety: v,
     activeClip: idleIdx,
-    activeTime: 0,
+    activeTime: startTime(v, asset, idleIdx),
     activeLoop: true,
     activeMaxTime: Infinity,
     activePinHipsXZ: false,
@@ -776,6 +826,7 @@ export function writeCharacterModelMatrix(
   p: Person,
   anchor: readonly [number, number, number],
   bounds: CharacterAsset['bounds'],
+  heightScale = 1,
 ): void {
   const at = p.ragdollPose?.feetPos ?? p.at
   const yaw = p.ragdollPose?.yaw ?? p.yaw
@@ -806,7 +857,8 @@ export function writeCharacterModelMatrix(
     r02 = c2[0]; r12 = c2[1]; r22 = c2[2]
   }
 
-  let scale = 1
+  // Scaled about the feet: a crowd's own heights (`crowdVariety`), except in a car, where the body is fitted to the cabin.
+  let scale = heightScale
   let yLift = 0
   if (p.inCar) {
     const cabinH = p.cabinHeight ?? 10.2
@@ -824,6 +876,18 @@ export function writeCharacterModelMatrix(
   out[13] = at[1] - anchor[1] + r11 * yLift
   out[14] = at[2] - anchor[2] + r21 * yLift
   out[15] = 1
+}
+
+/**
+ * How this person's variety changes a clip's rate: idle by their own idle rate; walk, run and sprint by their height,
+ * since a taller body covers the same ground in fewer, longer strides (the feet would slide otherwise).
+ */
+function crowdRate(inst: CharacterAnimInstance, asset: CharacterAsset, clip: number): number {
+  const v = inst.variety, a = asset.clipAliases
+  if (v === NO_VARIETY) return 1
+  if (clip === a.idle) return v.idleRate
+  if (clip === a.walk || clip === a.run || clip === a.sprint || clip === a.crouchWalk) return 1 / v.heightScale
+  return 1
 }
 
 /**
@@ -869,6 +933,8 @@ export function stepCharacterAnim(
 
   const plan = chooseClipPlanForPerson(asset, p, override)
   const want = plan.base
+  // A clip held by an override from the first frame starts at its beginning, not at the phase the idle was given.
+  if (!inst.hasPrevPose && override?.clip) inst.activeTime = 0
   const snapImmediate = !inst.hasPrevPose || (override?.time !== undefined && Number.isFinite(override.time))
   const tokenChanged = want.restartToken !== undefined && want.restartToken !== inst.activeRestartToken
 
@@ -892,7 +958,9 @@ export function stepCharacterAnim(
       inst.blendDuration = want.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : CLIP_BLEND_SECONDS
     }
     inst.activeClip = want.clip
-    inst.activeTime = want.drivenTime ?? 0
+    // A looping clip that runs free starts at this person's own phase, so a crowd that sets off together does not step
+    // together (#1097); a driven or one-shot clip, or one held by an override, starts where it is told.
+    inst.activeTime = want.drivenTime ?? (want.loop && !override?.clip ? startTime(inst.variety, asset, want.clip) : 0)
     inst.activeLoop = want.loop
     inst.activeMaxTime = want.maxTime ?? Infinity
     inst.activePinHipsXZ = Boolean(want.pinHipsXZ)
@@ -907,7 +975,7 @@ export function stepCharacterAnim(
     }
   }
 
-  const speedMul = override?.paused ? 0 : (override?.speed ?? want.rate)
+  const speedMul = override?.paused ? 0 : (override?.speed ?? want.rate * crowdRate(inst, asset, want.clip))
   const activeClipObj = inst.activeClip >= 0 ? asset.clips[inst.activeClip] : undefined
   if (override?.time !== undefined && Number.isFinite(override.time)) {
     inst.activeTime = activeClipObj ? wrapTime(override.time, activeClipObj.duration, inst.activeLoop, inst.activeMaxTime) : 0
@@ -1034,7 +1102,7 @@ export function stepCharacterAnim(
   }
 
   // Placement, then the ragdoll (which is relative to it), then any snapshot blend over both.
-  writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds)
+  writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale)
   const rag = p.ragdollPose
   const rig = rag?.limbs?.length ? ragdollRigFor(asset) : null
   const ragOn = Boolean(rag && rig)

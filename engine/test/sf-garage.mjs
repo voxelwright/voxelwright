@@ -154,7 +154,7 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})
-  const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.dentCount ?? 0, card: !document.getElementById('garage-card').hidden, reset: !document.querySelector('#garage-card .paint-reset').hidden } })
+  const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.impactCount ?? 0, card: !document.getElementById('garage-card').hidden, reset: !document.querySelector('#garage-card .paint-reset').hidden } })
   check(mended.phase === 'paint' && mended.dents === 0 && mended.card, `the car is mended (${mended.dents} dents) and the respray card is up (${mended.phase})`)
   check(!mended.reset, 'nothing picked yet, the card offers no way back to the factory paint (it is the factory paint)')
   await page.waitForTimeout(500)
@@ -224,7 +224,7 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
       return r.width > 0 && r.height > 0 && r.left < g.right && r.right > g.left && r.top < g.bottom && r.bottom > g.top
     }).map((b) => b.getAttribute('aria-label') || b.textContent.trim() || b.className)
     const pins = e.garages.markers()
-    return { goal: goal && !goal.hidden ? goal.textContent.trim() : null, over, route: e.map?.destination?.name ?? null, dents: d?.dentCount ?? 0, pins: pins.length, spread: pins.length ? [Math.max(...pins.map((p) => p.x)) - Math.min(...pins.map((p) => p.x)), Math.max(...pins.map((p) => p.z)) - Math.min(...pins.map((p) => p.z))] : [0, 0] }
+    return { goal: goal && !goal.hidden ? goal.textContent.trim() : null, over, route: e.map?.destination?.name ?? null, dents: d?.impactCount ?? 0, pins: pins.length, spread: pins.length ? [Math.max(...pins.map((p) => p.x)) - Math.min(...pins.map((p) => p.x)), Math.max(...pins.map((p) => p.z)) - Math.min(...pins.map((p) => p.z))] : [0, 0] }
   })
   await shot('start')
   check(start.goal?.startsWith('Deliver the K3'), `the goal is shown: "${start.goal}"`)

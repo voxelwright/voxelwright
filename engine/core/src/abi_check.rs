@@ -1,14 +1,14 @@
 //! The raw Rust↔TypeScript FFI layouts, written down once and read back by `test/ffi-abi.mjs` (#653 follow-up).
 //!
 //! The page reads `core.wasm` memory through typed-array views and uploads structs to the GPU by hand-written byte
-//! constants (`ROOM_FLOATS`, `DEFORM_BYTES`, `BVH_INSTANCE_BYTES`, …). Nothing used to tie a constant on one side to the
+//! constants (`ROOM_FLOATS`, `BVH_INSTANCE_BYTES`, …). Nothing used to tie a constant on one side to the
 //! struct on the other, so a field added in one language shifted every later one silently. This module is that tie:
 //!
 //! * [`RoomSignature`] and [`PathSignature`] are real Rust structs the core writes out through `write_to`. Rust
 //!   reorders the fields of its own structs, so `offset_of!` says nothing about the wire: their offsets are measured by
 //!   writing distinct marker values through `write_to` and finding where each lands. Their sizes are checked at compile
 //!   time against the float counts of the wire form.
-//! * `Deform`, `BvhTlasNode`, `BvhInstance` and `ClusterLight` live in WGSL and in TypeScript only. Their `#[repr(C)]`
+//! * `BvhTlasNode`, `BvhInstance` and `ClusterLight` live in WGSL and in TypeScript only. Their `#[repr(C)]`
 //!   mirrors here carry the std140/storage layout the shaders declare, so the one table holds every shared layout.
 //!
 //! The table is exported as JSON (`abi_layout_json_ptr` / `abi_layout_json_len`, read-only, built once) and the test
@@ -21,14 +21,6 @@ use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSi
 use core::mem::{offset_of, size_of};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
-
-/// `Deform` in `page/deform.ts` (`DEFORM_STRUCT`): `status`, then six `posR` and six `dirD` vec4s.
-#[repr(C)]
-pub struct Deform {
-    pub status: [f32; 4],
-    pub pos_r: [[f32; 4]; 6],
-    pub dir_d: [[f32; 4]; 6],
-}
 
 /// `TlasNode` in `page/voxel-bvh.ts`: a vec3 and a u32 share each 16 bytes.
 #[repr(C)]
@@ -65,7 +57,6 @@ const _: () = assert!(size_of::<EarlyTap>() == 12);
 const _: () = assert!(size_of::<RoomSignature>() == ROOM_FLOATS * 4);
 const _: () = assert!(size_of::<PathSignature>() == PATH_FLOATS * 4);
 // The layouts the shaders declare (WGSL storage/uniform rules: vec4 is 16 bytes, vec3 + u32 packs to 16).
-const _: () = assert!(size_of::<Deform>() == 13 * 16);
 const _: () = assert!(size_of::<BvhTlasNode>() == 32);
 const _: () = assert!(size_of::<BvhInstance>() == 96);
 const _: () = assert!(size_of::<ClusterLight>() == 64);
@@ -133,7 +124,7 @@ fn room_json(s: &mut String) {
 
 /// `PathSignature` as `write_to` lays it out.
 /// The crash field's impact record (`crash_field.rs` `Impact::read`): where each field lands, found by reading a record
-/// of distinct markers, against the page's `CRASH_IMPACT_LANES` (`deform.ts`).
+/// of distinct markers, against the page's `CRASH_IMPACT_LANES` (`crash-field.ts`).
 fn crash_impact_json(s: &mut String) {
     use crate::crash_field::{IMPACT_FLOATS, Impact};
     let mut record = [0.0f32; IMPACT_FLOATS];
@@ -257,7 +248,6 @@ pub fn layout_json() -> String {
     crash_wheel_json(&mut s);
     crash_rig_json(&mut s);
     living_damage_json(&mut s);
-    layout!(s, Deform, status, pos_r, dir_d);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
     layout!(s, ClusterLight, pos_range, color_type, dir_inner, extra);
@@ -290,7 +280,6 @@ mod tests {
         for needle in [
             "\"RoomSignature\":{\"size\":80,\"floats\":20,",
             "\"PathSignature\":{\"size\":32,\"floats\":8,",
-            "\"Deform\":{\"size\":208,",
             "\"BvhTlasNode\":{\"size\":32,",
             "\"BvhInstance\":{\"size\":96,",
             "\"ClusterLight\":{\"size\":64,",

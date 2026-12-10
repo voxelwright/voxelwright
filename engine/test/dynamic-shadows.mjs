@@ -578,7 +578,9 @@ struct VsOut {
       ])
       return { body: s[0], hood: s[1], frontEdge: s[2], lit: s[3], stats: heroRenderer.shadowStats() }
     }
-    const { VehicleDeformation } = await import('/page/deform.ts')
+    const { loadFineCore } = await import('/page/fine-core.ts')
+    await loadFineCore()
+    const { VehicleDeformation } = await import('/page/crash-field.ts')
     const vdef = new VehicleDeformation()
     const defBody = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { size: [32, 16, 16], com: [16, 0, 8] }, front: 0, maxCrushCells: 10 }
     // Full-width frontal wall impacts pushing rest x = 32 inward (-X) across center and corners (with realistic 12-cell front crumple zone).

@@ -4,21 +4,21 @@
 //   2. Route   — Apple Maps / Google Maps–style reorderable multi-stop GPS + supermarket checklist + Hangouts
 //   3. Cargo   — Death Stranding–style interactive spatial cargo grid (Move, Rotate, Seal Lid, Eat Food 🍔!)
 //   4. Chat    — Live customer messages with quick replies, custom text, ignore, and send 🖕!
-//   5. Garage  — Buy/equip E-Scooter, Moped, Prius Hybrid, Turbo Hatch + Paints, Lighting & Practical Upgrades + Driver Stars & Likes!
+//   5. Upgrades — Buy delivery-specific cargo/mount & lighting upgrades for any player vehicle + summon free Delivery Scooter or open Valet!
 import { itemDims, type CargoItem } from './delivery-cargo.ts'
 import type { DeliveryController, ShiftFocus } from './delivery.ts'
 import {
+  cargoGridSizeFor,
   DELIVERY_LIGHTING,
-  DELIVERY_PAINTS,
-  DELIVERY_VEHICLES,
+  DELIVERY_SCOOTER_ID,
   getVehicleDef,
+  listUpgradableVehicles,
   PRACTICAL_UPGRADES,
-  type DeliveryVehicleId,
 } from './delivery-vehicles.ts'
 import { formatDistance } from './gps.ts'
 import type { PhoneApp } from './phone.ts'
 
-type TabId = 'orders' | 'route' | 'cargo' | 'chat' | 'garage'
+type TabId = 'orders' | 'route' | 'cargo' | 'chat' | 'upgrades'
 
 const STYLE = /* css */ `
 .ds-app {
@@ -212,22 +212,19 @@ const STYLE = /* css */ `
   -webkit-user-select: text;
 }
 
-/* Paint Swatches */
-.ds-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
-.ds-swatch {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
+/* Vehicle selector inside Upgrades tab */
+.ds-select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.35);
   color: #f2ece1;
-  font: 600 10px/1 -apple-system, system-ui, sans-serif;
+  font: 600 12px/1.2 -apple-system, system-ui, sans-serif;
   cursor: pointer;
 }
-.ds-swatch.on { border-color: #f2d0a6; background: rgba(253, 224, 71, 0.14); }
-.ds-dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.45); }
+.ds-select option { background: #191d22; color: #f2ece1; }
 
 /* Bottom Tab Bar */
 .ds-tabs {
@@ -360,7 +357,7 @@ html[data-vx-solid="1"] .ds-scroll { mask-image: none; }
   .ds-btn,
   [data-panel="phone"].mobile-drive-dock .ds-btn { min-height: 44px; box-sizing: border-box; }
   .ds-btn.sm { min-width: 44px; }
-  .ds-chat-input { font-size: 16px; min-height: 44px; box-sizing: border-box; }
+  .ds-chat-input, .ds-select { font-size: 16px; min-height: 44px; box-sizing: border-box; }
 }
 `
 
@@ -395,6 +392,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       let renderedTab: TabId | null = null
       let selectedItemId: string | null = null
       let selectedChatOrderId: string | null = null
+      let selectedUpgradeVehicleId: string | null = null
       let selectedFocus: ShiftFocus = ctrl.shift.focus ?? 'citywide'
       let shopNotice = ''
 
@@ -417,7 +415,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           <button type="button" class="ds-tab" data-tab="route"><span class="ds-tab-ic">${lineIcon('<path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2ZM9 4v14m6-12v14"/>')}</span><span>GPS</span></button>
           <button type="button" class="ds-tab" data-tab="cargo"><span class="ds-tab-ic">${lineIcon('<path d="m3 8 9-4 9 4v9l-9 4-9-4Zm0 0 9 4 9-4m-9 4v9"/>')}</span><span>Cargo</span></button>
           <button type="button" class="ds-tab" data-tab="chat"><span class="ds-tab-ic">${lineIcon('<path d="M4 5h16v11h-9l-5 3v-3H4Zm4 5h8m-8 3h5"/>')}</span><span>Chat</span></button>
-          <button type="button" class="ds-tab" data-tab="garage"><span class="ds-tab-ic">${lineIcon('<path d="m3 10 9-6 9 6v9H3Zm4 9v-6h10v6m-10-3h10"/>')}</span><span>Garage</span></button>
+          <button type="button" class="ds-tab" data-tab="upgrades"><span class="ds-tab-ic">${lineIcon('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2 2.3-2.3Z"/>')}</span><span>Upgrades</span></button>
         </div>
       `
       container.append(root)
@@ -981,10 +979,16 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         else msgs.scrollTop = msgs.scrollHeight
       }
 
-      const renderGarageTab = () => {
+      const renderUpgradesTab = () => {
         const p = ctrl.profile
-        const curUp = p.upgrades[p.activeVehicle]
-        // Driver Score & Death Stranding Likes summary card
+        const activeId = ctrl.mountedVehicleId ?? ctrl.activeVehicleId ?? DELIVERY_SCOOTER_ID
+        const targetId = selectedUpgradeVehicleId ?? activeId
+        const vehicles = listUpgradableVehicles([targetId, ctrl.mountedVehicleId, ctrl.activeVehicleId])
+        const targetDef = getVehicleDef(targetId)
+        const curUp = ctrl.upgradesFor(targetId)
+        const [gridCols, gridRows] = cargoGridSizeFor(targetId, curUp)
+
+        // Driver Score, unified balance hint, and quick Valet / Free Scooter summon actions
         const profCard = document.createElement('div')
         profCard.className = 'ds-card'
         profCard.innerHTML = `
@@ -994,53 +998,77 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           </div>
           <div class="ds-meta">★ ${p.stars.toFixed(2)} rating · ${p.completed} deliveries · ${p.doubleParks} double-parks · ${p.eatenCount} stolen bites</div>
           ${shopNotice ? `<div class="ds-tag good">${shopNotice}</div>` : ''}
+          <div class="ds-btns"></div>
         `
+        const actionRow = profCard.querySelector('.ds-btns')!
         const spawnBtn = document.createElement('button')
         spawnBtn.type = 'button'
         spawnBtn.className = 'ds-btn primary'
-        spawnBtn.textContent = `Spawn ${getVehicleDef(p.activeVehicle).name} at Curb`
+        spawnBtn.dataset.focusKey = 'summon:scooter'
+        const ridingNow = ctrl.mountedVehicleId !== null
+        spawnBtn.disabled = ridingNow
+        spawnBtn.textContent = ridingNow ? 'Summon on foot' : 'Summon Scooter (Free)'
         spawnBtn.addEventListener('click', () => {
-          void ctrl.spawnActiveVehicle()
-        })
-        profCard.append(spawnBtn)
-        scrollEl.append(profCard)
-
-        // Vehicles catalog
-        const vh = document.createElement('div')
-        vh.className = 'ds-meta'
-        vh.textContent = 'DELIVERY FLEET'
-        scrollEl.append(vh)
-        for (const v of DELIVERY_VEHICLES) {
-          const owned = p.ownedVehicles.includes(v.id)
-          const equipped = p.activeVehicle === v.id
-          const vc = document.createElement('div')
-          vc.className = 'ds-card'
-          vc.innerHTML = `
-            <div class="ds-row">
-              <span class="ds-name">${v.name}</span>
-              <span class="ds-tag ${equipped ? 'good' : ''}">${equipped ? 'ACTIVE' : owned ? 'OWNED' : `$${v.cost}`}</span>
-            </div>
-            <div class="ds-meta">${v.tagline} · ${v.topKmh} km/h · ${v.baseGrid[0]}×${v.baseGrid[1]} bay</div>
-          `
-          const btn = document.createElement('button')
-          btn.type = 'button'
-          btn.className = `ds-btn ${equipped ? '' : owned ? 'green' : 'primary'}`
-          btn.dataset.focusKey = `vehicle:${v.id}`
-          btn.textContent = equipped ? 'Equipped' : owned ? 'Switch to Vehicle' : `Buy ($${v.cost})`
-          btn.disabled = equipped || (!owned && p.cash < v.cost)
-          btn.addEventListener('click', () => {
-            const res = ctrl.selectOrBuyVehicle(v.id as DeliveryVehicleId)
-            shopNotice = res.message
+          if (ctrl.mountedVehicleId !== null) return
+          selectedUpgradeVehicleId = DELIVERY_SCOOTER_ID
+          shopNotice = ''
+          void ctrl.spawnActiveVehicle().then((thing) => {
+            shopNotice = thing ? 'Delivery Scooter parked nearby.' : 'Could not summon Delivery Scooter right here.'
+            render()
+          }, () => {
+            shopNotice = 'Could not summon Delivery Scooter. Try again.'
             render()
           })
-          vc.append(btn)
-          scrollEl.append(vc)
-        }
+        })
+        const valetBtn = document.createElement('button')
+        valetBtn.type = 'button'
+        valetBtn.className = 'ds-btn'
+        valetBtn.dataset.focusKey = 'open:valet'
+        valetBtn.textContent = 'Open Valet'
+        valetBtn.addEventListener('click', () => {
+          ctx.sfx('tap')
+          ctx.openApp('garage')
+        })
+        actionRow.append(spawnBtn, valetBtn)
+        scrollEl.append(profCard)
 
-        // Practical Upgrades
+        // Vehicle selector: buy delivery-specific upgrades for any of the player's vehicles!
+        const vhCard = document.createElement('div')
+        vhCard.className = 'ds-card'
+        const statusLabel = ctrl.mountedVehicleId === targetId
+          ? 'DRIVING NOW'
+          : targetDef.freeInValet
+            ? 'FREE IN VALET'
+            : 'VALET FLEET'
+        vhCard.innerHTML = `
+          <div class="ds-row">
+            <span class="ds-name">Vehicle Delivery Kit</span>
+            <span class="ds-tag ${ctrl.mountedVehicleId === targetId || targetDef.freeInValet ? 'good' : ''}">${statusLabel}</span>
+          </div>
+          <select class="ds-select" aria-label="Vehicle to upgrade"></select>
+          <div class="ds-meta">${targetDef.tagline} · ${gridCols}×${gridRows} cargo bay</div>
+        `
+        const sel = vhCard.querySelector<HTMLSelectElement>('select')!
+        sel.dataset.focusKey = 'upgrade:vehicle-select'
+        for (const v of vehicles) {
+          const opt = document.createElement('option')
+          opt.value = v.id
+          const suffix = ctrl.mountedVehicleId === v.id ? ' (Driving)' : v.freeInValet ? ' (Free)' : ''
+          opt.textContent = `${v.name}${suffix}`
+          sel.append(opt)
+        }
+        sel.value = targetId
+        sel.addEventListener('change', () => {
+          selectedUpgradeVehicleId = sel.value
+          shopNotice = ctrl.selectVehicle(sel.value).message
+          render()
+        })
+        scrollEl.append(vhCard)
+
+        // Practical Delivery Upgrades for the selected vehicle
         const uh = document.createElement('div')
         uh.className = 'ds-meta'
-        uh.textContent = 'PRACTICAL CARGO & MOUNT UPGRADES'
+        uh.textContent = `DELIVERY UPGRADES · ${targetDef.name.toUpperCase()}`
         scrollEl.append(uh)
         for (const key of Object.keys(PRACTICAL_UPGRADES) as (keyof typeof PRACTICAL_UPGRADES)[]) {
           const spec = PRACTICAL_UPGRADES[key]
@@ -1060,7 +1088,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           btn.textContent = maxed ? 'Maxed Out ✓' : `Install Lv.${lvl + 1} ($${cost})`
           btn.disabled = maxed || p.cash < cost
           btn.addEventListener('click', () => {
-            const res = ctrl.buyUpgrade(key)
+            const res = ctrl.buyUpgrade(key, targetId)
             shopNotice = res.message
             render()
           })
@@ -1068,33 +1096,22 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           scrollEl.append(uc)
         }
 
-        // Visual Paint & Lighting Kits
+        // Delivery Lighting Kits (live WebGPU roof beacon & underglow on any vehicle!)
         const vis = document.createElement('div')
         vis.className = 'ds-card'
-        vis.innerHTML = `<div class="ds-name">Paint & lighting</div>`
-        const sw = document.createElement('div')
-        sw.className = 'ds-swatches'
-        for (const pt of DELIVERY_PAINTS) {
-          const b = document.createElement('button')
-          b.type = 'button'
-          b.className = `ds-swatch ${curUp.paint === pt.id ? 'on' : ''}`
-          b.dataset.focusKey = `paint:${pt.id}`
-          b.innerHTML = `<span class="ds-dot" style="background:${pt.hex}"></span><span>${pt.name}${pt.cost && curUp.paint !== pt.id ? ` $${pt.cost}` : ''}</span>`
-          b.addEventListener('click', () => { shopNotice = ctrl.buyPaint(pt.id).message; render() })
-          sw.append(b)
-        }
-        vis.append(sw)
-
+        vis.innerHTML = `<div class="ds-name">Delivery Lighting Kit</div><div class="ds-meta">Active on ${targetDef.name} during shifts & deliveries</div>`
         const ltRow = document.createElement('div')
         ltRow.className = 'ds-btns'
         ltRow.style.marginTop = '4px'
         for (const lt of DELIVERY_LIGHTING) {
+          const installed = curUp.lighting === lt.id
           const b = document.createElement('button')
           b.type = 'button'
-          b.className = `ds-btn sm ${curUp.lighting === lt.id ? 'green' : ''}`
+          b.className = `ds-btn sm ${installed ? 'green' : ''}`
           b.dataset.focusKey = `lighting:${lt.id}`
-          b.textContent = `${lt.name}${lt.cost && curUp.lighting !== lt.id ? ` $${lt.cost}` : ''}`
-          b.addEventListener('click', () => { shopNotice = ctrl.buyLighting(lt.id).message; render() })
+          b.textContent = `${lt.name}${lt.cost && !installed ? ` $${lt.cost}` : ''}`
+          b.disabled = !installed && p.cash < lt.cost
+          b.addEventListener('click', () => { shopNotice = ctrl.buyLighting(lt.id, targetId).message; render() })
           ltRow.append(b)
         }
         vis.append(ltRow)
@@ -1127,10 +1144,13 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         const sameTab = renderedTab === tab
         const scrollTop = scrollEl.scrollTop
         const active = document.activeElement
-        const controlKey = (button: HTMLButtonElement) =>
-          button.dataset.focusKey ?? button.dataset.focus ?? button.textContent?.trim()
-        const wasInScroll = active instanceof HTMLElement && scrollEl.contains(active)
-        const focusKey = sameTab && active instanceof HTMLButtonElement && wasInScroll
+        const controlKey = (el: HTMLElement) =>
+          el.dataset.focusKey ?? el.dataset.focus ?? el.textContent?.trim()
+        const wasInScroll = typeof HTMLElement !== 'undefined' && active instanceof HTMLElement && scrollEl.contains(active)
+        const isFocusableControl = (el: unknown): el is HTMLButtonElement | HTMLSelectElement =>
+          (typeof HTMLButtonElement !== 'undefined' && el instanceof HTMLButtonElement)
+          || (typeof HTMLSelectElement !== 'undefined' && el instanceof HTMLSelectElement)
+        const focusKey = sameTab && isFocusableControl(active) && wasInScroll
           ? controlKey(active) : null
         const oldMsgs = scrollEl.querySelector<HTMLElement>('.ds-msgs')
         msgsKeep = oldMsgs && composerOrderId && renderedTab === 'chat'
@@ -1143,10 +1163,10 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         else if (tab === 'route') renderRouteTab()
         else if (tab === 'cargo') renderCargoTab()
         else if (tab === 'chat') renderChatTab()
-        else renderGarageTab()
+        else renderUpgradesTab()
         composer.hidden = !(tab === 'chat' && ctrl.activeOrders.length)
         if (wasInScroll) {
-          const enabled = [...scrollEl.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+          const enabled = [...scrollEl.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button:not(:disabled), select:not(:disabled)')]
           const restore = focusKey ? enabled.find((b) => controlKey(b) === focusKey) : undefined
           const next = restore ?? (sameTab ? tabBtns.find((b) => b.dataset.tab === tab) : enabled[0] ?? tabBtns.find((b) => b.dataset.tab === tab))
           next?.focus({ preventScroll: true })

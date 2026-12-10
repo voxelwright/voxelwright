@@ -6,7 +6,9 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { CargoBay } from '../page/delivery-cargo.ts'
 import { findSidewalkDropoff, isSidewalkGround } from '../page/delivery.ts'
-import { buildDeliveryVehicle, cargoGridSizeFor, defaultUpgrades, DELIVERY_VEHICLES } from '../page/delivery-vehicles.ts'
+import { buildDeliveryScooter, cargoGridSizeFor, defaultUpgrades, DELIVERY_VEHICLES, getVehicleDef, listUpgradableVehicles } from '../page/delivery-vehicles.ts'
+import { createWallet } from '../page/money.ts'
+import { openSave } from '../page/save.ts'
 import { DEFAULTS as DRIVE_TOUCH_DEFAULTS, layout as driveTouchLayout } from '../page/drive-touch.ts'
 import { computeMultiStopRoute } from '../page/gps.ts'
 import { buildRoomShellAsset, buildShoppingCartAsset, getInteriorModuleKit } from '../page/interior-modules.ts'
@@ -28,8 +30,8 @@ const check = (ok, what) => {
 console.log('1. Cargo stacking, vertical pizza ruin, unsealed soup spill & directional impact physics')
 {
   const up = defaultUpgrades()
-  const bay = new CargoBay('prius', up)
-  check(bay.cols === 4 && bay.rows === 3, `prius base cargo grid is 4x3 (${bay.cols}x${bay.rows})`)
+  const bay = new CargoBay('pious', up)
+  check(bay.cols === 4 && bay.rows === 3, `pious base cargo grid is 4x3 (${bay.cols}x${bay.rows})`)
 
   const pizza = {
     id: 'p1', orderId: 'o1', orderLabel: '#1', name: 'XL Pepperoni Pizza', emoji: '🍕', kind: 'pizza',
@@ -64,7 +66,7 @@ console.log('1. Cargo stacking, vertical pizza ruin, unsealed soup spill & direc
     `rear impact spills unsealed soup & contaminates adjacent delivery (${JSON.stringify(rep && { zone: rep.zone, spilled: rep.spilledIds, contam: rep.contaminatedIds })})`)
 
   // Rotating pizza vertical ruins it immediately!
-  const bay2 = new CargoBay('prius', up)
+  const bay2 = new CargoBay('pious', up)
   bay2.addItem({ ...pizza, id: 'p2', integrity: 100, contaminated: false, verticalRuined: false, x: null, y: null }, true)
   bay2.rotateItem('p2')
   check(bay2.getItem('p2').rotated === true && bay2.getItem('p2').verticalRuined === true && bay2.getItem('p2').integrity < 70,
@@ -72,8 +74,8 @@ console.log('1. Cargo stacking, vertical pizza ruin, unsealed soup spill & direc
 
   // Sealed soup inside Gimbal Liquid Mount + Fragile Shock Lv.2 survives hard impact with minimal damage and zero spill!
   const upMax = { ...defaultUpgrades(), liquidMount: 1, fragileShock: 2, cargoRack: 1 }
-  const bayPro = new CargoBay('prius', upMax)
-  check(bayPro.cols === 5 && bayPro.rows === 3, `cargoRack expands prius grid to 5x3 (${bayPro.cols}x${bayPro.rows})`)
+  const bayPro = new CargoBay('pious', upMax)
+  check(bayPro.cols === 5 && bayPro.rows === 3, `cargoRack expands pious grid to 5x3 (${bayPro.cols}x${bayPro.rows})`)
   bayPro.addItem({ ...soup, id: 's2', sealed: false, integrity: 100, x: null, y: null }, true)
   bayPro.sealItem('s2')
   const proRep = bayPro.applyImpact({ localFwd: -0.9, localRight: 0.2, localUp: 0, speedCells: 55 })
@@ -81,24 +83,40 @@ console.log('1. Cargo stacking, vertical pizza ruin, unsealed soup spill & direc
     `sealed soup in gimbal liquid mount + shock dampers resists crash spill (integrity=${bayPro.getItem('s2').integrity})`)
 }
 
-console.log('2. Sculpted delivery fleet (E-Scooter, Moped, Prius, Turbo) & visual/practical upgrades')
+console.log('2. Delivery Scooter (sole bespoke delivery vehicle), fleet-wide upgrades & unified save.ts wallet')
 {
-  for (const v of DELIVERY_VEHICLES) {
-    const base = buildDeliveryVehicle(v.id, defaultUpgrades())
-    const upgraded = buildDeliveryVehicle(v.id, { ...defaultUpgrades(), paint: 'mint', lighting: 'cyber', cargoRack: 2, pizzaWarmer: 1, liquidMount: 1 })
-    const countFilled = (arr) => { let n = 0; for (let i = 0; i < arr.length; i++) if (arr[i]) n++; return n }
-    const fBase = countFilled(base.fine[0].cells)
-    const fUp = countFilled(upgraded.fine[0].cells)
-    const wantFeet = v.category === 'car' ? 4 : 2
-    const centerZ = base.size[2] * 0.5
-    const feetOk = base.motor.feet.length === wantFeet
-      && (wantFeet === 4 || base.motor.feet.every((f) => Math.abs(f.at[2] - centerZ) < 1e-4))
-    check(fBase > 1500 && feetOk && base.eye?.length === 3 && fUp !== fBase,
-      `${v.name}: sculpted (${fBase} fine cells -> ${fUp} upgraded), ${wantFeet} motor feet${wantFeet === 2 ? ` (centerline z=${centerZ})` : ''}, eye [${base.eye.map((n) => n.toFixed(1)).join(',')}]`)
-  }
+  check(DELIVERY_VEHICLES.length === 1 && DELIVERY_VEHICLES[0].id === 'scooter' && DELIVERY_VEHICLES[0].freeInValet === true,
+    `only the free Valet Delivery Scooter remains in DELIVERY_VEHICLES (${DELIVERY_VEHICLES.map((v) => v.id).join(', ')})`)
+  const base = buildDeliveryScooter(defaultUpgrades())
+  const upgraded = buildDeliveryScooter({ ...defaultUpgrades(), lighting: 'cyber', cargoRack: 2, pizzaWarmer: 1, liquidMount: 1 })
+  const countFilled = (arr) => { let n = 0; for (let i = 0; i < arr.length; i++) if (arr[i]) n++; return n }
+  const fBase = countFilled(base.fine[0].cells)
+  const fUp = countFilled(upgraded.fine[0].cells)
+  const centerZ = base.size[2] * 0.5
+  const feetOk = base.motor.feet.length === 2 && base.motor.feet.every((f) => Math.abs(f.at[2] - centerZ) < 1e-4)
+  check(fBase > 1500 && feetOk && base.eye?.length === 3 && fUp !== fBase,
+    `Delivery Scooter: sculpted (${fBase} fine cells -> ${fUp} upgraded), 2 centerline motor feet (z=${centerZ}), eye [${base.eye.map((n) => n.toFixed(1)).join(',')}]`)
+
   const [c0] = cargoGridSizeFor('scooter', defaultUpgrades())
   const [c2] = cargoGridSizeFor('scooter', { ...defaultUpgrades(), cargoRack: 2 })
   check(c2 === c0 + 2, `scooter cargo rack upgrade adds 2 columns (${c0} -> ${c2})`)
+  const fleetList = listUpgradableVehicles()
+  check(fleetList[0]?.id === 'scooter' && fleetList.some((v) => v.id === 'pious') && fleetList.some((v) => v.id === 'suv')
+    && !fleetList.some((v) => v.id === 'moped' || v.id === 'prius' || v.id === 'turbo'),
+    `upgradable vehicle list covers scooter + core fleet without retired bespoke vehicles (${fleetList.map((v) => v.id).join(', ')})`)
+  check(getVehicleDef('suv').baseGrid[0] === 5 && getVehicleDef('furia').cargoZone === 'front',
+    `fleet delivery profiles reflect vehicle archetypes (suv=${getVehicleDef('suv').baseGrid.join('x')}, furia zone=${getVehicleDef('furia').cargoZone})`)
+
+  // Verify unified save.ts wallet credit/debit roundtrip
+  const mem = new Map()
+  const st = openSave({ storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) } })
+  const w = createWallet(st, 100)
+  w.credit(45.5)
+  const okDebit = w.debit(90)
+  st.flush()
+  check(okDebit && st.get('money')?.balance === 55.5 && st.get('money')?.earned === 45.5 && st.get('money')?.spent === 90,
+    `unified money wallet persists credit & debit through save.ts (${JSON.stringify(st.get('money'))})`)
+  w.destroy(); st.close()
 }
 
 console.log('3. Modular non-cookie-cutter store & restaurant interiors + 1:1 blueprint schema')
@@ -606,52 +624,59 @@ if (!unitOnly) {
     } finally { await page.keyboard.up('s') }
     check(inShop, 'walked into the completed pickup store and back out at street level')
 
-    // D. Spawn customized Prius (unlocking via cash + paint + cyber lighting), mount it, open Phone -> auto first-person driving view!
+    // D. Buy delivery upgrades for a player vehicle (using unified save.ts wallet), summon free Delivery Scooter, mount it, open Phone while riding!
     const drivePhone = await page.evaluate(async () => {
       const e = globalThis.engine
       const d = e.delivery
-      d.profile.cash = 1500
-      const buyV = d.selectOrBuyVehicle('prius')
-      const buyL = d.buyLighting('cyber')
-      const buyU = d.buyUpgrade('liquidMount')
+      const { wallet } = await import('/page/money.ts')
+      const { save } = await import('/page/save.ts')
+      wallet.reset(1500)
+      const selCar = d.selectVehicle('pious')
+      const buyL = d.buyLighting('cyber', 'pious')
+      const buyU = d.buyUpgrade('liquidMount', 'pious')
+      const afterBuyBalance = save.get('money')?.balance ?? -1
       const thing = await d.spawnActiveVehicle()
       if (!thing) return { spawned: false }
       e.alive.mount(thing)
-      const beforeInside = e.alive.inside
+      d.frame(1 / 60, 0)
       e.phone.openPhone('doorsmash')
-      const duringInside = e.alive.inside
       return {
         spawned: true,
-        buyOk: buyV.ok && buyL.ok && buyU.ok,
+        buyOk: selCar.ok && buyL.ok && buyU.ok,
+        afterBuyBalance,
         vehicleName: thing.name,
-        beforeInside,
-        duringInside,
+        activeVehicleId: d.activeVehicleId,
+        mountedVehicleId: d.mountedVehicleId,
+        phoneOpen: e.phone.open,
       }
     })
     await page.waitForTimeout(900)
-    if (shotsDir) await page.screenshot({ path: join(shotsDir, '03-first-person-driving-phone.png') })
-    if (shotsDir) {
-      // Also capture the Death Stranding Cargo stacking tab while sitting in the Prius!
-      await page.click('.ds-tab[data-tab="cargo"]').catch(() => {})
-      await page.waitForTimeout(250)
-      await page.screenshot({ path: join(shotsDir, '05-cargo-stacking-ui.png') })
-    }
+    if (shotsDir) await page.screenshot({ path: join(shotsDir, '03-driving-phone.png') })
+    await page.click('.ds-tab[data-tab="cargo"]')
+    await page.waitForTimeout(250)
+    const cargoTitle = await page.locator('.ds-scroll > .ds-row .ds-name').first().textContent()
+    if (shotsDir) await page.screenshot({ path: join(shotsDir, '05-cargo-stacking-ui.png') })
 
     const afterClose = await page.evaluate(() => {
       const e = globalThis.engine
       e.phone.closePhone()
-      return { afterInside: e.alive.inside, stillRiding: !!e.alive.riding }
+      return { phoneClosed: !e.phone.open, stillRiding: !!e.alive.riding }
     })
     await page.waitForTimeout(600)
-    if (shotsDir) await page.screenshot({ path: join(shotsDir, '04-prius-cyber-exterior.png') })
+    if (shotsDir) await page.screenshot({ path: join(shotsDir, '04-scooter-exterior.png') })
 
-    check(drivePhone.spawned && drivePhone.buyOk && !drivePhone.beforeInside && drivePhone.duringInside && !afterClose.afterInside && afterClose.stillRiding,
-      `Prius spawned & Phone while driving switches automatically to first-person seat & restores on stow (${JSON.stringify({ ...drivePhone, ...afterClose })})`)
+    check(drivePhone.spawned && drivePhone.buyOk && drivePhone.afterBuyBalance === 1500 - 240 - 175
+      && drivePhone.activeVehicleId === 'scooter' && drivePhone.mountedVehicleId === 'scooter'
+      && /Delivery Scooter Cargo \(2×2\)/.test(cargoTitle ?? '')
+      && drivePhone.phoneOpen && afterClose.phoneClosed && afterClose.stillRiding,
+      `Delivery Scooter spawned via Valet with accurate carKind & Cargo bay (2×2), fleet upgrades debited unified save.ts wallet, and Phone opens/stows while riding (${JSON.stringify({ ...drivePhone, cargoTitle, ...afterClose })})`)
 
-    // E. Chat + Eat food + Send 🖕 + Double-Park Style + Deliver & Hangout Likes!
-    const chaosAndPay = await page.evaluate((ids) => {
+    // E. Chat + Eat food + Send 🖕 + Double-Park Style + Deliver & Hangout Likes + Unified Money Credit!
+    const chaosAndPay = await page.evaluate(async (ids) => {
       const e = globalThis.engine
       const d = e.delivery
+      const { save } = await import('/page/save.ts')
+      const balanceBefore = save.get('money')?.balance ?? 0
       e.alive.mount(null)
       const dp = d.checkParkingStyle(true)
       // On the pizza order: eat one item and send 🖕!
@@ -663,23 +688,30 @@ if (!unitOnly) {
       d.replyToOrder(ids.oMarketId, 'On my way with your groceries!')
       const recGood = d.deliverOrder(ids.oMarketId)
       const hang = d.interactHangout(d.hangouts[0].id)
+      const balanceAfter = save.get('money')?.balance ?? 0
       return {
         doubleParked: dp.doubleParked,
         ate,
         mf,
         chaosTip: recChaos?.tip,
         chaosStars: recChaos?.starsEarned,
-        goodPay: recGood?.totalPay,
+        chaosPay: recChaos?.totalPay ?? 0,
+        goodPay: recGood?.totalPay ?? 0,
         goodLikes: recGood?.likesEarned,
         hangLikes: hang?.likes ?? 0,
         totalLikes: d.profile.likes,
+        balanceBefore,
+        balanceAfter,
+        cashSynced: Math.abs(d.profile.cash - balanceAfter) < 0.01,
       }
     }, { oPizzaId: orderFlow.oPizzaId, oMarketId: orderFlow.oMarketId })
+    const expectedBalance = Math.round((chaosAndPay.balanceBefore + chaosAndPay.chaosPay + chaosAndPay.goodPay) * 100) / 100
     check(
       chaosAndPay.doubleParked && chaosAndPay.ate && chaosAndPay.mf
       && chaosAndPay.chaosTip === 0 && chaosAndPay.chaosStars === 1
-      && chaosAndPay.goodPay > 6 && chaosAndPay.goodLikes > 0 && chaosAndPay.hangLikes > 0,
-      `eat food + 🖕 nukes tip/stars; clean delivery + double-park + hangout pays cash & Death Stranding Likes (${JSON.stringify(chaosAndPay)})`,
+      && chaosAndPay.goodPay > 6 && chaosAndPay.goodLikes > 0 && chaosAndPay.hangLikes > 0
+      && chaosAndPay.cashSynced && Math.abs(chaosAndPay.balanceAfter - expectedBalance) < 0.02,
+      `eat food + 🖕 nukes tip/stars; clean delivery + double-park + hangout credits unified save.ts money & Likes (${JSON.stringify(chaosAndPay)})`,
     )
 
     // Close desktop page before opening mobile WebGPU contexts so only one WebGPU context draws at once.
@@ -705,8 +737,6 @@ if (!unitOnly) {
           const e = globalThis.engine
           e.delivery.resetProgress()
           e.delivery.startShift({ focus: 'citywide' })
-          e.delivery.profile.cash = 1500
-          e.delivery.selectOrBuyVehicle('prius')
           const thing = await e.delivery.spawnActiveVehicle()
           if (thing) e.alive.mount(thing)
           e.phone.openPhone('doorsmash')

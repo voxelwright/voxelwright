@@ -707,4 +707,33 @@ console.log('12. Stunts: a car with no wheel down that lies on its hull is not a
   ok(scraped && scrape.state.score > 0, `a jump that scrapes a wall for 3 frames stays airborne and pays out on landing (airborne after the scrape: ${scraped}, score ${scrape.state.score})`)
 }
 
+console.log('13. Delivery: browsing upgrades while driving never shrinks CargoBay or spills cargo, and non-drive rides are ignored (#1087)')
+{
+  const suv = { id: 88, alive: true, name: 'Richter K3', controls: 'drive', size: [47, 18, 23] }
+  const { ctrl, alive } = makeDeliveryHarness({ riding: suv })
+  ctrl.frame(1 / 60, 0)
+  ok(ctrl.activeVehicleId === 'suv' && ctrl.cargo.cols === 5 && ctrl.cargo.rows === 3,
+    `mounting Richter K3 activates 5x3 SUV bay (${ctrl.activeVehicleId}, ${ctrl.cargo.cols}x${ctrl.cargo.rows})`)
+  for (let i = 0; i < 10; i++) {
+    ctrl.cargo.addItem({
+      id: `item-${i}`, orderId: 'o1', orderLabel: '#1', name: `Snack ${i}`, emoji: '🍔', kind: 'burger',
+      baseW: 1, baseH: 1, rotated: false, x: null, y: null, weight: 1, fragile: false, isLiquid: false,
+      sealed: true, hot: false, cold: false, integrity: 100, temp: 100, eaten: 0,
+      contaminated: false, verticalRuined: false, crushedBy: null, hazard: null,
+    }, true)
+  }
+  ok(ctrl.cargo.snapshot().looseCount === 0, 'all 10 items packed cleanly into 5x3 SUV bay')
+  ctrl.selectVehicle('scooter')
+  ctrl.frame(1 / 60, 0.016)
+  ok(ctrl.activeVehicleId === 'suv' && ctrl.cargo.cols === 5 && ctrl.cargo.snapshot().looseCount === 0,
+    `selecting scooter in Upgrades while driving SUV keeps 5x3 bay and 0 loose items (active=${ctrl.activeVehicleId}, cols=${ctrl.cargo.cols}, loose=${ctrl.cargo.snapshot().looseCount})`)
+
+  // Mounting a non-drive ride (e.g. flying broom/carpet) must not replace activeVehicleId or reshuffle cargo.
+  alive.riding = { id: 89, alive: true, name: 'Magic Broom', controls: 'fly', size: [12, 4, 4] }
+  ctrl.frame(1 / 60, 0.032)
+  ok(ctrl.mountedVehicleId === null && ctrl.activeVehicleId === 'suv' && ctrl.cargo.snapshot().looseCount === 0,
+    `non-drive ride ignored by delivery cargo bay (mounted=${ctrl.mountedVehicleId}, active=${ctrl.activeVehicleId}, loose=${ctrl.cargo.snapshot().looseCount})`)
+  ctrl.destroy()
+}
+
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)

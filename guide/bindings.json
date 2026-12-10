@@ -697,7 +697,11 @@
     "engine/page/input.ts": "lines:^export function",
     "engine/page/plugins.ts": "types:Pass",
     "engine/page/explore.ts": "lines:addEventListener\\('keydown', keyed",
-    "engine/page/deform.ts": "lines:^export const (MAX_DENTS|DEFORM_BYTES)|^export class VehicleDeformation|^recordImpact\\(|^repairVehicle\\(",
+    "engine/page/crash-field.ts": "lines:^export const (CRASH_IMPACT_FLOATS|CRASH_RIG_OUT_FLOATS|CRASH_MODES|CRASH_MAX_IMPACTS)|^export class VehicleDeformation|^recordImpact\\(|^repairVehicle\\(|^export function (buildCrashField|crashPointCpu|showCrashGrid|hideCrashGrid|crashGridShown|crashGridActiveBounds|crashSupportBox)",
+    "engine/page/puffs.ts": "lines:^export function engineVent\\(",
+    "engine/page/pieces.ts": "lines:^const pieceCrashFor =|pieceCrashBend\\(|@binding\\(4\\) var crashGrid",
+    "engine/page/husk-street.ts": "lines:^const crashEntryFor =",
+    "engine/page/oracle-glb.ts": "lines:^fn carCrashBend\\(|^fn carCrashDetail\\(",
     "engine/page/living.ts": "lines:^const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =|^repair\\(thing\\)",
     "engine/page/build-tools.ts": "lines:^export (const (SHAPES|SIZES)|function (stampRuns|rakeRuns|snapPlacement)|class EditUndoStack|type SnapMode)|^constructor\\(depth",
     "engine/page/wand.ts": "lines:^buildPreview\\?:",
@@ -713,8 +717,8 @@
     "engine/page/play-clock.ts": "file",
     "engine/page/person.ts": "lines:playClock\\.",
     "engine/page/main/frame-loop.ts": "lines:^const MENU_MODES =|^const isMenuPaused =|playClock\\.hold\\(",
-    "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL",
-    "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function selectWheelLod|^export function buildWheelMeshIndexed|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\("
+    "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove|heroWindscreenFrit)|HERO_LAYER_ID\\.GLASS|forwardN <= 0\\.12|return \\{ yFoot, yHeader|^export const HERO_INSTANCE_BYTES =|let wsMask =",
+    "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function (selectWheelLod|buildWheelMeshIndexed|wheelCrashBend)|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\("
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
@@ -877,7 +881,7 @@
     "engine/mind/voice.mjs": "lines:^export function voices?\\(",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/page/living.ts": "types:Controls",
-    "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =",
+    "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =|const hasCockpit =|const openCabin =|& DOOR_BITS\\) !== DOOR_BITS|opaqueGlass: coarse",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
     "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",

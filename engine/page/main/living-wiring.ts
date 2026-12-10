@@ -9,6 +9,7 @@ import type { TireRubberFeature } from '../features/tire-rubber.ts'
 import type { thing as thingFn } from '../fine.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
+import { loadExperimentalDriverCam } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import type { introPlant as introPlantFn } from '../intro/plant.ts'
 import type { Link } from '../link.ts'
@@ -255,8 +256,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       }
     },
     dropped: (id) => moving.delete(id),
-    // (The seat view is off unless asked for, #255: see living.ts `seat`.)
-    seat: query.get('seat') !== '0',
+    // Off by default; enabled via Settings -> Controls -> Experimental (`vw.experimentalDriverCam.v1`) or `?seat=1` (`?seat=0` forces off).
+    seat: query.get('seat') === '0' ? false : query.get('seat') === '1' ? true : loadExperimentalDriverCam(),
     lens: (fovAdd, rollAdd, energy, driftBlur = 0) => setDriveLens(fovAdd, rollAdd, energy, driftBlur),
     rate: worldPace,
     fx: {
@@ -388,7 +389,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const st = !active && t.state ? t.state : null
       const stBrake = st && ((st.go < -0.1 && st.speed > 8) || (st.go > 0.1 && st.speed < -8)) ? Math.min(1, Math.abs(st.go)) : 0
       const deform = alive.damage(t)
-      const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
+      const look0 = deform && deform.impactCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
       out.push({
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
