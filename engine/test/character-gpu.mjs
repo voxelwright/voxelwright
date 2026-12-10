@@ -180,7 +180,9 @@ const { browser, city, check, failures, finish } = await start()
 try {
   const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
   const consoleErrors = []
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
+  let expect404 = false
+  // (The one 404 is the character the failed-load check asks for on purpose.)
+  page.on('console', (m) => { if (m.type() === 'error' && !(expect404 && m.text().includes('status of 404'))) consoleErrors.push(m.text()) })
 
   await standOnStreet(page)
 
@@ -289,7 +291,7 @@ try {
   await page.route('**/characters/*.chr', async route => {
     const slug = new URL(route.request().url()).pathname.split('/').at(-1).replace(/\.chr$/, '')
     loads.push(slug)
-    if (slug === 'missing-test') return route.fulfill({ status: 404, body: 'gone' })
+    if (slug === 'missing-test') { expect404 = true; return route.fulfill({ status: 404, body: 'gone' }) }
     await route.fulfill({ body: Buffer.from(slug === slugs[0] ? redChr : blueChr), contentType: 'application/octet-stream' })
   })
   await page.evaluate(({ slugs, chef }) => {
@@ -385,7 +387,8 @@ try {
     globalThis.characterTestLost = { lost, one: { seed: 30500, at: at(400, 0), yaw: 0 } }
     e.folk.from.push(() => [...lost, globalThis.characterTestLost.one])
   })
-  await page.waitForTimeout(2500)
+  // While the failing load is under way they count, so the radius closes in; it then grows back at 8 m a second.
+  await page.waitForTimeout(6000)
   await waitFrames(page, 6)
   // Drawn now: their animation was stepped on frames after this point, not only before the failures were counted.
   const lost = await page.evaluate(async () => {
