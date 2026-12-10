@@ -288,8 +288,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const propDoors = (shop: RawShop) => {
     if (!shop.p || shop.p === 'none' || shop.sw < 1.6) return []
     const doors: RawShop[] = []
-    // Compact walk-in rooms can move up to 20 m along the outward axis and 9 m across it.
-    const reach = 36
+    // Compact walk-in rooms can move up to 20 m along the outward axis and 9 m across it (22 m), and the corridor
+    // then runs the sidewalk and recess back to props along this frontage: `entranceFitted` tests every active shop,
+    // so a rebuild has to see every door that could have taken one of its props away.
+    const reach = 50
     for (let gx = Math.floor((shop.x - reach) / GRID_CELL); gx <= Math.floor((shop.x + reach) / GRID_CELL); gx++) {
       for (let gz = Math.floor((shop.z - reach) / GRID_CELL); gz <= Math.floor((shop.z + reach) / GRID_CELL); gz++) {
         for (const candidate of shopGrid.get(bucketKey(gx, gz)) ?? []) {
@@ -1483,6 +1485,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         destroyShop(shop)
         activeShops.delete(key)
         lastSyncX = -1e9
+        pending = true
       }
     },
     hold(at) { heldAt = at ? { x: at.x, z: at.z } : null; if (at) pending = true },
