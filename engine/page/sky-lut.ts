@@ -542,13 +542,17 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     lum += throughput * (u.groundAndAlt.xyz / PI) * (groundDirect + groundIndirect) * sunIllum;
   }
 
-  // Art-directed horizon band (#1051): pull the low sky toward its channel mean so a deep zenith keeps a light,
-  // off-white horizon instead of a saturated cyan one. Zero (the default) leaves the physical radiance untouched.
+  // Art-directed horizon band (#1051, #1160): pull the low sky toward its channel mean so a deep zenith keeps a light,
+  // off-white horizon instead of a saturated cyan one. When dawnHorizonWhiten pushes whiten above 0.5 (Style C dawn fog),
+  // widen the band and warm the target slightly so the blue-poor low-sun Rayleigh scattering leaves no mint fringe above the shore.
+  // Zero (the default) leaves the physical radiance untouched; clear day (whiten <= 0.5) is bit-identical to #1051.
   let whiten = u.sunIllum.w;
   if (whiten > 0.0) {
-    let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), 6.0);
+    let dawnExtra = clamp((whiten - 0.5) * 2.0, 0.0, 1.0);
+    let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), mix(6.0, 2.4, dawnExtra));
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
-    lum = mix(lum, vec3f(mean), whiten * band);
+    let target = vec3f(mean) * mix(vec3f(1.0), vec3f(1.05, 0.99, 0.93), dawnExtra);
+    lum = mix(lum, target, whiten * band);
   }
 
   // Golden-hour warm (#1051, #1160): the clear sky up to about 50 degrees grades rose away from the sun and amber toward it,
