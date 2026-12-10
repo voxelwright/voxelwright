@@ -3803,6 +3803,8 @@ export function living(o: {
             texOffset: res.texOffset,
             maxDepth: 2,
             backingKind: 12 | (13 << 8),
+            // The car's outside air as its look keeps it (its kit's, or found ahead by `tendPanes`), not flooded again (#958).
+            origOutside: (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)),
           })
           res = { ...res, kinds: shell.kinds, surface: shell.surface }
         }
