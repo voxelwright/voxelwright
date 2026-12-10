@@ -119,7 +119,7 @@ export function formatUsage() {
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap] [--offline] [--out-dir <dir>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -1537,6 +1537,16 @@ async function stageShotWithFallback(st, stageArgs) {
   }
 }
 
+/** A shot's `paint`, `r,g,b` or `[r, g, b]` in linear 0..1, or null for none; anything else throws. */
+export function parsePaint(raw) {
+  if (raw === undefined || raw === null) return null
+  const parts = Array.isArray(raw) ? raw : String(raw).split(',')
+  // An empty or missing channel is no 0: `,,` and [null, null, null] are malformed, not black.
+  const rgb = parts.map((v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN))
+  if (rgb.length !== 3 || rgb.some((v) => !Number.isFinite(v) || v < 0 || v > 1)) throw new Error(`--paint must be r,g,b in linear 0..1 (got ${JSON.stringify(raw)})`)
+  return rgb
+}
+
 async function cmdShot(opts = {}) {
   const st = opts.st ?? readDaemonState()
   const outFile = resolve(opts.out ?? positionals[1] ?? '')
@@ -1603,6 +1613,17 @@ async function cmdShot(opts = {}) {
   if (lampSet?.value !== lampMask) throw new Error(`engine.setLampPhases(${lampMask}) returned ${JSON.stringify(lampSet?.value)} (reload the page?)`)
   const stagedStatus = await stageShotWithFallback(st, stageArgs)
   assertStagedVariant(stagedStatus?.asset, variant)
+  // A paint colour over the staged variant (#938), linear RGB 0..1: the tint a Valet car spawns with. Set after the
+  // variant (staging a variant writes the tint), and put back on every other shot of a hero, like the pins above.
+  // `--paint` with no colour after it is a mistake, not a shot in the staged paint.
+  if (opts.paint === undefined && hasFlag('paint') && flag('paint') === undefined) throw new Error('--paint needs r,g,b in linear 0..1')
+  const paint = parsePaint(opts.paint ?? flag('paint'))
+  // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
+  const renderer = paint ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
+  if (paint || renderer === 'hero-mesh') {
+    const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
+    if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
+  }
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
   const frame = await capture().catch(error => {
@@ -1712,6 +1733,7 @@ async function cmdShot(opts = {}) {
     strobe: { phase: strobe, mask: lampMask },
     ...(preset ? { preset } : {}),
     ...(variant !== undefined ? { variant: typeof variant === 'number' ? stagedStatus?.asset?.variants?.[variant] ?? variant : variant } : {}),
+    ...(paint ? { paint } : {}),
     camera,
     ...(stagedStatus?.staged?.seatSettled !== undefined && stagedStatus.staged.seatSettled !== null ? { seatSettled: stagedStatus.staged.seatSettled } : {}),
     ...(typeof stagedStatus?.staged?.seatEyeDelta === 'number' ? { seatEyeDelta: stagedStatus.staged.seatEyeDelta } : {}),
@@ -2033,6 +2055,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
       look: shot.look,
       fov: shot.fov,
       variant: shot.variant ?? suiteDefaultVariant,
+      paint: shot.paint,
       strobe: shot.strobe,
       probeSize: shot.probeSize,
       surfaceMask: shot.surfaceMask,

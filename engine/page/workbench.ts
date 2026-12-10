@@ -1862,7 +1862,8 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       const out = await fn(active, params, host)
       if (name === 'stageScenario') lastScenario = String(params.scenario ?? 'pristine')
       else if (name === 'repair') lastScenario = 'pristine'
-      else lastScenario = null
+      // A paint is the viewer's alone (#938): the car's pose, damage and lamps stay as staged.
+      else if (name !== 'setPaint') lastScenario = null
       await nextFrames(2)
       return out
     },
