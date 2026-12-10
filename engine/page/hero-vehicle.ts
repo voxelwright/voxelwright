@@ -570,8 +570,10 @@ export function remapCoarseClip(
             continue
           }
         }
-        kinds[dstRow + x] = fallbackKind
-        anySolid = true
+        if (fallbackKind !== 0) {
+          kinds[dstRow + x] = fallbackKind
+          anySolid = true
+        }
       }
     }
   }

@@ -1579,12 +1579,12 @@ export function living(o: {
     }
     return [...params]
   }
-  const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number]): DeformState | undefined => {
+  const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number], includeCrashField = true): DeformState | undefined => {
     if (!src || src.dentCount === 0) return undefined
     const [tx, ty, tz] = texOffset
-    const impactCount = src.impactCount ?? 0
+    const impactCount = includeCrashField ? (src.impactCount ?? 0) : 0
     let impacts: Float32Array | undefined
-    if (src.impacts && impactCount > 0) {
+    if (includeCrashField && src.impacts && impactCount > 0) {
       impacts = src.impacts.slice(0, impactCount * CRASH_IMPACT_FLOATS)
       if (tx !== 0 || ty !== 0 || tz !== 0) {
         for (let i = 0; i < impactCount; i++) {
@@ -1593,9 +1593,9 @@ export function living(o: {
         }
       }
     }
-    const wheelCount = src.wheelCount ?? 0
+    const wheelCount = includeCrashField ? (src.wheelCount ?? 0) : 0
     let wheels: Float32Array | undefined
-    if (src.wheels && wheelCount > 0) {
+    if (includeCrashField && src.wheels && wheelCount > 0) {
       wheels = src.wheels.slice(0, wheelCount * CRASH_WHEEL_FLOATS)
       if (tx !== 0 || ty !== 0 || tz !== 0) {
         for (let i = 0; i < wheelCount; i++) {
@@ -1626,8 +1626,8 @@ export function living(o: {
       maxCrushCells: src.maxCrushCells,
       ...(impacts ? { impacts, impactCount } : {}),
       ...(wheels ? { wheels, wheelCount } : {}),
-      ...(src.fineSize ? { fineSize: new Float64Array(src.fineSize) } : {}),
-      ...(src.per !== undefined ? { per: src.per } : {}),
+      ...(includeCrashField && src.fineSize ? { fineSize: new Float64Array(src.fineSize) } : {}),
+      ...(includeCrashField && src.per !== undefined ? { per: src.per } : {}),
     }
   }
   const repairLook = (thing: Thing) => {
@@ -3569,7 +3569,7 @@ export function living(o: {
           piece.charred = charred
           piece.lampMask = [0, 0, 0, 0]
           if (isHulk) {
-            const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), [0, 0, 0]) : undefined
+            const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), [0, 0, 0], false) : undefined
             const [rw, rh, rd] = orig.size
             const blastDents = [
               { center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]), radius: Math.max(12, rw * 0.24), dir: new Float64Array([0.12, -0.96, 0.24]), depth: Math.min(2.2, Math.max(1.6, rh * 0.032)) },
@@ -3779,7 +3779,7 @@ export function living(o: {
         if (isHulk) {
           // Clone any prior crash dents AND add shallow blast roof/pillar buckling dents: the greenhouse visibly buckles
           // but the wreck keeps its own silhouette (an SUV stays an SUV, never a flattened box) (#584).
-          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset) : undefined
+          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset, false) : undefined
           const [rw, rh, rd] = res.size
           const blastDents = [
             {

@@ -4,7 +4,8 @@
 // lower bumper drop + cornerDamage in deform.ts, per-corner lampMask in lights.ts, and 3-stage engine
 // steam/smoke/fire in puffs.ts.
 //
-//   node engine/test/skin-clip.mjs
+//   npm --prefix engine run core && node engine/test/skin-clip.mjs
+//   (or `npm --prefix engine run check -- --only skin-clip`, which builds core.wasm first)
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { GT_COUPE, sculptCoupeScript } from '../page/car-sculpt.ts'
