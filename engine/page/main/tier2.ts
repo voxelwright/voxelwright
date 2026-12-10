@@ -428,7 +428,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       const distance = Math.hypot(bodyAt[0] - at[0], bodyAt[1] + (seated ? 0 : 9) - at[1], bodyAt[2] - at[2])
       playerHealth.damage({ kind: 'explosion', radius, distance }, { x: bodyAt[0], z: bodyAt[2] })
     },
-    onCollision: (speed, at) => playerHealth.damage({ kind: 'collision', speed }, { x: at[0], z: at[2] }),
+    onCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
@@ -680,6 +680,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     limp: cs.limp, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
     loadHeroRenderer: () => pipelines.loadHeroRenderer(), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
+    storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
     nearPicture: pipelines.nearPicture, afterNearPaint: pipelines.afterNearPaint, afterDissolve: pipelines.afterDissolve,
     getHour: () => atmos.hour, getSoloSimTime: () => frameLoop.soloSimTime,
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, getWay: () => camera.way,
@@ -689,7 +690,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getSetDownGen: () => setDownGen, nextSetDownGen: () => ++setDownGen,
     getTelemetry: () => slots.telemetry, getEars: () => pipelines.ears,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    onPlayerCollision: (speed, at) => playerHealth.damage({ kind: 'collision', speed }, { x: at[0], z: at[2] }),
+    onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     getHeroVehicleMod: () => pipelines.heroVehicleMod, setHeroVehicleMod: (mod) => { pipelines.heroVehicleMod = mod },
     markGrassNeedsRefresh: () => { tier1.scene.grassNeedsRefresh = true }, put, change, mover,
   })
@@ -842,6 +843,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     grip: toolsApi.grip, march, marine, getHour: () => atmos.hour, getEars: () => pipelines.ears,
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
     getCachedPlaces: () => mapNav.cachedPlaces, ensurePlacesPayload: mapNav.ensurePlacesPayload, prebakeLook,
+    onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
     stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, laid, jumpEye,

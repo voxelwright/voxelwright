@@ -37,6 +37,8 @@ import type {
 } from './interiors.ts'
 
 const M = 10 // 10 world cells per metre
+import { DOOR_HALF_WIDTH_CELLS } from './storefront-layout.ts'
+
 const CONCRETE = 7, GLASS = 11, LAMP = 15
 const GLASS_CLR = k(GLASS, grey(10))
 const WARM_LAMP = k(LAMP, hue(3, 1))
@@ -101,8 +103,9 @@ export interface WalkInManagerOptions {
   shellRetained: (editIndex: number) => boolean
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
-  /** Optional gentle horizontal push-out when the on-foot player walks into a solid fixture. */
+  /** Optional legacy horizontal push-out callback; prefer wiring `pushOutFoot` into `me.footPushOut` (#1132). */
   pushPlayer?: (vxCells: number, vzCells: number) => void
+  onPlacement?: (fit: WalkInPlacement) => void
   onInsideChanged?: (place: StorePlaceMeta | null) => void
   onSfx?: (kind: 'door' | 'scan' | 'tap') => void
 }
@@ -132,6 +135,8 @@ export interface WalkInManager {
     candidates: readonly StorePlaceMeta[],
     priorityStore?: StorePlaceMeta | null,
   ): void
+  /** Zero-alloc horizontal separation vector `[sx, 0, sz]` (cells) from solid indoor fixtures & standing shop NPCs (#1132). */
+  pushOutFoot(x: number, y: number, z: number, radius?: number, out?: [number, number, number]): [number, number, number] | null
   /** Projects floating hot-pink shelf markers when standing inside a walk-in store with an active order. */
   projectOverlay(project: Project): void
   /** Returns indoor store radar floorplan while standing inside a walk-in shop. */
@@ -570,7 +575,7 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
   const D = Math.round(fit.depthM * M)
   const doorCX = Math.max(12, Math.min(W - 13, Math.round(fit.doorLocalX * M)))
   const recess = Math.round((fit.recessM ?? 0) * M)
-  const doorHalfW = 9 // 1.8 m wide open walk-in doorway
+  const doorHalfW = DOOR_HALF_WIDTH_CELLS
   const doorH = Math.min(H - 5, 23) // 2.3 m tall doorway
   const wainH = Math.min(11, Math.floor(H * 0.30))
   const { floor, wallKind, wainscotKind, floorKindA, floorKindB, ceilingKind, accentKind, trimKind } = bp.theme
@@ -582,6 +587,34 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
     if (floor === 'tile') return (lx % 6 === 0 || lz % 6 === 0) ? floorKindB : floorKindA
     return floorKindA
   }
+
+  // One frontage for both voxel writers. Clear the old Bay sash and reveals before laying the new glass.
+  // The door is held fully open along the right jamb, with a flush sill and a clear 1.8 m central approach.
+  const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW + 1
+  const frontOut = -ENTRY_CLEAR_CELLS - recess
+  const frontIn = 10
+  const frontage: [number, number, number, number, number, number, number][] = [
+    [1, W - 1, 1, 7, 0, 1, wainscotKind],
+    [1, W - 1, 7, H - 1, 0, 1, accentKind],
+  ]
+  for (const [lo, hi] of [[4, d0 - 2], [d1 + 2, W - 4]]) {
+    if (hi - lo < 4) continue
+    frontage.push(
+      [lo, hi, 7, doorH + 1, frontOut, 0, 0],
+      [lo, hi, 7, doorH + 1, 0, 1, GLASS_CLR],
+      [lo, hi, 6, 7, 0, 1, trimKind],
+    )
+  }
+  frontage.push(
+    [d0, d1, 1, doorH + 1, frontOut, 2, 0],
+    [d0 - 1, d1 + 1, 0, 1, -3 - recess, 2, trimKind],
+    [d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind],
+    [d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind],
+    [d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind],
+    [d1, d1 + 1, 1, doorH, 1, frontIn, trimKind],
+    [d1, d1 + 1, 3, doorH - 1, 2, frontIn - 1, GLASS_CLR],
+    [d1, d1 + 1, 10, 11, 2, frontIn - 1, trimKind],
+  )
 
   // Fast path: genuinely axis-aligned placements emit ultra-compact BoxRuns (tag 5, < 3 KB per shop!).
   // Near-axis facades are snapped earlier in `fitWalkInFootprint`, so an unsnapped tilted `fit` stays on
@@ -660,29 +693,7 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
     paintWalls(H - 4, H - 3, accentKind)
     paintWalls(H - 3, H - 1, wallKind)
 
-    // 6. Front storefront facade (`lz = 0`, punching cleanly through outer building shell `lz = -6 .. +1`):
-    //    Solid apron below windows & header above windows.
-    pushLocalBox(1, W - 1, 1, 7, 0, 1, wainscotKind)
-    pushLocalBox(1, W - 1, doorH + 1, H - 1, 0, 1, accentKind)
-    //    Clear flanking storefront display windows through outer facade (`lz = -5 .. +1`), then glaze at `lz = 0`!
-    const leftWinX0 = 4, leftWinX1 = doorCX - doorHalfW - 2
-    const rightWinX0 = doorCX + doorHalfW + 3, rightWinX1 = W - 4
-    for (const [wx0, wx1] of [[leftWinX0, leftWinX1], [rightWinX0, rightWinX1]] as const) {
-      if (wx1 - wx0 < 4) continue
-      pushLocalBox(wx0, wx1, 7, doorH + 1, -5, 1, 0) // clear facade backing so street <-> interior is transparent
-      pushLocalBox(wx0, wx1, 7, doorH + 1, 0, 1, GLASS_CLR)
-      for (let mx = Math.ceil(wx0 / 16) * 16; mx < wx1; mx += 16) {
-        pushLocalBox(mx, mx + 1, 7, doorH + 1, 0, 1, trimKind)
-      }
-      pushLocalBox(wx0, wx1, 6, 7, 0, 1, trimKind) // window sill
-    }
-    //    Open walk-in doorway punched cleanly from sidewalk (`lz = -7`) into room (`lz = +2`) + flush threshold + trim frame!
-    const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW + 1
-    pushLocalBox(d0, d1, 1, doorH + 1, -ENTRY_CLEAR_CELLS - recess, 2, 0) // completely open air walk-in doorway!
-    pushLocalBox(d0 - 1, d1 + 1, 0, 1, -3 - recess, 1, trimKind) // flush entry threshold mat
-    pushLocalBox(d0 - 1, d0, 1, doorH + 2, -1, 1, trimKind) // left jamb
-    pushLocalBox(d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind) // right jamb
-    pushLocalBox(d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind) // doorway header lintel
+    for (const box of frontage) pushLocalBox(...box)
 
     // Replace the generated lot's old shop lettering above its awning. The store's own
     // fascia sits on the street face of this board, at the same height as the old sign.
@@ -719,41 +730,32 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
   }
 
   const runs: number[] = []
-  const leftWinX0 = 4, leftWinX1 = doorCX - doorHalfW - 2
-  const rightWinX0 = doorCX + doorHalfW + 3, rightWinX1 = W - 4
-  const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW
+  const frontDepth = frontIn - frontOut
+  const frontKinds = new Int32Array(W * (H - 1) * frontDepth).fill(-1)
+  const frontIndex = (lx: number, ly: number, lz: number) => (ly * frontDepth + lz - frontOut) * W + lx
+  for (const [lx0, lx1, ly0, ly1, lz0, lz1, kind] of frontage) {
+    for (let ly = ly0; ly < ly1; ly++) {
+      for (let lz = lz0; lz < lz1; lz++) frontKinds.fill(kind, frontIndex(lx0, ly, lz), frontIndex(lx1, ly, lz))
+    }
+  }
   const lampX1 = Math.floor(W * 0.3), lampX2 = Math.floor(W * 0.7)
 
   const cellKind = (lx: number, ly: number, lz: number): number => {
     // Sub-floor foundation
     if (ly < 0) return (lx >= 0 && lx < W && lz >= -2 && lz < D) ? k(CONCRETE, grey(5)) : -1
     if (ly >= H) return -1
-    // Exterior punch-through zone in front of storefront (`lz < 0`)
-    if (lz < 0) {
-      const inDoor = lx >= d0 && lx <= d1
-      if (ly === 0 && lz >= -3 - recess && lx >= d0 - 1 && lx <= d1 + 1) return trimKind
-      if (inDoor && ly >= 1 && ly <= doorH) return 0
-      if (lz === -1 && ((lx === d0 - 1 || lx === d1 + 1) && ly >= 1 && ly <= doorH + 1 || (lx >= d0 - 1 && lx <= d1 + 1 && ly === doorH + 1))) return trimKind
-      const inWin = ((lx >= leftWinX0 && lx < leftWinX1) || (lx >= rightWinX0 && lx < rightWinX1)) && ly >= 7 && ly <= doorH && lz >= -5
-      if (inWin) return 0
-      return -1
-    }
     if (lx < 0 || lx >= W || lz >= D) return -1
+    if (lz < frontIn && ly < H - 1) {
+      const frontKind = frontKinds[frontIndex(lx, ly, lz)]
+      if (frontKind >= 0) return frontKind
+    }
+    if (lz < 0) return -1
     // Floor
     if (ly === 0) return floorKindAt(lx, lz)
     // Ceiling
     if (ly === H - 1) {
       const isLamp = (lx === lampX1 || lx === lampX1 + 1 || lx === lampX2 || lx === lampX2 + 1) && lz > 8 && lz < D - 8 && (lz % 18) < 6
       return isLamp ? WARM_LAMP : ceilingKind
-    }
-    // Front storefront wall (`lz === 0`)
-    if (lz === 0) {
-      if (lx >= d0 && lx <= d1 && ly <= doorH) return 0
-      if (((lx === d0 - 1 || lx === d1 + 1) && ly <= doorH + 1) || (lx >= d0 - 1 && lx <= d1 + 1 && ly === doorH + 1)) return trimKind
-      const inWin = ((lx >= leftWinX0 && lx < leftWinX1) || (lx >= rightWinX0 && lx < rightWinX1)) && ly >= 7 && ly <= doorH
-      if (inWin) return (lx % 16 === 0) ? trimKind : GLASS_CLR
-      if (ly === 6 && ((lx >= leftWinX0 && lx < leftWinX1) || (lx >= rightWinX0 && lx < rightWinX1))) return trimKind
-      return ly < 7 ? wainscotKind : accentKind
     }
     // Side & back interior walls
     if (lx === 0 || lx === W - 1 || lz === D - 1) {
@@ -982,7 +984,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (known) return known
     if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
     const fit = fitWalkInFootprint(place, opts.land, nearbyPlaces)
-    if (fit) measured.set(place.id, fit)
+    if (fit) {
+      measured.set(place.id, fit)
+      opts.onPlacement?.(fit)
+    }
     else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
     return fit
   }
@@ -1264,30 +1269,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
     if (!currentInside) return
 
-    // 4. Gentle solid-fixture pushback while walking on foot inside the shop
+    // 4. Solid-fixture collision is resolved smoothly through `pushOutFoot` wired into `me.footPushOut`
+    // (canceling inward walk input + gently settling overlap without arcade bounce chain reactions, #1132).
     const [lx, lz] = walkInWorldToLocal(currentInside.fit, player.x, player.z)
-    if (player.onFoot && opts.pushPlayer) {
-      const r = 0.30
-      for (const c of currentInside.colliders) {
-        if (lx + r > c.x0 && lx - r < c.x1 && lz + r > c.z0 && lz - r < c.z1) {
-          const penL = (lx + r) - c.x0
-          const penR = c.x1 - (lx - r)
-          const penF = (lz + r) - c.z0
-          const penB = c.z1 - (lz - r)
-          const minP = Math.min(penL, penR, penF, penB)
-          let pushLx = 0, pushLz = 0
-          if (minP === penL) pushLx = -1
-          else if (minP === penR) pushLx = 1
-          else if (minP === penF) pushLz = -1
-          else pushLz = 1
-          // Map local push vector (pushLx, pushLz) into world XZ cells/s
-          const wx = (pushLx * (-currentInside.fit.nz) + pushLz * (-currentInside.fit.nx)) * 22
-          const wz = (pushLx * currentInside.fit.nx + pushLz * (-currentInside.fit.nz)) * 22
-          opts.pushPlayer(wx, wz)
-          break
-        }
-      }
-    }
 
     // 5. Contextual shelf / checkout / pickup interaction cues while inside!
     let wantKey = ''
@@ -1558,6 +1542,82 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     return folkBuf
   }
 
+  const pushOutFoot = (
+    x: number,
+    y: number,
+    z: number,
+    radius = 3.0,
+    out?: [number, number, number],
+  ): [number, number, number] | null => {
+    if (radius <= 0 || hydrated.size === 0) return null
+    const wxM = x / M, wyM = y / M, wzM = z / M, rM = radius / M
+    let shop: HydratedShop | null = currentInside
+    if (!shop) {
+      for (const s of hydrated.values()) {
+        const [slx, slz] = walkInWorldToLocal(s.fit, wxM, wzM)
+        const sdy = wyM - s.fit.floorYCells / M
+        if (slx >= -0.4 && slx <= s.fit.widthM + 0.4 && slz >= -0.4 && slz <= s.fit.depthM + 0.4 && sdy >= -0.8 && sdy <= s.fit.heightM) {
+          shop = s
+          break
+        }
+      }
+    }
+    if (!shop) return null
+    const dy = wyM - shop.fit.floorYCells / M
+    if (dy < -0.8 || dy > shop.fit.heightM) return null
+    let [lx, lz] = walkInWorldToLocal(shop.fit, wxM, wzM)
+    const startLx = lx, startLz = lz
+    // Resolve overlap against solid indoor counters, shelves, aisles, and fridges.
+    for (let i = 0; i < shop.colliders.length; i++) {
+      const c = shop.colliders[i]
+      if (lx + rM <= c.x0 || lx - rM >= c.x1 || lz + rM <= c.z0 || lz - rM >= c.z1) continue
+      const cx = lx < c.x0 ? c.x0 : lx > c.x1 ? c.x1 : lx
+      const cz = lz < c.z0 ? c.z0 : lz > c.z1 ? c.z1 : lz
+      const ex = lx - cx, ez = lz - cz
+      const d2 = ex * ex + ez * ez
+      if (d2 >= rM * rM) continue
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2)
+        const pen = rM - d
+        lx += (ex / d) * pen
+        lz += (ez / d) * pen
+      } else {
+        const penL = (lx + rM) - c.x0
+        const penR = c.x1 - (lx - rM)
+        const penF = (lz + rM) - c.z0
+        const penB = c.z1 - (lz - rM)
+        const minP = Math.min(penL, penR, penF, penB)
+        if (minP === penL) lx -= penL
+        else if (minP === penR) lx += penR
+        else if (minP === penF) lz -= penF
+        else lz += penB
+      }
+    }
+    // Gentle non-penetration against standing shop NPCs (0.28 m capsule radius) without bouncing.
+    const npcR = rM + 0.28
+    const npcR2 = npcR * npcR
+    for (let i = 0; i < shop.bp.npcs.length; i++) {
+      const npc = shop.bp.npcs[i]
+      const dx = lx - npc.x, dz = lz - npc.z
+      const d2 = dx * dx + dz * dz
+      if (d2 >= npcR2) continue
+      const d = Math.sqrt(d2)
+      const pen = npcR - d
+      if (d > 1e-4) {
+        lx += (dx / d) * pen
+        lz += (dz / d) * pen
+      } else {
+        lz -= pen
+      }
+    }
+    const dlx = lx - startLx, dlz = lz - startLz
+    if (dlx === 0 && dlz === 0) return null
+    const sepX = (dlx * (-shop.fit.nz) + dlz * (-shop.fit.nx)) * M
+    const sepZ = (dlx * shop.fit.nx + dlz * (-shop.fit.nz)) * M
+    if (out) { out[0] = sepX; out[1] = 0; out[2] = sepZ; return out }
+    return [sepX, 0, sepZ]
+  }
+
   return {
     get currentPlace() { return currentInside?.place ?? null },
     get currentPlacement() { return currentInside?.fit ?? null },
@@ -1588,6 +1648,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       for (const shop of hydrated.values()) syncShopBeacons(shop)
     },
     frame,
+    pushOutFoot,
     projectOverlay,
     indoorMapState,
     lights,

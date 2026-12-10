@@ -42,6 +42,8 @@ export const AREA_RULES = [
   [/^engine\/page\/sound\//, ['game-sound', 'google-ai-audio', 'sound-judge', 'streaming-music']],
   [/^engine\/page\/(almanac|modes|weather)\.ts$/, ['sf-sky']],
   [/^engine\/page\/(input|gamepad|keys|hud|play-hud|phone|connect|models|making|maker|ask|delivery-ui|realm-ui|door|first|workshop|drive-touch|social)/, ['game-hud', 'game-ux', 'ui-craft']],
+  [/^engine\/(sf\/character-|page\/character-)/, ['character-animation']],
+  [/^tools\/animation-colab\//, ['character-animation']],
   [/^engine\/page\//, ['code-craft', 'performance', 'debugging', 'raw-webgpu', 'cell-engine']],
   [/^engine\/(kit|blocks)\//, ['ui-craft', 'raw-webgpu', 'site-craft', 'developer-experience']],
   [/^engine\/probe\//, ['raw-webgpu', 'debugging', 'performance']],

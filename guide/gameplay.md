@@ -25,7 +25,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | --- | --- | --- | --- |
 | **On foot** | | | |
 | Move | W A S D | Drag on the left half of the screen | Left stick |
-| Look | Mouse, after a click locks the pointer (`m_yaw = 0.022°`, `sensitivity` & Zoom sensitivity ratio in Settings → Controls) | Drag on the right half | Right stick |
+| Look | Mouse, after a click locks the pointer (`m_yaw = 0.022°`, `sensitivity` & Zoom sensitivity ratio in Settings → Controls); unarmed orbits freely without rotating your character or showing a reticle, while holding a weapon shows the reticle and turns your character with your aim | Drag on the right half | Right stick (matched zoom FOV scaling) |
 | Run | Hold Shift, including while passing pickup and vehicle prompts (walking is a third of running pace; reversing strafe `A`/`D` or `W`/`S` counter-strafes into the accurate firing window in ~80–120 ms) | - | L3 |
 | Crouch | Hold C or Left Ctrl (tightens firearm accuracy and speeds recoil recovery) | - | B / Circle |
 | Jump, or open the canopy in the air | Space | Jump key (Chute in the air) | A / Cross |
@@ -46,7 +46,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Mark a tool with a lit dot (pin) | Right click its slot in the wheel (again to unpin) | - | - |
 | Pick a tool | 1 to 9, 0, - and = (in the open wheel, its slots), or a wedge of the wheel | A wedge of the wheel | - |
 | Use the tool | Click | Use key | RT or RB; X / Square (when unarmed) |
-| Aim / Scope | Right click (cycles AWP `1×` → `2.2×` → `4.5×` scope) | - | LT |
+| Aim / Scope | Right click (enters first-person hiding your character: optic bezel with peripheral view on regular weapons, full-screen mil-dot vignette `1×` → `2.2×` → `4.5×` on sniper rifles) | - | LT |
 | Reload firearm | R | Reload key | X / Square (firearm equipped) |
 | Draw a Cleave | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
 | Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | D-pad left |
@@ -519,18 +519,18 @@ In solo San Francisco free roam (`engine/page/police.ts`, `engine/page/police-ui
 
 - **Non-omniscient crime detection & 5-star escalation**: committing a crime completely unseen and unheard triggers no wanted level. Crimes spotted by civilian bystanders open a short call-in window (`1.6 s`) before alerting dispatch; crimes witnessed directly by police escalate immediately. Gunfire near people, assaulting civilians, carjacking street vehicles, reckless crashes, explosions/cleaves, ramming or shooting police cruisers, and downing officers build heat from **1★** (1–2 patrol cruisers attempting an arrest) through **2★–3★** (armed SFPD officers disembarking with pistols and rifles, aggressive interceptor chases) up to **4★–5★** (up to 6 cruisers and 8 tactical SWAT officers).
 - **Vehicle chases & spatial sirens**: wanted levels lazily load the city junction graph (`street.macro.load()`) so Caliber Interceptor cruisers route around blocks to flank and intercept, flash red/blue strobes, project acoustic siren cones that make traffic yield, and play continuous spatialized wail/yelp sirens (`ears.policeSiren`). Cruisers and officers appear on the minimap with flashing red/blue chevrons, dots, and live vision cones (`drawPoliceMapLayer`), plus a dashed search perimeter while searching.
-- **Shootouts & arrest.** Officers disembark when a pursuing cruiser closes in on you, move into range, and fire when they have a clear line of sight. A vehicle reduces damage from officer shots by 60%. Staying below 5 km/h within 14 m of an officer or cruiser that can see you for 3.5 seconds triggers **Busted**. You return at the nearest police district station with your wanted level cleared.
+- **Shootouts & arrest.** Officers disembark when a pursuing cruiser closes in on you, move into range, keep their equipped firearm stabilized cleanly during movement, and fire from their weapon's live muzzle only while armed, upright, and not incapacitated or downed, with a clear line of sight. A vehicle reduces damage from officer shots by 60%. Staying below 5 km/h within 14 m of an officer or cruiser that can see you for 3.5 seconds triggers **Busted**. You return at the nearest police district station with your wanted level cleared.
 - **Ways to clear wanted level**:
   1. **Outrun & break line of sight**: stay unseen through the `evading` and `searching` cooldown outside police vision cones (slipping inside a walk-in shop while unseen accelerates cooldown `2×`).
   2. **Garage respray (Pay'n'Spray)**: drive into any San Francisco garage (`engine/page/features/garages.ts`) and respray your car to wipe all wanted stars immediately.
   3. **Switch vehicles unseen**: swap into a different car while evading or searching so police lose your vehicle description — cutting recognition distance to `60%` and accelerating search cooldown `2.5×`.
   4. **Call the Fixer (`ArrowUp` / `P` → Fixer app)**: clear `1★–4★` via the smartphone Fixer app (`2 s` dial, `45 s` cooldown), route GPS straight to the nearest respray garage, or surrender cleanly to SFPD.
 
-`engine.police` exposes `snapshot()`, `setWanted(stars)`, `clear()`, `callFixer()`, and `surrender()` for inspection and testing, verified without a GPU by `engine/test/police.mjs`.
+`engine.police` exposes `snapshot()`, `setWanted(stars)`, `clear()`, `callFixer()`, and `surrender()` for inspection and testing, verified without a GPU by `engine/test/police.mjs` (and combat orbit, scoping, muzzle origin, and weapon-attachment stability by `engine/test/combat-aim-rig.mjs`).
 
 ## Health and recovery
 
-Your body has 100 health on foot and in a vehicle. The bar sits beneath the minimap in San Francisco free roam. Long falls, hard collisions, nearby explosions and officer fire all draw from the same health. Shared worlds also report hits from other players' cannon shots and thrown objects, along with projectiles and blasts from rules. Scripted pushes move you without taking health, and a jump powered by a rule is safe when you land at its starting height. Health starts regenerating six seconds after the last hit.
+Your body has 100 health on foot and in a vehicle. The bar sits beneath the minimap in San Francisco free roam. Long falls, hard collisions, nearby explosions and officer fire all draw from the same health. Seated vehicle collisions use a higher speed threshold and a capped per-impact loss with a 0.85 s cooldown so normal car crashes never instant-kill a healthy driver, while high-speed on-foot impacts remain lethal. Shared worlds also report hits from other players' cannon shots and thrown objects, along with projectiles and blasts from rules. Scripted pushes move you without taking health, and a jump powered by a rule is safe when you land at its starting height. Health starts regenerating six seconds after the last hit.
 
 At zero health, you return on foot with full health at a clear spot by the hospital nearest where you died. The fatal hit fixes that location even if the map or ground is still loading. Every death shows **Wasted** and clears all your wanted stars. Further hits cannot hurt you while recovery is pending or underway. Worlds without hospitals fall back to safe ground. A recovery prefers a spot that opens onto at least 8 m of clear street and turns you toward it, instead of keeping the heading you died with. If nowhere within reach has that much room, you arrive on the nearest valid spot and face its most open direction.
 
@@ -563,7 +563,7 @@ If the Interceptor or the street cannot be had in 90 seconds, the intro says it 
 
 ### The road
 
-`engine/page/intro/chase-route.ts` holds the middle of the carriageway in the order it is driven, 13,022 m from the island end of the bridge's upper deck to the county line: the points (cells, x east and z south), the lanes and street-graph layer of each span, three marks (where the bridge lands at the Rincon anchorage, 3,292 m in; where the ramp to 101 leaves I-80, 5,577 m; where it joins 101 South, 5,975 m) and the six off-ramps that leave 101 South after that, each followed down to the first city street it meets. `node engine/sf/intro/route.mjs` writes the file from the pinned release's street graphs by walking the motorway ways head to tail through two fixed waypoints, so a release whose freeways no longer join fails there instead of sending the chase another way. The file is generated: change the waypoints, not the points.
+`engine/page/intro/chase-route.ts` holds the middle of the carriageway in the order it is driven, 13,022 m from the island end of the bridge's upper deck to the county line: the points (cells, x east and z south), the lanes and street-graph layer of each span, three marks (where the bridge lands at the Rincon anchorage, 3,292 m in; where the ramp to 101 leaves I-80, 5,562 m; where it joins 101 South, 5,975 m) and the six off-ramps that leave 101 South after that, each followed down to the first city street it meets. `node engine/sf/intro/route.mjs` writes the file from the pinned release's street graphs by walking the motorway ways head to tail through two fixed waypoints, so a release whose freeways no longer join fails there instead of sending the chase another way. The file is generated: change the waypoints, not the points.
 
 The owner fixed the route, so a stretch that does not drive or look right is fixed in the city and not routed around. `engine/test/sf-intro-route.mjs` finds those stretches on a built realm, in two passes:
 

@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { buildPlaces, compileBrandRules, DEFAULT_BRANDS, DEFAULT_HEROES, DEFAULT_PLAZAS, DEFAULT_RAW, insideHero, loadHeroExclusions } from '../sf/places.mjs'
 import { neighborhoodPropKit } from '../page/neighborhood-props.ts'
 import { createNeighborhood } from '../page/neighborhood.ts'
+import { storefrontId } from '../page/storefront-layout.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -214,25 +215,27 @@ for (const [name, asset] of assets) {
 assert.equal(kit.festoon.cell, 0.5, `festoon must use 5 cm (cell=0.5 world cells) grid, got ${kit.festoon.cell}`)
 assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be continuous (>= 300 voxels), got ${kit.festoon.born.cells}`)
 
-// Walk towards a produce display on an angled storefront at SF-scale coordinates.
-{
+// Walk towards sidewalk furniture on an angled storefront at SF-scale coordinates.
+const device = (() => {
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
   globalThis.GPUBufferUsage = { UNIFORM: 64, VERTEX: 32, COPY_DST: 8 }
-  const device = {
+  return {
     createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
     createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createRenderPipelineAsync: async () => ({}),
     createSampler: () => ({}), createTexture: () => ({ createView: () => ({}) }), createBuffer: () => ({}),
     createCommandEncoder: () => ({ beginRenderPass: () => ({ end() {} }), finish: () => ({}) }),
     queue: { submit() {} },
   }
+})()
+{
   const yaw = Math.PI / 5
   const nx = Math.sin(yaw), nz = Math.cos(yaw)
   const shop = { n: 'Market', c: 'grocery', x: 51600, z: 66400, nx, nz, w: 10, sw: 3, h: 8, p: 'grocery', s: 0, bl: 0 }
   let ground = 180
   const shocks = []
   let blocked = 'none'
-  let crate = null
+  let crate = null, fitted
   const neighborhood = await createNeighborhood({
     device, format: 'rgba16float',
     pieces: { add(born) {
@@ -243,6 +246,7 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
     land: { ground_at: () => ground, top_at: () => 7, world_kind: () => 0 },
     keepClear: (x, z) => blocked === 'both' || (blocked === 'right' && (x - shop.x) * nz - (z - shop.z) * nx > 0),
     hour: () => 12, shocks,
+    placementFor: id => id === storefrontId(shop) ? fitted : undefined,
     loadPayload: async () => ({ shops: [shop], plazas: [] }),
   })
   const frameAt = (x, z) => neighborhood.frame({ eye: [x * 10, ground + 17, z * 10] })
@@ -287,7 +291,104 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
   neighborhood.reset()
   frameAt(shop.x, shop.z)
   assert.equal(crate, null, 'no display is placed when both sides must stay clear')
-  console.log('PASS storefront collision: rotated contact, doorway and sidewalk clearance, unload, reload and reset')
+  blocked = 'none'
+  neighborhood.reset()
+  frameAt(shop.x, shop.z)
+  assert.ok(crate)
+  fitted = { doorX: crate.pos[0] / 10 - nx, doorZ: crate.pos[2] / 10 - nz, nx, nz, widthM: 10, doorLocalX: 5 }
+  assert.ok(neighborhood.built, 'everything round the eye is built before the door is measured')
+  neighborhood.entranceFitted(fitted)
+  assert.equal(crate, null, 'the old stand is removed immediately when the door is measured')
+  assert.equal(neighborhood.built, false, 'and the neighborhood says so until the shop is built again')
+  frameAt(shop.x, shop.z)
+  assert.ok(neighborhood.built, 'built again once the shop is back')
+  assert.equal(neighborhood.pushOutFoot((fitted.doorX + nx) * 10, cy + 1, (fitted.doorZ + nz) * 10, 3.5, scratch), null, 'an already-streamed produce stand moves clear of a newly fitted, shifted doorway')
+  assert.ok(crate, 'room exists on the opposite side of the doorway')
+  fitted = undefined
+  shop.w = 4.1
+  neighborhood.reset()
+  frameAt(shop.x, shop.z)
+  assert.ok(crate, 'a narrow shop can place the display end-on')
+  assert.ok(Math.abs(crate.rot[1] - Math.sin((yaw + Math.PI / 2) / 2)) < 1e-8, 'the rendered display turns across the sidewalk')
+  assert.equal(neighborhood.pushOutFoot(crate.pos[0], cy + 1, crate.pos[2], 3.5, scratch), scratch, 'the turned display remains solid')
+  console.log('PASS produce stands: rotated contact, mapped and shifted doorways, unload, reload and reset')
+}
+
+// The neighboring tenant's door rules out one of two preferred patio positions.
+{
+  const patio = kit.cafePatios[0]
+  const cafe = { n: 'Bistro', c: 'coffee', x: 52321.2, z: 66419.2, nx: 0, nz: 1, w: 10, sw: 4, h: 8, p: 'patio', s: 0, bl: 0 }
+  const neighbor = { ...cafe, x: cafe.x + 2.3, n: 'Next Door', p: 'none' }
+  const live = new Set()
+  let feet = null
+  const neighborhood = await createNeighborhood({
+    device, format: 'rgba16float',
+    pieces: { add(born) {
+      const piece = { born, pos: [0, 0, 0], destroy() { live.delete(piece) } }
+      live.add(piece)
+      return piece
+    } },
+    land: { ground_at: () => 180, top_at: () => 7, world_kind: () => 0 },
+    playerFeet: () => feet,
+    hour: () => 12, rain: () => 0, clock: () => 0, shocks: [],
+    loadPayload: async () => ({ shops: [cafe, neighbor], plazas: [] }),
+  })
+  const view = { eye: [cafe.x * 10, 197, cafe.z * 10] }
+  neighborhood.frame(view)
+  await Promise.resolve()
+  neighborhood.frame(view)
+  const tables = [...live].filter(p => p.born === patio.born)
+  assert.equal(tables.length, 1, 'a patio fits on the free side only')
+  assert.ok(tables[0].pos[0] < cafe.x * 10, 'the patio uses the frontage away from the neighboring entrance')
+  for (const [prop, height] of [[patio.chair, [8, 9.5]], [patio.table, [7, 7.8]]]) {
+    assert.ok(prop.height >= height[0] && prop.height <= height[1], 'furniture height matches an adult avatar (cells)')
+    assert.ok(prop.halfWidth >= 2.2 && prop.halfWidth <= 3.6, 'furniture width accommodates an adult avatar')
+  }
+  assert.equal(patio.born.size[1] * patio.cell, 25, 'umbrella canopy leaves standing headroom')
+  const [tx, ty, tz] = tables[0].pos
+  const halfWidth = patio.born.size[0] * patio.cell / 2
+  for (const door of [cafe, neighbor]) {
+    assert.ok(Math.abs(tx - door.x * 10) - halfWidth > 12.5, 'the full rendered patio set clears the approach')
+  }
+  const scratch = [0, 0, 0]
+  const push = (x, y, z, player = false) => neighborhood[player ? 'pushOutPlayer' : 'pushOutFoot'](x, y, z, 3.5, scratch)
+  for (const door of [cafe, neighbor]) {
+    for (const side of [-8, 0, 8]) {
+      for (let d = 0; d <= 40; d++) assert.equal(push(door.x * 10 + side, ty + 1, door.z * 10 + d), null, 'entire doorway approach is clear')
+    }
+  }
+  assert.equal(push(tx, ty + 1, tz + 4), scratch, 'the tabletop has a solid footprint')
+  assert.equal(push(tx + patio.seats[0], ty + 1, tz + 2), scratch, 'the chair has a solid footprint')
+  // A pedestrian caught between the table and chair (local x = ±4, radius = 3.05) must get a correction
+  // that clears BOTH the table and the chairs instead of being pushed back into the table.
+  for (const offsetX of [-4, 4]) {
+    const corr = neighborhood.pushOutFoot(tx + offsetX, ty + 1, tz, 3.05, scratch)
+    assert.equal(corr, scratch, `pedestrian between table and chair (offsetX=${offsetX}) receives a push-out correction`)
+    const destX = tx + offsetX + corr[0], destZ = tz + corr[2]
+    assert.equal(neighborhood.pushOutFoot(destX, ty + 1, destZ, 3.05, [0, 0, 0]), null, `patio push-out from offsetX=${offsetX} lands completely clear of table and chairs`)
+  }
+  assert.equal(push(tx, ty + 12, tz), scratch, 'the umbrella pole is solid above the table')
+  assert.equal(push(tx, ty + 26, tz), null, 'the patio has no collision on the floor above')
+  const spots = neighborhood.spots(cafe.x, cafe.z, 10).filter(s => s.kind === 'patio')
+  assert.equal(spots.length, 2, 'both actual chairs are offered')
+  const patrons = () => neighborhood.folk(view, 1)
+  const chosen = spots.find(s => patrons().some(p => p.at[0] === s.x && p.at[2] === s.z))
+  assert.ok(chosen, 'fixture includes a patron on a claimable chair')
+  const occupied = () => patrons().some(p => p.at[0] === chosen.x && p.at[2] === chosen.z)
+  assert.ok(occupied())
+  feet = [chosen.x, chosen.y, chosen.z]
+  neighborhood.claim(chosen)
+  assert.equal(occupied(), false, 'claim prevents the NPC from occupying the same chair')
+  assert.equal(push(chosen.x, ty + 1, chosen.z, true), null, 'the seated player is not pushed out of their own chair')
+  assert.equal(push(chosen.x, ty + 1, chosen.z), scratch, 'the chair remains solid to a pedestrian')
+  neighborhood.claim(null)
+  assert.equal(occupied(), false, 'standing up does not release the chair under the player')
+  assert.equal(push(chosen.x, ty + 1, chosen.z, true), scratch, 'the standing player meets the chair')
+  feet = [chosen.x, chosen.y, chosen.z + 10]
+  assert.equal(occupied(), true, 'the patron can return once the player leaves')
+  neighborhood.reset()
+  assert.equal(push(tx, ty + 1, tz + 4), null, 'reset removes patio collision')
+  console.log('PASS patios: neighboring entrance clearance, furniture proportions and collision, exclusive chair through stand-up')
 }
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)

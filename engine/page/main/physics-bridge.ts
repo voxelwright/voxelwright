@@ -123,7 +123,7 @@ const writePiecePose = (
 
 export interface MoverBridgeDeps {
   readonly onBlast: (at: readonly [number, number, number], radius: number) => void
-  readonly onCollision: (speed: number, at: readonly number[]) => void
+  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly stageWorkbench: boolean
   readonly flying: boolean
@@ -572,7 +572,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far) me.heard(answer, told)
       if (speed > 0) {
         const at = rideAt ?? me.feet?.at
-        if (at) deps.onCollision(speed, at)
+        if (at) deps.onCollision(speed, at, Boolean(rideBefore))
       }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
       for (const { runs, box, boxes: isBoxes } of told.edits) {

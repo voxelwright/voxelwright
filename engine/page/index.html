@@ -27,11 +27,15 @@
   html.shooter-aim:not(.aim-accurate) #aim .pip { opacity: 0.86; }
   #aim .reload-ring { display: none; position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px; pointer-events: none; color: var(--vx-hw-amber, #ffbe66); transform: rotate(-90deg); filter: drop-shadow(0 0 1.5px rgba(6, 10, 14, 0.95)); }
   html.shooter-aim.aim-reloading:not(.riding):not(.workbench) body:not(.wand) #aim .reload-ring { display: block; }
-  html.scoped #aim { visibility: hidden !important; }
+  html.unarmed #aim { visibility: hidden; }
+  html.scoped #aim, html.ads-optic #aim { visibility: hidden !important; }
   [data-panel="awp-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; background: radial-gradient(circle at 50% 50%, transparent 0%, transparent 32vmin, rgba(5, 8, 12, 0.64) 41vmin, rgba(2, 4, 7, 0.96) 50vmin, #020305 62vmin); }
   html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="awp-scope"] { display: block; }
   [data-panel="awp-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   [data-panel="awp-scope"] .scope-zoom { position: fixed; left: 50%; top: calc(50% + 23vmin); transform: translateX(-50%); padding: 2px 7px; border-radius: 3px; background: rgba(10, 14, 18, 0.78); border: 1px solid rgba(110, 247, 230, 0.34); color: var(--vx-hw-cyan, #6ef7e6); font: 700 10.5px/1.2 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0.06em; }
+  [data-panel="optic-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; }
+  html.ads-optic:not(.scoped):not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="optic-scope"] { display: block; }
+  [data-panel="optic-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   [data-panel="hitmarker"] { position: fixed; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px; pointer-events: none; z-index: 5; opacity: 0; transform: scale(0.92); transition: opacity 0.14s ease-out, transform 0.14s ease-out; }
   [data-panel="hitmarker"].on { opacity: 1; transform: scale(1); transition: none; }
   [data-panel="hitmarker"][data-kind="headshot"].on { transform: scale(1.16); }

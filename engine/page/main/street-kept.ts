@@ -76,7 +76,7 @@ export interface SignPassesResult {
 }
 
 export interface StreetKeptDeps {
-  readonly onPlayerCollision: (speed: number, at: readonly number[]) => void
+  readonly onPlayerCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly far: Link | null
   readonly core: Core
@@ -131,6 +131,7 @@ export interface StreetKeptDeps {
   readonly nearPicture: Promise<void>
   readonly afterNearPaint: Promise<void>
   readonly afterDissolve: Promise<void>
+  readonly storefrontPlacement: NonNullable<import('../neighborhood.ts').NeighborhoodOptions['placementFor']>
   readonly getHour: () => number | null
   readonly getSoloSimTime: () => number
   readonly getFov: () => number
@@ -204,7 +205,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   const propPush: [number, number, number] = [0, 0, 0]
   me.footPushOut = (x, y, z, radius, out) => {
     const car = streetLife?.pushOutFoot(x, y, z, radius, out)
-    const prop = neighborhood?.pushOutFoot(x + (car?.[0] ?? 0), y, z + (car?.[2] ?? 0), radius, propPush)
+    const prop = neighborhood?.pushOutPlayer(x + (car?.[0] ?? 0), y, z + (car?.[2] ?? 0), radius, propPush)
     if (!prop) return car ?? null
     out[0] = (car?.[0] ?? 0) + prop[0]
     out[1] = 0
@@ -481,6 +482,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       hour: () => deps.getHour() ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
       loadPayload: ensurePlacesPayload,
+      placementFor: deps.storefrontPlacement,
+      playerFeet: () => me.feet?.at ?? null,
       keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
     })).then((n) => {
       neighborhood = n

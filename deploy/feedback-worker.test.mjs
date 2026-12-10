@@ -853,3 +853,71 @@ test('context_json keeps the hardware and pacing facts of a report, and never th
   assert.ok(!raw.includes('SecretAgent'), 'the user agent never reaches context_json')
   assert.ok(!raw.includes('leak'), 'only the named resolution keys are kept')
 })
+
+test('context_json keeps critical/high anomalies and previousCrash ahead of medium repeats under the 12-item cap (#1282)', () => {
+  const spatial = { build: 'city-4@097b85232b93', release_sha: '4ed220c98c840a22', tile: '0/208_265', street: 'Columbus Ave', lat: 37.799, lon: -122.408 }
+  const anomalies = [
+    { id: 'a-unclean', t: 100, kind: 'unclean_exit', severity: 'critical', summary: 'Previous session exited uncleanly' },
+    { id: 'a-worker', t: 200, kind: 'worker_lost', severity: 'critical', summary: 'Mover worker lost' },
+    { id: 'a-mem', t: 300, kind: 'memory_pressure', severity: 'high', summary: 'Memory pressure warning' },
+    ...Array.from({ length: 29 }, (_, i) => ({
+      id: `a-stall-${i}`,
+      t: 1000 + i * 100,
+      kind: 'frame_stall',
+      severity: 'medium',
+      summary: `Frame stall ${i}`,
+    })),
+  ]
+  const meta = {
+    version: 1,
+    sessionId: 's-iphone-crash',
+    summary: { anomaliesByKind: { unclean_exit: 1, worker_lost: 1, memory_pressure: 1, frame_stall: 29 } },
+    previousCrash: {
+      sessionId: 's-prev',
+      uptimeS: 42.5,
+      mode: 'drive',
+      street: 'Broadway · 500 Broadway',
+      perf: { graphics: 'med', scale: 0.5 },
+      events: [{ kind: 'boot' }, { kind: 'memory_pressure' }],
+    },
+    anomalies,
+  }
+  const parsed = JSON.parse(buildBoundedContextJson(meta, spatial, anomalies))
+  assert.equal(parsed.anomalies.length, 12)
+  const ids = parsed.anomalies.map((a) => a.id)
+  assert.equal(ids[0], 'a-unclean')
+  assert.equal(ids[1], 'a-worker')
+  assert.equal(ids[2], 'a-mem')
+  assert.equal(ids[11], 'a-stall-28')
+  assert.deepEqual(parsed.previousCrash, {
+    sessionId: 's-prev',
+    uptimeS: 42.5,
+    mode: 'drive',
+    street: 'Broadway · 500 Broadway',
+    graphics: 'med',
+    scale: 0.5,
+    recentEvents: ['boot', 'memory_pressure'],
+  })
+  // String anomalies (priority 0) are also retained up to the cap instead of being dropped.
+  const stringOnly = Array.from({ length: 15 }, (_, i) => `legacy-note-${i}`)
+  const parsedStrings = JSON.parse(buildBoundedContextJson({ version: 1, sessionId: 's-str' }, spatial, stringOnly))
+  assert.equal(parsedStrings.anomalies.length, 12)
+  assert.equal(parsedStrings.anomalies[0], 'legacy-note-3')
+  assert.equal(parsedStrings.anomalies[11], 'legacy-note-14')
+})
+
+test('context_json gives up the previous-crash summary before it gives up every anomaly (#1282)', () => {
+  const wide = (n) => '€'.repeat(n)
+  const spatial = { build: 'b', release_sha: 'r', tile: '0/1_1', street: 's', lat: 0, lon: 0 }
+  const anomalies = Array.from({ length: 6 }, (_, i) => ({ id: `a-${i}`, kind: 'runtime_error', severity: 'critical', summary: wide(160), where: { street: wide(100), tile: wide(40) } }))
+  const gpu = { vendor: wide(120), architecture: wide(120), device: wide(120), description: wide(120) }
+  let dropped = 0
+  // Grow the optional summary across the 8 KiB edge: whatever goes first, it must not be the anomalies.
+  for (let n = 1; n <= 100; n++) {
+    const meta = { meta: { gpu }, previousCrash: { sessionId: 's', street: wide(n), events: Array.from({ length: 4 }, () => ({ kind: wide(40) })) } }
+    const parsed = JSON.parse(buildBoundedContextJson(meta, spatial, anomalies))
+    assert.equal(parsed.anomalies?.length, 6, `previous crash street of ${n}`)
+    if (!parsed.previousCrash) dropped++
+  }
+  assert.ok(dropped > 0, 'the sweep reaches the edge where the summary no longer fits')
+})

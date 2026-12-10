@@ -39,6 +39,23 @@ export const TOOL_WHEEL = 'ToolWheel'
 const TAB_HOLD_MS = 180
 /** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
 export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Wand', 'Torch'])
+/** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
+export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
+
+/** True when the player's equipped state needs a center targeting reticle (weapon, wand, or screen-center aimed spell). */
+export function hasAimReticle(opts: {
+  readonly shooterActive?: boolean
+  readonly hasWeapon?: boolean
+  readonly wandHeld?: boolean
+  readonly toolName?: string | null
+}): boolean {
+  return Boolean(
+    opts.shooterActive ||
+    opts.hasWeapon ||
+    opts.wandHeld ||
+    (opts.toolName && AIMED_SPELL_TOOLS.has(opts.toolName)),
+  )
+}
 /** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
 const KIN: Readonly<Record<string, string>> = {
   // 1. Pistols
@@ -1303,7 +1320,7 @@ export function playHud(o: {
       return [{ left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }]
     }
     const f = o.me.feet
-    if (!f || o.me.view === 'head') return []
+    if (!f || o.me.view === 'head' || o.me.scoped) return []
     const ax = Math.cos(f.yaw), az = Math.sin(f.yaw), fx = Math.sin(f.yaw), fz = -Math.cos(f.yaw)
     /** A box about the feet (cells: 10 cm): so wide either side, so deep before and behind, from one height to another. */
     const canopied = () => {
@@ -1539,6 +1556,29 @@ export function playHud(o: {
   }
   const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
 
+  let opticEl = document.querySelector<HTMLElement>('[data-panel="optic-scope"]')
+  if (!opticEl) {
+    opticEl = document.createElement('div')
+    opticEl.dataset.panel = 'optic-scope'
+    opticEl.setAttribute('aria-hidden', 'true')
+    opticEl.hidden = true
+    opticEl.innerHTML =
+      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet">' +
+        '<rect x="468" y="256" width="64" height="34" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
+        '<rect x="700" y="468" width="32" height="64" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
+        '<path d="M396 710 L424 1000 L576 1000 L604 710 Z" fill="rgba(16, 20, 26, 0.88)" stroke="rgba(44, 52, 64, 0.9)" stroke-width="3"/>' +
+        '<circle cx="500" cy="500" r="206" fill="none" stroke="rgba(14, 17, 22, 0.94)" stroke-width="36"/>' +
+        '<circle cx="500" cy="500" r="224" fill="none" stroke="rgba(78, 90, 108, 0.68)" stroke-width="3"/>' +
+        '<circle cx="500" cy="500" r="188" fill="rgba(110, 240, 224, 0.04)" stroke="rgba(48, 56, 68, 0.95)" stroke-width="4"/>' +
+        '<line x1="390" y1="500" x2="480" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<line x1="520" y1="500" x2="610" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<line x1="500" y1="390" x2="500" y2="480" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<line x1="500" y1="520" x2="500" y2="610" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<circle cx="500" cy="500" r="4.5" fill="rgba(255, 69, 58, 0.95)" stroke="rgba(10, 14, 18, 0.85)" stroke-width="1.4"/>' +
+      '</svg>'
+    document.body.append(opticEl)
+  }
+
   let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
   if (!hitmarkerEl) {
     hitmarkerEl = document.createElement('div')
@@ -1559,6 +1599,18 @@ export function playHud(o: {
   let currentReloading = false
   let currentReloadProgress = 0
 
+  const selectedToolName = (): string | null => {
+    const idx = o.tool()
+    return idx >= 0 ? (o.tools[idx] ?? null) : null
+  }
+  const isReticleArmed = (shooterActive = Boolean(shooterTelemetry?.active)): boolean =>
+    hasAimReticle({
+      shooterActive,
+      hasWeapon: Boolean(o.me.weapon),
+      wandHeld: Boolean(o.wand?.held),
+      toolName: selectedToolName(),
+    })
+
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
     const active = Boolean(t?.active)
@@ -1567,16 +1619,20 @@ export function playHud(o: {
     currentZoomStage = zoomStage
     const scoped = active && hasScope && zoomStage > 0
     const ads = Boolean(active && (scoped || t?.ads || (t?.zoomFactor ?? 1) > 1.01))
+    const adsOptic = active && ads && !scoped
     const hasMag = Boolean(active && t && t.magSize !== null && t.magSize !== undefined)
     const reloading = Boolean(active && t?.reloading)
     const rawProgress = t?.reloadProgress ?? 0
     const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
     currentReloading = reloading
     currentReloadProgress = reloadProgress
+    const armed = isReticleArmed(active)
     html.classList.toggle('shooter-hud', active)
     html.classList.toggle('shooter-aim', active)
     html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
+    html.classList.toggle('ads-optic', adsOptic)
+    html.classList.toggle('unarmed', !armed)
 
     const useBtn = root.querySelector<HTMLElement>('.act .use')
     const shootBtn = root.querySelector<HTMLElement>('.act .shoot')
@@ -1609,6 +1665,7 @@ export function playHud(o: {
       reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
     }
     scopeEl!.hidden = !scoped
+    opticEl!.hidden = !adsOptic
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
       scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
@@ -2795,6 +2852,8 @@ export function playHud(o: {
     }
     if (tools) root.classList.toggle('flash', now < flashUntil)
     html.classList.toggle('arrived', now - arrived < 4500)
+    // Keep reticle visibility synchronized on non-shooter swaps (holster / Charge / aimed spells / melee / build wand).
+    html.classList.toggle('unarmed', !isReticleArmed())
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
     const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
@@ -2831,7 +2890,9 @@ export function playHud(o: {
             ? 'scope'
             : shooterTelemetry?.active || currentHudMode === 'build'
               ? 'cross'
-              : 'dot'
+              : isReticleArmed(false)
+                ? 'dot'
+                : 'none'
       return {
         hudMode: currentHudMode,
         reticle,

@@ -782,7 +782,9 @@ export function input(
     get movementBlocked() { return movementLocks > 0 },
     poll(dt: number) {
       const [gr, gu] = pad.poll(dt)
-      turned(gr, gu)
+      if (gr === 0 && gu === 0) return
+      const zScale = zoomSensitivityScale(activeZoomFov, activeBaseFov, mousePrefs.zoomSensitivity)
+      turned(gr * zScale, gu * zScale)
     },
     get device() { return device },
     onDevice(hear) { hearers.add(hear); return () => { hearers.delete(hear) } },
