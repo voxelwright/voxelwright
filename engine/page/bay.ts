@@ -2064,10 +2064,12 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   if (opts?.deferSurvey && owns) {
     const bDone = bridgesP.then((bridges) => { applyBridges(core, bridges) })
     const kDone = kerbsP.then((kerbs) => { applyKerbs(core, kerbs) })
-    const bSettled = bDone.catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
+    bDone.catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
     const pending = Promise.all([kDone, bDone]).then(() => {})
     pending.catch(() => {})
-    bridgesWait.set(core, bSettled)
+    // Keep bridge-installation rejection in `bridgesWait` so fine raw fallback tiles never run `level_street_mounds`
+    // unguarded after a truncated `bridges.bin`, while remaining independent of `kerbs.bin` failures (#1115).
+    bridgesWait.set(core, bDone)
     surveyWait.set(core, pending)
   } else {
     const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])

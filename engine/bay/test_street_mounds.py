@@ -231,6 +231,10 @@ class StreetMoundsRepairTests(unittest.TestCase):
         palm_tr = next(t for t in sq.trunks if t[3] & street_detail.TRUNK_PALM)
         self.assertNotEqual(palm_tr[3] & street_detail.TRUNK_PALM_FAN, 0)
         self.assertNotEqual(palm_tr[3] & street_detail.TRUNK_SPECIES_KNOWN, 0)
+        # Replacement palm stamps CANOPY + top so core bay.rs `clean_canopy` retains it on load.
+        palm_pi, palm_pj = (palm_tr[0] - x0) // 5, (palm_tr[1] - z0) // 5
+        self.assertNotEqual(int(sq.cls[palm_pj, palm_pi] & 8), 0)
+        self.assertGreater(int(sq.top[palm_pj, palm_pi]), 240)
 
     def test_off_corridor_steep_bank_paving_reclassified_without_cutting_cliff(self):
         # Road at z = z0 + 300; far off-corridor hillside at z0 + 600..900 climbs at 60% with un-walked PAVEMENT overlap.
@@ -342,6 +346,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
             "kerbs": [],
             "pavements": [
                 {"id": "sw_osm", "kind": "sidewalk", "line": [[x0, z0 + 700], [x0 + 1000, z0 + 700]]},
+                {"id": "ped_br", "kind": "pedestrian", "bridge": "yes", "line": [[x0 + 750, z0 + 680], [x0 + 850, z0 + 680]]},
             ],
         }
         stats = Counter()

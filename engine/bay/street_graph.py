@@ -121,6 +121,8 @@ def build(name, archive, sources, dest):
                         **segment,
                         "kind": tags.get("footway", typ),
                         "markings": tags.get("crossing:markings", tags.get("crossing")),
+                        "bridge": tags.get("bridge", "no"),
+                        "tunnel": tags.get("tunnel", "no"),
                     }
                 )
             if closed:

@@ -1110,10 +1110,11 @@ def street_mounds(sq, src, network, stats):
     open_ground_g = ~bldg_g & ~water_g & ~steps_g
 
     kerb_wall = _raster_kerb_wall(network, h)
-    # Also exclude samples within 12 m of OSM bridge segments (including rounded 12 m endpoint caps) so abutments stay untouched.
+    # Also exclude samples within 12 m of OSM bridge segments (roads, closed carriageways, and pedestrian bridges,
+    # with rounded 12 m endpoint caps) so bridge abutments stay untouched.
     bridge_img = Image.new("1", (tw, tw), 0)
     bdraw = ImageDraw.Draw(bridge_img)
-    for r in list(network.get("roads", ())) + list(network.get("closed", ())):
+    for r in list(network.get("roads", ())) + list(network.get("closed", ())) + list(network.get("pavements", ())):
         if r.get("bridge") not in (None, "no"):
             pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in r["line"]]
             if len(pts) >= 2:
@@ -1360,6 +1361,8 @@ def street_mounds(sq, src, network, stats):
     osm_sw_dist = np.full((gh, gw), 1e9, dtype=np.float64)
     for edge in network.get("pavements", ()):
         if edge.get("kind") not in ("sidewalk", "pedestrian"):
+            continue
+        if edge.get("bridge") not in (None, "no") or edge.get("tunnel") not in (None, "no"):
             continue
         pts = np.asarray(edge.get("line", ()), dtype=np.float64)
         if len(pts) < 2:
@@ -1667,21 +1670,22 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
                 trunk_r, crown_r = 1, 22
                 flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN
                 broad_count += 1
-                # Stamp a clean rounded canopy dome on open half-metre pixels so core bay.rs draws a full broadleaf crown.
-                r_px = crown_r // 5
-                for dj in range(-r_px, r_px + 1):
-                    for di in range(-r_px, r_px + 1):
-                        ni, nj = pi + di, pj + dj
-                        if not (0 <= ni < tw and 0 <= nj < tw) or bldg_px[nj, ni]:
-                            continue
-                        r_cells = math.hypot(di * 5.0, dj * 5.0)
-                        if r_cells > crown_r:
-                            continue
-                        dome = int(round(g_cell + tall * math.sqrt(max(0.0, 1.0 - (r_cells / (crown_r + 4.0)) ** 2))))
-                        if dome > g_cell + 28:
-                            sq.cls[nj, ni] |= 8
-                            if sq.top[nj, ni] < dome:
-                                sq.top[nj, ni] = dome
+            # Stamp a clean rounded canopy dome on open half-metre pixels so core bay.rs retains both replacement
+            # broadleaf crowns and replacement palms through `clean_canopy`.
+            r_px = crown_r // 5
+            for dj in range(-r_px, r_px + 1):
+                for di in range(-r_px, r_px + 1):
+                    ni, nj = pi + di, pj + dj
+                    if not (0 <= ni < tw and 0 <= nj < tw) or bldg_px[nj, ni]:
+                        continue
+                    r_cells = math.hypot(di * 5.0, dj * 5.0)
+                    if r_cells > crown_r:
+                        continue
+                    dome = int(round(g_cell + tall * math.sqrt(max(0.0, 1.0 - (r_cells / (crown_r + 4.0)) ** 2))))
+                    if dome > g_cell + 28:
+                        sq.cls[nj, ni] |= 8
+                        if sq.top[nj, ni] < dome:
+                            sq.top[nj, ni] = dome
             sq.trunks.append([int(tx), int(tz), int(g_cell + tall), int(flags)])
             trunk_bins[tx // 40, tz // 40].append((tx, tz))
             inserted += 1

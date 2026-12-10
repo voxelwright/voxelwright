@@ -185,18 +185,12 @@ const stepSegs = []
 const sidewalkSegs = []
 const seenPave = new Set()
 const surveyedBoxes = []
-let surveyMinX = Infinity, surveyMinZ = Infinity, surveyMaxX = -Infinity, surveyMaxZ = -Infinity
-
 for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
   const parts = sqKey.split('_').map(Number)
   if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
     const sx0 = Math.round((parts[0] - 500) * 10000)
     const sz0 = Math.round((4250 - parts[1] - 1) * 10000)
     surveyedBoxes.push([sx0, sz0, sx0 + 10000, sz0 + 10000])
-    surveyMinX = Math.min(surveyMinX, sx0)
-    surveyMinZ = Math.min(surveyMinZ, sz0)
-    surveyMaxX = Math.max(surveyMaxX, sx0 + 10000)
-    surveyMaxZ = Math.max(surveyMaxZ, sz0 + 10000)
   }
   const graph = JSON.parse(readFileSync(join(release, ginfo.path), 'utf8'))
   for (const r of [...(graph.roads || []), ...(graph.closed || [])]) {
@@ -223,8 +217,30 @@ for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
   for (const p of graph.pavements || []) {
     if (seenPave.has(p.id) || !p.line || p.line.length < 2) continue
     seenPave.add(p.id)
+    const pBridge = p.bridge != null && p.bridge !== 'no'
+    const pTunnel = p.tunnel != null && p.tunnel !== 'no'
+    if (pBridge) {
+      for (let i = 0; i + 1 < p.line.length; i++) bridgeSegs.push({ a: p.line[i], b: p.line[i + 1] })
+      continue
+    }
+    if (pTunnel) continue
     if (p.kind === 'steps') stepSegs.push(p)
     else if (p.kind === 'sidewalk' || p.kind === 'pedestrian') sidewalkSegs.push(p)
+  }
+}
+
+// Exact San Francisco city square inventory (excluding intentional outer-county earth.py tiles such as 181_248).
+const citySquareBoxes = []
+const sfSquaresPath = resolve(here, 'bay', 'sf-squares.json')
+if (existsSync(sfSquaresPath)) {
+  const sfSquares = JSON.parse(readFileSync(sfSquaresPath, 'utf8'))
+  for (const sqKey of sfSquares.lidar || []) {
+    const parts = sqKey.split('_').map(Number)
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      const sx0 = Math.round((parts[0] - 500) * 10000)
+      const sz0 = Math.round((4250 - parts[1] - 1) * 10000)
+      citySquareBoxes.push([sx0, sz0, sx0 + 10000, sz0 + 10000])
+    }
   }
 }
 
@@ -538,6 +554,7 @@ const t0 = Date.now()
 const mounds = [], banks = [], kept = [], potholes = [], unsurveyedRoadTiles = []
 let corridorM2 = 0, bankM2 = 0
 const inSurveyedGraph = (wx, wz) => surveyedBoxes.some(([ax, az, bx, bz]) => wx >= ax && wx <= bx && wz >= az && wz <= bz)
+const inCitySquares = (wx, wz) => citySquareBoxes.some(([ax, az, bx, bz]) => wx >= ax && wx <= bx && wz >= az && wz <= bz)
 
 for (const key of keys) {
   const [ti, tj] = key.split('_').map(Number)
@@ -547,7 +564,7 @@ for (const key of keys) {
 
   let hasDrawnRoad = false
   let hasUnsurveyedRoad = false
-  let hasSurveyedBboxRoad = false
+  let hasCityUnsurveyedRoad = false
   for (let b = 0; b < W; b++) for (let a = 0; a < W; a++) {
     const k = b * W + a
     const wx = x0 + a * S, wz = z0 + b * S
@@ -558,8 +575,8 @@ for (const key of keys) {
       hasDrawnRoad = true
       if (!inSurveyedGraph(wx, wz)) {
         hasUnsurveyedRoad = true
-        if (surveyedBoxes.length === 0 || (wx >= surveyMinX && wx <= surveyMaxX && wz >= surveyMinZ && wz <= surveyMaxZ)) {
-          hasSurveyedBboxRoad = true
+        if (surveyedBoxes.length === 0 || inCitySquares(wx, wz)) {
+          hasCityUnsurveyedRoad = true
         }
       }
     }
@@ -581,9 +598,9 @@ for (const key of keys) {
       rasterKerbSeg(seg.ax, seg.az, seg.bx, seg.bz, x0, z0)
     }
   }
-  // Flag tiles with drawn roads lacking manifest.graph coverage inside the surveyed city (or wherever kerbs.bin
-  // confirms surveyed city streets exist, or when manifest.graph is empty), while ignoring outer-county earth.py tiles.
-  if (hasDrawnRoad && hasUnsurveyedRoad && (hasSurveyedBboxRoad || localKerbs.size > 0 || surveyedBoxes.length === 0)) {
+  // Flag tiles with drawn roads lacking manifest.graph coverage inside SF's 155 surveyed city squares
+  // (or wherever kerbs.bin confirms city streets exist, or when manifest.graph is empty), ignoring outer-county earth.py tiles.
+  if (hasDrawnRoad && hasUnsurveyedRoad && (hasCityUnsurveyedRoad || localKerbs.size > 0 || surveyedBoxes.length === 0)) {
     unsurveyedRoadTiles.push(key)
   }
 
