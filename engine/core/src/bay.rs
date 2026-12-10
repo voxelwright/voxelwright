@@ -10549,22 +10549,29 @@ mod tests {
         let mut bytes = pack();
         let tops = 64 + 65 * 65 * 2;
         let classes = tops + 128 * 128 * 2;
-        for z in 8..16 {
+        for z in 12..24 {
             for x in 56..68 {
                 let i = z * 128 + x;
                 bytes[tops + 2 * i..tops + 2 * i + 2].copy_from_slice(&280_i16.to_le_bytes());
-                bytes[classes + i] = ROAD | CANOPY;
+                bytes[classes + i] = if z < 20 { ROAD | CANOPY } else { PAVEMENT | CANOPY };
             }
+        }
+        // Move pack()'s trunk from (500, 500) to (300, 105) on the pavement beside the road (23 cells from z=82)
+        // so `tree_what` actually produces `TreeWhat::Crown` over the road strip at z=82 (cz=41).
+        let trunk_at = bytes.len() - 16;
+        for (k, v) in [300i32, 105, 280, (48 << 8) | 2 | TRUNK_SPECIES_KNOWN].into_iter().enumerate() {
+            bytes[trunk_at + k * 4..trunk_at + (k + 1) * 4].copy_from_slice(&v.to_le_bytes());
         }
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
         assert_eq!(load(), 1);
+        assert_eq!(street_probe(300, 82)[3], 3, "road column (300, 82) must be under What::Crown (tag 3)");
         let mut s = Scratch::new();
         s.finer = true;
         s.start(2, 1, 0, 1);
         make(&mut s);
-        // x = 300 (cx = 22), z = 50 (cz = 25) lies inside the canopy-marked strip (x/5 = 60, z/5 = 10).
+        // x = 300 (cx = 22), z = 82 (cz = 41) lies inside the canopy-marked strip (x/5 = 60, z/5 = 16).
         let top8 = |cx: usize, cz: usize, sx: usize, sz: usize| -> i32 {
-            // Read under the crown (y < 40 in this sector, road is around y = 16).
+            // Read under the crown (y < 32 in this sector, road is around y = 16).
             for y in (0..32).rev() {
                 let n = at(cx, y, cz);
                 let cell = s.cells[n];
@@ -10584,7 +10591,7 @@ mod tests {
         let mut prev: Option<i32> = None;
         for cx in 18..30 {
             for sx in 0..8 {
-                let t = top8(cx, 25, sx, 4);
+                let t = top8(cx, 41, sx, 4);
                 if let Some(p) = prev { worst = worst.max((t - p).abs()); }
                 prev = Some(t);
             }

@@ -291,8 +291,7 @@ if (only.has('e')) {
       const key = `${Math.floor(x / span)},${Math.floor(y / 64)},${Math.floor(z / span)}`
       ;(bySector.get(key) ?? bySector.set(key, []).get(key)).push([li, pi])
     }))
-    let made = 0, words = 0
-    const refused0 = api.fine_refused ? api.fine_refused() : 0
+    let made = 0, words = 0, refused = 0
     // Read up to two cells over the finest surface, so a crown or a wire over the lane is not its top.
     const read = (sx, sy, sz, x, z) => {
       const cx = Math.floor(x / size) - sx * 64, cz = Math.floor(z / size) - sz * 64
@@ -308,6 +307,7 @@ if (only.has('e')) {
       let pending = list, sy = sy0, dir = 0
       while (pending.length && Math.abs(sy - sy0) <= 1) {
         words += api.make_sector(sx, sy, sz, lod)
+        if (api.fine_refused) refused += api.fine_refused()
         made++
         const down = [], up = []
         for (const [li, pi] of pending) {
@@ -354,7 +354,6 @@ if (only.has('e')) {
       }
     })
     const km = cells / 10000, perKm = km ? risers / km : 0
-    const refused = (api.fine_refused ? api.fine_refused() : 0) - refused0
     const fail = perKm > BOUND.risersPerKm || refused > 0
     failed ||= fail
     report.levels[lod] = { km, risers, demJumps, perKm, edge: edge / 10, sectors: made, words, refused }
@@ -378,22 +377,31 @@ if (only.has('e')) {
         return ax - bx || az - bz
       })
       const maxOff = Math.max(2.5, ksize * 0.75) // 25 cm at L1, 30 cm at L2 (half a cell + 10 cm)
-      let kStations = 0, kOff = 0, curSec = null
+      let kStations = 0, kOff = 0, kRefused = 0, curSec = null
+      const ensureSec = (sx, sy, sz) => {
+        const sk = `${sx},${sy},${sz}`
+        if (curSec !== sk) {
+          for (const [cx, cz] of [[0, 0], [1, 0], [0, 1], [1, 1]]) loaded(sx * kspan + cx * (kspan - 1), sz * kspan + cz * (kspan - 1))
+          api.make_sector(sx, sy, sz, klod)
+          if (api.fine_refused) kRefused += api.fine_refused()
+          curSec = sk
+        }
+      }
       const sampleMat = (x, z) => {
         if (!loaded(x, z)) return 0
         const t = surf(x, z) / 4
         if (!Number.isFinite(t)) return 0
         const sx = Math.floor(x / kspan), sy = Math.floor((t / ksize) / 64), sz = Math.floor(z / kspan)
-        const sk = `${sx},${sy},${sz}`
-        if (curSec !== sk) {
-          for (const [cx, cz] of [[0, 0], [1, 0], [0, 1], [1, 1]]) loaded(sx * kspan + cx * (kspan - 1), sz * kspan + cz * (kspan - 1))
-          api.make_sector(sx, sy, sz, klod)
-          curSec = sk
-        }
         const lx = Math.floor(x / ksize) - sx * 64, lz = Math.floor(z / ksize) - sz * 64
         const sub = Math.floor((((x / ksize) % 1) + 1) % 1 * 8) + 8 * Math.floor((((z / ksize) % 1) + 1) % 1 * 8)
+        ensureSec(sx, sy, sz)
         const below = Math.max(0, Math.min(64, Math.floor(t / ksize) + 3 - sy * 64))
-        const w = api.sector_top8(lx, lz, sub, below)
+        let w = api.sector_top8(lx, lz, sub, below)
+        // If pavement sits flush with the sector's floor boundary (all concrete ends at sy - 1's ceiling), check sy - 1.
+        if (!w) {
+          ensureSec(sx, sy - 1, sz)
+          w = api.sector_top8(lx, lz, sub, 64)
+        }
         return w ? (w & 15) : 0
       }
       for (const [a, b, len] of diag) {
@@ -412,10 +420,10 @@ if (only.has('e')) {
         }
       }
       const kShare = kStations ? kOff / kStations : 1
-      const kFail = (!box && kStations < 50) || kShare > BOUND.coarseKerbOff
+      const kFail = (!box && kStations < 50) || kShare > BOUND.coarseKerbOff || kRefused > 0
       failed ||= kFail
-      ;(report.levels[klod] ??= {}).kerbs = { stations: kStations, off: kOff, share: kShare, maxOffCm: maxOff * 10 }
-      console.log(`(e) level ${klod} diagonal kerbs: ${kStations} stations, ${kOff} off by >${(maxOff * 10).toFixed(0)} cm (${(kShare * 100).toFixed(1)}%, bound ${BOUND.coarseKerbOff * 100}%) ${kFail ? 'FAIL' : 'pass'}`)
+      ;(report.levels[klod] ??= {}).kerbs = { stations: kStations, off: kOff, share: kShare, maxOffCm: maxOff * 10, refused: kRefused }
+      console.log(`(e) level ${klod} diagonal kerbs: ${kStations} stations, ${kOff} off by >${(maxOff * 10).toFixed(0)} cm (${(kShare * 100).toFixed(1)}%, bound ${BOUND.coarseKerbOff * 100}%; ${kRefused} fine-refused) ${kFail ? 'FAIL' : 'pass'}`)
     }
   }
 }
