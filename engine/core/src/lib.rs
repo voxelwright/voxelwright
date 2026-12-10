@@ -6388,7 +6388,7 @@ mod tests {
         // Blast
         words.extend([0, 210, 16, 335, 6, 0]);
         // Boxes (> 512 boxes including partial clearing boxes + filling boxes in the same coarse cell to verify lod > 0 parity)
-        let mut box_items: Vec<[i32; 8]> = Vec::new();
+        let mut box_items: Vec<[i32; 7]> = Vec::new();
         // Two 30%-ish clearing boxes in the same lod=2/3 coarse cell [200..208, 8..16, 328..336], separated by > 512 dummy boxes!
         box_items.push([200, 203, 8, 16, 328, 336, 0]);
         for bi in 0..550i32 {
