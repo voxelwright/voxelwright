@@ -188,15 +188,23 @@ export function upscaleJitterNdc(
   return [(2 * jx) / w, (-2 * jy) / h]
 }
 
+/** Max pixel-jitter magnitude (render-resolution pixels) treated as unjittered for 1:1 demodulation. */
+const UNJITTERED_TOLERANCE_PX = 1e-4
+
 export interface NativeDemodParams {
   readonly depthHistory: boolean
   readonly hasSurfAux: boolean
   readonly hasVis: boolean
   readonly mode: UpscaleMode
+  /** Active rendered width in pixels. */
   readonly renderW: number
+  /** Active rendered height in pixels. */
   readonly renderH: number
+  /** Target output width in pixels. */
   readonly outW: number
+  /** Target output height in pixels. */
   readonly outH: number
+  /** Frame pixel jitter `[jx, jy]` in render-resolution pixels (`[-0.5, 0.5]`, not NDC jitter). */
   readonly jitter: readonly [number, number]
   readonly disableDemod?: boolean
 }
@@ -208,10 +216,11 @@ export interface NativeDemodParams {
  * frame's single-sample `surfaceAuxTex[px]` gated on `isMarchedDepth(depth[px], vis1[px])`.
  * When camera jitter is active (every live TSR frame), albedo and depth boundaries shift across
  * Halton phases and bypass temporal anti-aliasing completely, causing intense frame-to-frame
- * edge dithering on checkered floors and brick mortar. Only unjittered 1:1 resolves demodulate.
+ * edge dithering on checkered floors and brick mortar. Only unjittered 1:1 resolves
+ * (`|jitter| <= UNJITTERED_TOLERANCE_PX` in render-resolution pixels) demodulate.
  */
 export function usesNativeDemod(opts: NativeDemodParams): boolean {
   if (!opts.depthHistory || !opts.hasSurfAux || !opts.hasVis || opts.mode !== 'tsr') return false
   if (opts.renderW !== opts.outW || opts.renderH !== opts.outH || opts.disableDemod) return false
-  return Math.abs(opts.jitter[0]) <= 1e-4 && Math.abs(opts.jitter[1]) <= 1e-4
+  return Math.abs(opts.jitter[0]) <= UNJITTERED_TOLERANCE_PX && Math.abs(opts.jitter[1]) <= UNJITTERED_TOLERANCE_PX
 }
