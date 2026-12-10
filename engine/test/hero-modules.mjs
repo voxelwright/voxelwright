@@ -276,7 +276,7 @@ test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules an
   assert.deepEqual(near[0].paintTint, [1, 0, 0, 1])
   assert.equal(near[0].worldMat[12], 100)
   planes.push([1, 0, 0, -3])
-  assert.deepEqual(at([100, 10, 400]).map((i) => i.skin.id), ['engine'], 'a cleave opens the bay')
+  assert.deepEqual(at([100, 10, 400]).map((i) => i.skin.id), ['dash', 'engine'], 'a cleave opens the bay and the cabin')
   assert.deepEqual(at([100, 10, 400])[0].planes, [[1, 0, 0, -3]], 'cleave planes follow the parent')
   planes.length = 0
   piece.hero.partMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.HOOD)) >>> 0
@@ -1599,5 +1599,8 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   const seatless = cabinFill(exterior, [{ ...cabin, indices: Uint16Array.from(keep), triangles: keep.length / 3 }], { eye, seats })
   assert.ok(seatless.share >= 0.8, `without seats the shell still reads lined: ${JSON.stringify(seatless)}`)
   assert.equal(cabinFillHolds(seatless).ok, false, `but no seats fail: ${JSON.stringify(seatless)}`)
-  assert.equal(buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats }), null, 'no cabin look, no cabin')
+  const fallback = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
+  assert.ok(fallback && fallback.sub.slot === 'cockpit', 'unknown id falls back to the saloon cabin look')
+  const none = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats, look: null })
+  assert.equal(none === null, true, 'no cabin look, no cabin')
 })

@@ -111,7 +111,8 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
   const look = (from, to) => {
     const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]], len = Math.hypot(...d), dir = d.map((x) => x / len)
     let stage = 0, last = null
-    for (let s = Math.max(0, len - 3 * perMetre); s < len + 4 * perMetre; s += 0.35) {
+    // From the camera, so all of the car before the pane can stand in the way (a long bonnet runs over 3 m).
+    for (let s = 0; s < len + 4 * perMetre; s += 0.35) {
       const x = from[0] + dir[0] * s, y = from[1] + dir[1] * s, z = from[2] + dir[2] * s
       const c = at(x, y, z)
       last = [x, y, z]
@@ -179,8 +180,8 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
   return { share: counted ? +(filled / counted).toFixed(3) : 0, seats: seatLines >= MIN_SEAT_LINES ? +(seen / seatLines).toFixed(3) : null, seatLines, worst: Number.isFinite(worst) ? worst : 0, belt: +belt.toFixed(2), lines: counted, views }
 }
 
-/** The seat nearest the eye across the car: the driver's. */
-const driverOf = (seats, eye) => seats.reduce((a, b) => (Math.abs(b[2] - eye[2]) < Math.abs(a[2] - eye[2]) ? b : a))
+/** The seat nearest the eye along and across the car: the driver's (a rear seat can sit nearer it across). */
+const driverOf = (seats, eye) => seats.reduce((a, b) => (Math.hypot(b[0] - eye[0], b[2] - eye[2]) < Math.hypot(a[0] - eye[0], a[2] - eye[2]) ? b : a))
 
 /** Whether a `cabinFill` result passes, and a sentence on why not. */
 export function cabinFillHolds(fill) {
@@ -198,7 +199,10 @@ export function cabinFillHolds(fill) {
  */
 export function hollowWhere(fill, hollowAt, perMetre = 40) {
   if (!fill?.views?.length) return 'no views'
-  const worst = fill.views.reduce((a, b) => (b.share < a.share ? b : a))
+  // The worst of the views the gate counts (40 lines or more), as `cabinFill` takes `worst`.
+  const counted = fill.views.filter((v) => v.share !== null && v.filled + v.hollow >= MIN_LINES)
+  if (!counted.length) return 'no view has enough sight lines to judge'
+  const worst = counted.reduce((a, b) => (b.share < a.share ? b : a))
   const spots = new Map()
   for (const h of hollowAt) {
     if (h.view !== worst.angle) continue

@@ -361,7 +361,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside = null, e
   // Every hero gets its fitted cabin (#1214), since #1188 no voxel cabin is drawn behind the glass; beside a modular
   // cockpit pack (its own dash, wheel and front seats) only the liner: floor, cowl, door cards, rear bench or deck.
   const liner = Boolean(moduleBake?.heroSubMeshes.some((s) => s.slot === 'cockpit'))
-  const interior = buildHeroInterior(vehicleId, { mesh: exterior, size: baked.size, eye: resolvedEye, seats: resolvedSeats, liner })
+  const interior = buildHeroInterior(vehicleId, { mesh: exterior, size: baked.size, eye: resolvedEye, seats: resolvedSeats, liner, look: (heroVehicle(vehicleId)?.cabin ?? resolvedCutSpec.cabin)?.look })
   const heroSubMeshes = [...(moduleBake?.heroSubMeshes ?? []), ...(interior ? [interior.sub] : [])]
   // A hero's cabin spec is its entry's (sf/hero-vehicles.mjs); another asset's comes with the cut spec it was given.
   const cabinSpec = heroVehicle(vehicleId)?.cabin ?? resolvedCutSpec.cabin
@@ -424,6 +424,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside = null, e
   const cabinHeld = cabinFillHolds(cabinThroughGlass)
   if (process.env.VW_CABIN_DUMP) {
     const dir = process.env.VW_CABIN_DUMP
+    mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, `${vehicleId}-hero.hms`), heroBytes)
     heroSubMeshes.filter((s) => s.slot === 'cockpit').forEach((s, i) => writeFileSync(join(dir, `${vehicleId}-cockpit${i}.hms`), s.bytes))
     writeFileSync(join(dir, `${vehicleId}-cabin.json`), JSON.stringify({ eye: resolvedEye, seats: resolvedSeats, size: baked.size, fill: cabinThroughGlass, hollowAt }))

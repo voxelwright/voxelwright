@@ -23,7 +23,9 @@ import { palette } from '../page/palette.ts'
 /** Metres every vertex keeps inside the shell's cabin air (a cell and a half of 2.5 cm). */
 export const CLEAR = 0.035
 /** The dash and cowl sit closer: a 3.5 cm nook under the windscreen's foot shows the bare shell (#1214, the Polygon). */
-export const COWL_CLEAR = 0.01
+export const COWL_CLEAR = 0.012
+/** The dash's top skin 6 mm nearer the shell than the dash, so where both are laid on the cowl they do not fight. */
+export const COWL_TOP_CLEAR = 0.006
 const TRIM_MATTE = 2
 const ATLAS = 128, CELL = 16 // 8 x 8 colour cells of 16 texels
 const SLOTS = ['seat', 'bolster', 'base', 'dash', 'dashTop', 'lower', 'card', 'cap', 'floor', 'rim', 'hub']
@@ -72,7 +74,9 @@ function box(c, s, slot, { tilt = 0, steps = 3, top = null, clear = CLEAR } = {}
   const P = V.map(([x, y, z]) => {
     const lx = x * s[0], ly = y * s[1], lz = z * s[2]
     let px = c[0] + lx * ct - ly * st, py = c[1] + lx * st + ly * ct
-    if (top && y > 0) py = top(px)
+    // With `top`, the box runs from its foot up to the line: every row keeps its share of the height (snapping only
+    // the upper rows flattens their strips into zero-area triangles), and a line under the foot leaves it 5 mm tall.
+    if (top) { const foot = c[1] - s[1] / 2; py = foot + (y + 0.5) * Math.max(0.005, top(px) - foot) }
     return [px, py, c[2] + lz]
   })
   return { P, T, slot, clear }
@@ -118,12 +122,13 @@ function cabinAir(kinds, [W, H, D]) {
  * bake's fine cells, `labels` each triangle's layer; `size` the bake's fine box.
  */
 export function lookOfMesh(mesh, size) {
+  // One empty fine cell round every side, so the outside air reaches all of the skin and the box stays centred.
   const [W, H, D] = size.map((v) => Math.ceil(v) + 2)
-  const grid = { W, H, D, lo: [0, 0, 0], cells: new Uint8Array(W * H * D) }
+  const grid = { W, H, D, lo: [-1, -1, -1], cells: new Uint8Array(W * H * D) }
   rasterize(grid, { positions: mesh.positions, indices: mesh.indices, triangles: mesh.labels.length }, (t) => (mesh.labels[t] === 1 ? 2 : 1))
   const kinds = new Uint16Array(W * H * D)
   for (let i = 0; i < kinds.length; i++) if (grid.cells[i]) kinds[i] = grid.cells[i] === 2 ? GLASS : PLASTER | (14 << 8)
-  return { kinds, size: [W, H, D], per: 4, low: [0, 0, 0] }
+  return { kinds, size: [W, H, D], per: 4, low: [-0.25, -0.25, -0.25] }
 }
 
 /**
@@ -134,8 +139,7 @@ export function lookOfMesh(mesh, size) {
  * wheel, console and front seats (sf/hero-modules.mjs), only the rest: floor, a cowl to the windscreen, door cards, a
  * rear bench or deck.
  */
-export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false }) {
-  const look = CABINS[id]
+export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false, look = CABINS[id] ?? CABINS.saloon }) {
   if (!look || !eye || !seats?.length) return null
   const t0 = performance.now()
   const outside = lookOfMesh(mesh, size)
@@ -147,9 +151,11 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false })
   }
   /** Whether a point (metres) is the cabin's own air: an empty cell not reached from outside. */
   const within = (X, Y, Z) => { const i = cell(X, Y, Z); return i >= 0 && !OK[i] && !outsideAir[i] }
+  /** A quarter of a fine cell, in metres: the step every probe takes. */
+  const STEP_M = 0.25 / P / 10
   /** Metres from `from` along unit `dir` to the first point that is not cabin air (at most `max`). */
   const reach = (from, dir, max) => {
-    const step = 0.25 / P / 10
+    const step = STEP_M
     for (let t = 0; t < max; t += step) if (!within(from[0] + dir[0] * t, from[1] + dir[1] * t, from[2] + dir[2] * t)) return t
     return max
   }
@@ -157,7 +163,7 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false })
   const [ex, ey, ez] = eye.map((v) => v / 10)
   if (!within(ex, ey, ez)) throw new Error(`hero "${id}" eye is not inside its shell (the exterior mesh leaks, or the eye is outside it)`)
   const middle = (LO[2] + D / P / 2) / 10
-  const driver = seats.reduce((a, b) => (Math.abs(b[2] / 10 - ez) < Math.abs(a[2] / 10 - ez) ? b : a)).map((v) => v / 10)
+  const driver = seats.reduce((a, b) => (Math.hypot(b[0] / 10 - ex, b[2] / 10 - ez) < Math.hypot(a[0] / 10 - ex, a[2] / 10 - ez) ? b : a)).map((v) => v / 10)
   const before = driver[0] - ex, sy = driver[1]
   const fronts = seats.map((s) => s.map((v) => v / 10)).filter((s) => Math.abs(s[0] - driver[0]) < 0.3)
   const rears = seats.map((s) => s.map((v) => v / 10)).filter((s) => s[0] < driver[0] - 0.4)
@@ -197,7 +203,7 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false })
   const dashTop = (X) => X > foot[0] + 0.02 ? foot[1] + 0.12 : top0 + (foot[1] - 0.01 - top0) * Math.max(0, Math.min(1, (X - xf) / toFoot))
 
   // The floor under the driver's seat, the walls at the belt, the back wall.
-  const floorIn = sy - reach([ex - 0.25, sy, ez], [0, -1, 0], 0.6)
+  const floorIn = within(ex - 0.25, sy, ez) ? sy - reach([ex - 0.25, sy, ez], [0, -1, 0], 0.6) : sy - 0.25
   const floorY = Math.max(floorIn + 0.01, sy - 0.24)
   const wallY = Math.min(belt - 0.08, sy + 0.25)
   const halfLow = reach([ex - 0.2, wallY, middle], [0, 0, -1], 1.2), halfHigh = reach([ex - 0.2, wallY, middle], [0, 0, 1], 1.2)
@@ -216,12 +222,12 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false })
     const dashLen = Math.max(0.3, front - xf)
     parts.push(box([xf + dashLen / 2, (top0 + floorY + 0.08) / 2, middle], [dashLen, top0 - floorY - 0.08, width], 'dash', { steps: [4, 3, 6], top: dashTop, clear: COWL_CLEAR }))
     // The dash's top skin a shade apart, a thin slab along its top.
-    parts.push(box([xf + dashLen / 2, top0 - 0.01, middle], [dashLen + 0.01, 0.02, width], 'dashTop', { steps: [4, 1, 6], top: (X) => dashTop(X) + 0.006, clear: COWL_CLEAR }))
+    parts.push(box([xf + dashLen / 2, top0 - 0.01, middle], [dashLen + 0.01, 0.02, width], 'dashTop', { steps: [4, 1, 6], top: (X) => dashTop(X) + 0.006, clear: COWL_TOP_CLEAR }))
   } else {
     // A pack's dash can stop short of the windscreen (the Richter K3's at 3.19 m, its foot at 3.4 m): a cowl from the
     // dash station on to the foot, under the pack's own dash top where they overlap.
     const cowlLen = Math.max(0.3, front - xf)
-    parts.push(box([xf + cowlLen / 2, top0 - 0.01, middle], [cowlLen + 0.01, 0.02, width], 'dashTop', { steps: [4, 1, 6], top: (X) => dashTop(X) + 0.006, clear: COWL_CLEAR }))
+    parts.push(box([xf + cowlLen / 2, top0 - 0.01, middle], [cowlLen + 0.01, 0.02, width], 'dashTop', { steps: [4, 1, 6], top: (X) => dashTop(X) + 0.006, clear: COWL_TOP_CLEAR }))
   }
   // Door cards up behind the side glass's foot, each side from the windscreen's foot to the back wall; the clamp lays
   // their outer face on the skin, so they bend with it (fine steps along the car).
@@ -292,16 +298,22 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false })
       const d = [p[0] - from[0], p[1] - from[1], p[2] - from[2]], dist = Math.hypot(...d)
       if (dist < 1e-6) return p
       const dir = d.map((v) => v / dist), hit = reach(from, dir, dist + part.clear)
-      if (hit >= dist + part.clear) return p
+      // Back along the ray to `clear` short of the skin, then on back until the skin is `clear` away along every
+      // axis too: a ray that runs along a wall would leave the vertex on it.
+      let s = hit >= dist + part.clear ? dist : Math.max(0, hit - part.clear)
+      const at = (t) => from.map((c, k) => c + dir[k] * t)
+      const clearAround = (q) => [0, 1, 2].every((k) => [-1, 1].every((sign) => { const r = [...q]; r[k] += sign * part.clear; return within(...r) }))
+      while (s > 0 && !clearAround(at(s))) s = Math.max(0, s - STEP_M)
+      if (s >= dist) return p
       pulled++
-      const s = Math.max(0, hit - part.clear)
-      return from.map((c, k) => c + dir[k] * s)
+      return at(s)
     })
   }
 
   // Each face patch's vertices shared, with normals averaged over the patch (patches share no vertices, so edges stay
   // sharp), in the bake's fine cells.
-  const fine = (p) => p.map((x, k) => (x * 10 - LO[k]) * P)
+  // In the mesh's own fine cells (its origin at 0), not the padded look's.
+  const fine = (p) => p.map((x) => x * 10 * P)
   const verts = parts.reduce((n, part) => n + part.P.length, 0), tris = parts.reduce((n, part) => n + part.T.length, 0)
   const vertices = new Float32Array(verts * 8), tags = new Uint8Array(verts * 4), indices = new Uint16Array(tris * 3)
   let v = 0, at = 0

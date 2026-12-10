@@ -709,14 +709,14 @@ export const HERO_CABIN_SUB_DIST = HERO_LOD1_DIST
 export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visibility' | 'maxDistCells'>, lod: HeroSubMeshLod): boolean {
   switch (sub.visibility ?? 'always') {
     case 'engineBay': return lod.hoodOpen || lod.slicedOrWreck
-    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
+    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.slicedOrWreck || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
     case 'always':
     case 'wheel': return lod.cameraDistCells <= (sub.maxDistCells ?? Infinity)
   }
 }
 
 const HOOD_BIT = 1 << HERO_PART_ID.HOOD
-const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
+export const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
 
 function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
   const out = new Array<number>(16)
@@ -757,7 +757,7 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
     if (!computeHeroSubMeshVisible(sub, lod)) continue
     out.push({ ...parent, skin, live: undefined, partMask: HERO_ALL_PARTS,
       worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
-      ...(sub.visibility === 'cabin' ? { cabin: true } : {}) })
+      cabin: sub.visibility === 'cabin' })
   }
   return out
 }
