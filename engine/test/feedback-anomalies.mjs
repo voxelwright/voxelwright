@@ -390,6 +390,11 @@ console.log('4. street.ts recycles traffic car permanently blocked by swept livi
       if (!targetId) {
         const cand = snaps.find((c) => c.road === '100/1/2' && c.x > 580 && c.x < 780)
         if (cand) {
+          const tip = cand.x + cand.long / 2
+          check(!st.snapshot(tip, cand.z, 4).some((c) => c.id === cand.id) &&
+            st.snapshot(tip, cand.z, 4, 'extent').some((c) => c.id === cand.id) &&
+            !st.snapshot(tip + cand.wide, cand.z, 4, 'extent').some((c) => c.id === cand.id),
+            'recovery snapshots include a vehicle tip outside the center query')
           targetId = cand.id
           poses.set(b1, { at: [cand.x + 52, 41, cand.z + 12], front: [1, 0, 0], rot: [0, 0, 0, 1] })
           poses.set(b2, { at: [cand.x + 52, 41, cand.z - 12], front: [1, 0, 0], rot: [0, 0, 0, 1] })

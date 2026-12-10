@@ -94,6 +94,12 @@ if (process.argv.includes('--fresh-out')) {
     if (error.code !== 'EEXIST') throw error
     fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
   }
+  const created = lstatSync(out)
+  process.once('exit', (code) => {
+    if (code === 0) return
+    const remaining = lstatSync(out, { throwIfNoEntry: false })
+    if (remaining?.dev === created.dev && remaining.ino === created.ino) rmSync(out, { recursive: true, force: true })
+  })
 } else {
   rmSync(out, { recursive: true, force: true })
 }

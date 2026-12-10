@@ -229,7 +229,8 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
     hud: { notice: (message) => notes.push(message) },
     map: () => null, ensureMap: async () => { mapRequests++; return false },
     available: () => true, promptAllowed: () => false, outcomePending: () => false,
-    occupied: () => false, prepare: async () => () => {},
+    occupied: (_x, _y, z, _radius, ignore) => driving && Math.abs(z) < 5 && ignore !== vehicle,
+    prepare: async () => () => {},
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
   })
   try {
@@ -238,6 +239,7 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
     ok(elements.get('recovery-fade').classList.has('covered'))
     await arrived
     ok(pose.x > 0 && pose.x < 10)
+    if (driving) ok(Math.abs(pose.z) >= 0.5, 'the car left in the water still blocks the closest foot landing')
     equal(mapRequests, 0)
     equal(alive.riding, null)
     deepEqual(notes, ['Back on dry ground.'])

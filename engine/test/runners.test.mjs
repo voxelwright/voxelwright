@@ -126,6 +126,22 @@ test('SF runners preserve existing directories when building to --dist', () => {
   }
 })
 
+test('a failed SF build can retry the same fresh output directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-retry-dist-'))
+  try {
+    const dist = join(dir, 'output')
+    const missing = join(dir, 'missing-street-manifest.json')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = runNode('sf/build.mjs', ['--out', dist, '--fresh-out', '--street-manifest', missing])
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
+      assert.equal(existsSync(dist), false)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --changed, and picks changed soaks', () => {
   for (const args of [['--only', 'bogus'], ['--only', 'sf-drive,bogus'], ['--only=bogus'], ['--only']]) {
     const r = runNode('test/sf-suite.mjs', args)

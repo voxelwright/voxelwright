@@ -764,8 +764,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
           if (at && Math.abs(at[1] - y) < thing.size[1] + 20 &&
             Math.hypot(at[0] - x, at[2] - z) < radius + Math.hypot(thing.size[0], thing.size[2]) / 2) return true
         }
-        return streetKept?.streetLife?.snapshot(x, z, radius + 65).some((c) =>
-          !c.living && Math.abs(c.y - y) < 20 && Math.hypot(c.x - x, c.z - z) < radius + Math.hypot(c.long, c.wide) / 2) ?? false
+        return streetKept?.streetLife?.snapshot(x, z, radius, 'extent').some((c) =>
+          !c.living && Math.abs(c.y - y) < 20) ?? false
       },
       async prepare(x, z, radius) {
         if (!STREAM) return () => {}

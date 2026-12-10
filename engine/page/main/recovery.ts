@@ -125,10 +125,10 @@ export function createRecovery(o: RecoveryOptions) {
       height: Math.ceil(car.size[1] + 10),
       rise: 5,
     } : ON_FOOT_LANDING
-    const ground: RecoveryGround = {
+    const groundFor = (moving: Thing | null): RecoveryGround => ({
       loaded, ground: core.ground_at, feet: core.feet_at, under: core.world_under, kind: core.world_kind,
       occupied(x, y, z, radius, height) {
-        if (o.occupied(x, y, z, radius, car)) return true
+        if (o.occupied(x, y, z, radius, moving)) return true
         const width = radius * 2 + 1
         // Stay within the solver's byte limit even for long vehicles.
         const slab = Math.max(1, Math.floor(262144 / (width * width)))
@@ -145,20 +145,22 @@ export function createRecovery(o: RecoveryOptions) {
         }
         return false
       },
-    }
+    })
+    const ground = groundFor(car)
+    const footGround = car ? groundFor(null) : ground
     const token = Symbol(reason)
     active = token
     prompt.hidden = true
     releaseInput = controls.push({ name: 'recovery', solid: true, every: true, key: () => true, use: () => true, move: () => true })
     scrim.classList.add('covered')
     const current = () => active === token && o.available()
-    const searchThere = async (center: Column, nearest = center, footprint = body) => {
-      const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + footprint.radius
+    const searchThere = async (center: Column, nearest = center) => {
+      const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + body.radius
       if (!loaded(x, z, r)) {
         // The landing probe only needs its search disc. Loading the full view while black delays the move unnecessarily.
         await need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500)
       }
-      return current() ? findLanding(ground, center, nearest, footprint, BAY_ON) : null
+      return current() ? findLanding(ground, center, nearest, body, BAY_ON) : null
     }
     const retryFacility = () => {
       if (reason !== 'busted' && reason !== 'wasted') return false
@@ -206,7 +208,7 @@ export function createRecovery(o: RecoveryOptions) {
         land ??= findLanding(ground, from, from, body, BAY_ON, min)
         // A narrow bank may fit a person even when the car cannot land there.
         if (!land && reason === 'shore' && car) {
-          land = findLanding(ground, from, from, ON_FOOT_LANDING, BAY_ON)
+          land = findLanding(footGround, from, from, ON_FOOT_LANDING, BAY_ON)
           if (land) keepCar = false
         }
         if (!land && reason === 'shore') {
@@ -216,7 +218,7 @@ export function createRecovery(o: RecoveryOptions) {
             land = await searchThere(shore, from)
             // A seawall or pier may have room to stand but no room to park the vehicle.
             if (!land && car && current()) {
-              land = findLanding(ground, shore, from, ON_FOOT_LANDING, BAY_ON)
+              land = findLanding(footGround, shore, from, ON_FOOT_LANDING, BAY_ON)
               if (land) keepCar = false
             }
           }
@@ -255,7 +257,8 @@ export function createRecovery(o: RecoveryOptions) {
           return
         }
         // Traffic or a world edit can enter the footprint while the mover stages its terrain.
-        confirmed = landingAt(ground, x, z, footprint, BAY_ON, choice.level)
+        const moving = choice.keepCar && car?.alive && alive.riding === car
+        confirmed = landingAt(moving ? ground : footGround, x, z, footprint, BAY_ON, choice.level)
         if (confirmed) break
         releaseGround()
         releaseGround = null
