@@ -15,13 +15,14 @@
 //   - Foliage (W-01 medH=107 medS=0.63..0.75 medL=60..65; C-02 medH=105 medS=0.64 medL=88;
 //     C-03 medH=80..101 medS=0.48..0.56 medL=63..75): saturated natural leaf greens (medS >= 0.45,
 //     medH in [75, 118], hill medL <= 135, fog medL <= 120) — rejecting pale pastel mint, muddy olive, and neon green.
-//   - Far Bay water under the bridge spans, just below the horizon (calm far water beside each plate's bridge:
-//     W-01 medS=0.51 meanDiff=12.5; DR-03 medS=0.43 meanDiff=7.7; C-02 medS=0.33 meanDiff=15.4): pales toward the
-//     horizon (medS <= 0.52) with low ripple contrast (mean neighbour luma step <= 16). PR #1254's p2c3-v15 frame
-//     (medS 0.57, step 19.3) fails both.
-//   - Distant hillside (Angel Island at ~6 km in hill-day-car; W-01's distant hills meanDiff=10.7..10.8,
-//     p90Diff=25.5..30.8): broad smooth sunlit and shaded areas, not per-voxel shadow flecks (mean neighbour luma
-//     step <= 13, p90 <= 32). baseline-main (16.5 / 46) and p2c3-v15 (18.1 / 39.5) fail.
+//   - Far Bay water under the bridge spans, just below the far shore (plates resampled to 3384 px capture width:
+//     W-01 medS=0.48 step=8.6; DR-03 medS=0.16 step=8.1; C-02 medS=0.30 step=9.7): pales toward the horizon
+//     (medS <= 0.50) with low ripple contrast (mean neighbour luma step <= 12). PR #1254's p2c3-v15 frame
+//     (medS 0.57, step 19.4) fails both.
+//   - Distant hillside (Angel Island at ~6 km in hill-day-car; plates resampled to 3384 px capture width:
+//     W-01 distant hills step=6.4, p90=16.0; DR-03 distant hills step=4.2, p90=9.7): broad smooth sunlit and
+//     shaded areas, not per-voxel shadow flecks (mean neighbour luma step <= 10, p90 <= 24). baseline-main
+//     (18.2 / 49.1) and p2c3-v15 (18.7 / 38.9) fail.
 import { readFileSync } from 'node:fs'
 import { decodePng } from './sf-towers.mjs'
 import { encodePngRgba } from './style-c-anchors.mjs'
@@ -42,10 +43,10 @@ export const BOUNDS = Object.freeze({
   waterHueMax: 225,
   waterHueShareMin: 0.85,
   farBaySeamMax: 14,
-  farWaterSatMax: 0.52,
-  farWaterStepMax: 16,
-  farHillStepMax: 13,
-  farHillStepP90Max: 32,
+  farWaterSatMax: 0.50,
+  farWaterStepMax: 12,
+  farHillStepMax: 10,
+  farHillStepP90Max: 24,
   hillTreeSatMin: 0.45,
   hillTreeLumaMax: 135,
   treeHueMin: 75,
@@ -119,24 +120,26 @@ export function measurePier(pngBuf) {
   }
   roofLumas.sort((a, b) => a - b)
 
-  // Mid-Bay water under the Bay Bridge (x 2-44%, y 43.8-52%, strictly below far shore), plus row-median luma step check for horizon seams.
+  // Mid-Bay water under the Bay Bridge (x 2-44%, y 45.6-52%, strictly below the far-water horizon band), plus row-median luma step check across y 43.8-52% for horizon seams.
   const midSats = [], midLumas = []
   let midSatN = 0, midHueOk = 0
   const rowMedLuma = []
-  const my0 = Math.floor(h * 0.438), my1 = Math.floor(h * 0.52)
+  const sy0 = Math.floor(h * 0.438), my0 = Math.floor(h * 0.456), my1 = Math.floor(h * 0.52)
   const mx0 = Math.floor(w * 0.02), mx1 = Math.floor(w * 0.44)
-  for (let y = my0; y < my1; y++) {
+  for (let y = sy0; y < my1; y++) {
     const rowL = []
     for (let x = mx0; x < mx1; x++) {
       const o = (y * w + x) * ch, r = data[o], g = data[o + 1], b = data[o + 2]
       const [hue, sat] = rgb2hsv(r, g, b)
       const lum = luma(r, g, b)
-      midSats.push(sat)
-      midLumas.push(lum)
       rowL.push(lum)
-      if (sat >= 0.20) {
-        midSatN++
-        if (hue >= BOUNDS.waterHueMin && hue <= BOUNDS.waterHueMax) midHueOk++
+      if (y >= my0) {
+        midSats.push(sat)
+        midLumas.push(lum)
+        if (sat >= 0.20) {
+          midSatN++
+          if (hue >= BOUNDS.waterHueMin && hue <= BOUNDS.waterHueMax) midHueOk++
+        }
       }
     }
     rowL.sort((a, b) => a - b)
@@ -172,8 +175,8 @@ export function measurePier(pngBuf) {
   nearSats.sort((a, b) => a - b)
   nearLumas.sort((a, b) => a - b)
 
-  // Far Bay water under the left and centre bridge spans, the band just below the horizon (x 2-47%, y 43.2-46.2%).
-  const far = neighbourSteps(img, 0.02, 0.432, 0.47, 0.462)
+  // Far Bay water under the left and centre bridge spans, strictly below the far shore and footings (x 5-46%, y 43.6-45.6%).
+  const far = neighbourSteps(img, 0.05, 0.436, 0.46, 0.456)
 
   return {
     farWaterSat: far.sat,
@@ -246,9 +249,9 @@ export function judgeHillTree(m) {
   return fails
 }
 
-// Angel Island hillside body above the car roof in hill-day-car (x 48.8-54.1%, y 35.8-37.4%, inside the island).
+// Angel Island hillside body above the car roof in hill-day-car (x 48.6-52.4%, y 35.8-37.4%, strictly inside the island with 0% sky).
 export function measureFarHill(pngBuf) {
-  const s = neighbourSteps(decodePng(pngBuf), 0.488, 0.358, 0.541, 0.374)
+  const s = neighbourSteps(decodePng(pngBuf), 0.486, 0.358, 0.524, 0.374)
   return { step: s.mean, stepP90: s.p90, samples: s.samples }
 }
 
@@ -285,8 +288,8 @@ function runSelfCheck() {
     return encodePngRgba(w, h, rgba)
   }
   const goodPier = fill((fx, fy, x, y) => {
-    if (fy >= 0.43 && fy < 0.47 && fx < 0.48) return [96, 150, 184] // calm far water paling under the bridge
-    if (fy >= 0.43 && fy < 0.52 && fx >= 0.02 && fx < 0.44) {
+    if (fy >= 0.43 && fy < 0.456 && fx < 0.48) return [96, 150, 184] // calm far water paling under the bridge
+    if (fy >= 0.456 && fy < 0.52 && fx >= 0.02 && fx < 0.44) {
       return (x + y) % 4 === 0 ? [138, 192, 224] : [88, 145, 182]
     }
     if (fy >= 0.56 && fy < 0.86 && fx >= 0.56 && fx < 0.92) {

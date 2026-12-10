@@ -1628,7 +1628,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (farHillW > 0.0) { n = normalize(mix(n, hillFoldN, farHillW)); }
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
-  if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0) {
+  if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0 && farHillW < 0.999) {
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
@@ -1671,27 +1671,30 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var ambientAo = vec3f(1.0);
   var specAo = 1.0;
   var aoScalar = 1.0;
-  if (USE_GTAO) {
-    if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
-      let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-      let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
-      aoScalar = ao;
-      ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
-      specAo = mix(ao, 1.0, 0.25);
+  if (farHillW < 0.999) {
+    if (USE_GTAO) {
+      if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
+        let linZ = max(hit.t * dot(rd, g.forward), NEAR);
+        let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        aoScalar = ao;
+        ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
+        specAo = mix(ao, 1.0, 0.25);
+      }
+    } else {
+      if (!FAST_SHADE && shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
+        let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
+        directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
+      }
+      aoScalar = select(directOpen, bwAo, bwSmooth);
+      ambientAo = vec3f(aoScalar);
+      specAo = aoScalar;
     }
-  } else {
-    if (!FAST_SHADE && shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
-      let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
-      directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
+    if (farHillW > 0.0) {
+      // Screen-space AO at ~6 km reads coarse voxel steps as speckle; distant Style C hillsides keep only macro shade.
+      ambientAo = mix(ambientAo, vec3f(1.0), farHillW);
+      specAo = mix(specAo, 1.0, farHillW);
+      aoScalar = mix(aoScalar, 1.0, farHillW);
     }
-    aoScalar = select(directOpen, bwAo, bwSmooth);
-    ambientAo = vec3f(aoScalar);
-    specAo = aoScalar;
-  }
-  if (farHillW > 0.0) {
-    // Screen-space AO at ~6 km reads coarse voxel steps as speckle; distant Style C hillsides keep only macro shade.
-    ambientAo = mix(ambientAo, vec3f(1.0), farHillW);
-    specAo = mix(specAo, 1.0, farHillW);
   }
   // Subtle GTAO-driven crevice grime on porous masonry/pavement joints (#601).
   var grimeRough = 0.0;
@@ -2424,7 +2427,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           own = mix(own, styledOwn, waterDay);
           mirror = mix(mirror, clamp(0.22 + 0.34 * fresnel, 0.22, 0.54), waterDay);
         }
-        ask = (isWater && hit.t < select(6000.0, 10000.0, waterStyle > 0.001))
+        ask = (isWater && hit.t < select(6000.0, 14500.0, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
           || (!isWater && (mirror > 0.0 || isRoughSpec) && across >= 2.0);
       }
@@ -2479,9 +2482,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let reflCol = air(litReflect(p, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
               let styleWater = waterStyle > 0.001;
-              let distEnd = select(5600.0, 9500.0, styleWater);
-              let hitEnd = select(7200.0, 8800.0, styleWater);
-              let waterFade = (1.0 - smoothstep(select(1800.0, 2400.0, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(2400.0, hitEnd, farHit.t));
+              let distEnd = select(5600.0, 13500.0, styleWater);
+              let hitEnd = select(7200.0, 12000.0, styleWater);
+              let waterFade = (1.0 - smoothstep(select(1800.0, 3500.0, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, 3500.0, styleWater), hitEnd, farHit.t));
               seen = mix(skySeen, reflCol, waterFade);
             } else {
               seen = reflCol;
@@ -2493,7 +2496,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isWater || wp.localWet > 0.01) {
           // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
-          let waveMod = select(1.0, 0.71 + 0.58 * smoothstep(-0.28, 0.28, waterCrest), isWater && waterDay > 0.001);
+          let waveMod = select(1.0, 0.68 + 0.64 * smoothstep(-0.38, 0.40, waterCrest), isWater && waterDay > 0.001);
           add = mix(own, seen * waveMod, mirror);
           if (isWater && waterDay > 0.001) {
             // Style C (#1159): reflections of piers, wharves and bridge footings read darker and stronger, weighted by how
@@ -2501,10 +2504,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let lumW = vec3f(0.2126, 0.7152, 0.0722);
             let openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
-            let nearRefl = 1.0 - smoothstep(2400.0, 9000.0, hit.t);
-            add = mix(add, seen * waveMod, occluded * 0.5 * nearRefl * waterDay);
-            // Gentle horizon paling (applied after aerial perspective below): far water loses saturation (C-02/DR-03).
-            waterPaleW = max(waterPaleW, smoothstep(2000.0, 24000.0, hit.t) * waterDay * dot(keep, vec3f(0.3333)));
+            let nearRefl = 1.0 - smoothstep(3200.0, 12500.0, hit.t);
+            add = mix(add, seen * waveMod * 0.78, occluded * 0.68 * nearRefl * waterDay);
+            // Gentle horizon paling (applied after aerial perspective below): ramps across under-bridge distance & grazing angles (C-02/DR-03).
+            let farDistW = smoothstep(1600.0, 7500.0, hit.t);
+            let horizonGrazW = smoothstep(0.065, 0.012, max(-rd.y, 0.0)) * smoothstep(1000.0, 2600.0, hit.t);
+            waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.85) * waterDay * dot(keep, vec3f(0.3333)));
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
@@ -2536,11 +2541,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let sunDirXZ = normalize(g.sun.xz + vec2f(0.0001, 0.0));
             let viewDirXZ = normalize(rd.xz + vec2f(0.0001, 0.0));
             let sunLane = 0.28 + 0.72 * smoothstep(-0.18, 0.42, dot(viewDirXZ, sunDirXZ));
-            let crestMask = smoothstep(0.10, 0.42, waterCrest);
-            let ribbonGlint = waterSpark * waterSpark * crestMask;
-            let sunGlint = ribbonGlint * 1.45 * smoothstep(0.42, 0.88, ndhW) * sunLane * clearDay * distFadeW;
-            let directSpec = pow(ndhW, 72.0) * 1.65 * (0.25 + 1.15 * waterSpark) * crestMask * clearDay * distFadeW;
-            add += g.lightSun.rgb * vec3f(1.0, 0.98, 0.94) * min(sunGlint + directSpec, 1.95);
+            let crestMask = smoothstep(0.02, 0.34, waterCrest);
+            let facetGlint = smoothstep(0.42, 0.86, ndhW) * waterSpark;
+            let sunGlint = facetGlint * 2.6 * (0.45 + 0.55 * crestMask) * sunLane * clearDay * distFadeW;
+            let directSpec = pow(ndhW, 42.0) * 2.2 * (0.15 + 1.65 * waterSpark) * (0.35 + 0.65 * crestMask) * clearDay * distFadeW;
+            add += g.lightSun.rgb * vec3f(1.0, 0.98, 0.94) * min(sunGlint + directSpec, 2.35);
           }
         }
         if (!hasPane && ((glass && mirror > 0.55 && lamp < 0.25) || (!glass && wp.puddle > 0.45 && mirror > 0.45))) {
@@ -2622,7 +2627,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (waterPaleW > 0.0) {
         let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
-        col = mix(col, mix(vec3f(paleL), col, 0.5) * 1.05, waterPaleW * 0.7);
+        let mistTarget = mix(vec3f(paleL), col, 0.38) * 1.07 + vec3f(0.010, 0.016, 0.022);
+        col = mix(col, mistTarget, waterPaleW * 0.54);
       }
     }
   }
