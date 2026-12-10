@@ -145,7 +145,7 @@ node test/sf-intro-chase.mjs --dist <a folder sf/build.mjs wrote> --shots   # ?i
 node test/paired.mjs --b 'bricks=1'   # what a change costs the march, A and B measured turn about
 node test/look.mjs --out file.png --at 0,40,0 --look 20,-8   # one picture with given settings
 node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 9 fixed SF anchor cameras, patch metrics, run-to-run spread (--query, --only, --plates, --self-check)
-node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --fog <fog-dawn.png>  # Style C pier roof, Bay water & foliage detector (--self-check)
+node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # Style C pier roof, Bay water, far water, distant hillside & foliage detector (--self-check)
 node test/read.mjs                # the device reports the server kept
 node playtest.mjs --scenarios all # automated GTA-style playtest into the local inbox
 node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)

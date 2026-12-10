@@ -38,7 +38,7 @@ import type { Living, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask, Combat } from '../mover.ts'
-import { createWeaponAnimTracker, type Person } from '../people.ts'
+import { createWeaponAnimTracker, weaponAnimFamilyOf, type Person } from '../people.ts'
 import type { Me } from '../person.ts'
 import type { Piece } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
@@ -794,21 +794,35 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const syncWeapon = (dt: number, v: View, rate: number) => {
     const act = combat?.action(dt * rate) ?? null
     const f = me.feet
-    if (!f || !me.on || me.view === 'head' || !!f.frame || !!alive.riding || !weaponPoseFn) {
+    if (!f || !me.on || !!f.frame || !!alive.riding || !weaponPoseFn) {
       weaponEquipTool = null
       weaponHeldFor = 0
       weaponAnimTracker.reset()
       me.weapon = null
       return
     }
+    if (me.view === 'head' || me.scoped) {
+      weaponEquipTool = act?.tool ?? null
+      // A change of camera is not a new equip: the tracker keeps up, or leaving the sights would draw the gun again.
+      weaponAnimTracker.step({
+        tool: weaponEquipTool,
+        fireAge: act?.tool && act.lastFireTool === act.tool ? act.lastFireAge : Infinity,
+        ads: true,
+        dt: dt * rate,
+        hasSkinnedPlayer: Boolean(deps.hasSkinnedPlayer?.()),
+      })
+      me.weapon = act?.tool ? { strafe: true } : null
+      return
+    }
     const curTool: ToolName | null = act?.tool ?? null
     const fireAge = curTool && act && act.lastFireTool === curTool ? act.lastFireAge : Infinity
     const ads = Boolean(lastShooterTelemetry.ads || (act?.zoomStage && act.zoomStage > 0))
+    const readyAim = Boolean(ads || (curTool && weaponAnimFamilyOf(curTool) !== 'other' && !act?.reloading))
     const hasSkinned = Boolean(deps.hasSkinnedPlayer?.())
     const tracked = weaponAnimTracker.step({
       tool: curTool,
       fireAge,
-      ads,
+      ads: readyAim,
       dt: dt * rate,
       hasSkinnedPlayer: hasSkinned,
     })
@@ -1058,6 +1072,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (!active) {
       manualZoomStage = 0
       adsZoom = false
+      me.scoped = false
       me.weaponSpeed = null
       const targetFactor = 1
       let zoomBlend = getShooterZoomBlend()
@@ -1099,12 +1114,15 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
-    if (hasScope || ext?.reloading) adsZoom = false
-    const zoomStage: ZoomStage = hasScope
+    // Knocked down, nobody aims: the zoom and the optic end with the first-person view.
+    const downed = (me.figure?.down ?? 0) > 0.1
+    if (hasScope || ext?.reloading || downed) adsZoom = false
+    const zoomStage: ZoomStage = hasScope && !downed
       ? (ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage)
       : 0
     const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (adsZoom ? ADS_ZOOM_FACTOR : 1)
     const ads = hasScope ? zoomStage > 0 : adsZoom
+    me.scoped = Boolean(ads && me.on && !alive.riding && !me.feet?.frame)
     let zoomBlend = getShooterZoomBlend()
     zoomBlend = reduce ? zoomFactor : zoomBlend + (zoomFactor - zoomBlend) * (1 - Math.exp(-dt / 0.035))
     if (Math.abs(zoomBlend - zoomFactor) < 1e-3) zoomBlend = zoomFactor

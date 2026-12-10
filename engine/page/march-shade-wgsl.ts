@@ -738,7 +738,7 @@ fn evalClusteredLightsGoboGGX(
 }
 `
 
-// Shared Style C Bay water normal, crest height, and footprint-filtered sparkle ribbon helper (#1159).
+// Shared Style C Bay water normal, crest height, and footprint-filtered sparkle helper (#1159).
 // Interpolated into both march-shade.ts (shading + inline reflections) and march-trace.ts (split reflections)
 // so both paths trace the exact same perturbed water surface.
 export const STYLE_C_WATER_NORMAL_WGSL = /* wgsl */ `
@@ -748,34 +748,78 @@ struct StyleCWaterSurface {
   spark: f32,
 }
 
+// Analytic value + gradient of the anchor-wrapped 2D value noise (one 4-corner hash instead of 3 finite-diff taps).
+fn styleCNoiseGrad(p: vec2f) -> vec3f {
+  let i0 = vec2i(floor(p)) & vec2i(2047);
+  let i1 = (i0 + vec2i(1)) & vec2i(2047);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let du = 6.0 * f * (1.0 - f);
+  let a = hash2i(i0);
+  let b = hash2i(vec2i(i1.x, i0.y));
+  let c = hash2i(vec2i(i0.x, i1.y));
+  let d = hash2i(i1);
+  let val = mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  let gx = mix(b - a, d - c, u.y) * du.x;
+  let gy = mix(c - a, d - b, u.x) * du.y;
+  return vec3f(val, gx, gy);
+}
+
 fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
-  // Style C (#1159): anisotropic horizontal wave ribbons (4:1 aspect using exact integer multiples of CPU
-  // f64-wrapped anchor phases so every ripple & crest highlight is seamless across 64-cell anchor hops).
+  // Style C (#1159): fine-scale cross-rotated broadband chop spectrum (0.19 m to 1.5 m across 6 integer-rotated
+  // mod-2048-preserving analytic noise octaves on CPU f64-wrapped anchor lattices). Stays strictly in crisp fine
+  // chop (zero 10-30 m coarse lanes/blotches, zero 4:1 parallel ribbons, zero sine-wave dot grids) while keeping
+  // gentle fine surface variation visible in distant Bay openings (pier-day under bridge and skyline-day).
   let pxSpan = max(dist, 1.0) * g.pixel;
-  let distCalm = mix(0.28, 1.0, 1.0 - smoothstep(2600.0, 14000.0, dist));
-  let midF = (1.0 - smoothstep(10.0, 56.0, pxSpan)) * distCalm;
-  let fineF = 1.0 - smoothstep(1.2, 8.5, pxSpan);
+  // Calm far water smoothly from near chop down to ~7-9 gentle ripples under the bridge without flattening to a solid strip.
+  let distCalm = mix(0.18, 1.0, 1.0 - smoothstep(1800.0, 4800.0, dist));
+  let midF = (1.0 - smoothstep(10.0, 52.0, pxSpan)) * distCalm;
+  let chopF = (1.0 - smoothstep(3.0, 14.0, pxSpan)) * distCalm;
+  let fineF = 1.0 - smoothstep(1.0, 6.5, pxSpan);
+  let microF = 1.0 - smoothstep(0.45, 2.8, pxSpan);
+
   let q0 = p.xz * 0.047 + shadeExtra.patDeep0.zw;
   let q1 = p.xz * 0.11 + shadeExtra.patWater0.xy;
-  let q2 = p.xz * 0.37 + shadeExtra.patWater1.xy;
-  // Long horizontal ripple bands (stretched 4:1 along Z relative to X) with calm gaps between crests.
-  let bandA = noise2(vec2f(q1.x * 3.0 + q0.y, q1.y)) - 0.5;
-  let bandB = noise2(vec2f(q0.x * 4.0, q0.y + q1.x)) - 0.5;
-  let bandC = noise2(vec2f(q2.x * 2.0, q2.y)) - 0.5;
-  let bandD = noise2(vec2f(q1.x * 2.0, q1.y * 2.0 + q0.x)) - 0.5;
-  let gradXZ = vec2f(bandA * 0.55 + bandB * 0.45, bandA * 0.18 + bandB * 0.16) * (0.18 * midF)
-    + vec2f(bandC * 0.14 + bandD * 0.10, bandC * 0.06 + bandD * 0.05) * fineF;
-  // Apply the pixel-footprint filter before nonlinear ribbon thresholding so far water carries no subpixel aliasing.
-  let bandAF = bandA * midF;
-  let bandBF = bandB * midF;
-  let bandCF = bandC * fineF;
-  let bandDF = bandD * fineF;
-  let ribbonA = smoothstep(0.14, 0.46, bandAF * 0.65 + bandCF * 0.55);
-  let ribbonB = smoothstep(0.10, 0.44, bandBF * 0.60 + bandDF * 0.50);
+  let q2 = p.xz * 0.19 + shadeExtra.patDeep2.zw;
+  let q3 = p.xz * 0.37 + shadeExtra.patWater1.xy;
+
+  // Six cross-rotated fine octaves (1.51 m, 0.95 m, 0.95 m cross-angled, 0.41 m, 0.37 m, 0.19 m) with gentle domain warp.
+  let n0 = styleCNoiseGrad(vec2f(q0.x + q0.y, q0.x - q0.y) + vec2f(1.3, 4.7));
+  let n1 = styleCNoiseGrad(vec2f(q0.x * 2.0 + q0.y, -q0.x + q0.y * 2.0) + vec2f(6.1, 2.3) + n0.yz * (0.28 * midF));
+  let n2 = styleCNoiseGrad(vec2f(q0.x - q0.y * 2.0, q0.x * 2.0 + q0.y) + vec2f(3.7, 8.2) + n1.yz * (0.26 * chopF));
+  let n3 = styleCNoiseGrad(vec2f(q1.x * 2.0 - q1.y, q1.x + q1.y * 2.0) + vec2f(5.4, 1.9) + n2.yz * (0.24 * fineF));
+  let n4 = styleCNoiseGrad(vec2f(q2.x + q2.y, q2.x - q2.y) + vec2f(2.9, 7.1) + n3.yz * (0.20 * fineF));
+  let n5 = styleCNoiseGrad(vec2f(q3.x + q3.y, q3.x - q3.y) + vec2f(4.2, 6.5));
+
+  // Un-rotate each octave's analytic gradient back to world xz (exact transpose M^T).
+  let g0 = vec2f(n0.y + n0.z, n0.y - n0.z) * (0.075 * midF);
+  let g1 = vec2f(2.0 * n1.y - n1.z, n1.y + 2.0 * n1.z) * (0.048 * midF);
+  let g2 = vec2f(n2.y + 2.0 * n2.z, -2.0 * n2.y + n2.z) * (0.046 * chopF);
+  let g3 = vec2f(2.0 * n3.y + n3.z, -n3.y + 2.0 * n3.z) * (0.040 * fineF);
+  let g4 = vec2f(n4.y + n4.z, n4.y - n4.z) * (0.045 * microF);
+  let grad = g0 + g1 + g2 + g3 + g4;
+
+  // Crisp fine crest field across near, mid, and far Bay without any macro lane/stripe scaling.
+  let v0 = (n0.x - 0.5) * midF;
+  let v1 = (n1.x - 0.5) * midF;
+  let v2 = (n2.x - 0.5) * chopF;
+  let v3 = (n3.x - 0.5) * fineF;
+  let v4 = (n4.x - 0.5) * fineF;
+  let crestRaw = v0 * 0.76 + v1 * 0.72 + v2 * 0.68 + v3 * 0.62 + v4 * 0.45;
+
+  // Tight, crisp, separated irregular sparkles on sunlit fine ripple peaks (filtered per octave before thresholding).
+  let nearSlope = length(g2 + g3 + g4);
+  let pMidSpark = mix(0.5, n2.x, chopF) * 0.45 + mix(0.5, n3.x, fineF) * 0.55;
+  let pNearSpark = mix(0.5, n4.x, fineF) * 0.50 + mix(0.5, n5.x, microF) * 0.50;
+  let glintMid = smoothstep(0.58, 0.75, pMidSpark) * chopF;
+  let glintNear = smoothstep(0.57, 0.74, pNearSpark) * fineF;
+  let crestTip = smoothstep(0.05, 0.34, v1 * 0.45 + v2 * 0.60 + v3 * 0.70 + v4 * 0.60);
+  let sparkRaw = max(glintNear, glintMid * 0.85) * (0.35 + 0.65 * smoothstep(0.03, 0.16, nearSlope)) * (0.25 + 0.75 * crestTip);
+
   var out: StyleCWaterSurface;
-  out.normal = normalize(baseN + vec3f(gradXZ.x, 0.0, gradXZ.y));
-  out.crest = clamp((bandAF * 0.62 + bandBF * 0.48) + (bandCF * 0.44 + bandDF * 0.28), -1.0, 1.0);
-  out.spark = max(ribbonA * (0.45 + 0.55 * fineF), ribbonB * 0.72 * max(midF, fineF));
+  out.normal = normalize(baseN + vec3f(-grad.x, 0.0, -grad.y));
+  out.crest = clamp(crestRaw * 1.15, -1.0, 1.0);
+  out.spark = smoothstep(0.16, 0.56, sparkRaw);
   return out;
 }
 `

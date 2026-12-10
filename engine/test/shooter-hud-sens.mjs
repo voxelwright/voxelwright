@@ -256,17 +256,26 @@ try {
     `sensitivity & zoom ratio persisted across reload (${JSON.stringify(reloadedSens)})`,
   )
 
-  // Verify `'foot'` default vs `'shooter'` HUD mode + 4-pip dynamic crosshair + counter-strafe snap
+  // Verify `'foot'` default unarmed hides reticle vs `'shooter'` HUD mode + 4-pip dynamic crosshair + counter-strafe snap (#1269)
   await page.evaluate(() => window.__tick())
   const footState = await page.evaluate(() => ({
     hudMode: window.__hud.hudMode,
     shooterHud: document.documentElement.classList.contains('shooter-hud'),
+    unarmed: document.documentElement.classList.contains('unarmed'),
+    aimVis: getComputedStyle(document.getElementById('aim')).visibility,
+    reticle: window.__hud.shooterState.reticle,
     ammoVisible: getComputedStyle(document.querySelector('[data-panel="ammo-vitals"]')).display !== 'none',
     pipDisplay: getComputedStyle(document.querySelector('#aim .pip.t')).display,
   }))
   check(
-    footState.hudMode === 'foot' && !footState.shooterHud && !footState.ammoVisible && footState.pipDisplay === 'none',
-    `non-shooter tool keeps 'foot' mode with 5px dot reticle (${JSON.stringify(footState)})`,
+    footState.hudMode === 'foot' &&
+      !footState.shooterHud &&
+      footState.unarmed &&
+      footState.aimVis === 'hidden' &&
+      footState.reticle === 'none' &&
+      !footState.ammoVisible &&
+      footState.pipDisplay === 'none',
+    `unarmed foot hides reticle while keeping foot mode (${JSON.stringify(footState)})`,
   )
 
   const shooterChecks = await page.evaluate(() => {
@@ -413,9 +422,35 @@ try {
     `circular reload ring starts as a dot around #aim, fills to a full circle, and disappears when ready (${JSON.stringify(reloadChecks)})`,
   )
 
-  // Verify AWP 2-stage scope hides hipfire #aim & shows scope reticle + zoom badge
+  // Verify regular ADS optic bezel vs AWP 2-stage sniper scope vignette (#1270)
   const scopeChecks = await page.evaluate(() => {
     const h = window.__hud
+    h.setShooter({
+      weaponName: 'AK47',
+      active: true,
+      spreadRad: 0.002,
+      moveSpeed: 0,
+      accurateThreshold: 15.5,
+      accurate: true,
+      recoilPitchDeg: 0,
+      recoilYawDeg: 0,
+      mag: 18,
+      magSize: 30,
+      reserve: 90,
+      reloading: false,
+      hasScope: false,
+      zoomStage: 0,
+      zoomFactor: 1.5,
+      ads: true,
+      fovDeg: 50,
+    })
+    const optic = {
+      adsOptic: document.documentElement.classList.contains('ads-optic'),
+      scoped: document.documentElement.classList.contains('scoped'),
+      opticVis: getComputedStyle(document.querySelector('[data-panel="optic-scope"]')).display,
+      awpVis: getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display,
+      aimVis: getComputedStyle(document.getElementById('aim')).visibility,
+    }
     const awpBase = {
       weaponName: 'AWP',
       active: true,
@@ -434,7 +469,9 @@ try {
     h.setShooter({ ...awpBase, zoomStage: 1, zoomFactor: 2.2, fovDeg: 35.3 })
     const s1 = {
       scoped: document.documentElement.classList.contains('scoped'),
+      adsOptic: document.documentElement.classList.contains('ads-optic'),
       scopeVis: getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display,
+      opticVis: getComputedStyle(document.querySelector('[data-panel="optic-scope"]')).display,
       aimVis: getComputedStyle(document.getElementById('aim')).visibility,
       zoomText: document.querySelector('[data-panel="awp-scope"] .scope-zoom').textContent,
       reticle: h.shooterState.reticle,
@@ -444,18 +481,25 @@ try {
     h.setShooter({ ...awpBase, zoomStage: 0, zoomFactor: 1, fovDeg: 70 })
     const s0Scoped = document.documentElement.classList.contains('scoped')
     const s0AimVis = getComputedStyle(document.getElementById('aim')).visibility
-    return { s1, s2ZoomText, s0Scoped, s0AimVis }
+    return { optic, s1, s2ZoomText, s0Scoped, s0AimVis }
   })
   check(
-    scopeChecks.s1.scoped &&
+    scopeChecks.optic.adsOptic &&
+      !scopeChecks.optic.scoped &&
+      scopeChecks.optic.opticVis === 'block' &&
+      scopeChecks.optic.awpVis === 'none' &&
+      scopeChecks.optic.aimVis === 'hidden' &&
+      scopeChecks.s1.scoped &&
+      !scopeChecks.s1.adsOptic &&
       scopeChecks.s1.scopeVis === 'block' &&
+      scopeChecks.s1.opticVis === 'none' &&
       scopeChecks.s1.aimVis === 'hidden' &&
       scopeChecks.s1.zoomText === '2.2×' &&
       scopeChecks.s1.reticle === 'scope' &&
       scopeChecks.s2ZoomText === '4.5×' &&
       !scopeChecks.s0Scoped &&
       scopeChecks.s0AimVis === 'visible',
-    `AWP 2-stage scope renders reticle + 2.2×/4.5× badge and hides hipfire #aim (${JSON.stringify(scopeChecks)})`,
+    `regular optic ADS bezel vs AWP 2-stage sniper vignette both work distinctly (#1270) (${JSON.stringify(scopeChecks)})`,
   )
 
   // Verify opt-in hitmarkers: silent when off (default), flashes hit & distinct headshot when enabled
