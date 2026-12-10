@@ -98,21 +98,14 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
-// Add hand-written car, KEPT.car, delivery Prius & Turbo Hatch, and open vehicles (kart, scooter, moped).
+// Add hand-written car, KEPT.car, and open vehicles (kart, delivery scooter).
 {
   const c = makeCar([0, 0, 0])
   enclosedVehicles.push({ id: 'living:car', size: c.size, front: c.motor.front, seats: c.seats, eye: c.eye, parts: [{ kinds: c.fine[0].cells, size: c.fine[0].size, per: c.fine[0].per, low: c.fine[0].low }] })
   const kc = KEPT.car(0)
   enclosedVehicles.push({ id: 'kept:car', size: kc.size, front: kc.motor.front, seats: kc.seats, eye: kc.eye, parts: [{ kinds: kc.fine[0].cells, size: kc.fine[0].size, per: kc.fine[0].per, low: kc.fine[0].low }] })
-  const up = { paint: 'crimson', wheel: 'stock', lighting: 'none', spoiler: false, fragileShock: 0 }
-  for (const did of ['prius', 'turbo-hatch']) {
-    const dv = buildDeliveryVehicle(did, up)
-    enclosedVehicles.push({ id: `delivery:${did}`, size: dv.size, front: dv.motor.front, seats: dv.seats, eye: dv.eye, parts: [{ kinds: dv.fine[0].cells, size: dv.fine[0].size, per: dv.fine[0].per, low: dv.fine[0].low }] })
-  }
-  for (const did of ['scooter', 'moped']) {
-    const dv = buildDeliveryVehicle(did, up)
-    openVehicles.push({ id: `delivery:${did}`, size: dv.size, front: dv.motor.front, seats: dv.seats, eye: dv.eye, parts: [{ kinds: dv.fine[0].cells, size: dv.fine[0].size, per: dv.fine[0].per, low: dv.fine[0].low }] })
-  }
+  const dv = buildDeliveryVehicle('scooter', { lighting: 'stock', cargoRack: 0, pizzaWarmer: 0, liquidMount: 0, fragileShock: 0 })
+  openVehicles.push({ id: 'delivery:scooter', size: dv.size, front: dv.motor.front, seats: dv.seats, eye: dv.eye, parts: [{ kinds: dv.fine[0].cells, size: dv.fine[0].size, per: dv.fine[0].per, low: dv.fine[0].low }] })
   const kk = KEPT.kart(2)
   openVehicles.push({ id: 'kept:kart', size: kk.size, front: kk.motor.front, seats: kk.seats, eye: kk.eye, parts: [{ kinds: kk.fine[0].cells, size: kk.fine[0].size, per: kk.fine[0].per, low: kk.fine[0].low }] })
 }

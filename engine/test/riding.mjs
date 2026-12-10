@@ -8,11 +8,25 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildDeliveryVehicle, defaultUpgrades } from '../page/delivery-vehicles.ts'
+import { buildDeliveryScooter, defaultUpgrades } from '../page/delivery-vehicles.ts'
 import { link } from '../page/link.ts'
 import * as live from '../page/living.ts'
 import * as wheels from '../page/wheels.ts'
 import { serve } from './kit.mjs'
+
+/** A 4-wheel AWD test car with rear axle at x=9.2 and front axle at x=35.0 (built from living.ts `car`). */
+function makeAwdCar(low) {
+  const base = live.car(low)
+  const [, , bd] = base.size
+  const foot = (x, z, front) => ({ at: [x, 3.1, z], reach: 5.8, steers: front, drives: true })
+  return {
+    ...base,
+    motor: {
+      ...base.motor,
+      feet: [foot(9.2, 1, false), foot(9.2, bd - 1, false), foot(35.0, 1, true), foot(35.0, bd - 1, true)],
+    },
+  }
+}
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -74,14 +88,14 @@ const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
 const road = 15.6, x0 = 760, z0 = 4074, low = (y = road * M) => [x0, y, z0]
 
 // 1. Two-wheelers: their whole sculpted look, and no car wheels drawn on them; a four-wheeled car still is carved.
-console.log('1. the scooter and the moped keep their look and their own wheels')
-for (const id of ['scooter', 'moped', 'prius']) {
+console.log('1. the scooter keeps its look and its own wheels; a four-wheel car is carved')
+for (const id of ['scooter', 'car']) {
   const h = harness()
-  const making = { ...buildDeliveryVehicle(id, defaultUpgrades()), low: low() }
+  const making = id === 'car' ? makeAwdCar(low()) : { ...buildDeliveryScooter(defaultUpgrades()), low: low() }
   await h.spawn(making, making.size.map((s) => s / 2), [x0 + 10, road * M + 6, z0 + 5])
   const kept = h.looks.length ? filled(h.looks[0]) : -1, had = filled(making.fine[0].cells)
   const car = typeof wheels.rollsOnCarWheels === 'function' && wheels.rollsOnCarWheels(making.motor, making.controls)
-  if (id === 'prius') check(car && kept > 0 && kept < had, `the Prius is drawn with 3D wheels in carved wells (${had} -> ${kept} cells)`)
+  if (id === 'car') check(car && kept > 0 && kept < had, `the four-wheel car is drawn with 3D wheels in carved wells (${had} -> ${kept} cells)`)
   else check(!car && kept === had, `the ${id} keeps all ${had} cells of its look (drawn: ${kept}) and gets no car wheels (${car})`)
 }
 
@@ -99,9 +113,10 @@ console.log('2. the 64-wheel budget goes to the ridden car first, then the neare
 
 // 3 and 4. The rider sits where the seat is with the body's middle of mass where the core put it; getting off.
 console.log('3, 4. on the seat, and off beside it')
-for (const id of ['scooter', 'moped']) {
+{
+  const id = 'scooter'
   const h = harness()
-  const making = { ...buildDeliveryVehicle(id, defaultUpgrades()), low: low() }
+  const making = { ...buildDeliveryScooter(defaultUpgrades()), low: low() }
   // The core's middle of mass is low and forward of the box's middle (the judge measured -22 cm and +13.6 cm on the scooter).
   const com = [making.size[0] / 2 + 1.4, making.size[1] / 2 - 2.2, making.size[2] / 2 - 0.2]
   const at = [x0 + com[0], road * M + com[1] + 0.5, z0 + com[2]]
@@ -118,7 +133,7 @@ for (const id of ['scooter', 'moped']) {
 {
   // A car whose front is along z (front 2): it is set down past half its width, and on the side away from a wall.
   const h = harness({ walls: (x) => x >= x0 - 25 && x < x0 - 5 })
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const making = makeAwdCar(low())
   const motor = { ...making.motor, front: 2, feet: making.motor.feet.map((f) => ({ ...f, at: [f.at[2], f.at[1], f.at[0]] })) }
   const size = [making.size[2], making.size[1], making.size[0]]
   const turned = { ...making, motor, size, fine: undefined, cells: new Int32Array(size[0] * size[1] * size[2]) }
@@ -167,7 +182,7 @@ console.log('7. core-reported wheel steering angle')
     } },
   }, 'rgba8unorm', {})
   const h = harness()
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const making = makeAwdCar(low())
   const thing = await h.spawn(making, making.size.map((s) => s / 2), [x0 + 22, road * M + 7, z0 + 9])
   // Simulate LIVE telemetry from core reporting steer_rad = 0.21 rad at top speed (vs steerInput = 1.0).
   h.alive.heard(said(0), {
@@ -301,7 +316,7 @@ console.log('7. core-reported wheel steering angle')
 console.log('9. wrecked notice when ridden vehicle breaks')
 {
   const h = harness()
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), name: 'beige SUV', low: low() }
+  const making = { ...makeAwdCar(low()), name: 'beige SUV' }
   const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
   const suv = await h.spawn(making, com, at)
   const bystander = await h.spawn({ ...making, name: 'parked saloon' }, com, [at[0] + 100, at[1], at[2]])
@@ -327,7 +342,7 @@ console.log('9. wrecked notice when ridden vehicle breaks')
 console.log('9b. a race keeps the driven car')
 {
   const h = harness()
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), name: 'racer', low: low() }
+  const making = { ...makeAwdCar(low()), name: 'racer' }
   const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
   const car = await h.spawn(making, com, at)
   const other = await h.spawn({ ...making, name: 'spare' }, com, [at[0] + 100, at[1], at[2]])
@@ -367,7 +382,7 @@ for (const [answer, stays, words] of [['full', false, /Someone else is driving/]
   const asked = []
   const world = answer === null ? null : { ride: (ref, on) => { asked.push([ref, on]); return Promise.resolve(answer) }, drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
   const h = harness({ world })
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const making = makeAwdCar(low())
   const thing = await h.spawn(making, making.size.map((v) => v / 2), [x0 + 10, road * M + 6, z0 + 5])
   thing.ref ??= 'kart-1'
   if (world) world.on = true

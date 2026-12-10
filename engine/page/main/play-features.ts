@@ -318,6 +318,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       sound: () => deps.getEars()?.voice ?? null,
       hour: () => deps.getHour() ?? 12,
       onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
+      vehicleModelOf: (thing) => {
+        const k = carKindOf(thing)
+        return k.from === 'other' ? null : k.model
+      },
+      summonScooter: async () => {
+        const thing = await carSummon.summon({ model: 'scooter', color: 'Red' })
+        if (thing) carKinds.set(thing, { from: 'summon', model: 'scooter', color: 'Red' })
+        return thing
+      },
     })
     delivery = del
     phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))

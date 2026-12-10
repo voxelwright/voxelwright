@@ -4,6 +4,7 @@
 //
 //   node test/save.mjs
 import { ASIDE_KEY, PREFS, SAVE_KEY, SAVE_VERSION, openSave, parseSave } from '../page/save.ts'
+import { STARTING_MONEY, createWallet } from '../page/money.ts'
 import { MOVED, forgetPlace, introAddress, remember, replayIntro } from '../page/remember.ts'
 import { LOADERS, loadSavedLoader, saveLoader } from '../page/loaders/choice.ts'
 import { readFileSync } from 'node:fs'
@@ -313,9 +314,42 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   check(pageReads(b) === null && loadSavedLoader(t.save) === 'podium', 'with nothing chosen the loader reads nothing and the settings show the podium')
   saveLoader('fog', t.save); t.save.clear('loader'); t.save.flush()
   check(pageReads(b) === null, 'a cleared choice is read as none')
-  b.refuse = true
-  const t2 = b.tab()
+  const b2 = browser()
+  b2.refuse = true
+  const t2 = b2.tab()
   check(saveLoader('postcards', t2.save) === false, 'a browser that will not keep it says so (the settings then name the address)')
+}
+
+// ── Unified player money balance (#1087, page/save.ts `money` record & page/money.ts `createWallet`).
+{
+  const b = browser(), t1 = b.tab(), t2 = b.tab()
+  const w1 = createWallet(t1.save), w2 = createWallet(t2.save)
+  check(w1.balance === STARTING_MONEY && !b.map.has(SAVE_KEY), 'a fresh wallet starts at STARTING_MONEY and writes nothing until used')
+  check(w1.credit(42.5) === STARTING_MONEY + 42.5 && w1.earned === 42.5, 'crediting adds to balance and lifetime earned')
+  check(w1.debit(15.25) && w1.balance === STARTING_MONEY + 27.25 && w1.spent === 15.25, 'debiting deducts from balance and records spend')
+  check(!w1.debit(99999) && w1.balance === STARTING_MONEY + 27.25, 'insufficient funds debit fails without altering balance')
+  check(!w1.debit(-5) && !w1.debit(NaN) && w1.credit(-10) === w1.balance && w1.credit(Infinity) === w1.balance, 'negative and non-finite amounts are rejected')
+  let sawCrossTab = null
+  const unsub = w2.subscribe((rec) => { sawCrossTab = rec.balance })
+  t1.save.flush()
+  check(stored(b).records.money.value.balance === STARTING_MONEY + 27.25, 'money record flushes cleanly into voxelwright.save')
+  check(sawCrossTab === STARTING_MONEY + 27.25 && w2.balance === STARTING_MONEY + 27.25, 'a second tab receives the updated balance live')
+  unsub(); w1.destroy(); w2.destroy()
+
+  // Legacy DoorSmash cash migrates once into `save.ts`'s unified `money` record.
+  const bLeg = browser()
+  bLeg.map.set(SAVE_KEY, JSON.stringify({ v: 1, records: { 'pref:vw.doorsmash.v1': { at: 5, value: JSON.stringify({ cash: 320.5, completed: 4 }) } } }))
+  const tLeg = bLeg.tab()
+  const wLeg = createWallet(tLeg.save)
+  tLeg.save.flush()
+  check(wLeg.balance === 320.5 && stored(bLeg).records.money.value.balance === 320.5, 'legacy vw.doorsmash.v1 cash migrates into the unified money record')
+  wLeg.destroy()
+
+  // Corrupt money record is rejected and quarantined aside.
+  const bBad = browser()
+  bBad.map.set(SAVE_KEY, JSON.stringify({ v: 1, records: { money: { at: 5, value: { balance: -10, earned: 0, spent: 0 } } } }))
+  const tBad = bBad.tab()
+  check(tBad.save.get('money') === null && JSON.parse(bBad.map.get(ASIDE_KEY)).some((a) => a.why === 'record money'), 'a negative money record is quarantined aside')
 }
 
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }

@@ -220,8 +220,8 @@ During page startup (`engine/page/main.ts`, `engine/page/march.ts`, `engine/page
 
 | File | Format | Read by |
 | --- | --- | --- |
-| `<out>/page/valet/*.json` | Drivable bodies with their paint roles, detailed looks and handling. `engine/sf/valet-fleet.mjs` takes the street models from the pinned fleet and the courier cars from their sculpts. | Valet loads the selected model on request, including in solo towns without street traffic. |
-| `<out>/page/valet/*.webp` | WebP portraits from a low front three-quarter camera. `node engine/sf/valet-portraits.mjs` renders each model and finish from its vehicle cells. | The phone’s Valet app loads the portrait for the current selection. |
+| `<out>/page/valet/*.json` | Drivable bodies with their paint roles, detailed looks and handling. `engine/sf/valet-fleet.mjs` takes the street models from the pinned fleet and includes the free Delivery Scooter (`scooter`). | Valet loads the selected model on request, including in solo towns without street traffic. |
+| `<out>/page/valet/*.webp` | WebP portraits from a low front three-quarter camera. `node engine/sf/valet-portraits.mjs` renders each model and finish from its vehicle cells (via ImageMagick or `ffmpeg`). | The phone’s Valet app loads the portrait for the current selection. |
 | `<out>/bay/marks.bin` | `int32` words: `MARK` (`0x4b52414d`), square count, segment count, each square as x0, z0, x1, z1, each segment as x0, z0, x1, z1, style | `bay.rs` `marks` and `page/marks.ts`: lane lines, crossings and rails |
 | `<out>/bay/marks-squares.bin` | The same with no segments | Every core, before it makes a sector |
 | `<out>/bay/junctions.bin` | `VJG1` junction graph folded from the release's street graphs (layout at the top of `engine/bay/junction_graph.py`) | `junction-graph.ts` `loadJunctionRouter` (read and measured in `junction-maker.ts`, a worker), asked for when a race starts: the routes of rivals and police ([macro routing](/macro-routing)) |
