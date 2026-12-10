@@ -94,6 +94,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
   - Car-flip HUD prompt appears reliably whenever the player's car flips.
   - Stuck-in-geometry detection displays a recovery key prompt; Pause/Menu includes an **"Unstuck"** button.
   - Clean pointer-lock Esc / re-entry without losing input or freezing.
+- **HUD scales with the screen (owner, December 9, 2026):** the desktop HUD (minimap, wanted stars, weapon and ammo, prompts) is sized from the screen's height, not in fixed pixels; at 1080p and above the minimap is roughly a seventh to a fifth of the screen's height, never "comically small". It reads from a couch on a **TV**. On very wide screens it can stay inside a 16:9 frame (a setting). Phones keep their own layouts.
 
 ---
 

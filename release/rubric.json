@@ -235,7 +235,8 @@
         { "id": "ux-kb-mouse", "text": "Keyboard + mouse controls, glyphs & pointer-lock recovery verified", "done": false },
         { "id": "ux-gamepad", "text": "Gamepad controls & glyphs verified (ROG Ally / controller)", "done": false },
         { "id": "ux-touch", "text": "Touch HUD & driving/on-foot controls verified on iPhone", "done": false },
-        { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false }
+        { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false },
+        { "id": "ux-hud-scale", "text": "Desktop HUD scales with screen height (minimap a seventh to a fifth of screen height at 1080p+, readable on a TV); ultrawide 16:9 frame option", "done": false }
       ],
       "signoffs": []
     },
