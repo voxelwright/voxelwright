@@ -2430,6 +2430,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let styledOwn = baseBody * waveSlope * litScale;
           own = mix(own, styledOwn, waterDay);
           mirror = mix(mirror, clamp(0.22 + 0.34 * fresnel, 0.22, 0.54), waterDay);
+          // Gentle horizon paling (applied after aerial perspective below): stays active even when mirrors are disabled (C-02/DR-03).
+          let farDistW = smoothstep(2400.0, 11000.0, hit.t);
+          let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
+          waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
         }
         ask = (isWater && hit.t < select(6000.0, 14500.0, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
@@ -2510,10 +2514,6 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
             let nearRefl = 1.0 - smoothstep(3200.0, 12500.0, hit.t);
             add = mix(add, seen * waveMod * 0.86, occluded * 0.36 * nearRefl * waterDay);
-            // Gentle horizon paling (applied after aerial perspective below): ramps softly across under-bridge distance (C-02/DR-03).
-            let farDistW = smoothstep(2400.0, 11000.0, hit.t);
-            let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
-            waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
