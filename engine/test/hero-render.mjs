@@ -175,6 +175,39 @@ const polygonWsMesh = (() => {
     ranges: Uint32Array.of(0, idx.length, 1, 0), indices: Uint16Array.from(idx), atlas,
   })
 })()
+// #1146 regression fixture: subdivided coarse-core (192x64x80 fine / 48x16x20 coarse 10 cm) painted body shell
+// used to verify sphere-carved and capsule-carved torn-metal rims, 3D collar thickness, and chassis backing on WebGPU.
+const carveCarMesh = (() => {
+  const v = [], t = [], idx = []
+  const addGrid = (pFn, nFn, nu, nv) => {
+    const base = v.length / 8
+    for (let j = 0; j <= nv; j++) {
+      for (let i = 0; i <= nu; i++) {
+        const u = i / nu, w = j / nv
+        const p = pFn(u, w), n = nFn(u, w), nl = Math.hypot(...n) || 1
+        v.push(p[0], p[1], p[2], n[0] / nl, n[1] / nl, n[2] / nl, u, w)
+        t.push(0, 0, 0, 0)
+      }
+    }
+    for (let j = 0; j < nv; j++) {
+      for (let i = 0; i < nu; i++) {
+        const a = base + j * (nu + 1) + i
+        const b = a + 1, c = a + (nu + 1) + 1, d = a + (nu + 1)
+        idx.push(a, d, c, a, c, b)
+      }
+    }
+  }
+  addGrid((u, w) => [12 + u * 168, 8 + w * 48, 8], () => [0, 0, -1], 24, 8)
+  addGrid((u, w) => [180 - u * 168, 8 + w * 48, 72], () => [0, 0, 1], 4, 2)
+  addGrid((u, w) => [12 + u * 168, 56, 8 + w * 64], () => [0, 1, 0], 8, 4)
+  addGrid((u, w) => [12 + u * 168, 8, 72 - w * 64], () => [0, -1, 0], 4, 2)
+  addGrid((u, w) => [180, 8 + w * 48, 8 + u * 64], () => [1, 0, 0], 4, 4)
+  addGrid((u, w) => [12, 8 + w * 48, 72 - u * 64], () => [-1, 0, 0], 4, 4)
+  return packHeroMesh({
+    vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, idx.length, 0, 0), indices: Uint16Array.from(idx), atlas,
+  })
+})()
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
 const realPath = process.argv.find(arg => arg.startsWith('--asset='))?.slice('--asset='.length)
 const realRecord = realPath ? JSON.parse(await readFile(realPath,'utf8')) : null
@@ -200,9 +233,10 @@ try {
   await page.route('**/hero-albedo.hms',route => route.fulfill({ body: Buffer.from(albedoMesh) }))
   await page.route('**/hero-lod1.hms',route => route.fulfill({ body: Buffer.from(lod1Mesh) }))
   await page.route('**/hero-polygon-ws.hms',route => route.fulfill({ body: Buffer.from(polygonWsMesh) }))
+  await page.route('**/hero-carve-car.hms',route => route.fulfill({ body: Buffer.from(carveCarMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, polygonWsDesc, albedoSrgb, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, polygonWsDesc, carveCarDesc, albedoSrgb, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
@@ -949,6 +983,131 @@ try {
       { intactCol: coarseIntactBack.col[0], detachedCol: coarseDetached.col[0], probe: coarseDetached.probe[0].hero })
     coarsePartsSkin.release()
 
+    // #1146 GPU visual/shader regression gate: sphere-carved and capsule-carved coarse-core mesh cars must render
+    // distance-driven torn-metal / charred rim shading (bright torn lip -> scorched dark collar -> feathered halo ->
+    // intact glossy clearcoat paint), non-paper-edge 3D CUT_CORE collar thickness, and underlying chassis backing
+    // (failing on pure-discard uncapped cutouts), while planar Cleave cuts continue to use crisp planes + makeCaps.
+    {
+      const { camera, viewProjection } = await import('/probe/gpu.ts')
+      const cRest = [192, 64, 80], cCoarse = [48, 16, 20]
+      const [cw, ch, cd] = cCoarse
+      const cAt = (x, y, z) => (y * cd + z) * cw + x
+      const cBase = new Uint16Array(cw * ch * cd)
+      for (let y = 2; y < 14; y++) for (let z = 2; z < 18; z++) for (let x = 3; x < 45; x++) cBase[cAt(x, y, z)] = 12
+      const cSkin = await gpu.loadSkin('coarse-nonplanar-carve', 1, {
+        descriptor: carveCarDesc,
+        baseline: { size: cCoarse, kinds: cBase, restSize: cRest, per: 4, origin: [0, 0, 0] },
+      })
+      const cSphere = cBase.slice()
+      for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+        if ((x + 0.5 - 24) ** 2 + (y + 0.5 - 8) ** 2 + (z + 0.5 - 2.2) ** 2 <= 3.6 ** 2) cSphere[cAt(x, y, z)] = 0
+      }
+      const cCapsule = cBase.slice()
+      for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+        const px = x + 0.5, py = y + 0.5, pz = z + 0.5
+        const abx = 24, aby = 6, abz = 0
+        const t = Math.max(0, Math.min(1, ((px - 12) * abx + (py - 5) * aby + (pz - 2.2) * abz) / (abx * abx + aby * aby + abz * abz)))
+        if (Math.hypot(px - (12 + abx * t), py - (5 + aby * t), pz - (2.2 + abz * t)) <= 2.4) cCapsule[cAt(x, y, z)] = 0
+      }
+      const W = 512, H = 288
+      const probeAtWorld = async (eye, target, instOpts, worldPts) => {
+        const cam = camera(eye, target, 42)
+        const vpC = viewProjection(cam, W / H, 1, 1000)
+        const proj = ([x, y, z]) => {
+          const cx = vpC[0]*x + vpC[4]*y + vpC[8]*z + vpC[12]
+          const cy = vpC[1]*x + vpC[5]*y + vpC[9]*z + vpC[13]
+          const cw0 = vpC[3]*x + vpC[7]*y + vpC[11]*z + vpC[15]
+          return [Math.max(0, Math.min(W - 1, Math.round((cx / cw0 * 0.5 + 0.5) * W))),
+            Math.max(0, Math.min(H - 1, Math.round((0.5 - cy / cw0 * 0.5) * H)))]
+        }
+        const pts = worldPts.map(proj)
+        const colTex = device.createTexture({ size: [W, H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const depTex = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        const scratchTex = device.createTexture({ size: [W, H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const depView = depTex.createView()
+        const fr = gpu.prepare(
+          { ...baseView, vp: vpC, eye, sun: [0.45, 0.72, -0.52, 1.4], sunColour: [1, 0.96, 0.9, 1], ambient: [0.32, 0.36, 0.44, 1.1], mirrored: false },
+          { width: W, height: H, format: 'rgba16float' },
+          { ndcJitter: [0, 0], prevVP: vpC, writeVelocity: false, main: true },
+          [pose(cSkin, { paintMaterialId: 1, paintTint: [0.76, 0.08, 0.08, 1], ...instOpts })],
+          'beauty',
+        )
+        const enc = device.createCommandEncoder()
+        let p = enc.beginRenderPass({ colorAttachments: [{ view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: bg }],
+          depthStencilAttachment: { view: depView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+        fr.recordOpaque(p); p.end()
+        const sc = query.prepare(pts, [W, H])
+        p = enc.beginRenderPass({ colorAttachments: [{ view: scratchTex.createView(), loadOp: 'clear', storeOp: 'store' }] })
+        fr.recordProbe(p, query, depView, sc); p.end()
+        query.copyForReadback(enc)
+        device.queue.submit([enc.finish()])
+        fr.submitted()
+        const samples = await query.readback(pts.length, [])
+        for (const t of [colTex, depTex, scratchTex]) t.destroy()
+        return { samples, drawn: { ...fr.drawn }, pts }
+      }
+      // Sphere crater (center coarse x=24, y=8, z=2.2, r=3.6 -> carved cells at y=8,z=2 span x=20..27 = rest x=80..112;
+      // surviving rim cell is x=19 = rest x=76..80):
+      // sample intact paint (x=52), outer feathered halo (x=77.6, d~0.60), deep charred collar (x=78.9, d~0.28),
+      // bright torn-steel lip / collar edge (x=79.9, d~0.02), and crater interior backing (x=96).
+      const sphFront = await probeAtWorld([96, 32, -85], [96, 32, 8],
+        { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } },
+        [[52, 32, 8], [77.6, 32, 8], [78.9, 32, 8], [79.9, 32, 8], [96, 32, 8]])
+      const [sIntact, sHalo, sChar, sLip, sCavity] = sphFront.samples
+      const lum = (a) => 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]
+      const neutralSteel = (a) => Math.max(a[0], a[1], a[2]) - Math.min(a[0], a[1], a[2]) < 0.12
+      // Oblique 3/4 view looking across the sphere crater edge to confirm 3D extruded CUT_CORE collar & chassis backing inside the opening.
+      const sphOblique = await probeAtWorld([42, 48, -90], [96, 32, 12],
+        { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } },
+        [[81.2, 32, 9.2], [96, 32, 14]])
+      expect('sphere-carved mesh car renders distance-driven torn-metal/charred rim, 3D collar thickness, and chassis backing (#1146)',
+        sphFront.drawn.carvedCalls >= 2
+        && sIntact.source === 'hero-solid' && sIntact.albedo[0] > 0.55 && sIntact.clearcoat.factor > 0.8
+        && sHalo.source === 'hero-solid' && sHalo.clearcoat.factor < sIntact.clearcoat.factor - 0.15 && sHalo.clearcoat.factor > sChar.clearcoat.factor + 0.15
+        && sChar.source === 'hero-solid' && lum(sChar.albedo) < lum(sIntact.albedo) * 0.65 && sChar.clearcoat.factor < 0.25 && sChar.roughness > sIntact.roughness + 0.15
+        && sLip.source === 'hero-solid' && neutralSteel(sLip.albedo) && sLip.clearcoat.factor < 0.15 && lum(sLip.albedo) > lum(sChar.albedo) * 1.4
+        && sCavity.source === 'hero-solid' && sCavity.hero?.layer === 7 && lum(sCavity.albedo) < 0.12
+        && sphOblique.samples.every((s) => s.source === 'hero-solid' && s.hero?.layer === 7),
+        { drawn: sphFront.drawn, intact: { a: sIntact.albedo, r: sIntact.roughness, c: sIntact.clearcoat.factor },
+          halo: { a: sHalo.albedo, r: sHalo.roughness, c: sHalo.clearcoat.factor },
+          char: { a: sChar.albedo, r: sChar.roughness, c: sChar.clearcoat.factor },
+          lip: { a: sLip.albedo, r: sLip.roughness, c: sLip.clearcoat.factor },
+          cavity: { src: sCavity.source, hero: sCavity.hero, a: sCavity.albedo },
+          oblique: sphOblique.samples.map((s) => ({ src: s.source, hero: s.hero, a: s.albedo })) })
+
+      // Capsule laser trench (diag from (12,5,2.2) to (36,11,2.2), r=2.4; at cell x=24 -> rest x=98, carved y=6..10 = rest 24..44, rim y=11 = rest 44..48):
+      // sample intact paint (x=28, y=50), torn steel lip (x=98, y=44.2), charred collar (x=98, y=45.2), outer halo (x=98, y=46.6), and trench backing (x=98, y=32).
+      const capView = await probeAtWorld([98, 32, -95], [98, 32, 8],
+        { live: { kinds: cCapsule, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 2 } },
+        [[28, 50, 8], [98, 44.2, 8], [98, 45.2, 8], [98, 46.6, 8], [98, 32, 8]])
+      const [kIntact, kLip, kChar, kHalo, kBack] = capView.samples
+      expect('capsule-carved mesh car renders torn-metal lip, charred rim gradient around trench, and solid CUT_CORE chassis backing (#1146)',
+        capView.drawn.carvedCalls >= 2
+        && kIntact.source === 'hero-solid' && kIntact.albedo[0] > 0.55 && kIntact.clearcoat.factor > 0.8
+        && kLip.source === 'hero-solid' && neutralSteel(kLip.albedo) && kLip.clearcoat.factor < 0.15
+        && kChar.source === 'hero-solid' && lum(kChar.albedo) < lum(kIntact.albedo) * 0.65 && kChar.clearcoat.factor < 0.35
+        && kHalo.source === 'hero-solid' && kHalo.clearcoat.factor > kChar.clearcoat.factor + 0.15 && kHalo.clearcoat.factor < kIntact.clearcoat.factor - 0.10
+        && kBack.source === 'hero-solid' && kBack.hero?.layer === 7 && lum(kBack.albedo) < 0.12,
+        { drawn: capView.drawn, intact: { a: kIntact.albedo, c: kIntact.clearcoat.factor },
+          lip: { a: kLip.albedo, r: kLip.roughness, c: kLip.clearcoat.factor },
+          char: { a: kChar.albedo, r: kChar.roughness, c: kChar.clearcoat.factor },
+          halo: { a: kHalo.albedo, r: kHalo.roughness, c: kHalo.clearcoat.factor },
+          back: { src: kBack.source, hero: kBack.hero, a: kBack.albedo } })
+
+      // Pure planar Cleave cut keeps crisp uncharred paint right next to the plane and bright sheared CUT_CORE cap.
+      const cPlaneOnly = cBase.slice()
+      for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < 14; x++) cPlaneOnly[cAt(x, y, z)] = 0
+      const plView = await probeAtWorld([96, 32, -85], [96, 32, 8],
+        { live: { kinds: cPlaneOnly, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 3 }, planes: [[1, 0, 0, -56]] },
+        [[58, 32, 8], [40, 32, 8]])
+      expect('pure planar Cleave cut stays crisp with uncharred paint beside the cut plane and zero false crater soot (#1146)',
+        plView.drawn.carvedCalls >= 2
+        && plView.samples[0].source === 'hero-solid' && plView.samples[0].albedo[0] > 0.55 && plView.samples[0].clearcoat.factor > 0.5
+        && plView.samples[1].source === 'none',
+        plView.samples.map((s) => ({ src: s.source, a: s.albedo, c: s.clearcoat?.factor })))
+      cSkin.release()
+    }
+
     // A 256 x 256 albedo-atlas cockpit sub-mesh: it samples its own block, stays drawn from the driver's seat
     // however far the pose's origin is (insideCabin beats maxDistCells), and a blast chars it like the shell.
     const albedoParent = await gpu.loadSkin('albedo-parent', 1, input)
@@ -1054,7 +1213,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), polygonWsDesc: descriptor(polygonWsMesh,'/hero-polygon-ws.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), polygonWsDesc: descriptor(polygonWsMesh,'/hero-polygon-ws.hms'), carveCarDesc: descriptor(carveCarMesh,'/hero-carve-car.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)

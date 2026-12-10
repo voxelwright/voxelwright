@@ -201,8 +201,88 @@ fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec
   sum += u.sunColour.rgb * (sunRet * 0.35);
   return tint * sum * (reflMask * 4.5);
 }
-// Coarse 10 cm carved occupancy texture (y-z-x stored as [w, d, h]; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141).
+// Coarse 10 cm carved occupancy texture (y-z-x stored as [w, d, h]; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141, #1146).
 @group(0) @binding(9) var occTex: texture_3d<u32>;
+fn litSampleOcc(cell: vec3i, dim: vec3i) -> u32 {
+  if (any(cell < vec3i(0)) || any(cell >= dim)) { return 0u; }
+  return textureLoad(occTex, cell.xzy, 0).r;
+}
+fn litOccRimAt(q: vec3f, cell: vec3i, occVal: u32, dim: vec3i) -> vec4f {
+  let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
+  let mask = occVal >> 2u;
+  if (mask != 0u) {
+    let dNX = select(2.0, f.x, (mask & 1u) != 0u);
+    let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
+    let dNY = select(2.0, f.y, (mask & 4u) != 0u);
+    let dPY = select(2.0, 1.0 - f.y, (mask & 8u) != 0u);
+    let dNZ = select(2.0, f.z, (mask & 16u) != 0u);
+    let dPZ = select(2.0, 1.0 - f.z, (mask & 32u) != 0u);
+    let dX = min(dNX, dPX);
+    let dY = min(dNY, dPY);
+    let dZ = min(dNZ, dPZ);
+    var d = min(min(dX, dY), dZ);
+    let cVec = max(vec3f(0.5) - vec3f(dX, dY, dZ), vec3f(0.0));
+    let cLen = length(cVec);
+    if (cLen > 0.0001) { d = 0.5 - cLen; }
+    var hDir = vec3f(0.0);
+    if ((mask & 1u) != 0u) { hDir.x -= 1.0 / (dNX + 0.08); }
+    if ((mask & 2u) != 0u) { hDir.x += 1.0 / (dPX + 0.08); }
+    if ((mask & 4u) != 0u) { hDir.y -= 1.0 / (dNY + 0.08); }
+    if ((mask & 8u) != 0u) { hDir.y += 1.0 / (dPY + 0.08); }
+    if ((mask & 16u) != 0u) { hDir.z -= 1.0 / (dNZ + 0.08); }
+    if ((mask & 32u) != 0u) { hDir.z += 1.0 / (dPZ + 0.08); }
+    let hLen = length(hDir);
+    return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), d);
+  }
+  let sx = select(1, -1, f.x < 0.5);
+  let sy = select(1, -1, f.y < 0.5);
+  let sz = select(1, -1, f.z < 0.5);
+  let dx = select(1.0 - f.x, f.x, f.x < 0.5);
+  let dy = select(1.0 - f.y, f.y, f.y < 0.5);
+  let dz = select(1.0 - f.z, f.z, f.z < 0.5);
+  let mx = litSampleOcc(cell + vec3i(sx, 0, 0), dim) >> 2u;
+  let my = litSampleOcc(cell + vec3i(0, sy, 0), dim) >> 2u;
+  let mz = litSampleOcc(cell + vec3i(0, 0, sz), dim) >> 2u;
+  let bx = select(2u, 1u, sx < 0);
+  let by = select(8u, 4u, sy < 0);
+  let bz = select(32u, 16u, sz < 0);
+  var dBest = 2.0;
+  var hDir = vec3f(0.0);
+  if (((mx & by) | (my & bx)) != 0u) {
+    let dxy = length(vec2f(dx, dy));
+    if (dxy < dBest) { dBest = dxy; hDir = vec3f(f32(sx) * dx, f32(sy) * dy, 0.0); }
+  }
+  if (((mx & bz) | (mz & bx)) != 0u) {
+    let dxz = length(vec2f(dx, dz));
+    if (dxz < dBest) { dBest = dxz; hDir = vec3f(f32(sx) * dx, 0.0, f32(sz) * dz); }
+  }
+  if (((my & bz) | (mz & by)) != 0u) {
+    let dyz = length(vec2f(dy, dz));
+    if (dyz < dBest) { dBest = dyz; hDir = vec3f(0.0, f32(sy) * dy, f32(sz) * dz); }
+  }
+  if (dBest > 1.5) {
+    let mxy = litSampleOcc(cell + vec3i(sx, sy, 0), dim) >> 2u;
+    let mxz = litSampleOcc(cell + vec3i(sx, 0, sz), dim) >> 2u;
+    let myz = litSampleOcc(cell + vec3i(0, sy, sz), dim) >> 2u;
+    if (((mxy & bz) | (mxz & by) | (myz & bx)) != 0u) {
+      dBest = length(vec3f(dx, dy, dz));
+      hDir = vec3f(f32(sx) * dx, f32(sy) * dy, f32(sz) * dz);
+    }
+  }
+  let hLen = length(hDir);
+  return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), dBest);
+}
+fn litOccRimDist(restPos: vec3f, n: vec3f, inst: u32, status: u32) -> vec4f {
+  let dim = vec3i(textureDimensions(occTex)).xzy;
+  let oo = carOccOrigin(inst);
+  var q = restPos * oo.w - oo.xyz;
+  var c = vec3i(floor(q));
+  if (litSampleOcc(c, dim) == 0u) {
+    q = q - n * 0.25;
+    c = vec3i(floor(q));
+  }
+  return litOccRimAt(q, c, status, dim);
+}
 fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
   if (carHasOcc(inst) < 0.5) { return 1u; }
   // Texture dimensions are [w, d, h] (x, z, y) matching y-z-x upload layout.
@@ -210,16 +290,25 @@ fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
   let oo = carOccOrigin(inst);
   let q = restPos * oo.w - oo.xyz;
   let c0 = vec3i(floor(q));
-  if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
-    let v0 = textureLoad(occTex, c0.xzy, 0).r;
-    if (v0 != 0u) { return v0; }
+  var hitV = litSampleOcc(c0, dim);
+  var hitQ = q;
+  var hitC = c0;
+  if (hitV == 0u) {
+    let q1 = q - n * 0.25;
+    let c1 = vec3i(floor(q1));
+    if (any(c1 != c0)) {
+      hitV = litSampleOcc(c1, dim);
+      hitQ = q1;
+      hitC = c1;
+    }
   }
-  let c1 = vec3i(floor(q - n * 0.25));
-  if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
-    let v1 = textureLoad(occTex, c1.xzy, 0).r;
-    if (v1 != 0u) { return v1; }
+  if (hitV == 0u) { return 0u; }
+  if ((hitV & 2u) != 0u && (hitV >> 2u) != 0u) {
+    let rim = litOccRimAt(hitQ, hitC, hitV, dim);
+    let rip = (deformNoise(restPos * 1.15) - 0.5) * 0.06 + (deformNoise(restPos * 2.8) - 0.5) * 0.03;
+    if (rim.w + rip < 0.0) { return 0u; }
   }
-  return 0u;
+  return hitV;
 }
 `
 

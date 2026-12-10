@@ -525,8 +525,9 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.deepEqual(occWrite.size, [cw, cd, ch], 'writeTexture copy extent uses [w, d, h]')
     assert.deepEqual(occWrite.layout, { bytesPerRow: cw, rowsPerImage: cd }, 'writeTexture layout matches y-z-x stride')
     assert.equal(occWrite.bytes.byteLength, cw * cd * ch, 'uploaded byte count equals w * d * h')
-    // Only cells bordering the removed pristine solid cell (3,1,2) get rim tag 2; outer air-bordering cell (1,1,1) stays 1.
-    assert.equal(occWrite.bytes[(1 * cd + 2) * cw + 2], 2, 'neighbor of carved hole gets crater rim tag 2u')
+    // Only cells bordering the removed pristine solid cell (3,1,2) get rim bit 2 (face neighbors carry 6-face mask in bits 2..7; diagonal neighbors carry 2); outer air-bordering cell (1,1,1) stays 1.
+    assert.equal(occWrite.bytes[(1 * cd + 2) * cw + 2], 2 | (2 << 2), 'face neighbor (-X of carved hole) gets crater rim bit + +X carved-face mask')
+    assert.equal(occWrite.bytes[(1 * cd + 1) * cw + 2], 2, 'diagonal 26-connected neighbor of carved hole gets diagonal crater rim tag 2u')
     assert.equal(occWrite.bytes[(1 * cd + 1) * cw + 1], 1, 'outer air-bordering intact cell stays 1u (no false rim soot)')
     usedPipes.length = 0
     hs.record({ setPipeline(p) { usedPipes.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {} })

@@ -418,8 +418,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       const bytes = new Uint8Array(w * h * d)
       const kinds = live.kinds
       for (let i = 0; i < bytes.length; i++) bytes[i] = kinds[i] !== 0 ? 1 : 0
-      // Tag live boundary cells bordering a REMOVED non-glass pristine solid cell as 2u for charred torn-metal rims
-      // (skipping planar Cleave cuts and ordinary outside/cabin air).
+      // Tag live boundary cells bordering a REMOVED non-glass pristine solid cell with rim flag + 6-face mask
+      // (`2 | (faceMask << 2)`, or `2` for diagonal-only 26-connected neighbors) for continuous distance-driven
+      // torn-metal / charred rims (skipping planar Cleave cuts and ordinary outside/cabin air, #1141, #1146).
       const pristine = live.pristine
       const pSize = live.pristineSize
       if (pristine && pSize) {
@@ -443,15 +444,49 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           }
           return true
         }
+        let hasRim = false
+        let minX = w, minY = h, minZ = d, maxX = -1, maxY = -1, maxZ = -1
         for (let y = 0; y < h; y++) {
           for (let z = 0; z < d; z++) {
             for (let x = 0; x < w; x++) {
               const idx = y * wh + z * w + x
               if (bytes[idx] !== 1) continue
-              if (isRemovedSolid(x - 1, y, z) || isRemovedSolid(x + 1, y, z)
-                  || isRemovedSolid(x, y - 1, z) || isRemovedSolid(x, y + 1, z)
-                  || isRemovedSolid(x, y, z - 1) || isRemovedSolid(x, y, z + 1)) {
-                bytes[idx] = 2
+              let faceMask = 0
+              if (isRemovedSolid(x - 1, y, z)) faceMask |= 1
+              if (isRemovedSolid(x + 1, y, z)) faceMask |= 2
+              if (isRemovedSolid(x, y - 1, z)) faceMask |= 4
+              if (isRemovedSolid(x, y + 1, z)) faceMask |= 8
+              if (isRemovedSolid(x, y, z - 1)) faceMask |= 16
+              if (isRemovedSolid(x, y, z + 1)) faceMask |= 32
+              if (faceMask !== 0) {
+                bytes[idx] = 2 | (faceMask << 2)
+                hasRim = true
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (y < minY) minY = y; if (y > maxY) maxY = y
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+              }
+            }
+          }
+        }
+        if (hasRim) {
+          const dx0 = Math.max(0, minX - 1), dx1 = Math.min(w - 1, maxX + 1)
+          const dy0 = Math.max(0, minY - 1), dy1 = Math.min(h - 1, maxY + 1)
+          const dz0 = Math.max(0, minZ - 1), dz1 = Math.min(d - 1, maxZ + 1)
+          for (let y = dy0; y <= dy1; y++) {
+            for (let z = dz0; z <= dz1; z++) {
+              for (let x = dx0; x <= dx1; x++) {
+                const idx = y * wh + z * w + x
+                if (bytes[idx] !== 1) continue
+                let diag = false
+                for (let oy2 = -1; oy2 <= 1 && !diag; oy2++) {
+                  for (let oz2 = -1; oz2 <= 1 && !diag; oz2++) {
+                    for (let ox2 = -1; ox2 <= 1; ox2++) {
+                      if ((ox2 === 0 ? 0 : 1) + (oy2 === 0 ? 0 : 1) + (oz2 === 0 ? 0 : 1) < 2) continue
+                      if (isRemovedSolid(x + ox2, y + oy2, z + oz2)) { diag = true; break }
+                    }
+                  }
+                }
+                if (diag) bytes[idx] = 2
               }
             }
           }

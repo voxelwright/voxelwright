@@ -2497,22 +2497,45 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     assert.equal(usedPipes.at(-1)?.cullMode, 'back')
     intactFrame.discard()
 
-    // 2. Actively carved car switches to carved pipeline and tags non-planar crater rim cells as 2u.
+    // 2. Actively carved car switches to carved pipeline, encodes 6-face + diagonal crater rim masks,
+    //    and generates a non-empty 3D CUT_CORE carve collar + chassis backing buffer (#1141, #1146).
     const carvedCoarse = coarseKinds.slice()
-    carvedCoarse[(7 * 20 + 10) * 49 + 24] = 0 // single 10 cm crater cell in middle of body
+    carvedCoarse[(2 * 20 + 1) * 49 + 4] = 0 // single 10 cm crater cell inside the triangle footprint (rest x=16..20, y=8..12, z=4..8)
     const carvedFrame = renderer.prepare(view, target, temporal, [{
       skin, worldMat, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
     }])
     carvedFrame.recordOpaque(pass)
-    assert.ok(carvedFrame.drawn.carvedCalls > 0 && carvedFrame.drawn.solidCalls === 0, 'carved car routes to carved pipeline')
+    assert.ok(carvedFrame.drawn.carvedCalls >= 2 && carvedFrame.drawn.solidCalls === 0,
+      'non-planar carved car draws exterior + 3D CUT_CORE carve cap/backing on carved pipeline')
     assert.equal(usedPipes.at(-1)?.fragEntry, 'colourVel')
     const occWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
     assert.ok(occWrite, 'coarse occupancy uploaded on demand')
     assert.deepEqual(occWrite.size, coarseSize, 'live occupancy texture stays at coarse 10 cm resolution')
-    assert.ok(occWrite.bytes.includes(2), 'live cells bordering non-planar carved hole carry crater rim value 2u')
+    // WebGPU 3D texture layout is (z * height + y) * width + x (`writeVolume` transposes y-z-x -> z-y-x).
+    const texAt = (x, y, z) => (z * coarseSize[1] + y) * coarseSize[0] + x
+    // -X face neighbor (3, 2, 1) borders carved (4, 2, 1) on its +X face -> bit 1 (rim) + bit 3 (+X mask = 2 << 2 = 8) = 10.
+    assert.equal(occWrite.bytes[texAt(3, 2, 1)], 2 | (2 << 2),
+      'face neighbor of non-planar carved cell carries rim bit + exact 6-face mask')
+    // Diagonal 26-connected neighbor (3, 1, 1) carries diagonal rim tag 2.
+    assert.equal(occWrite.bytes[texAt(3, 1, 1)], 2,
+      'diagonal 26-connected neighbor of non-planar carved cell carries diagonal rim tag 2u')
+    // Far intact cell stays 1.
+    assert.equal(occWrite.bytes[texAt(24, 7, 10)], 1,
+      'far intact cell stays 1u with zero false rim tagging')
     carvedFrame.discard()
 
-    // 3. Removing a glass cell (kind 11) never paints crater soot (2u) onto adjacent painted chassis cells.
+    // 2b. Capsule carve (non-planar laser/beam trench) also builds non-empty CUT_CORE cap geometry and 6-face rim masks (#1146).
+    const capCoarse = coarseKinds.slice()
+    for (let x = 2; x <= 5; x++) capCoarse[(2 * 20 + 1) * 49 + x] = 0
+    const capFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat, live: { kinds: capCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 },
+    }])
+    capFrame.recordOpaque(pass)
+    assert.ok(capFrame.drawn.carvedCalls >= 2 && capFrame.drawn.triangles > 10,
+      'capsule-carved coarse car draws 3D non-planar carve collar & chassis backing')
+    capFrame.discard()
+
+    // 3. Removing a glass cell (kind 11) never paints crater soot (2u) or spawns non-planar carve caps.
     const glassPacked = packHeroMesh({
       vertices: Float32Array.of(
         5, 4, 4, 0, 0, -1, 0, 0,
@@ -2538,19 +2561,38 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     const glassFrame = glassRenderer.prepare(view, target, temporal, [{
       skin: glassSkin, worldMat, live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
     }])
+    glassFrame.recordOpaque(pass)
     const glassOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
-    assert.ok(glassOccWrite && !glassOccWrite.bytes.includes(2), 'shattering a glass cell leaves zero 2u crater rim soot on neighboring cells')
+    assert.ok(glassOccWrite && glassOccWrite.bytes.every((b) => (b & 2) === 0),
+      'shattering a glass cell leaves zero crater rim bits on neighboring cells')
+    assert.equal(glassFrame.drawn.carvedCalls, 1,
+      'shattering glass alone never emits spurious non-planar CUT_CORE carve caps')
     glassFrame.discard()
 
     // 3b. Adding a cut plane that passes through the carved hole invalidates cached rim tags even on the same revision.
     const planeFrame = renderer.prepare(view, target, temporal, [{
       skin, worldMat,
-      live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+      live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 3 },
       planes: [[1, 0, 0, -25 * 4]],
     }])
     const planeOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
     assert.ok(planeOccWrite && planeOccWrite !== occWrite, 'changing cut planes refreshes cached crater rim tags')
     planeFrame.discard()
+
+    // 3c. Non-planar carve opens engineBay sub-mesh visibility while keeping ejected plane-less chunks sub-mesh-free (#1146).
+    const { heroSubMeshInstances } = await import('../page/hero-vehicle.ts')
+    const subPiece = (more) => ({
+      cell: 1, rot: [0, 0, 0, 1], pos: [0, 0, 0], born: { com: [0, 0, 0], size: restSize },
+      hero: {
+        skin, subs: [{ sub: { slot: 'engineBay', id: 'bay', visibility: 'engineBay' }, skin }],
+        original: {}, front: 0, planes: [], ...more,
+      },
+    })
+    assert.equal(heroSubMeshInstances(subPiece({}), [0, 0, 0]).length, 0, 'intact hood keeps engineBay sub-mesh hidden')
+    assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 } }), [0, 0, 0]).length, 1,
+      'non-planar carved car exposes engineBay sub-mesh behind carved holes (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({ ejected: true, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 } }), [0, 0, 0]).length, 0,
+      'ejected plane-less carved debris chunk still carries zero sub-meshes')
 
     // 4. Ejected opaqueGlass skins skip the backface-culled merged solid pipeline so inner faces stay visible.
     const ejectedSkin = await renderer.loadSkin('coarse-car-ejected', 1, {

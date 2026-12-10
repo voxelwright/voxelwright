@@ -163,6 +163,7 @@ fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, roug
 }
 fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec3f { return vec3f(0.0); }
 fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 { return 1u; }
+fn litOccRimDist(restPos: vec3f, n: vec3f, inst: u32, status: u32) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }
 `
 
 /**
@@ -426,7 +427,7 @@ fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
   return mix(tinted, MASK_GLASS_TINT, mask.r);
 }
 
-fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
+fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let mask = litMask(in.uv);
   let mat = litMaterial(in.uv);
   let localFw = length(fwidth(in.localPos));
@@ -445,15 +446,9 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   let nSrc = select(in.worldNormal, mapped, useMap);
   let nLen = length(nSrc);
   let nRaw = select(vec3f(0.0, 1.0, 0.0), nSrc / max(nLen, 1e-6), nLen > 1e-6);
-  let n = nRaw * select(-1.0, 1.0, front);
+  var n = nRaw * select(-1.0, 1.0, front);
   let v = normalize(u.eye.xyz - in.world);
   let l = u.sun.xyz;
-  let h0 = v + l;
-  let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
-  let nl = max(dot(n, l), 0.0);
-  let nv = max(dot(n, v), 0.001);
-  let nh = clamp(dot(n, h), 0.0, 1.0);
-  let vh = max(dot(v, h), 0.0);
   // The world's shadow on this point (a hook: the source view has no world, the street's mesh car reads the sun's maps).
   let sunSeen = litSunSeen(in.world, normalize(in.worldNormal) * select(-1.0, 1.0, front));
 
@@ -470,11 +465,19 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   let coatR = mix(clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), HUSK_MIN_ROUGH, 0.98), HUSK_MIN_ROUGH, smooth_);
   let dielectricCoat = vec3f(0.04);
 
-  // Unified HSK1 crash damage shading (#1141): scuff/crease primer & bare steel, glass cracks, charring, and carved rim.
+  // Unified HSK1 crash damage shading (#1141, #1146): scuff/crease primer & bare steel, glass cracks, charring,
+  // dark primed steel interior backfaces on opened shells, and distance-driven torn-metal/charred carved rims.
   let dmg = carDamage(in.instIdx);
   let scuffAmt = max(in.wheelScuff.y, dmg.y * 0.35);
   let creaseAmt = in.wheelScuff.z;
-  if ((scuffAmt > 0.02 || creaseAmt > 0.02) && paintMask > 0.1) {
+  let openedBack = !front && !isCabin && !isWheel && mask.r < 0.5 && (carHasOcc(in.instIdx) > 0.5 || dmg.w > 0.5);
+  if (openedBack) {
+    let grain = deformNoise(in.restPos * 0.45);
+    baseCol0 = mix(vec3f(0.075, 0.078, 0.084), vec3f(0.105, 0.108, 0.115), grain);
+    rough = 0.64;
+    metal = 0.32;
+    coat = 0.0;
+  } else if ((scuffAmt > 0.02 || creaseAmt > 0.02) && paintMask > 0.1) {
     let dp = deformPaintSeen(baseCol0, scuffAmt, creaseAmt, in.restPos * 0.12, carCrashDetail(in.instIdx));
     baseCol0 = mix(baseCol0, dp.albedo, paintMask);
     rough = clamp(rough + dp.roughBoost * paintMask, HUSK_MIN_ROUGH, 0.98);
@@ -494,15 +497,44 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
     metal = mix(metal, 0.18, dmg.x);
     coat *= (1.0 - dmg.x);
   }
-  if (rimCarved && mask.r < 0.5) {
-    let torn = smoothstep(0.22, 0.78, deformNoise(in.restPos * 0.85));
-    let soot = mix(vec3f(0.055, 0.057, 0.062), vec3f(0.16, 0.17, 0.185), torn);
-    let w = 0.72 + 0.20 * torn;
-    baseCol0 = mix(baseCol0, soot, w);
-    rough = mix(rough, 0.78, w);
-    metal = mix(metal, mix(0.22, 0.62, torn), w);
-    coat *= (1.0 - w);
+  var rimAo = 1.0;
+  if ((rimStatus & 2u) != 0u && mask.r < 0.5) {
+    let restN = normalize((vec4f(in.worldNormal, 0.0) * carWorld(in.instIdx)).xyz);
+    let rim = litOccRimDist(in.restPos, restN, in.instIdx, rimStatus);
+    let dRaw = rim.w;
+    if (dRaw < 0.995) {
+      let nCoarse = deformNoise(in.restPos * 0.72);
+      let nFine = deformNoise(in.restPos * 2.15 + vec3f(7.3, 3.1, 11.7));
+      let ripNoise = ((nCoarse - 0.5) * 0.16 + (nFine - 0.5) * 0.08) * smoothstep(0.96, 0.15, dRaw);
+      let d = max(dRaw + ripNoise, 0.0);
+      let lipW = 1.0 - smoothstep(0.05, 0.20, d);
+      let charW = (1.0 - smoothstep(0.24, 0.74, d)) * (0.84 + 0.16 * nCoarse);
+      let haloW = (1.0 - smoothstep(0.45, 0.98, d)) * (0.55 + 0.45 * nCoarse);
+      let coatKill = clamp(max(max(lipW, charW), haloW * 0.75), 0.0, 1.0);
+      let soot = mix(vec3f(0.032, 0.034, 0.038), vec3f(0.115, 0.120, 0.130), nCoarse * 0.65 + nFine * 0.35);
+      let lipCol = mix(vec3f(0.30, 0.32, 0.35), vec3f(0.50, 0.53, 0.57), nFine);
+      baseCol0 = mix(baseCol0, soot, clamp(charW + haloW * 0.32, 0.0, 1.0));
+      baseCol0 = mix(baseCol0, lipCol, lipW);
+      rough = mix(mix(rough, mix(0.76, 0.90, 1.0 - nCoarse), clamp(charW + haloW * 0.40, 0.0, 1.0)), mix(0.36, 0.50, nCoarse), lipW);
+      metal = mix(mix(metal, mix(0.18, 0.44, nFine), charW), 0.82, lipW);
+      coat *= (1.0 - coatKill);
+      rimAo = 1.0 - 0.36 * charW - 0.10 * haloW;
+      if (lipW > 0.01) {
+        let holeWorldRaw = (carWorld(in.instIdx) * vec4f(rim.xyz, 0.0)).xyz;
+        let holeTan = holeWorldRaw - n * dot(holeWorldRaw, n);
+        let hLen = length(holeTan);
+        if (hLen > 1e-4) {
+          n = normalize(n + (holeTan / hLen) * (lipW * 0.68 * (0.75 + 0.5 * nFine)));
+        }
+      }
+    }
   }
+  let h0 = v + l;
+  let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
+  let nl = max(dot(n, l), 0.0);
+  let nv = max(dot(n, v), 0.001);
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let vh = max(dot(v, h), 0.0);
 
   // Calibrated automotive metallic view-angle flop + true metallic Fresnel F0 = mix(0.04, baseCol, metal).
   let baseCol = huskMetallicFlop(baseCol0, nv, metal, paintMask, flakeGain);
@@ -558,8 +590,8 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   }
 
   let exposure = u.ambient.w * knobs.lighting0.x;
-  let diffuse = (directDiff + baseCol * (1.0 - metal) * fill * (1.0 - baseF) * coatTransDiff) * exposure;
-  var env = (directBaseSpec + sky * baseF * coatTransSpec) * reflectGain * exposure;
+  let diffuse = (directDiff + baseCol * (1.0 - metal) * fill * rimAo * (1.0 - baseF) * coatTransDiff) * exposure;
+  var env = (directBaseSpec + sky * rimAo * baseF * coatTransSpec) * reflectGain * exposure;
   env += evalTubeLights(anchorP, n, -v, baseCol, rough, metal, 0.0, 0.0)
     * coatTransDiff * knobs.lighting0.w * 0.32 * exposure;
   var coatTerm = vec3f(0.0);
@@ -595,24 +627,24 @@ fn litCarveStatus(in: LitV) -> u32 {
 
 // #1141: Early-Z-preserving entry points for intact & crumpled HSK1 cars (zero discard, zero 3D occupancy fetch).
 @fragment fn fs_lit_solid(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  return vec4f(litShade(in, front, false), 1.0);
+  return vec4f(litShade(in, front, 0u), 1.0);
 }
 
 @fragment fn fs_lit_vel_solid(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
-  return LitVelOut(vec4f(litShade(in, front, false), 1.0), litMotion(in));
+  return LitVelOut(vec4f(litShade(in, front, 0u), 1.0), litMotion(in));
 }
 
 // Carved/cleaved/reflected entry points with clip plane, analytic Cleave planes, and coarse 10 cm occupancy culling.
 @fragment fn fs_lit(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let status = litCarveStatus(in);
   if (status == 0u) { discard; }
-  return vec4f(litShade(in, front, status == 2u), 1.0);
+  return vec4f(litShade(in, front, status), 1.0);
 }
 
 @fragment fn fs_lit_vel(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
   let status = litCarveStatus(in);
   if (status == 0u) { discard; }
-  return LitVelOut(vec4f(litShade(in, front, status == 2u), 1.0), litMotion(in));
+  return LitVelOut(vec4f(litShade(in, front, status), 1.0), litMotion(in));
 }
 
 @fragment fn fs_aux(in: LitV) -> @location(0) vec4f {

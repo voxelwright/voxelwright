@@ -755,7 +755,7 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
     insideCabin: lodState.insideCabin ?? false,
     hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
     doorsOpen: lodState.doorsOpen ?? (mask & DOOR_BITS) !== DOOR_BITS,
-    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || (piece.charred ?? 0) > 0),
+    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || Boolean(hero.live) || (piece.charred ?? 0) > 0),
   }
   const out: HeroInstance[] = []
   for (const { sub, skin } of hero.subs) {
