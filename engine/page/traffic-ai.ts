@@ -439,16 +439,21 @@ export function stepLateralShift(
 ): { value: number; vel: number } {
   const diff = target - current
   if (Math.abs(diff) < 0.02 || dt <= 0) return { value: target, vel: 0 }
-  if (maxRateCellsPerSec <= 1e-4) return { value: current, vel: 0 }
+  const safeRate = Math.max(0, maxRateCellsPerSec)
+  const hasPrev = prevVel !== undefined && Number.isFinite(prevVel)
+  if (safeRate <= 1e-4 && (!hasPrev || Math.abs(prevVel!) <= 1e-4)) {
+    return { value: current, vel: 0 }
+  }
   const sign = diff > 0 ? 1 : -1
   const brakeLimit = Math.sqrt(2 * maxAccelCellsPerSec2 * Math.abs(diff))
-  const desiredMag = Math.min(Math.abs(diff) * 2.2, maxRateCellsPerSec, brakeLimit)
+  const desiredMag = Math.min(Math.abs(diff) * 2.2, safeRate, brakeLimit)
   const desiredVel = sign * desiredMag
   let vel = desiredVel
-  if (prevVel !== undefined && Number.isFinite(prevVel)) {
+  if (hasPrev) {
     const maxDv = maxAccelCellsPerSec2 * dt
-    const dv = clamp(desiredVel - prevVel, -maxDv, maxDv)
-    vel = clamp(prevVel + dv, -maxRateCellsPerSec, maxRateCellsPerSec)
+    const dv = clamp(desiredVel - prevVel!, -maxDv, maxDv)
+    vel = prevVel! + dv
+    if (safeRate <= 1e-4 && Math.abs(vel) < 1e-4) vel = 0
   }
   const step = vel * dt
   if (Math.sign(step) === sign && Math.abs(step) >= Math.abs(diff)) {

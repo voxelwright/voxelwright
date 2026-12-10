@@ -420,13 +420,20 @@ console.log('3. #1134: Sustained push against a solid thin wall barrier never cl
 // ── 4. #1177: Smooth lateral avoidance (Kensho Pious traffic car + pedestrians) ─
 console.log('4. #1177: Traffic cars (Kensho Pious) and pedestrians steer smoothly without sideways phase-shift/strafing')
 {
-  // 4A. Unit check on stepLateralShift acceleration smoothing: must not jump 0 -> 18 cells/s in a single 1/60s frame!
+  // 4A. Unit check on stepLateralShift acceleration smoothing: must not jump 0 -> 18 cells/s in a single 1/60s frame,
+  // and must smoothly decelerate (not abruptly snap) when maxRateCellsPerSec drops while already moving!
   const step1 = stepLateralShift(0, -33, 1 / 60, 18, 0)
   const step2 = stepLateralShift(step1.value, -33, 1 / 60, 18, step1.vel)
   const latAccel1 = Math.abs(step1.vel - 0) / (1 / 60)
   check(
     Math.abs(step1.vel) <= 2.5 && latAccel1 <= 150,
     `stepLateralShift ramps lateral velocity smoothly from rest (frame1 vel=${step1.vel.toFixed(2)} cells/s, accel=${latAccel1.toFixed(1)} cells/s^2, frame2 vel=${step2.vel.toFixed(2)})`,
+  )
+  const decelDrop = stepLateralShift(10, 33, 1 / 60, 2, 18, 26)
+  const decelZero = stepLateralShift(10, 33, 1 / 60, 0, 18, 26)
+  check(
+    Math.abs(decelDrop.vel - 18) <= 26 / 60 + 1e-4 && decelDrop.vel > 17 && Math.abs(decelZero.vel - 18) <= 26 / 60 + 1e-4,
+    `stepLateralShift honors acceleration limit when rate cap drops (dropVel=${decelDrop.vel.toFixed(3)}, zeroCapVel=${decelZero.vel.toFixed(3)})`,
   )
 
   // 4B. Live street() simulation: Kensho Pious approaching a stopped/parked car in its lane must NOT crab-strafe sideways at v ~ 0!
@@ -565,6 +572,193 @@ console.log('4. #1177: Traffic cars (Kensho Pious) and pedestrians steer smoothl
     check(
       maxSingleFrameLatJump < 16,
       `pedestrian avoidance has no abrupt single-frame velocity phase-shift (maxDeltaV=${maxSingleFrameLatJump.toFixed(2)} < 16 cells/s)`,
+    )
+  })
+}
+
+// ── 5. Review regressions: walker depenetration from stopped car & close-stop traffic bypass ──
+console.log('5. Review regressions: embedded walker exits stopped car OBB, and close-stopped cars bypass without deadlock')
+{
+  // 5A. Walker already overlapped by a stopped car OBB (e.g. slow car stopped over them) must step outward cleanly
+  // without remaining permanently trapped inside the car or clipping into a nearby wall.
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  const fy = core.feet_at(cx, cz)
+  // Put a building wall along +Z side at z = cz + 14..20 so only the -Z side (or front/back) is open if pinned near wall.
+  const wallRuns = []
+  for (let y = fy; y < fy + 24; y++) {
+    for (let z = cz + 14; z <= cz + 20; z++) wallRuns.push([cx - 120, cx + 120, y, z, 8])
+  }
+  applyRuns(core, wallRuns)
+  core.nav_bake_area(cx, cz, 4, 64)
+  const walks = [[900, 901, 0, 100, cx - 180, cz, cx + 180, cz]]
+  const livingThings = []
+  await runStreet(core, { cx, cz, walks, livingThings }, async ({ stepFolk }) => {
+    let list = []
+    for (let f = 0; f < 5; f++) list = stepFolk(1 / 30)
+    const target = list.find((p) => p.lod === 1 && (p.down ?? 0) < 0.3)
+    check(Boolean(target), 'spawned Ring-1 walker for embedded-car depenetration test')
+    if (target) {
+      // Stop a car directly over the walker's current position (slightly offset so it covers them inside the OBB).
+      const carX = target.at[0], carZ = target.at[2] + 2
+      livingThings.push({
+        alive: true,
+        controls: 'drive',
+        size: [47, 16, 21],
+        state: { speed: 0, go: 0 },
+        _where: { at: [carX, fy + 8, carZ], front: [1, 0, 0], size: [47, 16, 21] },
+      })
+      let cleared = false
+      let hitWall = false
+      let finalDx = 0, finalDz = 0
+      for (let f = 0; f < 20; f++) {
+        list = stepFolk(1 / 30)
+        const cur = list.find((p) => p.seed === target.seed)
+        if (!cur) continue
+        finalDx = Math.abs(cur.at[0] - carX)
+        finalDz = Math.abs(cur.at[2] - carZ)
+        if (cur.at[2] >= cz + 13.5 && cur.at[2] <= cz + 20.5) hitWall = true
+        if (finalDx >= 23.5 + 2.5 || finalDz >= 10.5 + 2.5) {
+          cleared = true
+          break
+        }
+      }
+      check(
+        cleared && !hitWall,
+        `walker already overlapped by a stopped car exits outward cleanly without hitting wall (cleared=${cleared}, hitWall=${hitWall}, finalDx=${finalDx.toFixed(1)}, finalDz=${finalDz.toFixed(1)})`,
+      )
+    }
+  })
+
+  // 5B. Close-stop single-lane overtake: traffic car stopped only 4 cells bumper-to-bumper behind a stopped living
+  // vehicle must still initiate a smooth controlled pull-out bypass and pass without deadlocking at v == 0.
+  const core1L = await freshCore()
+  const fy1L = core1L.feet_at(cx, cz)
+  const roads1L = [
+    [110, 1, 2, 1, 0x30, [110, 3], 0, cx - 350, cz, cx + 350, cz],
+    [110, 2, 3, 1, 0x30, [210, 4], 0, cx + 350, cz, cx + 700, cz],
+    [210, 3, 4, 1, 0x30, [310, 1], 0, cx + 700, cz, cx + 700, cz + 300],
+    [310, 4, 1, 1, 0x30, [110, 2], 0, cx + 700, cz + 300, cx - 350, cz],
+  ]
+  const living1L = []
+  await runStreet(core1L, { cx, cz, roads: roads1L, livingThings: living1L }, async ({ st, view, stepTraffic }) => {
+    st.frame(0.05, view)
+    await new Promise((r) => setTimeout(r, 30))
+    let placed = false
+    let trackedId = -1
+    let blockerX = 0
+    let sawFullStopClose = false
+    let passedBlocker = false
+    let maxLatStep = 0
+    let prevZ = null
+    const dt = 1 / 30
+    for (let f = 0; f < Math.round(24 / dt); f++) {
+      const snap = stepTraffic(dt)
+      if (!placed) {
+        const cand = snap.find((c) => c.kind === 'traffic' && c.road === '110/1/2' && c.x > cx - 180 && c.x < cx + 80)
+        if (cand) {
+          // Drop a stopped blocker right in front of the car (4 cells bumper-to-bumper: halfL 23.5 + 23.5 + 4 = 51 cells ahead).
+          blockerX = cand.x + 51
+          living1L.push({
+            alive: true,
+            controls: 'drive',
+            size: [47, 16, 21],
+            state: { speed: 0, go: 0 },
+            _where: { at: [blockerX, fy1L + 8, cand.z], front: [1, 0, 0], size: [47, 16, 21] },
+          })
+          trackedId = cand.id
+          prevZ = cand.z
+          placed = true
+        }
+      } else {
+        const cur = snap.find((c) => c.id === trackedId)
+        if (cur) {
+          const bumperGap = (blockerX - 23.5) - (cur.x + 23.5)
+          if (cur.v < 0.5 && bumperGap <= 5.5 && bumperGap >= -1) sawFullStopClose = true
+          if (prevZ !== null) {
+            const dz = Math.abs(cur.z - prevZ)
+            if (dz > maxLatStep) maxLatStep = dz
+          }
+          prevZ = cur.z
+          if (cur.x > blockerX + 35) {
+            passedBlocker = true
+            break
+          }
+        }
+      }
+    }
+    check(placed && sawFullStopClose, `1-lane car came to a close stop behind blocker (placed=${placed}, sawFullStopClose=${sawFullStopClose})`)
+    check(
+      passedBlocker && maxLatStep < 1.2,
+      `1-lane car stopped 4 cells behind blocker initiates smooth bypass and passes without deadlocking (passed=${passedBlocker}, maxLatStep=${maxLatStep.toFixed(2)} < 1.2 cells/frame)`,
+    )
+  })
+
+  // 5C. Close-stop multi-lane lane change: traffic car stopped 4 cells bumper-to-bumper behind a stopped blocker on a
+  // 2-lane one-way road must smoothly change lanes and pass without deadlocking at v == 0.
+  const core2L = await freshCore()
+  const fy2L = core2L.feet_at(cx, cz)
+  // flags = 0x31 (bit 0 = one-way), lanes = 2
+  const roads2L = [
+    [120, 1, 2, 2, 0x31, [120, 3], 0, cx - 350, cz, cx + 350, cz],
+    [120, 2, 3, 2, 0x31, [220, 4], 0, cx + 350, cz, cx + 700, cz],
+    [220, 3, 4, 2, 0x31, [320, 1], 0, cx + 700, cz, cx + 700, cz + 300],
+    [320, 4, 1, 2, 0x31, [120, 2], 0, cx + 700, cz + 300, cx - 350, cz],
+  ]
+  const living2L = []
+  await runStreet(core2L, { cx, cz, roads: roads2L, livingThings: living2L }, async ({ st, view, stepTraffic }) => {
+    st.frame(0.05, view)
+    await new Promise((r) => setTimeout(r, 30))
+    let placed = false
+    let trackedId = -1
+    let blockerX = 0
+    let startZ = 0
+    let sawFullStopClose = false
+    let passedBlocker = false
+    let shiftedLane = false
+    let maxLatStep = 0
+    let prevZ = null
+    const dt = 1 / 30
+    for (let f = 0; f < Math.round(24 / dt); f++) {
+      const snap = stepTraffic(dt)
+      if (!placed) {
+        const cand = snap.find((c) => c.kind === 'traffic' && c.road === '120/1/2' && c.x > cx - 180 && c.x < cx + 80)
+        if (cand) {
+          blockerX = cand.x + 51
+          startZ = cand.z
+          living2L.push({
+            alive: true,
+            controls: 'drive',
+            size: [47, 16, 21],
+            state: { speed: 0, go: 0 },
+            _where: { at: [blockerX, fy2L + 8, cand.z], front: [1, 0, 0], size: [47, 16, 21] },
+          })
+          trackedId = cand.id
+          prevZ = cand.z
+          placed = true
+        }
+      } else {
+        const cur = snap.find((c) => c.id === trackedId)
+        if (cur) {
+          const bumperGap = (blockerX - 23.5) - (cur.x + 23.5)
+          if (cur.v < 0.5 && bumperGap <= 5.5 && bumperGap >= -1) sawFullStopClose = true
+          if (prevZ !== null) {
+            const dz = Math.abs(cur.z - prevZ)
+            if (dz > maxLatStep) maxLatStep = dz
+          }
+          prevZ = cur.z
+          if (Math.abs(cur.z - startZ) > 18) shiftedLane = true
+          if (cur.x > blockerX + 35) {
+            passedBlocker = true
+            break
+          }
+        }
+      }
+    }
+    check(placed && sawFullStopClose, `2-lane car came to a close stop behind blocker (placed=${placed}, sawFullStopClose=${sawFullStopClose})`)
+    check(
+      shiftedLane && passedBlocker && maxLatStep < 1.2,
+      `2-lane car stopped 4 cells behind blocker smoothly changes lanes and passes without deadlocking (shiftedLane=${shiftedLane}, passed=${passedBlocker}, maxLatStep=${maxLatStep.toFixed(2)} < 1.2 cells/frame)`,
     )
   })
 }

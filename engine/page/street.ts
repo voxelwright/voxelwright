@@ -221,7 +221,8 @@ interface Car {
   overtakeShift?: number
   overtakeShiftVel?: number
   /** Active lateral overtake target around a lane obstruction on narrow/blocked roads. */
-  overtake?: { shiftTarget: number; clearS: number; roadKey: string; aroundId?: number }
+  overtake?: { shiftTarget: number; clearS: number; roadKey: string; aroundId?: number; startedAt?: number }
+  overtakeFailedAt?: number
   /** Smooth right-kerb pull offset (cells, >= 0) while yielding inside an emergency acoustic siren cone. */
   sirenYieldShift?: number
   sirenYieldVel?: number
@@ -2596,6 +2597,68 @@ export function street(o: {
       return hit
     }
 
+    const pedCarBoxPen = (b: typeof pedCarBoxes[number], px: number, py: number, pz: number, radius: number): number => {
+      if (py >= b.cy + b.tall - 2.0 || py + 17 <= b.cy + 1) return 0
+      const maxR = Math.max(b.hl, b.hw) + radius + 2
+      const dx = px - b.cx, dz = pz - b.cz
+      if (Math.abs(dx) > maxR || Math.abs(dz) > maxR) return 0
+      const rx = -b.fz, rz = b.fx
+      const lx = dx * b.fx + dz * b.fz
+      const lz = dx * rx + dz * rz
+      const cx = lx < -b.hl ? -b.hl : lx > b.hl ? b.hl : lx
+      const cz = lz < -b.hw ? -b.hw : lz > b.hw ? b.hw : lz
+      const ex = lx - cx, ez = lz - cz
+      const d2 = ex * ex + ez * ez
+      if (d2 >= radius * radius) return 0
+      if (d2 > 1e-8) return radius - Math.sqrt(d2)
+      const dF = b.hl - lx, dB = lx + b.hl, dR = b.hw - lz, dL = lz + b.hw
+      return Math.min(dF, dB, dR, dL) + radius
+    }
+
+    const pedCarMaxPen = (px: number, py: number, pz: number, radius: number): number => {
+      let maxP = 0
+      for (let i = 0; i < pedCarBoxes.length; i++) {
+        const p = pedCarBoxPen(pedCarBoxes[i], px, py, pz, radius)
+        if (p > maxP) maxP = p
+      }
+      return maxP
+    }
+
+    /**
+     * Separate depenetration sweep for a walker already embedded inside a vehicle OBB (#1134):
+     * permits stepping outward so overlap strictly decreases (without entering any other vehicle,
+     * solid voxel column, or prop), while keeping the strict clear-start sweep in `isPedStepClear`.
+     */
+    const isPedDepenetrationClear = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean => {
+      const carR = PED_RVO_RADIUS - 0.35
+      const origMax = pedCarMaxPen(x0, y0, z0, carR)
+      if (origMax <= 0) return false
+      const destMax = pedCarMaxPen(x1, y1, z1, carR)
+      if (destMax > 0 && destMax >= origMax - 0.05) return false
+      if (!isPedStepClear(x0, y0, z0, x1, y1, z1, false)) return false
+      const dist = Math.hypot(x1 - x0, z1 - z0)
+      const steps = Math.max(1, Math.ceil(dist / 1.2))
+      for (let i = 0; i < pedCarBoxes.length; i++) {
+        const b = pedCarBoxes[i]
+        const p0 = pedCarBoxPen(b, x0, y0, z0, carR)
+        let prevP = p0
+        for (let s = 1; s <= steps; s++) {
+          const u = s / steps
+          const sx = x0 + (x1 - x0) * u
+          const sz = z0 + (z1 - z0) * u
+          const sy = y0 + (y1 - y0) * u
+          const ps = pedCarBoxPen(b, sx, sy, sz, carR)
+          if (p0 <= 0) {
+            if (ps > 0) return false
+          } else {
+            if (ps > prevP + 0.15) return false
+            prevP = ps
+          }
+        }
+      }
+      return true
+    }
+
     /** True if any solid voxel intersects a pedestrian's full 1.8 m height column (`+3..+17`) or shoulders (`±pad`) (#1133, #1134). */
     const pedVoxelBlocked = (px: number, fy: number, pz: number, pad = 1.4): boolean => {
       const ix = Math.round(px), iz = Math.round(pz)
@@ -3639,11 +3702,55 @@ export function street(o: {
           const ng = o.land.ground_at(ix, iz)
           const nfy = Number.isFinite(ng) && ng > -25 ? surfaceFoot(o.land.feet_at(ix, iz), ng) : -29
           const unloadedDest = !Number.isFinite(ng) || ng <= -25 || nfy <= -25
-          let acceptX = tx, acceptZ = tz, acceptFy = nfy, acceptNg = ng, accepted = false
+          let acceptX = tx, acceptZ = tz, acceptFy = nfy, acceptNg = ng, accepted = false, usedDepen = false
+          const originCarPen = pedCarMaxPen(prevX, st.y, prevZ, PED_RVO_RADIUS - 0.35)
           if (!unloadedDest) {
             const stepOk = isPedStepClear(prevX, st.y, prevZ, tx, nfy, tz, true)
             if (stepOk) {
               accepted = true
+            } else if (originCarPen > 0) {
+              // Walker is already embedded inside a vehicle OBB (e.g. a slow car stopped over them):
+              // allow stepping strictly outward to increase clearance without entering any wall, prop, or other car (#1134).
+              const tryDepen = (cx: number, cz: number): boolean => {
+                if (Math.hypot(cx - prevX, cz - prevZ) < 1e-3) return false
+                const cix = Math.round(cx), ciz = Math.round(cz)
+                const cng = o.land.ground_at(cix, ciz)
+                const cnfy = Number.isFinite(cng) && cng > -25 ? surfaceFoot(o.land.feet_at(cix, ciz), cng) : -29
+                if (cnfy > -25 && isPedDepenetrationClear(prevX, st.y, prevZ, cx, cnfy, cz)) {
+                  acceptX = cx; acceptZ = cz; acceptFy = cnfy; acceptNg = cng; accepted = true; usedDepen = true
+                  return true
+                }
+                return false
+              }
+              if (!tryDepen(tx, tz)) {
+                const dx = tx - prevX, dz = tz - prevZ
+                const candA: [number, number] = Math.abs(dx) >= Math.abs(dz) ? [tx, prevZ] : [prevX, tz]
+                const candB: [number, number] = Math.abs(dx) >= Math.abs(dz) ? [prevX, tz] : [tx, prevZ]
+                if (!tryDepen(candA[0], candA[1]) && !tryDepen(candB[0], candB[1])) {
+                  // Try direct escape to each clear face of the overlapping vehicle box (handles side pinned against a wall).
+                  const carR = PED_RVO_RADIUS - 0.35
+                  for (let bi = 0; bi < pedCarBoxes.length && !accepted; bi++) {
+                    const b = pedCarBoxes[bi]
+                    if (pedCarBoxPen(b, prevX, st.y, prevZ, carR) <= 0) continue
+                    const rx = -b.fz, rz = b.fx
+                    const rdx = prevX - b.cx, rdz = prevZ - b.cz
+                    const lx = rdx * b.fx + rdz * b.fz
+                    const lz = rdx * rx + rdz * rz
+                    const padOut = PED_RVO_RADIUS + 0.25
+                    const escapes: [number, number][] = [
+                      [b.cx + b.fx * lx + rx * (b.hw + padOut), b.cz + b.fz * lx + rz * (b.hw + padOut)],
+                      [b.cx + b.fx * lx - rx * (b.hw + padOut), b.cz + b.fz * lx - rz * (b.hw + padOut)],
+                      [b.cx + b.fx * (b.hl + padOut) + rx * lz, b.cz + b.fz * (b.hl + padOut) + rz * lz],
+                      [b.cx - b.fx * (b.hl + padOut) + rx * lz, b.cz - b.fz * (b.hl + padOut) + rz * lz],
+                    ]
+                    escapes.sort((a, c) => Math.hypot(a[0] - prevX, a[1] - prevZ) - Math.hypot(c[0] - prevX, c[1] - prevZ))
+                    for (const [ex, ez] of escapes) {
+                      if (tryDepen(ex, ez)) break
+                    }
+                  }
+                }
+              }
+              if (!accepted) anyClamped = true
             } else if (pr.ev.lod === 1) {
               anyClamped = true
               // Try tangential axis slides so walkers glide smoothly along an obstacle face instead of pinning or clipping (#1133, #1134).
@@ -3672,8 +3779,17 @@ export function street(o: {
             if (Number.isFinite(curG) && curG > -25 && st.y < curG - 2) st.y = Math.max(curG + 1, feetAt(st.x, st.z))
           } else {
             st.x = acceptX; st.z = acceptZ
-            st.vx = Number.isFinite(vx) ? (acceptX === tx ? vx : (acceptX - prevX) / Math.max(rvoDt, 1e-4)) : 0
-            st.vz = Number.isFinite(vz) ? (acceptZ === tz ? vz : (acceptZ - prevZ) / Math.max(rvoDt, 1e-4)) : 0
+            if (usedDepen) {
+              const dvx = (acceptX - prevX) / Math.max(rvoDt, 1e-4)
+              const dvz = (acceptZ - prevZ) / Math.max(rvoDt, 1e-4)
+              const dspd = Math.hypot(dvx, dvz)
+              const capV = Math.min(dspd, 14)
+              st.vx = dspd > 1e-3 ? (dvx / dspd) * capV : 0
+              st.vz = dspd > 1e-3 ? (dvz / dspd) * capV : 0
+            } else {
+              st.vx = Number.isFinite(vx) ? (acceptX === tx ? vx : (acceptX - prevX) / Math.max(rvoDt, 1e-4)) : 0
+              st.vz = Number.isFinite(vz) ? (acceptZ === tz ? vz : (acceptZ - prevZ) / Math.max(rvoDt, 1e-4)) : 0
+            }
             st.y = Math.abs(acceptFy - st.y) > 12 ? acceptFy : st.y + (acceptFy - st.y) * yBlend
             if (st.y < acceptNg - 2) st.y = Math.max(acceptNg + 1, acceptFy)
           }
@@ -6965,12 +7081,13 @@ export function street(o: {
       // Vehicle-following minGap scales with rain/caution, but stopping at a static road end should pull close to
       // the end node so turnaround/retirement always triggers instead of stranding 4–7 m short (#255).
       // During an active verified lane-change or overtake pull-out, ease forward along a natural curved arc
+      // During an active verified lane-change or overtake pull-out, ease forward along a natural curved arc
       // instead of staying frozen at `v = 0` while sliding sideways (#1177).
       const pullingOut = !c.rtStuck && !held && (why === 'car' || why === 'vehicle' || why === 'crater') && gap > 5 && (
         (c.overtake !== undefined && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 3) ||
         Math.abs(c.laneShift ?? 0) > 3
       )
-      const minGap = why === 'end'
+      const minGap = why === 'end' || why === 'stop sign'
         ? Math.min(profile.followGapCells, 16)
         : pullingOut
           ? Math.min(profile.followGapCells * rf.gapMult, 5.0)
@@ -7024,7 +7141,8 @@ export function street(o: {
       const queued = held || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && leadYielding)
       c.queued = c.v < 2 && queued
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
-      c.stuck = c.v < 2 && !queued && !c.rtStuck ? prevStuck + dt : 0
+      const movingLat = Math.abs(c.laneShiftVel ?? 0) > 1.0 || Math.abs(c.overtakeShiftVel ?? 0) > 1.0
+      c.stuck = c.v < 2 && !movingLat && !queued && !c.rtStuck ? prevStuck + dt : 0
       c.wait = c.v < 2 ? (why === 'car' && leadYielding ? 'queue' : why) : ''
       c.gridS = c.wait === 'queue' ? (c.gridS ?? 0) + dt : 0
 
@@ -7154,9 +7272,10 @@ export function street(o: {
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: shiftCand, forwardClear: passDist, opposingLane: opposing, margin: 4,
             }, aiObstacles) && isLateralPathClearOfWalls(r, c.lane!, c.s!, passDist, shiftCand, Math.max(9, c.model.wide * 0.45))) {
-              c.overtake = { shiftTarget: shiftCand, clearS: obS + c.model.long * 0.5 + 24, roadKey: r.key, aroundId: leadCar?.id }
+              c.overtake = { shiftTarget: shiftCand, clearS: obS + c.model.long * 0.5 + 24, roadKey: r.key, aroundId: leadCar?.id, startedAt: simTime }
               c.blockedAheadTime = 0
-              c.stuck = 0
+              // Avoid resetting `stuck` on repeated failed overtake retries so stall-recovery timers still fire (#1177).
+              if (c.overtakeFailedAt === undefined || simTime - c.overtakeFailedAt > 5) c.stuck = 0
               c.waitReason = undefined
               c.resolvingBlock = true
               c.laneChangeCoolAt = simTime + 1.4
@@ -7181,10 +7300,16 @@ export function street(o: {
 
       // Smoothly interpolate lateral offsets (`laneShift`, `overtakeShift`, `sirenYieldShift`) coupled to forward
       // speed (Ackermann: no sideways crab-strafing at standstill!) with bounded lateral acceleration (#1177).
+      // When actively pulling out of a tight stop behind an obstruction (`gap <= 6`, `v < 6`, where IDM holds forward
+      // speed near zero), allow a controlled low-speed crawl rate (still acceleration-smoothed from 0) so a stopped
+      // bypass never deadlocks at `v == 0`.
       const ackermannRate = Math.min(18, Math.max(0, c.v) * 0.40)
+      const closeBypassActive = !c.rtStuck && !held && (why === 'car' || why === 'vehicle' || why === 'crater') && gap <= 6 && c.v < 6
+      const bypassRate = closeBypassActive ? Math.max(ackermannRate, 6.0) : ackermannRate
       let latVel = 0
       if (c.laneShift) {
-        const lsStep = stepLateralShift(c.laneShift, 0, dt, ackermannRate, c.laneShiftVel ?? 0, 26)
+        const laneRate = Math.abs(c.laneShift) > 1 ? bypassRate : ackermannRate
+        const lsStep = stepLateralShift(c.laneShift, 0, dt, laneRate, c.laneShiftVel ?? 0, 26)
         c.laneShift = lsStep.value
         c.laneShiftVel = lsStep.vel
         latVel += lsStep.vel
@@ -7192,7 +7317,9 @@ export function street(o: {
         c.laneShiftVel = 0
       }
       if (c.overtake) {
-        const blockedOvertake = c.v < 6 && (why === 'car' || why === 'vehicle') && (c.stuck ?? 0) > 0.6
+        const overtakeAge = simTime - (c.overtake.startedAt ?? 0)
+        const shiftingOut = Math.abs(c.overtakeShiftVel ?? 0) > 0.8 && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 1
+        const blockedOvertake = overtakeAge > 0.8 && !shiftingOut && c.v < 6 && (why === 'car' || why === 'vehicle') && (c.stuck ?? 0) > 0.6
         const aroundCar = c.overtake.aroundId !== undefined ? traffic.find((o2) => o2.id === c.overtake!.aroundId) : undefined
         const aroundGone = c.overtake.aroundId !== undefined && (
           !aroundCar ||
@@ -7203,12 +7330,15 @@ export function street(o: {
         if (pastOb) {
           const retShift = -(c.overtakeShift ?? 0)
           if (Math.abs(retShift) < 1 || isLaneClear({ id: c.id, x: c.x, y: c.y, z: c.z, hx, hz, halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v, lateralShift: retShift, forwardClear: 28, rearClear: 18, margin: 3.5 }, aiObstacles)) {
+            if (blockedOvertake) c.overtakeFailedAt = simTime
             c.overtake = undefined
           }
         }
       }
       if (c.overtakeShift || c.overtake) {
-        const otStep = stepLateralShift(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, ackermannRate, c.overtakeShiftVel ?? 0, 26)
+        const otOut = c.overtake !== undefined && Math.abs((c.overtakeShift ?? 0) - c.overtake.shiftTarget) > 1
+        const otRate = otOut ? bypassRate : ackermannRate
+        const otStep = stepLateralShift(c.overtakeShift ?? 0, c.overtake ? c.overtake.shiftTarget : 0, dt, otRate, c.overtakeShiftVel ?? 0, 26)
         c.overtakeShift = otStep.value
         c.overtakeShiftVel = otStep.vel
         latVel += otStep.vel
@@ -7225,8 +7355,9 @@ export function street(o: {
         c.sirenYieldVel = 0
       }
       c.latVel = latVel
-      const targetSteerYaw = c.v > 1.5 && Math.abs(latVel) > 0.05
-        ? Math.max(-0.28, Math.min(0.28, Math.atan2(latVel, Math.max(c.v, 18))))
+      const closeSteerScale = gap < 7 ? Math.min(1, Math.max(0, gap - 1.5) / 5.5) : 1
+      const targetSteerYaw = (c.v > 1.5 || closeBypassActive) && Math.abs(latVel) > 0.05
+        ? Math.max(-0.28, Math.min(0.28, Math.atan2(latVel, Math.max(c.v, 18)) * closeSteerScale))
         : 0
       const curSteerYaw = c.steerYaw ?? 0
       const maxYawDelta = 1.8 * dt
