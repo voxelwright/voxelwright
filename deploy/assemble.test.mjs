@@ -243,6 +243,8 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     const publishScript = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
     assert.match(publishScript, /publish voxelwright world https:\/\/voxels\.world dist-world/)
     assert.match(publishScript, /publish voxelwright-dev world-dev https:\/\/dev\.voxels\.world dist-world-dev/)
+    // Both realm Workers must show they can take a bug report before the deploy counts (#1187).
+    assert.match(publishScript, /--data '\{\}' "\$origin\/api\/feedback"[\s\S]*test "\$status" = 400/)
   } finally {
     if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
     else process.env.FEEDBACK_STORAGE = prevFeedbackStorage
@@ -251,7 +253,7 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
   }
 })
 
-test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 and deploy.yml splits push vs manual prod release', async () => {
+test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2, and deploy.yml splits push vs manual prod release', async () => {
   const prevDbId = process.env.DEV_FEEDBACK_DB_ID
   const prevDbName = process.env.DEV_FEEDBACK_DB_NAME
   const prevR2 = process.env.FEEDBACK_R2
@@ -266,9 +268,20 @@ test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 a
     assert.deepEqual(devWorker.domains, ['dev.voxels.world'])
     assert.equal(devWorker.workersDev, false)
     assert.equal(devWorker.entrypoint, './world-worker.mjs')
-    assert.equal(devWorker.env.FEEDBACK_DB, undefined)
+    // Dev takes bug reports with nothing configured (#1187), into a database that is not production's.
+    const prodWorker = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(devWorker.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(devWorker.env.FEEDBACK_DB.name, 'voxelwright-feedback-dev')
+    assert.match(devWorker.env.FEEDBACK_DB.id, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+    assert.notEqual(devWorker.env.FEEDBACK_DB.id, prodWorker.env.FEEDBACK_DB.id)
     assert.equal(devWorker.env.FEEDBACK_R2, undefined)
     assert.equal(devWorker.env.AI.type, 'ai')
+
+    // The deploy workflow passes unset repository variables as empty strings.
+    process.env.DEV_FEEDBACK_DB_ID = ''
+    process.env.DEV_FEEDBACK_DB_NAME = ''
+    const devWithEmptyVars = (await cloudflareConfig({ mode: 'world-dev', isPreview: false })).worker
+    assert.deepEqual(devWithEmptyVars.env.FEEDBACK_DB, devWorker.env.FEEDBACK_DB)
 
     process.env.DEV_FEEDBACK_DB_ID = 'dev-d1-uuid'
     process.env.DEV_FEEDBACK_DB_NAME = 'voxelwright-feedback-dev'
