@@ -304,7 +304,7 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
   }
   [data-panel="phone-toast"] .ph-island {
     min-width: 0;
-    max-width: min(250px, 66vw);
+    max-width: min(250px, calc(66vw / var(--hud-scale, 1)));
     gap: 8px;
     padding: 6px 10px 6px 9px;
     border-radius: 16px;
