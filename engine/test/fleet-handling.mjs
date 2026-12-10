@@ -589,12 +589,12 @@ check(
     `patrol hits 0-100 km/h briskly (${p.accel.tTarget.toFixed(2)} s) and outruns saloon on top speed (${p.accel.topKmh.toFixed(1)} vs ${s.accel.topKmh.toFixed(1)} km/h)`,
   )
   check(
-    s.brake.reached && s.brake.distM >= 25.0 && s.brake.distM <= 50.0,
-    `saloon 100-0 km/h stops cleanly (${s.brake.distM.toFixed(2)} m)`,
+    s.brake.reached && Number.isFinite(s.brake.stopTimeS) && !s.brake.broken && s.brake.distM >= 25.0 && s.brake.distM <= 50.0,
+    `saloon 100-0 km/h stops cleanly (${s.brake.distM.toFixed(2)} m in ${s.brake.stopTimeS.toFixed(2)} s)`,
   )
   check(
-    p.brake.reached && p.brake.distM >= 25.0 && p.brake.distM <= 50.0,
-    `patrol 100-0 km/h stops cleanly (${p.brake.distM.toFixed(2)} m)`,
+    p.brake.reached && Number.isFinite(p.brake.stopTimeS) && !p.brake.broken && p.brake.distM >= 25.0 && p.brake.distM <= 50.0,
+    `patrol 100-0 km/h stops cleanly (${p.brake.distM.toFixed(2)} m in ${p.brake.stopTimeS.toFixed(2)} s)`,
   )
 }
 
@@ -621,7 +621,7 @@ check(
     `${id} reaches 90% top briskly (${r.accel.tTarget.toFixed(2)} s)`,
   )
   check(
-    r.brake.reached && r.brake.distM > 5.0 && r.brake.distM < 35.0 && r.brake.minUpY > 0.85 && r.brake.restMaxSpeed < 0.5,
+    r.brake.reached && Number.isFinite(r.brake.stopTimeS) && !r.brake.broken && r.brake.distM > 5.0 && r.brake.distM < 35.0 && r.brake.minUpY > 0.85 && r.brake.restMaxSpeed < 0.5,
     `${id} brakes cleanly to standstill (${r.brake.distM.toFixed(1)} m, minUpY=${r.brake.minUpY.toFixed(3)}, restSpd=${r.brake.restMaxSpeed.toFixed(2)})`,
   )
   check(
@@ -652,7 +652,7 @@ for (const id of VEHICLES) {
     `${id} measured top (${r.accel.topKmh.toFixed(1)} km/h) matches motor.top (${paramKmh.toFixed(1)} km/h)`,
   )
   check(
-    r.brakeHb.distM <= r.brake.distM + 0.5,
+    Number.isFinite(r.brakeHb.stopTimeS) && !r.brakeHb.broken && r.brakeHb.distM <= r.brake.distM + 0.5,
     `${id} brake+handbrake (${r.brakeHb.distM.toFixed(1)} m) stops no worse than service brake (${r.brake.distM.toFixed(1)} m)`,
   )
   check(

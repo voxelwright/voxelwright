@@ -84,6 +84,8 @@ export function createWallet(store: Save = save, startingBalance = STARTING_MONE
   const write = (rec: MoneyRecord): MoneyRecord => {
     migrated = true
     store.set('money', rec)
+    // Flush money transactions promptly so concurrent tabs observe updated balances without waiting for FLUSH_MS.
+    store.flush()
     notify(rec)
     return rec
   }

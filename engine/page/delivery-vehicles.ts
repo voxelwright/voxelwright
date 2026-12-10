@@ -169,7 +169,7 @@ export function sanitizeUpgrades(raw?: Partial<VehicleUpgrades> | null): Vehicle
 /** Resolves the delivery cargo & crash-damping profile for the Delivery Scooter or any core-fleet/street vehicle. */
 export function getVehicleDef(id: string, displayName?: string): DeliveryVehicleDef {
   if (id === DELIVERY_SCOOTER_ID) return DELIVERY_SCOOTER
-  const spec = FLEET_DELIVERY_PROFILES[id]
+  const spec = Object.hasOwn(FLEET_DELIVERY_PROFILES, id) ? FLEET_DELIVERY_PROFILES[id] : undefined
   const fleetName = Object.hasOwn(fleetModels, id)
     ? fleetModels[id as keyof typeof fleetModels]
     : id === 'coupe' ? 'Sports coupe'

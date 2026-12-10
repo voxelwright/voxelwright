@@ -7,10 +7,10 @@ import { GT_COUPE, sculptCoupe, sculptKart } from '../page/car-sculpt.ts'
 import { unrun } from '../page/runs.ts'
 import { carModels, carColors } from '../page/summon.ts'
 
-function hasCmd(cmd) {
-  try { execFileSync('which', [cmd], { stdio: 'ignore' }); return true } catch { return false }
+function hasCmd(cmd, args) {
+  try { execFileSync(cmd, args, { stdio: 'ignore' }); return true } catch { return false }
 }
-const encoder = hasCmd('magick') ? 'magick' : hasCmd('ffmpeg') ? 'ffmpeg' : null
+const encoder = hasCmd('magick', ['-version']) ? 'magick' : hasCmd('ffmpeg', ['-version']) ? 'ffmpeg' : null
 if (!encoder) throw new Error('valet-portraits.mjs requires ImageMagick (`magick`) or `ffmpeg`')
 
 const width = 900, height = 410
@@ -22,10 +22,12 @@ for (const model of models.length ? models : Object.keys(carModels)) render(mode
 function vehicle(model) {
   if (model === 'coupe') return sculptCoupe({ ...GT_COUPE, paint: 12 | paintMarker })
   if (model === 'kart') return sculptKart({ paint: 12 | paintMarker })
-  const { fine, motor } = JSON.parse(readFileSync(new URL(model + '.json', folder)))
-  const { size, runs, palette, roles } = fine[0]
-  const kinds = palette.map((kind, i) => roles[i] === 'paint' ? 12 | paintMarker : kind & ~paintMarker)
-  return { size, cells: unrun(runs, size[0] * size[1] * size[2], kinds), reverse: motor.front === 1 }
+  const rec = JSON.parse(readFileSync(new URL(model + '.json', folder)))
+  const look = rec.fine?.[0]
+  const { runs, palette, roles } = look ?? rec.body
+  const size = look?.size ?? rec.size
+  const kinds = palette.map((kind, i) => roles?.[i] === 'paint' ? 12 | paintMarker : kind & ~paintMarker)
+  return { size, cells: unrun(runs, size[0] * size[1] * size[2], kinds), reverse: rec.motor.front === 1 }
 }
 
 function render(model) {

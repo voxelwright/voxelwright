@@ -1005,11 +1005,16 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         spawnBtn.type = 'button'
         spawnBtn.className = 'ds-btn primary'
         spawnBtn.dataset.focusKey = 'summon:scooter'
-        spawnBtn.textContent = 'Summon Scooter (Free)'
+        const ridingNow = ctrl.mountedVehicleId !== null
+        spawnBtn.disabled = ridingNow
+        spawnBtn.textContent = ridingNow ? 'Summon on foot' : 'Summon Scooter (Free)'
         spawnBtn.addEventListener('click', () => {
+          if (ctrl.mountedVehicleId !== null) return
           selectedUpgradeVehicleId = DELIVERY_SCOOTER_ID
+          shopNotice = ''
           void ctrl.spawnActiveVehicle().then((thing) => {
-            if (!thing) { shopNotice = 'Could not summon Delivery Scooter right here.'; render() }
+            shopNotice = thing ? 'Delivery Scooter parked nearby.' : 'Could not summon Delivery Scooter right here.'
+            render()
           }, () => {
             shopNotice = 'Could not summon Delivery Scooter. Try again.'
             render()

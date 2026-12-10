@@ -325,14 +325,13 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   const b = browser(), t1 = b.tab(), t2 = b.tab()
   const w1 = createWallet(t1.save), w2 = createWallet(t2.save)
   check(w1.balance === STARTING_MONEY && !b.map.has(SAVE_KEY), 'a fresh wallet starts at STARTING_MONEY and writes nothing until used')
+  let sawCrossTab = null
+  const unsub = w2.subscribe((rec) => { sawCrossTab = rec.balance })
   check(w1.credit(42.5) === STARTING_MONEY + 42.5 && w1.earned === 42.5, 'crediting adds to balance and lifetime earned')
   check(w1.debit(15.25) && w1.balance === STARTING_MONEY + 27.25 && w1.spent === 15.25, 'debiting deducts from balance and records spend')
   check(!w1.debit(99999) && w1.balance === STARTING_MONEY + 27.25, 'insufficient funds debit fails without altering balance')
   check(!w1.debit(-5) && !w1.debit(NaN) && w1.credit(-10) === w1.balance && w1.credit(Infinity) === w1.balance, 'negative and non-finite amounts are rejected')
-  let sawCrossTab = null
-  const unsub = w2.subscribe((rec) => { sawCrossTab = rec.balance })
-  t1.save.flush()
-  check(stored(b).records.money.value.balance === STARTING_MONEY + 27.25, 'money record flushes cleanly into voxelwright.save')
+  check(stored(b).records.money.value.balance === STARTING_MONEY + 27.25, 'money record flushes immediately into voxelwright.save')
   check(sawCrossTab === STARTING_MONEY + 27.25 && w2.balance === STARTING_MONEY + 27.25, 'a second tab receives the updated balance live')
   unsub(); w1.destroy(); w2.destroy()
 

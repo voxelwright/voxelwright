@@ -424,23 +424,25 @@ function loadProfile(moneyWallet: Wallet): DriverProfile {
     const raw = save.prefs.getItem(STORAGE_KEY)
     if (!raw) return base
     const p = JSON.parse(raw) as Partial<DriverProfile>
-    const upgrades: Record<string, VehicleUpgrades> = {
+    const upgrades: Record<string, VehicleUpgrades> = Object.assign(Object.create(null), {
       [DELIVERY_SCOOTER_ID]: defaultUpgrades(),
-    }
+    })
     if (p.upgrades && typeof p.upgrades === 'object') {
       // Carry legacy courier hatchback delivery upgrades over to the unified Kensho Pious if present.
-      const legacyHybrid = (p.upgrades as Record<string, Partial<VehicleUpgrades>>).prius
-      if (legacyHybrid && !(p.upgrades as Record<string, Partial<VehicleUpgrades>>).pious) {
+      const legacyUpgrades = p.upgrades as Record<string, Partial<VehicleUpgrades>>
+      const legacyHybrid = Object.hasOwn(legacyUpgrades, 'prius') ? legacyUpgrades.prius : undefined
+      if (legacyHybrid && !Object.hasOwn(legacyUpgrades, 'pious')) {
         upgrades.pious = sanitizeUpgrades(legacyHybrid)
       }
-      for (const [vid, up] of Object.entries(p.upgrades)) {
-        if (!vid || RETIRED_DELIVERY_VEHICLES.has(vid)) continue
+      for (const [vid, up] of Object.entries(legacyUpgrades)) {
+        if (!vid || vid === '__proto__' || vid === 'constructor' || vid === 'prototype' || RETIRED_DELIVERY_VEHICLES.has(vid)) continue
         upgrades[vid] = sanitizeUpgrades(up)
       }
     }
     const rawActive = typeof p.activeVehicle === 'string' && p.activeVehicle.length > 0 ? p.activeVehicle : DELIVERY_SCOOTER_ID
-    const activeVehicle = rawActive === 'prius' ? 'pious' : RETIRED_DELIVERY_VEHICLES.has(rawActive) ? DELIVERY_SCOOTER_ID : rawActive
-    if (!upgrades[activeVehicle]) upgrades[activeVehicle] = defaultUpgrades()
+    const safeActive = rawActive === '__proto__' || rawActive === 'constructor' || rawActive === 'prototype' ? DELIVERY_SCOOTER_ID : rawActive
+    const activeVehicle = safeActive === 'prius' ? 'pious' : RETIRED_DELIVERY_VEHICLES.has(safeActive) ? DELIVERY_SCOOTER_ID : safeActive
+    if (!Object.hasOwn(upgrades, activeVehicle)) upgrades[activeVehicle] = defaultUpgrades()
     return {
       ...base,
       ...p,
@@ -833,8 +835,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const moneyWallet = opts.wallet ?? sharedWallet
   let profile = loadProfile(moneyWallet)
   const upgradesFor = (vehicleId: string): VehicleUpgrades => {
-    const id = vehicleId || DELIVERY_SCOOTER_ID
-    if (!profile.upgrades[id]) profile.upgrades[id] = defaultUpgrades()
+    const id = vehicleId && vehicleId !== '__proto__' && vehicleId !== 'constructor' && vehicleId !== 'prototype'
+      ? vehicleId
+      : DELIVERY_SCOOTER_ID
+    if (!Object.hasOwn(profile.upgrades, id)) profile.upgrades[id] = defaultUpgrades()
     return profile.upgrades[id]
   }
   const vehicleIdOf = (thing: Thing | null): string | null => {
@@ -1858,9 +1862,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const spawnActiveVehicle = async (): Promise<Thing | null> => {
     if (opts.interiors.active) opts.interiors.exit()
     if (opts.summonScooter) {
+      if (opts.alive.riding) {
+        opts.hud.notice('Get out of your vehicle to summon the Delivery Scooter', 2600)
+        return null
+      }
       const thing = await opts.summonScooter()
       if (!thing || !thing.alive) return null
-      if (opts.alive.riding && opts.alive.riding !== thing) opts.alive.mount(null)
       activeVehicleThing = thing
       doubleParked = false
       profile.activeVehicle = DELIVERY_SCOOTER_ID
