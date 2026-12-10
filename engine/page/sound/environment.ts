@@ -88,6 +88,15 @@ const TERRAIN_PROBES = [80, 220] as const
 const stormDelay = () => 25 + 35 * Math.random()
 /** Seconds between distant neighborhood dog barks in calm weather. */
 const barkDelay = () => 24 + 34 * Math.random()
+// The daytime park bed is a recording of forest birds, and it was heard without end (#1271). It comes only where it is
+// really green (not by a few street trees), never at full, and in short spells with long quiet between.
+/** The share of green round the ears under which no bird sings. */
+const BIRDS_FROM = 0.45
+/** The most the birds' bed is played at, 0 to 1. */
+export const BIRDS_MOST = 0.35
+/** Seconds a spell of birdsong lasts, and the quiet after it. */
+const birdSpell = () => 10 + 6 * Math.random()
+const birdRest = () => 40 + 35 * Math.random()
 
 export function environmentSound(voice: Sound, scene: Scene) {
   const play = (patch: Patch, how: Play) => voice.play(patch, { ...how, sampleOnly: true })
@@ -100,6 +109,8 @@ export function environmentSound(voice: Sound, scene: Scene) {
   let side = -1
   let thunderIn = stormDelay()
   let barkIn = barkDelay()
+  let singing = false
+  let birdsTurn = 0
   let wet: boolean | undefined
   let waterTime = 0
   let lastSplash = -Infinity
@@ -108,6 +119,12 @@ export function environmentSound(voice: Sound, scene: Scene) {
   const levels = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0 }
 
   return {
+    /** Puts the surroundings' beds away (the world is not to be heard, `Scene.entered`). */
+    quiet() {
+      for (const name of Object.keys(levels) as (keyof typeof levels)[]) levels[name] = 0
+      voice.ai?.setAmbience(levels)
+      nextLook = 0
+    },
     feet(event: FootSound) {
       if (scene.riding?.() || scene.under()) return
       const [step, land] = surface(scene, event)
@@ -213,7 +230,11 @@ export function environmentSound(voice: Sound, scene: Scene) {
       const playChatter = unit((grown - 0.15) / 0.85) * inhabited * (1 - night) * (1 - rain * 0.85)
       levels.amb_city = built * (1 - night)
       levels.amb_city_night = built * night
-      levels.amb_park = grown * (1 - night)
+      if (clock >= birdsTurn) {
+        singing = !singing
+        birdsTurn = clock + (singing ? birdSpell() : birdRest())
+      }
+      levels.amb_park = singing ? unit((grown - BIRDS_FROM) / (1 - BIRDS_FROM)) * BIRDS_MOST * (1 - night) : 0
       levels.amb_night = grown * night
       levels.amb_water = water * outdoors
       levels.amb_crowd = busy

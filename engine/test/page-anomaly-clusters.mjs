@@ -983,7 +983,7 @@ if (isMain && !nodeOnly) {
         `portrait phone #realm .cue.on visible, clears #aim, and stays steady on aim-body (sawCue=${cueCheck.sawCue}, overlap=${JSON.stringify(cueCheck.bestOverlap)}, dropOnHidePx=${cueCheck.dropOnHidePx}, aim=${JSON.stringify(cueCheck.aimRect)}, cue=${JSON.stringify(cueCheck.cueRect)})`,
       )
 
-      // 4c. Touch summon notice says "tap to drive" (not "press E") and clears immediately on mount.
+      // 4c. Touch summon notice names no key (no "press E") and no "tap to drive" (#1277), and clears on mount.
       const phoneSummon = await pPage.evaluate(async () => {
         const e = globalThis.engine
         if (e.alive.riding) e.alive.mount(null)
@@ -997,8 +997,8 @@ if (isMain && !nodeOnly) {
         return { summoned: true, noticeBefore, noticeAfterMount }
       })
       check(
-        phoneSummon.summoned && phoneSummon.noticeBefore.toLowerCase().includes('tap') && !phoneSummon.noticeBefore.includes('press E'),
-        `portrait phone summon notice uses touch wording without "press E" (got ${JSON.stringify(phoneSummon.noticeBefore)})`,
+        phoneSummon.summoned && phoneSummon.noticeBefore.includes('walk up to it') && !/press|tap to drive/i.test(phoneSummon.noticeBefore),
+        `portrait phone summon notice uses touch wording, naming no key (got ${JSON.stringify(phoneSummon.noticeBefore)})`,
       )
       check(
         phoneSummon.summoned && !phoneSummon.noticeAfterMount.includes('Car delivered nearby'),

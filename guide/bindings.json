@@ -579,6 +579,7 @@
     "scripts/checks.mjs": "checks"
   },
   "guide/cells.md": {
+    "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/core/src/tree.rs": "lines:^//! |^pub const (SIDE|CELLS|UNIFORM|CHILD)|^pub type Kind|^pub fn encode",
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn (kind|material|colour|grey)",
     "engine/core/src/bay.rs": "lines:^//! The frame|^fn pick\\(|^pub fn least_step",
@@ -654,6 +655,7 @@
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
+    "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
@@ -673,6 +675,9 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_",
+    "engine/page/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(",
+    "engine/test/character-motion.mjs": "lines:^ok\\(",
     "scripts/race-pilot.mjs": "file",
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",
@@ -978,7 +983,8 @@
       "forwardPorts"
     ],
     "engine/page/keys.ts": "lines:^Key[WEMB]: ",
-    "engine/page/street.ts": "lines:Take the \\$\\{carName",
+    "engine/page/street.ts": "lines:offerEnter\\('take', \\{ verb",
+    "engine/page/hud-enter.ts": "lines:^export const ENTER_|^const LOOKING =|^return ahead\\(|^if \\(offer && touch\\)|textContent = pad \\?",
     "engine/page/connect.ts": "lines:Forget this key",
     "engine/sf/boards.json": "lines:\"text\": \"PLAY\\\\nFREE ROAM\""
   },
@@ -1002,7 +1008,8 @@
     "engine/sf/valet-fleet.mjs": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack",
     "engine/sf/ship-cars.mjs": "lines:planShipValet|valet-fleet\\.mjs|valet-podium\\.mjs|valet-portraits\\.mjs",
     "engine/test/valet-portraits.mjs": "lines:^const \\[W, H\\] =|createImageBitmap|^const (dir|rolesDir) =|lit < 0.04|glassLuma > paintLuma",
-    "engine/sf/valet-portraits.mjs": "lines:meshFleet|function encoderKind"
+    "engine/sf/valet-portraits.mjs": "lines:meshFleet|function encoderKind",
+    "engine/sf/roof-profile-check.mjs": "lines:^(dense|compare|raw|check): \\{ type|^tileKeys = \\[|^if \\(values.compare && values.check\\)|^sum.flatChecked > 0|^sum.flatMultiHeight === 0|^sum.parapet\\w+Fail === 0"
   },
   "guide/site.md": {
     "site/package.json": [
@@ -1026,10 +1033,10 @@
     "engine/page/sound/audio-prefs.ts": "lines:^export const (AUDIO_PREFS_KEY|DEFAULT_AUDIO_PREFS)|^export (function|interface|type)",
     "engine/kit/src/core/sound.js": "lines:^export function (volume|sound|uiSound)|visibilitychange",
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound|^const most = reach|^return \\{ gain, pan: side|^for \\(const type of|^if \\(session\\)",
-    "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(",
+    "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(|^let shut = scene\\.entered|^const waiting = scene\\.entered|^if \\(waiting !== shut\\)|^if \\(shut\\)",
     "engine/page/sound/music/compose.ts": "lines:^export const (TRIES|MOODS|PACE|RADIO_MOODS)|^name: '(baydrive|twinpeaks|fillmore)'",
     "engine/page/main/local-ui.ts": "lines:query\\.get\\('sound'\\)",
-    "engine/page/main/pipelines.ts": "lines:query\\.get\\('sound'\\)",
+    "engine/page/main/pipelines.ts": "lines:query\\.get\\('sound'\\)|^entered: \\(\\) =>",
     "engine/page/main/tools-api.ts": "lines:query\\.has\\('voices'\\)",
     "engine/ears/score.py": "lines:^\"(music|mix|oneshot|bed|tone|instrument)\": \\[|^lo, hi = \\(np\\.percentile|\"clip_ppm\", \"dc\", \"heard_median\"|^s = 100",
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
@@ -1293,6 +1300,18 @@
     "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
     "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
     "engine/sf/assemble/requirements.txt": "lines:xatlas"
+  },
+  ".agents/skills/character-animation/SKILL.md": {
+    "release/v1-vision.md": "lines:Real skeletal clips only",
+    "engine/page/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips)",
+    "engine/page/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === playerAvatarId|m\\.borrow(For|Keys)|borrowClips\\(",
+    "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
+    "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
+    "tools/animation-colab/generate_motion.mjs": "options"
+  },
+  "tools/animation-colab/README.md": {
+    "tools/animation-colab/generate_motion.mjs": "options",
+    "tools/animation-colab/hymotion_colab.py": "file"
   },
   "release/v1-vision.md": {
     "release/rubric.json": [
