@@ -328,6 +328,13 @@ impl Coarse {
     fn new(kind: Kind) -> Box<Coarse> {
         Box::new(Coarse { sort: [[0; CELLS / 64]; 2], built: [0; CELLS / 64], kind: [kind; BLOCKS], count: [0; BLOCKS] })
     }
+    fn reset(&mut self, kind: Kind) {
+        self.sort[0].fill(0);
+        self.sort[1].fill(0);
+        self.built.fill(0);
+        self.kind.fill(kind);
+        self.count.fill(0);
+    }
     #[inline]
     fn block(i: usize) -> usize {
         let (x, y, z) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE);
@@ -492,6 +499,10 @@ pub struct Ground {
     /// the world is copied out of them and not made again from every edit there has been. Made so, a box 5 m across
     /// took up to 293 ms once a street had burnt and fallen (tens of thousands of edits).
     kept: Map<[i32; 3], (Kept, u32)>,
+    /// Recycled 512 KB `Kept::Cells` buffers (`live + pool <= keep_limit`) to eliminate `dlmalloc` fragmentation (#544).
+    kept_pool: Vec<Box<[Kind]>>,
+    /// Recycled 172 KB `Sector::Bits` triples (`live + pool <= sector_bits_limit()`) to eliminate `dlmalloc` fragmentation (#544).
+    bits_pool: Vec<(Box<[u64; CELLS / 64]>, Box<[u64; CELLS / 64]>, Box<Coarse>)>,
     keep_limit: usize,
     asked: u32,
     /// How many times a sector's cells were made again from its edits to be kept whole (`keep`): what a cache too

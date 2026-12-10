@@ -178,6 +178,53 @@ impl FineBuf {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Total heap capacity (bytes) held across all output and internal working buffers in `FineBuf` (#544).
+    pub fn heap_bytes(&self) -> usize {
+        self.cells.capacity() * std::mem::size_of::<Kind>()
+            + self.out_cells.capacity() * std::mem::size_of::<Kind>()
+            + self.bytes.capacity()
+            + self.palette.capacity() * std::mem::size_of::<Kind>()
+            + self.faces.capacity() * std::mem::size_of::<u32>()
+            + self.smooth.capacity() * std::mem::size_of::<u32>()
+            + self.surface.capacity() * std::mem::size_of::<u32>()
+            + self.params.capacity() * std::mem::size_of::<f64>()
+            + self.wall.capacity()
+            + self.out_air.capacity()
+            + self.queue.capacity() * std::mem::size_of::<u32>()
+            + self.sum.capacity() * std::mem::size_of::<i32>()
+            + self.shut.capacity() * std::mem::size_of::<i32>()
+            + self.known.capacity() * std::mem::size_of::<[f32; 5]>()
+            + self.moves.capacity() * std::mem::size_of::<f64>()
+            + self.even.capacity() * std::mem::size_of::<[f32; 4]>()
+            + self.eased.capacity() * std::mem::size_of::<f64>()
+            + self.places.capacity() * std::mem::size_of::<u32>()
+            + self.baked_words.capacity() * std::mem::size_of::<u32>()
+            + self.baked_set.capacity() * std::mem::size_of::<usize>()
+            + self.baked_flag.capacity()
+            + self.holes.capacity() * std::mem::size_of::<u32>()
+            + self.raw_bytes.capacity()
+    }
+
+    /// Releases large dead internal working arrays (`wall`, `queue`, `sum`, `shut`, corner smoothing arrays,
+    /// `baked_words`, `holes`) after `faces_with_smooth_impl` finishes while keeping the caller-readable outputs
+    /// (`cells`, `faces`, `smooth`, `surface`, `out_air`) intact (#544). A single `180×64×88` car mesh otherwise
+    /// permanently pins 23–30 MB of dead scratch inside the main thread's `core.wasm`.
+    fn release_smooth_scratch(&mut self) {
+        self.wall = Vec::new();
+        self.queue = Vec::new();
+        self.sum = Vec::new();
+        self.shut = Vec::new();
+        self.known = Vec::new();
+        self.moves = Vec::new();
+        self.even = Vec::new();
+        self.eased = Vec::new();
+        self.places = Vec::new();
+        self.baked_words = Vec::new();
+        self.baked_set = Vec::new();
+        self.baked_flag = Vec::new();
+        self.holes = Vec::new();
+    }
 }
 
 // ── Base64 + LEB128 RLE decode & encode ─────────────────────────────────────
@@ -334,7 +381,11 @@ pub fn unrun_b64(buf: &mut FineBuf, n: usize) -> i32 {
     if !decode_base64(bytes, raw_bytes) {
         return -1;
     }
-    match unrun_raw_into(raw_bytes, palette, n, cells) {
+    let res = unrun_raw_into(raw_bytes, palette, n, cells);
+    if raw_bytes.capacity() > 65_536 {
+        *raw_bytes = Vec::new();
+    }
+    match res {
         Some(cnt) => {
             *filled = cnt;
             cnt as i32
@@ -1429,6 +1480,9 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
         }
         buf.baked_set.clear();
     }
+    if pn > 65_536 {
+        buf.release_smooth_scratch();
+    }
     out_faces
 }
 
@@ -1641,6 +1695,9 @@ pub fn outside_air(buf: &mut FineBuf, w: usize, h: usize, d: usize) -> usize {
         return 0;
     }
     outside_air_u16(&buf.cells[..n], w, h, d, &mut buf.out_air, &mut buf.queue);
+    if buf.queue.capacity() > 65_536 {
+        buf.queue = Vec::new();
+    }
     n
 }
 

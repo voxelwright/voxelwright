@@ -482,7 +482,7 @@ export class World {
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 4 << 20 : 64 << 20)
-    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 50 << 20 : Infinity)
+    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 40 << 20 : Infinity)
     this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')

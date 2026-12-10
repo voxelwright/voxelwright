@@ -122,6 +122,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
         }
     }
     s.rows(&laid.rows());
+    s.release_coarse_scratch();
 }
 
 /// One sector of the world as it stands, as a tree.
@@ -395,6 +396,7 @@ fn fill_encoded(
     if has_rows {
         s.rows(&laid.rows());
     }
+    s.release_coarse_scratch();
 }
 
 /// Streams wire-encoded edits (`read_edits` format) directly into `scratch::Laid` for `merge_rows` without duplicating
@@ -673,6 +675,12 @@ fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
             }
         }
     }
+    for &(key, d2) in entries.iter().take(drop_n) {
+        if d2 <= 25 {
+            break;
+        }
+        i.nav.cache.remove_edit_y(&key);
+    }
 }
 
 /// Enforces a bounded `Ground::edits` payload budget on `Tier::Phone` without changing `edits.len()` or `ours`/index
@@ -846,17 +854,7 @@ pub extern "C" fn core_mem_stat(which: u32) -> usize {
         4 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().1)),
         5 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().2)),
         6 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.mem_stats().3)),
-        7 => INSTANCE.with_borrow(|i| {
-            let fb = &i.fine_buf;
-            fb.cells.capacity() * 2
-                + fb.out_cells.capacity() * 2
-                + fb.bytes.capacity()
-                + fb.palette.capacity() * 2
-                + fb.faces.capacity() * 4
-                + fb.smooth.capacity() * 4
-                + fb.params.capacity() * 8
-                + fb.raw_bytes.capacity()
-        }),
+        7 => INSTANCE.with_borrow(|i| i.fine_buf.heap_bytes()),
         8 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.edit_index_bytes())),
         9 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.sectors_heap_bytes())),
         10 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.kept_heap_bytes())),
@@ -904,6 +902,9 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let i = &mut *i;
         i.finer_of = None;
+        if i.tree.capacity() > 131_072 {
+            i.tree = Vec::new();
+        }
         fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
         if i.run_buf.capacity() > 4096 {
             i.run_buf.shrink_to(4096);
@@ -911,7 +912,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
         if i.box_buf.capacity() > 1024 {
             i.box_buf.shrink_to(1024);
         }
-        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
+        let words = match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
@@ -919,7 +920,9 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
                 1
             }
             Whole::Tree(words) => words,
-        }
+        };
+        i.scratch.release_oversized_fine();
+        words
     })
 }
 

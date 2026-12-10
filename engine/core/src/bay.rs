@@ -10531,7 +10531,7 @@ const GRADED_MOST: i32 = 2;
 /// 20 cm), as `grade_rows` does a 10 cm column: a coarse cell is what its middle is, so a graded street's top snaps to
 /// whole cells and is drawn as terraces a cell high (#1114). The cells at and round its true top are filled from the
 /// ground's kind or carved to air, only where they are that ground or air: never into a trunk, a step or a landmark.
-/// `cx`, `cz` count the sector's cells; the rows are in eighths of them (`sector_fine_runs`, shift 3).
+/// `cx`, `cz` count the sector's cells; the rows are in quarters of them (`sector_fine_runs`, shift 2).
 fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: i32, z: i32, size: i32, cx: i32, cz: i32, low_y: i32, rows: &mut Vec<Run>) {
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
@@ -10548,14 +10548,16 @@ fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: 
     if kinds[0] != c.ground {
         return;
     }
-    // Each sub-column's true top, in eighths of a cell, from the plane through the column's middle: in quarters of the
+    // Each sub-column's true top, in quarters of a cell, from the plane through the column's middle: in quarters of the
     // cell each way and in height, so the tree keeps each block at 4 a side (3 words, not 17: tree.rs `encode_fine`).
-    let mut t8 = [[0i32; 8]; 8];
+    // Emitting directly at shift 2 (4x4x4) gives bit-exact [Kind; 512] blocks with 4x fewer Run records (#544).
+    let mut t4 = [[0i32; 4]; 4];
     let step = size as f32 / 8.0;
-    for (sz, row) in t8.iter_mut().enumerate() {
-        for (sx, t) in row.iter_mut().enumerate() {
-            let (dx, dz) = (((sx & !1) as f32 - 3.0) * step, ((sz & !1) as f32 - 3.0) * step);
-            *t = 2 * ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
+    for (qz, row) in t4.iter_mut().enumerate() {
+        let dz = ((qz * 2) as f32 - 3.0) * step;
+        for (qx, t) in row.iter_mut().enumerate() {
+            let dx = ((qx * 2) as f32 - 3.0) * step;
+            *t = ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
         }
     }
     for (n, y) in (top - 1..=top + 1).enumerate() {
@@ -10573,20 +10575,20 @@ fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: 
         }
         // What changes: ground over a sub-column's top is carved to air; air under it is filled with the ground.
         let (kind, change) = if had == c.ground { (0, true) } else { (c.ground, false) };
-        for sy in 0..8 {
-            for sz in 0..8 {
-                let mut sx = 0;
-                while sx < 8 {
-                    let flips = |sx: usize| (t8[sz][sx] - y * 8 <= sy) == change;
-                    if !flips(sx) {
-                        sx += 1;
+        for qy in 0..4 {
+            for qz in 0..4 {
+                let mut qx = 0;
+                while qx < 4 {
+                    let flips = |qx: usize| (t4[qz][qx] - y * 4 <= qy) == change;
+                    if !flips(qx) {
+                        qx += 1;
                         continue;
                     }
-                    let start = sx;
-                    while sx < 8 && flips(sx) {
-                        sx += 1;
+                    let start = qx;
+                    while qx < 4 && flips(qx) {
+                        qx += 1;
                     }
-                    rows.push(Run { x0: cx * 8 + start as i32, x1: cx * 8 + sx as i32, y: y * 8 + sy as i32, z: cz * 8 + sz as i32, kind });
+                    rows.push(Run { x0: cx * 4 + start as i32, x1: cx * 4 + qx as i32, y: y * 4 + qy as i32, z: cz * 4 + qz as i32, kind });
                 }
             }
         }
@@ -10878,7 +10880,7 @@ pub fn make(s: &mut Scratch) {
     if !road.is_empty() { s.fine_runs(&road, 2); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
-    if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 3); }
+    if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 2); }
 }
 
 #[cfg(test)]

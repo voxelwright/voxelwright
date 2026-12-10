@@ -21,6 +21,8 @@ impl Ground {
             pinned_body_sectors: Vec::new(),
             scratch: { let mut s = Scratch::new(); s.fine_detail = false; s },
             kept: Map::default(),
+            kept_pool: Vec::new(),
+            bits_pool: Vec::new(),
             keep_limit: KEEPS,
             fills: 0,
             asked: 0,
@@ -251,25 +253,67 @@ impl Ground {
         self.keep_limit = limit.clamp(4, 256);
         self.evict_kept(None, None);
         self.evict_sectors(None);
+        self.trim_pools();
     }
 
     #[inline]
-    pub fn keep_limit(&self) -> usize {
-        self.keep_limit
+    pub(super) fn trim_pools(&mut self) {
+        let kept_live = self.kept_cells_count();
+        self.kept_pool.truncate(self.keep_limit.saturating_sub(kept_live));
+        let bits_live = self.slots.iter().filter(|s| matches!(s, Sector::Bits(_, _, _))).count();
+        self.bits_pool.truncate(self.sector_bits_limit().saturating_sub(bits_live));
     }
 
     #[inline]
-    pub fn kept_cells_count(&self) -> usize {
-        self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count()
+    pub(super) fn recycle_kept(&mut self, kept: Kept) {
+        if let Kept::Cells(buf) = kept {
+            let kept_live = self.kept_cells_count();
+            if kept_live + self.kept_pool.len() < self.keep_limit {
+                self.kept_pool.push(buf);
+            }
+        }
     }
 
-    pub(super) fn evict_kept(&mut self, protect: Option<[i32; 3]>, protect_box: Option<([i32; 3], [i32; 3])>) {
+    #[inline]
+    pub(super) fn recycle_sector(&mut self, sector: Sector) {
+        if let Sector::Bits(bits, fuel, coarse) = sector {
+            let bits_live = self.slots.iter().filter(|s| matches!(s, Sector::Bits(_, _, _))).count();
+            if bits_live + self.bits_pool.len() < self.sector_bits_limit() {
+                self.bits_pool.push((bits, fuel, coarse));
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn take_bits_buf(
+        &mut self,
+        fill_bits: u64,
+        fill_coarse: Kind,
+    ) -> (Box<[u64; CELLS / 64]>, Box<[u64; CELLS / 64]>, Box<Coarse>) {
+        if let Some((mut bits, mut fuel, mut coarse)) = self.bits_pool.pop() {
+            bits.fill(fill_bits);
+            fuel.fill(0);
+            coarse.reset(fill_coarse);
+            (bits, fuel, coarse)
+        } else {
+            (Box::new([fill_bits; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(fill_coarse))
+        }
+    }
+
+    /// Evicts `Kept::Cells` down to `target` (recycling evicted 512 KB buffers into `kept_pool`) so callers about to
+    /// insert a new `Kept::Cells` reuse an existing slab with zero `dlmalloc` allocation (#544).
+    pub(super) fn evict_kept_to(
+        &mut self,
+        target: usize,
+        protect: Option<[i32; 3]>,
+        protect_box: Option<([i32; 3], [i32; 3])>,
+    ) {
         let in_box = |k: &[i32; 3]| {
             protect_box.is_some_and(|(lo, hi)| {
                 k[0] >= lo[0] && k[0] <= hi[0] && k[1] >= lo[1] && k[1] <= hi[1] && k[2] >= lo[2] && k[2] <= hi[2]
             })
         };
-        while self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count() > self.keep_limit {
+        while self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count() > target {
             let victim = self
                 .kept
                 .iter()
@@ -283,8 +327,29 @@ impl Ground {
                 })
                 .map(|(&k, _)| k);
             let Some(oldest) = victim else { break };
-            self.kept.remove(&oldest);
+            if let Some((removed, _)) = self.kept.remove(&oldest) {
+                self.recycle_kept(removed);
+            }
         }
+    }
+
+    #[inline]
+    pub fn keep_limit(&self) -> usize {
+        self.keep_limit
+    }
+
+    #[inline]
+    pub fn kept_cells_count(&self) -> usize {
+        self.kept.values().filter(|k| matches!(k.0, Kept::Cells(_))).count()
+    }
+
+    pub(super) fn evict_kept(&mut self, protect: Option<[i32; 3]>, protect_box: Option<([i32; 3], [i32; 3])>) {
+        self.evict_kept_to(self.keep_limit, protect, protect_box);
+        let in_box = |k: &[i32; 3]| {
+            protect_box.is_some_and(|(lo, hi)| {
+                k[0] >= lo[0] && k[0] <= hi[0] && k[1] >= lo[1] && k[1] <= hi[1] && k[2] >= lo[2] && k[2] <= hi[2]
+            })
+        };
         // Also bound uniform entries so driving across kilometers never grows `self.kept` without bound (#255).
         let uniform_limit = self.keep_limit.saturating_mul(8).max(64);
         while self.kept.len() > uniform_limit {
@@ -303,7 +368,9 @@ impl Ground {
 
     #[inline]
     pub(crate) fn sector_bits_limit(&self) -> usize {
-        if self.keep_limit <= 16 {
+        if self.keep_limit <= 8 {
+            16
+        } else if self.keep_limit <= 16 {
             32
         } else {
             self.keep_limit.saturating_mul(4).clamp(128, 320)
@@ -354,13 +421,14 @@ impl Ground {
         self.sector_edits.len() + self.col_edits.len()
     }
 
-    /// Heap footprint of `sectors`, `slots` (`Sector::Bits`), `sector_stamps`, `spare`, and `pinned_body_sectors` (#541).
+    /// Heap footprint of `sectors`, `slots` (`Sector::Bits`), `bits_pool`, `sector_stamps`, `spare`, and `pinned_body_sectors` (#541, #544).
     pub fn sectors_heap_bytes(&self) -> usize {
-        let bits_bytes: usize = self
+        let bits_bytes: usize = (self
             .slots
             .iter()
             .filter(|s| matches!(s, Sector::Bits(_, _, _)))
             .count()
+            + self.bits_pool.len())
             * (2 * (CELLS / 64) * 8 + std::mem::size_of::<Coarse>());
         let map_bytes = self.sectors.capacity() * (std::mem::size_of::<([i32; 3], u32)>() + 4);
         let vecs = self.slots.capacity() * std::mem::size_of::<Sector>()
@@ -370,9 +438,9 @@ impl Ground {
         bits_bytes + map_bytes + vecs
     }
 
-    /// Heap footprint of `kept` (`Kept::Cells` + map table) and `Ground::scratch` (#541).
+    /// Heap footprint of `kept` (`Kept::Cells` + `kept_pool` + map table) and `Ground::scratch` (#541, #544).
     pub fn kept_heap_bytes(&self) -> usize {
-        let cells_bytes = self.kept_cells_count() * CELLS * std::mem::size_of::<Kind>();
+        let cells_bytes = (self.kept_cells_count() + self.kept_pool.len()) * CELLS * std::mem::size_of::<Kind>();
         let map_bytes = self.kept.capacity() * (std::mem::size_of::<([i32; 3], (Kept, u32))>() + 8);
         let scratch_bytes = self.scratch.cells.capacity() * std::mem::size_of::<Kind>()
             + self.scratch.fine.capacity() * std::mem::size_of::<[Kind; 512]>()
@@ -462,16 +530,13 @@ impl Ground {
         self.pinned_body_sectors.dedup();
     }
 
-    pub(super) fn evict_sectors(&mut self, protect: Option<[i32; 3]>) {
-        // Keep enough `Sector::Bits` slots for local physics (`32` on phone keep<=16, `128..320` on tablet/desktop),
-        // while never evicting sectors pinned by an active `ready`/`blocks` box or live bodies (#255, #544).
-        let sector_limit = self.sector_bits_limit();
+    pub(super) fn evict_sectors_to(&mut self, bits_target: usize, protect: Option<[i32; 3]>) {
         let mut bits_count = self
             .sectors
             .values()
             .filter(|&&slot| matches!(self.slots[slot as usize], Sector::Bits(_, _, _)))
             .count();
-        while bits_count > sector_limit {
+        while bits_count > bits_target {
             let Some((&oldest_key, &oldest_slot)) = self
                 .sectors
                 .iter()
@@ -485,13 +550,21 @@ impl Ground {
                 break;
             };
             self.sectors.remove(&oldest_key);
-            self.slots[oldest_slot as usize] = Sector::Air;
+            let old = std::mem::replace(&mut self.slots[oldest_slot as usize], Sector::Air);
+            self.recycle_sector(old);
             self.spare.push(oldest_slot);
             if self.last.0 == oldest_key {
                 self.last.0 = [i32::MIN; 3];
             }
             bits_count -= 1;
         }
+    }
+
+    pub(super) fn evict_sectors(&mut self, protect: Option<[i32; 3]>) {
+        // Keep enough `Sector::Bits` slots for local physics (`16` on phone main keep<=8, `32` on phone mover
+        // keep<=16, `128..320` on tablet/desktop), recycling evicted 172 KB triples into `bits_pool` (#255, #544).
+        let sector_limit = self.sector_bits_limit();
+        self.evict_sectors_to(sector_limit, protect);
         let total_limit = sector_limit.saturating_mul(8);
         while self.sectors.len() > total_limit {
             let Some((&oldest_key, &oldest_slot)) = self
@@ -724,7 +797,13 @@ impl Ground {
                                 if kind == r.kind {
                                     continue;
                                 }
-                                *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                                let buf = if let Some(mut b) = self.kept_pool.pop() {
+                                    b.fill(kind);
+                                    b
+                                } else {
+                                    vec![kind; CELLS].into_boxed_slice()
+                                };
+                                *kept = Kept::Cells(buf);
                                 upgraded = true;
                             }
                             let Kept::Cells(cells) = kept else { unreachable!() };
@@ -765,7 +844,13 @@ impl Ground {
                                         if kind == bx.kind {
                                             continue;
                                         }
-                                        *kept = Kept::Cells(vec![kind; CELLS].into_boxed_slice());
+                                        let buf = if let Some(mut b) = self.kept_pool.pop() {
+                                            b.fill(kind);
+                                            b
+                                        } else {
+                                            vec![kind; CELLS].into_boxed_slice()
+                                        };
+                                        *kept = Kept::Cells(buf);
                                         upgraded = true;
                                     }
                                     let Kept::Cells(cells) = kept else { unreachable!() };
@@ -846,6 +931,8 @@ impl Ground {
     pub(crate) fn forget_all(&mut self) {
         self.forget(([i32::MIN; 3], [i32::MAX; 3]));
         self.kept.clear();
+        self.kept_pool.clear();
+        self.bits_pool.clear();
         self.record_mutation(true, ([i32::MIN; 3], [i32::MAX; 3]));
     }
 
@@ -855,19 +942,42 @@ impl Ground {
         let (lo, hi) = ([x0, i32::MIN, z0], [x1, i32::MAX, z1]);
         self.forget((lo, hi));
         let s = SIDE as i32;
-        self.kept.retain(|k, _| (0..3).any(|a| (k[a] + 1) * s <= lo[a] || k[a] * s >= hi[a]));
+        let kept_pool = &mut self.kept_pool;
+        let keep_limit = self.keep_limit;
+        let mut live_cells = self.kept.values().filter(|v| matches!(v.0, Kept::Cells(_))).count();
+        self.kept.retain(|k, v| {
+            let keeps = (0..3).any(|a| (k[a] + 1) * s <= lo[a] || k[a] * s >= hi[a]);
+            if !keeps && matches!(v.0, Kept::Cells(_)) {
+                live_cells = live_cells.saturating_sub(1);
+                if live_cells + kept_pool.len() < keep_limit {
+                    if let Kept::Cells(buf) = std::mem::replace(&mut v.0, Kept::Same(0)) {
+                        kept_pool.push(buf);
+                    }
+                }
+            }
+            keeps
+        });
         self.record_mutation(true, (lo, hi));
     }
 
     pub(super) fn forget(&mut self, (lo, hi): ([i32; 3], [i32; 3])) {
         let s = SIDE as i32;
+        let bits_limit = self.sector_bits_limit();
         let spare = &mut self.spare;
         let slots = &mut self.slots;
+        let bits_pool = &mut self.bits_pool;
+        let mut live_bits = slots.iter().filter(|s| matches!(s, Sector::Bits(_, _, _))).count();
         self.sectors.retain(|k, slot| {
             let keeps = (0..3).any(|a| (k[a] + 1) * s <= lo[a] || k[a] * s >= hi[a]);
             if !keeps {
-                // Release `Sector::Bits` heap buffers (~172 KB each) immediately when forgotten.
-                slots[*slot as usize] = Sector::Air;
+                // Recycle `Sector::Bits` heap buffers (~172 KB each) into `bits_pool` to avoid `dlmalloc` churn (#544).
+                let old = std::mem::replace(&mut slots[*slot as usize], Sector::Air);
+                if let Sector::Bits(bits, fuel, coarse) = old {
+                    live_bits = live_bits.saturating_sub(1);
+                    if live_bits + bits_pool.len() < bits_limit {
+                        bits_pool.push((bits, fuel, coarse));
+                    }
+                }
                 spare.push(*slot);
             }
             keeps
@@ -880,13 +990,16 @@ impl Ground {
     pub(super) fn mark_air(&mut self, key: [i32; 3]) {
         self.asked = self.asked.wrapping_add(1);
         let stamp = self.asked;
-        self.kept.insert(key, (Kept::Same(0), stamp));
+        if let Some((old, _)) = self.kept.insert(key, (Kept::Same(0), stamp)) {
+            self.recycle_kept(old);
+        }
         if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
             self.evict_kept(Some(key), None);
         }
         match self.sectors.get(&key).copied() {
             Some(slot) => {
-                self.slots[slot as usize] = Sector::Air;
+                let old = std::mem::replace(&mut self.slots[slot as usize], Sector::Air);
+                self.recycle_sector(old);
                 self.sector_stamps[slot as usize] = stamp;
             }
             None => {
@@ -938,7 +1051,15 @@ impl Ground {
                         continue;
                     }
                     let solid = matches!(sector, Sector::Solid);
-                    *sector = Sector::Bits(Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }));
+                    let (bits, fuel, coarse) = if let Some((mut b, mut f, mut c)) = self.bits_pool.pop() {
+                        b.fill(if solid { u64::MAX } else { 0 });
+                        f.fill(0);
+                        c.reset(if solid { EARTH as Kind } else { 0 });
+                        (b, f, c)
+                    } else {
+                        (Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }))
+                    };
+                    *sector = Sector::Bits(bits, fuel, coarse);
                     expanded = true;
                 }
                 let Sector::Bits(bits, fuel, coarse) = sector else { unreachable!() };
@@ -1066,7 +1187,15 @@ impl Ground {
                                 continue;
                             }
                             let solid = matches!(sector, Sector::Solid);
-                            *sector = Sector::Bits(Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }));
+                            let (bits, fuel, coarse) = if let Some((mut b, mut f, mut c)) = self.bits_pool.pop() {
+                                b.fill(if solid { u64::MAX } else { 0 });
+                                f.fill(0);
+                                c.reset(if solid { EARTH as Kind } else { 0 });
+                                (b, f, c)
+                            } else {
+                                (Box::new([if solid { u64::MAX } else { 0 }; CELLS / 64]), Box::new([0; CELLS / 64]), Coarse::new(if solid { EARTH as Kind } else { 0 }))
+                            };
+                            *sector = Sector::Bits(bits, fuel, coarse);
                             expanded = true;
                         }
                         let Sector::Bits(bits, fuel, coarse) = sector else { unreachable!() };
@@ -1202,8 +1331,23 @@ impl Ground {
                 return;
             }
         }
-        let kept = if uniform { Kept::Same(first) } else { Kept::Cells(self.scratch.cells.clone().into_boxed_slice()) };
-        self.kept.insert(key, (kept, self.asked));
+        let kept = if uniform {
+            Kept::Same(first)
+        } else {
+            if self.kept_pool.is_empty() && self.kept_cells_count() >= self.keep_limit {
+                self.evict_kept_to(self.keep_limit.saturating_sub(1), Some(key), protect_box);
+            }
+            let buf = if let Some(mut b) = self.kept_pool.pop() {
+                b.copy_from_slice(&self.scratch.cells);
+                b
+            } else {
+                self.scratch.cells.clone().into_boxed_slice()
+            };
+            Kept::Cells(buf)
+        };
+        if let Some((old, _)) = self.kept.insert(key, (kept, self.asked)) {
+            self.recycle_kept(old);
+        }
         self.evict_kept(Some(key), protect_box);
         if self.kept.len() > 4096 {
             // The one just stored stays, whatever it is: whoever asked for it reads it next (a sector all of one
@@ -1306,7 +1450,18 @@ impl Ground {
         let can_store = cells_in_kept < self.keep_limit
             || (!avoid_evict && self.kept.iter().any(|(k, v)| !in_sbox(k) && matches!(v.0, Kept::Cells(_))));
         if can_store {
-            self.kept.insert(key, (Kept::Cells(self.scratch.cells.clone().into_boxed_slice()), self.asked));
+            if self.kept_pool.is_empty() && cells_in_kept >= self.keep_limit {
+                self.evict_kept_to(self.keep_limit.saturating_sub(1), Some(key), Some(sbox));
+            }
+            let buf = if let Some(mut b) = self.kept_pool.pop() {
+                b.copy_from_slice(&self.scratch.cells);
+                b
+            } else {
+                self.scratch.cells.clone().into_boxed_slice()
+            };
+            if let Some((old, _)) = self.kept.insert(key, (Kept::Cells(buf), self.asked)) {
+                self.recycle_kept(old);
+            }
             self.evict_kept(Some(key), Some(sbox));
             if let Some((Kept::Cells(cells), _)) = self.kept.get(&key) {
                 region.take_cells(Some(cells), 0, sx, sy, sz);
@@ -1315,6 +1470,22 @@ impl Ground {
             region.take_cells(Some(&self.scratch.cells), 0, sx, sy, sz);
         }
         true
+    }
+
+    /// Fills one sector-aligned vertical slab `[y0..y1)` of an existing `region` in-place (zero temporary slab
+    /// allocation, #544). Used by `nav::heightfield::TileExtract` during sliced `nav_upkeep`.
+    pub(crate) fn region_slab_into(&mut self, sx: i32, sy: i32, sz: i32, region: &mut Region) {
+        let s = SIDE as i32;
+        let sbox = (
+            region.low.map(|v| v.div_euclid(s)),
+            [
+                (region.low[0] + region.size[0] as i32 - 1).div_euclid(s),
+                (region.low[1] + region.size[1] as i32 - 1).div_euclid(s),
+                (region.low[2] + region.size[2] as i32 - 1).div_euclid(s),
+            ],
+        );
+        let mut last_col: Option<(i32, i32, (i32, i32))> = None;
+        self.region_sector(sx, sy, sz, &mut last_col, sbox, false, false, region);
     }
 
     /// The world as it stands in a box (see `Region::gather`).

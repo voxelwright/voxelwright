@@ -152,6 +152,23 @@ pub trait VoxelSource {
     fn tile_region_slab(&mut self, _tx: i32, _tz: i32, _y0: i32, _y1: i32) -> Option<Region> {
         None
     }
+    /// Optional zero-allocation in-place slab fill for sector `y0.div_euclid(TILE_CELLS)` directly into `region`,
+    /// reusing `buf`'s backing allocation across edited nav tiles to avoid per-tile 1.5–2.5 MB `Region` + 512 KB slab
+    /// churn in `dlmalloc` (#544). Returns `true` when filled.
+    #[allow(clippy::too_many_arguments)]
+    fn tile_region_slab_into(
+        &mut self,
+        _tx: i32,
+        _tz: i32,
+        _y0: i32,
+        _y1: i32,
+        _low: [i32; 3],
+        _size: [usize; 3],
+        _region: &mut Option<Region>,
+        _buf: &mut Vec<Kind>,
+    ) -> bool {
+        false
+    }
     /// Whether an edit reaches tile `(tx, tz)`'s column, so reading its cells may have the world make whole sectors.
     fn tile_edited(&mut self, _tx: i32, _tz: i32) -> bool {
         false
@@ -198,6 +215,31 @@ impl VoxelSource for Ground {
     fn tile_region_slab(&mut self, tx: i32, tz: i32, y0: i32, y1: i32) -> Option<Region> {
         let h = (y1 - y0).max(1) as usize;
         Some(self.region([tx * TILE_CELLS, y0, tz * TILE_CELLS], [TILE_CELLS as usize, h, TILE_CELLS as usize]))
+    }
+
+    fn tile_region_slab_into(
+        &mut self,
+        tx: i32,
+        tz: i32,
+        y0: i32,
+        _y1: i32,
+        low: [i32; 3],
+        size: [usize; 3],
+        region: &mut Option<Region>,
+        buf: &mut Vec<Kind>,
+    ) -> bool {
+        let reg = region.get_or_insert_with(|| {
+            let need = size[0] * size[1] * size[2];
+            let mut cells = std::mem::take(buf);
+            cells.clear();
+            if cells.capacity() < need {
+                cells.reserve_exact(need);
+            }
+            cells.resize(need, 0);
+            Region { low, size, cells }
+        });
+        self.region_slab_into(tx, y0.div_euclid(TILE_CELLS), tz, reg);
+        true
     }
 
     fn fast_bay_spans(
@@ -516,6 +558,7 @@ pub struct TileExtract {
     stage: ExtractStage,
     used_fast_bay: bool,
     region: Option<Region>,
+    region_buf: Vec<Kind>,
     gather_y: i32,
     cursor: usize,
     col_state: [ColScan; TILE_COL_COUNT],
@@ -529,6 +572,16 @@ pub struct TileExtract {
 
 impl TileExtract {
     pub fn new<S: VoxelSource>(src: &mut S, tx: i32, tz: i32, edit_y: Option<(i32, i32)>) -> Self {
+        Self::new_with_buf(src, tx, tz, edit_y, Vec::new())
+    }
+
+    pub fn new_with_buf<S: VoxelSource>(
+        src: &mut S,
+        tx: i32,
+        tz: i32,
+        edit_y: Option<(i32, i32)>,
+        region_buf: Vec<Kind>,
+    ) -> Self {
         let (y_lo, y_hi) = src.tile_y_bounds(tx, tz, edit_y);
         Self {
             tx,
@@ -540,6 +593,7 @@ impl TileExtract {
             stage: ExtractStage::Spans,
             used_fast_bay: false,
             region: None,
+            region_buf,
             gather_y: y_lo,
             cursor: 0,
             col_state: [ColScan::EMPTY; TILE_COL_COUNT],
@@ -549,6 +603,16 @@ impl TileExtract {
             spans: Vec::new(),
             temp_edges: Vec::new(),
             edges: Vec::new(),
+        }
+    }
+
+    /// Reclaims the reusable `Region::cells` backing buffer (if any) so `TileCache` can reuse it on the next edited
+    /// tile without `dlmalloc` churn (#544).
+    pub fn take_region_buf(&mut self) -> Vec<Kind> {
+        if let Some(r) = self.region.take() {
+            r.cells
+        } else {
+            std::mem::take(&mut self.region_buf)
         }
     }
 
@@ -597,23 +661,28 @@ impl TileExtract {
                 let y0 = self.gather_y;
                 // One sector's slab of the tile's box at a time (tiles and sectors share their x and z edges).
                 let y1 = ((y0.div_euclid(TILE_CELLS) + 1) * TILE_CELLS).min(y_end);
-                let slab = if y0 == y_lo && y1 == y_end { None } else { src.tile_region_slab(tx, tz, y0, y1) };
+                let low = [tx * TILE_CELLS, y_lo, tz * TILE_CELLS];
+                let size = [TILE_CELLS as usize, h, TILE_CELLS as usize];
                 let cells;
-                match slab {
-                    Some(part) => {
-                        let reg = self.region.get_or_insert_with(|| {
-                            Region::new([tx * TILE_CELLS, y_lo, tz * TILE_CELLS], [TILE_CELLS as usize, h, TILE_CELLS as usize])
-                        });
-                        let at = (y0 - y_lo) as usize * 4096;
-                        reg.cells[at..at + part.cells.len()].copy_from_slice(&part.cells);
-                        cells = SECTOR_CELLS;
-                        self.gather_y = y1;
-                    }
-                    None => {
-                        // A source that cannot give slabs (or a box inside one sector) gives the whole box at once.
-                        self.region = src.tile_region(tx, tz, y_lo, y_hi);
-                        cells = ((4096 * h) as i64).max(SECTOR_CELLS);
-                        self.gather_y = y_end;
+                if src.tile_region_slab_into(tx, tz, y0, y1, low, size, &mut self.region, &mut self.region_buf) {
+                    cells = SECTOR_CELLS;
+                    self.gather_y = y1;
+                } else {
+                    let slab = if y0 == y_lo && y1 == y_end { None } else { src.tile_region_slab(tx, tz, y0, y1) };
+                    match slab {
+                        Some(part) => {
+                            let reg = self.region.get_or_insert_with(|| Region::new(low, size));
+                            let at = (y0 - y_lo) as usize * 4096;
+                            reg.cells[at..at + part.cells.len()].copy_from_slice(&part.cells);
+                            cells = SECTOR_CELLS;
+                            self.gather_y = y1;
+                        }
+                        None => {
+                            // A source that cannot give slabs (or a box inside one sector) gives the whole box at once.
+                            self.region = src.tile_region(tx, tz, y_lo, y_hi);
+                            cells = ((4096 * h) as i64).max(SECTOR_CELLS);
+                            self.gather_y = y_end;
+                        }
                     }
                 }
                 if self.gather_y >= y_end {
@@ -662,7 +731,9 @@ impl TileExtract {
             }
             ExtractStage::Csr => {
                 self.pack_edges();
-                self.region = None;
+                if let Some(r) = self.region.take() {
+                    self.region_buf = r.cells;
+                }
                 self.stage = ExtractStage::Done;
                 (self.spans.len() + self.edges.len()) as i64
             }

@@ -82,10 +82,9 @@ pub struct Scratch {
     words: Vec<u32>,
     reached: Vec<u64>,
     tried: Vec<(u32, Kind, u32, u32)>,
-    /// For a coarse copy taking rows (`rows`): how many of each cell's finest cells rows emptied, of all of them
-    /// and of those that count, whether a row emptied its middle cell, and which cells have a count.
-    emptied: Vec<[u32; 3]>,
-    counted: Vec<u32>,
+    /// For a coarse copy taking rows (`rows`) or boxes (`boxes`): sparse per-cell emptied counts and cleared-part
+    /// bitmasks (`FastMap` avoids allocating 5 MB of dense 262,144-entry arrays for a few dozen edited cells, #544).
+    emptied_sparse: std::collections::HashMap<u32, ([u32; 3], u64), std::hash::BuildHasherDefault<crate::bodies::Mix>>,
     /// Whether a coarse copy (lod 1 to 10) keeps `occ`: set by `fill_of` for a sector that takes rows, before the
     /// town's shapes are made (#254). A coarse cell stands for a thing that may fill only a corner of it (a wall
     /// touches); rows emptying that corner are a small part of the cell, so without knowing what was there the cell
@@ -94,8 +93,6 @@ pub struct Scratch {
     /// Where in each coarse cell the shapes put something (`grid`: 2 a side at lod 1, 4 coarser): a bit is set if a
     /// shape reached any of the finest cells it covers, and cleared only by a shape of kind 0 that covered it all.
     occ: Vec<u64>,
-    /// For `rows`: the parts of each counted cell that rows of kind 0 reached.
-    cleared: Vec<u64>,
 }
 
 /// How a coarse cell `lod` times coarser is cut for `Scratch::occ`: how many parts a side, and how many times the
@@ -216,7 +213,7 @@ pub const fn plain(kind: Kind) -> Kind {
 
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied: Vec::new(), counted: Vec::new(), track_occ: false, occ: Vec::new(), cleared: Vec::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new() }
     }
 
     pub fn start(&mut self, sx: i32, sy: i32, sz: i32, lod: u32) {
@@ -227,13 +224,7 @@ impl Scratch {
     /// As `start`, without zero-filling `cells`: for callers (`Ground::fill`) that immediately overwrite every cell.
     pub fn start_raw(&mut self, sx: i32, sy: i32, sz: i32, lod: u32) {
         // What a sector of many finer cells took is given back: only a little is kept for the next.
-        if self.fine.capacity() > KEPT_BLOCKS {
-            self.fine = Vec::new();
-            self.fine_of = Default::default();
-            self.spare = Vec::new();
-            self.words = Vec::new();
-            self.tried = Vec::new();
-        }
+        self.release_oversized_fine();
         self.fine_of.clear();
         self.fine.clear();
         self.spare.clear();
@@ -244,15 +235,51 @@ impl Scratch {
         self.lod = lod;
     }
 
+    /// Releases oversized fine-block scratch immediately once a sector has been encoded so subsequent
+    /// Bay tile loads reuse freed linear memory instead of growing it (#544).
+    pub fn release_oversized_fine(&mut self) {
+        if self.fine.capacity() > KEPT_BLOCKS {
+            self.fine = Vec::new();
+            self.fine_of = Default::default();
+            self.spare = Vec::new();
+            self.words = Vec::new();
+            self.tried = Vec::new();
+        }
+    }
+
+    /// Releases coarse-edit tracking scratch (`occ`, `emptied_sparse`) once a coarse sector build finishes
+    /// so it is never pinned across sectors (#544).
+    pub fn release_coarse_scratch(&mut self) {
+        if !self.occ.is_empty() || self.occ.capacity() > 0 {
+            self.occ = Vec::new();
+        }
+        if self.emptied_sparse.capacity() > 1024 {
+            self.emptied_sparse = Default::default();
+        } else {
+            self.emptied_sparse.clear();
+        }
+        self.track_occ = false;
+    }
+
     /// Keeps `occ` from here on, from nothing, in a copy 1 to 10 times coarser (`fill_of`, before the town's shapes).
+    /// Backing vectors (`occ`, `cleared`) allocate lazily so Bay-mode sectors (which never write `occ`) pay 0 bytes (#544).
     pub fn track(&mut self) {
         if !(1..=10).contains(&self.lod) {
             return;
         }
-        self.occ.clear();
-        self.occ.resize(CELLS, 0);
-        self.cleared.resize(CELLS, 0);
+        if !self.occ.is_empty() {
+            self.occ.fill(0);
+        }
         self.track_occ = true;
+    }
+
+    #[inline]
+    fn ensure_occ(&mut self) {
+        if self.occ.len() < CELLS {
+            self.occ.clear();
+            self.occ.reserve_exact(CELLS);
+            self.occ.resize(CELLS, 0);
+        }
     }
 
     /// The parts of this scratch's cell `c` along `axis` that the span `lo..hi` of the finest cells reaches (with
@@ -283,6 +310,10 @@ impl Scratch {
         if x0 >= x1 || y0 >= y1 || z0 >= z1 {
             return;
         }
+        if empties && self.occ.is_empty() {
+            return;
+        }
+        self.ensure_occ();
         let mut xm = [0u64; SIDE];
         for x in x0..x1 {
             xm[x] = self.parts(0, x, lo[0], hi[0], empties);
@@ -444,7 +475,10 @@ impl Scratch {
                             }
                         }
                     }
-                    self.occ[at(x, y, z)] |= m;
+                    if m != 0 {
+                        self.ensure_occ();
+                        self.occ[at(x, y, z)] |= m;
+                    }
                 }
             }
         }
@@ -593,8 +627,20 @@ impl Scratch {
             return true;
         }
         // The rows are tried: each cell they reach gets a block of its own to be changed in, and the block it had is
-        // kept until it is known that the sector takes them.
+        // kept until it is known that the sector takes them. Pre-size exactly using `reached` so `Vec::push` never
+        // doubles `fine` from 4 MB -> 8 MB -> 16 MB with simultaneous old+new allocations in wasm linear memory (#544).
+        let need_blocks = reached.saturating_sub(self.spare.len());
+        if self.fine.capacity() < self.fine.len() + need_blocks {
+            self.fine.reserve_exact(need_blocks);
+            self.words.reserve_exact(need_blocks);
+        }
         self.tried.clear();
+        if self.tried.capacity() < reached {
+            self.tried.reserve_exact(reached);
+        }
+        if self.fine_of.capacity() < self.fine_of.len() + reached {
+            self.fine_of.reserve(reached);
+        }
         // How many of a block's cells one of the rows' cells is, each way.
         let wide = (8 >> shift) as usize;
         for r in runs {
@@ -740,7 +786,7 @@ impl Scratch {
             (y >= 0 && y < side && z >= 0 && z < side && x0 < x1).then(|| (y as usize, z as usize, x0 - from, x1 - from))
         };
         if k <= 10 && runs.iter().any(|r| r.kind == 0) {
-            self.emptied.resize(CELLS, [0; 3]);
+            self.emptied_sparse.clear();
             // The ground's top at the middle of each column that is asked about and of those beside it, as the
             // town's far copies take it; then the lowest and highest of a column's and its four neighbours'.
             let wide = SIDE + 2;
@@ -766,50 +812,55 @@ impl Scratch {
                 let Some((y, z, x0, x1)) = reach(r) else { continue };
                 for x in x0 >> k..=(x1 - 1) >> k {
                     let (i, n) = (at(x as usize, y, z), (x1.min((x + 1) << k) - x0.max(x << k)) as u32);
-                    if self.emptied[i][0] == 0 {
-                        self.counted.push(i as u32);
-                    }
-                    self.emptied[i][0] += n;
-                    if (r.y as i64 - ((low[1] + y as i64) << k)) < sheets(y, band(x as usize, z)) {
-                        self.emptied[i][1] += n;
-                    }
+                    let under_hit = (r.y as i64 - ((low[1] + y as i64) << k)) < sheets(y, band(x as usize, z));
                     // The cell's middle finest cell, and the parts of it the row reached.
                     let half = 1i64 << (k - 1);
                     let mid = [from + (x << k) + half, ((low[1] + y as i64) << k) + half, ((low[2] + z as i64) << k) + half];
-                    if r.y as i64 == mid[1] && r.z as i64 == mid[2] && (r.x0 as i64..r.x1 as i64).contains(&mid[0]) {
-                        self.emptied[i][2] = 1;
-                    }
-                    if self.track_occ {
+                    let mid_hit = r.y as i64 == mid[1] && r.z as i64 == mid[2] && (r.x0 as i64..r.x1 as i64).contains(&mid[0]);
+                    let cleared_mask = if self.track_occ {
                         let (x, (y0, z0)) = (x as usize, (r.y as i64, r.z as i64));
-                        self.cleared[i] |= self.parts(0, x, r.x0 as i64, r.x1 as i64, false) & self.parts(1, y, y0, y0 + 1, false) & self.parts(2, z, z0, z0 + 1, false);
+                        self.parts(0, x, r.x0 as i64, r.x1 as i64, false)
+                            & self.parts(1, y, y0, y0 + 1, false)
+                            & self.parts(2, z, z0, z0 + 1, false)
+                    } else {
+                        0
+                    };
+                    let entry = self.emptied_sparse.entry(i as u32).or_insert(([0; 3], 0));
+                    entry.0[0] += n;
+                    if under_hit {
+                        entry.0[1] += n;
                     }
+                    if mid_hit {
+                        entry.0[2] = 1;
+                    }
+                    entry.1 |= cleared_mask;
                 }
             }
             // Cells the rows reached, and of those the ones that still stand over the ground, a bit each.
             let (mut reached, mut standing) = (vec![0u64; CELLS / 64], vec![0u64; CELLS / 64]);
             let bay = k <= 2 && crate::bay::on();
-            let counted = std::mem::take(&mut self.counted);
-            for &i in &counted {
-                let i = i as usize;
+            let emptied_sparse = std::mem::take(&mut self.emptied_sparse);
+            for (i, (counts, cleared_bits)) in &emptied_sparse {
+                let i = *i as usize;
                 reached[i / 64] |= 1 << (i % 64);
                 let y = i / (SIDE * SIDE);
                 let ground = band(i % SIDE, i / SIDE % SIDE);
                 let has = sheets(y, ground) << (2 * k);
-                let [all, under, mid] = self.emptied[i].map(|n| n as i64);
+                let [all, under, mid] = counts.map(|n| n as i64);
                 let mut empty = all == 1 << (3 * k) || (has > 0 && under * 2 >= has);
                 // A cell over the ground (#254) stood for what the town's shapes put in it, which may be a corner: it is
                 // air once all of that, or half of it, is gone. A cell the town did not shape there (the Bay's, a far
                 // town's) was made by its middle: it is air once its middle and a few more cells are gone.
                 if !empty && (low[1] + y as i64) << k > ground.1 {
-                    empty = if self.track_occ && self.occ[i] != 0 {
+                    empty = if self.track_occ && !self.occ.is_empty() && self.occ[i] != 0 {
                         let (was, (_, sh)) = (self.occ[i], grid(k));
-                        let (before, left) = (was.count_ones() as i64, (was & !self.cleared[i]).count_ones() as i64);
+                        let (before, left) = (was.count_ones() as i64, (was & !cleared_bits).count_ones() as i64);
                         // At lod 1 and 2 a part is a finest cell, so more than half is counted in parts; coarser, in
                         // finest cells against the most the parts could hold, for a part is reached by a row through any of it.
                         left == 0 || if sh == 0 { (before - left) * 2 > before } else { all * 2 > before << (3 * sh) }
                     } else if bay && self.track_occ {
                         // At lod 1 and 2 the Bay's cells are told one by one: air once all it held is gone.
-                        self.bare(i, self.cleared[i])
+                        self.bare(i, *cleared_bits)
                     } else {
                         mid != 0 && all >= (1i64 << (k - 1)).min(4)
                     };
@@ -819,13 +870,9 @@ impl Scratch {
                 } else if (low[1] + y as i64) << k > ground.1 {
                     standing[i / 64] |= 1 << (i % 64);
                 }
-                self.emptied[i] = [0; 3];
-                if self.track_occ {
-                    self.cleared[i] = 0;
-                }
             }
-            self.counted = counted;
-            self.counted.clear();
+            self.emptied_sparse = emptied_sparse;
+            self.emptied_sparse.clear();
             self.loose(&mut standing, &reached);
         }
         for r in runs.iter().filter(|r| r.kind != 0) {
@@ -911,7 +958,7 @@ impl Scratch {
     fn bare(&self, i: usize, gone: u64) -> bool {
         let (k, c) = (self.lod, [i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE]);
         if !crate::bay::on() {
-            if !self.track_occ || self.occ[i] & !gone != 0 {
+            if !self.track_occ || (!self.occ.is_empty() && self.occ[i] & !gone != 0) {
                 return false;
             }
             // Over the ground's top at the middle of its column and of the four beside it.
@@ -1043,22 +1090,20 @@ impl Scratch {
                             }
                         }
                         if !any_partial {
-                            self.emptied.resize(CELLS, [0; 3]);
+                            self.emptied_sparse.clear();
                             any_partial = true;
                         }
                         let sh = if cell_y1 - 1 < lo_g || cell_y0 > hi_g { step } else { (lo_g.min(cell_y1 - 1) - cell_y0 + 1).max(0) };
                         let under_y = (iy1.min(cell_y0 + sh) - iy0).max(0);
-                        if self.emptied[i][0] == 0 {
-                            self.counted.push(i as u32);
-                        }
-                        self.emptied[i][0] = self.emptied[i][0].saturating_add(vol as u32);
-                        self.emptied[i][1] = self.emptied[i][1].saturating_add((ox * oz * under_y) as u32);
+                        let entry = self.emptied_sparse.entry(i as u32).or_insert(([0; 3], 0));
+                        entry.0[0] = entry.0[0].saturating_add(vol as u32);
+                        entry.0[1] = entry.0[1].saturating_add((ox * oz * under_y) as u32);
                     }
                 }
             }
         }
         if any_partial {
-            for i in std::mem::take(&mut self.counted) {
+            for (i, (counts, _)) in self.emptied_sparse.drain() {
                 let i = i as usize;
                 let (cx, cy, cz) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE);
                 let cell_y0 = sy0 + ((cy as i64) << k);
@@ -1073,11 +1118,10 @@ impl Scratch {
                 let (lo_g, hi_g) = (all.into_iter().min().unwrap_or(0), all.into_iter().max().unwrap_or(0));
                 let sh = if cell_y1 < lo_g || cell_y0 > hi_g { step } else { (lo_g.min(cell_y1) - cell_y0 + 1).max(0) };
                 let has = sh << (2 * k);
-                let [all_v, under_v, _] = self.emptied[i].map(|n| n as i64);
+                let [all_v, under_v, _] = counts.map(|n| n as i64);
                 if all_v >= full_vol || (has > 0 && under_v * 2 >= has) {
                     self.cells[i] = 0;
                 }
-                self.emptied[i] = [0; 3];
             }
         }
     }

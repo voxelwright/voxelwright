@@ -6,8 +6,9 @@ use crate::nav::heightfield::{
     DIR_NEG_X, DIR_NEG_Z, DIR_OFFSETS, DIR_POS_X, DIR_POS_Z, MOVE_CLIMB, MOVE_DROP, MOVE_NONE,
     MOVE_VAULT, MOVE_WALK, NAV_STEP, NavSpan, SPAN_RUBBLE, SpanEdge, TILE_CELLS, TILE_COL_COUNT,
     TILE_COLS, TileExtract, GAP_PROBE_CELLS, RawHeightfield, SECTOR_CELLS, VoxelSource, classify_transition, col_center, col_index,
-    extract_tile, move_allowed, opposite_dir, world_to_col, world_to_tile,
+    move_allowed, opposite_dir, world_to_col, world_to_tile,
 };
+use crate::tree::Kind;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::cmp::Reverse;
 use std::hash::BuildHasherDefault;
@@ -311,6 +312,9 @@ pub struct TileCache {
     generation: u32,
     /// The tile `upkeep` is baking a slice at a time, if any.
     pending: Option<PendingBake>,
+    /// Reusable `Region::cells` backing buffer passed between edited tile bakes to eliminate 1.5–2.5 MB
+    /// `dlmalloc` allocation churn across frames (#544).
+    reusable_region_cells: Vec<Kind>,
     /// Cells examined by the last `upkeep` call (for its bound's check).
     pub last_upkeep_cells: i64,
 }
@@ -331,6 +335,7 @@ impl TileCache {
             pinned: [None; 2],
             generation: 0,
             pending: None,
+            reusable_region_cells: Vec::new(),
             last_upkeep_cells: 0,
         }
     }
@@ -343,7 +348,20 @@ impl TileCache {
         self.pinned = [None; 2];
         self.generation = 0;
         self.pending = None;
+        self.reusable_region_cells = Vec::new();
         self.last_upkeep_cells = 0;
+    }
+
+    #[inline]
+    fn return_region_buf(&mut self, buf: Vec<Kind>) {
+        if buf.capacity() > self.reusable_region_cells.capacity() {
+            self.reusable_region_cells = buf;
+        }
+    }
+
+    #[inline]
+    pub fn remove_edit_y(&mut self, key: &TileKey) {
+        self.edit_y_bounds.remove(key);
     }
 
     /// Pins up to two tiles so `evict_furthest` never evicts them.
@@ -487,12 +505,23 @@ impl TileCache {
     pub fn bake_tile<S: VoxelSource>(&mut self, src: &mut S, tx: i32, tz: i32) {
         let key = (tx, tz);
         if self.pending.as_ref().is_some_and(|p| p.key == key) {
-            self.pending = None;
+            if let Some(mut p) = self.pending.take() {
+                if let Some(mut e) = p.extract.take() {
+                    let buf = e.take_region_buf();
+                    self.return_region_buf(buf);
+                }
+            }
         }
         self.dirty_set.remove(&key);
 
         let edit_y = self.edit_y_for(key);
-        let raw = extract_tile(src, tx, tz, edit_y);
+        let buf = std::mem::take(&mut self.reusable_region_cells);
+        let mut e = TileExtract::new_with_buf(src, tx, tz, edit_y, buf);
+        let mut budget = i64::MAX;
+        e.step(src, &mut budget);
+        let returned = e.take_region_buf();
+        let raw = e.finish();
+        self.return_region_buf(returned);
         let mut tile = assemble_tile(raw);
         self.generation = self.generation.wrapping_add(1).max(1);
         tile.generation = self.generation;
@@ -596,13 +625,29 @@ impl TileCache {
             let key = p.key;
             // Baked out of band (or evicted) since it began: nothing left to do.
             if (p.rebake && !self.dirty_set.contains(&key)) || (!p.rebake && self.tiles.contains_key(&key)) {
+                if let Some(mut e) = p.extract.take() {
+                    let buf = e.take_region_buf();
+                    self.return_region_buf(buf);
+                }
                 self.pending = None;
                 return false;
             }
             if p.stale {
                 p.stale = false;
                 p.stage = PendingStage::Extract;
-                p.extract = Some(TileExtract::new(src, key.0, key.1, self.edit_y_bounds.get(&key).copied()));
+                let prev_buf = p
+                    .extract
+                    .take()
+                    .map(|mut e| e.take_region_buf())
+                    .filter(|v| v.capacity() > 0)
+                    .unwrap_or_else(|| std::mem::take(&mut self.reusable_region_cells));
+                p.extract = Some(TileExtract::new_with_buf(
+                    src,
+                    key.0,
+                    key.1,
+                    self.edit_y_bounds.get(&key).copied(),
+                    prev_buf,
+                ));
                 p.tile = None;
                 p.borders = [None, None, None, None];
             }
@@ -614,10 +659,13 @@ impl TileCache {
                     }
                 }
                 PendingStage::Finish => {
-                    let raw = p.extract.take().expect("pending extract").finish();
+                    let mut e = p.extract.take().expect("pending extract");
+                    let buf = e.take_region_buf();
+                    let raw = e.finish();
                     *left -= (raw.spans.len() + raw.edges.len()) as i64;
                     p.tile = Some(assemble_tile(raw));
                     p.stage = PendingStage::Border(0);
+                    self.return_region_buf(buf);
                 }
                 PendingStage::Border(dir) => {
                     let (dx, dz) = DIR_OFFSETS[dir as usize];
