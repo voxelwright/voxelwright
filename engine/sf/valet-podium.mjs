@@ -67,6 +67,8 @@ function photograph(id, assets, tmp) {
   if (!existsSync(asset)) throw new Error(`no baked ${id} at ${asset}: bake it (workbench.mjs bake <glb> --id ${id} --offline --out-dir ${assets})`)
   if (!JSON.parse(readFileSync(asset, 'utf8')).heroMesh) throw new Error(`${asset} has no mesh`)
   wb('load', asset, '--id', id, '--variant', 'white')
+  // The shader's knobs as they ship, whatever a tuning session left on this daemon.
+  wb('knobs', '--reset')
   // The role frame with the floor's reflection off, so only the car is drawn in role colours.
   wb('light', 'nfs-white', '--gloss', '0')
   const rolePng = join(tmp, `${id}-role.png`)

@@ -1615,6 +1615,8 @@ async function cmdShot(opts = {}) {
   assertStagedVariant(stagedStatus?.asset, variant)
   // A paint colour over the staged variant (#938), linear RGB 0..1: the tint a Valet car spawns with. Set after the
   // variant (staging a variant writes the tint), and put back on every other shot of a hero, like the pins above.
+  // `--paint` with no colour after it is a mistake, not a shot in the staged paint.
+  if (opts.paint === undefined && hasFlag('paint') && flag('paint') === undefined) throw new Error('--paint needs r,g,b in linear 0..1')
   const paint = parsePaint(opts.paint ?? flag('paint'))
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
   const renderer = paint ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer

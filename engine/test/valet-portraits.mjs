@@ -6,8 +6,11 @@
 //   - its glass is not paint: in a coloured car, at most a quarter of the glass is the paint's hue, and in a white or
 //     silver one the glass is darker than the paint;
 //   - its lamps are not paint: in a coloured car, at most a quarter of the lamp pixels are the paint's hue. A white or
-//     silver car's lamps are not judged: lit strips and dark housings against white paint read like the old drawings'
-//     highlights and shadows, and no luma measure told the two sets apart.
+//     silver car's lamps are not judged for paint: lit strips and dark housings against white paint read like the old
+//     drawings' highlights and shadows, and no luma measure told the two sets apart;
+//   - its lamps are lit: in every colour, at least 4% of the lamp pixels are bright (the fewest of the fleet's, the
+//     Adler's, are 9%; housings may stay dark).
+// Every other Valet portrait (the cars drawn from cells) must be there at the page's size.
 // `--dir <folder>` reads the portraits in another folder (an old set, to see this fail on it). The portraits are decoded
 // as the Valet page decodes them, by Chromium (the checks' own, no GPU), so the check needs no image tools of its own.
 import assert from 'node:assert/strict'
@@ -15,7 +18,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from '../sf/detail.mjs'
-import { carColors } from '../page/summon.ts'
+import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { CHROME, launchChrome } from './kit.mjs'
 
@@ -98,6 +101,9 @@ export function portraitFaults(img, colour, masks) {
     Object.assign(measured, { paintLuma, glassLuma })
     if (glassLuma > paintLuma - 20) faults.push(`glass as light as the paint: luma ${Math.round(glassLuma)} against ${Math.round(paintLuma)}`)
   }
+  const lit = share(masks.lamp, (i) => Math.max(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]) > 200)
+  measured.lit = lit
+  if (lit < 0.04) faults.push(`lamps dark: ${pct(lit)} of its lamp pixels are lit`)
   return { faults, measured }
 }
 
@@ -121,6 +127,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         seen.push(`${colour} ${Object.entries(measured).map(([k, v]) => `${k} ${v < 1 ? v.toFixed(2) : Math.round(v)}`).join(' ')}`)
       }
       console.log(`${id}: ${seen.join(' | ')}`)
+    }
+    // The cars drawn from cells have no role frame: their portraits must be there, at the size the page shows.
+    for (const id of Object.keys(carModels).filter((m) => !meshFleet.includes(m))) {
+      for (const colour of Object.keys(carColors)) await decode(page, join(dir, `${id}-${colour}.webp`))
     }
   } finally { await browser.close() }
   if (failed.length) {
