@@ -7,9 +7,10 @@ import { paintPicker, paintPickerHtml, type Respray } from './paint.ts'
 
 export const AUTO_STORE_STYLE = /* css */ `
 #auto-store { position: fixed; inset: 0 max(14px, env(safe-area-inset-right)) 0 auto; margin: auto 0 auto auto; padding: 0; border: 0; background: transparent; color: inherit;
-  inline-size: min(340px, calc(100vw - 28px)); max-block-size: calc(100dvh - 28px); overflow: visible; }
+  inline-size: min(380px, calc(100vw - 28px)); max-block-size: calc(100dvh - 28px); overflow: visible; }
 #auto-store::backdrop { background: transparent; }
-#auto-store .card { box-sizing: border-box; display: flex; flex-direction: column; gap: 9px; max-block-size: calc(100dvh - 28px); overflow-y: auto; overscroll-behavior: contain;
+/* (A voxel part's canvas reaches past it: cut at the card's sides, or the card could be scrolled sideways.) */
+#auto-store .card { box-sizing: border-box; display: flex; flex-direction: column; gap: 9px; max-block-size: calc(100dvh - 28px); overflow: hidden auto; overscroll-behavior: contain;
   padding: 13px 14px 12px; border-radius: 6px;
   background: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%));
   border: 2px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28));
@@ -48,13 +49,14 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .paint-reset[hidden] { display: none; }
 #auto-store .said:empty { display: none; }
 #auto-store .said { font-weight: 600; }
-#auto-store .keys { display: flex; gap: 8px; align-items: stretch; }
-#auto-store .keys button { min-block-size: 44px; justify-content: center; inline-size: 100%; }
+/* Side by side where both legends fit whole; where they do not (a narrow screen, a wider legend), one under the other. */
+#auto-store .keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+#auto-store .keys button { min-block-size: 44px; justify-content: center; inline-size: 100%; padding-inline: 8px; }
 #auto-store .keys .vx-button { font-weight: 700; }
 #auto-store .keys .vx-button[aria-disabled="true"] { --_on: var(--vx-ink, #1b1d2a); color: var(--vx-ink, #1b1d2a); }
 #auto-store .keys .vx-button[aria-disabled="true"] .vx-label { opacity: 0.85; }
-#auto-store .buy-wrap { position: relative; display: flex; flex: 1; }
-#auto-store .drive-wrap { display: flex; flex: 1; }
+#auto-store .buy-wrap { position: relative; display: flex; flex: 1 1 auto; }
+#auto-store .drive-wrap { display: flex; flex: 1 1 auto; }
 #auto-store .buy-note { position: absolute; inset-inline-start: 0; inset-block-end: calc(100% + 8px); inline-size: 250px; box-sizing: border-box; padding: 8px 10px; border-radius: 5px; z-index: 1;
   background: #0b1014; color: #eef4f7; border: 1px solid rgb(196 222 236 / 0.4); font-size: 12px; opacity: 0; visibility: hidden; pointer-events: none; }
 #auto-store .buy-wrap:is(:hover, :focus-within) .buy-note { opacity: 1; visibility: visible; }
@@ -63,7 +65,6 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .foot .leave { flex: 1; }
 /* (No hover on a touch screen: the note is said under the keys instead.) */
 @media (hover: none) {
-  #auto-store .keys { flex-wrap: wrap; }
   #auto-store .buy-wrap { flex-direction: column; flex-basis: 100%; gap: 6px; }
   #auto-store .buy-note { position: static; inline-size: auto; opacity: 1; visibility: visible; }
 }
