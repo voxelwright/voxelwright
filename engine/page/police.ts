@@ -8,8 +8,7 @@ import { PLAYER_MAX_HEALTH, type PlayerHealth } from './player-health.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
-import type { Look } from './wear.ts'
-import { WEAPON_MUZZLE } from './weapon-pose.ts'
+import { CARRIED, type Look } from './wear.ts'
 
 // ── Units & Constants ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -148,6 +147,13 @@ const SWAT_LOOK: Look = {
   wear: ['uniform #161920', 'vest #222733', 'helmet #1a1f28', 'glasses #0b0b0d', 'gloves #121216'],
   carry: 'rifle',
 }
+
+/** Where an officer's shot leaves: the far end (-Y) of the first box of what `folk()` puts in the hand, in `handR`'s own cells. */
+const muzzleOf = (carried: 'pistol' | 'rifle'): readonly [number, number, number] => {
+  const { at, size } = CARRIED[carried].boxes[0]
+  return [at[0], at[1] - size[1] / 2, at[2]]
+}
+export const OFFICER_MUZZLE = { pistol: muzzleOf('pistol'), rifle: muzzleOf('rifle') }
 
 // ── Interfaces ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -1511,7 +1517,7 @@ export class PoliceSystem {
     // Hard guard: downed, dead, ragdolled/incapacitated, or unarmed NPCs must never fire or spawn bullets (#1178).
     const weaponTool = o.weaponTool ?? (o.role === 'patrol' ? 'pistol' : 'rifle')
     if (o.state === 'down' || o.hp <= 0 || o.incapacitated || o.armed === false || !weaponTool) return
-    const localMuzzle = weaponTool === 'pistol' ? WEAPON_MUZZLE.sixSeven : WEAPON_MUZZLE.ak47
+    const localMuzzle = OFFICER_MUZZLE[weaponTool]
     const h = o.handR
     const hasLiveHand =
       h &&

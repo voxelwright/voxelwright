@@ -803,7 +803,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
     if (me.view === 'head' || me.scoped) {
       weaponEquipTool = act?.tool ?? null
-      weaponAnimTracker.reset()
+      // A change of camera is not a new equip: the tracker keeps up, or leaving the sights would draw the gun again.
+      weaponAnimTracker.step({
+        tool: weaponEquipTool,
+        fireAge: act?.tool && act.lastFireTool === act.tool ? act.lastFireAge : Infinity,
+        ads: true,
+        dt: dt * rate,
+        hasSkinnedPlayer: Boolean(deps.hasSkinnedPlayer?.()),
+      })
       me.weapon = act?.tool ? { strafe: true } : null
       return
     }

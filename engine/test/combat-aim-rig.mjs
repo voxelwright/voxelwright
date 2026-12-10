@@ -1,7 +1,7 @@
 // Automated headless regression tests for Wave 1 Batch 1C:
 //   - #1269: Unarmed camera orbit does not rotate character heading; armed look rotates character + gamepad zoom scaling matches mouse
 //   - #1270: Scoped ADS enters first-person (eye at head, back=0) and suppresses player character mesh draw (`visible=false`, empty folk list)
-//   - #1178: Incapacitated/downed/unarmed NPCs cannot emit projectiles; armed NPC shots originate from live weapon muzzle (`WEAPON_MUZZLE` on `handR`)
+//   - #1178: Incapacitated/downed/unarmed NPCs cannot emit projectiles; armed NPC shots originate from the muzzle of the carried gun (on `handR`)
 //   - #1179: Weapon attachment (`stabilizeWeaponHandFrame` + `stepCharacterAnim`) during continuous strafe & ±pi yaw wrap has zero flip/spin discontinuities
 //
 //   node engine/test/combat-aim-rig.mjs
@@ -15,7 +15,6 @@ import { PlayerHealth } from '../page/player-health.ts'
 import { stabilizeWeaponHandFrame } from '../page/people.ts'
 import { person } from '../page/person.ts'
 import { PoliceSystem } from '../page/police.ts'
-import { WEAPON_MUZZLE } from '../page/weapon-pose.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -232,6 +231,13 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
     `#1270: scoped ADS forces first-person (back=${me.back}) and suppresses player character draw (visible=${me.visible}, figs=${scopedFigs.length})`,
   )
 
+  // Knocked down while scoped: the hidden figure still says so, which is what ends first-person ADS.
+  me.down(5)
+  for (let i = 0; i < 20; i++) { me.frame(1 / 60); ackAsleep(); folkFrom[0]({}, 2) }
+  check(me.figure.down > 0.1, `#1270: a knockdown is read while scoped hides the figure (down=${me.figure.down?.toFixed(2)})`)
+  me.down(0)
+  for (let i = 0; i < 180; i++) { me.frame(1 / 60); ackAsleep(); folkFrom[0]({}, 2) }
+
   // Exiting scoped ADS restores third-person behind view and player character visibility
   me.scoped = false
   me.frame(1 / 60)
@@ -287,7 +293,8 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   const pFolk = sys.folk()
   assert.ok(pFolk[0]?.handR instanceof Float64Array, 'folk exposes officer handR buffer when alive & armed')
   officer.handR.set([1, 0, 0, 0, 0, 1, 0, -1, 0, officer.x + 1.5, officer.y + 13.8, officer.z - 2.2])
-  const localMuzzle = officer.weaponTool === 'pistol' ? WEAPON_MUZZLE.sixSeven : WEAPON_MUZZLE.ak47
+  // The end of the gun that is drawn in the officer's hand, which is shorter than the player's.
+  const localMuzzle = officer.weaponTool === 'pistol' ? [0, -2.4, -0.35] : [0, -5.8, -0.4]
   const expectedMuzzle = [
     officer.handR[9] + officer.handR[0] * localMuzzle[0] + officer.handR[3] * localMuzzle[1] + officer.handR[6] * localMuzzle[2],
     officer.handR[10] + officer.handR[1] * localMuzzle[0] + officer.handR[4] * localMuzzle[1] + officer.handR[7] * localMuzzle[2],
@@ -304,7 +311,7 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   const muzzleErr = Math.hypot(shotFrom[0] - expectedMuzzle[0], shotFrom[1] - expectedMuzzle[1], shotFrom[2] - expectedMuzzle[2])
   check(
     muzzleErr < 1e-4,
-    `#1178: armed officer shot originates from live handR WEAPON_MUZZLE (err=${muzzleErr.toExponential(2)})`,
+    `#1178: armed officer shot originates at the end of the carried gun in the live handR (err=${muzzleErr.toExponential(2)})`,
   )
 
   // Keep only first officer so subsequent negative tests isolate that single shooter cleanly
@@ -379,7 +386,7 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
       move: { move: { keys: [{ t: 0 }], hold: true }, t: 0.5, aim },
       weaponAnim: { tool: step < 60 ? 'ak47' : 'sixSeven', ads: step % 20 < 10, fireAge: 5, transition: null },
     }
-    stepCharacterAnim(inst, p, [0, 0, 0], 1 / 60)
+    stepCharacterAnim(inst, p, [0, 0, 0], p.time)
     const okStab = stabilizeWeaponHandFrame(p, handR)
     assert.ok(okStab, `step ${step} stabilized handR`)
 

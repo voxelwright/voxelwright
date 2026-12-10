@@ -1290,7 +1290,7 @@ export function playHud(o: {
       return [{ left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }]
     }
     const f = o.me.feet
-    if (!f || o.me.view === 'head') return []
+    if (!f || o.me.view === 'head' || o.me.scoped) return []
     const ax = Math.cos(f.yaw), az = Math.sin(f.yaw), fx = Math.sin(f.yaw), fz = -Math.cos(f.yaw)
     /** A box about the feet (cells: 10 cm): so wide either side, so deep before and behind, from one height to another. */
     const canopied = () => {

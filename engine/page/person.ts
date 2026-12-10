@@ -242,6 +242,8 @@ export function person(o: {
   }
   const part = (d: Under, now: number): Doing => ({ move: d.move, t: now - d.since, aim: d.aim })
   o.folk.from.push((_view, seconds) => {
+    // Read while hidden too: a knockdown has to end first-person ADS, which is what hid it.
+    shown.down = lying
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
     if (!on || !at || view === 'head' || scoped || tilted() || backNow < NEAR) { visible = false; return [] }
     visible = true
