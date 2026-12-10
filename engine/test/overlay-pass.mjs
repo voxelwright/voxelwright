@@ -70,12 +70,11 @@ const crumbs = readFileSync(new URL('../page/crumbs.ts', import.meta.url), 'utf8
 const begin = src.indexOf('overlayPass.begin('), split = src.indexOf('overlayPass.tail('), end = src.indexOf('tail.end()')
 const block = src.slice(begin, end + 20)
 const onPass = [...block.matchAll(/(\w[\w.?]*)\((pass)\)/g)].map((m) => ({ at: m.index + begin, call: m[1] }))
-const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)\)/g)].map((m) => ({ at: m.index + begin, call: m[1] }))
+const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)[,)]/g)].map((m) => ({ at: m.index + begin, call: m[1] }))
 {
   check(begin > 0 && split > begin && end > split, 'frame-overlays.ts begins the overlay pass, splits it, and ends the tail')
   check(onPass.every((c) => c.at < split) && onPass.some((c) => /falling\.record$/.test(c.call)) && onPass.some((c) => /recordOpaque$/.test(c.call)), `every draw on the cars' pass is recorded before the split (${onPass.map((c) => c.call).join(', ')})`)
-  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'falling.recordGlass', 'sourceDisplay.recordGlass?.', 'husk.recordGlass']), `the crumbs, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
-  check(/mainHero\.frame\.recordGlassBlended\(tail,/.test(block.slice(split - begin)), 'inline street hero glass records on tail via hardware blending (#1155)')
+  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'recordHeroGlass', 'falling.recordGlass']), `the crumbs, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
   const rec = crumbs.slice(crumbs.indexOf('    record(pass) {'), crumbs.indexOf('    draw(encoder, to, view, temporal) {'))
   check(/drawIndirect\(/.test(rec), 'the crumbs\' record is the indirect draw (crumbs.ts), the reason for the split')
 }
@@ -108,16 +107,7 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
   const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
   const livingSrc = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
   check(/overlayAuxNeeded\s*=\s*Boolean\(isLookCompositeActive\(glowLook\)\s*\|\|\s*isDofActive\(glowLook\)\)/.test(loopSrc) && /const runOverlayAux = taaActive && overlayAuxNeeded/.test(src), 'overlay surfaceAux passes are gated on active look composite or DoF (skipped in normal play)')
-  check(
-    /skin\.hasGlass !== false/.test(src)
-    && !/label:\s*'overlay-voxel-glass'/.test(src)
-    && /const inlineHeroGlass = Boolean\(hasHeroGlass && !podiumActive && !activeProbe && !runOverlayAux\)/.test(src)
-    && /const heroGlassPasses = hasHeroGlass && mainHero && !inlineHeroGlass/.test(src)
-    && /override GLASS_BLEND: bool = false;/.test(heroSrc)
-    && /if \(!GLASS_BLEND\)/.test(heroSrc)
-    && /recordGlassBlended\(pass/.test(heroSrc),
-    'hero glass filters out non-glass sub-meshes, composites street glass inline with hardware blending (0 extra passes/copies), and keeps podium/probe exact (#1155)',
-  )
+  check(/skin\.hasGlass !== false/.test(src) && !/label:\s*'overlay-voxel-glass'/.test(src) && /override GLASS_STAGE: u32 = 0u;/.test(heroSrc), 'hero glass filters out non-glass sub-meshes, merges voxel glass, and blends in two stages (#1155)')
   check(/getCarplayUnit\(\)\?\.record\(pass,/.test(src) && /anyInView/.test(screensSrc), 'CarPlay records inline inside overlay-tbdr and screens.ts frustum-culls before opening a pass')
   check(/override GHOST: bool = false;/.test(piecesSrc) && /override SOLID_CULL: bool = true;/.test(piecesSrc) && /constants:\s*\{\s*GHOST:\s*1\s*\}/.test(piecesSrc) && /constants:\s*\{\s*SOLID_CULL:\s*0\s*\}/.test(piecesSrc), 'pieces.ts specializes GHOST discard out of normal solid pipelines and early-rejects rigid back-facing solid quads')
   const farVs = farSrc.slice(farSrc.indexOf('fn farVertex('), farSrc.indexOf('@vertex fn vs('))
@@ -146,6 +136,27 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
     && /const ang = rad \/ \(depthAlong \* tanHalf\)/.test(piecesSrc),
     'street cars align draw horizon with STREET_MESH_DIST, distant living vehicles fall back to coarse body past 60 m with hysteresis, and pieces.ts angular-culls tiny distant pieces (#957)',
   )
+}
+
+console.log('zero-copy car glass (#1155)')
+{
+  // See-through car glass drew in two passes of its own (`hero-glass`), each after a full-screen copy of the scene
+  // (`heroSceneCopy`), and per skin in podium reflections and probes. It now blends at the tail of the overlay pass.
+  const pipelinesSrc = readFileSync(new URL('../page/main/pipelines.ts', import.meta.url), 'utf8')
+  const heroSrc = readFileSync(new URL('../page/hero-mesh.ts', import.meta.url), 'utf8')
+  const beginPasses = [...src.matchAll(/beginRenderPass\(\s*(\w+)/g)].map((m) => m[1])
+  check(!/label:\s*'hero-glass'/.test(src) && !beginPasses.some((d) => /glass/i.test(d)), `no render pass of the glass's own (passes begun: ${beginPasses.join(', ')})`)
+  check(!/heroSceneCopy|hero-behind-glass/.test(src + pipelinesSrc) && !/copyTextureToTexture/.test(src), 'no full-screen copy of the scene for the glass')
+  check(!/\bopaqueScene\b/.test(heroSrc), 'the hero shader and renderer bind no copy of the scene')
+  const glassAt = onTail.find((c) => c.call === 'recordHeroGlass')?.at ?? -1
+  check(glassAt > 0 && glassAt > Math.max(...onTail.filter((c) => c.call !== 'recordHeroGlass' && c.call !== 'falling.recordGlass').map((c) => c.at)), 'the street\'s hero glass draws on the overlay tail, after every opaque draw')
+  const refl = src.slice(src.indexOf('const rpass = reflEnc.beginRenderPass('), src.indexOf('rpass.end()'))
+  check(/recordHeroGlass\(rpass, reflected\)/.test(refl), 'the podium reflection draws its glass in its own scene pass')
+  check(!/heroGlassPasses/.test(src), 'the overlay pass count holds no glass passes')
+  // All far panes before any near one let a nearer car's far pane depth-cull a farther car's near pane (review, #1155).
+  const rhg = src.slice(src.indexOf('const recordHeroGlass = ('), src.indexOf('const sourceDisplay = getSourceDisplay'))
+  check(/for \(let index = 0; index < prepared\.glassSkins\.length; index\+\+\) \{[\s\S]*?heroGlassSkinSet\.add\(prepared\.glassSkins\[index\]\)\s*prepared\.frame\.recordGlass\(pass, skins, 1\)\s*prepared\.frame\.recordGlass\(pass, skins, 2\)\s*\}/.test(rhg)
+    && /heroGlassSkinsScratch\.push/.test(src) && /heroEntriesScratch\.sort\(compareDepthDesc\)/.test(src), 'car by car from the farthest, each car\'s far panes then its near ones')
 }
 
 if (failures.length) { console.log(`\noverlay-pass: ${failures.length} failed`); process.exit(1) }

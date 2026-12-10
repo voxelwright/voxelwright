@@ -243,7 +243,7 @@ try {
       const depth = make('depth','depth24plus',attachment|GPUTextureUsage.TEXTURE_BINDING)
       const depthView = depth.createView()
       const coords = points.map(([x,y]) => px(x,y,w,h,options.span))
-      const frame = gpu.prepare(view,{ width:w,height:h,format:'rgba16float',opaqueScene:opaque.createView() },
+      const frame = gpu.prepare(view,{ width:w,height:h,format:'rgba16float' },
         { ndcJitter: options.jitter ?? [0,0], prevVP: view.vp, writeVelocity: !options.colourOnly,
           main: options.main ?? true, cameraCut: options.cameraCut },instances,options.debug ?? 'material')
       const encoder = device.createCommandEncoder()
@@ -253,15 +253,11 @@ try {
         depthStencilAttachment: { view:depthView,depthClearValue:1,depthLoadOp:clear?'clear':'load',depthStoreOp:'store' },
       })
       let pass = scenePass('clear',true)
-      frame.recordOpaque(pass)
-      if (options.blendedGlass) {
-        frame.recordGlassBlended(pass); pass.end()
-      } else {
-        pass.end()
-        encoder.copyTextureToTexture({ texture: colour },{ texture: opaque },size)
-        pass = scenePass('load',false)
-        frame.recordGlass(pass); pass.end()
-      }
+      frame.recordOpaque(pass); pass.end()
+      // The test's own capture of the picture before the glass blends over it (#1155: the renderer takes no copy).
+      encoder.copyTextureToTexture({ texture: colour },{ texture: opaque },size)
+      pass = scenePass('load',false)
+      frame.recordGlass(pass); pass.end()
       let auxPass = encoder.beginRenderPass({ colorAttachments:[colorAttachment(aux,'clear',auxBg)] })
       auxPass.end()
       auxPass = encoder.beginRenderPass({
@@ -691,10 +687,12 @@ try {
     const greenCabin = await draw([pose(repaired)],[[18,10]],{debug:'beauty'})
     const transmission = greenCabin.probe[0].transmission
     const behind = greenCabin.behind[0]
-    const neutral = .2126*behind[0]+.7152*behind[1]+.0722*behind[2]
-    const tintRatio = transmission.rgb.map((v,i)=>v/(.42*behind[i]+.58*neutral)/(1-transmission.opacity))
-    expect('front glass transmits the OEM solar tint (.60, .66, .64) of the actual opaque capture',
-      greenCabin.probe[0].source==='hero-glass' && vector(tintRatio,[.60,.66,.64],.02),tintRatio)
+    const tintRatio = transmission.rgb.map((v)=>v/(1-transmission.opacity))
+    // The blends composite the pane as reflection + transmittance * what was behind it, per channel (#1155).
+    const composed = behind.slice(0,3).map((b,i)=>b*transmission.rgb[i]+greenCabin.probe[0].preTonemapHdr[i])
+    expect('front glass transmits the OEM solar tint (.60, .66, .64) over the picture behind it, in the same pass',
+      greenCabin.probe[0].source==='hero-glass' && vector(tintRatio,[.60,.66,.64],.02)
+        && vector(greenCabin.col[0].slice(0,3),composed,.01),{ tintRatio, col: greenCabin.col[0], composed })
     // A coarse far skin has no cabin behind its panes (#584): opaqueGlass draws them in the opaque pass as dark
     // smoked privacy glass, so the bright paint behind the pane never shows, and the glass pass leaves them alone.
     const paneAt = [[20,11]]
@@ -724,16 +722,8 @@ try {
         && vector(smokedPane.col[0],smokedPane.behind[0],1e-3) && !vector(seeThrough.col[0],seeThrough.behind[0],1e-3)
         && smokedPane.probe[0].source==='hero-glass' && near(smokedPane.probe[0].transmission.opacity,1,1e-4)
         && smokedPane.probe[0].transmission.rgb.every(v=>v===0)
-        && guardThrows({}) && !guardThrows({ opaqueGlass:true }),
+        && !guardThrows({}) && !guardThrows({ opaqueGlass:true }),
       paneEvidence)
-    // Hardware-blended zero-copy street glass inside one render pass (#1155): transmits bright behind-pane colour
-    // without an opaqueScene copy and preserves velocity behind the pane (writeMask: 0).
-    const blendedPane = await draw([pose(repaired)], paneAt, { debug: 'beauty', blendedGlass: true })
-    expect('recordGlassBlended composites transparent hero glass in one pass with zero scene copy and preserves velocity',
-      paneLuma(blendedPane.col[0]) > paneLuma(smokedPane.col[0]) * 1.8
-        && Math.abs(paneLuma(blendedPane.col[0]) - paneLuma(seeThrough.col[0])) < 0.12
-        && vector(blendedPane.vel[0], seeThrough.vel[0], 1e-4),
-      { blended: blendedPane.col[0], seeThrough: seeThrough.col[0], smoked: smokedPane.col[0], vel: blendedPane.vel[0] })
     // A second deposit goes into the field's one texture, and only its rows (#942): the new place chars, the first stays charred.
     repaired.heat.deposit([21.5,6.5,3.5],2,4)
     r = await draw([pose(repaired)],[door,beside])
