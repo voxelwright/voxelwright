@@ -58,7 +58,7 @@ test('a street pose goes through the same hero path, with the coarse skin from 2
   assert.equal(far.skin, lod1)
   assert.equal(far.opaqueGlass, true)
   const parked = heroInstance({ ...posed, parked: true, strobes: false }, [0, 0, 0], { cameraDistCells: 120 })
-  assert.deepEqual(parked.lampMask, [0, 0, 0, 0], 'parked sleeping mesh car has all lamps off')
+  assert.deepEqual(parked.lampMask, [0, 0, 0, 0], 'a parked sleeping mesh car has all lamps off')
   assert.equal(parked.strobes, false, 'a parked sleeping mesh car has patrol strobes off')
   assert.equal(selectHeroSkin(hero, { cameraDistCells: 600 }), lod1)
   assert.deepEqual(heroSubMeshInstances({ ...posed, hero: { ...hero, subs: undefined } }, [0, 0, 0], { cameraDistCells: 120 }), [])

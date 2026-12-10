@@ -2579,6 +2579,8 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
       'HERO_SHADOW_WGSL defines crashMove exactly once via shared HERO_CRASH_MOVE_WGSL')
     assert.equal(HERO_SHADOW_WGSL.includes('shadowCrashPos'), false,
       'HERO_SHADOW_WGSL keeps zero duplicate shadowCrashPos copy')
+    assert.ok(HERO_SHADER.includes(`let coarse = (mode & ${1 << 18}u) != 0u;`),
+      'liverySecondary checks COARSE_SKIN rather than OPAQUE_GLASS so full-skin opaqueGlass cars keep per-part livery')
   } finally {
     Object.assign(globalThis, prevG)
   }
@@ -2609,12 +2611,10 @@ test('heroWindscreenFrit measures each car\'s own raked windscreen without clipp
         return [x, y, 48 + (u * 2 - 1) * hw]
       }
       // Subtle normal ripple across the old 0.30 cliff (0.27..0.33), exactly as on the Polygon's upper windscreen.
-      const vMid = (iy + 0.5) / nySteps
       const nx = 0.27 + 0.06 * ((iy + iz) % 2)
       const ny = Math.sqrt(1 - nx * nx)
       addQuad([pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
         pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)], [nx, ny, 0])
-      void vMid
     }
   }
   // Side glass + rear glass that must never receive windscreen frit.
@@ -2659,6 +2659,50 @@ test('heroWindscreenFrit measures each car\'s own raked windscreen without clipp
   // Side glass & rear glass stay 0.
   assert.equal(evalFrit(160, 58, 16, 0.02, -0.97), 0, 'side glass receives zero windscreen frit')
   assert.equal(evalFrit(30, 52, 48, -0.35, 0), 0, 'rear glass receives zero windscreen frit')
+
+  // Reversed (-X, frontNegative=true) and Z-facing (+Z, frontZ=true) cars measure the same windscreen bounds,
+  // and gently bowed upper corners stay inside alongMin without pulling in side windows.
+  const buildOriented = (transformPos, transformNorm, bow = 0) => {
+    const ov = [], ot = [], oi = []
+    for (let iy = 0; iy < nySteps; iy++) {
+      for (let iz = 0; iz < nzSteps; iz++) {
+        const pt = (u, v) => {
+          const y = y0 + (y1 - y0) * v
+          const latFrac = Math.abs(u * 2 - 1)
+          const x = xFoot + (xHead - xFoot) * v - bow * v * latFrac * latFrac
+          const hw = hwFoot + (hwHead - hwFoot) * v
+          return transformPos([x, y, 48 + (u * 2 - 1) * hw])
+        }
+        const n = transformNorm([0.30, Math.sqrt(1 - 0.09), 0])
+        const base = ov.length / 8
+        for (const [i, p] of [pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+          pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)].entries()) {
+          ov.push(p[0], p[1], p[2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+          ot.push(1, 0, 0, 11)
+        }
+        oi.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      }
+    }
+    const p = packHeroMesh({
+      vertices: new Float32Array(ov), tags: new Uint8Array(ot),
+      ranges: new Uint32Array([0, oi.length, 1, 0]), indices: new Uint16Array(oi),
+      atlas: new Uint8Array(128 * 128 * 4),
+    })
+    const pdv = new DataView(p.buffer, p.byteOffset, p.byteLength)
+    return { vertices: new Uint8Array(p.buffer, p.byteOffset + 32 + 16, pdv.getUint32(8, true) * 20) }
+  }
+  const negMesh = buildOriented(([x, y, z]) => [size[0] - x, y, z], ([nx, ny, nz]) => [-nx, ny, nz], 3)
+  const negFrit = heroWindscreenFrit(negMesh, size, false, true)
+  assert.ok(negFrit, 'measures frontNegative (-X) windscreen')
+  assert.ok(Math.abs(negFrit.yFoot - y0) < 1.0 && Math.abs(negFrit.yHeader - y1) < 1.0, 'frontNegative y bounds match')
+  assert.ok(negFrit.alongMin <= xHead - 2.0, `bowed upper corners included in alongMin (${negFrit.alongMin} <= ${xHead - 2})`)
+
+  const zSize = [size[2], size[1], size[0]]
+  const zMesh = buildOriented(([x, y, z]) => [z, y, x], ([nx, ny, nz]) => [nz, ny, nx])
+  const zFrit = heroWindscreenFrit(zMesh, zSize, true, false)
+  assert.ok(zFrit, 'measures frontZ (+Z) windscreen')
+  assert.ok(Math.abs(zFrit.yFoot - y0) < 1.0 && Math.abs(zFrit.yHeader - y1) < 1.0, 'frontZ y bounds match')
+  assert.ok(Math.abs(zFrit.halfWFoot - hwFoot) < 1.5 && Math.abs(zFrit.halfWHeader - hwHead) < 1.5, 'frontZ width bounds match')
 
   // Tiny 2-triangle test pane returns null (no spurious frit on unit test quads).
   const tinyVerts = Float32Array.of(0, 0, 0, 0.4, 0.9, 0, 0, 0, 10, 0, 0, 0.4, 0.9, 0, 1, 0, 10, 10, 10, 0.4, 0.9, 0, 1, 1)

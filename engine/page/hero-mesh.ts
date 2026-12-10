@@ -410,7 +410,7 @@ export function heroWindscreenFrit(
   const yFoot = ys[Math.floor(ys.length * 0.01)]
   const yHeader = ys[Math.floor(ys.length * 0.99)]
   if (yHeader - yFoot < 4) return null
-  const alongMin = xs[Math.floor(xs.length * 0.01)]
+  const centerAlongMin = xs[Math.floor(xs.length * 0.01)]
   const alongMax = xs[Math.floor(xs.length * 0.99)]
   const lowBand: number[] = []
   const highBand: number[] = []
@@ -418,7 +418,7 @@ export function heroWindscreenFrit(
   const yHighCut = yFoot + (yHeader - yFoot) * 0.67
   for (let i = 0; i < all.length; i++) {
     const p = all[i]
-    if (p.along < alongMin - 3 || p.along > alongMax + 3 || p.y < yFoot - 2 || p.y > yHeader + 2) continue
+    if (p.along < centerAlongMin - 3 || p.along > alongMax + 3 || p.y < yFoot - 2 || p.y > yHeader + 2) continue
     if (p.y <= yLowCut) lowBand.push(p.lat)
     if (p.y >= yHighCut) highBand.push(p.lat)
   }
@@ -427,7 +427,15 @@ export function heroWindscreenFrit(
   highBand.sort((a, b) => a - b)
   const halfWFoot = lowBand[Math.floor(lowBand.length * 0.98)]
   const halfWHeader = highBand[Math.floor(highBand.length * 0.98)]
-  const rake = Math.hypot(alongMax - alongMin, yHeader - yFoot) / (yHeader - yFoot)
+  // Include gently bowed upper windscreen corners (up to 5 cells behind the centreline header) without pulling in side glass.
+  let alongMin = centerAlongMin
+  for (let i = 0; i < all.length; i++) {
+    const p = all[i]
+    if (p.y >= yHighCut && p.y <= yHeader + 2 && p.lat <= halfWHeader + 1 && p.along >= centerAlongMin - 5 && p.along < alongMin) {
+      alongMin = p.along
+    }
+  }
+  const rake = Math.hypot(alongMax - centerAlongMin, yHeader - yFoot) / (yHeader - yFoot)
   return { yFoot, yHeader, halfWFoot, halfWHeader, alongMin, alongMax, rake }
 }
 const windscreenFrits = new WeakMap<MeshData, (HeroWindscreenFrit | null | undefined)[]>()
@@ -1564,6 +1572,8 @@ const OPAQUE_GLASS = 1 << 7
 const WRECKED = 1 << 16
 /** Instance mode bit: patrol roof lightbar and bolt-on strobes are switched off (e.g. parked patrol car). */
 const STROBES_OFF = 1 << 17
+/** Instance mode bit: the drawn mesh is a coarse far skin (`HeroInstance.coarse`), which has one part and uses the livery door box. */
+const COARSE_SKIN = 1 << 18
 
 const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
 
@@ -2377,7 +2387,7 @@ fn liveryBox(packed: u32, p: vec2f) -> bool {
  */
 fn liverySecondary(in: SurfaceVertex, mode: u32) -> bool {
   let part = in.tags.w;
-  let coarse = (mode & ${OPAQUE_GLASS}u) != 0u;
+  let coarse = (mode & ${COARSE_SKIN}u) != 0u;
   if (!coarse && part < 16u && ((obj.parts.y >> part) & 1u) != 0u) { return true; }
   if (coarse && abs(in.restNormal.z) > .45 && liveryBox(obj.parts.w, in.rest.xy)) { return true; }
   return in.restNormal.y > .55 && liveryBox(obj.parts.z, in.rest.xy);
@@ -4260,8 +4270,10 @@ export interface HeroInstance {
   readonly heatGain?: number
   /** Bit `p` shows triangles whose vertex byte 19 is part `p`. Defaults to every part. */
   readonly partMask?: number
-  /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
+  /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (coarse far skin, capped glass, or empty cabin). */
   readonly opaqueGlass?: boolean
+  /** Coarse far skin (`hero.lod1`), which merges exterior parts and uses the livery door box instead of per-part masks. */
+  readonly coarse?: boolean
   /** A cabin sub-mesh (`visibility: 'cabin'`), seen only through its parent's see-through glass (#1214). */
   readonly cabin?: boolean
   /** A burned hulk or charred car: its bolt-on strobes are dark, as its running lamps are. */
@@ -5493,6 +5505,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
             | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
             | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
+            | (instance.coarse ? COARSE_SKIN : 0)
             | (instance.wrecked ? WRECKED : 0)
             | (instance.strobes === false ? STROBES_OFF : 0)
           const lsz = live?.size ?? empty

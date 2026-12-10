@@ -163,6 +163,13 @@ const polygonWsMesh = (() => {
       idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
     }
   }
+  // Side glass pane (+Z side, normal mostly +Z) that must stay clear with zero windscreen frit on the GPU.
+  const sBase = v.length / 8
+  for (const [i, p] of [[135, 50, 84], [185, 50, 84], [185, 66, 80], [135, 66, 80]].entries()) {
+    v.push(...p, 0.02, 0.24, 0.97, (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+    t.push(1, 0, 0, 11)
+  }
+  idx.push(sBase, sBase + 1, sBase + 2, sBase, sBase + 2, sBase + 3)
   return packHeroMesh({
     vertices: Float32Array.from(v), tags: Uint8Array.from(t),
     ranges: Uint32Array.of(0, idx.length, 1, 0), indices: Uint16Array.from(idx), atlas,
@@ -744,7 +751,7 @@ try {
     }
     const paneEvidence = { seeThrough: { col: seeThrough.col[0], behind: seeThrough.behind[0] },
       smoked: { col: smokedPane.col[0], behind: smokedPane.behind[0], probe: smokedPane.probe[0] } }
-      expect('opaqueGlass draws a pane as dark smoked glass in the opaque pass, hiding the bright paint behind it, and never in the glass pass',
+    expect('opaqueGlass draws a pane as dark smoked glass in the opaque pass, hiding the bright paint behind it, and never in the glass pass',
       paneLuma(seeThrough.behind[0]) > .3 && paneLuma(smokedPane.behind[0]) < paneLuma(seeThrough.behind[0]) * .25
         && vector(smokedPane.col[0],smokedPane.behind[0],1e-3) && !vector(seeThrough.col[0],seeThrough.behind[0],1e-3)
         && smokedPane.probe[0].source==='hero-glass' && near(smokedPane.probe[0].transmission.opacity,1,1e-4)
@@ -762,8 +769,8 @@ try {
         descriptor: polygonWsDesc,
         baseline: { size: polyCoarse, kinds: polyKinds, restSize: polySize, per: 4 },
       })
-      const eye = [235, 115, 48]
-      const cam = camera(eye, [160, 60, 48], 50)
+      const eye = [225, 108, 120]
+      const cam = camera(eye, [158, 60, 56], 50)
       const polyVP = viewProjection(cam, 128 / 96, 1, 500)
       const projPx = ([x, y, z]) => {
         const cx = polyVP[0]*x + polyVP[4]*y + polyVP[8]*z + polyVP[12]
@@ -771,14 +778,13 @@ try {
         const cw = polyVP[3]*x + polyVP[7]*y + polyVP[11]*z + polyVP[15]
         return [Math.round((cx / cw * 0.5 + 0.5) * 128), Math.round((0.5 - cy / cw * 0.5) * 96)]
       }
-      // Compute pixel coords directly in [0..128)x[0..96) by passing inverse px() world coords or custom coords:
       const polyView = { eye, vp: polyVP, mirrored: false }
       const make = (label, format, usage) => device.createTexture({ label, size: [128, 96], format, usage })
       const colTex = make('ws-col', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
       const depTex = make('ws-dep', 'depth24plus', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
       const scratchTex = make('ws-scratch', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
       const depView = depTex.createView()
-      const pts = [projPx([141, 66.7, 48]), projPx([131.2, 69.9, 48])]
+      const pts = [projPx([141, 66.7, 48]), projPx([131.2, 69.9, 48]), projPx([160, 58, 82])]
       const fr = gpu.prepare({ ...baseView, ...polyView }, { width: 128, height: 96, format: 'rgba16float' },
         { ndcJitter: [0, 0], prevVP: polyVP, writeVelocity: false, main: true }, [pose(polySkin)], 'beauty')
       const enc = device.createCommandEncoder()
@@ -791,14 +797,16 @@ try {
       query.copyForReadback(enc)
       device.queue.submit([enc.finish()])
       fr.submitted()
-      const [upperInterior, headerEdge] = await query.readback(pts.length, [])
+      const [upperInterior, headerEdge, sidePane] = await query.readback(pts.length, [])
       for (const t of [colTex, depTex, scratchTex]) t.destroy()
       polySkin.release()
-      expect('high shallow-raked windscreen (y > 0.874*H, forwardN 0.33) stays clear inside and puts frit only on its own header (#1137)',
+      expect('high shallow-raked windscreen (y > 0.874*H, forwardN 0.33) stays clear inside, puts frit on its header, and leaves side glass clear (#1137)',
         upperInterior.source === 'hero-glass' && upperInterior.transmission.rgb[0] > 0.45 && upperInterior.albedo[0] < 0.002
-          && headerEdge.source === 'hero-glass' && headerEdge.transmission.rgb[0] < 0.05 && headerEdge.albedo[0] > 0.008,
+          && headerEdge.source === 'hero-glass' && headerEdge.transmission.rgb[0] < 0.05 && headerEdge.albedo[0] > 0.008
+          && sidePane.source === 'hero-glass' && sidePane.transmission.rgb[0] > 0.45 && sidePane.albedo[0] < 0.002,
         { pts, upperInterior: { source: upperInterior.source, albedo: upperInterior.albedo, trans: upperInterior.transmission },
-          headerEdge: { source: headerEdge.source, albedo: headerEdge.albedo, trans: headerEdge.transmission } })
+          headerEdge: { source: headerEdge.source, albedo: headerEdge.albedo, trans: headerEdge.transmission },
+          sidePane: { source: sidePane.source, albedo: sidePane.albedo, trans: sidePane.transmission } })
     }
     // A second deposit goes into the field's one texture, and only its rows (#942): the new place chars, the first stays charred.
     repaired.heat.deposit([21.5,6.5,3.5],2,4)
