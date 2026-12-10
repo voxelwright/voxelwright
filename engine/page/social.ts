@@ -632,7 +632,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   letter-spacing: 0.02em;
   pointer-events: none;
   white-space: nowrap;
-  max-width: calc(100vw - 120px);
+  max-width: calc(calc(100vw / var(--hud-scale, 1)) - 120px);
   overflow: hidden;
   transition: opacity 0.2s ease-out;
 }
@@ -679,7 +679,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   display: inline-flex;
   align-items: baseline;
   gap: 7px;
-  max-width: min(440px, calc(100vw - 40px));
+  max-width: min(440px, calc(calc(100vw / var(--hud-scale, 1)) - 40px));
   padding: 7px 13px;
   border-radius: 10px;
   background: rgba(14, 19, 28, 0.88);
@@ -725,7 +725,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   color: #f0f4fa;
   pointer-events: auto;
   white-space: nowrap;
-  max-width: calc(100vw - 24px);
+  max-width: calc(calc(100vw / var(--hud-scale, 1)) - 24px);
   transition: opacity 0.18s ease-out;
 }
 @media (pointer: coarse) and (orientation: landscape) {
@@ -833,7 +833,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   .vw-social-prompt {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
     left: 50%;
-    max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
+    max-width: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
   }
   .vw-social-bark {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);

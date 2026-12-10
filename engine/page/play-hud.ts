@@ -627,7 +627,7 @@ html[data-hud]:not(.arrived) #where { opacity: 0; }
 /* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
    canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
 @media (pointer: fine) and (min-width: 900px) {
-  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(100vw - 32px)) !important; }
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(calc(100vw / var(--hud-scale, 1)) - 32px)) !important; }
   html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
 }
 
@@ -840,7 +840,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html:not(.first)[data-hud] #ask.open {
     left: 50%;
     transform: translateX(-50%);
-    width: calc(100vw - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
+    width: calc(calc(100vw / var(--hud-scale, 1)) - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
     bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
   }
 
@@ -852,7 +852,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
-      max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
       padding: 4px 10px !important;
       gap: 2px !important;
     }
@@ -891,7 +891,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
     html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 168px); }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
-      max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      max-inline-size: min(176px, calc(calc(50vw / var(--hud-scale, 1)) - max(180px, env(safe-area-inset-left, 0px) + 180px)));
       overflow: hidden;
     }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
@@ -992,7 +992,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       display: block;
       top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
       left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)) !important;
-      max-inline-size: calc(100vw - 82px);
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - 82px);
       overflow: hidden;
     }
     html:not(.first)[data-hud].driving #where > div {
@@ -1030,7 +1030,7 @@ html.quick-menu-open #aim { visibility: hidden !important; }
   z-index: 9;
   left: max(14px, env(safe-area-inset-left, 0px));
   top: max(52px, calc(env(safe-area-inset-top, 0px) + 52px));
-  inline-size: min(276px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  inline-size: min(276px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
   max-block-size: calc(100dvh / var(--hud-scale, 1) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
   display: flex;
   flex-direction: column;
@@ -1226,7 +1226,7 @@ html.quick-menu-open #aim { visibility: hidden !important; }
 @media (max-height: 520px) {
   #realm .quick-menu {
     top: max(10px, env(safe-area-inset-top, 0px));
-    max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
+    max-block-size: calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
   }
 }
 @media (prefers-reduced-transparency: reduce) {

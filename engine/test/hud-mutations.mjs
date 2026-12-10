@@ -159,5 +159,24 @@ check(counts.childList - built === 0, `and changed no child list (${counts.child
 check(counts.hidden === 0, `and toggled no \`hidden\` while DRIFT came and went (${counts.hidden}; want 0)`)
 check(spd.textContent === String(Math.round(lastKmh)) && gear.textContent === String(lastGear), `speed and gear read what was last written (${spd.textContent} km/h, gear ${gear.textContent})`)
 
+// ── 4. Viewport units inside the zoomed HUD (#1184) ──
+// On a desk the HUD's roots take `zoom: var(--hud-scale)`, and inside a zoomed element vw and vh are zoomed too: a
+// panel held to `100dvh - 24px` came out 1.35 times the window's height in a short window at 135% UI scale (CodeRabbit
+// on #1195). So in the styles of what the HUD roots hold, a viewport length is divided by the scale where it is used.
+{
+  const VIEWPORT = /(?<![\w.-])\d+(?:\.\d+)?(?:vw|vh|dvh|svh|lvh|vmin|vmax)\b(?!\s*\/\s*var\(--hud-scale)/
+  const loose = []
+  for (const f of ['page/realm-ui.ts', 'page/play-hud.ts', 'page/phone.ts', 'page/interiors.ts', 'page/police-ui.ts', 'page/hud.ts', 'page/social.ts', 'page/walkin-interiors.ts']) {
+    const lines = readFileSync(join(engine, f), 'utf8').split('\n')
+    lines.forEach((l, i) => {
+      const t = l.trim()
+      if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*') || !/^[\w-]+\s*:\s|[{;]\s*[\w-]+\s*:\s/.test(t)) return
+      if (/\b(const|let|return)\b|=>|innerHeight|innerWidth/.test(t)) return
+      if (VIEWPORT.test(l)) loose.push(`${f}:${i + 1}`)
+    })
+  }
+  check(!loose.length, `no HUD style uses a viewport length without dividing it by --hud-scale${loose.length ? ` (${loose.slice(0, 6).join(', ')})` : ''}`)
+}
+
 console.log(failures.length ? `hud-mutations: ${failures.length} failed` : 'hud-mutations: ok')
 process.exit(failures.length ? 1 : 0)

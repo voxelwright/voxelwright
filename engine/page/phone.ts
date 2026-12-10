@@ -303,7 +303,7 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
   }
   [data-panel="phone-toast"] .ph-island {
     min-width: 0;
-    max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+    max-width: min(362px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
   }
   html.in-interior [data-panel="phone-toast"],
   html.in-interior.riding [data-panel="phone-toast"] {
@@ -331,7 +331,7 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
   }
   [data-panel="phone-toast"] .ph-island {
     min-width: 0;
-    max-width: min(360px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px));
+    max-width: min(360px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px));
   }
 }
 html.first [data-panel="phone-toast"],
@@ -342,7 +342,7 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
   align-items: center;
   gap: 10px;
   min-width: 220px;
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(360px, calc(calc(100vw / var(--hud-scale, 1)) - 32px));
   padding: 9px 14px 9px 11px;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -436,8 +436,8 @@ html.riding.driving [data-panel="phone"] {
 
 .ph-chassis {
   box-sizing: border-box;
-  width: min(296px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-  height: min(526px, calc(var(--ph-seen, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 30px));
+  width: min(296px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+  height: min(526px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 30px));
   border: 1px solid #a39b90;
   border-radius: 30px;
   padding: 4px;
@@ -1135,8 +1135,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   const onResize = () => {
     const seen = visualViewport?.height ?? innerHeight
-    panel.style.setProperty('--ph-seen', `${seen}px`)
-    panel.style.setProperty('--ph-keyboard', `${Math.max(0, innerHeight - seen - (visualViewport?.offsetTop ?? 0))}px`)
+    const zoom = hudZoom(panel)
+    panel.style.setProperty('--ph-seen', `${seen / zoom}px`)
+    panel.style.setProperty('--ph-keyboard', `${Math.max(0, innerHeight - seen - (visualViewport?.offsetTop ?? 0)) / zoom}px`)
     panel.classList.toggle('keyboard-up', innerHeight - seen > 80)
     if (isOpen) syncMobileDriveDock()
   }
