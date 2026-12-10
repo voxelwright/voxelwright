@@ -33,12 +33,20 @@ cdp.on('Network.responseReceived', (e) => asked.set(e.requestId, { url: e.respon
 cdp.on('Network.loadingFinished', (e) => { const a = asked.get(e.requestId); if (a) done.push({ ...a, wire: e.encodedDataLength, at: Date.now() }) })
 /** When each request that runs the Worker (deploy/cloudflare.config.ts runWorkerFirst; the rest are free static
  * assets) was made. Counted on the context: the page's own session does not see what its workers ask for. */
-const ranWorker = [], hosts = new Set([new URL(url).host])
+const ranWorker = [], copies = [], hosts = new Set([new URL(url).host])
 // The default address redirects (voxelwright.world to voxels.world): count on the host the page lands on as well.
 page.on('framenavigated', (f) => { if (f === page.mainFrame() && /^https?:/.test(f.url())) hosts.add(new URL(f.url()).host) })
-context.on('request', (r) => {
-  const to = new URL(r.url())
-  if (!r.serviceWorker() && hosts.has(to.host) && /^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
+// runWorkerFirst's rules, `!` ones first: a stored `.br` copy under releases/ or bay/ is a free static asset
+// (engine/page/stored.ts reads those, #1113). Counted when the answer comes, so one the service worker gave from its
+// cache (it never left the device) is not.
+const storedCopy = (path) => /^\/(?:releases|bay)\/.*\.br$/.test(path)
+context.on('response', (res) => {
+  const to = new URL(res.url())
+  if (res.fromServiceWorker() || !hosts.has(to.host)) return
+  // The Worker sends `Vary: Accept-Encoding` with what it answers under releases/ (deploy/worker.mjs); a static asset
+  // does not. A copy that carries it ran the Worker: runWorkerFirst's `!` rules did not hold on this host.
+  if (storedCopy(to.pathname) && !/accept-encoding/i.test(res.headers().vary ?? '')) copies.push(Date.now())
+  else if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
 })
 const sent = (to) => {
   const kinds = {}
@@ -49,7 +57,7 @@ const sent = (to) => {
     const path = new URL(d.url).pathname, kind = path.includes('/tiles/') ? 'tiles' : path.includes('/far/') ? 'far' : path.includes('/releases/') ? 'release' : /\.(js|wasm|css|woff2)$/.test(path) ? 'code' : 'other'
     kinds[kind] = (kinds[kind] ?? 0) + d.wire
   }
-  return { requests: n, workerRequests: ranWorker.filter((at) => at <= to).length, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
+  return { requests: n, workerRequests: ranWorker.filter((at) => at <= to).length, storedCopies: copies.filter((at) => at <= to).length, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
 }
 
 const results = { url, at: new Date().toISOString() }
@@ -61,18 +69,19 @@ try {
   await page.waitForFunction(() => globalThis.engine.seen.whole > 0, null, { timeout: 300_000 })
   const t = await page.evaluate(() => ({ origin: performance.timeOrigin, ...globalThis.engine.seen }))
   results.load = { firstFrameMs: Math.round(t.first), placeShownMs: Math.round(t.near), wholeMs: Math.round(t.whole), untilFirstFrame: sent(t.origin + t.first), untilPlaceShown: sent(t.origin + t.near), untilWhole: sent(t.origin + t.whole) }
-  const brotli = done.filter((d) => new URL(d.url).pathname.includes('/releases/')), squeezed = brotli.filter((d) => d.encoding === 'br').length
+  const brotli = done.filter((d) => new URL(d.url).pathname.includes('/releases/')), squeezed = brotli.filter((d) => d.encoding === 'br' || new URL(d.url).pathname.endsWith('.br')).length
   console.log(`  place shown at ${results.load.placeShownMs} ms: ${JSON.stringify(results.load.untilPlaceShown)}`)
   console.log(`  first frame: ${JSON.stringify(results.load.untilFirstFrame)}; whole: ${JSON.stringify(results.load.untilWhole)}`)
   // Not a gate: what one visit costs of the Workers Free plan's day (guide/deploy.md "What traffic costs", #1090).
   console.log(`  ${results.load.untilWhole.workerRequests} Worker requests until whole (a visit keeps asking after this; the Free plan has 100,000 a day for all visitors)`)
-  // The tiles always come through the Worker, so a count of none means the counting missed them (as it did on the
-  // redirected default address, #1111).
-  check(results.load.untilWhole.workerRequests > 0, `${results.load.untilWhole.workerRequests} Worker requests counted until whole (the release's tiles run the Worker)`)
+  // The counter sees the city's files (its workers' asks too): a count of none would be a broken counter, not a free visit.
+  check(results.load.untilWhole.workerRequests + results.load.untilWhole.storedCopies > 0, `${results.load.untilWhole.storedCopies} stored copies and ${results.load.untilWhole.workerRequests} Worker requests counted until whole`)
+  // #1113: the city's files come as free static copies; the Worker answers the rest (the weather, files without a copy).
+  check(results.load.untilWhole.workerRequests < 20, `${results.load.untilWhole.workerRequests} Worker requests until whole (bound 20, #1113)`)
   // Measured on 2026-12-01 (#427): 8.63 MB live (code 2.08 MB: core.wasm 0.82 + main/chunks 1.26; other 2.14 MB:
   // kerbs.bin 0.54 + places.json 0.43 + bridges.bin 0.03 + loader/assets; release 1.44 MB; tiles 2.97 MB).
   check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the place is shown (bound 10 MB)`)
-  check(brotli.length > 0 && squeezed === brotli.length, `${squeezed} of ${brotli.length} release files came as Brotli`)
+  check(brotli.length > 0 && squeezed === brotli.length, `${squeezed} of ${brotli.length} release files came as Brotli (a stored .br copy, or sent with Content-Encoding: br)`)
   await page.screenshot({ path: join(shots, 'opening.png') })
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
 

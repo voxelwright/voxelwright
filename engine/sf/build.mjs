@@ -133,6 +133,7 @@ while (todo.length) {
 for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
+if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
@@ -150,6 +151,7 @@ if (esbuild) {
   coreAssetHref = `../assets/${coreAsset}`
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
+  cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
   // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
   // they are, with .ts addresses written .js), the engine's renderer they draw with (blocks/renderer.ts and what it

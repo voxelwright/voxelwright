@@ -14,3 +14,6 @@ __pycache__/
 
 # Local recorded sound cuts
 /engine/.recorded-sound/
+
+# The cf CLI caches account details here when run in the repository.
+.cloudflare/

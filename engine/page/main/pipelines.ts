@@ -50,6 +50,7 @@ import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE, type World } from '../world.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
+import { fetchStored } from '../stored.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -782,7 +783,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
-        return hm.createHeroRenderer(device, fetch, gpu.sceneFormat)
+        // A release's cars (`.hms`, LODs, masks) come from their stored Brotli copies, like its tiles (#1113).
+        return hm.createHeroRenderer(device, fetchStored, gpu.sceneFormat)
       })
       .then((renderer) => (ctrl.heroRenderer = renderer)))
 

@@ -37,23 +37,35 @@ fn plain(bodies: &mut Bodies) -> [i32; 3] {
     [760, 2403, 4055]
 }
 
-/// How far two of the SUVs' outlines on the road are into each other (cells; under 0 they are apart).
+/// How far two of the SUVs' live collision hulls on the road are into each other (cells; under 0 they are apart).
 fn into(a: &Body, b: &Body) -> f32 {
-    outlines(a, b, SIZE[0] as f32 / 2.0, SIZE[2] as f32 / 2.0)
+    outlines(a, b, SIZE[0] as f32 * 0.5, SIZE[2] as f32 * 0.5)
 }
 
-/// How far the outlines on the road of two cars, each half so long and half so wide, are into each other: the least
-/// overlap along the four ways the two outlines face.
+/// How far the live collision hulls on the road of two cars are into each other (falling back to `long` and `wide`
+/// half-extents when a body has no hull): uses each car's current `hull_bounds()` so legitimate physical nose/rear
+/// crush from car-vs-car impacts (#1141) is not mistaken for interpenetration while real clipping still fails.
 fn outlines(a: &Body, b: &Body, long: f32, wide: f32) -> f32 {
+    let box_of = |body: &Body| -> (V, f32, f32) {
+        if let Some((lo, hi)) = body.live.as_ref().and_then(|l| l.hull_bounds()) {
+            let mid = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+            (add(body.pos, turn(body.rot, mid)), (hi[0] - lo[0]) * 0.5, (hi[2] - lo[2]) * 0.5)
+        } else {
+            (body.pos, long, wide)
+        }
+    };
+    let (ca, la, wa) = box_of(a);
+    let (cb, lb, wb) = box_of(b);
     let (fa, fb) = (turn(a.rot, [1.0, 0.0, 0.0]), turn(b.rot, [1.0, 0.0, 0.0]));
     let flat = |f: V| { let l = (f[0] * f[0] + f[2] * f[2]).sqrt().max(1e-6); [f[0] / l, f[2] / l] };
     let (fa, fb) = (flat(fa), flat(fb));
     let (ra, rb) = ([-fa[1], fa[0]], [-fb[1], fb[0]]);
-    let d = [b.pos[0] - a.pos[0], b.pos[2] - a.pos[2]];
+    let d = [cb[0] - ca[0], cb[2] - ca[2]];
     let mut gap = f32::MIN;
     for u in [fa, ra, fb, rb] {
-        let reach = |f: [f32; 2], r: [f32; 2]| long * (f[0] * u[0] + f[1] * u[1]).abs() + wide * (r[0] * u[0] + r[1] * u[1]).abs();
-        gap = gap.max((d[0] * u[0] + d[1] * u[1]).abs() - reach(fa, ra) - reach(fb, rb));
+        let reach_a = la * (fa[0] * u[0] + fa[1] * u[1]).abs() + wa * (ra[0] * u[0] + ra[1] * u[1]).abs();
+        let reach_b = lb * (fb[0] * u[0] + fb[1] * u[1]).abs() + wb * (rb[0] * u[0] + rb[1] * u[1]).abs();
+        gap = gap.max((d[0] * u[0] + d[1] * u[1]).abs() - reach_a - reach_b);
     }
     -gap
 }
@@ -101,16 +113,16 @@ fn stands_clear_and_drives(bodies: &mut Bodies, ids: &[u32], stands: f32, what: 
     }
     // Told to go, forward and then back, each moves: none is held by another.
     for (i, &id) in ids.iter().enumerate() {
-        let from = spot(bodies, id);
         let mut went = 0.0f32;
         for go in [1.0, -1.0] {
+            let start = spot(bodies, id);
             for _ in 0..90 {
                 bodies.drive(id, go, 0.0, 0.0, false, false);
                 bodies.out.clear();
                 bodies.advance(1.0 / 60.0);
             }
             let at = spot(bodies, id);
-            went = went.max(((at[0] - from[0]).powi(2) + (at[2] - from[2]).powi(2)).sqrt());
+            went = went.max(((at[0] - start[0]).powi(2) + (at[2] - start[2]).powi(2)).sqrt());
         }
         assert!(went > 20.0, "{what}: car {i} told to go for 1.5 s each way moved {went:.1} cells: it is held");
     }
