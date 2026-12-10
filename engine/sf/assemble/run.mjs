@@ -212,6 +212,10 @@ function main() {
   const argsPath = join(work, 'args.json')
   const argsText = JSON.stringify({ ...vals, here: undefined, tools }, null, 1) + '\n'
   if (!existsSync(argsPath) || readFileSync(argsPath, 'utf8') !== argsText) writeFileSync(argsPath, argsText)
+  // Track seamfair's effective env toggle separately so toggling VW_SEAMFAIR=off reruns only seamfair and downstream nodes.
+  const seamModePath = join(work, 'seamfair-mode.txt')
+  const seamModeText = `${process.env.VW_SEAMFAIR === 'off' ? 'off' : 'on'}\n`
+  if (!existsSync(seamModePath) || readFileSync(seamModePath, 'utf8') !== seamModeText) writeFileSync(seamModePath, seamModeText)
 
   const nodes = routeNodes(list, route)
   const names = nodes.map((n) => n.name)
@@ -229,7 +233,7 @@ function main() {
     if (i < from || i > to || (only && !only.has(node.name))) continue
     const r = resolveNode(node, vals, tools)
     if (!r) { console.log(`  ${node.name.padEnd(12)} off       (needs --${node.when.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`); continue }
-    const why = o.force ? 'forced' : staleBecause(r, [argsPath])
+    const why = o.force ? 'forced' : staleBecause(r, node.name === 'seamfair' ? [argsPath, seamModePath] : [argsPath])
     if (!why) { skipped++; console.log(`  ${node.name.padEnd(12)} fresh`); continue }
     if (node.name === 'manifest') {   // what manifest reads as seconds per stage: the nodes' last times, taken now
       writeFileSync(join(work, 'stages.json'), JSON.stringify(Object.fromEntries(Object.entries(times).map(([k, v]) => [`${k}_ms`, v.ms]))) + '\n')
