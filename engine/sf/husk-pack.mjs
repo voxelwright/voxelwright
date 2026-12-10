@@ -48,7 +48,7 @@ import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
 import { readPng, readPng16, writePng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
-import { encodeNormalOctSection, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
+import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
 import { decodeHuskPack, HUSK_MAGIC, huskFrame, huskWheels, MM_PER_FINE, PART_KINDS, partKind, readGlbParts } from './husk-read.mjs'
 
@@ -202,12 +202,19 @@ export function downsampleNormals({ width, height, normals }, maxSize) {
   const tw = Math.max(1, Math.round(width * scale)), th = Math.max(1, Math.round(height * scale))
   const out = new Float32Array(tw * th * 3)
   for (let y = 0; y < th; y++) {
-    const sy0 = Math.floor(y * height / th), sy1 = Math.max(sy0 + 1, Math.ceil((y + 1) * height / th))
+    const ay = y * height / th, by = (y + 1) * height / th
+    const sy0 = Math.floor(ay), sy1 = Math.max(sy0 + 1, Math.ceil(by))
     for (let x = 0; x < tw; x++) {
-      const sx0 = Math.floor(x * width / tw), sx1 = Math.max(sx0 + 1, Math.ceil((x + 1) * width / tw))
+      const ax = x * width / tw, bx = (x + 1) * width / tw
+      const sx0 = Math.floor(ax), sx1 = Math.max(sx0 + 1, Math.ceil(bx))
       let r = 0, g = 0, b = 0
       for (let sy = sy0; sy < sy1 && sy < height; sy++) {
-        for (let sx = sx0; sx < sx1 && sx < width; sx++) { const i = (sy * width + sx) * 3; r += normals[i]; g += normals[i + 1]; b += normals[i + 2] }
+        const wy = Math.max(0, Math.min(by, sy + 1) - Math.max(ay, sy))
+        for (let sx = sx0; sx < sx1 && sx < width; sx++) {
+          const w = wy * Math.max(0, Math.min(bx, sx + 1) - Math.max(ax, sx))
+          const i = (sy * width + sx) * 3
+          r += normals[i] * w; g += normals[i + 1] * w; b += normals[i + 2] * w
+        }
       }
       const l = Math.hypot(r, g, b), o = (y * tw + x) * 3
       if (l > 1e-6) { out[o] = r / l; out[o + 1] = g / l; out[o + 2] = b / l } else out[o + 2] = 1
@@ -250,7 +257,7 @@ export function huskGpuBytes(buf) {
     const key = `${slot}:${name}`
     if (!name || texSeen.has(key)) return
     const { width, height } = dims ?? pngDimensions(section(name))
-    texSeen.set(key, { name, slot, width, height, bytes: Math.round(width * height * 4 * 4 / 3) })
+    texSeen.set(key, { name, slot, width, height, bytes: mipChainBytes(width, height, 4) })
   }
   for (const L of levels) {
     const flat = L.level >= 2
@@ -262,9 +269,10 @@ export function huskGpuBytes(buf) {
         tintSeen.add(JSON.stringify(m.tint ?? null))
       } else {
         if (m.colour) addTex('colour', m.colour)
-        if (!flat && m.normal) addTex('normal', m.normal, m.normalMap ?? null)
-        if (m.mask) addTex('mask', m.mask)
       }
+      if (!flat && m.normal) addTex('normal', m.normal, m.normalMap ?? null)
+      if (m.mask) addTex('mask', m.mask)
+      if (m.material) addTex('material', m.material)
     }
   }
   const vertexBytes = Math.max(16, totalVertices * PACK_VERTEX_FLOATS * 4)

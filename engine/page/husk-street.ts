@@ -20,6 +20,7 @@ import { packRestDeform, type DeformState } from './deform.ts'
 import { writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
+import { mipChainBytes } from './normal-oct.ts'
 import {
   HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES, huskCarHasDamage, huskCarHasHiddenRanges, huskCarNeedsCarved,
   huskLampAt, huskModelMatrix, huskVisibleRanges, planHuskLevelsMulti,
@@ -147,7 +148,7 @@ function loadedGpuBytes(loaded: HuskLoaded): number {
   let total = loaded.vertex.size + loaded.frame.size + loaded.index.size
   for (let i = 0; i < loaded.textures.length; i++) {
     const t = loaded.textures[i]
-    total += t.width === 1 && t.height === 1 ? 4 : Math.round(t.width * t.height * 4 * 4 / 3)
+    total += mipChainBytes(t.width, t.height, 4)
   }
   // `husk-view.ts` `solid()` allocates a 1x1 (4 B) texture per unique glass tint outside `loaded.textures`.
   const tints = new Set<string>()

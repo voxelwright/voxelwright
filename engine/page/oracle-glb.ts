@@ -420,7 +420,7 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   var baseCol0 = litBaseAlbedo(in, mask, mat);
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
-  let tn = nrmOctDecode(textureSample(normalTex, albedoSampler, in.uv).xy) * vec3f(1.0, u.material.y, 1.0);
+  let tn = nrmOctSample(normalTex, in.uv) * vec3f(1.0, u.material.y, 1.0);
   let mapped = tn.x * in.worldT + tn.y * in.worldB + tn.z * in.worldN;
   let useMap = u.material.x > 0.5 && dot(mapped, mapped) > 1e-12;
   let nSrc = select(in.worldNormal, mapped, useMap);
@@ -939,27 +939,38 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       full.close()
       return { tex, mips, dims }
     }
-    const albedo = await mippedTexture(png, 'oracle-albedo', 'rgba8unorm-srgb')
-    const texture = albedo.tex, mips = albedo.mips, size = albedo.dims
-    let frame: GPUBuffer | null = null, normalTexture: GPUTexture | null = null
-    if (frameBytes) {
-      frame = device.createBuffer({ label: 'oracle-frame', size: frameBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(frame, 0, frameBytes)
-      const source = { kind: 'png', bytes: section('normalPng') } as const, { width, height } = normalSourceSize(source)
-      const up = await normalGpu.begin(normalGpu.texture('oracle-normal', width, height), source)
-      while (up.step(Infinity));
-      normalTexture = up.texture
+    let texture: GPUTexture | null = null, frame: GPUBuffer | null = null, normalTexture: GPUTexture | null = null, uniform: GPUBuffer | null = null
+    let up: { step(n: number): boolean; cancel(): void } | null = null
+    let size: readonly [number, number] = [0, 0], mips = 0
+    try {
+      const albedo = await mippedTexture(png, 'oracle-albedo', 'rgba8unorm-srgb')
+      texture = albedo.tex; mips = albedo.mips; size = albedo.dims
+      if (frameBytes) {
+        frame = device.createBuffer({ label: 'oracle-frame', size: frameBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        device.queue.writeBuffer(frame, 0, frameBytes)
+        const source = { kind: 'png', bytes: section('normalPng') } as const, { width, height } = normalSourceSize(source)
+        normalTexture = normalGpu.texture('oracle-normal', width, height)
+        up = await normalGpu.begin(normalTexture, source)
+        while (up.step(Infinity));
+        up = null
+      }
+      uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const textureView = texture.createView()
+      const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: textureView }, { binding: 2, resource: sampler },
+      ] })
+      const error = await device.popErrorScope()
+      if (error) throw new Error(`oracle load: ${error.message}`)
+      loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView, bodyOnly: packIsBodyOnly(header) }
+      hasPrevPose = false
+      return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
+    } catch (e) {
+      up?.cancel()
+      vertex.destroy(); index.destroy(); texture?.destroy(); frame?.destroy(); normalTexture?.destroy(); uniform?.destroy()
+      // Balance the validation scope if we failed before popErrorScope() ran above.
+      if (!(e instanceof Error && e.message.startsWith('oracle load:'))) await device.popErrorScope().catch(() => {})
+      throw e
     }
-    const uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    const textureView = texture.createView()
-    const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: textureView }, { binding: 2, resource: sampler },
-    ] })
-    const error = await device.popErrorScope()
-    if (error) throw new Error(`oracle load: ${error.message}`)
-    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView, bodyOnly: packIsBodyOnly(header) }
-    hasPrevPose = false
-    return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
   }
 
   async function capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult> {

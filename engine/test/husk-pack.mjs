@@ -13,10 +13,10 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
-import { decodeNormalOctSection, encodeNormalOctSection, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
+import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
 import { huskDrawPlan } from '../page/husk-view.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
@@ -535,7 +535,7 @@ const faceSet = (index) => {
 // ── Normal map precision (#976): octahedral 12-bit, from an 8- or 16-bit PNG ──
 {
   const DEG = 180 / Math.PI
-  const angle = (a, b) => DEG * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b))))
+  const angle = (a, b) => DEG * Math.acos(Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b)))))
   /** An RGB PNG of 8 or 16 bits whose texel (x, y) is `at(x, y)`, components in 0..1. */
   const rgbPng = (w, h, depth, at) => {
     const chunk = (type, data) => {
@@ -629,7 +629,14 @@ const faceSet = (index) => {
   for (let band; (band = reader.next(5));) out.push(...band.data)
   assert.deepEqual(Uint16Array.from(out), pairs, 'the section round-trips in bands of rows, as the page reads it')
   assert.throws(() => normalOctRows(bytes.subarray(4), 37, 23), /section is/, 'a short section is refused')
-  ok(`octahedral codec: ${worst.toFixed(4)} deg over 20,000 directions; the section round-trips whole and in bands`)
+  // Odd-size 5x1 -> 2x1 phone reduction weights the shared middle texel at 0.5, not 1.0, and non-square mip chains count every level's bytes.
+  const s45 = Math.SQRT1_2
+  const ds = downsampleNormals({ width: 5, height: 1, normals: Float32Array.from([0, 0, 1, 0, 0, 1, s45, 0, s45, 0, 0, 1, 0, 0, 1]) }, 2)
+  assert.equal(ds.width, 2)
+  const want5 = [0.5 * s45, 0, 2.0 + 0.5 * s45]
+  assert.ok(angle([...ds.normals.subarray(0, 3)], want5) < 0.01 && angle([...ds.normals.subarray(3, 6)], want5) < 0.01, 'odd 5x1 -> 2x1 downsampleNormals weights the middle texel by 0.5')
+  assert.equal(mipChainBytes(1024, 1, 4), 8188, '1024x1 mip chain sums exact level sizes (8188 B, not 4/3 approximation 5461 B)')
+  ok(`octahedral codec: ${worst.toFixed(4)} deg over 20,000 directions; odd 5x1 weights and non-square mipChainBytes exact; the section round-trips whole and in bands`)
 }
 
 // ── Phone variant (#961): top level L1 + 1K textures, GPU allocation <= 30 MB per model ──

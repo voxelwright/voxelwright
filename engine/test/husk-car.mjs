@@ -634,6 +634,26 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     const diedAfter = await decodeRun('die-after')
     assert.ok(diedAfter.decodes?.fellBack === 0 && diedAfter.decodes.worker === 1 && diedAfter.decodes.thread === 1 && diedAfter.queue === 0, `a worker that dies after a texture's last mip does not decode it again (only the next texture goes to the page's thread) and leaves no bytes queued (${JSON.stringify(diedAfter)})`)
     ok('husk textures decode off the page\'s thread, with a page-thread fallback when the worker fails')
+
+    // 5. Replacing a model mid-upload (both while begin() is pending and after stepping a band) rejects the old
+    //    whenModelReady() waiter with AbortError instead of stranding it (#976 review).
+    const d3 = makeFakeDevice()
+    const hs3 = createHuskStreet(d3, ['rove'], { variant: 'phone' })
+    await hs3.loadModel('rove', '/p1.phone.bin')
+    const pPending = hs3.whenModelReady('rove')
+    hs3.prepare(input) // begins upload without draining
+    await hs3.loadModel('rove', '/p1.phone.bin') // replace while begin() is pending
+    await assert.rejects(pPending, (e) => e?.name === 'AbortError', 'replacing a model while upload is pending rejects prior whenModelReady with AbortError')
+    const pBand = hs3.whenModelReady('rove')
+    hs3.prepare(input)
+    await new Promise((r) => setTimeout(r, 0))
+    hs3.prepare(input) // step one band
+    await hs3.loadModel('rove', '/p1.phone.bin') // replace mid-upload
+    await assert.rejects(pBand, (e) => e?.name === 'AbortError', 'replacing a model after stepping a band rejects prior whenModelReady with AbortError')
+    for (let f = 0; f < 200 && hs3.stats().uploadQueueBytes > 0; f++) { hs3.prepare(input); await new Promise((r) => setTimeout(r, 0)) }
+    await hs3.whenModelReady('rove')
+    hs3.unload()
+    ok('replacing a husk model mid-upload rejects prior whenModelReady with AbortError instead of stranding it')
   } finally {
     Object.assign(globalThis, prevGlobals)
   }

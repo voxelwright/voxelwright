@@ -18,7 +18,7 @@ import type { Piece } from './pieces.ts'
 import type { HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
-import { createNormalOctGpu, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
+import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
 import type { HuskDecodeAsk, HuskDecodeReply } from './husk-decode.ts'
 import { decodeHuskMips } from './husk-mips.ts'
 
@@ -759,7 +759,7 @@ export function createHuskGpu(device: GPUDevice) {
         const tex = source ? normalGpu.texture(`husk-${slot}-${name}`, w, h)
           : device.createTexture({ label: `husk-${slot}-${name}`, size: [w, h], format: fmt, mipLevelCount: mips, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
         textures.push(tex)
-        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: Math.round(w * h * 4 * 4 / 3), error: null }
+        j = { label: name, bytes, fmt: tex.format, w, h, mips, tex, normal: source ? { source, upload: null } : null, cancelled: false, lowBase: Math.min(2, mips - 1), state: 'idle', queue: [], low: false, full: false, sets: new Set(), slot, left: mipChainBytes(w, h, 4), error: null }
         jobs.set(`${slot}:${name}`, j)
       }
       j.sets.add(set)
@@ -817,7 +817,7 @@ export function createHuskGpu(device: GPUDevice) {
     // Only a pack that was made whole is held for `destroy`: a rejected one keeps none of its jobs (or its buffer).
     for (const j of jobs.values()) live.add(j)
     const geometryBytes = plans.reduce((a, pl) => a + pl.vertices * (VERTEX_FLOATS + 9) * 4 + pl.indices * 4, 0)
-    let failed: string | null = null
+    let failed: string | null = null, cancelled = false
     let resolveReady: (() => void) | null = null, rejectReady: ((e: Error) => void) | null = null
     const readyPromise = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej })
     readyPromise.catch(() => {})
@@ -829,12 +829,21 @@ export function createHuskGpu(device: GPUDevice) {
     }
     const loaded: HuskLoaded = {
       vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header, paintRefLum: HUSK_DEFAULT_REF_LUM,
-      cancel: () => { for (const j of jobs.values()) { j.cancelled = true; j.normal?.upload?.cancel() } },
+      cancel: () => {
+        if (cancelled) return
+        cancelled = true
+        for (const j of jobs.values()) { j.cancelled = true; j.normal?.upload?.cancel() }
+        if (!failed) {
+          failed = 'cancelled'
+          const err = new Error('husk load cancelled'); err.name = 'AbortError'
+          rejectReady?.(err)
+        }
+      },
     }
     const outsideColour = jobs.get('colour:outside.colour') ?? [...jobs.values()].find((j) => j.slot === 'colour')
     if (outsideColour) outsideColour.onRefLum = (lum) => { loaded.paintRefLum = lum }
     function step(budgetBytes = HUSK_UPLOAD_CHUNK) {
-      if (failed) return false
+      if (cancelled || failed) return false
       device.pushErrorScope('validation')
       let worked = false
       for (const u of order) {
@@ -873,7 +882,7 @@ export function createHuskGpu(device: GPUDevice) {
         n += u.assembled ? u.chunks.reduce((a, c) => a + c.data.byteLength, 0) : (u.plan.vertices * (VERTEX_FLOATS + 9) + u.plan.indices) * 4
       }
       for (const j of jobs.values()) n += j.left
-      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + Math.round(j.w * j.h * 4 * 4 / 3), 0)))
+      return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + mipChainBytes(j.w, j.h, 4), 0)))
     }
     return {
       loaded, bytes: buf.byteLength, queueBytes, step, failed: () => failed, whenReady: () => readyPromise,

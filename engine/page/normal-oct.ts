@@ -142,7 +142,10 @@ export function decodeNormalOctSection(bytes: Uint8Array, width: number, height:
 }
 
 /**
- * The shader's half: `nrmOctDecode` (the lit shader's normal decode) and `nrmOctEncode` (the mip builder's).
+ * The shader's half: `nrmOctDecode`, `nrmOctEncode` (the mip builder's), and `nrmOctSample` (the lit shader's
+ * fold-safe trilinear filter). Hardware filtering of octahedral `(u, v)` before decoding reverses normals up to 180 deg
+ * when adjacent texels cross the lower-hemisphere fold (`z < 0`), so `nrmOctSample` decodes each of the 4 bilinear
+ * corners to a unit 3D vector first, then blends and normalises across the two mip levels (#976).
  * `nrmOctDecode` matches `octDecode` above.
  */
 export const NORMAL_OCT_WGSL = /* wgsl */ `
@@ -152,6 +155,42 @@ fn nrmOctDecode(e: vec2f) -> vec3f {
   let x = e.x + select(t, -t, e.x >= 0.0);
   let y = e.y + select(t, -t, e.y >= 0.0);
   return normalize(vec3f(x, y, z));
+}
+fn nrmOctSampleMip(tex: texture_2d<f32>, uv: vec2f, mip: i32) -> vec3f {
+  let dim = vec2i(textureDimensions(tex, mip));
+  let p = fract(uv) * vec2f(dim) - 0.5;
+  let f = fract(p);
+  let i0 = vec2i(floor(p));
+  let x0 = ((i0.x % dim.x) + dim.x) % dim.x;
+  let y0 = ((i0.y % dim.y) + dim.y) % dim.y;
+  let x1 = (x0 + 1) % dim.x;
+  let y1 = (y0 + 1) % dim.y;
+  let n00 = nrmOctDecode(textureLoad(tex, vec2i(x0, y0), mip).xy);
+  let n10 = nrmOctDecode(textureLoad(tex, vec2i(x1, y0), mip).xy);
+  let n01 = nrmOctDecode(textureLoad(tex, vec2i(x0, y1), mip).xy);
+  let n11 = nrmOctDecode(textureLoad(tex, vec2i(x1, y1), mip).xy);
+  let nx0 = mix(n00, n10, f.x);
+  let nx1 = mix(n01, n11, f.x);
+  let n = mix(nx0, nx1, f.y);
+  let l2 = dot(n, n);
+  return select(n00, n * inverseSqrt(max(l2, 1e-12)), l2 > 1e-12);
+}
+fn nrmOctSample(tex: texture_2d<f32>, uv: vec2f) -> vec3f {
+  let dim0 = vec2f(textureDimensions(tex, 0));
+  let dx = dpdx(uv) * dim0;
+  let dy = dpdy(uv) * dim0;
+  let rho = max(dot(dx, dx), dot(dy, dy));
+  let maxMip = i32(textureNumLevels(tex)) - 1;
+  let lod = clamp(0.5 * log2(max(rho, 1e-12)), 0.0, f32(maxMip));
+  let m0 = i32(floor(lod));
+  let m1 = min(m0 + 1, maxMip);
+  let frac = lod - f32(m0);
+  let a = nrmOctSampleMip(tex, uv, m0);
+  if (frac <= 1e-3 || m0 == m1) { return a; }
+  let b = nrmOctSampleMip(tex, uv, m1);
+  let n = mix(a, b, frac);
+  let l2 = dot(n, n);
+  return select(a, n * inverseSqrt(max(l2, 1e-12)), l2 > 1e-12);
 }
 fn nrmOctEncode(n: vec3f) -> vec2f {
   let s = abs(n.x) + abs(n.y) + abs(n.z);
@@ -183,17 +222,21 @@ ${NORMAL_OCT_WGSL}
 }
 // Each source has its own binding, so every pipeline's 'auto' group 0 holds only its own.
 @group(0) @binding(2) var mipSrc: texture_2d<f32>;
-// One texel of the next mip: the parents it covers (2 x 2, 3 on an odd side) decoded, averaged, renormalised, re-encoded.
+// One texel of the next mip: the parents it covers (2 x 2, or 3 on an odd side weighted by exact footprint overlap) decoded, averaged, renormalised, re-encoded.
 @fragment fn fs_mip(@builtin(position) at: vec4f) -> @location(0) vec4f {
   let src = textureDimensions(mipSrc, 0);
   let dst = max(src / 2u, vec2u(1u));
   let p = vec2u(at.xy);
   let lo = p * src / dst;
   let hi = min(max(((p + 1u) * src + dst - 1u) / dst, lo + 1u), src);
+  let a = vec2f(p) * vec2f(src) / vec2f(dst);
+  let b = vec2f(p + 1u) * vec2f(src) / vec2f(dst);
   var sum = vec3f(0.0);
   for (var y = lo.y; y < hi.y; y++) {
+    let wy = max(0.0, min(b.y, f32(y + 1u)) - max(a.y, f32(y)));
     for (var x = lo.x; x < hi.x; x++) {
-      sum += nrmOctDecode(textureLoad(mipSrc, vec2u(x, y), 0).xy);
+      let wx = max(0.0, min(b.x, f32(x + 1u)) - max(a.x, f32(x)));
+      sum += (wx * wy) * nrmOctDecode(textureLoad(mipSrc, vec2u(x, y), 0).xy);
     }
   }
   let l = length(sum);
@@ -213,6 +256,19 @@ const pngSize = (b: Uint8Array) => ({ width: (b[16] << 24 | b[17] << 16 | b[18] 
 /** Width and height of a normal source without decoding it. */
 export const normalSourceSize = (s: NormalSource) => (s.kind === 'oct' ? { width: s.width, height: s.height } : pngSize(s.bytes))
 export const normalMips = (width: number, height: number) => Math.floor(Math.log2(Math.max(width, height))) + 1
+
+/** Exact GPU byte size of a full mip chain for a `width x height` texture at `bpp` bytes per texel (default 4). */
+export function mipChainBytes(width: number, height: number, bpp = 4): number {
+  let bytes = 0
+  let w = Math.max(1, width | 0), h = Math.max(1, height | 0)
+  for (;;) {
+    bytes += w * h * bpp
+    if (w === 1 && h === 1) break
+    w = Math.max(1, w >> 1)
+    h = Math.max(1, h >> 1)
+  }
+  return bytes
+}
 
 /**
  * The page's one route for a car's normal map to the GPU (husk-view.ts and oracle-glb.ts both use it). `texture`
