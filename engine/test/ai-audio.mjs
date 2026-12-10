@@ -22,7 +22,7 @@ import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
 import { publishAudioImports } from '../sound/bank-write.mjs'
-import { findWorldHits, publishWorldBank, scanWorldHits } from '../sound/packs/build-world.mjs'
+import { findWorldHits, publishWorldBank, scanWorldHits, sustainWorldTone } from '../sound/packs/build-world.mjs'
 import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
@@ -383,6 +383,13 @@ try {
   }
 
   console.log('4. Recorded world cue selection and processing')
+  {
+    // A tone that only repeats every 4400 samples, in a take that ends right where the search stops: the crossfade
+    // after that long repeat must not read past the end.
+    const short = Float32Array.from({ length: Math.round(0.205 * 44100) * 2 }, (_, i) => [7, 11, 13].reduce((sum, k) => sum + 0.1 * Math.sin(2 * Math.PI * k * (i >> 1) / 4400), 0))
+    const held = sustainWorldTone(short, { from: 0.085, to: 0.205, seconds: 1.2, fade: 0.024 })
+    check(held.pcm.every(Number.isFinite), 'sustaining a take that barely covers its crossfade makes no broken samples')
+  }
   {
     const pcm = new Float32Array(44100 * 2 * 4)
     for (const at of [0.3, 1.3, 2.7]) pcm.fill(0.18, Math.round(at * 88200), Math.round((at + 0.05) * 88200))

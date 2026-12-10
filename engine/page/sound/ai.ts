@@ -507,7 +507,12 @@ export function createAiAudio(
   // playing music, radio, or weather/vehicle beds above the stream cap can never squeeze or thrash SFX.
   const sfxFiles = new Set<string>()
   const sfxInUseUntil = new WeakMap<AudioBuffer, number>()
-  const isSfxBufferInUse = (buf: AudioBuffer): boolean => (sfxInUseUntil.get(buf) ?? 0) > performance.now()
+  /** Recordings being held (`holdSfx`), each by what lets it go. A one-shot of the same clip has its own deadline. */
+  const holds = new Map<() => void, AudioBuffer>()
+  const isSfxBufferInUse = (buf: AudioBuffer): boolean => {
+    for (const held of holds.values()) if (held === buf) return true
+    return (sfxInUseUntil.get(buf) ?? 0) > performance.now()
+  }
   const cacheCapBytes = opts.cacheCapBytes ?? BUDGET.audioCacheBytes
   const sfxCacheCapBytes = opts.sfxCacheCapBytes ?? Math.min(32 << 20, Math.max(4 << 20, Math.floor(cacheCapBytes / 4)))
   const cache = createAudioBufferCache<AudioBuffer>(cacheCapBytes, isBufferInUse)
@@ -1487,16 +1492,18 @@ export function createAiAudio(
     src.connect(gain)
     gain.connect(worldInput)
     src.start()
-    sfxInUseUntil.set(buf, Infinity)
     if (level > 0.35) duckMusic(level)
     sfxPlayed++
-    return () => {
+    const release = () => {
+      if (!holds.delete(release)) return
       const now = context.currentTime
       gain.gain.setValueAtTime(level, now)
       gain.gain.linearRampToValueAtTime(0.0001, now + 0.05)
       src.stop(now + 0.06)
       sfxInUseUntil.set(buf, performance.now() + 1500)
     }
+    holds.set(release, buf)
+    return release
   }
 
   const warmupQueue: string[] = []
@@ -1551,6 +1558,7 @@ export function createAiAudio(
       if (v === mode) return
       mode = v
       if (v === 'synth') {
+        for (const release of [...holds.keys()]) release()
         hushMusic(0.15)
         refreshBeds()
       } else if (manifestLoaded) {

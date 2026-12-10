@@ -146,7 +146,7 @@ export function sustainWorldTone(pcm, { from, to, seconds, fade: fadeSeconds = 0
   }
   if (best < 0.9) throw new Error(`no steady stretch to sustain (best match ${best.toFixed(2)})`)
   const cycle = pcm.slice(start * 2, (start + period) * 2)
-  const fade = Math.min(period, Math.round(fadeSeconds * SAMPLE_RATE))
+  const fade = Math.min(period, Math.round(fadeSeconds * SAMPLE_RATE), pcm.length / 2 - start - period)
   for (let i = 0; i < fade; i++) {
     const t = i / fade
     for (let ch = 0; ch < 2; ch++) cycle[i * 2 + ch] = pcm[(start + period + i) * 2 + ch] * (1 - t) + pcm[(start + i) * 2 + ch] * t
