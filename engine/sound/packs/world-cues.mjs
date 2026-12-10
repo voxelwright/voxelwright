@@ -41,6 +41,8 @@ export const WORLD_PACK_SFX = {
   world_car_door: shot('Vehicle_Car_Door_Closing_Exterior_Mono_\\d+', 0.55),
   world_ev_door: shot('Vehicle_Car_Door_Closing_Interior_Mono_\\d+', 0.55),
   world_car_start: shot('Vehicle_Car_Start_Engine_Exterior_Mono', 1.25, { count: 1 }),
+  // The take is a short tap. `sustain` repeats its steady middle so the player can hold the horn down.
+  world_car_horn: shot('Vehicle_Car_Horn_Exterior_Mono', 0.47, { count: 1, sustain: { from: 0.06, to: 0.2, seconds: 1.2 } }),
   hit_concrete: { take: sonniss('946ef9b3'), duration: 0.55, count: 1 },
   hit_steel: { take: sonniss('8c41ef90'), duration: 0.65, count: 3, hits: true, gap: 1.0 },
   break_glass: { take: sonniss('d307f665'), duration: 1.2, count: 1 },

@@ -398,6 +398,22 @@ console.log('Traffic horns match the player car horn')
   check(held.length === HORN_TONES.length && held.every((h, i) => h.p === WORLD.carHorn && h.pitch === expectedPitches[i]), `player horn holds the ${expectedPitches.join('+')} Hz dual-tone pair`)
   check(single.length === HORN_TONES.length && single.every((s, i) => s.p === WORLD.carHorn && s.pitch === expectedPitches[i] && s.gain === HORN_TONES[i].gain && s.force === HORN_TONES[i].force && s.synth === true), 'single traffic horn plays the exact player dual-tone synth horn')
   check(annoyed.length === HORN_TONES.length * 2 && annoyed.every((s) => s.p === WORLD.carHorn && expectedPitches.includes(s.pitch) && s.synth === true), 'annoyed traffic double-honk reuses the exact player dual-tone synth pitches without AI SFX pitch-shift')
+
+  // With the recording loaded, both horns are that one recording: no synth voice, no second pitch-shifted copy.
+  const sampled = [], released = []
+  held.length = 0
+  fakeVoice.ai = { hasSample: (cue) => cue === 'world_car_horn', engineCar() {} }
+  fakeVoice.holdSample = (p) => { sampled.push(p); return 99 }
+  fakeVoice.release = (id) => released.push(id)
+  ears.horn(true)
+  ears.horn(true)
+  ears.horn(false)
+  check(sampled.length === 1 && sampled[0] === WORLD.carHorn && held.length === 0 && released.join() === '99', 'a held player horn is one recorded voice, let go on release')
+  ears.trafficHorn([10, 20, 30], false)
+  const one = played.splice(0)
+  ears.trafficHorn([10, 20, 30], true)
+  const two = played.splice(0)
+  check(one.length === 1 && two.length === 2 && [...one, ...two].every((s) => s.p === WORLD.carHorn && !s.synth && s.pitch === undefined && s.dur > 0), 'traffic honks once, or twice when annoyed, with the recording at its own pitch')
 }
 
 console.log('Pause while driving')

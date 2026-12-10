@@ -16,6 +16,7 @@
   "fire": -23.6,
   "surf": -25.6,
   "world_car_start": -12.7,
+  "world_car_horn": -16.4,
   "hit_concrete": -17.4,
   "hit_steel": -14.6,
   "break_glass": -12.2,

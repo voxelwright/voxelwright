@@ -35,7 +35,9 @@ The world builder streams long takes into a 20 ms RMS envelope and decodes only 
 
 The bundled bank has eleven footstep surfaces, eight landing variants by surface, splashes, exertion and laughter, surface impacts, door and ignition foley, and recorded rain, wind, fire, surf, engine, park, night and falling-water beds. The San Francisco build adds Sonniss city day and night, passing cars, thunder, and concrete, steel and glass effects. Park and night differ by time of day, and the falling-water bed follows proximity to a water feature. The engine and high-RPM recordings serve the shared engine mix when a per-car simulated engine is unavailable or disabled.
 
-The new environmental one-shots stay quiet while their samples load. Held horns, turbo and EV pedestrian alerts, tire squeal, specialized vehicle chimes, tennis and other sport effects, weather underwater, distinct material breaks and intelligible dialogue still use existing generated, synthesized or speech sources where the packs lack a matching take. The packs also lack matching modern gunshots and shell drops. Synthesized cues remain gaps in the launch sound audit.
+The car horn is the Nox exterior take. It is a short tap, so the builder repeats its steady middle (`sustain` in [world-cues.mjs](world-cues.mjs)) and writes `loop` points into the manifest; the player holds that loop and traffic honks play a short piece of it. `--verify` fails if the loop does not meet itself where it wraps. The synth pair sounds only while the clip is still loading, or under `?audio=synth`.
+
+The new environmental one-shots stay quiet while their samples load. Turbo and EV pedestrian alerts, tire squeal, specialized vehicle chimes, tennis and other sport effects, weather underwater, distinct material breaks and intelligible dialogue still use existing generated, synthesized or speech sources where the packs lack a matching take. Both Sonniss skid takes were checked for tire squeal: one is on gravel and the other is a motorcycle start-and-stop run. The packs also lack matching modern gunshots and shell drops. Synthesized cues remain gaps in the launch sound audit.
 
 ## Rebuild the existing combat mix
 

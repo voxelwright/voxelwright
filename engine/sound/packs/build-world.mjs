@@ -122,6 +122,58 @@ function cutShot(pcm, recipe) {
   return out
 }
 
+/**
+ * Make a short steady tone holdable. Between `from` and `to` seconds it finds the stretch that best repeats itself (a whole
+ * number of the tone's periods), plays the take up to the end of that stretch, repeats it for about `seconds`, then lets
+ * the take finish. `loop` is a whole number of repeats with one spare on each side, so a decoder that shifts the clip by
+ * a few milliseconds still loops cleanly.
+ */
+export function sustainWorldTone(pcm, { from, to, seconds }) {
+  const start = Math.round(from * SAMPLE_RATE)
+  const window = Math.round(0.02 * SAMPLE_RATE)
+  const shortest = Math.round(0.06 * SAMPLE_RATE)
+  const longest = Math.round(to * SAMPLE_RATE) - start - window
+  if (longest <= shortest || pcm.length / 2 < start + longest + window) throw new Error('take is too short to sustain')
+  let period = 0, best = -Infinity
+  for (let lag = shortest; lag <= longest; lag++) {
+    let cross = 0, a = 0, b = 0
+    for (let i = 0; i < window; i++) {
+      const x = pcm[(start + i) * 2], y = pcm[(start + lag + i) * 2]
+      cross += x * y; a += x * x; b += y * y
+    }
+    const score = cross / Math.sqrt(a * b || 1)
+    if (score > best) { best = score; period = lag }
+  }
+  if (best < 0.9) throw new Error(`no steady stretch to sustain (best match ${best.toFixed(2)})`)
+  const cycle = pcm.slice(start * 2, (start + period) * 2)
+  const fade = Math.round(0.004 * SAMPLE_RATE)
+  for (let i = 0; i < fade; i++) {
+    const t = i / fade
+    for (let ch = 0; ch < 2; ch++) cycle[i * 2 + ch] = pcm[(start + period + i) * 2 + ch] * (1 - t) + pcm[(start + i) * 2 + ch] * t
+  }
+  const repeats = Math.max(4, Math.ceil(seconds * SAMPLE_RATE / period))
+  const head = (start + period) * 2
+  const out = new Float32Array(pcm.length + repeats * cycle.length)
+  out.set(pcm.subarray(0, head))
+  for (let i = 0; i < repeats; i++) out.set(cycle, head + i * cycle.length)
+  out.set(pcm.subarray(head), head + repeats * cycle.length)
+  const at = (n) => Number(((start + period * (1 + n)) / SAMPLE_RATE).toFixed(6))
+  return { pcm: out, loop: [at(1), at(repeats - 1)] }
+}
+
+/** A held tone must meet itself where it wraps: the 20 ms after `loop[1]` matches the 20 ms after `loop[0]`. */
+export function checkWorldLoop(pcm, [from, to], path = 'clip') {
+  const a = Math.round(from * SAMPLE_RATE), b = Math.round(to * SAMPLE_RATE), n = Math.round(0.02 * SAMPLE_RATE)
+  if (!(to - from >= 0.1) || (b + n) * 2 > pcm.length) throw new Error(`${path}: hold loop ${from}–${to} s does not fit the clip`)
+  let cross = 0, left = 0, right = 0
+  for (let i = 0; i < n; i++) {
+    const x = pcm[(a + i) * 2], y = pcm[(b + i) * 2]
+    cross += x * y; left += x * x; right += y * y
+  }
+  const match = cross / Math.sqrt(left * right || 1)
+  if (!(match > 0.9)) throw new Error(`${path}: hold loop jumps at its wrap (match ${match.toFixed(2)})`)
+}
+
 /** Fold the continuation of the cut onto its head. At wrap the source advances one sample. */
 export function crossfadeWorldBed(pcm, seconds) {
   const frames = Math.round(seconds * SAMPLE_RATE)
@@ -138,7 +190,7 @@ export function crossfadeWorldBed(pcm, seconds) {
   return out
 }
 
-function verify(path, kind, recipe, target) {
+function verify(path, kind, recipe, target, loop) {
   const pcm = readEncoded(path)
   const max = peak(pcm)
   const rms = level(pcm, kind)
@@ -160,10 +212,14 @@ function verify(path, kind, recipe, target) {
     const onset = env.findIndex((v) => v >= Math.max(...env) * amp(-24))
     if (onset < 0 || onset > 10) throw new Error(`${path}: starts ${onset} ms late`)
   }
+  if (recipe.sustain) {
+    if (!Array.isArray(loop)) throw new Error(`${path}: a held cue needs loop points`)
+    checkWorldLoop(pcm, loop, path)
+  }
   return Number((pcm.length / (2 * SAMPLE_RATE)).toFixed(3))
 }
 
-function encode(pcm, path, kind, recipe, target) {
+function encode(pcm, path, kind, recipe, target, loop) {
   const gain = amp(target - level(pcm, kind))
   for (let i = 0; i < pcm.length; i++) pcm[i] *= gain
   execFileSync('ffmpeg', [
@@ -171,7 +227,7 @@ function encode(pcm, path, kind, recipe, target) {
     '-af', 'alimiter=limit=0.73:attack=1:release=5:level=0:latency=1',
     '-c:a', 'libmp3lame', '-b:a', kind === 'beds' ? '80k' : '72k', path,
   ], { input: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength) })
-  return verify(path, kind, recipe, target)
+  return verify(path, kind, recipe, target, loop)
 }
 
 function targetFor(cue, recipe) {
@@ -190,6 +246,7 @@ async function render(row, work, downloads) {
   const dir = join(work, kind)
   mkdirSync(dir, { recursive: true })
   const clips = []
+  let loop
   for (const source of takes) {
     const wav = join(work, 'source.wav')
     const locator = source.pack === 'sonniss' ? { crc: source.crc, bytes: source.bytes } : source.entry
@@ -199,10 +256,11 @@ async function render(row, work, downloads) {
       : [recipe.start ?? 0]
     for (const startSec of windows) {
       const pcm = decodeStereoPcm(wav, { startSec, readDurSec: recipe.duration + (kind === 'beds' ? 1.25 : 0.1) })
-      const cut = kind === 'beds' ? crossfadeWorldBed(pcm, recipe.duration) : cutShot(pcm, recipe)
+      let cut = kind === 'beds' ? crossfadeWorldBed(pcm, recipe.duration) : cutShot(pcm, recipe)
+      if (recipe.sustain) ({ pcm: cut, loop } = sustainWorldTone(cut, recipe.sustain))
       const filename = kind === 'beds' ? `${cue}.mp3` : `${cue}_${clips.length}.mp3`
       const path = join(dir, filename)
-      const duration = encode(cut, path, kind, recipe, targetFor(cue, recipe))
+      const duration = encode(cut, path, kind, recipe, targetFor(cue, recipe), loop)
       const publicName = `${filename.slice(0, -4)}-${createHash('sha256').update(readFileSync(path)).digest('hex').slice(0, 16)}.mp3`
       const rel = `${recipe.take.pack === 'nox' ? '' : 'recorded/'}${kind}/${publicName}`
       clips.push({ path, rel, duration, crc: source.crc })
@@ -212,7 +270,7 @@ async function render(row, work, downloads) {
   const provenance = { source: recipe.take.pack, packTakes: clips.map(({ crc }) => crc) }
   const entry = kind === 'beds'
     ? { file: clips[0].rel, duration: clips[0].duration, loop: true, ...provenance }
-    : { files: clips.map(({ rel }) => rel), duration: Math.max(...clips.map(({ duration }) => duration)), ...provenance }
+    : { files: clips.map(({ rel }) => rel), duration: Math.max(...clips.map(({ duration }) => duration)), ...(loop ? { loop } : {}), ...provenance }
   return { ...row, entry, clips }
 }
 
@@ -270,7 +328,7 @@ async function main() {
       if (!files || files.length !== (recipe.count ?? 1) || files.some((file) => !file) || entry.source !== recipe.take.pack) throw new Error(`missing recorded ${cue}`)
       const root = recipe.take.pack === 'nox' ? DEFAULT_AI_OUT_DIR : overlayDir
       for (const file of files) {
-        verify(join(root, file), kind, recipe, targetFor(cue, recipe))
+        verify(join(root, file), kind, recipe, targetFor(cue, recipe), entry.loop)
         clips++
       }
     }

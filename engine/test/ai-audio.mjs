@@ -746,6 +746,49 @@ try {
       check(recorded.played === 2 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
         `wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)
 
+      // The bundled car horn, held through the real hearing API for longer than its clip: it must loop without a gap
+      // and stop when let go.
+      const horn = await page.evaluate(async () => {
+        const [{ sound }, { hearing }] = await Promise.all([import('/page/sound/sound.ts'), import('/page/sound/world.ts')])
+        const voice = await sound({ aiMode: 'ai' })
+        await voice.context.resume()
+        await voice.ai.ready
+        await voice.context.audioWorklet.addModule('/page/sound/tap.ts')
+        const tap = new AudioWorkletNode(voice.context, 'village-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] })
+        voice.out.connect(tap)
+        const parts = []
+        tap.port.onmessage = (e) => parts.push(e.data)
+        const ears = hearing(voice, { ground: () => 0, paving: () => 0, rain: () => 0, under: () => false, flames: () => new Float32Array(), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0 }, { music: false })
+        const until = Date.now() + 5000
+        while (Date.now() < until && !voice.ai.hasSample('world_car_horn')) await new Promise((r) => setTimeout(r, 40))
+        const before = voice.ai.stats.sfxPlayed
+        const from = voice.context.currentTime
+        ears.horn(true)
+        await new Promise((r) => setTimeout(r, 3200))
+        const let_go = voice.context.currentTime
+        ears.horn(false)
+        await new Promise((r) => setTimeout(r, 800))
+        const sr = voice.context.sampleRate
+        // RMS of each 20 ms between two times.
+        const blocks = (a, b) => {
+          const out = []
+          for (let t = a; t + 0.02 <= b; t += 0.02) {
+            const i0 = Math.round(t * sr), i1 = Math.round((t + 0.02) * sr)
+            let sum = 0
+            for (const p of parts) for (let i = Math.max(0, i0 - p.from); i < p.l.length && p.from + i < i1; i++) sum += p.l[i] ** 2
+            out.push(Math.sqrt(sum / (i1 - i0)))
+          }
+          return out
+        }
+        const held = blocks(from + 0.2, let_go - 0.05), after = blocks(let_go + 0.4, let_go + 0.6)
+        const played = voice.ai.stats.sfxPlayed - before
+        await voice.context.close()
+        const sorted = [...held].sort((a, b) => a - b)
+        return { played, seconds: let_go - from, min: sorted[0], mid: sorted[sorted.length >> 1], max: sorted.at(-1), after: Math.max(...after) }
+      })
+      check(horn.played === 1 && horn.mid > 0.02 && horn.min > horn.mid * 0.6 && horn.max < horn.mid * 1.6 && horn.after < horn.mid * 0.05,
+        `the recorded horn holds steady for ${horn.seconds.toFixed(1)} s (20 ms blocks ${horn.min.toFixed(3)}–${horn.max.toFixed(3)}, middle ${horn.mid.toFixed(3)}) and stops when let go (${horn.after.toFixed(4)})`)
+
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {
         const { v, music } = globalThis.__aiTest

@@ -82,6 +82,9 @@ export const HORN_TONES = [
   { pitch: 523, force: 0.7, gain: 0.48 },
 ] as const
 
+/** How hard the recorded horn is played, for the player's and the traffic's. */
+const HORN_SAMPLE = { gain: 1, force: 0.75 } as const
+
 const M = 10, G = 98
 
 /** The racing mix's events from the page (`mixer.ts`): a near miss (`voxelwright:nearmiss`, which the street already sends), the Zone (`voxelwright:zone`, detail `{ active }`) and a smashed pursuit breaker (`voxelwright:pursuit-breaker-smash`). One listener set at a time: a newer `hearing()` replaces it. */
@@ -461,7 +464,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         return
       }
       if (on && !hornIds.length) {
-        for (const t of HORN_TONES) {
+        // The recorded horn is already two-toned: one voice. The synth pair covers until it has loaded.
+        const recorded = voice.holdSample?.(WORLD.carHorn, HORN_SAMPLE)
+        if (recorded) hornIds.push(recorded)
+        else for (const t of HORN_TONES) {
           const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: BUS.impact })
           if (id) hornIds.push(id)
         }
@@ -470,9 +476,15 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         hornIds = []
       }
     },
-    /** Plays a spatialized short blast (or double-honk when annoyed) using the player car's dual-tone synth horn. */
+    /** Plays a spatialized short blast (or double-honk when annoyed) of the player car's horn. */
     trafficHorn(at: readonly [number, number, number], annoyed = false) {
       const dur = annoyed ? 0.15 : 0.22
+      if (voice.ai?.hasSample('world_car_horn')) {
+        const how = { ...HORN_SAMPLE, at, reach: 18, travels: false, room: 0.2, bus: BUS.ambient }
+        voice.play(WORLD.carHorn, { ...how, dur })
+        if (annoyed) voice.play(WORLD.carHorn, { ...how, dur: 0.18, after: 0.21 })
+        return
+      }
       for (const t of HORN_TONES) {
         voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
         if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
