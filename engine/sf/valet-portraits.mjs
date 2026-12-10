@@ -1,11 +1,13 @@
-// Render the phone's WebP portraits from the actual vehicle cells. Uses ImageMagick (`magick`) or `ffmpeg`.
-// node engine/sf/valet-portraits.mjs [coupe kart suv scooter ...]
+// Render the phone's WebP portraits from the actual vehicle cells, for the cars with no mesh. A mesh car's portrait
+// is photographed on the podium (sf/valet-podium.mjs, #938). Uses ImageMagick (`magick`) or `ffmpeg`.
+// node engine/sf/valet-portraits.mjs [coupe kart saloon scooter ...]
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { GT_COUPE, sculptCoupe, sculptKart } from '../page/car-sculpt.ts'
 import { unrun } from '../page/runs.ts'
 import { carModels, carColors } from '../page/summon.ts'
+import { meshFleet } from '../page/valet-models.ts'
 
 function hasCmd(cmd, args) {
   try { execFileSync(cmd, args, { stdio: 'ignore' }); return true } catch { return false }
@@ -17,7 +19,8 @@ const width = 900, height = 410
 const folder = new URL('../page/valet/', import.meta.url)
 const paintMarker = 128
 const models = process.argv.slice(2)
-for (const model of models.length ? models : Object.keys(carModels)) render(model)
+for (const model of models) if (meshFleet.includes(model)) throw new Error(`${model} has a mesh: its portraits come from the podium (sf/valet-podium.mjs)`)
+for (const model of models.length ? models : Object.keys(carModels).filter((m) => !meshFleet.includes(m))) render(model)
 
 function vehicle(model) {
   if (model === 'coupe') return sculptCoupe({ ...GT_COUPE, paint: 12 | paintMarker })
