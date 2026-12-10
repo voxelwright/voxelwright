@@ -331,15 +331,15 @@ const cloneDamage = (d) => ({
   hull_crush: d.hull_crush ? [...d.hull_crush] : [0, 0, 0, 0, 0, 0],
   cuts: d.cuts ? d.cuts.map((c) => ({ kind: c.kind, params: [...c.params] })) : [],
 })
-/** Serializes mutable server-side damage state into a compact durable `VehicleDamageSnapshot`. */
+/** Serializes mutable server-side damage state into an isolated immutable `VehicleDamageSnapshot` copy. */
 const compactDamage = (d) => ({
   rev: d.rev,
-  impacts: d.impacts,
+  impacts: d.impacts.map((m) => ({ at: [...m.at], speed: m.speed, push: m.push, ...(m.normal ? { normal: [...m.normal] } : {}) })),
   partMask: d.partMask >>> 0,
-  wheel_health: d.wheel_health,
+  wheel_health: [...d.wheel_health],
   charred: round4(d.charred),
-  glassCrack: d.glassCrack,
-  planes: d.planes,
+  glassCrack: [...d.glassCrack],
+  planes: d.planes.map((p) => [...p]),
   ...(d.wear > 0 ? { wear: round4(d.wear) } : {}),
   ...(d.wrecked ? { wrecked: true } : {}),
   ...(d.carved ? { carved: true } : {}),
@@ -347,9 +347,9 @@ const compactDamage = (d) => ({
   ...(d.detached_wheels ? { detached_wheels: d.detached_wheels } : {}),
   ...(d.carved_wheels ? { carved_wheels: d.carved_wheels } : {}),
   ...(d.detached_panels ? { detached_panels: d.detached_panels } : {}),
-  ...(d.panel_health.some((v) => v < 1) ? { panel_health: d.panel_health } : {}),
-  ...(d.hull_crush.some((v) => v > 0) ? { hull_crush: d.hull_crush } : {}),
-  ...(d.cuts.length ? { cuts: d.cuts } : {}),
+  ...(d.panel_health.some((v) => v < 1) ? { panel_health: [...d.panel_health] } : {}),
+  ...(d.hull_crush.some((v) => v > 0) ? { hull_crush: [...d.hull_crush] } : {}),
+  ...(d.cuts.length ? { cuts: d.cuts.map((c) => ({ kind: c.kind, params: [...c.params] })) } : {}),
 })
 const hasPhysicalDamage = (p) =>
   p.wear > 0 || p.wrecked || p.carved || p.hurt || p.detached_wheels !== 0 || p.carved_wheels !== 0 || p.detached_panels !== 0
@@ -378,11 +378,10 @@ function writeCoreDamage(body, d) {
 const DAMAGE_COMMIT_GAP_MS = 1000
 /** Canonical signature of a vehicle's durable damage excluding `rev`, so identical states never append redundant ECHO records. */
 const damageSignature = (d) => JSON.stringify({ ...compactDamage(d), rev: 0 })
-/** Replays durable structural cuts (`SKIN_CLIP` cutKind 1/2/3) into `core.wasm` without spawning duplicate debris or bloating the log. */
+/** Replays durable structural cuts (`SKIN_CLIP` cutKind 1/2/3) into `core.wasm` without spawning duplicate debris. */
 function replayCoreCuts(body, cuts) {
   if (!body || !cuts?.length || typeof core.living_restore_cut !== 'function') return
   restoringDamage = true
-  let lastN = 0
   try {
     for (const c of cuts) {
       const room = core.edits_room(8)
@@ -390,12 +389,11 @@ function replayCoreCuts(body, cuts) {
       const n = core.living_restore_cut(body, c.kind)
       if (n > 0) {
         const words = new Uint32Array(core.memory.buffer, core.bodies_words(), n)
-        // If a replayed cut destroyed the body (`BROKE = 6`), flush immediately and stop.
-        if (words[0] === 6) { told(n, false, 'kept'); lastN = 0; break }
-        lastN = n
+        const brokeBody = words[0] === 6
+        told(n, false, 'kept')
+        if (brokeBody) break
       }
     }
-    if (lastN > 0) told(lastN, false, 'kept')
   } finally {
     restoringDamage = false
   }
@@ -476,6 +474,7 @@ function live(id, value, rows, fresh, name = '', beforePost) {
   if (!controls) return
   const known = alive.get(id)
   if (known) {
+    if (known.body) syncPhysicalIntoDamage(known)
     const prev = known.controls
     known.controls = {
       ...controls,
@@ -484,7 +483,18 @@ function live(id, value, rows, fresh, name = '', beforePost) {
       ...(prev.damage !== undefined && controls.damage === undefined ? { damage: prev.damage } : {}),
     }
     if (name) known.name = name
-    if (known.body) motorOf(known.body, numbers(controls.motor))
+    if (known.body && motorOf(known.body, numbers(controls.motor))) {
+      // `Live::set` resets wheel/panel/hull state; re-apply authoritative damage clamped to the new wheel layout (#1151).
+      if (controls.scheme === 'drive' && known.damage) {
+        const wheelCount = Math.min(4, controls.motor.feet.length)
+        const wheelMask = wheelCount >= 4 ? 0xf : ((1 << wheelCount) - 1)
+        known.damage.detached_wheels &= wheelMask
+        known.damage.carved_wheels &= wheelMask
+        for (let w = wheelCount; w < 4; w++) known.damage.wheel_health[w] = 1
+        writeCoreDamage(known.body, known.damage)
+        known.lastPhysBits = physicalBitsOf(known.damage)
+      }
+    }
     return known.controls
   }
   const g = rows && grid(rows, fresh)
@@ -1954,6 +1964,11 @@ function handle(said) {
     parentPort.postMessage({ id, swapped: { instantiate: Number((was?.ms ?? 0).toFixed(1)), ms: Number((performance.now() - (was?.began ?? performance.now())).toFixed(1)), held: was?.held.length ?? 0, relit: lit, error: was?.error ?? '' } })
     // What was said meanwhile is done now, in the order it came, before anything said since (`step`).
     return was?.held ?? []
+  }
+  if (said.flushDamage) {
+    for (const [vid, a] of alive) if (syncPhysicalIntoDamage(a) || a.damagePending) commitDamage(vid, a)
+    if (id !== undefined) parentPort.postMessage({ id, flushed: true })
+    return
   }
   if (said.grounds) return parentPort.postMessage({ id, held: groundHeld() })
   if (plugins) { plugging = plugging.then(() => plug.load(plugins)).then((plugged) => parentPort.postMessage({ id, plugged }), (e) => parentPort.postMessage({ id, plugged: [], error: String(e) })); return }

@@ -236,10 +236,28 @@ export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x
     throw new Error('Invalid hero mechanical ownership')
   }
   const stride = Math.ceil(size[2] / 8)
+  const expected = size[0] * size[1] * stride
   const encoded = Uint8Array.from(atob(bits), c => c.charCodeAt(0))
-  const decoded = new Uint8Array(await new Response(new Blob([encoded]).stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())
-  if (decoded.length !== size[0] * size[1] * stride) throw new Error('Invalid hero mechanical bitset length')
+  const reader = new Blob([encoded]).stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'))
+    .getReader()
+  const decoded = new Uint8Array(expected)
+  let offset = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (offset + value.byteLength > expected) {
+        await reader.cancel().catch(() => {})
+        throw new Error('Invalid hero mechanical bitset length')
+      }
+      decoded.set(value, offset)
+      offset += value.byteLength
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  if (offset !== expected) throw new Error('Invalid hero mechanical bitset length')
   return (x, y, z) => {
     x -= low[0]; y -= low[1]; z -= low[2]
     return x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]

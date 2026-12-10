@@ -2029,6 +2029,83 @@ pub(crate) fn fit_points_to_hull(b: &mut Body) {
     b.turned.extend(b.points.iter().map(|&p| turn(b.rot, p)));
 }
 
+/// Clears a detached breakaway panel's coarse cells (plus any stranded disconnected slivers) from `src`,
+/// storing the removed cells in `live.detached_panel_cells[panel_idx]` for `repair()` and refreshing collision
+/// points and hull in place without shifting COM or mass (#1141, #1151).
+fn clear_panel_cells_from_body(src: &mut Body, panel_idx: usize, mut cleared: Vec<([usize; 3], Kind)>) -> bool {
+    const MIN_CHASSIS_CELLS: usize = 16;
+    if cleared.is_empty() || src.count.saturating_sub(cleared.len()) < MIN_CHASSIS_CELLS {
+        return false;
+    }
+    for &(c, _) in &cleared {
+        let idx = src.at(c[0], c[1], c[2]);
+        src.cells[idx] = 0;
+    }
+    // Prune any disconnected non-largest components stranded by clearing the panel box so the
+    // parent chassis stays one connected component and its hull shrinks cleanly.
+    let [sx, sy, sz] = src.size;
+    let total = src.cells.len();
+    let stride_y = sx * sz;
+    let mut comp = vec![0u32; total];
+    let mut queue: Vec<usize> = Vec::new();
+    let mut comp_id = 0u32;
+    let mut best_id = 0u32;
+    let mut best_len = 0usize;
+    for start in 0..total {
+        if src.cells[start] == 0 || comp[start] != 0 {
+            continue;
+        }
+        comp_id += 1;
+        comp[start] = comp_id;
+        queue.clear();
+        queue.push(start);
+        let mut head = 0usize;
+        while head < queue.len() {
+            let cur = queue[head];
+            head += 1;
+            let x = cur % sx;
+            let rem = cur / sx;
+            let z = rem % sz;
+            let y = rem / sz;
+            let mut visit = |ni: usize| {
+                if src.cells[ni] != 0 && comp[ni] == 0 {
+                    comp[ni] = comp_id;
+                    queue.push(ni);
+                }
+            };
+            if x > 0 { visit(cur - 1); }
+            if x + 1 < sx { visit(cur + 1); }
+            if z > 0 { visit(cur - sx); }
+            if z + 1 < sz { visit(cur + sx); }
+            if y > 0 { visit(cur - stride_y); }
+            if y + 1 < sy { visit(cur + stride_y); }
+        }
+        if queue.len() > best_len {
+            best_len = queue.len();
+            best_id = comp_id;
+        }
+    }
+    if comp_id > 1 && best_len >= MIN_CHASSIS_CELLS {
+        for idx in 0..total {
+            if comp[idx] != 0 && comp[idx] != best_id {
+                let k = src.cells[idx];
+                src.cells[idx] = 0;
+                let x = idx % sx;
+                let rem = idx / sx;
+                let z = rem % sz;
+                let y = rem / sz;
+                cleared.push(([x, y, z], k));
+            }
+        }
+    }
+    if let Some(live) = src.live.as_mut() {
+        let slot = panel_idx.min(5);
+        live.detached_panel_cells[slot].extend(cleared);
+    }
+    super::carve::refresh_panel_geometry(src);
+    true
+}
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(super) fn motors(&mut self, h: f32) {
@@ -2476,74 +2553,7 @@ impl Bodies {
             // points on the chassis, while saving them for `repair()` (#1141).
             let mut parent_born = None;
             if let Some(panel_idx) = part.panel {
-                const MIN_CHASSIS_CELLS: usize = 16;
-                if !cleared.is_empty() && src.count.saturating_sub(cleared.len()) >= MIN_CHASSIS_CELLS {
-                    for &(c, _) in &cleared {
-                        let idx = src.at(c[0], c[1], c[2]);
-                        src.cells[idx] = 0;
-                    }
-                    // Prune any disconnected non-largest components stranded by clearing the panel box so the
-                    // parent chassis stays one connected component and its hull shrinks cleanly.
-                    let [sx, sy, sz] = src.size;
-                    let total = src.cells.len();
-                    let stride_y = sx * sz;
-                    let mut comp = vec![0u32; total];
-                    let mut queue: Vec<usize> = Vec::new();
-                    let mut comp_id = 0u32;
-                    let mut best_id = 0u32;
-                    let mut best_len = 0usize;
-                    for start in 0..total {
-                        if src.cells[start] == 0 || comp[start] != 0 {
-                            continue;
-                        }
-                        comp_id += 1;
-                        comp[start] = comp_id;
-                        queue.clear();
-                        queue.push(start);
-                        let mut head = 0usize;
-                        while head < queue.len() {
-                            let cur = queue[head];
-                            head += 1;
-                            let x = cur % sx;
-                            let rem = cur / sx;
-                            let z = rem % sz;
-                            let y = rem / sz;
-                            let mut visit = |ni: usize| {
-                                if src.cells[ni] != 0 && comp[ni] == 0 {
-                                    comp[ni] = comp_id;
-                                    queue.push(ni);
-                                }
-                            };
-                            if x > 0 { visit(cur - 1); }
-                            if x + 1 < sx { visit(cur + 1); }
-                            if z > 0 { visit(cur - sx); }
-                            if z + 1 < sz { visit(cur + sx); }
-                            if y > 0 { visit(cur - stride_y); }
-                            if y + 1 < sy { visit(cur + stride_y); }
-                        }
-                        if queue.len() > best_len {
-                            best_len = queue.len();
-                            best_id = comp_id;
-                        }
-                    }
-                    if comp_id > 1 && best_len >= MIN_CHASSIS_CELLS {
-                        for idx in 0..total {
-                            if comp[idx] != 0 && comp[idx] != best_id {
-                                let k = src.cells[idx];
-                                src.cells[idx] = 0;
-                                let x = idx % sx;
-                                let rem = idx / sx;
-                                let z = rem % sz;
-                                let y = rem / sz;
-                                cleared.push(([x, y, z], k));
-                            }
-                        }
-                    }
-                    if let Some(live) = src.live.as_mut() {
-                        let slot = (panel_idx as usize).min(5);
-                        live.detached_panel_cells[slot].extend(cleared);
-                    }
-                    super::carve::refresh_panel_geometry(src);
+                if clear_panel_cells_from_body(src, panel_idx as usize, cleared) {
                     let faces = support::faces_of(&src.cells, src.size);
                     parent_born = Some((src.id, src.count, src.size, src.com, src.born, faces));
                 }
@@ -2745,7 +2755,8 @@ impl Bodies {
 
         let b = &mut self.list[at];
         b.wear = wear.clamp(0.0, 1.0);
-        {
+        let mut panels_to_clear: [bool; 6] = [false; 6];
+        let front = {
             let live = b.live.as_mut().unwrap();
             live.wrecked = (flags & 1) != 0;
             live.carved |= (flags & 2) != 0;
@@ -2777,14 +2788,44 @@ impl Bodies {
                         live.detached_panels |= 1u8 << i;
                     }
                 }
+                if (live.detached_panels & (1u8 << i)) != 0 && live.detached_panel_cells[i].is_empty() {
+                    panels_to_clear[i] = true;
+                }
             }
-            if let Some(hull) = &mut live.hull {
-                hull.restore_crush(hull_crush);
+            live.front
+        };
+        let mut cleared_any_panel = false;
+        for (p_idx, &clear) in panels_to_clear.iter().enumerate() {
+            if !clear {
+                continue;
+            }
+            let (lo, hi) = panel_local_box(b.size, front, p_idx);
+            let mut cleared: Vec<([usize; 3], Kind)> = Vec::new();
+            for y in lo[1]..hi[1].min(b.size[1]) {
+                for z in lo[2]..hi[2].min(b.size[2]) {
+                    for x in lo[0]..hi[0].min(b.size[0]) {
+                        let k = b.cells[b.at(x, y, z)];
+                        if k != 0 && material(k) != GLASS {
+                            cleared.push(([x, y, z], k));
+                        }
+                    }
+                }
+            }
+            if clear_panel_cells_from_body(b, p_idx, cleared) {
+                cleared_any_panel = true;
             }
         }
-        super::carve::reweigh(b);
+        if let Some(hull) = b.live.as_mut().and_then(|l| l.hull.as_mut()) {
+            hull.restore_crush(hull_crush);
+        }
+        if !cleared_any_panel {
+            super::carve::reweigh(b);
+        }
         fit_points_to_hull(b);
         b.rouse();
+        if cleared_any_panel {
+            self.broadphase_stale = true;
+        }
         true
     }
 
@@ -8622,8 +8663,8 @@ mod handling_307_tests {
             let live = b.live.as_mut().unwrap();
             live.wheel_health = [1.0, 0.45, 0.0, 0.8];
             live.detached_wheels = 1 << 2;
-            live.panel_health = [0.0, 1.0, 0.3, 1.0, 1.0, 0.7];
-            live.detached_panels = 1 << 0;
+            live.panel_health = [1.0, 1.0, 0.3, 1.0, 1.0, 0.7];
+            live.detached_panels = 0;
             live.hull.as_mut().unwrap().crush_local([1.0, 0.0, 0.0], 3.2);
             fit_points_to_hull(b);
         }
@@ -8677,7 +8718,7 @@ mod handling_307_tests {
         assert_eq!(rb.count, orig_count, "restored carved cell count matches");
         assert!((rb.wear - 0.62).abs() < 1e-5);
         assert_eq!(rl.detached_wheels, 1 << 2);
-        assert_eq!(rl.detached_panels, 1 << 0);
+        assert_eq!(rl.detached_panels, 0);
         assert!((rl.wheel_health[1] - 0.45).abs() < 1e-5);
         assert_eq!(rl.wheel_health[2], 0.0);
         assert!((rl.panel_health[2] - 0.3).abs() < 1e-5);
@@ -8685,6 +8726,51 @@ mod handling_307_tests {
         for a in 0..3 {
             assert!((r_bounds.0[a] - orig_bounds.0[a]).abs() < 1e-4, "hull lo[{a}] matches");
             assert!((r_bounds.1[a] - orig_bounds.1[a]).abs() < 1e-4, "hull hi[{a}] matches");
+        }
+        // Part B: Detach a REAL frontBumper panel via `apply_vehicle_impact` + `spawn_detached_part`,
+        // snapshot, restore onto a pristine car, verify cleared collision geometry matches, and verify `repair()` restores it.
+        {
+            let mut src_bodies = Bodies::new();
+            let s_low = level(&mut src_bodies);
+            let s_id = car(&mut src_bodies, s_low);
+            run(&mut src_bodies, 0.5, s_id, [0.0; 3]);
+            let intact_count = the(&src_bodies, s_id).count;
+            let (wp, wn) = {
+                let b = the(&src_bodies, s_id);
+                (add(b.pos, turn(b.rot, sub([41.0, 3.0, 9.0], b.com))), turn(b.rot, [1.0, 0.0, 0.0]))
+            };
+            let idx = src_bodies.list.iter().position(|b| b.id == s_id).unwrap();
+            let parts = src_bodies.apply_vehicle_impact(VehicleImpact {
+                body: idx,
+                point: wp,
+                outward: wn,
+                speed: 140.0,
+                push: 28_000.0,
+            });
+            assert!(parts.iter().any(|p| p.panel == Some(0)), "frontBumper must detach");
+            for part in &parts {
+                src_bodies.spawn_detached_part(s_id, part);
+            }
+            let detached_count = the(&src_bodies, s_id).count;
+            assert!(detached_count < intact_count, "real panel detach must clear parent chassis cells");
+            let detached_bounds = the(&src_bodies, s_id).live.as_ref().unwrap().hull_bounds().unwrap();
+            let p_snap = src_bodies.damage_snapshot(s_id).expect("damage_snapshot after real panel detach");
+
+            let mut dst_bodies = Bodies::new();
+            let d_low = level(&mut dst_bodies);
+            let d_id = car(&mut dst_bodies, d_low);
+            assert!(dst_bodies.restore_damage(d_id, &p_snap));
+            let db = the(&dst_bodies, d_id);
+            let dl = db.live.as_ref().unwrap();
+            assert_eq!(db.count, detached_count, "restore_damage must clear detached panel cells from coarse grid");
+            assert!(!dl.detached_panel_cells[0].is_empty(), "restore_damage must populate repair cells for detached panel");
+            let d_bounds = dl.hull_bounds().unwrap();
+            for a in 0..3 {
+                assert!((d_bounds.0[a] - detached_bounds.0[a]).abs() < 1e-4, "panel-cleared hull lo[{a}] matches");
+                assert!((d_bounds.1[a] - detached_bounds.1[a]).abs() < 1e-4, "panel-cleared hull hi[{a}] matches");
+            }
+            assert!(dst_bodies.repair(d_id));
+            assert_eq!(the(&dst_bodies, d_id).count, intact_count, "repair after restore_damage must restore full intact panel cells");
         }
     }
 }

@@ -19,8 +19,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
 import { here, serve } from './kit.mjs'
 import { car, controlsOf, living } from '../page/living.ts'
+import { mechanicalOwnership } from '../page/hero-vehicle.ts'
 import { things as makeThings } from '../page/things.ts'
 import { read as readTold } from '../page/told.ts'
 import { ECHO, LIVING, LOG, NOW, STATE } from '../page/frames.ts'
@@ -435,15 +437,74 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   }
   const beforeRevBump = client.alive.damage(readyThing).impactCount
   assert.ok(beforeRevBump > 48, `live vehicle accumulated >48 impacts (${beforeRevBump})`)
+  const bumpedRev = snap.rev + 1
   const bumpedSnap = damageOf({
     ...snap,
-    rev: 4,
+    rev: bumpedRev,
     cuts: [...snap.cuts, { kind: 1, params: [3, 4, 5, 2, 0, 0, 0, 0] }],
   })
   client.made.heard({ by: 'the world', thing: { id: 'hero-1', controls: { ...controls, damage: bumpedSnap } } }, true)
-  assert.equal(readyThing.appliedDamageRev, 4, 'client reconciled bumped damage rev')
+  assert.equal(readyThing.appliedDamageRev, bumpedRev, `client reconciled newer damage rev=${bumpedRev}`)
   assert.equal(client.alive.damage(readyThing).impactCount, beforeRevBump, 'reconcileDamage did not wipe live impacts past 48 cap')
-  console.log('  ok   direct core.wasm + living.ts round-trip (plane cleave, partMask, wheel_health, charred, glassCrack, HMS1/HSK1, >48 impacts, bullet-chip safety)')
+
+  // Verify CWE-409 streaming inflate bound in mechanicalOwnership: valid payload passes, oversized bomb rejects cleanly.
+  const validBits = deflateRawSync(new Uint8Array(2 * 2 * 1)).toString('base64')
+  const okMech = await mechanicalOwnership({ encoding: 'deflate-z-bitset', low: [0, 0, 0], size: [2, 2, 8], bits: validBits }, [4, 4, 8])
+  assert.equal(okMech(0, 0, 0), false)
+  const bombBits = deflateRawSync(new Uint8Array(64 * 1024)).toString('base64')
+  await assert.rejects(
+    () => mechanicalOwnership({ encoding: 'deflate-z-bitset', low: [0, 0, 0], size: [2, 2, 8], bits: bombBits }, [4, 4, 8]),
+    /Invalid hero mechanical bitset length/,
+    'mechanicalOwnership cancels decompression bomb once declared grid byte bound is exceeded',
+  )
+
+  // Verify partial STATE loss (miss strike A, receive strike B live, then receive durable [A, B]):
+  // A must be replayed and B must NOT be duplicated, matching both impact positions.
+  const clientPartial = makeHeadlessClient({ baseUrl: 'http://127.0.0.1:0', heroRenderer: makeFakeHeroRenderer().renderer })
+  const baseCtrl = controlsOf({ scheme: 'drive', motor: cSpec.motor, seats: cSpec.seats, size: cSpec.size, eye: cSpec.eye, hero: SAMPLE_HERO, husk: SAMPLE_HUSK })
+  clientPartial.applyFrame(ECHO, enc({ by: 'tester', edit: [1, rows.length / 5, ...rows], box: [...cSpec.low, cSpec.low[0] + cSpec.size[0], cSpec.low[1] + cSpec.size[1], cSpec.low[2] + cSpec.size[2]], thing: { id: 'partial-1', name: 'Toro Furia', wish: '', at: [781, 2404, 4083], size: cSpec.size, facing: 'east', controls: baseCtrl } }))
+  clientPartial.applyFrame(LOG, mkLogPayload(spawnedB.words))
+  clientPartial.applyFrame(NOW, new Uint8Array(8))
+  clientPartial.applyFrame(LIVING, enc({ thing: 'partial-1', body: spawnedB.id }))
+  const partialThing = await waitFor(() => {
+    const t = clientPartial.alive.things.find((x) => x.ref === 'partial-1')
+    return t && clientPartial.alive.heroStatus(t).status === 'ready' ? t : null
+  }, 5000)
+  assert.ok(partialThing, 'partial-loss client mounted HMS1 hero')
+  const pPose = clientPartial.pieces.get(spawnedB.id)
+  // Client misses strike A ([38, 4, 9], speed 70) and receives ONLY strike B ([8, 4, 2], speed 55) live:
+  const worldB = [
+    pPose.pos[0] + (8 - pPose.born.com[0]),
+    pPose.pos[1] + (4 - pPose.born.com[1]),
+    pPose.pos[2] + (2 - pPose.born.com[2]),
+  ]
+  clientPartial.alive.hit(partialThing, worldB, [0, 0, -1], 55, 12000)
+  assert.equal(clientPartial.alive.damage(partialThing).impactCount, 1, 'partial client has only live strike B before snapshot')
+  const partialSnap = damageOf({
+    ...freshDamageSnapshot(2),
+    impacts: [
+      { at: [38, 4, 9], speed: 70, push: 18000 },
+      { at: [8, 4, 2], speed: 55, push: 12000 },
+    ],
+  })
+  clientPartial.made.heard({ by: 'the world', thing: { id: 'partial-1', controls: { ...baseCtrl, damage: partialSnap } } }, true)
+  const pDef = clientPartial.alive.damage(partialThing)
+  assert.equal(pDef.impactCount, 2, `partial-STATE-loss client applied missed A without duplicating live B (got ${pDef.impactCount})`)
+  const xs = Array.from({ length: pDef.impactCount }, (_, k) => pDef.impacts[k * 8]).sort((a, b) => a - b)
+  assert.ok(Math.abs(xs[0] - 8) < 2.5 && Math.abs(xs[1] - 38) < 2.5, `partial client impacts span both B (~8) and A (~38): [${xs.map((v) => v.toFixed(1))}]`)
+
+  // Verify HSK1-only shared vehicle (no hero, no fine) keeps coarse body and is collected into HSK1 renderer.
+  const clientHusk = makeHeadlessClient({ baseUrl: 'http://127.0.0.1:0' })
+  const huskOnlyCtrl = controlsOf({ scheme: 'drive', motor: cSpec.motor, seats: cSpec.seats, size: cSpec.size, eye: cSpec.eye, husk: SAMPLE_HUSK })
+  clientHusk.applyFrame(ECHO, enc({ by: 'tester', edit: [1, rows.length / 5, ...rows], box: [...cSpec.low, cSpec.low[0] + cSpec.size[0], cSpec.low[1] + cSpec.size[1], cSpec.low[2] + cSpec.size[2]], thing: { id: 'husk-only-1', name: 'Toro Furia', wish: '', at: [781, 2404, 4083], size: cSpec.size, facing: 'east', controls: huskOnlyCtrl } }))
+  clientHusk.applyFrame(LOG, mkLogPayload(spawnedB.words))
+  clientHusk.applyFrame(NOW, new Uint8Array(8))
+  clientHusk.applyFrame(LIVING, enc({ thing: 'husk-only-1', body: spawnedB.id }))
+  const huskPoses = clientHusk.alive.huskCars('toro_furia_60', [])
+  assert.equal(huskPoses.length, 1, 'HSK1-only shared vehicle is collected by living.huskCars')
+  assert.equal(huskPoses[0].key, spawnedB.id)
+  assert.equal(huskPoses[0].hide.length, 1, 'HSK1-only vehicle exposes coarse body in hide[] until mesh draws')
+  console.log('  ok   direct core.wasm + living.ts round-trip (plane cleave, partMask, wheel_health, charred, glassCrack, HMS1/HSK1-only, partial STATE loss, >48 impacts, CWE-409 bound)')
 }
 
 // ── 3. End-to-end real `serve.mjs --world` + `world.mjs` server round-trip ──
@@ -622,7 +683,14 @@ try {
     }),
   })
   assert.equal(retuneRes.status, 202, 'retuning living vehicle controls accepted')
-  await wait(250)
+  // Nudge the retuned vehicle so `core.wasm` emits live `LIVE` telemetry and confirm core physical damage survived `motorOf`.
+  spawned.state = undefined
+  await fetch(`${server.url}/world/drive`, {
+    method: 'POST',
+    body: JSON.stringify({ by: 'tester', id: spawned.ref, go: 0.2, turn: 0, rise: 0, roll: false, jump: false }),
+  })
+  const liveAfterRetune = await waitFor(() => (spawned.state ? spawned.state : null), 4000)
+  assert.ok(liveAfterRetune?.needsRepair === true, `core.wasm preserved physical damage across motor retune (needsRepair=${liveAfterRetune?.needsRepair})`)
   const thingsPreStop = await (await fetch(`${server.url}/world/things`)).json()
   const recPreStop = thingsPreStop.find((t) => t.id === spawned.ref)
   const finalDurDmg = recPreStop?.controls?.damage
@@ -647,13 +715,43 @@ try {
 
   const heroRestored = makeFakeHeroRenderer()
   const clientRestored = makeHeadlessClient({ baseUrl: server.url, heroRenderer: heroRestored.renderer })
-  const restoredFrames = await readStreamSnapshot(server.url, 800)
-  for (const f of restoredFrames) clientRestored.applyFrame(f.kind, f.payload)
+  const streamRestored = new AbortController()
+  const pumpRestored = (async () => {
+    const r = await fetch(`${server.url}/world/stream?from=0`, { signal: streamRestored.signal })
+    const reader = r.body.getReader()
+    let buf = new Uint8Array(0)
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        const next = new Uint8Array(buf.length + value.length)
+        next.set(buf); next.set(value, buf.length); buf = next
+        while (buf.length >= 12) {
+          const v = new DataView(buf.buffer, buf.byteOffset)
+          const kind = v.getUint32(0, true), size = v.getUint32(8, true)
+          if (buf.length < 12 + size) break
+          const payload = buf.slice(12, 12 + size)
+          buf = buf.slice(12 + size)
+          clientRestored.applyFrame(kind, payload)
+        }
+      }
+    } catch { /* stopped */ }
+  })()
   const restoredThing = await waitFor(() => {
     const t = clientRestored.alive.things.find((x) => x.ref === spawned.ref)
     return t && t.appliedDamageRev === finalDurDmg.rev && clientRestored.alive.heroStatus(t).status === 'ready' ? t : null
   }, 6000)
   assert.ok(restoredThing, 'restarted-server client mounted HMS1 hero and reconciled durable damage')
+  // Verify restarted `core.wasm` itself actually applied restored physical damage (`needsRepair` in live `LIVE` frame)!
+  restoredThing.state = undefined
+  await fetch(`${server.url}/world/drive`, {
+    method: 'POST',
+    body: JSON.stringify({ by: 'tester', id: spawned.ref, go: 0.2, turn: 0, rise: 0, roll: false, jump: false }),
+  })
+  const liveAfterRestart = await waitFor(() => (restoredThing.state ? restoredThing.state : null), 4000)
+  assert.ok(liveAfterRestart?.needsRepair === true, `restarted core.wasm applied physical hull/panel damage (LIVE needsRepair=${liveAfterRestart?.needsRepair})`)
+  streamRestored.abort()
+  await Promise.allSettled([pumpRestored])
   const defRestored = clientRestored.alive.damage(restoredThing)
   assert.equal(defRestored.dentCount, defPreStop.dentCount, 'restarted-server dentCount matches pre-restart')
   assert.equal(defRestored.impactCount, defPreStop.impactCount, 'restarted-server crash_field impactCount matches pre-restart')
@@ -664,7 +762,7 @@ try {
   assert.deepEqual(recAfter.controls.damage.hull_crush, finalDurDmg.hull_crush, 'restarted server preserved physical hull_crush')
   assert.equal(recAfter.controls.damage.detached_panels, finalDurDmg.detached_panels, 'restarted server preserved detached_panels')
   assert.equal(restoredThing.husk?.id, 'toro_furia_60', 'restarted-server client preserved HSK1 husk reference')
-  console.log('  ok   full server restart restored identical visual deformation, breakaway partMask, hull_crush, and HMS1/HSK1 parity')
+  console.log('  ok   full server restart restored identical visual deformation, core LIVE needsRepair, breakaway partMask, hull_crush, and HMS1/HSK1 parity')
 } finally {
   server.stop()
   rmSync(scratch, { recursive: true, force: true })

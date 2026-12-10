@@ -1211,9 +1211,18 @@ function open(of) {
     get readers() { return readers.size },
     /** Stops it: what waits is answered first, whoever reads is hung up on, and the process ends. What was done to it is in its file. */
     async close() {
+      const workerAlive = !down
       closing = true
       if (!down) down = 'this realm has been stopped'
       for (let i = 0; i < 40 && waiting.size; i++) await new Promise((r) => setTimeout(r, 50))
+      if (workerAlive) {
+        const fid = questions++
+        await Promise.race([
+          new Promise((resolve) => { waiting.set(fid, resolve); thread.postMessage({ flushDamage: true, id: fid }) }),
+          new Promise((r) => setTimeout(r, 1000)),
+        ])
+        waiting.delete(fid)
+      }
       settleWaiting('this realm has been stopped')
       for (const r of readers) r.end()
       readers.clear()

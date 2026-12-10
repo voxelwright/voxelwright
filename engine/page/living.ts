@@ -4,6 +4,7 @@ import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, unpackCoarseMask, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
+import type { HuskCarPose } from './husk-car.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
 // moves: it says what the keys ask (go, turn, rise, roll, jump) again and again, and the solver's
@@ -409,7 +410,7 @@ export interface CabinFit {
   halfW: number
 }
 
-export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.mjs` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Number of durable `impacts` already applied onto this vehicle's deformation state (#1151). */ appliedImpactCount?: number }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.mjs` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Prefix count of `durableDamage.impacts` already reconciled (#1151). */ appliedSnapImpacts?: number; /** Live impacts applied via transient `STRUCK`/`hit` not yet matched to a durable snapshot entry (#1151). */ unmatchedLiveImpacts?: { at: [number, number, number]; speed: number }[] }
 
 /**
  * The Race Tuner's handling and camera knobs (race-tuner.ts `KNOBS`) as the driven car takes them. The defaults change
@@ -550,6 +551,8 @@ export interface Living {
   readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; pinned: boolean; decel: number } | null
   /** Appends the active driven vehicle's dynamic lights (headlights, taillights, brake, reverse, boost) for unified scene lighting. */
   lights(sink: LocalLightSink): void
+  /** Appends live shared/local vehicles carrying an HSK1 `husk` reference for `id` into `out` (deduplicated by body key, #1151). */
+  huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   /** Active fine-skinned vehicle debris chunks, breakaway panels, and charred wreck hulks tracked for destruction (#584). */
   chunks(): {
     id: number
@@ -1158,8 +1161,8 @@ export function living(o: {
     heroPartMask?: number
     /** Bitmask of breakaway panels (0..5) already stripped from `kinds`. */
     strippedPanels?: number
-    /** Count of structural cuts (cutKind 1/2/3) already clipped onto `kinds`. */
-    appliedCutCount?: number
+    /** Signatures of durable geometric cuts (cutKind 1/2/3) already clipped onto `kinds`. */
+    appliedCutKeys?: Set<string>
     shatteredGlass: number
     detail?: number
     /** True when this worn look is a coarse-only mesh car (zero 2.5 cm fine voxel skin, #1141). */
@@ -1590,7 +1593,8 @@ export function living(o: {
   const repairLook = (thing: Thing) => {
     pendingDents.delete(thing)
     pendingSelfClips.delete(thing.id)
-    thing.appliedImpactCount = 0
+    thing.appliedSnapImpacts = 0
+    thing.unmatchedLiveImpacts = undefined
     dents.repairVehicle(dentId(thing, 0))
     const worn = looks.get(thing)
     const primary = worn?.[0]
@@ -1602,7 +1606,7 @@ export function living(o: {
       w.heroPartMask = undefined
       w.heroPlanes = undefined
       w.strippedPanels = 0
-      w.appliedCutCount = 0
+      w.appliedCutKeys?.clear()
       if (w.piece.hero) {
         w.piece.hero.partMask = undefined
         w.piece.hero.planes.length = 0
@@ -1757,6 +1761,9 @@ export function living(o: {
     thing.fine = undefined
     thing.finePending = undefined
   }
+  /** Canonical signature of a durable geometric cut (cutKind 1/2/3) so wake/reconcile deduplicates by identity (#1151). */
+  const cutSignature = (kind: number, params: readonly number[]) =>
+    `${kind}:${params.slice(0, 8).map((v) => Math.round(v * 10)).join(',')}`
   /** Applies one `childId === parentId` `SKIN_CLIP` record onto a worn vehicle's primary fine skin and hero state (#584, #1151). */
   const applySelfSkinClip = (thing: Thing, orig: OrigSkin, w: Worn, clip: SkinClip) => {
     const shift = fineShiftOf(orig, clip.parentId)
@@ -1781,8 +1788,12 @@ export function living(o: {
       }
     } else if (clip.cutKind <= 3) {
       // Only geometric cuts (1=sphere, 2=plane, 3=capsule) are persisted in `controls.damage.cuts`;
-      // mask-only bullet chips (`cutKind === 0`) clip the live fine skin without advancing `appliedCutCount`.
-      if (clip.cutKind >= 1) w.appliedCutCount = (w.appliedCutCount ?? 0) + 1
+      // mask-only bullet chips (`cutKind === 0`) clip the live fine skin without recording a durable cut signature.
+      if (clip.cutKind >= 1) {
+        const sig = cutSignature(clip.cutKind, clip.params)
+        if (w.appliedCutKeys?.has(sig)) return
+        ;(w.appliedCutKeys ??= new Set()).add(sig)
+      }
       const maskOffset: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
       const res = clipFineSkin({
         kinds: w.kinds,
@@ -1875,6 +1886,11 @@ export function living(o: {
       )
       if (!state) return
       w.piece.deform = state
+      if (i === 0) {
+        const live = (thing.unmatchedLiveImpacts ??= [])
+        if (live.length >= 96) live.shift()
+        live.push({ at: [local[0] + w.low[0], local[1] + w.low[1], local[2] + w.low[2]], speed })
+      }
       const prevs = [was0, was1, was2, was3]
       if (w.glass.length) {
         let nearIdx = -1
@@ -1922,21 +1938,41 @@ export function living(o: {
       && snap.glassCrack.every((g) => g <= 0)
     if (isClean) {
       if ((thing.appliedDamageRev ?? 0) > 0 || (dents.get(dentId(thing, 0))?.dentCount ?? 0) > 0) repairLook(thing)
-      thing.appliedImpactCount = 0
+      thing.appliedSnapImpacts = 0
+      thing.unmatchedLiveImpacts = undefined
       thing.appliedDamageRev = snap.rev
       return
     }
 
-    // 1. Incrementally apply any missing impacts from `snap.impacts` without wiping live dents past MAX_DURABLE_IMPACTS.
+    // 1. Reconcile `snap.impacts` by spatial/speed identity against unmatched live strikes:
+    //    - Fast clients consume matching live strikes with zero duplicate application and preserve >48 live dents.
+    //    - Partial-STATE-loss clients (e.g. missed strike A, received strike B) apply A and skip B.
+    //    - Slow/late/restarted clients apply all missing impacts deterministically.
     const primaryWorn = worn?.[0]
-    const liveCount = dents.get(dentId(thing, 0))?.impactCount ?? 0
-    const applied = Math.max(thing.appliedImpactCount ?? 0, liveCount)
     const broke: Broke[] = []
-    for (let idx = applied; idx < snap.impacts.length; idx++) {
+    const unmatched = thing.unmatchedLiveImpacts
+    const startIdx = thing.appliedSnapImpacts ?? 0
+    for (let idx = startIdx; idx < snap.impacts.length; idx++) {
       const imp = snap.impacts[idx]
-      applyLocalImpact(thing, imp.at, imp.normal, imp.speed, imp.push, broke)
+      let matched = -1
+      if (unmatched?.length) {
+        const spdTol = Math.max(2.5, imp.speed * 0.05)
+        for (let u = 0; u < unmatched.length; u++) {
+          const cand = unmatched[u]
+          if (Math.abs(cand.speed - imp.speed) <= spdTol
+            && Math.hypot(cand.at[0] - imp.at[0], cand.at[1] - imp.at[1], cand.at[2] - imp.at[2]) <= 2.0) {
+            matched = u
+            break
+          }
+        }
+      }
+      if (matched >= 0) {
+        unmatched!.splice(matched, 1)
+      } else {
+        applyLocalImpact(thing, imp.at, imp.normal, imp.speed, imp.push, broke)
+      }
     }
-    thing.appliedImpactCount = Math.max(applied, snap.impacts.length)
+    thing.appliedSnapImpacts = Math.max(startIdx, snap.impacts.length)
     // Enforce durable `glassCrack` floor (e.g. if impacts hit MAX_DURABLE_IMPACTS or glass was cracked directly).
     if (snap.glassCrack.some((g) => g > 0)) {
       const target = primaryWorn?.piece ?? o.piece(thing.id)
@@ -2008,22 +2044,28 @@ export function living(o: {
           if (res.removedCount > 0) remeshWorn(primaryWorn, res.kinds, primaryWorn.size, res.surface)
         }
       }
-      // Replay any durable structural cuts not already applied via live/queued SKIN_CLIP.
+      // Replay any durable structural cuts not already applied via live/queued SKIN_CLIP (deduplicated by cut signature).
       const cuts = snap.cuts ?? []
-      if (cuts.length > (primaryWorn.appliedCutCount ?? 0)) {
-        const [csx, csy, csz] = orig.coarseSize
-        const fullMask = new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
-        const maskOffset: [number, number, number] = [-shift[0], -shift[1], -shift[2]]
-        for (let ci = primaryWorn.appliedCutCount ?? 0; ci < cuts.length; ci++) {
-          const c = cuts[ci]
-          primaryWorn.appliedCutCount = ci + 1
+      if (cuts.length) {
+        const appliedKeys = (primaryWorn.appliedCutKeys ??= new Set())
+        let fullMask: Uint32Array | null = null
+        let maskOffset: [number, number, number] | null = null
+        for (const c of cuts) {
+          const sig = cutSignature(c.kind, c.params)
+          if (appliedKeys.has(sig)) continue
+          appliedKeys.add(sig)
+          if (!fullMask) {
+            const [csx, csy, csz] = orig.coarseSize
+            fullMask = new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
+            maskOffset = [-shift[0], -shift[1], -shift[2]]
+          }
           const res = clipFineSkin({
             kinds: primaryWorn.kinds,
             size: primaryWorn.size,
             per: primaryWorn.per,
             surface: ensureWornSurface(thing.id, primaryWorn),
             maskBits: fullMask,
-            maskOffset,
+            maskOffset: maskOffset!,
             maskSize: orig.coarseSize,
             cutKind: c.kind,
             cutParams: shiftCutParams(c.kind, c.params, shift),
@@ -2492,6 +2534,11 @@ export function living(o: {
       const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
       if (!state) return
       w.piece.deform = state
+      if (i === 0) {
+        const live = (thing.unmatchedLiveImpacts ??= [])
+        if (live.length >= 96) live.shift()
+        live.push({ at: [local[0] + w.low[0], local[1] + w.low[1], local[2] + w.low[2]], speed })
+      }
       // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
       if (w.piece.hero && speed > 50 && engineLevel(state.hoodDamage, chassisOf(thing), state.health) >= ENGINE_FIRE) {
         const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
@@ -3025,6 +3072,26 @@ export function living(o: {
       }
       o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
       o.wake()
+    },
+    huskCars(id, out) {
+      for (const t of things) {
+        if (!t.alive || t.husk?.id !== id) continue
+        if (out.some((e) => e.key === t.id)) continue
+        const body = o.piece(t.id)
+        if (!body) continue
+        const worn = looks.get(t)?.map((w) => w.piece) ?? []
+        const b = body.born
+        out.push({
+          key: t.id,
+          pos: body.pos,
+          rot: body.rot,
+          size: t.size,
+          hide: worn.length ? worn : [body],
+          lamps: body.lamps,
+          off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
+        })
+      }
+      return out
     },
     chunks: () => [...chunkSkins.entries()].map(([id, c]) => {
       const orig = c.cutKind === 4 ? origSkins.get(c.parentId) : undefined
