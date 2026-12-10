@@ -704,7 +704,7 @@
     "engine/page/husk-street.ts": "lines:^const (crashEntryFor|occEntryFor) =",
     "engine/page/husk-view.ts": "lines:^fn (litOccRimAt|litOccRimDist|litOccStatus)\\(",
     "engine/page/oracle-glb.ts": "lines:^fn (carCrashBend|carCrashDetail|litCarvedRimAlbedo)\\(|^@fragment fn fs_aux_carved\\(",
-    "engine/page/living.ts": "lines:^const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =|^repair\\(thing\\)",
+    "engine/page/living.ts": "lines:^const (DENTS_FROM|CRASH_FROM|HEAD_ROOM|ENGINE_SEEN) =|^repair\\(thing\\)|stripPanelsFromSkin\\(curKinds|curKinds === orig\\.kinds \\? \\(orig\\.exteriorAir",
     "engine/page/build-tools.ts": "lines:^export (const (SHAPES|SIZES)|function (stampRuns|rakeRuns|snapPlacement)|class EditUndoStack|type SnapMode)|^constructor\\(depth",
     "engine/page/wand.ts": "lines:^buildPreview\\?:",
     "engine/page/smoke-grid.ts": "lines:^(exportBitmask|rayInterval)\\(",
@@ -722,7 +722,8 @@
     "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove|heroWindscreenFrit)|^function (buildCarvedOccupancy|makeCarveCaps)\\(|^fn (carvedRimDist|applyCarvedRim)\\(|HERO_LAYER_ID\\.GLASS|forwardN <= 0\\.12|return \\{ yFoot, yHeader|^export const HERO_INSTANCE_BYTES =|let wsMask =",
     "engine/page/hero-vehicle.ts": "lines:^function heroHasStructuralCarve\\(|^export function heroSubMeshInstances\\(",
     "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function (selectWheelLod|buildWheelMeshIndexed|wheelCrashBend)|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\(",
-    "engine/page/taa-config.ts": "lines:^const UNJITTERED_TOLERANCE_PX|^export function usesNativeDemod|^if \\(!opts\\.depthHistory|^if \\(opts\\.renderW|^return Math\\.abs\\(opts\\.jitter"
+    "engine/page/taa-config.ts": "lines:^const UNJITTERED_TOLERANCE_PX|^export function usesNativeDemod|^if \\(!opts\\.depthHistory|^if \\(opts\\.renderW|^return Math\\.abs\\(opts\\.jitter",
+    "engine/page/skin-clip.ts": "lines:^export function (stripPanelsFromSkin|growOutsideAir)\\(|growOutsideAir\\(curKinds|\\? new Uint8Array\\(outside\\) :|filterCarvedSurface\\(surface, size, carvedMask, \\{ low"
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
@@ -964,7 +965,7 @@
     "world": "file",
     "scripts/world.mjs": "lines:^step|const site =|console.log\\(`Open",
     "deploy/data.mjs": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
-    "engine/page/realm-ui.ts": "lines:Your AI\u2026",
+    "engine/page/realm-ui.ts": "lines:Your AI…",
     ".devcontainer/devcontainer.json": [
       "forwardPorts"
     ],
