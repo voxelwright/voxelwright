@@ -1627,6 +1627,12 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   const away = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 400, 0, 0, 1]
   assert.equal(cabinFillHolds(cabinFill(exterior, [placed(cabin, away)], { eye, seats })).ok, false, 'a cockpit moved out of the car fails')
   assert.equal(placed(cabin, undefined), cabin, 'no transform, the mesh as baked')
+  const halved = placed(cabin, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2])
+  assert.equal(halved.positions[0], cabin.positions[0] / 2, 'the homogeneous w divides')
+  const t0 = performance.now()
+  cabinFill(exterior, [placed(cabin, [100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1])], { eye, seats })
+  const took = performance.now() - t0
+  assert.ok(took < 5000, 'a cockpit scaled 100x is skipped where it leaves the grid')
   const fallback = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
   assert.ok(fallback && fallback.sub.slot === 'cockpit', 'unknown id falls back to the saloon cabin look')
   const none = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats, look: null })

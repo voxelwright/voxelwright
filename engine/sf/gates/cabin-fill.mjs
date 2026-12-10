@@ -45,6 +45,14 @@ export function rasterize(grid, mesh, labelOf) {
     const label = labelOf(t)
     if (!label) continue
     const i = mesh.indices[t * 3] * 3, j = mesh.indices[t * 3 + 1] * 3, k = mesh.indices[t * 3 + 2] * 3
+    // A triangle wholly outside the grid marks nothing: skip it before sampling, so a cockpit a transform scaled or
+    // moved far out costs nothing, and one inside the grid is bounded by its size.
+    let outside = false
+    for (let c = 0; c < 3 && !outside; c++) {
+      const n = [W, H, D][c]
+      outside = Math.max(P[i + c], P[j + c], P[k + c]) < lo[c] || Math.min(P[i + c], P[j + c], P[k + c]) >= lo[c] + n
+    }
+    if (outside) continue
     const e1 = [P[j] - P[i], P[j + 1] - P[i + 1], P[j + 2] - P[i + 2]], e2 = [P[k] - P[i], P[k + 1] - P[i + 1], P[k + 2] - P[i + 2]]
     const m = Math.max(1, Math.ceil(Math.max(Math.hypot(...e1), Math.hypot(...e2), Math.hypot(e1[0] - e2[0], e1[1] - e2[1], e1[2] - e2[2])) / STEP))
     for (let a = 0; a <= m; a++) for (let b = 0; a + b <= m; b++) {
@@ -247,9 +255,10 @@ export function placed(mesh, transform) {
   const m = transform, P = mesh.positions, out = new Float32Array(P.length)
   for (let i = 0; i < P.length; i += 3) {
     const x = P[i], y = P[i + 1], z = P[i + 2]
-    out[i] = m[0] * x + m[4] * y + m[8] * z + m[12]
-    out[i + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]
-    out[i + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15]
+    out[i] = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w
+    out[i + 1] = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w
+    out[i + 2] = (m[2] * x + m[6] * y + m[10] * z + m[14]) / w
   }
   return { ...mesh, positions: out }
 }
