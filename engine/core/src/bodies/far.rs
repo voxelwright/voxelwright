@@ -228,13 +228,18 @@ impl Bodies {
         let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
         // The gathering took several calls: a cell that has left the world since (another charge, a landing) is not taken twice.
         let ground = &mut self.ground;
-        let (pieces, dust, waves) = support::release_far_waves(
+        let (pieces, dust, waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
             &found.loose,
             true,
             found.clamped_top,
-            |c| ground.solid(c[0], c[1], c[2]),
+            |c, want_kind| {
+                if !ground.solid(c[0], c[1], c[2]) {
+                    return (false, None);
+                }
+                (true, want_kind.then(|| ground.kind(c[0], c[1], c[2])))
+            },
         );
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();

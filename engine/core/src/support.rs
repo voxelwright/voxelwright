@@ -3358,8 +3358,8 @@ pub fn far_box(blocks: &Blocks, loose: &[bool]) -> Option<([i32; 3], [i32; 3])> 
 /// Takes out of `part` (the world's cells in the box `far_box` gave) every built cell of a loose block, as pieces
 /// and dust (see `release`). Struck unheld tree crowns (`LEAVES` inside a loose, scar-reached coarse block) are
 /// also released/dusted so tall/wide severed trees never leave floating leaves behind (#930).
-pub fn release_far(part: &mut Region, blocks: &Blocks, loose: &[bool], still: impl FnMut([i32; 3]) -> bool) -> (Vec<Loose>, Vec<Run>) {
-    let (pieces, dust, _) = release_far_waves(part, blocks, loose, false, false, still);
+pub fn release_far(part: &mut Region, blocks: &Blocks, loose: &[bool], mut still: impl FnMut([i32; 3]) -> bool) -> (Vec<Loose>, Vec<Run>) {
+    let (pieces, dust, _) = release_far_waves_with_kind(part, blocks, loose, false, false, |c, _| (still(c), None));
     (pieces, dust)
 }
 
@@ -3374,6 +3374,19 @@ pub fn release_far_waves(
     allow_top_shear: bool,
     clamped_top: bool,
     mut still: impl FnMut([i32; 3]) -> bool,
+) -> (Vec<Loose>, Vec<Run>, Vec<[i32; 3]>) {
+    release_far_waves_with_kind(part, blocks, loose, allow_top_shear, clamped_top, |c, _| (still(c), None))
+}
+
+/// Like [`release_far_waves`], taking a probe closure `(solid, optional_cell_kind)` so lateral exterior anchors can
+/// require `LEAVES` at the exact voxel even when an exterior coarse block mixes brick or wood with overhanging foliage.
+pub(crate) fn release_far_waves_with_kind(
+    part: &mut Region,
+    blocks: &Blocks,
+    loose: &[bool],
+    allow_top_shear: bool,
+    clamped_top: bool,
+    mut probe: impl FnMut([i32; 3], bool) -> (bool, Option<Kind>),
 ) -> (Vec<Loose>, Vec<Run>, Vec<[i32; 3]>) {
     let r = &blocks.region;
     let by = blocks.by as i32;
@@ -3404,17 +3417,16 @@ pub fn release_far_waves(
                 let wx = part.low[0] + x as i32;
                 let bx_i = ((wx - r.low[0]) / by) as usize;
                 let is_loose = loose[r.at(bx_i, by_i, bz_i)];
-                if material(k) == LEAVES {
-                    if is_loose && still([wx, wy, wz]) {
-                        loose_leaves.push(i);
-                    }
-                    continue;
-                }
                 if is_loose {
-                    if still([wx, wy, wz]) {
-                        loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
-                        any_loose = true;
+                    if probe([wx, wy, wz], false).0 {
+                        if material(k) == LEAVES {
+                            loose_leaves.push(i);
+                        } else {
+                            loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
+                            any_loose = true;
+                        }
                     } else {
+                        // Drop stale gathered cells (including LEAVES) before any support search runs.
                         part.cells[i] = 0;
                     }
                 }
@@ -3427,24 +3439,6 @@ pub fn release_far_waves(
         let max_span = spans(LEAVES) as usize;
         let mut leaf_cost = vec![u8::MAX; part.cells.len()];
         let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); max_span + 1];
-        let is_held_nonleaf = |ci: usize, loose_bits: &[u64]| -> bool {
-            let ck = part.cells[ci];
-            if ck == 0 || material(ck) == LEAVES {
-                return false;
-            }
-            if is_ground(ck) {
-                return true;
-            }
-            let (cx, cy, cz) = part.place(ci);
-            (loose_bits[cy * layer_words + cz * words_x + (cx >> 6)] & (1u64 << (cx & 63))) == 0
-        };
-        let outer_held = |bx: i32, by_c: i32, bz: i32, wx: i32, wy: i32, wz: i32, still: &mut dyn FnMut([i32; 3]) -> bool| -> bool {
-            if bx < 0 || by_c < 0 || bz < 0 || bx as usize >= r.size[0] || by_c as usize >= r.size[1] || bz as usize >= r.size[2] {
-                return false;
-            }
-            let bi = r.at(bx as usize, by_c as usize, bz as usize);
-            !loose[bi] && blocks.count[bi] > 0 && still([wx, wy, wz])
-        };
         for y in 0..ny {
             let wy = part.low[1] + y as i32;
             let by_i = ((wy - r.low[1]) / by) as usize;
@@ -3460,13 +3454,54 @@ pub fn release_far_waves(
                     }
                     let wx = part.low[0] + x as i32;
                     let bx_i = ((wx - r.low[0]) / by) as usize;
-                    let anchored = (!loose[r.at(bx_i, by_i, bz_i)] && still([wx, wy, wz]))
-                        || (y > 0 && is_held_nonleaf(i - layer, &loose_bits))
-                        || (x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, &mut still))
-                        || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, &mut still))
-                        || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, &mut still))
-                        || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, &mut still))
-                        || (y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, &mut still));
+                    let in_held_block = !loose[r.at(bx_i, by_i, bz_i)];
+                    if in_held_block && !probe([wx, wy, wz], false).0 {
+                        // Clear stale !loose leaf cells so Dijkstra cannot traverse vanished foliage.
+                        part.cells[i] = 0;
+                        continue;
+                    }
+                    let anchored = in_held_block
+                        || (y > 0 && {
+                            let below_i = i - layer;
+                            let bk = part.cells[below_i];
+                            if bk == 0 || material(bk) == LEAVES {
+                                false
+                            } else if is_ground(bk) {
+                                true
+                            } else {
+                                let is_loose_below = (loose_bits[(y - 1) * layer_words + z * words_x + (x >> 6)] & (1u64 << (x & 63))) != 0;
+                                if is_loose_below {
+                                    false
+                                } else if probe([wx, wy - 1, wz], false).0 {
+                                    true
+                                } else {
+                                    part.cells[below_i] = 0;
+                                    false
+                                }
+                            }
+                        })
+                        || ((x == 0 || x + 1 == nx || z == 0 || z + 1 == nz || y == 0) && {
+                            let mut outer_held = |bx: i32, by_c: i32, bz: i32, ox: i32, oy: i32, oz: i32, require_leaf: bool| -> bool {
+                                if bx < 0 || by_c < 0 || bz < 0 || bx as usize >= r.size[0] || by_c as usize >= r.size[1] || bz as usize >= r.size[2] {
+                                    return false;
+                                }
+                                let bi = r.at(bx as usize, by_c as usize, bz as usize);
+                                if loose[bi] || (blocks.count[bi] == 0 && (require_leaf || !is_ground(r.cells[bi]))) {
+                                    return false;
+                                }
+                                if require_leaf {
+                                    let (solid, exact) = probe([ox, oy, oz], true);
+                                    solid && material(exact.unwrap_or(r.cells[bi])) == LEAVES
+                                } else {
+                                    probe([ox, oy, oz], false).0
+                                }
+                            };
+                            (x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, true))
+                                || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, true))
+                                || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, true))
+                                || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, true))
+                                || (y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, false))
+                        });
                     if anchored {
                         leaf_cost[i] = 0;
                         waiting[0].push(i);
@@ -6954,6 +6989,133 @@ mod tests {
         // One box of 380 does (November 12): a house built out over a steep slope, which the blocks' counts call loose
         // as it was made, loses 9,232 cells to a charge set right beside it. Such houses are the town's to mend.
         assert!(fell.len() * 50 <= asked, "a charge that emptied nothing brought down ({} of {asked} boxes; the most {most} cells):\n{}", fell.len(), fell.join("\n"));
+    }
+
+    #[test]
+    fn release_far_clears_stale_leaves_and_rejects_lateral_brick_anchors() {
+        use crate::kinds::{BRICK, ROCK, WOOD, kind};
+        let wall = kind(BRICK, 1);
+        let wood = kind(WOOD, 1);
+        let leaves = kind(LEAVES, 1);
+        let stone = kind(ROCK, 0);
+        let put = |r: &mut Region, x: usize, y: usize, z: usize, v: Kind| {
+            let i = r.at(x, y, z);
+            r.cells[i] = v;
+        };
+
+        // 1. Stale connecting leaves cleared between Far gather slices must not bridge a detached crown.
+        let mut stale_reg = Region::new([0, 0, 0], [16, 8, 8]);
+        for x in 0..16 {
+            put(&mut stale_reg, x, 0, 4, stone);
+        }
+        put(&mut stale_reg, 3, 1, 4, wood);
+        put(&mut stale_reg, 3, 2, 4, wood);
+        // Held block (0) bridges across x=6,7 into loose block (1) at x=8..10.
+        for x in 3..=10 {
+            put(&mut stale_reg, x, 3, 4, leaves);
+        }
+        let blocks = Blocks::of(&stale_reg, 8);
+        let mut loose = vec![false; blocks.count.len()];
+        loose[blocks.region.at(1, 0, 0)] = true;
+        let (lo, hi) = far_box(&blocks, &loose).unwrap();
+        let make_stale_part = || {
+            let mut p = Region::new([0, lo[1], lo[2]], [16, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
+            for y in 0..8 {
+                for z in 0..8 {
+                    for x in 0..16 {
+                        put(&mut p, x, y, z, stale_reg.cells[stale_reg.at(x, y, z)]);
+                    }
+                }
+            }
+            p
+        };
+        let total_released = |pieces: &[Loose], dust: &[Run]| -> usize {
+            pieces.iter().map(|p| p.cells).sum::<usize>() + dust.iter().map(|r| (r.x1 - r.x0) as usize).sum::<usize>()
+        };
+        // 1a. Stale loose bridging leaf cleared between Far gather slices must not bridge x=9,10.
+        let mut part_loose_gap = make_stale_part();
+        let (pieces_lg, dust_lg) = release_far(&mut part_loose_gap, &blocks, &loose, |c| c[0] != 8);
+        assert_eq!(total_released(&pieces_lg, &dust_lg), 2, "stale loose leaf at x=8 must be cleared");
+        // 1b. Stale !loose bridging leaf cleared between Far gather slices must not bridge x=8..10.
+        let mut part = make_stale_part();
+        let (pieces, dust) = release_far(&mut part, &blocks, &loose, |c| c[0] != 7);
+        assert_eq!(total_released(&pieces, &dust), 3, "x=8..10 detached leaves should release once bridging !loose leaf at x=7 vanished");
+
+        // 2. A detached crown touching an exterior held brick wall at the part boundary must release.
+        let mut brick_adj = Region::new([0, 0, 0], [16, 8, 8]);
+        for y in 0..5 {
+            put(&mut brick_adj, 7, y, 4, if y == 0 { stone } else { wall });
+        }
+        put(&mut brick_adj, 8, 3, 4, leaves);
+        put(&mut brick_adj, 9, 3, 4, leaves);
+        let brick_blocks = Blocks::of(&brick_adj, 8);
+        let mut brick_loose = vec![false; brick_blocks.count.len()];
+        brick_loose[brick_blocks.region.at(1, 0, 0)] = true;
+        let (blo, bhi) = far_box(&brick_blocks, &brick_loose).unwrap();
+        let mut bpart = Region::new(blo, [(bhi[0] - blo[0]) as usize, (bhi[1] - blo[1]) as usize, (bhi[2] - blo[2]) as usize]);
+        for y in 0..8 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    put(&mut bpart, x, y, z, brick_adj.cells[brick_adj.at(8 + x, y, z)]);
+                }
+            }
+        }
+        let (bpieces, bdust, _) = release_far_waves_with_kind(&mut bpart, &brick_blocks, &brick_loose, false, false, |c, want_kind| {
+            let k = if c[0] >= 0 && c[0] < 16 && c[1] >= 0 && c[1] < 8 && c[2] >= 0 && c[2] < 8 {
+                brick_adj.cells[brick_adj.at(c[0] as usize, c[1] as usize, c[2] as usize)]
+            } else {
+                0
+            };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&bpieces, &bdust), 2, "detached leaves brushing an exterior brick wall must release");
+
+        // 3. Positive control: lateral exterior LEAVES support at x=7 keeps x=8,9 crown anchored even if brick shares block 0.
+        let mut leaf_adj = Region::new([0, 0, 0], [16, 8, 8]);
+        put(&mut leaf_adj, 2, 1, 4, wall);
+        put(&mut leaf_adj, 7, 3, 4, leaves);
+        put(&mut leaf_adj, 8, 3, 4, leaves);
+        put(&mut leaf_adj, 9, 3, 4, leaves);
+        let leaf_blocks = Blocks::of(&leaf_adj, 8);
+        let mut leaf_loose = vec![false; leaf_blocks.count.len()];
+        leaf_loose[leaf_blocks.region.at(1, 0, 0)] = true;
+        let (llo, lhi) = far_box(&leaf_blocks, &leaf_loose).unwrap();
+        let mut lpart = Region::new(llo, [(lhi[0] - llo[0]) as usize, (lhi[1] - llo[1]) as usize, (lhi[2] - llo[2]) as usize]);
+        for y in 0..8 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    put(&mut lpart, x, y, z, leaf_adj.cells[leaf_adj.at(8 + x, y, z)]);
+                }
+            }
+        }
+        let (lpieces, ldust, _) = release_far_waves_with_kind(&mut lpart, &leaf_blocks, &leaf_loose, false, false, |c, want_kind| {
+            let k = if c[0] >= 0 && c[0] < 16 && c[1] >= 0 && c[1] < 8 && c[2] >= 0 && c[2] < 8 {
+                leaf_adj.cells[leaf_adj.at(c[0] as usize, c[1] as usize, c[2] as usize)]
+            } else {
+                0
+            };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&lpieces, &ldust), 0, "crown attached laterally to exterior held leaves must stay preserved");
+
+        // 4. Positive control: leaf resting at y=0 of `part` on a held brick block directly below stays anchored.
+        let mut under_adj = Region::new([0, 0, 0], [8, 16, 8]);
+        put(&mut under_adj, 4, 7, 4, wall);
+        put(&mut under_adj, 4, 8, 4, leaves);
+        let under_blocks = Blocks::of(&under_adj, 8);
+        let mut under_loose = vec![false; under_blocks.count.len()];
+        under_loose[under_blocks.region.at(0, 1, 0)] = true;
+        let (ulo, uhi) = far_box(&under_blocks, &under_loose).unwrap();
+        let mut upart = Region::new(ulo, [(uhi[0] - ulo[0]) as usize, (uhi[1] - ulo[1]) as usize, (uhi[2] - ulo[2]) as usize]);
+        for y in 0..8 {
+            for z in 0..8 {
+                for x in 0..8 {
+                    put(&mut upart, x, y, z, under_adj.cells[under_adj.at(x, 8 + y, z)]);
+                }
+            }
+        }
+        let (upieces, udust) = release_far(&mut upart, &under_blocks, &under_loose, |_| true);
+        assert_eq!(total_released(&upieces, &udust), 0, "leaf resting directly on held brick below part boundary stays supported");
     }
 
     #[test]
