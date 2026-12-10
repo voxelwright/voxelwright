@@ -45,8 +45,7 @@ uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own
   its siblings (`glbio`, `open_parts`, `report`, `glbx`, `glbw`, `wheelview`, `meshside`, `glbslice`, `cutlamps`). `-B`
   keeps `__pycache__` out of the checkout: `-I` ignores `PYTHONDONTWRITEBYTECODE`.
 - Blender stages: `nice <blender> -b -P <program> -- <args>`.
-- Node stages (`fairdark`, #976): `nice <the runner's own node> <program> <args>`, so they import the engine's own modules
-  (`engine/sf/source-fair.mjs`) instead of porting them to Python.
+- Node stages (`fairdark` #976, `core` & `coregate` #1213): `nice <the runner's own node> <program> <args>`, so they import the engine's own modules (`engine/sf/source-fair.mjs`, `engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`) and the built Wasm core (`engine/core/src/bake.rs`) instead of porting them to Python. `core` emits `<out>/car-core.json` (10 cm `Body.cells`, zero 2.5 cm fine voxel skin) directly from `car.glb` + `car.json`, and `coregate` writes `<out>/gates/coregate.json` (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`), which `gate_uncut.py --coregate` folds into `<out>/gate.json` as the `coarse_core` row.
 - A node with `choices` (`reduce`) runs the choice the run picked (`--reduce fast|blender`, default fast); the choice is in `<out>/work/args.json`, so
   switching reruns it and everything after. The runner exports its own Node as `VW_NODE` for the Python stages that call Node.
 - A node is fresh when all its outputs are newer than its inputs, its program, its `uses` modules and `<out>/work/args.json`.
@@ -127,7 +126,7 @@ same file loaded again.
 
 ## Traps (uncut route, #1002)
 
-The default route when `--glass` is not given: one sealed mesh with glass and no wheels, the mask map for glass and lamps, the game's wheels from the arches. `engine/sf/assemble/README.md` lists its 16 nodes and five gate rows (glass IoU, lamps, wheel fit, paint reflection, crease).
+The default route when `--glass` is not given: one sealed mesh with glass and no wheels, the mask map for glass and lamps, the game's wheels from the arches, and the direct 10 cm coarse core (`core` -> `<out>/car-core.json`, `coregate` -> `<out>/gates/coregate.json`). `engine/sf/assemble/README.md` lists its nodes and gate rows (glass IoU, lamps, wheel fit, paint reflection, crease, coarse core, and tail-lamp shape with `--ref-views`).
 
 - The wheel stage reads the arches (`wells.py`: circle fit and the lip edge over the hub) and nothing else; the gate measures the arch edge off the mesh again with its own rays (`meshside.py`). A gate that read the circle would only repeat the stage.
 - A circle fit is not the arch on a squared-off flare. The Rove SUV's front circle top stood 22 mm over its flat lip, and its rear trace ran on into the valance corner (a dip at 176 mm, over sill + 40), so the fit came out R 469 and 69 mm low. `wells.arch_run` cuts the trace to one hump; `wheels_arch.py` places the tyre top under the measured lip, not the circle, and does not pin the hub to the circle centre's height.

@@ -135,7 +135,7 @@ type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
 interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
-interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; /** Where a body baked from a wheel manifest has its wheels (#961). */ wheelProfile?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string; roles?: string[] }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
+interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; heroRestBox?: { size: [number, number, number]; per: number; low: [number, number, number] }; mechanical?: unknown; heroWheels?: unknown; /** Where a body baked from a wheel manifest has its wheels (#961). */ wheelProfile?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string; roles?: string[] }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -3658,7 +3658,16 @@ export function street(o: {
     let m = models.get(id)
     if (!m) models.set(id, m = carsJson<Omit<Model, 'id' | 'front' | 'long' | 'wide'>>(`${id}.json`).then((m) => {
       if (!m) return null
-      const front = m.motor?.front ?? 0, done = { ...m, id, front, long: (front < 2 ? m.size[0] : m.size[2]), wide: (front < 2 ? m.size[2] : m.size[0]) }
+      // Fine-skin-free mesh cars ship `looks: []` (#1213); synthesize an in-memory per=1 fallback look from `body`
+      // so sleeping cars enter `drawn`, cast shadows/lamps while HMS1/HSK1 loads, and ship zero redundant look bytes.
+      const synthLooks = (!m.looks || m.looks.length === 0) && m.body?.runs
+      const looks = synthLooks
+        ? [{ size: [...m.size] as [number, number, number], per: 1, low: [0, 0, 0] as [number, number, number], palette: m.body.palette, runs: m.body.runs, ...(m.body.roles ? { roles: m.body.roles } : {}) }]
+        : (m.looks ?? [])
+      const variants = synthLooks
+        ? (m.variants ?? []).map((v) => ({ ...v, looks: [v.body] }))
+        : (m.variants ?? [])
+      const front = m.motor?.front ?? 0, done = { ...m, looks, variants, id, front, long: (front < 2 ? m.size[0] : m.size[2]), wide: (front < 2 ? m.size[2] : m.size[0]) }
       ready.set(id, done)
       // Its detail atlas, once the picture is read: its looks are drawn without it meanwhile.
       if (done.detail) void detailImage(done.detail.png).then((image) => { done.detailId = o.pieces.detail(id, image) }, () => {})
@@ -4638,18 +4647,20 @@ export function street(o: {
       let fine: Fine[] | undefined
       let finePending: Promise<Fine[]> | undefined
       if (m.heroMesh) {
-        // Mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode/bake (#1141).
+        // Mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode/bake (#1141, #1213).
         try {
           const paintBody = m.body.roles ? unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], bodyPaletteOf(m, c.paint)) : body
           hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, paintOpt, paintBody)
-          const primaryMeta = wakeParts(m, false)[0]?.l
-          if (hero && primaryMeta) {
-            hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+          if (hero && !hero.restBox) {
+            const primaryMeta = wakeParts(m, false)[0]?.l
+            if (primaryMeta) {
+              hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+            }
           }
         } catch (error) { console.warn(`${m.id}: ${String(error)}`) }
       } else if (wakesCoarseHero(m)) {
-        // HSK1 mesh cars also wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode (#1141).
-        const primaryMeta = wakeParts(m, false)[0]?.l
+        // HSK1 mesh cars also wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode (#1141, #1213).
+        const primaryMeta = m.heroRestBox ?? wakeParts(m, false)[0]?.l
         coarseMesh = primaryMeta
           ? { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
           : { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4], per: 4, low: [0, 0, 0] }

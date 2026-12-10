@@ -27,7 +27,9 @@ import { fileURLToPath } from 'node:url'
 import { coarser, outsideAir, sealLeaks } from '../page/car-sculpt.ts'
 import { eyeToWindscreenFoot } from '../page/carplay.ts'
 import { decodeSurface, encodeSurface } from '../page/fine.ts'
-import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
+import { describeCoreFailure, getFineCore, wasmBakeMesh, wasmBakePose, wasmBakeRasterViews } from '../page/fine-core.ts'
+import { coarseRolesOf, DEFAULT_PAINT_KIND, encodeCoarseRuns, repaintCoarse } from './coarse-core.mjs'
+import { gateHeroCar } from './core-gate.mjs'
 import { palette } from '../page/march.ts'
 import { exposedFaces, lookOver, wornLooks } from '../page/living.ts'
 import { fillTyres } from '../page/wheels.ts'
@@ -4161,9 +4163,15 @@ export function computeCabinSeatsAndEye(kinds, [w, h, d], per) {
  * pane at the end of the search) passes.
  */
 export function assertEyeBehindWindscreen(record, id) {
+  if (!Array.isArray(record?.eye)) return null
   const look = (record?.looks ?? []).find((l) => l?.per === 4 && Array.isArray(l.low) && Math.abs(l.low[0]) < 0.5)
-  if (!look || !Array.isArray(record.eye)) return null
-  const distance = eyeToWindscreenFoot(record.eye, { low: look.low, size: look.size, per: look.per, cells: decodeRuns(look, look.size[0] * look.size[1] * look.size[2]) })
+  const grid = look
+    ? { low: look.low, size: look.size, per: look.per, cells: decodeRuns(look, look.size[0] * look.size[1] * look.size[2]) }
+    : record?.body?.runs && Array.isArray(record?.size) && record.size.length === 3
+      ? { low: [0, 0, 0], size: record.size, per: 1, cells: decodeRuns(record.body, record.size[0] * record.size[1] * record.size[2]) }
+      : null
+  if (!grid) return null
+  const distance = eyeToWindscreenFoot(record.eye, grid)
   if (distance !== null && distance < EYE_FOOT_FLOOR) {
     throw new Error(`"${id}" seats its driver ${distance.toFixed(2)} m behind its windscreen's foot (at least ${EYE_FOOT_FLOOR} m): the wheel and dash have no room before the eye. Rebake it in full (the seat is placed from the windscreen, computeCabinSeatsAndEye), not hero-only.`)
   }
@@ -4332,23 +4340,23 @@ export function bakeGlbGeometryStage(opts) {
     .digest('hex') : ''
   const heroGeomCachePath = cache && recipe ? join(resolve(cacheDir), `${heroGeomHash}.vwhero1.bin`) : ''
 
-  if (heroOnly && recipe) {
+  if (recipe) {
+    // Reviewed hero mesh cars never build a 2.5 cm fine voxel skin or 5-view detail raster (#1213):
+    // pose the largest GLB component in Rust/Wasm (`wasmBakePose`) and derive the 10 cm coarse core
+    // directly from the same reduced exterior mesh the player sees.
     const glb = readGlb(glbBytes, { hero: true })
     let baked = readHeroGeomCache(heroGeomCachePath)
     let cacheHit = Boolean(baked)
     if (!baked) {
-      baked = wasmBakeMesh(glb.verts, glb.indices, {
+      baked = wasmBakePose(glb.verts, glb.indices, {
         long,
         pad,
         fitTall,
         fitWide,
         flipFront,
-        symmetrize,
-        bilateralIters,
-        creaseCos,
         largestComponentOnly: true,
       })
-      if (!baked) throw new Error(describeCoreFailure(`wasmBakeMesh on ${glbPath}`))
+      if (!baked) throw new Error(describeCoreFailure(`wasmBakePose on ${glbPath}`))
       writeHeroGeomCache(heroGeomCachePath, baked)
       cacheHit = false
     }
@@ -4623,14 +4631,12 @@ export function bakeGlbToCar(opts) {
         try { prev = JSON.parse(readFileSync(candPath, 'utf8')) } catch { prev = null }
       }
     }
-    const look0 = prev?.looks?.[0]
     const hasUsableExisting = Boolean(
       prev
-      && look0?.runs && Array.isArray(look0.palette) && Array.isArray(look0.size) && look0.size.length === 3
       && prev.body?.runs && Array.isArray(prev.body.palette) && Array.isArray(prev.size) && prev.size.length === 3
       && Array.isArray(prev.eye) && prev.eye.length === 3
       && Array.isArray(prev.seats) && prev.seats.length > 0
-      && prev.mechanical,
+      && prev.motor,
     )
     if (hasUsableExisting) {
       const stage1 = bakeGlbGeometryStage({
@@ -4652,37 +4658,45 @@ export function bakeGlbToCar(opts) {
       })
       if (stage1.hero) {
         const s2Start = performance.now()
-        const [lw, lh, ld] = look0.size
-        const [bw, bh, bd] = prev.size
-        const outside = {
-          kinds: decodeRuns(look0, lw * lh * ld),
-          size: look0.size,
-          per: look0.per ?? 4,
-          low: look0.low ?? [0, 0, 0],
-        }
-        const bodyCoarse = {
-          kinds: decodeRuns(prev.body, bw * bh * bd),
-          size: prev.size,
-        }
         const hero = bakeHero(opts, {
           ...stage1.hero,
           baked: stage1.baked,
-          outside,
-          eye: prev.eye,
-          seats: prev.seats,
-          bodyCoarse,
-          mechanical: prev.mechanical,
+          outside: null,
+          eye: null,
+          seats: null,
+          bodyCoarse: null,
+          mechanical: null,
           modules: resolveHeroModules(id, opts.heroModulesDir),
         })
-        // The cabin look is reused as it was baked: a pack added since needs a full bake to drop the voxel cockpit.
+        const isPaint = (k) => k === DEFAULT_PAINT_KIND
+        const body = encodeCoarseRuns(hero.bodyCoarse.kinds)
+        body.roles = coarseRolesOf(body.palette, isPaint)
+        const variantNames = Array.isArray(prev.variants) && prev.variants.length
+          ? prev.variants.map((v) => v.name)
+          : colours
+        const variants = variantNames.map((c) => ({
+          name: c,
+          body: repaintCoarse(body.palette, isPaint, c),
+          looks: [],
+        }))
+        const { detail: _dropDetail, mechanical: _dropMech, ...prevClean } = prev
         const record = withHeroLivery(withHeroLod1(withHeroModules({
-          ...prev,
+          ...prevClean,
+          size: hero.bodyCoarse.size,
+          body,
+          seats: hero.seats,
+          eye: hero.eye,
+          looks: [],
+          variants,
+          heroRestBox: hero.heroRestBox,
           heroCharts: hero.heroCharts,
           heroWheels: hero.heroWheels,
         }, hero), hero), hero)
         assertPageDrawsLooks(record, id)
         const totalMs = +(performance.now() - t0).toFixed(0)
         const stage2Ms = +(performance.now() - s2Start).toFixed(0)
+        let coarseCells = 0
+        for (let i = 0; i < hero.bodyCoarse.kinds.length; i++) if (hero.bodyCoarse.kinds[i]) coarseCells++
         return {
           record,
           heroBytes: hero.heroBytes,
@@ -4694,10 +4708,12 @@ export function bakeGlbToCar(opts) {
             stage1Ms: stage1.stage1Ms,
             stage2Ms,
             heroOnly: true,
+            coarseOnly: true,
             cacheHit: stage1.cacheHit,
             cacheKey: stage1.cacheKey,
             size: stage1.baked.size,
-            bodySize: bodyCoarse.size,
+            bodySize: hero.bodyCoarse.size,
+            coarseCells,
             metrics: stage1.baked.metrics,
             hero: hero.stats,
           },
@@ -4725,6 +4741,131 @@ export function bakeGlbToCar(opts) {
   })
   const baked = stage1.baked
   const s2Start = performance.now()
+
+  // Direct coarse-core hero bake (#1213): skips 2.5 cm fine skin, 5-view detail atlas,
+  // per=8/9 voxel cabin, and mechanical voxel interior. Derives the 10 cm coarse `body`
+  // directly from the same reduced exterior mesh (`exteriorClean`) packed into HMS1.
+  if (stage1.hero) {
+    const per = 4
+    const wells = stage1.hero.source.wells
+    const rearW = wells[0], frontW = wells[1]
+    const wheelRow = stage1.hero.source.wheels.slice(2).sort((a, b) => a.z - b.z)
+    const footZLeft = +(wheelRow[0].z / per).toFixed(2)
+    const footZRight = +(wheelRow[1].z / per).toFixed(2)
+    const footY = +(frontW.y / per).toFixed(2)
+    const footReach = +Math.max(5.5, (frontW.r + 6.5) / per).toFixed(2)
+    const spec = HERO_VEHICLES[cabin]?.wheels
+    const rearHubY = +(rearW.y / per).toFixed(2)
+    const startOf = (axle) => (spec ? footStart(spec, axle, axle === 'rear' ? rearHubY : footY, footReach) : footY)
+    const frontX = +(frontW.x / per).toFixed(2)
+    const rearX = +(rearW.x / per).toFixed(2)
+    const arch = HANDLING[opts.handling ?? cabin] ?? HANDLING.saloon
+    const motor = {
+      front: 0,
+      grip: arch.grip,
+      power: arch.power,
+      top: arch.top,
+      steer: arch.steer,
+      hover: 0,
+      lift: 0,
+      upright: 0,
+      turns: 0,
+      jump: 0,
+      tough: arch.tough,
+      ...(opts.handling ? { sport: arch.sport ?? 0, heavy: arch.heavy ?? 0 } : {}),
+      feet: [
+        { at: [frontX, startOf('front'), footZLeft], reach: footReach, steers: true, drives: false },
+        { at: [frontX, startOf('front'), footZRight], reach: footReach, steers: true, drives: false },
+        { at: [rearX, startOf('rear'), footZLeft], reach: footReach, steers: false, drives: true },
+        { at: [rearX, startOf('rear'), footZRight], reach: footReach, steers: false, drives: true },
+      ],
+      wheels,
+    }
+
+    const heroModules = resolveHeroModules(id, opts.heroModulesDir)
+    const hero = bakeHero(opts, {
+      ...stage1.hero,
+      baked,
+      outside: null,
+      eye: null,
+      seats: null,
+      bodyCoarse: null,
+      mechanical: null,
+      modules: heroModules,
+    })
+    if (hero.windscreen?.moved) {
+      console.log(`seat: eye moved ${hero.windscreen.moved.toFixed(2)} cells back for the windscreen (${hero.windscreen.before.toFixed(2)} -> ${hero.windscreen.distance?.toFixed(2)} m from its foot, limited by ${hero.windscreen.limitedBy})`)
+    }
+    const isPaint = (k) => k === DEFAULT_PAINT_KIND
+    const body = encodeCoarseRuns(hero.bodyCoarse.kinds)
+    body.roles = coarseRolesOf(body.palette, isPaint)
+    const variants = colours.map((c) => ({
+      name: c,
+      body: repaintCoarse(body.palette, isPaint, c),
+      looks: [],
+    }))
+    let record = {
+      name,
+      kind,
+      size: hero.bodyCoarse.size,
+      body,
+      motor,
+      controls: 'drive',
+      seats: hero.seats,
+      eye: hero.eye,
+      looks: [],
+      variants,
+      heroRestBox: hero.heroRestBox,
+      heroCharts: hero.heroCharts,
+      heroWheels: hero.heroWheels,
+    }
+    record = withHeroModules(record, hero)
+    if (hero.heroLod1Bytes) record.heroLod1Charts = hero.heroLod1Charts
+    if (hero.heroLivery) record.heroLivery = hero.heroLivery
+    if (hero.heroLamps) record.heroLamps = hero.heroLamps
+
+    const worn = assertPageDrawsLooks(record, id)
+    const coreGate = gateHeroCar({ record, hmsBytes: hero.heroBytes })
+    if (!coreGate.pass) {
+      throw new Error(`Hero "${id}" failed coarse-core gate: ${coreGate.why}`)
+    }
+    const totalMs = +(performance.now() - t0).toFixed(0)
+    const stage2Ms = +(performance.now() - s2Start).toFixed(0)
+    let coarseCells = 0
+    for (let i = 0; i < hero.bodyCoarse.kinds.length; i++) if (hero.bodyCoarse.kinds[i]) coarseCells++
+
+    return {
+      record,
+      heroBytes: hero.heroBytes,
+      ...(hero.heroLod1Bytes ? { heroLod1Bytes: hero.heroLod1Bytes } : {}),
+      ...(hero.heroSurfaceMaskBytes ? { heroSurfaceMaskBytes: hero.heroSurfaceMaskBytes } : {}),
+      ...(hero.heroSubMeshes ? { heroSubMeshes: hero.heroSubMeshes } : {}),
+      stats: {
+        ms: totalMs,
+        stage1Ms: stage1.stage1Ms,
+        stage2Ms,
+        coarseOnly: true,
+        cacheHit: stage1.cacheHit,
+        cacheKey: stage1.cacheKey,
+        size: baked.size,
+        bodySize: hero.bodyCoarse.size,
+        coarseCells,
+        metrics: baked.metrics,
+        surfaceCorners: 0,
+        surfaceBytes: 0,
+        detailBytes: 0,
+        cabinCells: 0,
+        cabinClipped: 0,
+        worn,
+        chassisCells: 0,
+        hero: hero.stats,
+        coreGate: { pass: coreGate.pass, why: coreGate.why },
+        wells,
+        detail: null,
+        views: null,
+      },
+    }
+  }
 
   const [w, h, d] = baked.size
   const fromManifest = manifest ? manifestCells(manifest, baked, { long, pad }) : null
@@ -5915,11 +6056,15 @@ if (isMain) {
   const entry = writeBakedCar(outAbs, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes })
   if (provenance) writeProvenance(join(outAbs, id), provenance)
   console.log(`baked ${id} (${record.name}) in ${stats.ms} ms (${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms) -> ${join(outAbs, entry.path)} (${(entry.bytes / 1024).toFixed(0)} KB)`)
-  if (!stats.heroOnly) {
+  if (!stats.heroOnly && !stats.coarseOnly) {
     console.log(`  size=${stats.size.join('x')} body=${stats.bodySize.join('x')} surface=${stats.surfaceCorners} corners (${(stats.surfaceBytes / 1024).toFixed(0)} KB b64) detail=${(stats.detailBytes / 1024).toFixed(0)} KB cabin=${stats.cabinCells} cells (${stats.cabinClipped} clipped)`)
     console.log(`  metrics: yaw=${stats.metrics.yawDeg.toFixed(2)}° tall=${stats.metrics.finalTallRatio.toFixed(3)} wide=${stats.metrics.finalWideRatio.toFixed(3)} sym=${(stats.metrics.sidesAlike * 100).toFixed(1)}% leaky=${stats.metrics.leaky}`)
     console.log(`  wheels: ${stats.wells.map((w) => `(x=${w.x.toFixed(1)}, y=${w.y.toFixed(1)}, r=${w.r.toFixed(1)})`).join('  ')}`)
     console.log(`  detail counts: ${JSON.stringify(stats.detail)}`)
+  } else if (stats.coarseOnly) {
+    console.log(`  coarse-only: body=${stats.bodySize.join('x')} (${stats.coarseCells} cells, restBox=${stats.size.join('x')}, no fine skin)`)
+    if (stats.metrics) console.log(`  metrics: yaw=${stats.metrics.yawDeg.toFixed(2)}° tall=${stats.metrics.finalTallRatio.toFixed(3)} wide=${stats.metrics.finalWideRatio.toFixed(3)}`)
+    if (stats.wells) console.log(`  wheels: ${stats.wells.map((w) => `(x=${w.x.toFixed(1)}, y=${w.y.toFixed(1)}, r=${w.r.toFixed(1)})`).join('  ')}`)
   }
   if (stats.hero) {
     const h = stats.hero

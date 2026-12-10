@@ -22,6 +22,7 @@ import { buildHeroEquipment } from './hero-equipment.mjs'
 import { sizeProfile } from '../page/wheel-spec.ts'
 import { lampMirrorFault } from './lamp-mirror.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
+import { buildCoarseCoreFromMesh, computeSeatsAndEyeFromCoarse, DEFAULT_INTERIOR_KIND, DEFAULT_PAINT_KIND, triKindsFromHeroLabels } from './coarse-core.mjs'
 
 const DEFAULT_MASKS_ROOT = new URL('./masks/', import.meta.url)
 const recipeVersion = 'hero-vehicle:11:landmark-curve-sliced:hms1'
@@ -263,9 +264,11 @@ export const heroWheelsOf = (source, spec = null) => sizeProfile(
   spec,
 )
 
-export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, seats, bodyCoarse, mechanical, cutSpec = null, modules = null }) {
+export function bakeReviewedHero({ glb, baked, source, recipe, outside = null, eye = null, seats = null, bodyCoarse = null, mechanical = null, cutSpec = null, modules = null, paintKind = DEFAULT_PAINT_KIND }) {
   const t0 = performance.now()
   const vehicleId = recipe?.id ?? recipe?.assetId ?? 'suv'
+  const restBox = outside ?? { size: baked.size, per: 4, low: [0, 0, 0] }
+  const coarseSize = bodyCoarse?.size ?? baked.size.map((n) => Math.ceil(n / 4))
   const landmarks = detectVehicleLandmarks({
     size: baked.size,
     wheels: source.wheels,
@@ -280,7 +283,36 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   const { preFair, reduced } = prepareAndReduceHeroExterior(source.positions, source.indices, rawLabels, resolvedCutSpec)
   const tQem = performance.now()
 
-  const state = crashedFrontLeft({ size: bodyCoarse.size, centerOfMass: heroCenterOfMass(bodyCoarse), outside, seats, eye })
+  // Derive preliminary 10 cm coarse core directly from the reduced exterior mesh when not supplied (#1213).
+  const mirrorZ = baked.size[2] / 8
+  let coarse = bodyCoarse
+  let resolvedSeats = seats
+  let resolvedEye = eye
+  let windscreen = null
+  if (!coarse) {
+    const prelim = buildCoarseCoreFromMesh({
+      positions: reduced.positions,
+      indices: reduced.indices,
+      triKinds: triKindsFromHeroLabels(reduced.labels, { paintKind }),
+      coarseSize,
+      scale: 0.25,
+      offset: [0, 0, 0],
+      mirrorZ,
+      symmetrize: true,
+      singleComponent: true,
+      paintKind,
+      interiorKind: DEFAULT_INTERIOR_KIND,
+    })
+    coarse = { size: prelim.size, kinds: prelim.kinds, stats: prelim }
+  }
+  if (!resolvedSeats || !resolvedEye) {
+    const placed = computeSeatsAndEyeFromCoarse(coarse.kinds, coarse.size, { restBox, meshPositions: reduced.positions, scale: 0.25, offset: [0, 0, 0] })
+    resolvedSeats = placed.seats
+    resolvedEye = placed.eye
+    windscreen = placed.windscreen
+  }
+
+  const state = crashedFrontLeft({ size: coarse.size, centerOfMass: heroCenterOfMass(coarse), outside: restBox, seats: resolvedSeats, eye: resolvedEye })
   const exterior = quantizeHeroExterior(refineHeroDeformation(reduced, state))
   const silhouette = heroSilhouette(preFair, exterior, baked.size)
   const deform = heroDeformError(preFair, exterior, state)
@@ -293,19 +325,48 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
   }
   const tCheck = performance.now()
 
-  const moduleBake = bakeHeroModules(modules, { eye })
+  const grilleOnly = resolvedCutSpec.grille ? buildHeroGrille(resolvedCutSpec.grille) : null
+  const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, resolvedCutSpec.grille) : exterior
+
+  // Derive the final shipped 10 cm coarse core (`Body.cells`) directly from `exteriorClean`,
+  // the exact reduced exterior mesh packed into HMS1 (#1213).
+  if (!bodyCoarse) {
+    const finalCore = buildCoarseCoreFromMesh({
+      positions: exteriorClean.positions,
+      indices: exteriorClean.indices,
+      triKinds: triKindsFromHeroLabels(exteriorClean.labels, { paintKind }),
+      coarseSize,
+      scale: 0.25,
+      offset: [0, 0, 0],
+      mirrorZ,
+      symmetrize: true,
+      singleComponent: true,
+      paintKind,
+      interiorKind: DEFAULT_INTERIOR_KIND,
+    })
+    coarse = { size: finalCore.size, kinds: finalCore.kinds, stats: finalCore }
+    if (!seats || !eye) {
+      const placed = computeSeatsAndEyeFromCoarse(coarse.kinds, coarse.size, { restBox, meshPositions: exteriorClean.positions, scale: 0.25, offset: [0, 0, 0] })
+      resolvedSeats = placed.seats
+      resolvedEye = placed.eye
+      windscreen = placed.windscreen
+    }
+  }
+
+  const moduleBake = bakeHeroModules(modules, { eye: resolvedEye })
   const modularBay = Boolean(moduleBake?.heroSubMeshes.some((s) => s.slot === 'engineBay'))
   // A hero's cabin spec is its entry's (sf/hero-vehicles.mjs); another asset's comes with the cut spec it was given.
   const cabinSpec = heroVehicle(vehicleId)?.cabin ?? resolvedCutSpec.cabin
-  const cabin = buildHeroCabin(exterior, { outside, eye, seats, screenAnchor: moduleBake?.cockpit?.screen, spec: cabinSpec })
+  const coarseOutside = !outside?.kinds
+    ? { low: [0, 0, 0], size: coarse.size, per: 1, kinds: coarse.kinds, cells: coarse.kinds }
+    : null
+  const cabin = buildHeroCabin(exterior, { outside: restBox, coarse: coarseOutside, eye: resolvedEye, seats: resolvedSeats, screenAnchor: moduleBake?.cockpit?.screen, spec: cabinSpec })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
-    throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, display rays blocked by ${JSON.stringify(cabin.blockedBy)}, eye ${JSON.stringify(eye)})`)
+    throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, display rays blocked by ${JSON.stringify(cabin.blockedBy)}, eye ${JSON.stringify(resolvedEye)})`)
   }
   // A modular engine bay sub-mesh replaces the procedural one (its ~1.5K triangles leave the exterior buffer).
   const engineBay = modularBay ? null : buildHeroEngineBay(resolvedCutSpec.engineBay)
   const wheelLiners = buildHeroWheelArchLiners({ wells: source.wells, ...resolvedCutSpec.wheelArchLiners })
-  const grilleOnly = resolvedCutSpec.grille ? buildHeroGrille(resolvedCutSpec.grille) : null
-  const exteriorClean = grilleOnly ? recessGrilleCavity(exterior, resolvedCutSpec.grille) : exterior
   // Solid inward return flanges along every opening/breakaway panel border (separate double-sided extra).
   const rimSpec = resolvedCutSpec.panelRims
   const panelRims = rimSpec === false ? null : buildHeroPanelRims(exteriorClean, rimSpec ?? {})
@@ -348,7 +409,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     if (mesh.tags[i] > MAX_HERO_PART_ID) throw new Error(`Hero "${vehicleId}" vertex partId ${mesh.tags[i]} exceeds ${MAX_HERO_PART_ID}`)
   }
   const heroBytes = packHeroMesh(mesh)
-  const immutableBytes = heroBytes.length + Buffer.byteLength(JSON.stringify(mesh.detailCharts)) + Buffer.byteLength(JSON.stringify(mechanical))
+  const immutableBytes = heroBytes.length + Buffer.byteLength(JSON.stringify(mesh.detailCharts)) + (mechanical ? Buffer.byteLength(JSON.stringify(mechanical)) : 0)
   if (immutableBytes > MAX_HMS_BYTES) {
     throw new Error(`Hero "${vehicleId}" mesh, detail charts and mechanical ownership exceed the byte budget (${immutableBytes})`)
   }
@@ -362,6 +423,11 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside, eye, sea
     heroCharts: mesh.detailCharts,
     heroLod1Bytes: lod1.bytes,
     heroLod1Charts: lod1.charts,
+    bodyCoarse: coarse,
+    seats: resolvedSeats,
+    eye: resolvedEye,
+    windscreen,
+    heroRestBox: { size: [...baked.size], per: 4, low: [0, 0, 0] },
     // The simulation motor lists front left/right first, followed by rear left/right. Where each wheel sits is the
     // split's; its radius and width are its tyre's (the car's wheel spec, page/wheel-spec.ts), so the drawn wheel,
     // the looks' tyres and the foot's reach agree.

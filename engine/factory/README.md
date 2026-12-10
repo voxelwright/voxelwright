@@ -62,8 +62,8 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 5. Cut all three sheets into views ([programs/cut_sheet.py](programs/cut_sheet.py)): the photo views (`ref`), the wheel-less views (`views`) and the key-colour views (`key`). The cut fails in seconds when a side view's ground shadow is as dark as the tyres and joins them.
 6. Make one Tripo H3.5 mesh of the sealed wheel-less body from the wheel-less views.
 7. Fair it ([programs/fair.mjs](programs/fair.mjs), with `sourcePose` from `engine/sf/source-fair.mjs`).
-8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, arch-fitted wheels, renders and the six uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `crease`, `tail_lamp_shape`).
-9. Pack it as HSK1 for the game (`engine/sf/husk-pack.mjs`).
+8. Assemble with [the car assembler](../sf/assemble/README.md) on its default `uncut` route (`--views`, `--key-views`, `--ref-views`), producing `car.glb` with the glass/lamp mask map, arch-fitted wheels, the fine-skin-free 10 cm coarse core (`<out>/car-core.json`), renders and the seven uncut gate rows (`glass_iou`, `lamps`, `wheel_fit`, `paint_reflection`, `crease`, `coarse_core`, `tail_lamp_shape`).
+9. Pack it as HSK1 for the game (`engine/sf/husk-pack.mjs --core <out>/car-core.json`), binding damage panels and panes directly to the emitted 10 cm coarse core. **Add to game** and **Podium** copy `<name>.json` (`<out>/car-core.json`) beside `<name>.bin` so every factory car loads and drives on its own coarse core with zero 2.5 cm fine voxel skin (#1213).
 
 On fal that is four paid calls, about $1.20 a car, plus $0.15 when a badge is drawn.
 
