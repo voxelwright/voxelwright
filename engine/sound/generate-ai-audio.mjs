@@ -13,7 +13,7 @@
 //   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
 //   3. OS keyring service `village-gemini` (macOS Keychain, or Linux Secret Service via `secret-tool`)
 
-import { saveAudioManifest } from './bank-write.mjs'
+import { readAudioManifest, saveAudioManifest } from './bank-write.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -511,37 +511,20 @@ export function matchImportFile(relPath) {
 
 /** Loads existing manifest or returns an empty v1 manifest structure. */
 export function loadManifest(outDir) {
-  const path = join(outDir, 'manifest.json')
-  if (existsSync(path)) {
-    try {
-      const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      if (parsed && parsed.version === 1) {
-        return {
-          ...parsed,
-          version: 1,
-          generatedAt: new Date().toISOString(),
-          music: { ...(parsed.music ?? {}) },
-          radio: { ...(parsed.radio ?? {}) },
-          beds: { ...(parsed.beds ?? {}) },
-          sfx: { ...(parsed.sfx ?? {}) },
-        }
-      }
-    } catch {
-      // Rewrite corrupt manifest cleanly.
-    }
-  }
+  const parsed = readAudioManifest(outDir)
   return {
+    ...parsed,
     version: 1,
     generatedAt: new Date().toISOString(),
-    music: {},
-    radio: {},
-    beds: {},
-    sfx: {},
+    music: { ...parsed?.music },
+    radio: { ...parsed?.radio },
+    beds: { ...parsed?.beds },
+    sfx: { ...parsed?.sfx },
   }
 }
 
 export function saveManifest(outDir, manifest, options) {
-  saveAudioManifest(outDir, manifest, options)
+  return saveAudioManifest(outDir, manifest, options)
 }
 
 function walkFiles(dir) {
@@ -557,7 +540,7 @@ function walkFiles(dir) {
 
 /** Imports local Flow Music exports (or any user-supplied audio folder) into the Voxelwright AI audio pack. */
 export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel = 'flow-music' } = {}) {
-  const manifest = loadManifest(outDir)
+  const changes = { music: {}, radio: {}, beds: {}, sfx: {} }
   const files = walkFiles(importDir)
   let imported = 0
   const skipped = []
@@ -581,7 +564,7 @@ export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel 
         crossfadeSec: item.crossfadeSec ?? 2.0,
       })
       const bucket = match.type === 'bed' ? 'beds' : match.type
-      manifest[bucket][item.cue] = {
+      changes[bucket][item.cue] = {
         file: relOut,
         duration: Number(duration.toFixed(2)),
         ...(item.bpm ? { bpm: item.bpm } : {}),
@@ -595,10 +578,10 @@ export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel 
       const relOut = `sfx/${match.cue}_${match.variationIndex}.mp3`
       const outPath = join(outDir, relOut)
       const duration = sliceSfxWindow(abs, outPath, 0, match.slice.dur)
-      const prev = manifest.sfx[match.cue]?.files ?? []
+      const prev = changes.sfx[match.cue]?.files ?? []
       const filesSet = new Set(prev)
       filesSet.add(relOut)
-      manifest.sfx[match.cue] = {
+      changes.sfx[match.cue] = {
         files: [...filesSet].sort(),
         duration: Number(duration.toFixed(3)),
         source: sourceLabel,
@@ -608,7 +591,7 @@ export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel 
     }
   }
 
-  saveManifest(outDir, manifest)
+  const manifest = saveManifest(outDir, changes, { mergeImports: true })
   return { imported, skipped, manifest }
 }
 

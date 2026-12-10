@@ -1,6 +1,6 @@
 // Shared manifest publication for the sample-bank builders. The lock covers the
 // last read through rename, so slow renders or provider calls stay outside it.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export function withAudioBankWrite(root, publish) {
@@ -26,11 +26,36 @@ export function replaceAudioManifest(root, manifest) {
   } finally { rmSync(stage, { recursive: true, force: true }) }
 }
 
-export function saveAudioManifest(root, manifest, { keepWorldRecordings = false } = {}) {
-  withAudioBankWrite(root, () => {
-    const path = join(root, 'manifest.json')
-    if (keepWorldRecordings && existsSync(path)) {
-      const live = JSON.parse(readFileSync(path, 'utf8'))
+export function readAudioManifest(root) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'))
+    return manifest?.version === 1 ? manifest : null
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function mergeAudioImports(live, imported) {
+  const sfx = { ...live.sfx }
+  for (const [cue, entry] of Object.entries(imported.sfx)) {
+    sfx[cue] = { ...entry, files: [...new Set([...(sfx[cue]?.files ?? []), ...entry.files])].sort() }
+  }
+  return {
+    ...live,
+    version: 1,
+    music: { ...live.music, ...imported.music },
+    radio: { ...live.radio, ...imported.radio },
+    beds: { ...live.beds, ...imported.beds },
+    sfx,
+  }
+}
+
+export function saveAudioManifest(root, manifest, { keepWorldRecordings = false, mergeImports = false } = {}) {
+  return withAudioBankWrite(root, () => {
+    const live = (keepWorldRecordings || mergeImports) && readAudioManifest(root)
+    if (mergeImports) manifest = mergeAudioImports(live || {}, manifest)
+    if (keepWorldRecordings && live) {
       for (const kind of ['beds', 'sfx']) {
         for (const [cue, entry] of Object.entries(live[kind] ?? {})) {
           if (entry.packTakes?.length) manifest[kind][cue] = entry
@@ -39,5 +64,6 @@ export function saveAudioManifest(root, manifest, { keepWorldRecordings = false 
     }
     manifest.generatedAt = new Date().toISOString()
     replaceAudioManifest(root, manifest)
+    return manifest
   })
 }

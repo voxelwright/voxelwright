@@ -41,10 +41,13 @@ const LOOSE = [WORLD.stepLoose, extra.landSoft] as const
 const WATER = [extra.stepWater, extra.landWater] as const
 
 /** Pick a surface from the contact column. World kinds store the base material in the low four bits. */
-function surface(scene: Scene, at: readonly [number, number, number]) {
+function surface(scene: Scene, { at, kind }: FootSound) {
   const x = Math.floor(at[0]), y = Math.floor(at[1] + 0.4), z = Math.floor(at[2])
   if (MATERIALS[scene.kind(x, y, z) & 15] === 'water') return WATER
-  const k = scene.kind(x, y - 1, z) || scene.kind(x, y - 2, z)
+  // The landing ray can reach 2.4 cells below the drawn feet. Include a cell for rounding.
+  const reach = kind === 'land' ? 4 : 2
+  let k = 0
+  for (let d = 1; d <= reach && !k; d++) k = scene.kind(x, y - d, z)
   switch (MATERIALS[k & 15]) {
     case 'grass': return [extra.stepGrass, extra.landGrass] as const
     case 'wood': return [extra.stepWood, extra.landWood] as const
@@ -87,7 +90,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
   return {
     feet(event: FootSound) {
       if (scene.riding?.() || scene.under()) return
-      const [step, land] = surface(scene, event.at)
+      const [step, land] = surface(scene, event)
       if (event.kind === 'step') {
         side = -side
         voice.play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })

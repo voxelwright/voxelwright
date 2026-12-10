@@ -365,6 +365,8 @@ try {
     })
     const at = [0, 0, 0]
     env.feet({ kind: 'step', at, speed: 15 })
+    env.feet({ kind: 'land', at: [0, 2.1, 0], speed: 35 })
+    env.feet({ kind: 'land', at, speed: 35 })
     material = 12
     env.feet({ kind: 'land', at, speed: 35 })
     riding = true
@@ -383,8 +385,8 @@ try {
     env.frame(at, 0.05, under, false, 1, 2)
     env.frame(at, 0.1, under, false, 1, 2)
     env.frame(at, 0.5, under, false, 1, 2)
-    check(sounds.join(',') === 'world_step_wood,world_land_metal,world_pass,world_npc_laugh,world_splash',
-      'feet select wood and metal recordings, riding quiets steps, one passing car and one settled splash sound')
+    check(sounds.join(',') === 'world_step_wood,world_land_wood,world_land_wood,world_land_metal,world_pass,world_npc_laugh,world_splash',
+      'wood landings sound when the foot ray first reaches wood and after settling, with material and environment cues preserved')
     check(day.amb_park > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && Object.values(ambience).every((v) => v === 0),
       'daytime park crossfades to night and surface ambience falls silent underwater')
 
@@ -452,6 +454,24 @@ try {
     check(mergedBank.sfx.test.files[0] === verifiedTake && mergedBank.sfx.generated.files.length === 1 &&
       existsSync(join(bundled, verifiedTake)) && !existsSync(join(bundled, 'sfx/test_0.mp3')),
     'a generator publishing from an older snapshot keeps the newer recorded cue and its immutable clip')
+
+    publishWorldBank(bundled, [{ cue: 'rain', kind: 'beds', entry: { file: 'beds/test_rain.mp3', packTakes: ['a4d142ac'] },
+      clips: [{ rel: 'beds/test_rain.mp3', path: join(packDir, 'beds/rain.mp3') }] }])
+    const imported = { version: 1, music: {}, radio: {}, beds: { rain: { file: 'beds/rain.mp3' } },
+      sfx: { test: { files: ['sfx/test_1.mp3'] } } }
+    saveAudioManifest(bundled, imported, { mergeImports: true })
+    const importedBank = JSON.parse(readFileSync(manifestFile, 'utf8'))
+    check(importedBank.sfx.test.files.includes(verifiedTake) && importedBank.sfx.test.files.includes('sfx/test_1.mp3') &&
+      importedBank.sfx.generated?.files.length === 1 && importedBank.beds.rain.file === 'beds/rain.mp3',
+    'audio import preserves current variations and unrelated cues while replacing an explicitly imported bed')
+
+    writeFileSync(manifestFile, '{ invalid JSON')
+    let recovered = false
+    try {
+      saveAudioManifest(bundled, staleGenerator, { keepWorldRecordings: true })
+      recovered = JSON.parse(readFileSync(manifestFile, 'utf8')).sfx.generated?.files.length === 1
+    } catch {}
+    check(recovered, 'generation can replace a corrupt manifest with a valid bank')
 
     const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
     const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
