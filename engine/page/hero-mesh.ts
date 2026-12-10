@@ -4085,6 +4085,8 @@ export interface HeroInstance {
   readonly partMask?: number
   /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
   readonly opaqueGlass?: boolean
+  /** A cabin sub-mesh (`visibility: 'cabin'`), seen only through its parent's see-through glass (#1214). */
+  readonly cabin?: boolean
   /** A burned hulk or charred car: its bolt-on strobes are dark, as its running lamps are. */
   readonly wrecked?: boolean
   /** Patrol roof lightbar and bolt-on strobes: false turns them off (e.g. parked patrol car); omitted leaves them active. */

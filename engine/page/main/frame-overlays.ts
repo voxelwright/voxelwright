@@ -195,6 +195,8 @@ interface HeroEntry {
   instance: HeroInstance
   depth: number
   dist: number
+  /** The exterior a sub-mesh rides (its instance as first acquired), or null for an exterior. */
+  parent: HeroInstance | null
 }
 
 interface HeroPrepResult {
@@ -481,6 +483,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const heroPiecesScratch: Piece[] = []
   const heroPosedScratch: HeroPosed[] = []
   const heroGlassSkinSet = new Set<object>()
+  /** Exteriors this frame drew with opaque glass over `HERO_GLASS_MAX`: their cabins are hidden behind it. */
+  const heroOpaqueParents = new Set<HeroInstance>()
   const heroEntryPool: HeroEntry[] = []
   const heroEntriesScratch: HeroEntry[] = []
   const heroGlassyScratch: HeroEntry[] = []
@@ -733,16 +737,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     deferredFroxelSkyWeight: null,
   }
 
-  const acquireEntry = (instance: HeroInstance, depth: number, dist: number): HeroEntry => {
+  const acquireEntry = (instance: HeroInstance, depth: number, dist: number, parent: HeroInstance | null = null): HeroEntry => {
     const idx = heroEntriesScratch.length
     let entry = heroEntryPool[idx]
     if (!entry) {
-      entry = { instance, depth, dist }
+      entry = { instance, depth, dist, parent }
       heroEntryPool[idx] = entry
     } else {
       entry.instance = instance
       entry.depth = depth
       entry.dist = dist
+      entry.parent = parent
     }
     heroEntriesScratch.push(entry)
     return entry
@@ -1060,7 +1065,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           acquireEntry(instance, depth, cameraDistCells)
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
           const subs = heroSubMeshInstances(p, heroOriginScratch, { eye: camera.eye, cameraDistCells, insideCabin })
-          for (let j = 0; j < subs.length; j++) acquireEntry(subs[j], depth, cameraDistCells)
+          for (let j = 0; j < subs.length; j++) acquireEntry(subs[j], depth, cameraDistCells, instance)
         }
         if (!heroEntriesScratch.length) return undefined
         heroEntriesScratch.sort(compareDepthDesc)
@@ -1083,12 +1088,22 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             heroGlassSkinSet.clear()
             for (let i = 0; i < HERO_GLASS_MAX; i++) heroGlassSkinSet.add(heroGlassyScratch[i].instance.skin as unknown as object)
             let overrideIdx = 0
+            heroOpaqueParents.clear()
             for (let i = 0; i < heroEntriesScratch.length; i++) {
               const inst = heroEntriesScratch[i].instance
               if (!inst.opaqueGlass && inst.skin.hasGlass !== false && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+                heroOpaqueParents.add(inst)
                 heroEntriesScratch[i].instance = acquireOpaqueInstance(overrideIdx++, inst)
               }
             }
+            // A cabin behind glass now drawn opaque cannot be seen (#1214): drop it rather than draw it hidden.
+            let kept = 0
+            for (let i = 0; i < heroEntriesScratch.length; i++) {
+              const entry = heroEntriesScratch[i]
+              if (entry.parent && entry.instance.cabin && heroOpaqueParents.has(entry.parent)) continue
+              heroEntriesScratch[kept++] = entry
+            }
+            heroEntriesScratch.length = kept
           }
         }
         heroFlatInstancesScratch.length = 0

@@ -698,8 +698,12 @@ export interface HeroSubMeshLod {
   readonly slicedOrWreck: boolean
 }
 
-/** Default distance (world cells) inside which a cabin assembly shows through closed windows. */
-export const HERO_CABIN_SUB_DIST = 90
+/**
+ * Default distance (world cells) inside which a cabin assembly shows through closed windows: the whole near skin's
+ * reach, since its glass is see-through until the coarse far skin takes over with opaque panes (#1214). At 9 m the
+ * seats vanished while the car was still plainly see-through, leaving the driver floating in an empty shell.
+ */
+export const HERO_CABIN_SUB_DIST = HERO_LOD1_DIST
 
 /** Pure LOD rule for one mounted sub-mesh. */
 export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visibility' | 'maxDistCells'>, lod: HeroSubMeshLod): boolean {
@@ -752,7 +756,8 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   for (const { sub, skin } of hero.subs) {
     if (!computeHeroSubMeshVisible(sub, lod)) continue
     out.push({ ...parent, skin, live: undefined, partMask: HERO_ALL_PARTS,
-      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat })
+      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
+      ...(sub.visibility === 'cabin' ? { cabin: true } : {}) })
   }
   return out
 }
