@@ -698,7 +698,8 @@ export function stripPanelsFromSkin(
   outside?: Uint8Array,
 ): StripSkinResult & { outside: Uint8Array } {
   const total = size[0] * size[1] * size[2]
-  const air = outside && outside.length === total ? outside.slice() : (shellWork.air++, outsideAir(kinds, size))
+  // A copy of its own (a Node `Buffer`'s `slice` would share the caller's bytes): the handed air is a model's, shared.
+  const air = outside && outside.length === total ? new Uint8Array(outside) : (shellWork.air++, outsideAir(kinds, size))
   if (boxes.length === 0) return { kinds: kinds.slice(), ...(surface !== undefined ? { surface: surface.slice() } : {}), removedCount: 0, outside: air }
   let curKinds = kinds, curSurface = surface
   let removedCount = 0

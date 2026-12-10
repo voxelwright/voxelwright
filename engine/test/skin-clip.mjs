@@ -353,11 +353,14 @@ console.log('\n3. stripWindowGlass & stripAllGlass (zone isolation, all 4 fronts
         check(allSame, `${name}, front ${front}: the grown outside air is the flooded one, and the surface the whole car's filter, after each of 6 strips`)
         const before = shellWork.air
         const once = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0)
-        const handed = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0, outsideAir(start.kinds, size))
+        const handedAir = outsideAir(start.kinds, size), handedBefore = handedAir.slice()
+        const handed = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0, handedAir)
         check(shellWork.air === before + 1, `${name}, front ${front}: six panels flood the outside air once, and not at all when handed it`)
         check(once.removedCount === oldRemoved && once.removedCount > 0 && once.kinds.every((v, i) => v === k[i]) && handed.kinds.every((v, i) => v === k[i]) &&
           once.surface.length === srf.length && once.surface.every((v, i) => v === srf[i]) && sameAir(once.outside, outsideAir(k, size)),
           `${name}, front ${front}: the same ${oldRemoved} cells and surface as strips that flood their own, and the air of what is left`)
+        check(sameAir(handedAir, handedBefore) && handed.outside !== handedAir && sameAir(handed.outside, once.outside) && sameAir(handed.surface, srf),
+          `${name}, front ${front}: the air handed in (a model's, shared by its cars) is left as it was, and the handed run ends the same`)
       }
     }
     check(opened > 0, `some strip opens air shut inside to the outside (${opened} of ${grownChecks}), so growing is more than the cleared cells`)
