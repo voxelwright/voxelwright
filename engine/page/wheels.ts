@@ -21,6 +21,10 @@ const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), pre
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
 const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5, PLAIN_RUBBER = 6
+/** Caliper angular span in radians around the wheel hub (upper rear arc on right-side wheels). */
+const CALIPER_A_RAD = 2.34, CALIPER_B_RAD = 3.16
+/** Clockwise rotation in radians (`cA + cB - pi`) mirroring static left-side caliper vertices back to upper rear. */
+const LEFT_CALIPER_SHIFT_RAD = CALIPER_A_RAD + CALIPER_B_RAD - Math.PI
 
 /** The wheels' shader (exported for wgsl-dawn-check and the #948 wiring check). */
 export const WHEELS_WGSL = /* wgsl */ `
@@ -81,7 +85,8 @@ const TAU = 6.2831853;
   @location(11) prevAyPad: vec4f,
   @location(12) prevAzPad: vec4f,
 ) -> Out {
-  let spinAngle = axisYRoll.w * props.x + prevAxPad.w * (1.0 - props.x) * 2.3584073;
+  // Radians: spinning parts roll by axisYRoll.w; static left-side calipers rotate by CALIPER_A_RAD + CALIPER_B_RAD - pi.
+  let spinAngle = axisYRoll.w * props.x + prevAxPad.w * (1.0 - props.x) * ${LEFT_CALIPER_SHIFT_RAD.toFixed(7)};
   let cr = cos(spinAngle);
   let sr = sin(spinAngle);
   let rx = pos.x * cr + pos.y * sr;
@@ -978,7 +983,7 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
 
   // 4. Sculpted multi-piston brake caliper astride the disc's upper rear edge (LOD 0 only; dropped on mid/far LODs).
   if (lod === 0) {
-    const cA = 2.34, cB = 3.16
+    const cA = CALIPER_A_RAD, cB = CALIPER_B_RAD
     const caliper: Ring[] = [
       { r: 0.59 * R, z: -0.04, col: scale(CALIPER, 0.34) },
       { r: 0.59 * R, z: 0.25, col: scale(CALIPER, 0.68) },
