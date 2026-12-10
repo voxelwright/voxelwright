@@ -687,6 +687,7 @@
     "engine/page/march.ts": "lines:^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = ",
     "engine/page/march-shade.ts": "lines:^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600",
     "engine/page/march-shade-wgsl.ts": "lines:^fn evalStyleCWater|let (distCalm|midF|chopF|fineF|microF|crestRaw|sparkRaw) =",
+    "engine/page/asphalt-look.ts": "file",
     "engine/page/march-trace.ts": "lines:v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(",
     "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",
