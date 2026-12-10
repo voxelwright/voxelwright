@@ -3397,7 +3397,11 @@ pub(crate) fn release_far_waves_with_kind(
     let total_words = layer_words * ny;
     let mut loose_bits = vec![0u64; total_words];
     let mut any_loose = false;
-    let mut loose_leaves: Vec<usize> = Vec::new();
+    let mut loose_leaves: Vec<u32> = SUPPORT_SCRATCH.with_borrow_mut(|s| {
+        let mut v = std::mem::take(&mut s.anchors);
+        v.clear();
+        v
+    });
     for y in 0..ny {
         let wy = part.low[1] + y as i32;
         let by_i = ((wy - r.low[1]) / by) as usize;
@@ -3432,7 +3436,7 @@ pub(crate) fn release_far_waves_with_kind(
                             continue;
                         }
                         if material(live_k) == LEAVES {
-                            loose_leaves.push(i);
+                            loose_leaves.push(i as u32);
                         } else {
                             loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
                             any_loose = true;
@@ -3449,11 +3453,69 @@ pub(crate) fn release_far_waves_with_kind(
         }
     }
     if !loose_leaves.is_empty() {
-        // Validate coarse-loose leaves at cell resolution so intact mixed WOOD/LEAVES crowns stay
-        // preserved while genuinely severed or unheld crowns fall with zero floating leaves (#930).
+        // Validate coarse-loose leaves at cell resolution using pooled scratch buffers so intact mixed
+        // WOOD/LEAVES crowns stay preserved while genuinely severed or unheld crowns release cleanly (#930).
         let max_span = spans(LEAVES) as usize;
-        let mut leaf_cost = vec![u8::MAX; part.cells.len()];
-        let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); max_span + 1];
+        let (mut cost_enc, mut waiting, mut reconcile_q, mut reconcile_seen) = SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            let cost_enc = take_zeroed(&mut s.cost_enc, part.cells.len(), 0);
+            let waiting = take_waiting(&mut s.waiting);
+            let mut reconcile_q = std::mem::take(&mut s.stack);
+            reconcile_q.clear();
+            let reconcile_seen = take_zeroed(&mut s.seen_bits, total_words, 0);
+            (cost_enc, waiting, reconcile_q, reconcile_seen)
+        });
+        // Reconcile held cells touching the leaf component (catching WOOD -> LEAVES as well as LEAVES -> BRICK/air edits
+        // applied between multi-slice gathers) before selecting seeds.
+        for &i_u32 in &loose_leaves {
+            let i = i_u32 as usize;
+            let (x, y, z) = part.place(i);
+            reconcile_seen[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
+            reconcile_q.push(i_u32);
+        }
+        while let Some(ci_u32) = reconcile_q.pop() {
+            let ci = ci_u32 as usize;
+            let (cx, cy, cz) = part.place(ci);
+            let mut step_n = |j: usize, nx_c: usize, ny_c: usize, nz_c: usize| {
+                let w = ny_c * layer_words + nz_c * words_x + (nx_c >> 6);
+                let bit = 1u64 << (nx_c & 63);
+                if (reconcile_seen[w] & bit) != 0 {
+                    return;
+                }
+                reconcile_seen[w] |= bit;
+                let nk = part.cells[j];
+                if nk == 0 || is_ground(nk) {
+                    return;
+                }
+                let wx = part.low[0] + nx_c as i32;
+                let wy = part.low[1] + ny_c as i32;
+                let wz = part.low[2] + nz_c as i32;
+                let bx_i = ((wx - r.low[0]) / by) as usize;
+                let by_i = ((wy - r.low[1]) / by) as usize;
+                let bz_i = ((wz - r.low[2]) / by) as usize;
+                if loose[r.at(bx_i, by_i, bz_i)] {
+                    // Live loose LEAVES were already probed and seeded from `loose_leaves`; non-leaf loose cannot join leaves.
+                    return;
+                }
+                let (solid, exact) = probe([wx, wy, wz], true);
+                if !solid {
+                    part.cells[j] = 0;
+                    return;
+                }
+                if let Some(live_k) = exact {
+                    part.cells[j] = live_k;
+                }
+                let updated = part.cells[j];
+                if !is_ground(updated) && material(updated) == LEAVES {
+                    reconcile_q.push(j as u32);
+                }
+            };
+            if cy + 1 < ny { step_n(ci + layer, cx, cy + 1, cz); }
+            if cx > 0 { step_n(ci - 1, cx - 1, cy, cz); }
+            if cx + 1 < nx { step_n(ci + 1, cx + 1, cy, cz); }
+            if cz > 0 { step_n(ci - nx, cx, cy, cz - 1); }
+            if cz + 1 < nz { step_n(ci + nx, cx, cy, cz + 1); }
+            if cy > 0 { step_n(ci - layer, cx, cy - 1, cz); }
+        }
         for y in 0..ny {
             let wy = part.low[1] + y as i32;
             let by_i = ((wy - r.low[1]) / by) as usize;
@@ -3470,7 +3532,8 @@ pub(crate) fn release_far_waves_with_kind(
                     let wx = part.low[0] + x as i32;
                     let bx_i = ((wx - r.low[0]) / by) as usize;
                     let in_held_block = !loose[r.at(bx_i, by_i, bz_i)];
-                    if in_held_block {
+                    let already_reconciled = (reconcile_seen[y * layer_words + z * words_x + (x >> 6)] & (1u64 << (x & 63))) != 0;
+                    if in_held_block && !already_reconciled {
                         let (solid, exact) = probe([wx, wy, wz], true);
                         if !solid {
                             // Clear stale !loose leaf cells so Dijkstra cannot traverse vanished foliage.
@@ -3524,36 +3587,43 @@ pub(crate) fn release_far_waves_with_kind(
                                 probe([ox, oy, oz], false).0
                             }
                         };
-                        let side_or_below = (x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, true))
-                            || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, true))
-                            || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, true))
-                            || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, true))
-                            || (y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, false));
-                        if side_or_below {
+                        if y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, false) {
                             seed_cost = Some(0);
+                        } else if 1 <= max_span
+                            && ((x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, true))
+                                || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, true))
+                                || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, true))
+                                || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, true)))
+                        {
+                            // Stepping laterally into `part` from an exterior held leaf costs 1 (matches support.rs LEANS).
+                            seed_cost = Some(1);
                         } else if y + 1 == ny && 2 <= max_span && outer_held(bx_i as i32, by_i as i32 + 1, bz_i as i32, wx, wy + 1, wz, true) {
                             // Downward HANGS join from an exterior supporting leaf above costs 2 (matches support.rs).
                             seed_cost = Some(2);
                         }
                     }
                     if let Some(cost) = seed_cost {
-                        leaf_cost[i] = cost as u8;
-                        waiting[cost].push(i);
+                        let enc = (cost + 1) as u8;
+                        if cost_enc[i] == 0 || enc < cost_enc[i] {
+                            cost_enc[i] = enc;
+                            waiting[cost].push_back(i as u32);
+                        }
                     }
                 }
             }
         }
         for c in 0..=max_span {
-            while let Some(i) = waiting[c].pop() {
-                if leaf_cost[i] as usize != c {
+            while let Some(i_u32) = waiting[c].pop_front() {
+                let i = i_u32 as usize;
+                if cost_enc[i] as usize != c + 1 {
                     continue;
                 }
                 let (x, y, z) = part.place(i);
                 let mut visit = |j: usize, more: usize| {
                     let to = c + more;
-                    if to <= max_span && to < leaf_cost[j] as usize && material(part.cells[j]) == LEAVES {
-                        leaf_cost[j] = to as u8;
-                        waiting[to].push(j);
+                    if to <= max_span && (cost_enc[j] == 0 || to + 1 < cost_enc[j] as usize) && material(part.cells[j]) == LEAVES {
+                        cost_enc[j] = (to + 1) as u8;
+                        waiting[to].push_back(j as u32);
                     }
                 };
                 if y + 1 < ny { visit(i + layer, 0); }
@@ -3564,14 +3634,24 @@ pub(crate) fn release_far_waves_with_kind(
                 if y > 0 { visit(i - layer, 2); }
             }
         }
-        for &i in &loose_leaves {
-            if leaf_cost[i] == u8::MAX {
+        for &i_u32 in &loose_leaves {
+            let i = i_u32 as usize;
+            if cost_enc[i] == 0 {
                 let (x, y, z) = part.place(i);
                 loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
                 any_loose = true;
             }
         }
+        SUPPORT_SCRATCH.with_borrow_mut(|s| {
+            return_buf_if(true, &mut s.cost_enc, cost_enc, SCRATCH_U8_CAP);
+            return_waiting_if(true, &mut s.waiting, waiting);
+            return_buf_if(true, &mut s.stack, reconcile_q, SCRATCH_U32_CAP);
+            return_buf_if(true, &mut s.seen_bits, reconcile_seen, SCRATCH_BITS_CAP);
+        });
     }
+    SUPPORT_SCRATCH.with_borrow_mut(|s| {
+        return_buf_if(true, &mut s.anchors, loose_leaves, SCRATCH_U32_CAP);
+    });
     if !any_loose {
         return (Vec::new(), Vec::new(), Vec::new());
     }
@@ -3963,6 +4043,7 @@ pub struct SupportJob {
     pieces: Vec<Loose>,
     dust: Vec<Run>,
     phone: bool,
+    crush_tag: u32,
 }
 
 impl SupportJob {
@@ -4080,12 +4161,23 @@ impl SupportJob {
             pieces: Vec::new(),
             dust: Vec::new(),
             phone: false,
+            crush_tag: 0,
         }
     }
 
     #[inline]
     pub(crate) fn set_phone(&mut self, phone: bool) {
         self.phone = phone;
+    }
+
+    #[inline]
+    pub(crate) fn set_crush_tag(&mut self, tag: u32) {
+        self.crush_tag = tag;
+    }
+
+    #[inline]
+    pub(crate) fn crush_tag(&self) -> u32 {
+        self.crush_tag
     }
 
     /// Creates a new incremental support job for an already-gathered `region` with optional blast `shove` `(centre, radius)`.
@@ -4208,8 +4300,9 @@ impl SupportJob {
         max_bodies: usize,
         edits_gen_at: u64,
         max_dims: [usize; 3],
+        crush_tag: u32,
     ) -> bool {
-        if !self.is_unstarted() || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+        if !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
             return false;
         }
         let a0 = self.region.low;
@@ -4245,8 +4338,10 @@ impl SupportJob {
         };
         let merged_max = self.max_bodies.max(max_bodies);
         let was_phone = self.phone;
+        let was_tag = self.crush_tag;
         *self = Self::new_deferred(u0, usize_box, merged_shove, merged_max, edits_gen_at);
         self.phone = was_phone;
+        self.crush_tag = was_tag;
         true
     }
 
@@ -7192,6 +7287,66 @@ mod tests {
             (k != 0, want_kind.then_some(k))
         });
         assert_eq!(total_released(&hbpieces, &hbdust), 1, "leaf cannot hang from non-leaf material above cropped part");
+
+        // 7. Reconcile nonleaf-to-leaf edit on held cell inside `part` before seed selection.
+        let mut wood_to_leaf = Region::new([0, 0, 0], [16, 8, 8]);
+        for x in 0..16 {
+            put(&mut wood_to_leaf, x, 0, 4, stone);
+        }
+        put(&mut wood_to_leaf, 3, 1, 4, wood);
+        put(&mut wood_to_leaf, 3, 2, 4, wood);
+        for x in 3..=6 {
+            put(&mut wood_to_leaf, x, 3, 4, leaves);
+        }
+        put(&mut wood_to_leaf, 7, 3, 4, wood);
+        put(&mut wood_to_leaf, 8, 3, 4, leaves);
+        put(&mut wood_to_leaf, 9, 3, 4, leaves);
+        let wtl_blocks = Blocks::of(&wood_to_leaf, 8);
+        let mut wtl_loose = vec![false; wtl_blocks.count.len()];
+        wtl_loose[wtl_blocks.region.at(1, 0, 0)] = true;
+        let mut wtl_part = Region::new([0, 0, 0], [16, 8, 8]);
+        for y in 0..8 {
+            for z in 0..8 {
+                for x in 0..16 {
+                    put(&mut wtl_part, x, y, z, wood_to_leaf.cells[wood_to_leaf.at(x, y, z)]);
+                }
+            }
+        }
+        let (wtl_pieces, wtl_dust, _) = release_far_waves_with_kind(&mut wtl_part, &wtl_blocks, &wtl_loose, false, false, |c, want_kind| {
+            let k = if c == [7, 3, 4] { leaves } else { wood_to_leaf.cells[wood_to_leaf.at(c[0] as usize, c[1] as usize, c[2] as usize)] };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&wtl_pieces, &wtl_dust), 0, "held WOOD edited to LEAVES after gather must rescue connected crown");
+
+        // 8. Lateral exterior support charges 1 cell so 41-cell run from held leaf x=7..48 releases the 41st cell at x=48.
+        let mut lat_span = Region::new([0, 0, 0], [56, 8, 8]);
+        put(&mut lat_span, 7, 3, 4, leaves);
+        for x in 8..=48 {
+            put(&mut lat_span, x, 3, 4, leaves);
+        }
+        let ls_blocks = Blocks::of(&lat_span, 8);
+        let mut ls_loose = vec![false; ls_blocks.count.len()];
+        for bx in 1..ls_blocks.region.size[0] {
+            ls_loose[ls_blocks.region.at(bx, 0, 0)] = true;
+        }
+        let (lslo, lshi) = far_box(&ls_blocks, &ls_loose).unwrap();
+        let mut lspart = Region::new(lslo, [(lshi[0] - lslo[0]) as usize, (lshi[1] - lslo[1]) as usize, (lshi[2] - lslo[2]) as usize]);
+        for y in 0..8 {
+            for z in 0..8 {
+                for x in 0..(lshi[0] - lslo[0]) as usize {
+                    put(&mut lspart, x, y, z, lat_span.cells[lat_span.at(lslo[0] as usize + x, y, z)]);
+                }
+            }
+        }
+        let (lspieces, lsdust, _) = release_far_waves_with_kind(&mut lspart, &ls_blocks, &ls_loose, false, false, |c, want_kind| {
+            let k = if c[0] >= 0 && c[0] < 56 && c[1] >= 0 && c[1] < 8 && c[2] >= 0 && c[2] < 8 {
+                lat_span.cells[lat_span.at(c[0] as usize, c[1] as usize, c[2] as usize)]
+            } else {
+                0
+            };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&lspieces, &lsdust), 1, "only cell 41 away from exterior held leaf (x=48) must release");
     }
 
     #[test]

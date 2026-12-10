@@ -1031,7 +1031,16 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         windowEffect: windowEffectSetting,
         engineSound: engineSoundSetting,
         audio: deps.audio,
-        report: () => void ensureTelemetry().then(() => getFeedback()?.open()),
+        report: async () => {
+          await ensureTelemetry()
+          const fb = getFeedback()
+          if (!fb) {
+            over.notice('Could not load the bug reporter — check your connection and try again.', 5000)
+            return false
+          }
+          fb.open()
+          return true
+        },
         driveControls: () => alive.touch.open(),
         install: pwa.install,
         onSettings: (open) => {

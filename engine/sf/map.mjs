@@ -590,7 +590,8 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
       const wayId = Number(String(r.id).split('/')[0])
       const lanes = clamp(Number(r.lanes) || 1, 1, 4)
       let nm = (r.name || '').trim()
-      if (nm.toLowerCase() === 'market st') nm = 'Market Street'
+      const rawLower = nm.toLowerCase()
+      if (rawLower === 'market st' || rawLower === 'market street') nm = 'Market Street'
       const lower = nm.toLowerCase()
       const isGrid = gridWays.has(wayId)
       const isFreeway = FREEWAY_BOULEVARDS.has(lower) || apartWays.has(wayId)

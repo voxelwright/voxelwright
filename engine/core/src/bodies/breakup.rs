@@ -150,16 +150,27 @@ impl Bodies {
             };
             let below = if is_tree { 14 } else { 48.min(size[1] as i32 / 2) };
             let remaining = if fragments { budget.saturating_sub((self.next - before) as usize) } else { budget };
-            self.release_box_below(at, radius, size, below, remaining);
-            if is_tree && self.tier == Tier::Phone && size[1] > 96 {
+            let canopy_pass = is_tree && self.tier == Tier::Phone && size[1] > 96;
+            let crush_tag = if canopy_pass {
+                let tag = self.next_crush_tag;
+                self.next_crush_tag = self.next_crush_tag.wrapping_add(1).max(1);
+                let burst_made: Vec<u32> = (before..self.next).collect();
+                self.crush_groups.push((tag, remaining, burst_made));
+                tag
+            } else {
+                0
+            };
+            self.release_box_below_tagged(at, radius, size, below, remaining, crush_tag);
+            if canopy_pass {
                 // On Phone, the volume-capped trunk box crops horizontal width when tall (e.g. 35x312x35); queue
                 // a wide 64x96x64 pass at canopy height once the narrow pass has dropped the trunk (#930).
                 let cbot = if crown_bot < i32::MAX { (crown_bot - 12).max(at[1] + 40) } else { at[1] + 64 };
                 let mut y = cbot;
                 while y <= tree_top {
-                    self.release_box_below([at[0], y, at[2]], 0, [64, 96, 64], 8, remaining);
+                    self.release_box_below_tagged([at[0], y, at[2]], 0, [64, 96, 64], 8, remaining, crush_tag);
                     y += 80;
                 }
+                self.prune_crush_groups();
             }
             if is_tree {
                 self.ask_far(at, radius.max(4));

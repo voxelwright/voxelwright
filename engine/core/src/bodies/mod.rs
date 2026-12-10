@@ -1719,6 +1719,9 @@ pub struct Bodies {
     pub last_beam: crate::beams::BeamResult,
     /// Incremental time-sliced structural support jobs (`support.rs`, #166).
     pub support_jobs: Vec<crate::support::SupportJob>,
+    /// Shared fragment allowances & spared body IDs across multi-job tree crushes `(tag, remaining, made)` (#930).
+    next_crush_tag: u32,
+    crush_groups: Vec<(u32, usize, Vec<u32>)>,
     /// Active rain intensity in `0.0..=1.0` for extinguishing static and dynamic flames.
     pub rain_intensity: f32,
     /// Optional global sea-level plane Y in cells (`None` by default so dry-town tests are unaffected).
@@ -1805,6 +1808,7 @@ struct Found {
     keys: Vec<[i32; 3]>,
     next: usize,
     clamped_top: bool,
+    edits_gen_at: u64,
 }
 
 /// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
@@ -1896,6 +1900,8 @@ impl Bodies {
             beams: crate::beams::BeamSystem::new(),
             last_beam: crate::beams::BeamResult::default(),
             support_jobs: Vec::new(),
+            next_crush_tag: 1,
+            crush_groups: Vec::new(),
             rain_intensity: 0.0,
             sea_level: None,
             manifold_cache: crate::solver::ManifoldCache::new(),

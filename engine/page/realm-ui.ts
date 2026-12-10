@@ -134,8 +134,8 @@ export interface RealmPage extends RealmLookOptions {
   servers?(): void
   /** Light, Dark or San Francisco now (#524, modes.ts), where the realm has a real sky to follow. Without it the panel has no such row. */
   modes?: Omit<ModesPage, 'sky' | 'hour' | 'setHour'>
-  /** Opens the in-game feedback / bug reporter (#64, feedback.ts). */
-  report?(): void
+  /** Opens the in-game feedback / bug reporter (#64, feedback.ts). Returns `false` when loading fails. */
+  report?(): boolean | void | Promise<boolean | void>
   /** Opens the touch driving controls sheet (#140, drive-touch.ts): shown by touch only. */
   driveControls?(): void
   /** Unobtrusive PWA install action (pwa.ts): shown in Settings only when installable and not yet installed. */
@@ -2527,7 +2527,32 @@ export function realmControls(page: RealmPage) {
   root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.servers))
   root.querySelector('button.ai')?.addEventListener('click', () => closeAndRun(page.ai))
   root.querySelector('button.radio')?.addEventListener('click', () => closeAndRun(page.radio))
-  root.querySelectorAll<HTMLButtonElement>('button.report').forEach((btn) => btn.addEventListener('click', () => closeAndRun(page.report)))
+  const reportBtns = [...root.querySelectorAll<HTMLButtonElement>('button.report')]
+  let reportBusy = false
+  reportBtns.forEach((btn) => btn.addEventListener('click', () => {
+    if (reportBusy || !page.report) return
+    reportBusy = true
+    for (const b of reportBtns) b.disabled = true
+    showApplying(true, 'Opening bug reporter…')
+    Promise.resolve()
+      .then(() => page.report?.())
+      .then((ok) => {
+        if (ok === false) {
+          showApplying(true, 'Could not load the bug reporter — check your connection and try again.')
+          applyingFallbackTimer = setTimeout(() => showApplying(false), 5000)
+          return
+        }
+        showApplying(false)
+        if (coarse.matches || root.classList.contains('folds') || !panel.hidden) folded(true)
+      }, () => {
+        showApplying(true, 'Could not load the bug reporter — check your connection and try again.')
+        applyingFallbackTimer = setTimeout(() => showApplying(false), 5000)
+      })
+      .finally(() => {
+        reportBusy = false
+        for (const b of reportBtns) b.disabled = false
+      })
+  }))
   root.querySelector('button.controls')?.addEventListener('click', () => closeAndRun(page.driveControls))
   const installBtn = root.querySelector<HTMLButtonElement>('button.install')
   if (installBtn && page.install) {

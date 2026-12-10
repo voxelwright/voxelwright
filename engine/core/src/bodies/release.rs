@@ -506,6 +506,10 @@ impl Bodies {
 
     /// Synchronous support release used by `release()` (`bodies_release`).
     pub(super) fn release_box_below_sync(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, 0)
+    }
+
+    pub(super) fn release_box_below_sync_tagged(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize, crush_tag: u32) -> usize {
         // Phone tier: cap every support-analysis box by volume (<= 80*112*80 = 716_800 cells) so tall, narrow
         // tree boxes keep full height up to 36 m while mover SupportScratch never blows Wasm memory (#255, #930).
         let size = if self.tier == Tier::Phone {
@@ -560,7 +564,7 @@ impl Bodies {
         let t2 = std::time::Instant::now();
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, pieces.len()) }
-        let made = self.take(pieces, dust, Some((at, radius)), max_bodies);
+        let made = self.take_with_tag(pieces, dust, Some((at, radius)), max_bodies, crush_tag);
         #[cfg(test)]
         {
             let gms = (t1 - t0).as_secs_f64() * 1e3;
@@ -593,8 +597,8 @@ impl Bodies {
         let far_min = self
             .far
             .iter()
-            .filter(|f| f.blocks.is_some())
-            .map(|f| f.edit_gen)
+            .filter(|f| f.blocks.is_some() || f.found.is_some())
+            .map(|f| f.found.as_ref().map_or(f.edit_gen, |fd| fd.edits_gen_at))
             .min();
         let min_gen = match (support_min, far_min) {
             (Some(a), Some(b)) => a.min(b),
@@ -699,11 +703,13 @@ impl Bodies {
         let shove = job.shove();
         let max_bodies = job.max_bodies();
         let edits_gen_at = job.edits_gen_at();
+        let crush_tag = job.crush_tag();
         let jlow = job.low();
         let jsize = job.size();
         let jhi = [jlow[0] + jsize[0] as i32, jlow[1] + jsize[1] as i32, jlow[2] + jsize[2] as i32];
         let (pieces, dust) = job.finish_pieces();
         if pieces.is_empty() && dust.is_empty() {
+            self.prune_crush_groups();
             self.prune_ground_mutations();
             #[cfg(test)]
             tests::SF_PROF.with(|p| p.borrow_mut().jobs_done += 1);
@@ -774,8 +780,9 @@ impl Bodies {
         #[cfg(test)]
         let t_take = std::time::Instant::now();
         if !pieces.is_empty() || !dust.is_empty() {
-            self.take(pieces, dust, shove, max_bodies);
+            self.take_with_tag(pieces, dust, shove, max_bodies, crush_tag);
         }
+        self.prune_crush_groups();
         self.prune_ground_mutations();
         #[cfg(test)]
         {
@@ -822,9 +829,13 @@ impl Bodies {
     /// within the per-tier merged ceiling coalesce into one job; a hard queue cap (`4` phone, `8` desktop/tablet)
     /// bounds worst-case burst depth by finishing the front job.
     pub(super) fn release_box_below(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize) -> usize {
+        self.release_box_below_tagged(at, radius, size, below, max_bodies, 0)
+    }
+
+    pub(super) fn release_box_below_tagged(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize, crush_tag: u32) -> usize {
         #[cfg(test)]
         if tests::SYNC_RELEASE_FOR_BENCH.with(|c| c.get()) {
-            return self.release_box_below_sync(at, radius, size, below, max_bodies);
+            return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
         // Phone tier: keep total SupportJob volume <= 64*96*64 (393_216 cells, <= ~4 MB in-flight #255, #544),
         // shrinking horizontal width to preserve tall narrow tree heights up to 36 m (#930).
@@ -857,7 +868,7 @@ impl Bodies {
                 && low[2] < jh[2] && jl[2] < hi[2]
         });
         if vol <= 250_000 && !overlaps_queued {
-            return self.release_box_below_sync(at, radius, size, below, max_bodies);
+            return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
         self.wake_in_cells(low, hi, 2);
         let edits_gen_at = self.ground.edit_gen;
@@ -869,7 +880,7 @@ impl Bodies {
             [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32]
         };
         if self.support_jobs.iter_mut().any(|j| {
-            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged)
+            j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged, crush_tag)
         }) {
             return 0;
         }
@@ -885,8 +896,14 @@ impl Bodies {
             edits_gen_at,
         );
         job.set_phone(self.tier == Tier::Phone);
+        job.set_crush_tag(crush_tag);
         self.support_jobs.push(job);
         0
+    }
+
+    pub(super) fn prune_crush_groups(&mut self) {
+        let jobs = &self.support_jobs;
+        self.crush_groups.retain(|(tag, _, _)| jobs.iter().any(|j| j.crush_tag() == *tag));
     }
 
     /// Maximum active bodies allowed simultaneously (single owner: `BUDGET.maxBodies` via `world_budget`, #255).
@@ -938,6 +955,10 @@ impl Bodies {
 
     /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
     pub(super) fn take(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize) -> usize {
+        self.take_with_tag(pieces, dust, thrown, max_bodies, 0)
+    }
+
+    pub(super) fn take_with_tag(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize, crush_tag: u32) -> usize {
         if let Some(p) = pieces.first() {
             self.aim(p.low);
         }
@@ -965,6 +986,13 @@ impl Bodies {
             loose.sort_unstable_by_key(|&(c, _)| (c[1], c[2], c[0]));
             self.heap(&loose);
         }
+        let max_bodies = if crush_tag != 0
+            && let Some((_, rem, _)) = self.crush_groups.iter().find(|(t, _, _)| *t == crush_tag)
+        {
+            max_bodies.min(*rem)
+        } else {
+            max_bodies
+        };
         let body_cap = self.body_limit();
         let small_cap = self.debris_small_limit();
         // When loose pieces would exceed remaining body slots, prioritize the largest structural slabs so giant
@@ -976,9 +1004,15 @@ impl Bodies {
         let mut debris = self.list.iter().filter(|b| b.live.is_none() && !b.asleep).count();
         let retire_on_cap = self.tier == Tier::Phone;
         let focus = thrown.map(|(at, _)| at).or_else(|| pieces.first().map(|p| p.low));
-        // Every body made in this call is spared: past the cap, the largest made a moment ago was retired for a smaller
-        // one, and told as born and gone in one answer (#332). What does not fit comes down as dust, the smallest last.
-        let mut made_here: Vec<u32> = Vec::new();
+        // Every body made in this call (or in the same multi-job tree crush) is spared: past the cap, the largest
+        // older debris is retired instead so a canopy job never retires the trunk its own crush spawned (#332, #930).
+        let mut made_here: Vec<u32> = if crush_tag != 0
+            && let Some((_, _, prior)) = self.crush_groups.iter().find(|(t, _, _)| *t == crush_tag)
+        {
+            prior.clone()
+        } else {
+            Vec::new()
+        };
         for p in pieces {
             if made >= max_bodies || (p.cells < SMALL && debris >= small_cap) {
                 let mid = [((p.low[0] + p.high[0]) as f32 * 0.5).to_bits(), ((p.low[1] + p.high[1]) as f32 * 0.5).to_bits(), ((p.low[2] + p.high[2]) as f32 * 0.5).to_bits()];
@@ -1031,6 +1065,12 @@ impl Bodies {
             }
             self.born(&body);
             made_here.push(body.id);
+            if crush_tag != 0
+                && let Some((_, rem, prior)) = self.crush_groups.iter_mut().find(|(t, _, _)| *t == crush_tag)
+            {
+                *rem = rem.saturating_sub(1);
+                prior.push(body.id);
+            }
             self.list.push(body);
             self.broadphase_stale = true;
         }
