@@ -12,6 +12,7 @@ import { BVH_TLAS_NODE_BYTES, BVH_INSTANCE_BYTES, BVH_PARAMS_BYTES, VOXEL_BVH_WG
 import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster.ts'
 import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
 import { CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
+import { LIVING_DAMAGE_LANES, LIVING_DAMAGE_WORDS } from '../page/vehicle-damage.ts'
 import { HERO_SHADER } from '../page/hero-mesh.ts'
 
 const here = new URL('..', import.meta.url).pathname
@@ -96,6 +97,12 @@ eq('CrashRig hood lane (rig[16])', rig.offsets.hood, 16 * 16)
 eq('CrashRig seam lane (rig[18])', rig.offsets.seam, 18 * 16)
 eq('CrashRig fender feather lane (rig[19])', rig.offsets.fender, 19 * 16)
 eq('CrashRig half extent lane (rig[20])', rig.offsets.half, 20 * 16)
+
+// ── The durable vehicle damage snapshot (#1151): core living_damage_get/set against vehicle-damage.ts ──
+const dmg = S('LivingDamage')
+eq('LivingDamage words vs LIVING_DAMAGE_WORDS', dmg.floats, LIVING_DAMAGE_WORDS)
+eq('LivingDamage size vs LIVING_DAMAGE_WORDS * 4', dmg.size, LIVING_DAMAGE_WORDS * 4)
+for (const [field, lane] of Object.entries(LIVING_DAMAGE_LANES)) eq(`LivingDamage.${field} offset vs LIVING_DAMAGE_LANES`, dmg.offsets[snake(field)], lane * 4)
 
 // ── The GPU structs: Rust mirror, TypeScript constant and WGSL text must all agree ──
 const gpu = [

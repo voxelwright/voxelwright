@@ -35,6 +35,8 @@ A thing lives once its record's `controls` has a motor. The motor is numbers, so
 | `eye` | Where the driver's eye is when it looks from the seat |
 | `bare` | Where riders sit and the eye is when it is drawn as its own cells, cut, if its look is taller than its body (the hand-written car's are 3 cells lower) |
 | `fine` | Its look in finer cells (below) |
+| `hero`, `husk`, `powertrain` | Portable same-origin HMS1 mesh descriptor, HSK1 pack reference, and powertrain class (`combustion`, `electric`, `scooter`) preserved across shared/replayed spawns (`engine/page/vehicle-damage.ts`) |
+| `damage` | Written by the world: compact durable vehicle damage revision (`rev`, pose-independent `impacts`, `partMask`, `wheel_health`, `charred`, `glassCrack`, coarse `planes`, structural `cuts`, and physical `wear`/`detached_panels`/`hull_crush`) so snapshot restore and slow/late recovery match live play (#1151) |
 | `rest`, `driven` | Written by the world: where it last slept, and whether anyone has got on or driven it |
 
 **A look in finer cells.** The body that moves is 10 cm cells. Every drivable car and kart wears a fine look (2.5 cm or finer, riding on the body in up to eight parts of 4 or 8 cells to one of the body's), and the body's own cells are not drawn; generated streets hold no plain stand-in cars made of world cells. In a shared world the record holds no cells: each part's cells go first to `POST /world/fine`, which keeps them by their sha256, and the record names them under `controls.fine[].kept`. Every page fetches `GET /world/fine/<kept>` once.
@@ -47,7 +49,7 @@ What a look may be is one rule, `lookWithin` in `engine/page/living.ts`, for a k
 | Cells in all the parts' boxes | 12,000,000 | The same, for a whole look |
 | Exposed faces across the parts | 1,000,000 | What a page makes, holds on the GPU and sorts, and what the record's bytes follow. The Polygon wears about 420,000 |
 
-Filled cells are not counted: most of a solid look's cells are inside it and cost nothing (87 % of the Polygon's cabin was), and counting them rewarded hollowing, which doubles the faces. A kept car's cabin is cut to the box of its own cells and its floor is 3 cm deep (`cropToFilled` and `FLOOR_DEPTH` in `engine/sf/cabin.mjs`). A thing cut by a saber or the Cleave lives on without its look (#332): the core tells it as carved on each of its births, and every page, one that joins later too, draws its own cut cells, wears no look, keeps no dents and offers no Repair for it.
+Filled cells are not counted: most of a solid look's cells are inside it and cost nothing (87 % of the Polygon's cabin was), and counting them rewarded hollowing, which doubles the faces. A kept car's cabin is cut to the box of its own cells and its floor is 3 cm deep (`cropToFilled` and `FLOOR_DEPTH` in `engine/sf/cabin.mjs`). A thing cut by a saber or the Cleave lives on with its clipped fine/hero look (#332, #584, #1151): the core emits `BORN` (`carved = true`) plus `SKIN_CLIP`, the world records the cut and any detached panels in `controls.damage`, and every page—including slow or late-joining clients—clips the vehicle's look and HMS1 `partMask`/`planes` to match rather than falling back to unskinned coarse cells (only vehicles with no fine/hero skin draw their own cut coarse cells).
 
 There are five ways a thing comes alive:
 

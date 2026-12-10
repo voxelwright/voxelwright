@@ -24,6 +24,11 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub mod carve;
 mod hull;
 mod living;
+pub use living::{
+    LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
+    LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH, LIVING_DAMAGE_WEAR,
+    LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
+};
 mod pilot;
 mod sleep;
 #[cfg(test)]

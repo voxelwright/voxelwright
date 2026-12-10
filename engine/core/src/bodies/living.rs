@@ -1964,6 +1964,26 @@ const CRUSH_FROM: f32 = 35.0;
 const BELLY_CRUSH_FROM: f32 = 120.0;
 pub const STRUCK_MOST: usize = 8;
 
+/// Words in the packed vehicle physical damage snapshot (`living_damage_get` / `living_damage_set`, #1151).
+/// Layout (21 u32 words; f32 fields stored via `to_bits`/`from_bits`):
+/// - `[0]`: `wear` (f32 in `0..1`)
+/// - `[1]`: `flags` (bit 0 = wrecked, bit 1 = carved, bit 2 = hurt)
+/// - `[2]`: `detached_wheels` (u8 bitmask)
+/// - `[3]`: `carved_wheels` (u8 bitmask)
+/// - `[4]`: `detached_panels` (u8 bitmask, bits 0..5)
+/// - `[5..9]`: `wheel_health[0..4]` (4 x f32 in `0..1`)
+/// - `[9..15]`: `panel_health[0..6]` (6 x f32 in `0..1`)
+/// - `[15..21]`: `hull_crush[0..6]` (6 x f32 >= 0: loX, loY, loZ, hiX, hiY, hiZ)
+pub const LIVING_DAMAGE_WORDS: usize = 21;
+pub const LIVING_DAMAGE_WEAR: usize = 0;
+pub const LIVING_DAMAGE_FLAGS: usize = 1;
+pub const LIVING_DAMAGE_DETACHED_WHEELS: usize = 2;
+pub const LIVING_DAMAGE_CARVED_WHEELS: usize = 3;
+pub const LIVING_DAMAGE_DETACHED_PANELS: usize = 4;
+pub const LIVING_DAMAGE_WHEEL_HEALTH: usize = 5;
+pub const LIVING_DAMAGE_PANEL_HEALTH: usize = 9;
+pub const LIVING_DAMAGE_HULL_CRUSH: usize = 15;
+
 impl Body {
     /// The kind of the body's own cell at one of its points (`r` from its middle of mass, as it is turned): a point
     /// is a corner, so it is whichever of the eight cells round it there is.
@@ -2663,6 +2683,108 @@ impl Bodies {
     pub fn keep(&mut self, id: u32, on: bool) -> bool {
         let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else { return false };
         b.live.as_mut().unwrap().keep = on;
+        true
+    }
+
+    /// Reads a rolling vehicle's authoritative physical damage snapshot as `LIVING_DAMAGE_WORDS` packed u32 words (#1151).
+    pub fn damage_snapshot(&self, id: u32) -> Option<[u32; LIVING_DAMAGE_WORDS]> {
+        let b = self.list.iter().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))?;
+        let live = b.live.as_ref()?;
+        let mut out = [0u32; LIVING_DAMAGE_WORDS];
+        out[LIVING_DAMAGE_WEAR] = b.wear.clamp(0.0, 1.0).to_bits();
+        out[LIVING_DAMAGE_FLAGS] = (live.wrecked as u32) | ((live.carved as u32) << 1) | ((live.hurt as u32) << 2);
+        out[LIVING_DAMAGE_DETACHED_WHEELS] = live.detached_wheels as u32;
+        out[LIVING_DAMAGE_CARVED_WHEELS] = live.carved_wheels as u32;
+        out[LIVING_DAMAGE_DETACHED_PANELS] = live.detached_panels as u32;
+        for i in 0..4 {
+            out[LIVING_DAMAGE_WHEEL_HEALTH + i] = live.wheel_health[i].clamp(0.0, 1.0).to_bits();
+        }
+        for i in 0..6 {
+            out[LIVING_DAMAGE_PANEL_HEALTH + i] = live.panel_health[i].clamp(0.0, 1.0).to_bits();
+        }
+        let crush = live.hull.as_ref().map_or([0.0; 6], |h| h.crush_depths());
+        for i in 0..6 {
+            out[LIVING_DAMAGE_HULL_CRUSH + i] = crush[i].max(0.0).to_bits();
+        }
+        Some(out)
+    }
+
+    /// Restores a rolling vehicle's authoritative physical damage snapshot from `LIVING_DAMAGE_WORDS` packed u32 words (#1151).
+    /// Rejects malformed or non-finite inputs without mutating the vehicle.
+    pub fn restore_damage(&mut self, id: u32, words: &[u32]) -> bool {
+        if words.len() != LIVING_DAMAGE_WORDS {
+            return false;
+        }
+        let wear = f32::from_bits(words[LIVING_DAMAGE_WEAR]);
+        let mut wheel_health = [1.0f32; 4];
+        for i in 0..4 {
+            wheel_health[i] = f32::from_bits(words[LIVING_DAMAGE_WHEEL_HEALTH + i]);
+        }
+        let mut panel_health = [1.0f32; 6];
+        for i in 0..6 {
+            panel_health[i] = f32::from_bits(words[LIVING_DAMAGE_PANEL_HEALTH + i]);
+        }
+        let mut hull_crush = [0.0f32; 6];
+        for i in 0..6 {
+            hull_crush[i] = f32::from_bits(words[LIVING_DAMAGE_HULL_CRUSH + i]);
+        }
+        if !wear.is_finite()
+            || wheel_health.iter().any(|v| !v.is_finite())
+            || panel_health.iter().any(|v| !v.is_finite())
+            || hull_crush.iter().any(|v| !v.is_finite())
+        {
+            return false;
+        }
+        let Some(at) = self.list.iter().position(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        let flags = words[LIVING_DAMAGE_FLAGS];
+        let detached_wheels = (words[LIVING_DAMAGE_DETACHED_WHEELS] & 0xff) as u8;
+        let carved_wheels = (words[LIVING_DAMAGE_CARVED_WHEELS] & 0xff) as u8;
+        let detached_panels = (words[LIVING_DAMAGE_DETACHED_PANELS] & 0x3f) as u8;
+
+        let b = &mut self.list[at];
+        b.wear = wear.clamp(0.0, 1.0);
+        {
+            let live = b.live.as_mut().unwrap();
+            live.wrecked = (flags & 1) != 0;
+            live.carved |= (flags & 2) != 0;
+            live.hurt = (flags & 4) != 0;
+            live.carved_wheels |= carved_wheels;
+            live.detached_wheels = detached_wheels | live.carved_wheels;
+            live.detached_panels = detached_panels;
+            for i in 0..4 {
+                if (live.detached_wheels & (1u8 << i)) != 0 {
+                    live.wheel_health[i] = 0.0;
+                } else {
+                    live.wheel_health[i] = wheel_health[i].clamp(0.0, 1.0);
+                    if live.wheel_health[i] <= 0.0 {
+                        live.detached_wheels |= 1u8 << i;
+                    }
+                }
+                if (live.detached_wheels & (1u8 << i)) != 0 && i < live.feet.len() {
+                    live.feet[i].pressed = 0.0;
+                    live.feet[i].road = f32::NAN;
+                    live.feet[i].rise = 0.0;
+                }
+            }
+            for i in 0..6 {
+                if (live.detached_panels & (1u8 << i)) != 0 {
+                    live.panel_health[i] = 0.0;
+                } else {
+                    live.panel_health[i] = panel_health[i].clamp(0.0, 1.0);
+                    if live.panel_health[i] <= 0.0 {
+                        live.detached_panels |= 1u8 << i;
+                    }
+                }
+            }
+            if let Some(hull) = &mut live.hull {
+                hull.restore_crush(hull_crush);
+            }
+        }
+        super::carve::reweigh(b);
+        fit_points_to_hull(b);
+        b.rouse();
         true
     }
 
@@ -8483,6 +8605,86 @@ mod handling_307_tests {
                 the(&bodies, id).live.as_ref().unwrap().impact_cool >= 0.30,
                 "heavy kick must arm impact_cool"
             );
+        }
+    }
+
+    #[test]
+    fn damage_snapshot_and_restore_round_trips_hull_wheels_panels_and_cuts() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 0.5, id, [0.0; 3]);
+
+        // Inflict physical hull crush, wheel damage, panel detachment, and wear.
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.wear = 0.62;
+            let live = b.live.as_mut().unwrap();
+            live.wheel_health = [1.0, 0.45, 0.0, 0.8];
+            live.detached_wheels = 1 << 2;
+            live.panel_health = [0.0, 1.0, 0.3, 1.0, 1.0, 0.7];
+            live.detached_panels = 1 << 0;
+            live.hull.as_mut().unwrap().crush_local([1.0, 0.0, 0.0], 3.2);
+            fit_points_to_hull(b);
+        }
+        // Also apply a plane cut on the front nose and capture its SKIN_CLIP params.
+        let nose = {
+            let b = the(&bodies, id);
+            bodies.origin.told(add(b.pos, turn(b.rot, [14.0, 0.0, 0.0])))
+        };
+        bodies.out.clear();
+        assert!(bodies.carve_plane(id, nose, [1.0, 0.0, 0.0], 2.0) > 0);
+        let clip_params = {
+            let mut found = None;
+            let mut i = 0;
+            while i + 2 <= bodies.out.len() {
+                let tag = bodies.out[i];
+                let n = bodies.out[i + 1] as usize;
+                let at = i + 2;
+                if tag == SKIN_CLIP && n >= 17 && bodies.out[at] == id && bodies.out[at + 1] == id && bodies.out[at + 8] == SKIN_CUT_PLANE {
+                    let mut p = [0.0f32; 8];
+                    for k in 0..8 {
+                        p[k] = f32::from_bits(bodies.out[at + 9 + k]);
+                    }
+                    found = Some(p);
+                }
+                i = at + n;
+            }
+            found.expect("carve_plane must emit self SKIN_CLIP")
+        };
+        let orig_count = the(&bodies, id).count;
+        let orig_bounds = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+        let snap = bodies.damage_snapshot(id).expect("damage_snapshot must succeed");
+
+        // Spawn a fresh car in a brand-new Bodies world, replay the cut and restore damage.
+        let mut restored = Bodies::new();
+        let r_low = level(&mut restored);
+        let r_id = car(&mut restored, r_low);
+        let before_bodies = restored.list.len();
+        restored.out.clear();
+        assert!(restored.restore_cut(r_id, SKIN_CUT_PLANE, clip_params) > 0);
+        assert_eq!(restored.list.len(), before_bodies, "restore_cut must not spawn duplicate debris bodies");
+        assert!(restored.restore_damage(r_id, &snap));
+
+        // Reject malformed inputs (wrong length or NaN) without mutating state.
+        assert!(!restored.restore_damage(r_id, &snap[..10]));
+        let mut bad = snap;
+        bad[LIVING_DAMAGE_WEAR] = f32::NAN.to_bits();
+        assert!(!restored.restore_damage(r_id, &bad));
+
+        let rb = the(&restored, r_id);
+        let rl = rb.live.as_ref().unwrap();
+        assert_eq!(rb.count, orig_count, "restored carved cell count matches");
+        assert!((rb.wear - 0.62).abs() < 1e-5);
+        assert_eq!(rl.detached_wheels, 1 << 2);
+        assert_eq!(rl.detached_panels, 1 << 0);
+        assert!((rl.wheel_health[1] - 0.45).abs() < 1e-5);
+        assert_eq!(rl.wheel_health[2], 0.0);
+        assert!((rl.panel_health[2] - 0.3).abs() < 1e-5);
+        let r_bounds = rl.hull_bounds().unwrap();
+        for a in 0..3 {
+            assert!((r_bounds.0[a] - orig_bounds.0[a]).abs() < 1e-4, "hull lo[{a}] matches");
+            assert!((r_bounds.1[a] - orig_bounds.1[a]).abs() < 1e-4, "hull hi[{a}] matches");
         }
     }
 }

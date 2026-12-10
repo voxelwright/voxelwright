@@ -2068,6 +2068,60 @@ pub extern "C" fn living_wear(id: u32, wear: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_wear(id, wear) as u32)
 }
 
+thread_local! {
+    static LIVING_DAMAGE_OUT: RefCell<[u32; bodies::LIVING_DAMAGE_WORDS]> =
+        const { RefCell::new([0u32; bodies::LIVING_DAMAGE_WORDS]) };
+}
+
+/// Reads a rolling vehicle's physical damage snapshot (`LIVING_DAMAGE_WORDS` u32 words) into `living_damage_ptr()`.
+/// Returns `LIVING_DAMAGE_WORDS` if found, 0 otherwise (#1151).
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_get(id: u32) -> u32 {
+    let Some(words) = INSTANCE.with_borrow_mut(|i| moving(i).damage_snapshot(id)) else {
+        return 0;
+    };
+    LIVING_DAMAGE_OUT.with_borrow_mut(|out| *out = words);
+    bodies::LIVING_DAMAGE_WORDS as u32
+}
+
+/// Pointer to the `LIVING_DAMAGE_WORDS` u32 words written by the last `living_damage_get`.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_ptr() -> *const u32 {
+    LIVING_DAMAGE_OUT.with_borrow(|out| out.as_ptr())
+}
+
+/// Restores a rolling vehicle's physical damage snapshot from `count` u32 words written into `edits_room` (#1151).
+/// Returns 1 on success, 0 if invalid or not a rolling vehicle.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_set(id: u32, count: usize) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let words: Vec<u32> = i.edits.iter().take(count).map(|&w| w as u32).collect();
+        reclaim_edits_scratch(&mut i.edits);
+        (words.len() == count && moving(i).restore_damage(id, &words)) as u32
+    })
+}
+
+/// Replays a durable structural cut (`cut_kind` 1=sphere, 2=plane, 3=capsule) on a rolling vehicle using 8 f32
+/// parameters written into `edits_room` in `orig_born` local coarse coordinates, without spawning duplicate debris (#1151).
+/// Returns how many words were emitted into `bodies_words` (`BORN` + `SKIN_CLIP`), or 0 if nothing was cut.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_restore_cut(id: u32, cut_kind: u32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.edits.len() < 8 {
+            reclaim_edits_scratch(&mut i.edits);
+            return 0;
+        }
+        let mut params = [0.0f32; 8];
+        for (slot, &w) in params.iter_mut().zip(i.edits.iter().take(8)) {
+            *slot = f32::from_bits(w as u32);
+        }
+        reclaim_edits_scratch(&mut i.edits);
+        let b = begin_out(i);
+        b.restore_cut(id, cut_kind, params);
+        b.out.len()
+    })
+}
+
 /// A living thing lives no more: it is a loose body, and cells again where it comes to lie. Returns 1 if there was one.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_end(id: u32) -> u32 {
