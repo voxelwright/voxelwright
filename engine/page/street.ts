@@ -3205,6 +3205,12 @@ export function street(o: {
               movedSpeed = Math.hypot(st!.vx, st!.vz)
             }
           } else {
+            const prop = o.pushOutProps?.(x, y, z, PED_RVO_RADIUS, propPush)
+            if (prop) {
+              x += prop[0]
+              z += prop[2]
+              y = feetAt(x, z)
+            }
             st!.x = x; st!.z = z; st!.y = y
           }
         }

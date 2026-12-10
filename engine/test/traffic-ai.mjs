@@ -260,6 +260,7 @@ async function runHeadlessStreet(opts, fn) {
       clock: () => clockSec,
       shocks,
       bodies: () => bodies,
+      pushOutProps: opts.pushOutProps,
       feet: () => null,
       pieces: noopPieces,
       alive: opts.alive ?? noopAlive,
@@ -588,6 +589,25 @@ console.log('6. Pedestrian-vehicle coupling (crosswalk yield, rain, & near-miss 
   // Walk format in sf-walks.mjs: [a, b, kind=0 (pavement), busy=180, signal=0, x0, z0, x1, z1]
   // Eastbound lane 0 runs at z=16.5 (car halfW=9 -> outer edge z=25.5); sidewalk runs right beside kerb at z=32.
   const walkSeg = [10, 11, 0, 180, 0, 100, 32, 550, 32]
+  await runHeadlessStreet({
+    square: buildTestSquare({ walk: [walkSeg] }),
+    eye: [280, 60, 500], // Ring 2, using the non-Wasm crowd fallback.
+    pushOutProps: (_x, _y, z, _radius, out) => {
+      if (z >= 40) return null
+      out[0] = 0; out[1] = 0; out[2] = 40 - z
+      return out
+    },
+  }, async ({ st, view, step, getClock }) => {
+    let seen = 0, overlaps = 0
+    for (let tick = 0; tick < 50; tick++) {
+      step(0.05)
+      const folk = st.folk(view, getClock())
+      seen += folk.length
+      overlaps += folk.filter(p => p.at[2] < 40).length
+    }
+    check(seen > 0 && overlaps === 0, `fallback pedestrians stay clear of storefront props (${overlaps} overlaps in ${seen} samples)`)
+  })
+
   await runHeadlessStreet({
     square: buildTestSquare({ r2Lanes: 2, walk: [walkSeg] }),
     bodies: [[280, 41, 31]],

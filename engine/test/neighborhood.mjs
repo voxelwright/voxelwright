@@ -229,7 +229,8 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
   const yaw = Math.PI / 5
   const nx = Math.sin(yaw), nz = Math.cos(yaw)
   const shop = { n: 'Market', c: 'grocery', x: 51600, z: 66400, nx, nz, w: 10, sw: 3, h: 8, p: 'grocery', s: 0, bl: 0 }
-  const ground = 180
+  let ground = 180
+  const shocks = []
   let blocked = 'none'
   let crate = null
   const neighborhood = await createNeighborhood({
@@ -241,7 +242,7 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
     } },
     land: { ground_at: () => ground, top_at: () => 7, world_kind: () => 0 },
     keepClear: (x, z) => blocked === 'both' || (blocked === 'right' && (x - shop.x) * nz - (z - shop.z) * nx > 0),
-    hour: () => 12, shocks: [],
+    hour: () => 12, shocks,
     loadPayload: async () => ({ shops: [shop], plazas: [] }),
   })
   const frameAt = (x, z) => neighborhood.frame({ eye: [x * 10, ground + 17, z * 10] })
@@ -269,6 +270,13 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
   assert.equal(contact(0, 5), null, 'streaming away clears the collision footprint')
   frameAt(shop.x, shop.z)
   assert.equal(contact(0, 5), scratch, 'returning to the shop restores collision')
+  ground += 20
+  shocks.push({})
+  frameAt(shop.x, shop.z)
+  assert.equal(crate?.pos[1], ground, 'a terrain change reseats the display')
+  assert.equal(contact(0, 5), null, 'rebuilding removes collision at the old level')
+  assert.equal(contact(0, 5, ground + 1), scratch, 'rebuilding registers collision at the new level')
+  ground = cy
   neighborhood.reset()
   assert.equal(crate, null, 'reset removes the rendered display')
   assert.equal(contact(0, 5), null, 'reset clears the collision footprint')
