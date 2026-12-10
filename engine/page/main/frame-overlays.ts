@@ -1603,7 +1603,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.heightBase = 0
           froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + (450 - 70 * fogLowDay) * fogLow
-          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + (160 + 40 * fogLowDay) * fogLow
+          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + (160 + 320 * fogLowDay) * fogLow
           froxelUpdateParamsScratch.noiseAmount = wNoise
           froxelUpdateParamsScratch.extinctionScale = 1.0
           froxelUpdateParamsScratch.sunDir = march.sun.s

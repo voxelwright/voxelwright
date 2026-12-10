@@ -459,15 +459,15 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         ) * 1.15;
         let rx = (p0.x + warp.x) * 0.76 + (p0.z + warp.y) * 0.65;
         let rz = -(p0.x + warp.x) * 0.65 + (p0.z + warp.y) * 0.76;
-        let qb = vec3f(rx * 1.65, p0.y * 0.14, rz * 0.85);
+        let qb = vec3f(rx * 1.45, p0.y * 0.14, rz * 0.90) + vec3f(0.45, 0.0, 0.25);
         let nb = valueNoise3(qb) * 0.56
           + valueNoise3(qb * 2.2 + vec3f(7.1, 3.3, 1.9)) * 0.28
           + valueNoise3(qb * 4.5 + vec3f(13.7, 5.1, 9.3)) * 0.16;
-        let ragged = nb + (wisp - 0.5) * 0.30;
-        let mask = smoothstep(0.60, 0.84, ragged);
+        let ragged = nb + (wisp - 0.5) * 0.34;
+        let mask = smoothstep(0.56, 0.80, ragged);
         bankMod = mix(1.0, mask, breakup);
         // Uneven billowing crests: thin edges hug the water while dense bank cores swell organically upward.
-        topMod = mix(topMod, 180.0 + pow(mask, 1.15) * 920.0 + (wisp - 0.5) * 280.0, breakup);
+        topMod = mix(topMod, 140.0 + pow(mask, 1.05) * 1020.0 + (wisp - 0.5) * 320.0, breakup);
       }
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);

@@ -2296,7 +2296,16 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (isWater) {
           let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
             + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
-          n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
+          var waterPerturb = vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0);
+          // Style C (#1160): broad horizontal bay ripples stay legible at 200-1500 m instead of averaging to a flat mirror.
+          // Frequencies 1/64 and 4/64 are exact integer multiples per 64-cell anchor hop so ripples never jump on camera motion.
+          if (shadeExtra.skyReflect.x > 0.0) {
+            let swA = noise2(vec2f(p.x * 0.015625, p.z * 0.0625) + vec2f(g.time * 0.08, g.time * 0.22)) - 0.5;
+            let swB = noise2(vec2f(p.x * 0.03125 + 17.3, p.z * 0.125 + 9.1) - vec2f(g.time * 0.12, g.time * 0.16)) - 0.5;
+            let farBand = smoothstep(800.0, 2600.0, hit.t) * (1.0 - smoothstep(10000.0, 24000.0, hit.t));
+            waterPerturb += vec3f(swA * 0.05, 0.0, (swA * 0.65 + swB * 0.35) * 0.14) * farBand;
+          }
+          n = normalize(n + waterPerturb);
           effRough = 0.06;
         }
         let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
