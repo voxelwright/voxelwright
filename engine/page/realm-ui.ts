@@ -1428,6 +1428,8 @@ html:is([data-hud="quiet"], [data-hud="wheel"]).away #realm .lobbies { opacity: 
 html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act, .held, .tools, .cues) * { visibility: hidden !important; }
 #realm .thumbs { display: none; }
 #realm .fold { display: none; --vx: 3px; min-inline-size: 44px; min-block-size: 44px; }
+/* The 16:9 HUD switch does something only on a desk with a screen wider than 16:9, and shows only there. */
+@media (pointer: coarse), (max-aspect-ratio: 16/9) { html .acc-frame-row { display: none !important; } }
 #realm.folds .fold { display: block; position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); z-index: 3; }
 @media (pointer: coarse) {
   #realm .lobbies { top: calc(env(safe-area-inset-top, 0px) + 20px); left: calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 98px); --vx: 3px; --vx-key-size: var(--vx-key-small); min-inline-size: 64px; }
@@ -1759,6 +1761,11 @@ export function realmControls(page: RealmPage) {
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Switch click SFX</strong><small>Tactile mechanical click on key presses</small></span>
                   <input type="checkbox" role="switch" class="acc-sfx"${uiAccess.clickSfx ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
+                <label class="vx-toggle acc-frame-row">
+                  <span class="esc-toggle-copy"><strong>16:9 HUD</strong><small>On a wider screen, keep the map and keys near the middle</small></span>
+                  <input type="checkbox" role="switch" class="acc-frame"${uiAccess.frame16x9 ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
               </div>
@@ -2374,6 +2381,7 @@ export function realmControls(page: RealmPage) {
   const accMotion = $<HTMLInputElement>('input.acc-motion')
   const accSolid = $<HTMLInputElement>('input.acc-solid')
   const accSfx = $<HTMLInputElement>('input.acc-sfx')
+  const accFrame = $<HTMLInputElement>('input.acc-frame')
   syncSliderVisual(scaleIn)
 
   const syncKitSound = (a: AudioPrefs = audioApi.get()) => {
@@ -2425,6 +2433,7 @@ export function realmControls(page: RealmPage) {
   accMotion.addEventListener('change', () => updateAccess({ reducedMotion: accMotion.checked }))
   accSolid.addEventListener('change', () => updateAccess({ reducedTransparency: accSolid.checked }))
   accSfx.addEventListener('change', () => updateAccess({ clickSfx: accSfx.checked }))
+  accFrame.addEventListener('change', () => updateAccess({ frame16x9: accFrame.checked }))
 
   // ── Hold-to-confirm Reset world (linear clip-path 850ms, 200ms cancel snap-back, Space/Enter keyboard hold) ──
   const bindHoldReset = (btn: HTMLButtonElement) => {
