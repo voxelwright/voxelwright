@@ -137,6 +137,8 @@ export interface Mode {
   readonly keepHeld?: boolean
   /** Stops what is under it: keys and clicks go no further down, and the modes below are not live. */
   readonly solid?: boolean
+  /** Suppress continuous movement while the mode is present, including held analog controls. */
+  readonly neutralMovement?: boolean
   /** Keys are letters here: none is held, and the pointer is let go as it starts. */
   readonly text?: boolean
   /** Every key is this mode's while it is on top, those that mean the same everywhere too (#247: an instrument's keys are notes, and Q is one). */
@@ -200,6 +202,7 @@ export interface Input {
   stickSide: 'left' | 'right' | null
   /** Full analog driving axes from a connected gamepad, or null when no gamepad is active. */
   readonly driveAxes?: DriveAxes | null
+  readonly movementBlocked?: boolean
   /** Polls connected gamepads once per frame (zero overhead when no gamepad is connected). */
   poll?(dt: number): void
   /** The device used last (#382): prompts read it, and say the pad's buttons to a pad. Also on `<html data-input>`. */
@@ -453,6 +456,7 @@ export function input(
   let right = 0, up = 0
   const touch = { move: null as null | { id: number; x: number; y: number; dx: number; dy: number }, turn: null as null | { id: number; x: number; y: number } }
   const stick: [number, number] = [0, 0]
+  let movementLocks = 0
   let stickSide: 'left' | 'right' | null = 'left'
   const resetForMode = (mode: Mode) => {
     if (!mode.keepHeld) down.clear()
@@ -755,10 +759,13 @@ export function input(
   canvas.addEventListener('lostpointercapture', lift)
 
   return {
-    held: (code) => down.has(code) || (!top()?.text && pad.held(code)),
+    held: (code) => !movementLocks && (down.has(code) || (!top()?.text && pad.held(code))),
     turn() { const t: [number, number] = [right, up]; right = 0; up = 0; return t },
     get stick() {
-      if (touch.move) {
+      if (movementLocks) {
+        stick[0] = 0
+        stick[1] = 0
+      } else if (touch.move) {
         const [sx, sy] = radialDeadzone(touch.move.dx, touch.move.dy, TOUCH_DEADZONE)
         stick[0] = sx
         stick[1] = sy
@@ -771,7 +778,8 @@ export function input(
       }
       return stick
     },
-    get driveAxes() { return pad.driveAxes },
+    get driveAxes() { return movementLocks ? null : pad.driveAxes },
+    get movementBlocked() { return movementLocks > 0 },
     poll(dt: number) {
       const [gr, gu] = pad.poll(dt)
       turned(gr, gu)
@@ -788,12 +796,14 @@ export function input(
       const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
       if (termAt >= 0) stack.splice(termAt, 0, mode)
       else stack.push(mode)
+      if (mode.neutralMovement) movementLocks++
       resetForMode(mode)
       if (mode.text) { document.exitPointerLock?.(); pad.stopRumble() }
       return () => {
         const at = stack.indexOf(mode)
         if (at < 0) return
         stack.splice(at, 1)
+        if (mode.neutralMovement) movementLocks--
         if (pressedBy === mode) pressedBy = null
         resetForMode(mode)
       }

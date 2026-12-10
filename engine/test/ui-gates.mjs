@@ -216,6 +216,7 @@ check('Unstuck preserves saved bindings and falls back to an unused key', () => 
   const store = createActions(storage)
   assert.equal(store.codeOf('vehicle'), 'Backslash')
   assert.equal(store.codeOf('unstuck'), 'BracketRight')
+  assert.equal(store.rebind('unstuck', 'BracketLeft').ok, false)
   assert.deepEqual(JSON.parse(storage.getItem(KEYBINDS_PREF)), original)
   store.registerDynamic({ id: 'another-offer', label: 'Another offer', defaultCode: 'BracketRight' })
   assert.equal(store.codeOf('unstuck'), 'Quote')

@@ -264,9 +264,10 @@ export type PoliceEvent =
   | { type: 'vehicle_swapped_unseen' }
   | { type: 'fixer_dialing' }
   | { type: 'cleared'; reason: ClearReason }
-  | { type: 'busted_release' }
-  | { type: 'wasted_respawn' }
+  | { type: 'busted_release' | 'wasted_respawn'; from: OutcomeOrigin }
   | { type: 'radio_chatter'; at: readonly [number, number, number] }
+
+export type OutcomeOrigin = Pick<PlayerContext, 'x' | 'z'>
 
 /** A live police cruiser currently driving on the street (ambient patrol or spawned reinforcement). */
 export interface StreetPoliceCar {
@@ -393,6 +394,7 @@ export class PoliceSystem {
   private cooldownTimer = 0
   private bustTimer = 0
   private outcomeTimer = 0
+  private outcomeOrigin: OutcomeOrigin = { x: 0, z: 0 }
 
   private lastKnownX = 0
   private lastKnownY = 0
@@ -560,9 +562,9 @@ export class PoliceSystem {
   }
 
   /** Voluntarily surrender when wanted (triggers Busted immediately). */
-  surrender(): boolean {
+  surrender(player: OutcomeOrigin): boolean {
     if (this.stars <= 0 || this.phase === 'clear' || this.phase === 'busted' || this.phase === 'wasted') return false
-    this.enterOutcome('busted')
+    this.enterOutcome('busted', player)
     return true
   }
 
@@ -609,7 +611,7 @@ export class PoliceSystem {
         const was = this.phase
         this.clearWanted(was)
         this.health = PLAYER_MAX_HEALTH
-        this.events.push({ type: was === 'busted' ? 'busted_release' : 'wasted_respawn' })
+        this.events.push({ type: was === 'busted' ? 'busted_release' : 'wasted_respawn', from: this.outcomeOrigin })
       }
       return
     }
@@ -780,7 +782,7 @@ export class PoliceSystem {
     if (anySeen && player.speed <= BUST_SPEED_CELLS && nearestSeeingCopDist <= BUST_RADIUS_CELLS) {
       this.bustTimer += dt
       if (this.bustTimer >= BUST_SECONDS) {
-        this.enterOutcome('busted')
+        this.enterOutcome('busted', player)
         return
       }
     } else {
@@ -1000,7 +1002,9 @@ export class PoliceSystem {
     this.events.push({ type: 'phase_changed', phase: next, prev })
   }
 
-  private enterOutcome(outcome: 'busted' | 'wasted'): void {
+  private enterOutcome(outcome: 'busted' | 'wasted', player: OutcomeOrigin): void {
+    if (this.phase === 'busted' || this.phase === 'wasted') return
+    this.outcomeOrigin = { x: player.x, z: player.z }
     this.setPhase(outcome)
     this.outcomeTimer = 0
     this.bustTimer = 0
@@ -1532,7 +1536,7 @@ export class PoliceSystem {
       this.hitFlash = Math.min(1, this.hitFlash + 0.65)
       this.events.push({ type: 'player_damaged', amount: damage, health: this.health, from: muzzle })
       if (this.health <= 0) {
-        this.enterOutcome('wasted')
+        this.enterOutcome('wasted', player)
       }
     }
   }

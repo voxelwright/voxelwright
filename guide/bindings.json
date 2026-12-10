@@ -656,6 +656,8 @@
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",
     "engine/page/main/recovery.ts": "file",
     "engine/page/player-recovery.ts": "file",
+    "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
+    "engine/page/police.ts": "lines:outcomeOrigin|^  private enterOutcome",
     "engine/page/street.ts": "lines:^    snapshot\\(|distance === 'extent'",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [

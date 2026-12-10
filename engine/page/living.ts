@@ -3131,7 +3131,8 @@ export function living(o: {
       // A pad's analog axes (triggers and a curved left stick), and by touch the scheme's keys (drive-touch.ts), added to
       // what the keys say. A car by touch never reads the move stick but through its scheme (slide steers by it, across only).
       const gp = o.input.driveAxes ?? null
-      const t = isDrive ? touch.read() : null
+      const blocked = o.input.movementBlocked
+      const t = isDrive && !blocked ? touch.read() : null
       if (isDrive) { const n = touch.note(); if (n !== lastNote) { lastNote = n; dhNote.textContent = n; dhNote.hidden = !n } }
       if (isDrive && t) {
         axes.go = Math.max(-1, Math.min(1, axes.go + t.go + (gp?.go ?? 0)))
@@ -3148,10 +3149,11 @@ export function living(o: {
         axes.rise = driftRise(axes.rise, axes.turn, axes.go, telemetryNow?.kmh ?? 0, tune.driftBias)
         if (race.hold) { axes.go = 0; axes.rise = 1 }
       }
-      const asked = once
+      if (blocked) axes.go = axes.turn = axes.rise = 0
+      const asked = blocked ? undefined : once
       once = undefined
       if (asked === 'leave') { mount(null); return false }
-      const boostAsk = isDrive && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
+      const boostAsk = isDrive && !blocked && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so

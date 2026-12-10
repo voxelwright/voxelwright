@@ -186,8 +186,14 @@ ok('vehicle armor reduces gunfire damage and Wasted respawns player with cleared
   for (let i = 0; i < 400; i++) {
     h.sys.step(0.1, h.player)
     for (const e of h.sys.drainEvents()) {
-      if (e.type === 'phase_changed' && e.phase === 'wasted') sawWasted = true
-      if (e.type === 'wasted_respawn') sawRespawn = true
+      if (e.type === 'phase_changed' && e.phase === 'wasted') {
+        sawWasted = true
+        h.player.x = 1000
+      }
+      if (e.type === 'wasted_respawn') {
+        sawRespawn = true
+        assert.deepEqual(e.from, { x: 0, z: 0 })
+      }
     }
     if (sawRespawn) break
   }
@@ -216,9 +222,11 @@ ok('Busted arrest triggers when slow near a seeing cop for BUST_SECONDS, and rel
   h.player.speed = 0
   h.stepSec(BUST_SECONDS + 0.5)
   assert.equal(h.sys.phase, 'busted')
+  const from = { x: h.player.x, z: h.player.z }
+  h.player.z += 1000
   h.stepSec(OUTCOME_HOLD_SECONDS + 0.3)
   const evs = h.sys.drainEvents()
-  assert.ok(evs.some((e) => e.type === 'busted_release'))
+  assert.deepEqual(evs.find((e) => e.type === 'busted_release')?.from, from)
   assert.equal(h.sys.stars, 0)
   assert.equal(h.sys.phase, 'clear')
 })
@@ -336,7 +344,7 @@ ok('HUD view derivation shows health always while active and maps wanted/busted/
   assert.equal(hotHud.stars, 3)
   assert.equal(hotHud.statusLabel, 'WANTED')
 
-  h.sys.surrender()
+  h.sys.surrender(h.player)
   const bustedHud = derivePoliceHud(h.sys.snapshot())
   assert.equal(bustedHud.showStars, false)
   assert.equal(bustedHud.showHealth, false)

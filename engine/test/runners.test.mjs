@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
@@ -137,6 +138,37 @@ test('a failed SF build can retry the same fresh output directory', () => {
       assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
       assert.equal(existsSync(dist), false)
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('standalone SF recovery builds a missing distribution once and reuses an existing one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-recovery-dist-'))
+  try {
+    const dist = join(dir, 'output'), preload = join(dir, 'preload.mjs')
+    writeFileSync(preload, `
+      import { createRequire, syncBuiltinESMExports } from 'node:module'
+      const { mkdirSync } = createRequire(import.meta.url)('node:fs')
+      const child = createRequire(import.meta.url)('node:child_process')
+      child.spawnSync = (_bin, args) => {
+        console.log(JSON.stringify(args))
+        if (args[0] === 'sf/build.mjs') mkdirSync(args[2])
+        return { status: 0 }
+      }
+      syncBuiltinESMExports()
+    `)
+    const args = ['--only', 'sf-recovery', '--dist', dist]
+    const env = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }
+    const run = (...opts) => {
+      const result = runNode('test/sf-suite.mjs', [...args, ...opts], env)
+      assert.equal(result.status, 0, result.stderr)
+      return result.stdout.trim().split('\n').map((line) => JSON.parse(line))
+    }
+    const check = ['test/sf-recovery.mjs', '--dist', dist]
+    assert.deepEqual(run('--no-build'), [check])
+    assert.deepEqual(run(), [['sf/build.mjs', '--out', dist, '--fresh-out'], check])
+    assert.deepEqual(run(), [check])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -68,6 +68,21 @@ test('Unstuck chooses the closest supported placement that fits the car', () => 
   equal(findLanding({ ...ground, loaded: () => false }, { x: 0, z: 0 }, { x: 0, z: 0 }, body, true), null)
 })
 
+test('a gap under one wheel invalidates a landing with solid corners', () => {
+  const car = { radius: 30, height: 25, rise: 5, wheels: [{ x: 14, z: 8 }, { x: -14, z: -8 }] }
+  const ground = { ...flat, kind: (x, y, z) => x === 14 && z === 8 ? 0 : flat.kind(x, y, z) }
+  equal(landingAt(ground, 0, 0, car, true), null)
+  deepEqual(landingAt(flat, 0, 0, car, true), { x: 0, y: 11, z: 0 })
+})
+
+test('a clear landing at the current level wins over a closer lower deck', () => {
+  const ground = { ...flat, under: (x) => x >= 60 ? 31 : 21, kind: () => 7 }
+  const start = { x: 0, z: 0 }
+  const land = findLanding(ground, start, start, ON_FOOT_LANDING, true, 10, 31)
+  equal(land?.y, 31)
+  ok(land.x >= 60)
+})
+
 test('Unstuck can stay on the bridge deck above water', () => {
   const bridge = {
     ...flat,
@@ -154,7 +169,7 @@ for (const [outcome, x, z, message, loading] of [
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
   })
   try {
-    controller.release(outcome)
+    controller.release(outcome, { x: rideAt[0], z: rideAt[2] })
     controller.frame(0.02)
     equal(controller.busy, false)
     deepEqual(calls, [])
@@ -165,6 +180,8 @@ for (const [outcome, x, z, message, loading] of [
       equal(mapRequests, 1)
       equal(controller.busy, false)
       equal(controller.canRecover(), true)
+      equal(controller.facilityPending, true)
+      controller.release('busted', { x: central.x, z: central.z })
       deepEqual(calls, [])
       rideAt[0] += 10000
       mapReady = true
@@ -209,7 +226,7 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
   const elements = recoveryDocument()
   const ground = (x) => x > 900 || (x > 0 && (!driving || x < 27)) ? 10 : -30
   const notes = []
-  const vehicle = { alive: true, controls: 'drive', size: [20, 15, 45] }
+  const vehicle = { alive: true, controls: 'drive', size: [20, 15, 45], motor: { front: 0, feet: [] } }
   const alive = {
     riding: driving ? vehicle : null,
     where: () => ({ at: [0, -4, 0], rot: [0, 0, 0, 1], front: [0, 0, -1] }),

@@ -12,7 +12,7 @@ export interface RecoveryGround {
   kind(x: number, y: number, z: number): number
   occupied(x: number, y: number, z: number, radius: number, height: number): boolean
 }
-export interface Footprint { radius: number; height: number; rise: number }
+export interface Footprint { radius: number; height: number; rise: number; wheels?: readonly Column[] }
 
 export const ON_FOOT_LANDING: Footprint = { radius: 4, height: 20, rise: 2 }
 
@@ -66,6 +66,13 @@ export function landingAt(g: RecoveryGround, x: number, z: number, body: Footpri
     if (!under || (under & 15) === 5) return null
     floor = Math.max(floor, f)
   }
+  for (const wheel of body.wheels ?? []) {
+    const wx = x + wheel.x, wz = z + wheel.z
+    const f = feet(wx, wz)
+    if (!Number.isFinite(f) || Math.abs(f - floor) > rise) return null
+    const under = g.kind(wx, f - 1, wz)
+    if (!under || (under & 15) === 5) return null
+  }
   if (g.occupied(x, floor, z, radius, height)) return null
   return { x, y: floor, z }
 }
@@ -87,12 +94,15 @@ export function findLanding(g: RecoveryGround, center: Column, from: Column, bod
     const x = cx + o.x, z = cz + o.z
     return { x, z, distance: (x - from.x) ** 2 + (z - from.z) ** 2 }
   }).sort((a, b) => a.distance - b.distance)
+  let closestLevel: Landing | null = null
   for (const p of points) {
     if (p.distance < minDistance ** 2) continue
     const land = landingAt(g, p.x, p.z, body, bay, level)
-    if (land) return land
+    if (!land) continue
+    if (level === undefined || Math.abs(land.y - level) <= body.rise) return land
+    if (!closestLevel || Math.abs(land.y - level) < Math.abs(closestLevel.y - level)) closestLevel = land
   }
-  return null
+  return closestLevel
 }
 
 /** A jam takes sustained attempts to move, or sustained overlap with solid geometry. Time is in sim seconds. */

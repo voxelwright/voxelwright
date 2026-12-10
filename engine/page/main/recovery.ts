@@ -119,11 +119,22 @@ export function createRecovery(o: RecoveryOptions) {
     const from = origin ?? { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M }
     const car = (reason === 'unstuck' || reason === 'shore') && drive(initialRide) && seated ? initialRide : null
     const yaw = seated ? Math.atan2(seated.front[0], -seated.front[2]) : feet?.yaw ?? pose.yaw
+    const rotation = car ? headingQuat(car.motor.front, yaw - Math.PI / 2) : null
+    const comX = seated?.com?.[0] ?? (car?.size[0] ?? 0) / 2
+    const comZ = seated?.com?.[2] ?? (car?.size[2] ?? 0) / 2
+    const sin = rotation ? 2 * rotation[1] * rotation[3] : 0
+    const cos = rotation ? 1 - 2 * rotation[1] ** 2 : 1
+    const wheels = car?.motor.feet.map(({ at }) => {
+      const x = at[0] - comX, z = at[2] - comZ
+      return { x: Math.round(x * cos + z * sin), z: Math.round(z * cos - x * sin) }
+    })
     const body: Footprint = car ? {
-      // Cover the whole vehicle at its current heading, including axles and body overhang.
-      radius: Math.ceil(Math.hypot(car.size[0], car.size[2]) * 0.6 + 2),
+      // A damaged car's center of mass can shift away from the center of its hull.
+      radius: Math.ceil(Math.max(Math.hypot(car.size[0], car.size[2]) * 0.6,
+        Math.hypot(Math.max(comX, car.size[0] - comX), Math.max(comZ, car.size[2] - comZ))) + 2),
       height: Math.ceil(car.size[1] + 10),
       rise: 5,
+      wheels,
     } : ON_FOOT_LANDING
     const groundFor = (moving: Thing | null): RecoveryGround => ({
       loaded, ground: core.ground_at, feet: core.feet_at, under: core.world_under, kind: core.world_kind,
@@ -151,7 +162,7 @@ export function createRecovery(o: RecoveryOptions) {
     const token = Symbol(reason)
     active = token
     prompt.hidden = true
-    releaseInput = controls.push({ name: 'recovery', solid: true, every: true, key: () => true, use: () => true, move: () => true })
+    releaseInput = controls.push({ name: 'recovery', solid: true, every: true, neutralMovement: true, key: () => true, use: () => true, move: () => true })
     scrim.classList.add('covered')
     const current = () => active === token && o.available()
     const searchThere = async (center: Column, nearest = center) => {
@@ -269,9 +280,9 @@ export function createRecovery(o: RecoveryOptions) {
       }
       const { x, y, z } = confirmed
       const { destination, keepCar } = choice
-      if (keepCar && car?.alive && alive.riding === car && seated) {
+      if (keepCar && car?.alive && alive.riding === car && seated && rotation) {
         // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
-        alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
+        alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], rotation)
       } else {
         me.walk(false)
         me.down(0)
@@ -311,10 +322,9 @@ export function createRecovery(o: RecoveryOptions) {
     void recover('unstuck')
     return true
   }
-  const release = (kind: PoliceOutcome) => {
-    const ride = alive.riding
-    const at = (ride ? alive.where(ride)?.at : null) ?? me.feet?.at
-    pendingOutcome = { kind, from: { x: at?.[0] ?? pose.x * M, z: at?.[2] ?? pose.z * M } }
+  const release = (kind: PoliceOutcome, from: Column) => {
+    if (pendingOutcome) return
+    pendingOutcome = { kind, from }
     facilityRetryAt = 0
     if (waitingForHospitalMap()) o.hud.notice('Finding the nearest hospital…', 3000)
   }
@@ -335,6 +345,7 @@ export function createRecovery(o: RecoveryOptions) {
 
   return {
     get busy() { return active !== null },
+    get facilityPending() { return pendingOutcome !== null },
     canRecover,
     release,
     unstuck,

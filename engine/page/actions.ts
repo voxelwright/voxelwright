@@ -349,6 +349,9 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
       const s = BY_ID.get(id)
       const err = validateRebindTarget(s, code)
       if (err || !s) return { ok: false, reason: err ?? 'Unknown action' }
+      if (id === 'unstuck' && [...dynMap.values()].includes(code)) {
+        return { ok: false, reason: `${formatKeyCode(code)} is already assigned to a world action` }
+      }
       const prev = codeOf(id)
       if (prev === code) return { ok: true }
       const conflicts: ActionSpec[] = []

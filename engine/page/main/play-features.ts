@@ -32,7 +32,7 @@ import type { Me } from '../person.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { Pieces } from '../pieces.ts'
 import type { PlayHud } from '../play-hud.ts'
-import { isPoliceSeed } from '../police.ts'
+import { isPoliceSeed, type OutcomeOrigin } from '../police.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
@@ -131,7 +131,7 @@ export interface PlayFeaturesDeps {
   readonly getPlayerSiren: () => { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null
   readonly getResetInProgress: () => boolean
   readonly recoveryBusy: () => boolean
-  readonly onPoliceRelease: (kind: 'busted' | 'wasted') => void
+  readonly onPoliceRelease: (kind: 'busted' | 'wasted', from: OutcomeOrigin) => void
   readonly resetting: Set<() => void>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>

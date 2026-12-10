@@ -84,6 +84,8 @@ To build a staged candidate before it is pinned, run `node engine/sf/build.mjs -
 
 Use `npm --prefix engine run sf -- --dist DIRECTORY` to build a test copy in a new directory. Add `--no-build` to run the checks against an existing SF build. Relative `--dist` paths start from `engine/`. An absolute path works from any checkout.
 
+Run `npm --prefix engine run sf -- --only sf-recovery --dist DIRECTORY` to check the recovery landings. It reuses an existing distribution or builds one when the directory is missing.
+
 A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node deploy/data.mjs fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
 
 ## Promotion
