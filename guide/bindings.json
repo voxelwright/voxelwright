@@ -596,7 +596,7 @@
   "guide/city-pipeline.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS|WITHIN_BOX) =|^def keep|if not os\\.path\\.exists\\(path\\)",
     "engine/bay/street_inputs.py": "lines:add_argument",
-    "engine/bay/street_detail.py": "lines:^def (_smooth_lower_mounds|street_mounds)\\(|max\\(old_step \\+ 0\\.5, 3\\.5\\)|corridor_px = grow\\(|^        8,$|slope_px > 0\\.40|if not near_flat and not \\(has_canopy|paths\\(sq, network, stats\\)|street_mounds\\(sq, src, network, stats\\)|replace_missing=True",
+    "engine/bay/street_detail.py": "lines:^def (_smooth_lower_mounds|street_mounds)\\(|max\\(old_step \\+ 0\\.5, 3\\.5\\)|corridor_px = grow\\(|^8,$|slope_px > 0\\.40|if not near_flat and not \\(has_canopy|paths\\(sq, network, stats\\)|street_mounds\\(sq, src, network, stats\\)|replace_missing=True",
     "engine/bay/full_run.py": "lines:add_argument|^def (build|verify|plan)\\(|^RADIUS =",
     "engine/bay/tiles.py": "lines:^level [0-9]",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
