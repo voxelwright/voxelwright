@@ -134,6 +134,15 @@ try {
     check(v1.item.files.length === 2 && v1.item.files[0] === 'sfx/hit_brick_0.mp3' &&
       v1.item.files[1] === 'sfx/hit_brick_1.mp3' && !existsSync(join(outDir, oldVariant)),
     'variationIndex upload replaces the hashed clip at slot #1 and keeps slot #0')
+    // A sustained cue keeps its hold loop while the clip that has it (slot #0) survives an edit.
+    const unlooped = lib.loadFullManifest()
+    writeFileSync(join(outDir, 'manifest.json'), JSON.stringify({ ...unlooped, sfx: { ...unlooped.sfx, hit_brick: { ...unlooped.sfx.hit_brick, loop: [0.1, 0.3] } } }))
+    lib.importBuffer('sfx/hit_brick', { bytes: mp3B, variationIndex: 1, save: true })
+    const keptLoop = lib.loadFullManifest().sfx.hit_brick.loop
+    lib.importBuffer('sfx/hit_brick', { bytes: mp3B, variationIndex: 0, save: true })
+    check(keptLoop?.join() === '0.1,0.3' && lib.loadFullManifest().sfx.hit_brick.loop === undefined,
+      'hold loop points survive an edit to another variation and go when their clip is replaced')
+    writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(unlooped))
     const beforeSparse = lib.loadFullManifest()
     const retained = 'sfx/hit_brick_1.mp3', replaced = 'sfx/hit_brick_2.mp3'
     const retainedBytes = readFileSync(join(outDir, retained))

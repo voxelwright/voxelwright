@@ -928,10 +928,17 @@
     },
     "world_car_horn": {
       "files": [
-        "sfx/world_car_horn_0.mp3"
+        "sfx/world_car_horn_0-8e3335fe156cca90.mp3"
       ],
-      "duration": 1,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 1.686,
+      "loop": [
+        0.259524,
+        1.306599
+      ],
+      "source": "nox",
+      "packTakes": [
+        "4baa1dcf"
+      ]
     },
     "combat_saber_ignite": {
       "files": [

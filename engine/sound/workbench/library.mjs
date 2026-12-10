@@ -1623,9 +1623,12 @@ export class AudioLibraryService {
       }
 
       const avgDur = finalFiles.reduce((acc, f) => acc + probeDuration(join(this.outDir, f)), 0) / Math.max(1, finalFiles.length)
+      // Hold loop points belong to the first clip: they stay while an edit leaves that slot alone.
+      const loop = draft.variationIndex > 0 ? manifest.sfx[item.cue]?.loop : undefined
       manifest.sfx[item.cue] = {
         files: finalFiles,
         duration: Number(avgDur.toFixed(3)),
+        ...(loop ? { loop } : {}),
         source: draft.config.model || draft.config.provider || 'custom',
       }
       replaceAudioManifest(this.outDir, manifest)

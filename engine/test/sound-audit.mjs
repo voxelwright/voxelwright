@@ -606,6 +606,38 @@ try {
   globalThis.fetch = origFetch
 }
 
+// A held recording (the car horn): its buffer stays cached while held even after a honk of the same clip has
+// finished, and switching to the synth stops it.
+globalThis.fetch = async (url) => String(url).endsWith('manifest.json')
+  ? { ok: true, json: async () => ({ version: 1, music: {}, radio: {}, beds: {}, sfx: { horn: { files: ['sfx/horn.mp3'], loop: [0.2, 1.2] }, other: { files: ['sfx/other.mp3'] } } }) }
+  : { ok: true, arrayBuffer: async () => new ArrayBuffer(16) }
+const realNow = performance.now
+try {
+  const ctx = new MockAudioContext()
+  ctx.state = 'running'
+  let stops = 0
+  const create = ctx.createBufferSource.bind(ctx)
+  ctx.createBufferSource = () => ({ ...create(), stop() { stops++ } })
+  const ai = createAiAudio(ctx, { manifestUrl: 'http://127.0.0.1/ai/manifest.json', initialMode: 'ai', sfxCacheCapBytes: 1 })
+  await ai.ready
+  ai.hasSample('horn')
+  await new Promise((r) => setTimeout(r, 15))
+  const release = ai.holdSfx('horn', { gain: 1, force: 0.5 })
+  ai.playSfx('horn', { gain: 1, pan: 0, lp: 20000, when: 0, bus: BUS.world, size: 1, force: 0.5 })
+  performance.now = () => realNow.call(performance) + 60_000 // long after the honk is over
+  ai.hasSample('other') // loading it overfills the cache
+  await new Promise((r) => setTimeout(r, 15))
+  check(Boolean(release) && ai.hasSample('horn'), 'a held horn stays cached after a honk of the same clip has finished')
+  stops = 0
+  ai.mode = 'synth'
+  const stoppedBySwitch = stops
+  release?.()
+  check(stoppedBySwitch === 1 && stops === 1, `switching to the synth stops a held recording, once (${stoppedBySwitch}, then ${stops})`)
+} finally {
+  performance.now = realNow
+  globalThis.fetch = origFetch
+}
+
 // Real dsp.ts Synth render audit across all player & world action categories
 const actionPatches = {
   'driving:carStart': WORLD.carStart,
