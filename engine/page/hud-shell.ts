@@ -528,6 +528,26 @@ export function saveExperimentalTools(enabled: boolean, storage: StorageLike | n
   } catch { /* private mode */ }
 }
 
+export const EXPERIMENTAL_DRIVER_CAM_KEY = 'vw.experimentalDriverCam.v1' as const
+
+/** Loads the opt-in Experimental behind-the-wheel camera preference (off by default). */
+export function loadExperimentalDriverCam(storage: StorageLike | null = save.prefs): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(EXPERIMENTAL_DRIVER_CAM_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Saves the opt-in Experimental behind-the-wheel camera preference for the user. */
+export function saveExperimentalDriverCam(enabled: boolean, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(EXPERIMENTAL_DRIVER_CAM_KEY, enabled ? 'true' : 'false')
+  } catch { /* private mode */ }
+}
+
 export type ZoomStage = 0 | 1 | 2
 
 /** Default magnification factor when aiming down sights (ADS) on non-scoped weapons. */

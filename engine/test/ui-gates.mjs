@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { here } from './kit.mjs'
@@ -155,6 +155,10 @@ check('Settings console matches e.code === Escape, yields to Phone OS, hides .fo
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-left,\s*0px\)[^}]*env\(safe-area-inset-right,\s*0px\)/)
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)[^}]*env\(safe-area-inset-bottom,\s*0px\)/)
   assert.doesNotMatch(rui, /max-block-size:\s*calc\(100dvh\s*-\s*\d+px\)/)
+  assert.match(rui, /<div class="esc-field esc-experimental">[\s\S]*?<h2>Experimental<\/h2>[\s\S]*?acc-experimental-tools[\s\S]*?acc-experimental-driver-cam/)
+  const lw = read('page/main/living-wiring.ts')
+  assert.match(lw, /loadExperimentalDriverCam\(\)/)
+  assert.doesNotMatch(lw, /seat:\s*query\.get\('seat'\)\s*!==\s*'0'/)
 })
 
 check('direct-launched docked Radio closes Phone OS instead of stranding players on Phone Home', () => {
@@ -181,7 +185,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1']) {
+  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = read('page/play-hud.ts')
@@ -513,6 +517,12 @@ check('Mouse m_yaw sensitivity, zoom ratio, crosshair gap, and opt-in hitmarker 
   assert.equal(es.getItem(EXPERIMENTAL_TOOLS_KEY), 'true')
   saveExperimentalTools(false, es)
   assert.equal(loadExperimentalTools(es), false)
+  assert.equal(loadExperimentalDriverCam(es), false)
+  saveExperimentalDriverCam(true, es)
+  assert.equal(loadExperimentalDriverCam(es), true)
+  assert.equal(es.getItem(EXPERIMENTAL_DRIVER_CAM_KEY), 'true')
+  saveExperimentalDriverCam(false, es)
+  assert.equal(loadExperimentalDriverCam(es), false)
 })
 
 check('createEventQueue preserves higher-priority alerts when full', () => {

@@ -730,6 +730,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     realmLook: atmos.realmLook, realm, signs, getSignboards: () => streetKept?.signboards ?? null,
     setPortal: (on) => shell.setPortal(on), getMapSys: () => mapNav.mapSys,
     ensureMapSystem: mapNav.ensureMapSystem, ensureMap: mapNav.ensureMap,
+    carplay, ensureCarplay: mapNav.ensureCarplay,
     getPillars: () => cs.pillars, startPillars: cs.startPillars, makesHere, connecting,
     ensureTelemetry: () => telemetrySys.ensureTelemetry(), getTelemetry: () => slots.telemetry, getFeedback: () => slots.feedback,
     released, me, alive, stuntHud, staff, falling, smoke, debris, roadTracks, carWheels, ragdolls,

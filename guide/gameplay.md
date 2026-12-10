@@ -53,7 +53,7 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Set what is ahead alight | ; | - | - |
 | Take the wand | Q | Wand on the wheel (Experimental) | - |
 
-The desktop weapon wheel groups tools into six default slots — **Pistols** (`Six-Seven Pistol`, `Deagle .50`), **SMGs** (`Mac-10`), **Assault Rifles** (`AK47`, `AWP`), **Melee** (`Lightsaber`), **Explosives** (`Rocket`, `Charge`, `Big charge`), and **Spells** (`Fireball`, `Cleave`) — plus an opt-in **Experimental** slot (`Tennis`, `Grapple`, `Torch`, `Wand`) toggled in **Settings → Controls** and saved per user.
+The desktop weapon wheel groups tools into six default slots — **Pistols** (`Six-Seven Pistol`, `Deagle .50`), **SMGs** (`Mac-10`), **Assault Rifles** (`AK47`, `AWP`), **Melee** (`Lightsaber`), **Explosives** (`Rocket`, `Charge`, `Big charge`), and **Spells** (`Fireball`, `Cleave`) — plus an opt-in **Experimental** slot (`Tennis`, `Grapple`, `Torch`, `Wand`) toggled under **Settings → Controls → Experimental** (`Experimental weapons & tools`, off by default) and saved per user. The **Experimental** section in **Settings → Controls** also holds the opt-in **Behind-the-wheel camera** toggle (off by default).
 | **Driving** | | | |
 | Throttle, brake and reverse | W, S | Gas and Brake (under the right thumb), or Brake alone with auto gas ([touch schemes](#touch-driving)) | RT, LT (analog) |
 | Steer | A, D | Arrows (the default), a wheel, a slide or tilting the phone, under the left thumb ([touch schemes](#touch-driving)) | Left stick |
@@ -68,7 +68,7 @@ The desktop weapon wheel groups tools into six default slots — **Pistols** (`S
 | Next FM station | N | Radio key (landing corner, top-right on foot/driving) | - |
 | Open the radio picker | Shift+N on foot (Q while driving) | Radio key, Radio in Settings, or tap the station toast | X / Square (while driving) |
 | Repair car | R | Repair (appears in top-right rail when damaged) | D-pad right |
-| Straight into the seat, and back (landscape) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 |
+| Straight into the seat, and back (landscape, when enabled in Settings → Controls → Experimental) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 |
 | Get out | F | Exit (top-right utility rail) | Y / Triangle |
 | **Map** | | | |
 | Open and close | M (once in the city), Esc closes | Tap the minimap | View / Share |
@@ -225,7 +225,7 @@ In a shared world, boost (on and off) is forwarded to the world process (`POST /
 - **Cinema** cuts between low rear-quarter hero, fender, flyby and helicopter shots every 4.5 s, and cuts away early when a shot is blocked. Going into it, the eye glides from the chase to the first shot and is kept out of walls on the way.
 - **Kept out of walls**: in the chase views a wall straight behind or just beside the line to the eye brings it in at once; one at the edge of the picture, or one the eye will reach a third of a second on (at any speed up to about 100 km/h), brings it in over that third of a second.
 - **Speed and drift lens**: the field of view widens with speed, while `engine/page/glow.ts` adds subtle peripheral radial speed streaks above ~38 km/h (`32–38 km/h` by camera mode) plus speed-gated tangential rotational motion blur above 30 km/h during hard drifts that streaks city buildings and streetlights while keeping the lower-center car silhouette, vanishing point and low-speed city cruising crisp.
-- **Seat** puts the eye in the driver’s seat in landscape. V switches between the seat and the previous view. C cycles through the views. Opening the page with `?seat=0` skips the seat. Turning the phone upright returns the camera to chase view.
+- **Seat** puts the eye in the driver’s seat in landscape when **Behind-the-wheel camera** is enabled in **Settings → Controls → Experimental** (off by default; `?seat=1` forces it on for a session and `?seat=0` forces it off). While disabled, CarPlay stays disabled as well, V does not enter the seat, and C skips it. When enabled, V switches between the seat and the previous view, C cycles through the views, and turning the phone upright returns the camera to chase view.
 
 Reduced motion makes camera changes instant, turns off the speed/drift lens streaks and holds each cinema shot 6.5 s. It keeps the rise over tyre smoke, since that is about seeing the car, but eases it in more slowly (0.7 s).
 
