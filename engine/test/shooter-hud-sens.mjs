@@ -768,6 +768,216 @@ try {
   }
 
   check(errors.length === 0, `zero page errors after mobile checks (${errors.join('; ')})`)
+
+  // ── 4. Real local-ui.ts Settings checkbox -> onExperimentalDriverCam & lazy CarPlay startup ──
+  const LOCAL_DRIVER_CAM_HARNESS = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>${styles}</style>
+<script type="application/json" id="realm">{"id":"test","name":"Test","rules":{"models":false}}</script></head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<div id="hud">Starting</div>
+<div id="aim"></div>
+<div id="tools"></div>
+<script type="module">
+  globalThis.engine = {}
+  import { input } from '/page/input.ts'
+  import { FeatureRegistry } from '/page/feature-registry.ts'
+  import { carplayFeature } from '/page/features/carplay.ts'
+  import { createLocalRealmUi } from '/page/main/local-ui.ts'
+  import { loadExperimentalDriverCam } from '/page/hud-shell.ts'
+
+  const noop = () => {}
+  const stubProxy = () => new Proxy(noop, {
+    get: (_t, p) => p === 'then' ? undefined : p === Symbol.toPrimitive ? () => 0 : p === Symbol.iterator ? [][Symbol.iterator].bind([]) : stubProxy(),
+    apply: () => stubProxy(),
+  })
+  const texStub = () => ({ createView: () => ({}), destroy: noop })
+  const fakeDevice = {
+    queue: { writeBuffer: noop, writeTexture: noop, copyExternalImageToTexture: noop, submit: noop },
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createRenderPipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: () => ({}),
+    createTexture: texStub,
+    createBuffer: () => ({ destroy: noop, getMappedRange: () => new ArrayBuffer(1024), unmap: noop }),
+    createBindGroup: () => ({}),
+    createCommandEncoder: () => ({ beginRenderPass: () => ({ end: noop, setPipeline: noop, setBindGroup: noop, draw: noop }), finish: () => ({}) }),
+  }
+
+  let seatEnabled = loadExperimentalDriverCam()
+  let inside = false
+  let camMode = 'far'
+  const carThing = {
+    alive: true, name: 'Marconi 3', controls: 'drive', size: [47, 14, 21],
+    eye: [25.025, 9.8, 6.375], motor: { front: 0 },
+    state: { at: [0, 0, 0], rot: [0, 0, 0, 1], vel: [0, 0, 0], throttle: 0, brake: 0, steer: 0 },
+  }
+  const lookParts = [
+    { per: 4, low: [0, -1, 0], size: [188, 60, 84], pos: [0, 0, 0], rot: [0, 0, 0, 1] },
+    { per: 8, low: [6.875, 0.5, 2.125], size: [236, 103, 133], pos: [0, 0, 0], rot: [0, 0, 0, 1] },
+  ]
+  const alive = {
+    get seatEnabled() { return seatEnabled },
+    get inside() { return inside },
+    get riding() { return carThing },
+    telemetry: { get cam() { return camMode } },
+    things: [carThing],
+    setSeat(on) {
+      seatEnabled = Boolean(on)
+      if (!seatEnabled && inside) { inside = false; camMode = 'far' }
+    },
+    enterSeat() {
+      if (!seatEnabled) return false
+      inside = true
+      camMode = 'seat'
+      return true
+    },
+    where: () => ({ at: [0, 0, 0], rot: [0, 0, 0, 1], front: [1, 0, 0], com: [2, 1, 1], size: [47, 14, 21] }),
+    look: () => ({ parts: lookParts, front: 0 }),
+    carved: () => false,
+    corners: () => null,
+    damage: () => null,
+    race: { keep: false },
+    touch: { open: noop },
+  }
+  const mmCanvas = document.createElement('canvas')
+  mmCanvas.width = 164
+  mmCanvas.height = 102
+  const minimap = { carPlayDocked: false, canvas: mmCanvas, setCarPlayDocked(d) { this.carPlayDocked = d } }
+  const features = new FeatureRegistry([carplayFeature], { frame: { paused: false, dt: 0.016, elapsed: 0 }, perf: null })
+  const carplay = features.get('carplay')
+  let carplayStartCalls = 0
+  const ensureCarplay = () => {
+    if (!alive.seatEnabled || features.started('carplay')) return
+    carplayStartCalls++
+    features.start('carplay', {
+      device: fakeDevice, format: 'bgra8unorm', living: alive,
+      minimap: () => minimap, radio: () => null, hour: () => 12,
+      district: () => 'Downtown', cameraFeed: () => null, enabled: () => alive.seatEnabled,
+    })
+  }
+  const controls = input(document.getElementById('c'))
+  const graphics = { presets: [], features: [], chosen: () => 'high', choose: noop, enabled: () => true, toggle: noop }
+  const baseDeps = {
+    query: new URLSearchParams(''), canvas: document.getElementById('c'), laid: { w: 1280, h: 720 },
+    device: fakeDevice, core: stubProxy(), getInner: () => stubProxy(), world: { stats: { wanted: 0, stale: 0, ready: 1 } },
+    march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0, air: {}, frameInterp: false, setLookTheme: noop, sun: { undrawn: 0, spoiled: 0 } },
+    farModel: { whole: true, left: noop }, far: null, joined: null,
+    over: { notice: noop, status: noop, say: noop, watch: () => noop, panel: () => document.createElement('div') }, controls, own: { keys: new Map() },
+    pwa: { theme: { update: noop }, wakeLock: { release: noop, engage: noop }, install: undefined, registerSw: noop },
+    pacing: { governor: { pinned: false, pin: noop, unpin: noop } }, graphics, engineGraphics: {},
+    windowEffectSetting: { modes: ['off'], get: () => 'off', set: noop }, getWindowEffect: () => 'off', setWindowEffect: noop,
+    onSettingsOpenChanged: noop, shooterApi: { experimentalTools: false, setExperimentalTools: noop, combatHitmarkers: false, setCombatHitmarkers: noop },
+    engineSounds: ['off'], getEngineSound: () => 'off', setEngineSound: noop,
+    audio: { get: () => ({ master: 1, sfx: 1, engine: 1, voice: 1, radio: 1, music: 1, muted: false }), set: () => ({}), subscribe: () => noop },
+    soundEnabled: false, getSoundVoice: () => null, getEars: () => null, openRadioPicker: noop,
+    podiumHost: false, agreed: () => false, grid: [16, 16, 16], nearMain: async () => true,
+    first: null, firstEye: () => ({ at: [0, 0, 0], yaw: 0, pitch: 0, fov: 70 }), firstStill: () => true,
+    arrivalAsked: true, boardsWanted: false, boardsPromise: Promise.resolve(null),
+    directLL: false, deliveryAsked: false, introAsked: false, scenarioAsked: '', marksAsked: false, markRoads: noop,
+    afterNearPaint: Promise.resolve(), neighborhoodReady: Promise.resolve(), finishLoading: noop, unveil: null, noWayIn: noop, setDeaf: noop,
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, began: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    view: () => ({ eye: [0, 0, 0], fwd: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0] }), jumpEye: noop, jumped: noop, project: () => null,
+    getFov: () => 70, setFov: noop, getScale: () => 1, setScale: noop,
+    getRests: () => 0, setRests: noop, getResting: () => false,
+    getAhead: () => null, setAhead: noop, getAheadOn: () => false, setAheadOn: noop, setShot: noop,
+    getWay: () => null, setWay: noop, getMeant: () => false, getAskedAct: () => false, setAskedAct: noop,
+    watchers: new Set(), isLost: () => true, seen: { near: 1, whole: 1 }, sunRoom: () => ({}), probePixels: noop, resetTaa: noop,
+    getHour: () => 12, setHour: noop, setSky: noop, ownLight: {},
+    setMood: noop, getResetInProgress: () => false, askReset: noop, behindNames: () => [],
+    worldOn: Object.assign(noop, { reset: noop }), lifeOn: Object.assign(noop, { reset: noop }), getStreetLife: () => null,
+    setPortal: noop, getMapSys: () => minimap, ensureMapSystem: async () => minimap, ensureMap: async () => minimap,
+    carplay, ensureCarplay,
+    getPillars: () => null, startPillars: async () => null, makesHere: new Set(), connecting: { on: false },
+    getSound: () => null, setSound: noop, getRadio: () => null, startMusic: noop, getMusic: () => null,
+    alive, mover: { postMessage: noop }, getShadow: () => null, warm: async () => true, warmLife: noop, lifeWarm: {},
+    getSigns: () => [], getSignboards: () => null, signs: { list: () => [] },
+    carSummon: { prewarm: noop }, summonCarNow: async () => {},
+    getTools: () => [{ name: 'Hammer' }], getTool: () => 0, pickTool: noop, staff: { held: false },
+    falling: {}, smoke: {}, debris: {}, me: { on: true, aloft: false, canopy: false, view: 'behind', visible: true },
+    loading: { progress: noop }, getTelemetry: () => null, ensureTelemetry: async () => null, getFeedback: () => null,
+    onEntryCtrl: noop, lists: async () => ({}), resetting: new Set(), behindSettled: async () => {},
+    experimentalNames: new Set(['Torch']),
+    getExperimentalTools: () => false, setExperimentalTools: noop,
+    getCombatHitmarkers: () => false, setCombatHitmarkers: noop,
+  }
+  createLocalRealmUi(new Proxy(baseDeps, { get: (t, p) => p in t ? t[p] : stubProxy() }))
+  window.__localHarness = { alive, carplay, minimap, carplayStarts: () => carplayStartCalls }
+</script></body></html>`
+
+  const lCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+  const lPage = await lCtx.newPage()
+  const lErrors = []
+  lPage.on('pageerror', (e) => lErrors.push(String(e)))
+  await lPage.route('**/__local-driver-cam__*', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: LOCAL_DRIVER_CAM_HARNESS }))
+  await lPage.goto(`${server.url}/__local-driver-cam__`)
+  await lPage.waitForFunction(() => Boolean(globalThis.engine?.realmControls) && performance.now() > 400, null, { timeout: 10_000 })
+
+  const lInit = await lPage.evaluate(() => ({
+    checked: Boolean(document.querySelector('.acc-experimental-driver-cam')?.checked),
+    seatEnabled: window.__localHarness.alive.seatEnabled,
+    hasUnit: window.__localHarness.carplay.unit !== null,
+    docked: window.__localHarness.minimap.carPlayDocked,
+    starts: window.__localHarness.carplayStarts(),
+  }))
+  check(!lInit.checked && !lInit.seatEnabled && !lInit.hasUnit && !lInit.docked && lInit.starts === 0,
+    `local-ui starts with driver cam checkbox off and CarPlay unstarted (${JSON.stringify(lInit)})`)
+
+  // Enable via the real Settings checkbox without reloading -> local-ui.ts calls ensureCarplay() & setSeat(true)
+  await lPage.evaluate(() => globalThis.engine.realmControls.fold(false))
+  await lPage.click('#esc-tab-controls')
+  await lPage.click('label:has(input.acc-experimental-driver-cam)')
+  await lPage.waitForFunction(() => Boolean(window.__localHarness.carplay.unit), null, { timeout: 5_000 })
+  await lPage.evaluate(() => { window.__localHarness.alive.enterSeat(); window.__localHarness.carplay.unit?.frame(0.016, false, 12) })
+  const lEnabled = await lPage.evaluate(() => ({
+    checked: Boolean(document.querySelector('.acc-experimental-driver-cam')?.checked),
+    seatEnabled: window.__localHarness.alive.seatEnabled,
+    inside: window.__localHarness.alive.inside,
+    hasUnit: window.__localHarness.carplay.unit !== null,
+    enabled: Boolean(window.__localHarness.carplay.unit?.enabled),
+    state: window.__localHarness.carplay.unit?.state ?? null,
+    docked: window.__localHarness.minimap.carPlayDocked,
+    starts: window.__localHarness.carplayStarts(),
+  }))
+  check(lEnabled.checked && lEnabled.seatEnabled && lEnabled.inside && lEnabled.hasUnit && lEnabled.enabled && lEnabled.state?.active && lEnabled.state?.visible && lEnabled.docked && lEnabled.starts === 1,
+    `local-ui checkbox enables seat, lazily starts CarPlay, and docks minimap (${JSON.stringify(lEnabled)})`)
+
+  // Uncheck mid-drive without reloading -> local-ui.ts exits seat, disables CarPlay, and undocks minimap
+  await lPage.click('label:has(input.acc-experimental-driver-cam)')
+  const lDisabled = await lPage.evaluate(() => ({
+    checked: Boolean(document.querySelector('.acc-experimental-driver-cam')?.checked),
+    seatEnabled: window.__localHarness.alive.seatEnabled,
+    inside: window.__localHarness.alive.inside,
+    hasUnit: window.__localHarness.carplay.unit !== null,
+    enabled: Boolean(window.__localHarness.carplay.unit?.enabled),
+    state: window.__localHarness.carplay.unit?.state ?? null,
+    docked: window.__localHarness.minimap.carPlayDocked,
+  }))
+  check(!lDisabled.checked && !lDisabled.seatEnabled && !lDisabled.inside && lDisabled.hasUnit && !lDisabled.enabled && !lDisabled.state?.active && !lDisabled.state?.visible && !lDisabled.docked,
+    `local-ui checkbox uncheck exits seat, disables CarPlay, and undocks minimap (${JSON.stringify(lDisabled)})`)
+
+  // Re-check without reloading -> restores seat, re-enables controller without re-creating it, and re-docks minimap
+  await lPage.click('label:has(input.acc-experimental-driver-cam)')
+  await lPage.evaluate(() => { window.__localHarness.alive.enterSeat(); window.__localHarness.carplay.unit?.frame(0.016, false, 12) })
+  const lReenabled = await lPage.evaluate(() => ({
+    checked: Boolean(document.querySelector('.acc-experimental-driver-cam')?.checked),
+    seatEnabled: window.__localHarness.alive.seatEnabled,
+    inside: window.__localHarness.alive.inside,
+    hasUnit: window.__localHarness.carplay.unit !== null,
+    enabled: Boolean(window.__localHarness.carplay.unit?.enabled),
+    state: window.__localHarness.carplay.unit?.state ?? null,
+    docked: window.__localHarness.minimap.carPlayDocked,
+    starts: window.__localHarness.carplayStarts(),
+  }))
+  check(lReenabled.checked && lReenabled.seatEnabled && lReenabled.inside && lReenabled.hasUnit && lReenabled.enabled && lReenabled.state?.active && lReenabled.state?.visible && lReenabled.docked && lReenabled.starts === 1,
+    `local-ui checkbox re-enable restores seat, CarPlay, and minimap docking (${JSON.stringify(lReenabled)})`)
+
+  check(lErrors.length === 0, `zero page errors in local-ui driver cam test (${lErrors.join('; ')})`)
+  await lCtx.close()
 } finally {
   await browser.close()
   server.stop()
