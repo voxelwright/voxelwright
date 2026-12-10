@@ -177,7 +177,17 @@ try {
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
-    const { VehicleDeformation, crashPointCpu } = await import('/page/crash-field.ts')
+    const { VehicleDeformation, crashGridShown, crashPointCpu } = await import('/page/crash-field.ts')
+    const { loadFineCore } = await import('/page/fine-core.ts')
+    await loadFineCore()
+    const realDentState = realDent && {
+      ...realDent,
+      impacts: Float32Array.from(realDent.impacts),
+      fineSize: Float64Array.from(realDent.fineSize),
+      cabin: Float64Array.from(realDent.cabin),
+      glassCrack: Float64Array.from(realDent.glassCrack),
+      cornerDamage: Float32Array.from(realDent.cornerDamage),
+    }
     const { crumbs, panelCrumbColour } = await import('/page/crumbs.ts')
     const { unrun } = await import('/page/runs.ts')
     const adapter = await navigator.gpu?.requestAdapter()
@@ -511,7 +521,7 @@ try {
     const dent = tracker.recordImpact(1,{ pos:[0,0,0],rot:[0,0,0,1],cell:1,born:{com:[0,0,0],size},front:2 },
       [12,8,3],[-1,0,0],140,70000,{min:[26,15,13],max:[29,17,16]})
     r = await draw([pose(skin,{ deform:dent,frontZ:true })],[door])
-    expect('stationary crash-field deformation motion returns to zero',vector(r.vel[0],[0,0],.0001),r.vel[0])
+    expect('stationary crash-field deformation motion returns to zero', Boolean(crashGridShown(dent)) && vector(r.vel[0],[0,0],.0001), { hasGrid: Boolean(crashGridShown(dent)), vel: r.vel[0] })
     await draw([pose(skin,{ deform:dent,frontZ:true,worldMat:[...identity.slice(0,12),7,0,0,1] })],
       [door],{main:false,colourOnly:true})
     const child = gpu.forkSkin(skin,2,1)
@@ -939,7 +949,7 @@ try {
       const realView = { eye, vp:viewProjection(cam,2,1,550), mirrored:false }
       const opts = { size:cameraSize,view:realView,silhouette:true,debug:'material',colourOnly:true }
       const a = await draw([pose(model)],[outside],opts)
-      const b = await draw([pose(model,{deform:realDent})],[outside],opts)
+      const b = await draw([pose(model,{deform:realDentState})],[outside],opts)
       const changed = a.silhouette.reduce((n,v,i)=>n+Number(v!==b.silhouette[i]),0)
       expect('reviewed crashed-fl moves the silhouette in neutral material shading',changed>40,changed)
       model.release()

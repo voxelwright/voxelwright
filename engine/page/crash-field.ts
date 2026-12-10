@@ -440,6 +440,54 @@ export function sampleCrashGrid(g: CrashGridShown, p: ArrayLike<number>, out: Fl
   return out
 }
 
+/** Exact fine-cell AABB (`[minX, minY, minZ, maxX, maxY, maxZ]`) of every non-zero displacement texel in a built crash
+ * grid, expanded by one texel for trilinear interpolation support. Single owner of field support bounds (#1147). */
+export function crashGridActiveBounds(g: CrashGridShown): [number, number, number, number, number, number] | null {
+  const [nx, ny, nz] = g.dims, t = g.texel, grid = g.grid
+  let x0 = nx, y0 = ny, z0 = nz, x1 = -1, y1 = -1, z1 = -1
+  let k = 0
+  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++, k += 4) {
+    if (((grid[k] & 0x7fff) | (grid[k + 1] & 0x7fff) | (grid[k + 2] & 0x7fff)) === 0) continue
+    if (x < x0) x0 = x; if (x > x1) x1 = x
+    if (y < y0) y0 = y; if (y > y1) y1 = y
+    if (z < z0) z0 = z; if (z > z1) z1 = z
+  }
+  if (x1 < x0) return null
+  return [
+    Math.max(0, (x0 - 0.5) * t),
+    Math.max(0, (y0 - 0.5) * t),
+    Math.max(0, (z0 - 0.5) * t),
+    (x1 + 1.5) * t,
+    (y1 + 1.5) * t,
+    (z1 + 1.5) * t,
+  ]
+}
+
+/** Conservative fine-cell AABB covering all displacement and fold pleats of `s` (reads the shown crash grid directly
+ * when uploaded; otherwise bounds impacts plus behind-plane folds conservatively without duplicating radius logic). */
+export function crashSupportBox(s: DeformState | undefined): [number, number, number, number, number, number] | null {
+  if (!s || !s.impactCount) return null
+  const shownGrid = crashGridShown(s)
+  if (shownGrid) return crashGridActiveBounds(shownGrid)
+  const impacts = s.impacts
+  if (!impacts) return null
+  const per = s.per > 0 ? s.per : 1
+  const maxSpan = s.fineSize ? Math.max(s.fineSize[0], s.fineSize[2]) : 200
+  let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
+  const L = CRASH_IMPACT_LANES
+  for (let i = 0; i < s.impactCount; i++) {
+    const o = i * CRASH_IMPACT_FLOATS
+    const sev = impactSeverity(impacts[o + L.closingSpeed], impacts[o + L.impulse])
+    // Contact footprint plus behind-plane fold train (crash_field.rs FOLD_TRAIN reaches ~14 body cells behind plane).
+    const r = Math.min((2.5 + 10.5 * Math.sqrt(sev)) * per, maxSpan * 0.45) * 1.15 + 14.0 * per
+    const px = impacts[o], py = impacts[o + 1], pz = impacts[o + 2]
+    if (px - r < x0) x0 = px - r; if (px + r > x1) x1 = px + r
+    if (py - r < y0) y0 = py - r; if (py + r > y1) y1 = py + r
+    if (pz - r < z0) z0 = pz - r; if (pz + r > z1) z1 = pz + r
+  }
+  return x1 >= x0 ? [x0, y0, z0, x1, y1, z1] : null
+}
+
 /** How the CPU moved its crash points since the page loaded (`test/crash-cpu.mjs`). `dents` stays 0 forever (#1147). */
 export const crashCpuCounts = { field: 0, dents: 0 }
 const scratch = [0, 0, 0, 0]

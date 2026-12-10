@@ -1,5 +1,5 @@
 import { getFineCore } from '../page/fine-core.ts'
-import { buildCrashField, CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, crashFieldStatus, impactSeverity, sampleCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
+import { buildCrashField, crashFieldStatus, crashGridActiveBounds, sampleCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
 import { heroViewEvidence } from './hero-segment.mjs'
 import { blend, cross, difference, dot, heroSurface, pointAt } from './hero-mesh.mjs'
 
@@ -66,43 +66,34 @@ const barycentrics = [
   [0.75,0.25,0], [0.25,0.75,0], [0,0.75,0.25], [0,0.25,0.75], [0.75,0,0.25], [0.25,0,0.75],
 ]
 const cachedGrids = new WeakMap()
-function gridOf(state) {
+function gridEntryOf(state) {
   if (!state || !state.impactCount) return null
   const prev = cachedGrids.get(state)
-  if (prev && prev.revision === state.revision) return prev.grid
+  if (prev && prev.revision === state.revision) return prev
   const built = buildCrashField(state, false)
   if (!built) {
     throw new Error(`hero-check: crash_field.rs refused to build deformation grid (${crashFieldStatus().last?.failed ?? 'unknown error'})`)
   }
   // Keep a local snapshot without mutating the page's global `showCrashGrid` table.
   const grid = { dims: [built.dims[0], built.dims[1], built.dims[2]], texel: built.texel, grid: built.view.slice(), rig: built.rig ? built.rig.slice() : null }
-  cachedGrids.set(state, { revision: state.revision, grid })
-  return grid
+  const entry = { revision: state.revision, grid, bounds: crashGridActiveBounds(grid) }
+  cachedGrids.set(state, entry)
+  return entry
 }
 const warpScratch = [0, 0, 0, 0]
 const warp = (p, state) => {
-  const g = gridOf(state)
-  if (!g) return [p[0], p[1], p[2]]
-  const d = sampleCrashGrid(g, p, warpScratch)
+  const entry = gridEntryOf(state)
+  if (!entry) return [p[0], p[1], p[2]]
+  const d = sampleCrashGrid(entry.grid, p, warpScratch)
   return [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
 }
-function impactBalls(state) {
-  const out = []
-  if (!state?.impactCount || !state.impacts) return out
-  const per = state.per > 0 ? state.per : 1
-  const maxSpan = state.fineSize ? Math.max(state.fineSize[0], state.fineSize[2]) : 200
-  for (let i = 0; i < state.impactCount; i++) {
-    const o = i * CRASH_IMPACT_FLOATS
-    const sev = impactSeverity(state.impacts[o + CRASH_IMPACT_LANES.closingSpeed], state.impacts[o + CRASH_IMPACT_LANES.impulse])
-    const radius = Math.min((2.5 + 10.5 * Math.sqrt(sev)) * per, maxSpan * 0.45)
-    out.push({ center: [state.impacts[o], state.impacts[o + 1], state.impacts[o + 2]], radius })
-  }
-  return out
+const active = (p, state, margin = 0) => {
+  const b = gridEntryOf(state)?.bounds
+  if (!b) return false
+  return p[0] >= b[0] - margin && p[0] <= b[3] + margin
+    && p[1] >= b[1] - margin && p[1] <= b[4] + margin
+    && p[2] >= b[2] - margin && p[2] <= b[5] + margin
 }
-const active = (p, state, margin = 0) => impactBalls(state).some((hit) => {
-  const d = difference(p, hit.center)
-  return hit.radius > 0.0001 && dot(d, d) <= (hit.radius + margin) ** 2
-})
 
 /** Split shared long edges until the linear mesh samples the existing dent field.
  * Per-face labels and, when present, per-face part IDs (HMS1 byte 19) follow every split. */

@@ -1,7 +1,7 @@
 // A look's faces sorted the way the GPU takes them (pieces.ts draws them): its own module so the worker that makes
 // a car's smooth faces (streetfaces.ts) can sort them too, off the page's thread (#958), without pieces.ts's GPU code.
 import type { CrashOpening } from './crash-opening.ts'
-import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, impactSeverity, type DeformState } from './crash-field.ts'
+import { crashSupportBox, type DeformState } from './crash-field.ts'
 import type { HeroFaceCoverer } from './hero-vehicle.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -28,20 +28,9 @@ export interface SortFacesScratch {
 
 export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
-  const spheres: number[] = []
-  if (deform?.impactCount && deform.impacts) {
-    const per = deform.per > 0 ? deform.per : 1
-    const maxSpan = deform.fineSize ? Math.max(deform.fineSize[0], deform.fineSize[2]) : 200
-    const n = deform.impactCount
-    for (let i = 0; i < n; i++) {
-      const o = i * CRASH_IMPACT_FLOATS
-      const sev = impactSeverity(deform.impacts[o + CRASH_IMPACT_LANES.closingSpeed], deform.impacts[o + CRASH_IMPACT_LANES.impulse])
-      const reach = Math.min((2.5 + 10.5 * Math.sqrt(sev)) * per, maxSpan * 0.45)
-      const r = reach * 1.15 + 3.0 * per
-      spheres.push(deform.impacts[o], deform.impacts[o + 1], deform.impacts[o + 2], r * r)
-    }
-  }
   const boxes: number[] = []
+  const support = crashSupportBox(deform)
+  if (support) boxes.push(...support)
   for (const op of openings) {
     if (!op.removed.size) continue
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
@@ -56,11 +45,11 @@ export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformSt
   if (coverer?.allCovered && openings.length === 0) {
     return { sorted: new Uint32Array(0), count: 0, glass: 0, hasLamp: false }
   }
-  const hasSplit = coverer !== undefined || spheres.length > 0 || boxes.length > 0
+  const hasSplit = coverer !== undefined || boxes.length > 0
   const needsSplit = (a: number, b: number): boolean => {
     const long = (b & 255) || 1
     if (coverer !== undefined) return true
-    if (long <= 1 && !boxes.length) return false
+    if (long <= 1 && !openings.length) return false
     const sx = a & 1023, sy = (a >>> 10) & 1023, sz = (a >>> 20) & 1023
     const axis = (b >>> 8) & 3
     // Cell-coordinate bounding box of the row's cells [x0..x1] x [y0..y1] x [z0..z1] (inclusive cell indices).
@@ -68,16 +57,6 @@ export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformSt
     const z1 = axis === 0 ? sz + long - 1 : sz
     for (let i = 0; i < boxes.length; i += 6) {
       if (x1 >= boxes[i] && sx <= boxes[i + 3] && sy >= boxes[i + 1] && sy <= boxes[i + 4] && z1 >= boxes[i + 2] && sz <= boxes[i + 5]) return true
-    }
-    if (long <= 1) return false
-    // Vertex-coordinate AABB of the quad row for dent sphere overlap test.
-    const vx1 = x1 + 1, vy1 = sy + 1, vz1 = z1 + 1
-    for (let i = 0; i < spheres.length; i += 4) {
-      const cx = spheres[i], cy = spheres[i + 1], cz = spheres[i + 2], r2 = spheres[i + 3]
-      const dx = cx < sx ? sx - cx : cx > vx1 ? cx - vx1 : 0
-      const dy = cy < sy ? sy - cy : cy > vy1 ? cy - vy1 : 0
-      const dz = cz < sz ? sz - cz : cz > vz1 ? cz - vz1 : 0
-      if (dx * dx + dy * dy + dz * dz <= r2) return true
     }
     return false
   }
