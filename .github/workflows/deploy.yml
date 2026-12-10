@@ -88,12 +88,15 @@ jobs:
         if: vars.EGG_OVERLAY_TAG != ''
         run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
-      # The wasm depends only on engine/core and the compiler, so an unchanged core skips Rust entirely.
+      # The wasm depends only on engine/core and the compiler, so an unchanged core skips Rust entirely. The page's Brotli
+      # decoder (engine/core/brotli, #1113) is built by the same step and kept with it.
       - name: cache core.wasm
         id: core-wasm
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: engine/page/core.wasm
+          path: |
+            engine/page/core.wasm
+            engine/page/brotli.wasm
           key: core-wasm-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('engine/core/**') }}
       # The data bundle restores under ~/.village/engine; data.mjs verifies its stamp and files, and downloads on any mismatch.
       - name: cache data bundle

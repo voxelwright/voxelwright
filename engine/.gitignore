@@ -1,6 +1,8 @@
 node_modules/
 core/target/
+core/brotli/target/
 page/core.wasm
+page/brotli.wasm
 dist/
 dist-sf*/
 dist-podium/

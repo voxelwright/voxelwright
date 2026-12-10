@@ -75,6 +75,7 @@ async function main() {
   const out = resolve(root, arg('out', 'dist-podium'))
   const carFiles = all('--car')
   if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core -- --release')
+  if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core -- --release')
   const esbuild = (() => {
     for (const dir of [root, join(dirname(root), 'site'), join(dirname(root), 'deploy')]) {
       const pkg = join(dir, 'node_modules/esbuild/package.json')
