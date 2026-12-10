@@ -50,11 +50,12 @@
     "941": "steamdeck"
   },
   "modelPools": {
+    "preference": "Prefer gemini-4-neon over claude-opus-5-5 for low-level engine work, car work, reflections, and ambiguous tasks.",
     "visualOrAmbiguous": {
       "pillars": ["v1:art", "v1:cars", "v1:chars", "v1:intro"],
       "candidates": [
-        { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": { "effort": "high" } },
-        { "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": { "thought_level": "high" } }
+        { "providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": { "thought_level": "high" } },
+        { "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": { "effort": "high" } }
       ]
     },
     "systemsPerfDebug": {
