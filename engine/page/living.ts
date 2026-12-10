@@ -2024,6 +2024,14 @@ export function living(o: {
       const before = curKinds
       w.kinds = res.kinds
       w.coarseLive = { kinds: res.kinds, size: [...curSize], origin: [...curOrigin] }
+      const rawGlass = glassOf(res.kinds, curSize)
+      const restGlass = new Int16Array(rawGlass.length)
+      for (let g = 0; g < rawGlass.length; g += 3) {
+        restGlass[g] = Math.round((rawGlass[g] + curOrigin[0] + 0.5) * w.per)
+        restGlass[g + 1] = Math.round((rawGlass[g + 1] + curOrigin[1] + 0.5) * w.per)
+        restGlass[g + 2] = Math.round((rawGlass[g + 2] + curOrigin[2] + 0.5) * w.per)
+      }
+      w.glass = restGlass
       const dirty = !w.piece.hero?.live || w.piece.hero.live.kinds === before ? res.dirty : undefined
       updateHeroOccupancy(w.piece, res.kinds, curSize, dirty, before, 1 / w.per, curOrigin)
       for (const [fx, fy, fz] of res.centroids) {
@@ -2193,8 +2201,9 @@ export function living(o: {
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
-      // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails (#1141).
-      const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].piece.hero)
+      // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails,
+      // except while the street is still holding and drawing the parked mesh (`thing.lookHeld`, #1141).
+      const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].piece.hero && !thing.lookHeld)
       if (body) body.cell = coarseWaiting ? 1 : 0
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
@@ -2720,13 +2729,28 @@ export function living(o: {
       // (cutKind <= 3) in the same batch still extract their voxels while preserving earlier ticks' panel/glass loss.
       const preTickSkins = preTickSkinsScratch
       if (preTickSkins.size) preTickSkins.clear()
+      const preTickCoarse = new Map<number, { kinds: Uint16Array; size: readonly [number, number, number]; origin: readonly [number, number, number] }>()
       if (hasClips && clips) for (const clip of clips) {
-        if (clip.childId !== clip.parentId && clip.cutKind <= 3 && !preTickSkins.has(clip.parentId)) {
+        if (clip.childId !== clip.parentId && clip.cutKind <= 3) {
           const orig = origSkins.get(clip.parentId)
-          if (orig?.coarseHero) continue
-          const pt = things.find((t) => t.id === clip.parentId)
-          const pw = pt && looks.get(pt)?.[0]
-          if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
+          if (orig?.coarseHero) {
+            if (!preTickCoarse.has(clip.parentId)) {
+              const pt = things.find((t) => t.id === clip.parentId)
+              const pw = pt && looks.get(pt)?.[0]
+              const srcLive = pw?.coarseLive
+              preTickCoarse.set(clip.parentId, {
+                kinds: srcLive ? srcLive.kinds : (pw?.kinds ?? orig.kinds),
+                size: srcLive ? srcLive.size : orig.coarseSize,
+                origin: srcLive ? srcLive.origin : [0, 0, 0],
+              })
+            }
+            continue
+          }
+          if (!preTickSkins.has(clip.parentId)) {
+            const pt = things.find((t) => t.id === clip.parentId)
+            const pw = pt && looks.get(pt)?.[0]
+            if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
+          }
         }
       }
       if (hasClips && clips) for (const clip of clips) {
@@ -2849,10 +2873,11 @@ export function living(o: {
           if (clip.cutKind <= 3) {
             const coarseMask = unpackCoarseMask(clip.mask, clip.size)
             const [mw, mh, md] = clip.size
+            const srcSnap = preTickCoarse.get(clip.parentId)
             const srcLive = parentWorn?.coarseLive
-            const srcKinds = srcLive ? srcLive.kinds : (parentWorn?.kinds ?? orig.kinds)
-            const srcSize = srcLive ? srcLive.size : orig.coarseSize
-            const srcOrigin = srcLive ? srcLive.origin : ([0, 0, 0] as const)
+            const srcKinds = srcSnap ? srcSnap.kinds : (srcLive ? srcLive.kinds : (parentWorn?.kinds ?? orig.kinds))
+            const srcSize = srcSnap ? srcSnap.size : (srcLive ? srcLive.size : orig.coarseSize)
+            const srcOrigin = srcSnap ? srcSnap.origin : (srcLive ? srcLive.origin : ([0, 0, 0] as const))
             const hasSrcGrid = srcKinds.length === srcSize[0] * srcSize[1] * srcSize[2]
             const childOrigin: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
             coarseKinds = new Uint16Array(mw * mh * md)
@@ -2924,7 +2949,7 @@ export function living(o: {
             charred,
             piece,
             kinds: coarseKinds ?? EMPTY_FINE_CELLS,
-            size: coarseKinds ? [clip.size[0], clip.size[1], clip.size[2]] : [...orig.coarseSize],
+            size: coarseKinds || clip.cutKind === 5 ? [clip.size[0], clip.size[1], clip.size[2]] : [...orig.coarseSize],
             per: orig.per,
             off: [clip.off[0], clip.off[1], clip.off[2]],
             texOffset: [0, 0, 0],

@@ -3421,7 +3421,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     return [m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14]]
   }
   const live = instance.live
-  const liveScale = live?.scale ?? (live && live.size.every((n, i) => n <= asset.gridSize[i]) && asset.gridPer > 1 ? 1 / asset.gridPer : 1)
+  const liveScale = live?.scale ?? 1
   const invPer = 1 / (gridPer || 1)
   const backingDepthOf = (p: V3, n: V3): number => {
     const gx0 = p[0] * invPer + gridOrigin[0], gy0 = p[1] * invPer + gridOrigin[1], gz0 = p[2] * invPer + gridOrigin[2]
@@ -3455,9 +3455,11 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const interp = (p: V3, r: V3, s: V3) => add(add(mul(p, 1-u-v), r, u), s, v)
     const point = interp(a.p, b.p, c.p)
     if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
+    const cropExempt = layer !== HERO_CUT_CORE && (a.part === HERO_PART_ID.ENGINE_BAY || a.part === HERO_PART_ID.COCKPIT || a.part >= MODULAR_PART_START
+      || (layer === 2 && subrole === 9) || ((a.flags & 4) !== 0))
     const skipOccupancy = (layer === HERO_CUT_CORE)
       || (!!instance.ejected && partMask !== HERO_ALL_PARTS && layer !== HERO_CUT_CORE)
-      || (a.part === HERO_PART_ID.ENGINE_BAY && layer !== HERO_CUT_CORE)
+      || cropExempt
     if (skipOccupancy) {
       if (layer === HERO_CUT_CORE) {
         if (point[0] < -0.5 || point[1] < -0.5 || point[2] < -0.5 || point[0] > w + 0.5 || point[1] > h + 0.5 || point[2] > d + 0.5) return
@@ -3467,7 +3469,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
           const ox = point[0] * liveScale - live.origin[0], oy = point[1] * liveScale - live.origin[1], oz = point[2] * liveScale - live.origin[2]
           if (ox < -pad || oy < -pad || oz < -pad || ox > sx + pad || oy > sy + pad || oz > sz + pad) return
         }
-      } else if (a.part === HERO_PART_ID.ENGINE_BAY && live) {
+      } else if (cropExempt && live) {
         const [sx, sy, sz] = live.size
         const ox = Math.floor(point[0] * liveScale - live.origin[0]), oy = Math.floor(point[1] * liveScale - live.origin[1]), oz = Math.floor(point[2] * liveScale - live.origin[2])
         if (ox < 0 || ox >= sx || oy < 0 || oy >= sy || oz < 0 || oz >= sz) return
@@ -4307,6 +4309,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colourVel', warmFormat, false, false, 0, false, true, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'],
         ['colour', warmFormat, false, false, 0, false, true, true, 'back'],
+        // Side-0 carved/mixed-range variants needed immediately when an intact mesh mixes single-sided and liner triangles.
+        ['colourVel', warmFormat, false, false, 0, false],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
       ]
     : []
   const secondaryVariants: readonly Variant[] = warmFormat
@@ -4321,10 +4326,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colourVel', warmFormat, false, false, 0, true, true],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
         ['colour', warmFormat, false, false, 0, true, true],
-        ['colourVel', warmFormat, false, false, 0, false],
         ['colourVel', warmFormat, false, false, 1, false],
         ['colourVel', warmFormat, false, false, 2, false],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
         ['colour', warmFormat, false, false, 0, false],
         ['colour', warmFormat, false, false, 1, false],
         ['colour', warmFormat, false, false, 2, false],
@@ -4676,16 +4679,14 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           if (allPlanes.length > 4 && !live) throw new Error('More than four hero cuts require authoritative occupancy')
           const priorLive = state.live
           if (priorLive && !live) throw new Error('Repair a damaged hero with a fresh skin generation')
-          const occScaleVal = live
-            ? (live.scale ?? (live.size.every((n, i) => n <= asset.gridSize[i]) && asset.gridPer > 1 ? 1 / asset.gridPer : 1))
-            : (1 / (asset.gridPer || 1))
+          const occScaleVal = live ? (live.scale ?? 1) : (1 / (asset.gridPer || 1))
           if (live) {
             checkCrop(live,asset.size)
             if (priorLive && priorLive.revision > live.revision) throw new Error('Stale hero occupancy revision')
             const sameLayout = priorLive && priorLive.grid.origin.every((n,i) => n === live.origin[i])
               && priorLive.grid.size.every((n,i) => n === live.size[i])
             const planesKey = allPlanes.length
-              ? allPlanes.map(p => `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)},${Math.round(p[2] * 1e4)},${Math.round(p[3] * 1e4)}`).join(';')
+              ? allPlanes.map(p => `${p[0]},${p[1]},${p[2]},${p[3]}`).join(';')
               : ''
             const sameScale = priorLive ? Math.abs(priorLive.scale - occScaleVal) < 1e-6 : false
             const samePlanes = priorLive ? priorLive.planesKey === planesKey : false
@@ -4726,7 +4727,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
                 occupancyWrites[uploadBox ? 'box' : 'whole']++
                 if (!uploadBox) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
                 const prevB = priorLive.dirtyBounds
-                const nextB = box ? boxBounds(box) : null
+                const nextB = uploadBox ? boxBounds(uploadBox) : null
                 const dirtyBounds = prevB && nextB && fullUnchangedLayout
                   ? [
                     Math.min(prevB[0], nextB[0]), Math.min(prevB[1], nextB[1]), Math.min(prevB[2], nextB[2]),
@@ -4740,7 +4741,17 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
                 wholeWhy[priorLive ? 'layout' : 'cold']++
                 wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
                 priorLive?.gpu.release()
-                const dirtyBounds = !priorLive && fullUnchangedLayout && dirty && live.base !== undefined ? boxBounds(dirty) : null
+                const initBox = dirty
+                  ? {
+                    low: [Math.max(0, dirty.low[0] - 1), Math.max(0, dirty.low[1] - 1), Math.max(0, dirty.low[2] - 1)] as V3,
+                    size: [
+                      Math.min(live.size[0], dirty.low[0] + dirty.size[0] + 1) - Math.max(0, dirty.low[0] - 1),
+                      Math.min(live.size[1], dirty.low[1] + dirty.size[1] + 1) - Math.max(0, dirty.low[1] - 1),
+                      Math.min(live.size[2], dirty.low[2] + dirty.size[2] + 1) - Math.max(0, dirty.low[2] - 1),
+                    ] as V3,
+                  }
+                  : undefined
+                const dirtyBounds = !priorLive && fullUnchangedLayout && initBox && live.base !== undefined ? boxBounds(initBox) : null
                 state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
               }
             }
