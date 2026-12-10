@@ -70,6 +70,11 @@ const unit = (n: number) => Math.min(1, Math.max(0, n))
 const directions = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707]] as const
 /** Metres per second. Faster listener motion is treated as a relocation. */
 const TELEPORT_SPEED = 80
+const GRUNT_SPEED_CELLS_PER_SECOND = 85
+const LANDING_GAIN_SPEED_CELLS_PER_SECOND = 170
+const THUNDER_OFFSET_CELLS = 1100
+const THUNDER_HEIGHT_CELLS = 350
+const WATERFALL_RADIUS_CELLS = 280
 /** Terrain sampling radii, in cells. */
 const TERRAIN_PROBES = [80, 220] as const
 /** Seconds between thunder sounds while the storm is active. */
@@ -97,9 +102,9 @@ export function environmentSound(voice: Sound, scene: Scene) {
         side = -side
         play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
       } else {
-        play(land, { force: Math.min(0.95, 0.35 + event.speed / 170) })
+        play(land, { force: Math.min(0.95, 0.35 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
         const cue = cueOf(extra.landingVoice)
-        if (event.speed > 85 && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
+        if (event.speed > GRUNT_SPEED_CELLS_PER_SECOND && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
       }
     },
     /** Vehicle position in cells and speed in kilometres per hour. */
@@ -138,7 +143,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
       if (rain >= 0.7 && !under && (thunderIn -= dt) <= 0) {
         thunderIn = stormDelay()
         const side = Math.random() * Math.PI * 2
-        const at = [eye[0] + 1100 * Math.cos(side), eye[1] + 350, eye[2] + 1100 * Math.sin(side)] as const
+        const at = [eye[0] + THUNDER_OFFSET_CELLS * Math.cos(side), eye[1] + THUNDER_HEIGHT_CELLS, eye[2] + THUNDER_OFFSET_CELLS * Math.sin(side)] as const
         play(extra.thunder, { at, force: cabin ? 0.45 : 0.75, reach: 140, travels: false, bus: BUS.ambient })
       }
 
@@ -163,7 +168,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
       let water = 0
       if (outdoors > 0) for (const at of scene.falls?.() ?? []) {
         const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
-        water = Math.max(water, unit(1 - d / 280))
+        water = Math.max(water, unit(1 - d / WATERFALL_RADIUS_CELLS))
       }
       levels.amb_city = built * (1 - night)
       levels.amb_city_night = built * night

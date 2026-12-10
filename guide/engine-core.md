@@ -74,6 +74,8 @@ All lengths are in finest cells (10 cm). In San Francisco, x is east and z is so
 
 ## The interface
 
+The mover uses `bodies_last_steps` to report how many 120 Hz rigid-body substeps ran. Landing audio measures descent over those executed steps. `bodies_last_dt` still reports the capped world time used by the other simulation clocks.
+
 The core has no generated bindings. Every call from outside is a `#[unsafe(no_mangle)] pub extern "C" fn` at the end of `engine/core/src/lib.rs`, over one instance's own memory. An instance does one thing at a time. Data passes through memory in two patterns:
 
 - **Write in.** A `*_room(n)` call (`edits_room`, `bay_room`) returns an address. The caller writes `n` values at that address in `memory.buffer`, then makes the call that reads them. The edits in the room stay until `edits_room` is called again, and `make_sector`, `merge_rows` and `world_edit` all read them.

@@ -904,7 +904,12 @@ export class AudioLibraryService {
   }
 
   /** Syncs stations list into both `catalog.json` and `manifest.json` cleanly. */
-  _persistStations(stations, store = this.loadCatalogStore()) {
+  _persistStations(stations) {
+    return withAudioBankWrite(this.outDir, () => this._writeStations(stations))
+  }
+
+  _writeStations(stations) {
+    const store = this.loadCatalogStore()
     const cleanStationsForStore = stations.map((s) => ({
       id: s.id,
       name: s.name,
@@ -952,13 +957,10 @@ export class AudioLibraryService {
         tracks: s.tracks,
       }
     }
-    const manifest = withAudioBankWrite(this.outDir, () => {
-      const live = this.loadFullManifest()
-      live.stations = manifestStations
-      live.radio = nextRadio
-      replaceAudioManifest(this.outDir, live)
-      return live
-    })
+    const manifest = this.loadFullManifest()
+    manifest.stations = manifestStations
+    manifest.radio = nextRadio
+    replaceAudioManifest(this.outDir, manifest)
     store.stations = cleanStationsForStore
     this.saveCatalogStore(store)
     return { manifest, store }
@@ -1596,8 +1598,7 @@ export class AudioLibraryService {
         const dst = join(this.outDir, relOut)
         mkdirSync(dirname(dst), { recursive: true })
         copyFileSync(join(this.stagingDir, draft.files[0]), dst)
-        if (!finalFiles.includes(relOut)) finalFiles.push(relOut)
-        finalFiles.sort()
+        finalFiles.splice(draft.variationIndex, 1, relOut)
       } else {
         finalFiles = []
         for (let i = 0; i < draft.files.length; i++) {
@@ -1636,7 +1637,7 @@ export class AudioLibraryService {
       }
       replaceAudioManifest(this.outDir, manifest)
     })
-    else if (draft.stationId && draft.trackId) {
+    else if (draft.stationId && draft.trackId) withAudioBankWrite(this.outDir, () => {
       const stations = this.resolveStations()
       const st = stations.find((s) => s.id === draft.stationId)
       if (!st) throw new Error(`Radio station not found: ${draft.stationId}`)
@@ -1670,8 +1671,8 @@ export class AudioLibraryService {
         }
         st.tracks.push(tr)
       }
-      this._persistStations(stations)
-    }
+      this._writeStations(stations)
+    })
 
     // Persist updated config/provenance into catalog.json.
     const latestStore = this.loadCatalogStore()

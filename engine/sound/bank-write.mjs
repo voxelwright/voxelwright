@@ -56,7 +56,8 @@ export function readAudioManifest(root) {
 function mergeAudioImports(live, imported) {
   const sfx = { ...live.sfx }
   for (const [cue, entry] of Object.entries(imported.sfx)) {
-    sfx[cue] = { ...entry, files: [...new Set([...(sfx[cue]?.files ?? []), ...entry.files])].sort() }
+    const previous = sfx[cue]
+    sfx[cue] = { ...previous, ...entry, files: [...new Set([...(previous?.files ?? []), ...entry.files])].sort() }
   }
   return {
     ...live,

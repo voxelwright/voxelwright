@@ -125,8 +125,15 @@ try {
     // Single-variation replacement on a multi-variation SFX cue.
     const v0 = await lib.regenerate('sfx/hit_brick', { falKey: 'mock-fal', variations: 2, save: true })
     check(v0.item.files.length === 2, 'multi-variation SFX regeneration produces 2 variation files')
+    const oldVariant = 'sfx/hit_brick_1-aabbccddeeff0011.mp3'
+    writeFileSync(join(outDir, oldVariant), readFileSync(join(outDir, 'sfx/hit_brick_1.mp3')))
+    const brickManifest = lib.loadFullManifest()
+    brickManifest.sfx.hit_brick.files[1] = oldVariant
+    writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(brickManifest))
     const v1 = lib.importBuffer('sfx/hit_brick', { bytes: mp3B, filename: 'custom_brick.mp3', variationIndex: 1, save: true })
-    check(v1.item.files.length === 2 && v1.item.files.includes('sfx/hit_brick_0.mp3') && v1.item.files.includes('sfx/hit_brick_1.mp3'), 'variationIndex upload replaces only slot #1 while preserving slot #0')
+    check(v1.item.files.length === 2 && v1.item.files[0] === 'sfx/hit_brick_0.mp3' &&
+      v1.item.files[1] === 'sfx/hit_brick_1.mp3' && !existsSync(join(outDir, oldVariant)),
+    'variationIndex upload replaces the hashed clip at slot #1 and keeps slot #0')
     const replacement = lib.importBuffer('sfx/hit_brick', { bytes: mp3B, filename: 'replacement.mp3', save: false })
     const oldBrick = readFileSync(join(outDir, 'sfx/hit_brick_0.mp3'))
     const lock = join(outDir, '.manifest-write-lock')
@@ -160,6 +167,17 @@ try {
     const t2 = await lib.addRadioTrack('mission_lofi', { sourceType: 'url', title: 'Dolores Sunset', url: `${mediaUrl}/track.mp3`, save: true })
     const t3 = await lib.addRadioTrack('mission_lofi', { sourceType: 'existing', sourceId: 'music/town', title: 'Town Remix', save: true })
     check(t1.saved && t2.saved && t3.saved && t3.station.tracks.length === 3, 'addRadioTrack supports AI generation, URL import, and copying existing library tracks')
+
+    const firstTrack = t3.station.tracks.find((track) => track.id === t1.trackId)
+    const radioDraft = lib.importBuffer(`radio/mission_lofi/${t1.trackId}`, { bytes: mp3B, save: false }).draft
+    const oldTrack = readFileSync(join(outDir, firstTrack.file))
+    mkdirSync(lock)
+    refused = false
+    try { lib.saveDraft(radioDraft.draftId) }
+    catch (error) { refused = error.message.includes('Audio bank is being published') }
+    finally { rmSync(lock, { recursive: true }) }
+    check(refused && oldTrack.equals(readFileSync(join(outDir, firstTrack.file))), 'a contended radio draft leaves its current audio bytes intact')
+    lib.discardDraft(radioDraft.draftId)
 
     const reordered = lib.reorderRadioTracks('mission_lofi', [t3.trackId, t1.trackId, t2.trackId])
     check(reordered.tracks[0].id === t3.trackId && reordered.tracks[2].id === t2.trackId, 'reorderRadioTracks persists new playlist order')

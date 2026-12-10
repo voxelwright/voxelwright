@@ -443,7 +443,7 @@ export function person(o: {
           airborne = performance.now() / 1000
           fallSpeed = 0; airSeconds = 0
         }
-        const dt = answer.steppedSeconds ?? 0
+        const dt = (answer.steps ?? 0) / 120
         if (o.onFoot && wasOff && dt > 0 && at && hadPosition) {
           airSeconds += dt
           // The last descent can arrive with contact, before the renderer sees it.

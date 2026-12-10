@@ -299,6 +299,24 @@ try {
     check(kept.fetched === 0 && kept.processed === 0 && kept.manifest.beds.rain.source === 'nox' && kept.manifest.engines.kept,
       'generator preserves a recorded bed and engine metadata even with an empty provider cache')
 
+    const raceDir = join(work, 'racing-imports')
+    const overrides = join(work, 'new-imports')
+    mkdirSync(join(overrides, 'beds'), { recursive: true })
+    writeFileSync(join(overrides, 'beds/rain.mp3'), readFileSync(rainWav))
+    writeFileSync(join(overrides, 'baydrive.mp3'), readFileSync(radioWav))
+    let importedRain
+    const race = await generateCatalog({
+      items: [BED_ITEMS[0]], outDir: raceDir, rawDir, force: true, falKey: 'mock-fal-key',
+      fetchImpl: async () => {
+        importLocalAudio(overrides, raceDir)
+        importedRain = readFileSync(join(raceDir, 'beds/rain.mp3'))
+        return new Response(JSON.stringify({ audio: { url: `data:audio/mpeg;base64,${readFileSync(musicWav).toString('base64')}` } }))
+      },
+    })
+    check(race.fetched === 1 && race.processed === 0 && race.manifest.beds.rain.source === 'flow-music' &&
+      race.manifest.radio.baydrive.source === 'flow-music' && importedRain.equals(readFileSync(join(raceDir, 'beds/rain.mp3'))),
+    'an import during provider wait keeps both the replaced recording bytes and unrelated imported cues')
+
     // Flow Music export import matches filenames cleanly and merges into manifest.
     check(matchImportFile('baydrive.mp3')?.type === 'radio' && matchImportFile('music/town.wav')?.type === 'music' && matchImportFile('hit_brick_1.mp3')?.type === 'sfx', 'Flow Music file matcher recognizes music, radio, bed, and SFX naming conventions')
     writeFileSync(join(importDir, 'baydrive.mp3'), readFileSync(radioWav))
@@ -402,7 +420,7 @@ try {
         onFoot: (event) => { if (event.kind === 'land') landings.push(event.speed) },
       })
       const report = (y, feet, aloft = false) => {
-        walker.heard({ figure: 1, bodies: 1, steppedSeconds: 0.1 }, {
+        walker.heard({ figure: 1, bodies: 1, steppedSeconds: 0.1, steps: 12 }, {
           figures: [{ id: 1, com: [2, 7, 1.5] }],
           moves: [{ id: 1, pos: [0, y, 0] }],
           live: [{ id: 1, frame: [0, 0, 0, 1], feet, aloft }],
@@ -474,6 +492,18 @@ try {
     } catch {}
     check(recovered, 'generation can replace a corrupt manifest with a valid bank')
 
+    const partial = join(work, 'partial-overlay')
+    const partialGame = join(work, 'partial-game')
+    const thunder = 'recorded/sfx/thunder-0000000000000011.mp3'
+    publishWorldBank(partial, [{ ...row([thunder]), cue: 'world_thunder' }], { local: true })
+    copyGameAudioBank(bundled, partialGame, { overlay: partial })
+    const partialBank = JSON.parse(readFileSync(join(partialGame, 'manifest.json'), 'utf8'))
+    let productionRejected = false
+    try { verifyGameAudioBank(partialGame) }
+    catch (error) { productionRejected = error.message.includes('Sonniss recording') }
+    check(partialBank.recordedBank?.clips[thunder] && productionRejected,
+      'a local build can audition a single recording while production requires the full overlay')
+
     const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
     const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
     check(verified.startsWith('ok:'), verified)
@@ -487,10 +517,15 @@ try {
       verifyGameAudioBank(gameDir)
       check(!existsSync(join(gameDir, 'recorded')), 'the game packages new Sonniss clips without loose files')
     }
+    let recordingRequests = 0
     const packServer = createServer((req, res) => {
       const rel = (req.url || '/').replace(/^\/+/, '').split('?')[0]
       const full = rel.startsWith('game/') ? join(gameDir, rel.slice(5)) : join(packDir, rel)
       if (!existsSync(full)) { res.writeHead(404); res.end('missing'); return }
+      if (rel.startsWith('game/world-recordings-') && ++recordingRequests === 1) {
+        res.writeHead(503).end('retry')
+        return
+      }
       const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.bin') ? 'application/octet-stream' : 'audio/mpeg'
       res.writeHead(200, {
         'Content-Type': type,
@@ -615,13 +650,18 @@ try {
       check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain set while suspended starts on resume at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
 
       // The realm's actual bundled MP3 bank, reached through the normal hearing API.
-      const recorded = await page.evaluate(async (gameManifest) => {
+      const recorded = await page.evaluate(async ({ gameManifest, missingManifest }) => {
         const [{ sound }, { hearing }, { HIT, BREAK }, { ENVIRONMENT_SFX }] = await Promise.all([
           import('/page/sound/sound.ts'), import('/page/sound/world.ts'), import('/page/sound/kinds.ts'), import('/page/sound/environment.ts'),
         ])
         const voice = await sound({ aiMode: 'ai', aiManifestUrl: gameManifest ?? undefined })
         await voice.context.resume()
         await voice.ai.ready
+        const offline = await sound({ aiMode: 'ai', aiManifestUrl: missingManifest })
+        await offline.context.resume()
+        await offline.ai.ready
+        const legacyImpact = offline.play(HIT.concrete)
+        await offline.context.close()
         const coldIsQuiet = !voice.play(ENVIRONMENT_SFX.pass, { sampleOnly: true })
         let hour = 12, top = 3, rain = 0
         const realm = hearing(voice, {
@@ -657,6 +697,7 @@ try {
           const cues = ['world_pass', 'world_thunder', 'hit_concrete', 'hit_steel', 'break_glass']
           while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_city') && cues.map((cue) => voice.ai.hasSample(cue)).every(Boolean))) {
             await new Promise((r) => setTimeout(r, 50))
+            realm.frame(near, 0, 0.05)
           }
           const before = voice.ai.stats.sfxPlayed
           realm.environment.pass([40, 10, 60], 38)
@@ -682,11 +723,12 @@ try {
         await new Promise((r) => setTimeout(r, 3100))
         const cleared = !voice.ai.stats.activeBeds.some((name) => name.startsWith('amb_'))
         await voice.context.close()
-        return { played, park, night, coldIsQuiet, noStandIn, cleared, shipped }
-      }, localPacks ? `http://127.0.0.1:${packPort}/game/manifest.json` : null)
+        return { played, park, night, coldIsQuiet, noStandIn, cleared, shipped, legacyImpact }
+      }, { gameManifest: localPacks ? `http://127.0.0.1:${packPort}/game/manifest.json` : null, missingManifest: `http://127.0.0.1:${packPort}/missing.json` })
+      check(recorded.legacyImpact, 'legacy impacts still play if the sample manifest is unavailable')
       if (localPacks) {
-        check(recorded.shipped && Object.values(recorded.shipped).every(Boolean),
-          `the packaged game plays city day and night, traffic, thunder and material recordings (${JSON.stringify(recorded.shipped)})`)
+        check(recordingRequests === 2 && recorded.shipped && Object.values(recorded.shipped).every(Boolean),
+          `the packaged game recovers from an initial fetch failure and plays all seven Sonniss cues (${JSON.stringify(recorded.shipped)})`)
       }
       check(recorded.played === 2 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
         `wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)

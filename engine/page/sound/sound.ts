@@ -351,7 +351,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
         spent += (performance.now() - t0 - spent) * 0.05
         return true
       }
-      if (how.sampleOnly || (ai.mode === 'ai' && (cue === 'hit_concrete' || cue === 'hit_steel' || cue === 'break_glass'))) return false
+      if (how.sampleOnly || ((cue === 'hit_concrete' || cue === 'hit_steel' || cue === 'break_glass') && ai.hasCue(cue))) return false
     }
     const when = whenSec * context.sampleRate
     notes.push(when, id(patch), how.pitch ?? 0, how.size ?? 1, how.force ?? 0.7, how.dur ?? 0, gain * Math.sqrt(0.5 * (1 - pan)) * 1.25, gain * Math.sqrt(0.5 * (1 + pan)) * 1.25, lp, send, how.bus ?? BUS.world, name)

@@ -340,10 +340,14 @@ const walker = person({
   send() {}, wake() {}, own: false, kind: () => 0,
   input: { push: () => () => {}, turn: () => [0, 0], stick: [0, 0], held: () => false },
   pose: { x: 0, y: 60, z: 0, yaw: 0, pitch: 0 }, folk: { from: [] }, seed: 1,
-  onFoot: (event) => sceneWorld.environment.feet(event),
+  onFoot: (event) => {
+    if (event.kind === 'land') impactSpeed = event.speed
+    sceneWorld.environment.feet(event)
+  },
 })
-function bodyFrame(x, y, feet, dt = 0.008, draw = true) {
-  walker.heard({ figure: 1, bodies: 1, steppedSeconds: dt }, {
+let impactSpeed = 0
+function bodyFrame(x, y, feet, dt = 0.008, draw = true, steps = Math.round(dt * 120)) {
+  walker.heard({ figure: 1, bodies: 1, steppedSeconds: dt, steps }, {
     figures: [{ id: 1, com: [2, 7, 1.5] }],
     moves: [{ id: 1, pos: [x, y, 0] }],
     live: [{ id: 1, frame: [0, 0, 0, 1], feet, aloft: false }],
@@ -395,6 +399,12 @@ bodyFrame(40, 600, 2, 0.1)
 bodyFrame(40, 600, 2)
 sceneWorld.voice.flush()
 check(worldSamples === 1, 'a low-rate road jump requests one landing when descent and contact arrive between draws')
+
+// A 90 Hz mover reply can cover two fixed steps. Their actual duration sets impact speed.
+bodyFrame(40, 612, 0, 1 / 90, false, 1)
+for (let i = 1; i <= 12; i++) bodyFrame(40, 612 - i, 0, 1 / 90, false, 2)
+bodyFrame(40, 600, 2, 1 / 90, true, 1)
+check(impactSpeed === 60, 'landing speed uses the executed substeps instead of inflating a 60 cells/s descent to 90')
 
 postedWorklet.length = 0
 worldSamples = 0

@@ -13,9 +13,10 @@
 //   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
 //   3. OS keyring service `village-gemini` (macOS Keychain, or Linux Secret Service via `secret-tool`)
 
-import { readAudioManifest, saveAudioManifest } from './bank-write.mjs'
+import { pruneAudioVariations, readAudioManifest, replaceAudioManifest, saveAudioManifest, withAudioBankWrite } from './bank-write.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
@@ -610,12 +611,13 @@ export async function generateCatalog({
 } = {}) {
   const isFalItem = (item, model) => item.provider === 'fal' || model === MODELS.falSfx || String(model).startsWith('fal-ai/')
 
-  const manifest = loadManifest(outDir)
+  const baseline = loadManifest(outDir)
+  let manifest = baseline
   // Ordinary generator runs preserve recorded cues, including cues inside shared Lyria sources.
   const pending = items.flatMap((item) => {
-    if (item.kind === 'bed' && manifest.beds[item.cue]?.packTakes?.length) return []
-    if (item.kind === 'sfx-fal' && manifest.sfx[item.cue]?.packTakes?.length) return []
-    if (item.slices?.every((slice) => manifest.sfx[slice.cue]?.packTakes?.length)) return []
+    if (item.kind === 'bed' && baseline.beds[item.cue]?.packTakes?.length) return []
+    if (item.kind === 'sfx-fal' && baseline.sfx[item.cue]?.packTakes?.length) return []
+    if (item.slices?.every((slice) => baseline.sfx[slice.cue]?.packTakes?.length)) return []
     return [item]
   })
   const plan = pending.map((item) => {
@@ -701,84 +703,90 @@ export async function generateCatalog({
       }
     }
 
-    const live = readAudioManifest(outDir)
-    const recorded = (kind, cue) => Boolean(live?.[kind]?.[cue]?.packTakes?.length || manifest[kind][cue]?.packTakes?.length)
-    if ((item.kind === 'bed' && recorded('beds', item.cue)) ||
-        (item.kind === 'sfx-fal' && recorded('sfx', item.cue))) {
-      console.log(`  kept recording for ${item.id}`)
-      return
-    }
+    // Reconcile after provider waits and keep the bank locked through the local writes.
+    withAudioBankWrite(outDir, () => {
+      manifest = loadManifest(outDir)
+      const canPublish = (kind, cue) => {
+        const current = manifest[kind][cue]
+        if (!current?.packTakes?.length && isDeepStrictEqual(current, baseline[kind][cue])) return true
+        console.log(`  kept current ${kind}/${cue}`)
+        return false
+      }
 
-    if (item.kind === 'sfx-fal') {
-      const prevFiles = manifest.sfx[item.cue]?.files ?? []
-      const files = []
-      let avgDur = 0
-      for (const slot of slots) {
-        const relOut = `sfx/${item.cue}_${slot.v}.mp3`
-        const outPath = join(outDir, relOut)
-        avgDur += processFalSfx(slot.rawPath, outPath, { maxDurSec: item.durationSec ?? 1.5, loop: !!item.loop })
-        files.push(relOut)
-      }
-      pruneSfx.push(...prevFiles)
-      manifest.sfx[item.cue] = {
-        files,
-        duration: Number((avgDur / slots.length).toFixed(3)),
-        source: model,
-      }
-      processed++
-      console.log(`  processed sfx/${item.cue} (${files.length} var${files.length === 1 ? '' : 's'}, ${(avgDur / slots.length).toFixed(2)}s)`)
-    } else if (item.slices) {
-      const rawPath = slots[0].rawPath
-      const totalNeeded = item.slices.reduce((acc, s) => acc + (s.variations ?? 1), 0)
-      const maxDur = Math.max(...item.slices.map((s) => s.dur))
-      const windows = findOnsetWindows(rawPath, totalNeeded, Math.min(maxDur, 1.0))
-      let cursor = 0
-      for (const sl of item.slices) {
-        const count = sl.variations ?? 1
-        if (recorded('sfx', sl.cue)) {
-          cursor += count
-          continue
-        }
+      if (item.kind === 'sfx-fal') {
+        if (!canPublish('sfx', item.cue)) return
+        const prevFiles = manifest.sfx[item.cue]?.files ?? []
         const files = []
         let avgDur = 0
-        for (let v = 0; v < count; v++) {
-          const start = windows[cursor++ % windows.length]
-          const relOut = `sfx/${sl.cue}_${v}.mp3`
+        for (const slot of slots) {
+          const relOut = `sfx/${item.cue}_${slot.v}.mp3`
           const outPath = join(outDir, relOut)
-          avgDur += sliceSfxWindow(rawPath, outPath, start, sl.dur)
+          avgDur += processFalSfx(slot.rawPath, outPath, { maxDurSec: item.durationSec ?? 1.5, loop: !!item.loop })
           files.push(relOut)
         }
-        manifest.sfx[sl.cue] = {
+        pruneSfx.push(...prevFiles)
+        manifest.sfx[item.cue] = {
           files,
-          duration: Number((avgDur / count).toFixed(3)),
+          duration: Number((avgDur / slots.length).toFixed(3)),
           source: model,
         }
         processed++
+        console.log(`  processed sfx/${item.cue} (${files.length} var${files.length === 1 ? '' : 's'}, ${(avgDur / slots.length).toFixed(2)}s)`)
+      } else if (item.slices) {
+        const rawPath = slots[0].rawPath
+        const totalNeeded = item.slices.reduce((acc, s) => acc + (s.variations ?? 1), 0)
+        const maxDur = Math.max(...item.slices.map((s) => s.dur))
+        const windows = findOnsetWindows(rawPath, totalNeeded, Math.min(maxDur, 1.0))
+        let cursor = 0
+        for (const sl of item.slices) {
+          const count = sl.variations ?? 1
+          if (!canPublish('sfx', sl.cue)) {
+            cursor += count
+            continue
+          }
+          const files = []
+          let avgDur = 0
+          for (let v = 0; v < count; v++) {
+            const start = windows[cursor++ % windows.length]
+            const relOut = `sfx/${sl.cue}_${v}.mp3`
+            const outPath = join(outDir, relOut)
+            avgDur += sliceSfxWindow(rawPath, outPath, start, sl.dur)
+            files.push(relOut)
+          }
+          manifest.sfx[sl.cue] = {
+            files,
+            duration: Number((avgDur / count).toFixed(3)),
+            source: model,
+          }
+          processed++
+        }
+        console.log(`  sliced ${item.id} -> ${item.slices.length} SFX cues (${totalNeeded} variations)`)
+      } else {
+        const bucket = item.kind === 'bed' ? 'beds' : item.kind
+        if (!canPublish(bucket, item.cue)) return
+        const rawPath = slots[0].rawPath
+        const relOut = `${item.id}.mp3`
+        const outPath = join(outDir, relOut)
+        const duration = processLoopTrack(rawPath, outPath, {
+          lufs: item.lufs,
+          bitrate: item.bitrate,
+          trimSec: item.trimSec ?? 0,
+          crossfadeSec: item.crossfadeSec ?? 2.0,
+        })
+        manifest[bucket][item.cue] = {
+          file: relOut,
+          duration: Number(duration.toFixed(2)),
+          ...(item.bpm ? { bpm: item.bpm } : {}),
+          loop: true,
+          source: model,
+          sha256: sha256(readFileSync(outPath)).slice(0, 16),
+        }
+        processed++
+        console.log(`  processed ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
       }
-      console.log(`  sliced ${item.id} -> ${item.slices.length} SFX cues (${totalNeeded} variations)`)
-    } else {
-      const rawPath = slots[0].rawPath
-      const relOut = `${item.id}.mp3`
-      const outPath = join(outDir, relOut)
-      const duration = processLoopTrack(rawPath, outPath, {
-        lufs: item.lufs,
-        bitrate: item.bitrate,
-        trimSec: item.trimSec ?? 0,
-        crossfadeSec: item.crossfadeSec ?? 2.0,
-      })
-      const bucket = item.kind === 'bed' ? 'beds' : item.kind
-      manifest[bucket][item.cue] = {
-        file: relOut,
-        duration: Number(duration.toFixed(2)),
-        ...(item.bpm ? { bpm: item.bpm } : {}),
-        loop: true,
-        source: model,
-        sha256: sha256(readFileSync(outPath)).slice(0, 16),
-      }
-      processed++
-      console.log(`  processed ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
-    }
-    saveManifest(outDir, manifest, { keepWorldRecordings: true, pruneSfx })
+      replaceAudioManifest(outDir, manifest)
+      pruneAudioVariations(outDir, manifest, pruneSfx)
+    })
   }
 
   await Promise.all(

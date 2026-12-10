@@ -165,6 +165,8 @@ export interface AiAudio {
   ambienceGain(gain: number): void
   /** Whether a sample is ready. An available sample is prefetched when first needed. */
   hasSample(cue: string): boolean
+  /** Whether the manifest has a sample for this exact cue, independent of decoding. */
+  hasCue(cue: string): boolean
   /** Returns true if a Google AI SFX cue exists in the manifest AND its buffer is ready (starts lazy decode if not yet decoded). */
   playSfx(cue: string, opts: AiSfxPlay): boolean
   /** Updates a `SET.*` parameter. Returns true when `ai` owns that bed and `dsp.ts` should receive 0 for it. */
@@ -531,6 +533,7 @@ export function createAiAudio(
   let bedsDirty = false
   let bedsFlushQueued = false
   let recordedBytes: Promise<ArrayBuffer | null> | undefined
+  let recordedRetryAt = 0
 
   const loadBuffer = (relFile: string): Promise<AudioBuffer | null> => {
     const base = manifestBaseUrl
@@ -544,8 +547,15 @@ export function createAiAudio(
       .then((res) => (res.ok ? res.arrayBuffer() : null))
     const bank = manifest?.recordedBank
     const clip = bank?.clips[relFile]
+    if (clip && performance.now() < recordedRetryAt) return Promise.resolve(null)
     const encoded = bank && clip
-      ? (recordedBytes ??= read(bank.file)).then((bytes) => {
+      ? (recordedBytes ??= read(bank.file).catch(() => null).then((bytes) => {
+        if (!bytes) {
+          recordedBytes = undefined
+          recordedRetryAt = performance.now() + 1000
+        }
+        return bytes
+      })).then((bytes) => {
         const [offset, length] = clip
         return bytes && offset >= 0 && length > 0 && offset + length <= bytes.byteLength
           ? bytes.slice(offset, offset + length) : null
@@ -556,7 +566,7 @@ export function createAiAudio(
       .then((decoded) => {
         if (decoded) {
           poolFor(relFile).admit(relFile, decoded)
-        } else failed.add(relFile)
+        } else if (!clip || recordedBytes) failed.add(relFile)
         loading.delete(relFile)
         return decoded
       })
@@ -1519,6 +1529,7 @@ export function createAiAudio(
       ambienceDuck = clamp(gain, 0, 1)
       scheduleRefreshBeds()
     },
+    hasCue(cue) { return mode === 'ai' && Boolean(manifest?.sfx[cue]?.files.length) },
     hasSample(cue) {
       if (mode !== 'ai' || context.state !== 'running') return false
       const resolved = resolveSfxEntry(cue)

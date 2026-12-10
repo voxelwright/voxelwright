@@ -42,15 +42,18 @@ export function copyGameAudioBank(source, out, { overlay = process.env.VOXELWRIG
       offset += bytes.length
       return true
     }
-    checkRecordings(local, add)
-    const payload = Buffer.concat(parts)
-    const file = `world-recordings-${bankHash(payload)}.bin`
     const manifest = readAudioManifest(out)
     for (const [kind, cues] of Object.entries(required)) {
       for (const [cue, spec] of Object.entries(cues)) {
-        if (spec.take.pack === 'sonniss') manifest[kind][cue] = local[kind][cue]
+        const entry = local[kind]?.[cue]
+        if (spec.take.pack !== 'sonniss' || !entry) continue
+        const files = kind === 'beds' ? [entry.file] : entry.files
+        if (files?.length === (spec.count ?? 1) && files.every(add)) manifest[kind][cue] = entry
       }
     }
+    if (!parts.length) return
+    const payload = Buffer.concat(parts)
+    const file = `world-recordings-${bankHash(payload)}.bin`
     manifest.recordedBank = { file, clips }
     writeFileSync(join(out, file), payload)
     writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
