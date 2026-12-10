@@ -127,7 +127,12 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
   const buy = $<HTMLButtonElement>('.buy'), drive = $<HTMLButtonElement>('.drive')
   const models = [...dialog.querySelectorAll<HTMLInputElement>('input[name="auto-store-model"]')]
   const picker = paintPicker($<HTMLElement>('.paint-box'), 'auto-store', () => n.paint(picker.colour || picker.finish !== null ? { colour: picker.colour, finish: picker.finish } : null))
-  for (const m of models) m.onchange = () => { if (m.checked) n.pick(m.value) }
+  // A radio already picked fires `click` and no `change`: that is how a car that failed to come out is asked for again.
+  let failed = false
+  for (const m of models) {
+    m.onchange = () => { if (m.checked) n.pick(m.value) }
+    m.onclick = () => { if (failed && m.checked) n.pick(m.value) }
+  }
   buy.onclick = () => n.buy()
   drive.onclick = () => n.testDrive()
   $<HTMLButtonElement>('.leave').onclick = () => n.leave()
@@ -157,6 +162,7 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
       name.textContent = v.site.name
       where.textContent = v.site.street
       money.textContent = dollars(v.balance)
+      failed = v.failed
       for (const m of models) m.checked = m.value === v.model
       picker.set(v.paint)
       buy.textContent = v.owned ? 'Owned' : `Buy · ${dollars(v.price)}`

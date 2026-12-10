@@ -432,7 +432,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         remove: (car) => { if (car.alive) alive.vanish(car) },
         drive: (car, kind) => {
           carKinds.set(car, kind)
-          me.walk(false)
+          // (Mounting stops the walking itself and remembers to start it again on getting out: living-wiring.ts.)
           alive.mount(car)
           deps.getTelemetry()?.event('auto_store_drive')
         },

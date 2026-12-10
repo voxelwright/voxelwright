@@ -37,7 +37,7 @@ export const AUTO_STORES: readonly AutoStoreSite[] = [
 ]
 
 /** The Buy button's note, word for word as the owner gave it (release/v1-vision.md; the test compares the two). */
-export const BUY_NOTE = 'More ways to earn money coming soon — feel free to drive it off the lot, this one’s on us.'
+export const BUY_NOTE = "More ways to earn money coming soon — feel free to drive it off the lot, this one's on us."
 
 /**
  * What the stores sell and for how much, in dollars. A fresh save holds $75 (money.ts) and a delivery pays about $10–30
@@ -79,6 +79,8 @@ export interface OwnedCars {
   get(model: string): OwnedCarRecord | null
   add(model: string, paint: Respray | null): void
   remove(model: string): void
+  /** Takes in what another tab has saved, which its storage event may not have told this one yet. */
+  sync(): void
 }
 
 /** Over `save.ts`'s `owned` record: read each time, so another tab's purchase is seen. */
@@ -93,6 +95,7 @@ export function ownedCars(store: Save, now: () => number = Date.now): OwnedCars 
     remove(model) {
       store.set('owned', { cars: list().filter((c) => c.model !== model) })
     },
+    sync() { store.flush() },
   }
   return self
 }
@@ -106,6 +109,8 @@ export type BuyResult = { ok: true; price: number } | { ok: false; why: 'unknown
 export function buyCar(wallet: Pick<Wallet, 'balance' | 'canAfford' | 'debit'>, owned: OwnedCars, model: string, paint: Respray | null): BuyResult {
   const car = storeCar(model)
   if (!car) return { ok: false, why: 'unknown' }
+  // The money and the list are one save: bring both up to date before reading either.
+  owned.sync()
   if (owned.get(model)) return { ok: false, why: 'owned' }
   const short = () => ({ ok: false as const, why: 'funds' as const, short: Math.round((car.price - wallet.balance) * 100) / 100 })
   if (!wallet.canAfford(car.price)) return short()
@@ -301,7 +306,9 @@ export function autoStore<Car>(host: StoreHost<Car>, wallet: Pick<Wallet, 'balan
     },
     pick(next) {
       const c = storeCar(next)
-      if (!site || !c || c.model === model) return
+      if (!site || !c) return
+      // The model picked already is asked for again only if it could not be brought out.
+      if (c.model === model) { if (failed) ask(); return }
       model = c.model
       paint = owned.get(model)?.respray ?? null
       ask()

@@ -1480,7 +1480,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color })
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, respray: kind.respray })
         return thing
       },
       sit: (on) => {

@@ -113,7 +113,8 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         freeBadge.textContent = bought ? 'Owned' : 'Free'
         freeBadge.hidden = !bought && !freeValetModels.includes(choice.model)
         portrait.src = new URL(`../page/valet/${choice.model}-${choice.color}.webp`, import.meta.url).href
-        portrait.alt = `${carModels[choice.model]} in ${name}`
+        // (The picture is of the stock colour, whatever paint the car will wear.)
+        portrait.alt = `${carModels[choice.model]} in ${paint.name}`
         status.value = ''
       }
       ownRadio.onchange = () => { ctx?.sfx('tap'); wearOwn(); updateVehicle() }
@@ -123,9 +124,11 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       const showOwned = () => {
         const cars = owned(), now = JSON.stringify(cars)
         if (now === known) return
+        const before = known ? (JSON.parse(known) as OwnedCarRecord[]) : []
         known = now
         for (const o of model.options) o.text = `${carModels[o.value as CarChoice['model']]}${cars.some((c) => c.model === o.value) ? ' · Owned' : ''}`
-        wearOwn()
+        // Only a change to the car picked puts its paint on: a stock colour chosen here stays.
+        if (JSON.stringify(before.find((c) => c.model === choice.model) ?? null) !== JSON.stringify(mine())) wearOwn()
         updateVehicle()
       }
       updateVehicle()
@@ -156,7 +159,8 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           refresh()
         }
       }
-      return { onShow: () => { showOwned(); refresh() }, onTick: refresh }
+      const look = () => { showOwned(); refresh() }
+      return { onShow: look, onTick: look }
     },
   }
 }

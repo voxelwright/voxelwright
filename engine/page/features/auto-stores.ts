@@ -75,9 +75,12 @@ let ui: AutoStoreUi | null = null
 /** Where the car on show stands (cells, `yaw` 0 north). */
 let stage: Shown['at'] | null = null
 let swing = SWING_FIRST
+/** Which visit this is: two visits to one store share its site, so a late car is told apart by this. */
+let visits = 0
 
 /** Takes the screen for a visit, and returns the one way to give all of it back. */
 function enter(o: AutoStoresInit, site: AutoStoreSite): () => void {
+  visits++
   stage = null
   swing = SWING_FIRST
   const leaveInput = o.input.push({ name: 'auto-store', solid: true, text: true, still: true, neutralMovement: true })
@@ -120,9 +123,10 @@ export const autoStoresFeature: AutoStoresFeature = {
       async show(site, model, paint, old) {
         const ask = storeRemade(model, paint)
         if (old && stage) return o.cars.remake(ask, stage, old, () => o.remove(old), true)
+        const visit = visits
         const shown = await o.cars.showcase(ask, { x: site.x * M, z: site.z * M, nx: site.nx, nz: site.nz })
         // (A visit that ended while it was on its way: the caller takes the car away, and no light is hung.)
-        if (!shown || store?.site !== site) return shown?.thing ?? null
+        if (!shown || visit !== visits || !store?.site) return shown?.thing ?? null
         stage = shown.at
         o.light.on([stage.x, stage.y + 1, stage.z], rigYaw(site, stage.yaw - Math.PI / 2))
         return shown.thing
