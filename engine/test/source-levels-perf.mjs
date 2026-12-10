@@ -56,10 +56,13 @@ const { join } = await import('node:path')
 const workbenchDir = resolve(arg('workbench-dir', process.env.VW_WORKBENCH_DIR ?? join(tmpdir(), 'vw-workbench')))
 if (!existsSync(join(workbenchDir, 'rove.json'))) { console.log(`source-levels-perf: skipped (no workbench bake of the Rove in ${workbenchDir}: bake it in Studio, or name the folder with VW_WORKBENCH_DIR)`); process.exit(0) }
 
+// (A parent that holds every turn and starts this one lends them: it is no competitor, though it is listed as holding.)
+const lent = Boolean(process.env.ENGINE_TURN)
+const others = () => holders().filter((h) => h.pid !== process.pid && !(lent && h.pid === process.ppid)).length
 const giveBack = await turn()
 // Every turn on the GPU, so no other check draws beside this one; after `--wait` seconds it runs anyway, void if anyone held a turn.
 const giveQuiet = await quiet({ within: waitS * 1000 })
-const peersAtStart = holders().filter((h) => h.pid !== process.pid).length
+const peersAtStart = others()
 const r1 = (x) => Math.round(x * 10) / 10
 const rows = []
 let device = null, code = 0, server = null, browser = null
@@ -94,6 +97,7 @@ try {
       const p95 = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * 0.95))] : null }
       const read = async () => {
         await wait(1500)   // the scale and the TAA history settle; then only frames drawn from here count
+        const scales = new Set([e.scale])
         const f0 = e.frames, t0 = performance.now()
         const gaps = []
         let last = performance.now()
@@ -101,6 +105,7 @@ try {
         while (performance.now() < until) {
           await new Promise((r) => requestAnimationFrame(r))
           const now = performance.now(); gaps.push(now - last); last = now
+          scales.add(e.scale)
         }
         gaps.shift()
         await wait(200)   // stamps come back two or three frames late
@@ -115,6 +120,7 @@ try {
           for (let k = 0; k < 2; k++) {
             // (A burst divides its time by the frames asked for: one the pacer let go by undrawn in part reads short.)
             const f0 = e.frames, a = await e.burst(6), f1 = e.frames, b = await e.burst(30), f2 = e.frames
+            scales.add(e.scale)
             if (a.lost || b.lost || !(a.ms > 0.5) || !(b.ms > 0.5) || f1 - f0 < 6 || f2 - f1 < 30) drew = false
             sum += (b.ms * 30 - a.ms * 6) / 24
           }
@@ -122,24 +128,24 @@ try {
           // (A burst whose frames drew nothing, under the governor's own scale for one, returns at once: no reading.)
           burst = drew ? sum / 2 : null
         }
-        return { gpuP50: median(fresh), gpuP95: p95(fresh), gpuFrames: fresh.length, burstMs: burst, intervalP50: median(gaps), intervalMean: gaps.reduce((a, b) => a + b, 0) / Math.max(1, gaps.length), scale: e.scale }
+        return { gpuP50: median(fresh), gpuP95: p95(fresh), gpuFrames: fresh.length, burstMs: burst, intervalP50: median(gaps), intervalMean: gaps.reduce((a, b) => a + b, 0) / Math.max(1, gaps.length), scale: scales.size === 1 ? e.scale : null, scales: [...scales] }
       }
       const shown = await read()
       e.off.add('hero')
       const without = await read()
       e.off.delete('hero')
-      return { adapter, window: [innerWidth, innerHeight], canvas: c ? [c.width, c.height] : null, preset: e.graphics?.preset ?? null, governorScale, status, cost: e.governor.cost, shown, without }
+      return { faults: [...(e.gpu?.faults ?? [])].map((f) => String(f).slice(0, 200)), adapter, window: [innerWidth, innerHeight], canvas: c ? [c.width, c.height] : null, preset: e.graphics?.preset ?? null, governorScale, status, cost: e.governor.cost, shown, without }
     }, { pinScale, seconds })
     if (prefs !== 'auto' && got.preset !== prefs) throw new Error(`the page runs ${got.preset}, not the ${prefs} it was given`)
     device ??= { adapter: got.adapter, window: got.window, canvas: got.canvas, preset: got.preset, governorScale: got.governorScale, cost: got.cost && { on: got.cost.on, off: got.cost.off, missed: got.cost.missed, overlapped: got.cost.overlapped } }
-    // (Readings at two scales are not one comparison: no difference is given for them.)
-    const d = (k) => (got.shown[k] != null && got.without[k] != null && got.shown.scale === got.without.scale ? r1(got.shown[k] - got.without[k]) : null)
+    // (Readings at two scales, or with the scale changed within one, are not one comparison: no difference is given.)
+    const d = (k) => (got.shown[k] != null && got.without[k] != null && got.shown.scale != null && got.shown.scale === got.without.scale ? r1(got.shown[k] - got.without[k]) : null)
     const row = {
-      level, canvas: got.canvas, scale: got.shown.scale, voxelScale: got.without.scale, governorScale: r1(got.governorScale * 100) / 100, status: got.status,
+      level, canvas: got.canvas, scale: got.shown.scale ?? got.shown.scales.join('/'), voxelScale: got.without.scale ?? got.without.scales.join('/'), governorScale: r1(got.governorScale * 100) / 100, status: got.status,
       gpu: { vsVoxel: d('gpuP50'), with: got.shown.gpuP50 && r1(got.shown.gpuP50), withP95: got.shown.gpuP95 && r1(got.shown.gpuP95), without: got.without.gpuP50 && r1(got.without.gpuP50), frames: [got.shown.gpuFrames, got.without.gpuFrames] },
       burst: { vsVoxel: d('burstMs'), with: got.shown.burstMs && r1(got.shown.burstMs), without: got.without.burstMs && r1(got.without.burstMs) },
       interval: { with: r1(got.shown.intervalP50), withMean: r1(got.shown.intervalMean), without: r1(got.without.intervalP50) },
-      errors,
+      errors: [...errors, ...got.faults.map((f) => `GPU fault: ${f}`)],
     }
     rows.push(row)
     console.log(`  ${level.padEnd(5)} canvas ${row.canvas?.join('x')} at scale ${row.scale} (governor chose ${row.governorScale})` +
@@ -147,8 +153,8 @@ try {
       ` · gpu p50 ${row.gpu.with} ms (p95 ${row.gpu.withP95}), voxel car ${row.gpu.without}, vs voxel ${row.gpu.vsVoxel} [${row.gpu.frames.join('/')} frames]` +
       ` · burst ${row.burst.with}, voxel car ${row.burst.without}, vs voxel ${row.burst.vsVoxel}` +
       ` · interval p50 ${row.interval.with} (mean ${row.interval.withMean}), voxel car ${row.interval.without}` +
-      (errors.length ? ` · page errors: ${errors.join(' | ')}` : ''))
-    if (errors.length) code = 1
+      (row.errors.length ? ` · not valid, page errors: ${row.errors.join(' | ')}` : ''))
+    if (row.errors.length) code = 1
     await context.close()
   }
 } catch (err) {
@@ -160,7 +166,7 @@ try {
   giveQuiet?.()
   giveBack?.()
 }
-const peers = holders().filter((h) => h.pid !== process.pid).length
+const peers = others()
 console.log(`source-levels-perf (${profileName}, ${prefs}, scale ${pinScale ?? 'free'}): ${JSON.stringify(device)}`)
 if (peers || peersAtStart) { console.log('  void: another check held the GPU during the run'); code = code || 2 }
 if (arg('json', '')) writeFileSync(resolve(arg('json', '')), JSON.stringify({ profile: profileName, prefs, pinScale, device, rows }, null, 2))
