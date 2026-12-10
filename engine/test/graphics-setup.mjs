@@ -324,7 +324,20 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(savedUltra.picture.kept, 0)
   assert.deepEqual(savedUltra.choice.kept(), { v: 4, setup: 'ultra', autoDetect: false })
 
-  // Leaving via choose('med') restores pacing.rate to 60; leaving via custom() also restores 60.
+  // Leaving fallback 30 via setLimit(30) or pacing.setMode('quality') restores normal Quality guard mode.
+  savedUltra.choice.setLimit({ fps: 30 }, false)
+  assert.equal(savedUltra.choice.loweredRate, null)
+  assert.equal(pacing.rate, 30)
+  assert.equal(pacing.governor.role, 'guard', 'explicit 30 fps limit returns governor to Quality guard role')
+  savedUltra.choice.choose('med')
+  assert.equal(pacing.governor.role, 'guard')
+  savedUltra.choice.setLimit({ fps: 60, from: 'performance' }, false)
+  assert.equal(pacing.rate, 60)
+  assert.equal(pacing.governor.role, 'drive')
+  savedUltra.choice.lowerRate(30)
+  assert.equal(pacing.governor.role, 'drive')
+  pacing.setMode('quality')
+  assert.equal(pacing.governor.role, 'guard', 'setMode(quality) clears keepDrivingRole and restores guard')
   savedUltra.choice.choose('med')
   assert.equal(savedUltra.choice.loweredRate, null)
   assert.equal(pacing.rate, 60)

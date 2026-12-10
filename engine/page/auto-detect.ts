@@ -315,7 +315,7 @@ export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuR
  *
  * Calibrated to M1 Pro reference (`marchMpMs ≈ 1.0`, `bwMpMs ≈ 0.55`, Embarcadero 10 PM chase camera
  * in `.agents/skills/performance/references/per-pixel-cost.md` plus `#841` prepared TSR & render-res bloom):
- *   - `min`: fast-shade + 720p pixel cap + coarse marchDetail 1.75, zero GI/volumetrics/TSR.
+ *   - `min`: fast-shade + 480k pixel cap + coarse marchDetail 2.25 + 128 primary steps, zero GI/volumetrics/TSR/grass.
  *   - `med`: full shade + GTAO + volClouds + 80x48x32 froxels + 512 dynShadows + TSR, no GI/ReSTIR.
  *   - `high`: adds 3-cascade VoxelGI + ReSTIR-DI + sparseVis + splitRefl + 160x90x64 froxels + 1024 dynShadows.
  *   - `ultra`: adds 240x135x96 froxels (3.37x volume), 2048 dynShadows (4x texels), and sharper target scale.
@@ -673,9 +673,10 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
         catastrophicMs = 0
         return null
       }
-      // Cap at 500 ms (not 100 ms) so tab-switch spikes are rejected while real 150-350 ms slideshow frames count honest wall time (#941).
-      const dt = Math.max(0, Math.min(500, Number.isFinite(s.dtMs) ? s.dtMs : 0))
-      if (dt <= 0) return null
+      // Reject discontinuity spikes (>500 ms, matching `stepFrameClock`) so tab-switch or GC hitches never accumulate dwell,
+      // while real 150-350 ms slideshow frames count honest wall time (#941).
+      if (!Number.isFinite(s.dtMs) || s.dtMs <= 0 || s.dtMs > 500) return null
+      const dt = s.dtMs
 
       if (cooldownMs > 0) {
         cooldownMs = Math.max(0, cooldownMs - dt)
@@ -695,14 +696,17 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       const cpuBound = s.workCpuMs > budget * c.cpuBoundShare && !gpuLonger
 
       // Catastrophic overload rescue (#941): when a saved/chosen tier is above the hardware-probed `detectedTier` and
-      // running at >3x whole GPU budget (or <21 fps sustained on an unclocked device, including swapchain-burst frames),
-      // rescue directly to `detectedTier` (+ locked 30 when `defaultLock30`) without forcing 15-45 s of slideshow.
+      // running at >3x a 60 fps frame (>50 ms whole GPU) or <21 fps sustained on an unclocked device (including
+      // swapchain-burst frames), rescue directly to `detectedTier` (+ locked 30 when `defaultLock30`) without forcing
+      // 15-45 s of slideshow. Flooring the reference at 16.67 ms prevents high-refresh (144/240 Hz) displays from
+      // misclassifying healthy 45-80 fps gameplay as catastrophic.
       const detected = s.detectedTier ?? detectedArg
       const wantDefaultLock30 = s.defaultLock30 ?? defaultLock30Arg ?? false
       if (canDropTier && !cpuBound && detected && tierRank(detected) < tierRank(s.tier)) {
+        const rescueBudget = Math.max(budget, 1000 / 60)
         const catastrophic = s.whole
-          ? s.totalGpuMs > budget * 3.0
-          : !s.clocked && avgFrameMs > budget * 2.8 && (s.lateShare > 0.25 || dt > budget * 2.8)
+          ? s.totalGpuMs > rescueBudget * 3.0
+          : !s.clocked && avgFrameMs > rescueBudget * 2.8 && (s.lateShare > 0.25 || dt > rescueBudget * 2.8)
         if (catastrophic) {
           catastrophicMs += dt
           if (catastrophicMs >= c.catastrophicDwellMs) {

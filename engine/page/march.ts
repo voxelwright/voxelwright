@@ -1225,7 +1225,7 @@ export interface Marcher {
   sparseVis: boolean
   /** Compacted material-split reflection indirect worklist + 2x2 Bayer temporal rough GGX pass (zero extra VRAM when false on phones). */
   splitRefl: boolean
-  /** Lightweight `march-shade` fast-path (192 raymarch steps, single-tap sun, sky-only glass; toggleable live). */
+  /** Lightweight `march-shade` fast-path (128 raymarch steps, single-tap sun, sky-only glass, no cluster gobos or asphalt noise; toggleable live). */
   fastShade: boolean
   /** Procedural tile bevel/autotile detail (toggleable live). */
   autotile: boolean
@@ -3848,7 +3848,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               LOCAL_OCCLUDE: s.occ ? 1 : 0,
               USE_GTAO: s.useGtao && !s.isUnder ? 1 : 0,
               USE_CLUSTER_LIGHTS: s.useCluster && s.night && !s.isUnder ? 1 : 0,
-              USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder ? 1 : 0,
+              USE_CLUSTER_GOBO: s.useCluster && s.useClusterGobo && s.night && !s.isUnder && !fastShadeOn ? 1 : 0,
               USE_GI: s.useGi && !s.isUnder ? 1 : 0,
               USE_RESTIR: s.useRestir && s.night && !s.isUnder ? 1 : 0,
               USE_WATER_CAUSTICS: s.useCaustics && !s.isUnder ? 1 : 0,
