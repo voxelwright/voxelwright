@@ -2064,7 +2064,96 @@ fn shellOpened() -> bool {
   return obj.occOrigin.w > 0.5 && (obj.crop.w > 0 || (obj.sizeMode.w & 1u) != 0u
     || (obj.parts.x & ${HERO_BODY_PANEL_MASK}u) != ${HERO_BODY_PANEL_MASK}u);
 }
-// #1141: carved/clipped coverage status (0 = discard, 1 = alive intact cell, 2 = alive non-planar carved crater rim).
+fn faceRimMask(v: u32) -> u32 {
+  return select(0u, v >> 2u, (v & 3u) == 2u);
+}
+// #1146: continuous distance (w, in coarse 10 cm cells) and outward-into-hole direction (xyz, rest/grid space)
+// from a rim fragment to the nearest non-planar carved-away coarse cell boundary.
+// Encoding in alive occupancy bytes:
+//   1                 = intact alive cell
+//   2 | (faceMask<<2) = 6-face carved rim neighbor (faceMask bits 0..5 = -X,+X,-Y,+Y,-Z,+Z)
+//   3 | (diagMask<<2) = diagonal-only 26-connected rim neighbor (diagMask bits 0..5 = axis signs toward carved diagonals)
+// Convex 2- or 3-face staircase corners are rounded into a C1-tangent quarter-circle arc of radius 0.5 coarse cells,
+// matching makeCarveCaps on the CPU so the 3D torn-metal collar seats flush with the carved silhouette.
+fn carvedRimDist(q: vec3f, cell: vec3i, occVal: u32, dim: vec3i) -> vec4f {
+  let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
+  let mask = faceRimMask(occVal);
+  if (mask != 0u) {
+    let dNX = select(2.0, f.x, (mask & 1u) != 0u);
+    let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
+    let dNY = select(2.0, f.y, (mask & 4u) != 0u);
+    let dPY = select(2.0, 1.0 - f.y, (mask & 8u) != 0u);
+    let dNZ = select(2.0, f.z, (mask & 16u) != 0u);
+    let dPZ = select(2.0, 1.0 - f.z, (mask & 32u) != 0u);
+    let dX = min(dNX, dPX);
+    let dY = min(dNY, dPY);
+    let dZ = min(dNZ, dPZ);
+    var d = min(min(dX, dY), dZ);
+    // Quarter-circle corner rounding (r = 0.5): exact d on single-face walls, C1-tangent arc across 2+/3-face teeth.
+    let cVec = max(vec3f(0.5) - vec3f(dX, dY, dZ), vec3f(0.0));
+    let cLen = length(cVec);
+    if (cLen > 0.0001) {
+      d = 0.5 - cLen;
+    }
+    var hDir = vec3f(0.0);
+    if ((mask & 1u) != 0u) { hDir.x -= 1.0 / (dNX + 0.08); }
+    if ((mask & 2u) != 0u) { hDir.x += 1.0 / (dPX + 0.08); }
+    if ((mask & 4u) != 0u) { hDir.y -= 1.0 / (dNY + 0.08); }
+    if ((mask & 8u) != 0u) { hDir.y += 1.0 / (dPY + 0.08); }
+    if ((mask & 16u) != 0u) { hDir.z -= 1.0 / (dNZ + 0.08); }
+    if ((mask & 32u) != 0u) { hDir.z += 1.0 / (dPZ + 0.08); }
+    let hLen = length(hDir);
+    return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), d);
+  }
+  // Diagonal-only 26-connected rim cell ((occVal & 3u) == 3u): evaluate all 12 diagonal edges from the 6 face neighbors
+  // (no midpoint f < 0.5 jump), then fall back to the packed diagMask for pure 3D corners and sparse 1-cell shells.
+  let fx0 = f.x; let fx1 = 1.0 - f.x;
+  let fy0 = f.y; let fy1 = 1.0 - f.y;
+  let fz0 = f.z; let fz1 = 1.0 - f.z;
+  let mNX = faceRimMask(sampleOcc(cell + vec3i(-1, 0, 0), dim));
+  let mPX = faceRimMask(sampleOcc(cell + vec3i( 1, 0, 0), dim));
+  let mNY = faceRimMask(sampleOcc(cell + vec3i( 0,-1, 0), dim));
+  let mPY = faceRimMask(sampleOcc(cell + vec3i( 0, 1, 0), dim));
+  let mNZ = faceRimMask(sampleOcc(cell + vec3i( 0, 0,-1), dim));
+  let mPZ = faceRimMask(sampleOcc(cell + vec3i( 0, 0, 1), dim));
+  var dBest = 2.0;
+  var hDir = vec3f(0.0);
+  if (((mNX & 4u) | (mNY & 1u)) != 0u) { let d = length(vec2f(fx0, fy0)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, -fy0, 0.0); } }
+  if (((mPX & 4u) | (mNY & 2u)) != 0u) { let d = length(vec2f(fx1, fy0)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, -fy0, 0.0); } }
+  if (((mNX & 8u) | (mPY & 1u)) != 0u) { let d = length(vec2f(fx0, fy1)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0,  fy1, 0.0); } }
+  if (((mPX & 8u) | (mPY & 2u)) != 0u) { let d = length(vec2f(fx1, fy1)); if (d < dBest) { dBest = d; hDir = vec3f( fx1,  fy1, 0.0); } }
+  if (((mNX & 16u) | (mNZ & 1u)) != 0u) { let d = length(vec2f(fx0, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, 0.0, -fz0); } }
+  if (((mPX & 16u) | (mNZ & 2u)) != 0u) { let d = length(vec2f(fx1, fz0)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, 0.0, -fz0); } }
+  if (((mNX & 32u) | (mPZ & 1u)) != 0u) { let d = length(vec2f(fx0, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, 0.0,  fz1); } }
+  if (((mPX & 32u) | (mPZ & 2u)) != 0u) { let d = length(vec2f(fx1, fz1)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, 0.0,  fz1); } }
+  if (((mNY & 16u) | (mNZ & 4u)) != 0u) { let d = length(vec2f(fy0, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(0.0, -fy0, -fz0); } }
+  if (((mPY & 16u) | (mNZ & 8u)) != 0u) { let d = length(vec2f(fy1, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(0.0,  fy1, -fz0); } }
+  if (((mNY & 32u) | (mPZ & 4u)) != 0u) { let d = length(vec2f(fy0, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(0.0, -fy0,  fz1); } }
+  if (((mPY & 32u) | (mPZ & 8u)) != 0u) { let d = length(vec2f(fy1, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(0.0,  fy1,  fz1); } }
+  if (dBest > 1.5 && (occVal & 3u) == 3u) {
+    let diagMask = occVal >> 2u;
+    if (diagMask != 0u) {
+      let hasX = (diagMask & 3u) != 0u;
+      let hasY = (diagMask & 12u) != 0u;
+      let hasZ = (diagMask & 48u) != 0u;
+      let dNX = select(2.0, fx0, (diagMask & 1u) != 0u);
+      let dPX = select(2.0, fx1, (diagMask & 2u) != 0u);
+      let dNY = select(2.0, fy0, (diagMask & 4u) != 0u);
+      let dPY = select(2.0, fy1, (diagMask & 8u) != 0u);
+      let dNZ = select(2.0, fz0, (diagMask & 16u) != 0u);
+      let dPZ = select(2.0, fz1, (diagMask & 32u) != 0u);
+      let vx = select(0.0, select(dPX, -dNX, dNX <= dPX), hasX);
+      let vy = select(0.0, select(dPY, -dNY, dNY <= dPY), hasY);
+      let vz = select(0.0, select(dPZ, -dNZ, dNZ <= dPZ), hasZ);
+      let dv = vec3f(vx, vy, vz);
+      let dl = length(dv);
+      if (dl < dBest) { dBest = dl; hDir = dv; }
+    }
+  }
+  let hLen = length(hDir);
+  return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), dBest);
+}
+// #1141, #1146: carved/clipped coverage status (0 = discard, 1 = alive intact cell, (v & 2u) != 0u = alive non-planar carved crater rim with 6-face mask in bits 2..7).
 // Uses at most 2 coarse occupancy loads + analytic cut planes (replaces the 27-297 tap fine baseline lookup).
 fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
   if (in.world.y < view.tubeAnchor.w) { return 0u; }
@@ -2109,15 +2198,28 @@ fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
   let q = in.supportScuff.xyz * obj.occScale.xyz - obj.occOrigin.xyz;
   let occDim = vec3i(obj.sizeMode.xyz);
   let c0 = vec3i(floor(q));
-  let v0 = sampleOcc(c0, occDim);
-  if (v0 != 0u) { return v0; }
-  // One inward boundary nudge for fragments straddling an integer cell face.
-  let c1 = vec3i(floor(q - in.restNormal * 0.25));
-  if (any(c1 != c0)) {
-    let v1 = sampleOcc(c1, occDim);
-    if (v1 != 0u) { return v1; }
+  var hitV = sampleOcc(c0, occDim);
+  var hitQ = q;
+  var hitC = c0;
+  if (hitV == 0u) {
+    // One inward boundary nudge for fragments straddling an integer cell face.
+    let q1 = q - in.restNormal * 0.25;
+    let c1 = vec3i(floor(q1));
+    if (any(c1 != c0)) {
+      hitV = sampleOcc(c1, occDim);
+      hitQ = q1;
+      hitC = c1;
+    }
   }
-  return 0u;
+  if (hitV == 0u) { return 0u; }
+  // #1146: round off sharp 90-degree voxel staircase teeth on non-planar carved boundaries into an organic torn edge
+  // (backed by the 3D torn-metal collar generated in makeCarveCaps).
+  if ((hitV & 3u) == 2u && (hitV >> 2u) != 0u && layer != 1u) {
+    let rim = carvedRimDist(hitQ, hitC, hitV, occDim);
+    let rip = (deformNoise(in.rest * 1.15) - 0.5) * 0.06 + (deformNoise(in.rest * 2.8) - 0.5) * 0.03;
+    if (rim.w + rip < 0.0) { return 0u; }
+  }
+  return hitV;
 }
 fn charAt(p: vec3f) -> f32 {
   if ((obj.sizeMode.w & 2u) == 0u) { return 0.0; }
@@ -3536,22 +3638,56 @@ fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
     }
   }
 }
-// #1141: charred torn-metal edge treatment on non-planar carved boundaries (occupancy value == 2u).
-fn applyCarvedRim(in: SurfaceVertex, mIn: Material) -> Material {
+// #1141, #1146: distance-driven torn-metal lip, normal curl, and charred scorch collar on non-planar carved rims.
+fn applyCarvedRim(in: SurfaceVertex, mIn: Material, status: u32) -> Material {
   var m = mIn;
   if (in.tags.x == CUT_CORE || in.tags.x == GLASS) { return m; }
-  let grain = deformNoise(in.rest * 1.45);
-  let torn = smoothstep(0.22, 0.78, grain);
-  let soot = mix(vec3f(0.055, 0.057, 0.062), vec3f(0.16, 0.17, 0.185), torn);
-  let edgeWeight = 0.72 + 0.20 * torn;
-  m.albedo = mix(m.albedo, soot, edgeWeight);
-  m.flopColor = m.albedo;
-  m.rough = mix(m.rough, 0.78, edgeWeight);
-  m.metal = mix(m.metal, mix(0.22, 0.62, torn), edgeWeight);
-  m.coat *= (1.0 - edgeWeight);
-  m.iridescence *= (1.0 - edgeWeight);
-  m.charAmt = max(m.charAmt, edgeWeight * 0.85);
-  m.ao *= (1.0 - 0.25 * edgeWeight);
+  let occDim = vec3i(obj.sizeMode.xyz);
+  var q = in.supportScuff.xyz * obj.occScale.xyz - obj.occOrigin.xyz;
+  var cell = vec3i(floor(q));
+  if (sampleOcc(cell, occDim) == 0u) {
+    q = q - in.restNormal * 0.25;
+    cell = vec3i(floor(q));
+  }
+  let rim = carvedRimDist(q, cell, status, occDim);
+  let dRaw = rim.w;
+  if (dRaw >= 0.995) { return m; }
+  let nCoarse = deformNoise(in.rest * 0.72);
+  let nFine = deformNoise(in.rest * 2.15 + vec3f(7.3, 3.1, 11.7));
+  let ripNoise = ((nCoarse - 0.5) * 0.16 + (nFine - 0.5) * 0.08) * smoothstep(0.96, 0.15, dRaw);
+  let d = max(dRaw + ripNoise, 0.0);
+  // Zone 1 (0..1.8 cm): bright raw sheared/torn sheet-steel lip with bent-metal normal curl toward the carved hole.
+  let lipW = 1.0 - smoothstep(0.05, 0.20, d);
+  // Zone 2 (1.5..6.8 cm): blistered oxidized charcoal-steel & scorched primer.
+  let charW = (1.0 - smoothstep(0.24, 0.74, d)) * (0.84 + 0.16 * nCoarse);
+  // Zone 3 (5.0..9.8 cm): feathered heat-scorch halo fading smoothly to 0 before the outer coarse cell boundary.
+  let haloW = (1.0 - smoothstep(0.45, 0.98, d)) * (0.55 + 0.45 * nCoarse);
+  let coatKill = clamp(max(max(lipW, charW), haloW * 0.75), 0.0, 1.0);
+  let sootCol = mix(vec3f(0.032, 0.034, 0.038), vec3f(0.115, 0.120, 0.130), nCoarse * 0.65 + nFine * 0.35);
+  let lipCol = mix(vec3f(0.30, 0.32, 0.35), vec3f(0.50, 0.53, 0.57), nFine);
+  var col = mix(m.albedo, sootCol, clamp(charW + haloW * 0.32, 0.0, 1.0));
+  col = mix(col, lipCol, lipW);
+  m.albedo = col;
+  m.flopColor = col;
+  m.flopPower *= (1.0 - coatKill);
+  let charredRough = mix(m.rough, mix(0.76, 0.90, 1.0 - nCoarse), clamp(charW + haloW * 0.40, 0.0, 1.0));
+  m.rough = mix(charredRough, mix(0.36, 0.50, nCoarse), lipW);
+  let charredMetal = mix(m.metal, mix(0.18, 0.44, nFine), charW);
+  m.metal = mix(charredMetal, 0.82, lipW);
+  m.coat *= (1.0 - coatKill);
+  m.iridescence *= (1.0 - coatKill);
+  m.charAmt = max(m.charAmt, charW * 0.90);
+  m.ao *= (1.0 - 0.36 * charW - 0.10 * haloW);
+  if (lipW > 0.01) {
+    let holeWorldRaw = (obj.worldMat * vec4f(rim.xyz, 0.0)).xyz;
+    let holeTan = holeWorldRaw - m.normal * dot(holeWorldRaw, m.normal);
+    let hLen = length(holeTan);
+    if (hLen > 1e-4) {
+      let curlDir = holeTan / hLen;
+      let curled = m.normal + curlDir * (lipW * 0.68 * (0.75 + 0.5 * nFine));
+      m.normal = normalize(curled);
+    }
+  }
   return m;
 }
 struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
@@ -3574,21 +3710,21 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   let status = occStatus(in,front);
   var m = material(in,front);
   if (status == 0u) { discard; }
-  if (status == 2u) { m = applyCarvedRim(in, m); }
+  if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   return display(in,m,front);
 }
 @fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
   let status = occStatus(in,front);
   var m = material(in,front);
   if (status == 0u) { discard; }
-  if (status == 2u) { m = applyCarvedRim(in, m); }
+  if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   return WithVelocity(display(in,m,front),motion(in));
 }
 @fragment fn aux(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
   let status = occStatus(in,front);
   var m = material(in,front);
   if (status == 0u) { discard; }
-  if (status == 2u) { m = applyCarvedRim(in, m); }
+  if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
   return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);
 }
@@ -3597,7 +3733,7 @@ struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
   var m = material(in,front);
   let slot = findProbeSlot(in.position.xy);
   if (slot < 0 || status == 0u) { return; }
-  if (status == 2u) { m = applyCarvedRim(in, m); }
+  if ((status & 2u) != 0u) { m = applyCarvedRim(in, m, status); }
   let depth = textureLoad(finalDepth,vec2i(in.position.xy),0);
   if (abs(depth-in.position.z)>0.00000018) { return; }
   let terms = shade(in,m,front);
@@ -3752,6 +3888,439 @@ function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: numbe
   return Float32Array.from(out)
 }
 
+/**
+ * Generates 3D torn-metal rim collars and (for coarse-core mesh cars) hull-clamped recessed structural chassis
+ * backing walls for non-planar carves (`carve_sphere` blasts, `carve_capsule` lasers/beams, bullet carving, #1146).
+ * Uses the same `CUT_CORE` vertex layout (`rest`, `normal`, `support`) as planar `makeCaps`, clipped against any
+ * active `planes` so planar Cleave cuts and non-planar craters compose cleanly.
+ */
+function makeCarveCaps(
+  asset: Asset,
+  carveMask: Uint8Array,
+  carvedBytes: Uint8Array,
+  carveBox: readonly [number, number, number, number, number, number],
+  live: HeroCrop,
+  occScale: number,
+  planes: readonly HeroPlane[],
+  thickness: number,
+  backWall = false,
+  partMask = HERO_ALL_PARTS,
+): Float32Array<ArrayBuffer> {
+  if (thickness <= 0) return new Float32Array()
+  const { mesh, backing, solidMask, gridSize: [gw, gh, gd], gridPer, gridOrigin } = asset
+  const [sx, sy, sz] = live.size
+  const [ox, oy, oz] = live.origin
+  const slice = sx * sz, gSlice = gw * gd
+  const invOcc = 1 / (occScale || 1)
+  const invPer = 1 / (gridPer || 1)
+  const gridFactor = invOcc * invPer
+  const [gox, goy, goz] = gridOrigin
+  const baseSolid = (lx: number, ly: number, lz: number): boolean => {
+    const gx = Math.floor((lx + ox + 0.5) * gridFactor + gox)
+    const gy = Math.floor((ly + oy + 0.5) * gridFactor + goy)
+    const gz = Math.floor((lz + oz + 0.5) * gridFactor + goz)
+    return gx >= 0 && gx < gw && gy >= 0 && gy < gh && gz >= 0 && gz < gd && solidMask[gy * gSlice + gz * gw + gx] !== 0
+  }
+  const backingSolid = (gx: number, gy: number, gz: number): boolean => {
+    const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
+    return x >= 0 && x < gw && y >= 0 && y < gh && z >= 0 && z < gd && backing[y * gSlice + z * gw + x] !== 0
+  }
+  const planeClippedCell = (lx: number, ly: number, lz: number): boolean => {
+    if (!planes.length) return false
+    const rx = (lx + ox + 0.5) * invOcc, ry = (ly + oy + 0.5) * invOcc, rz = (lz + oz + 0.5) * invOcc
+    for (let k = 0; k < planes.length; k++) {
+      const p = planes[k]
+      if (p[0] * rx + p[1] * ry + p[2] * rz + p[3] < 0.25 * invOcc) return true
+    }
+    return false
+  }
+  const isCarved = (lx: number, ly: number, lz: number): boolean => {
+    if (lx >= 0 && lx < sx && ly >= 0 && ly < sy && lz >= 0 && lz < sz) {
+      return carveMask[ly * slice + lz * sx + lx] !== 0
+    }
+    return baseSolid(lx, ly, lz) && !planeClippedCell(lx, ly, lz)
+  }
+  // Exact CPU mirror of the fragment shader's `occStatus` + `carvedRimDist` quarter-circle signed distance field,
+  // so the 3D torn-metal collar seats flush against the carved silhouette with zero mismatched arcs or wedges.
+  const occAt = (lx: number, ly: number, lz: number): number => {
+    if (lx < 0 || lx >= sx || ly < 0 || ly >= sy || lz < 0 || lz >= sz) return 0
+    return carvedBytes[ly * slice + lz * sx + lx]
+  }
+  const deformHashJs = (x: number, y: number, z: number): number => {
+    const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453
+    return s - Math.floor(s)
+  }
+  const deformNoiseJs = (x: number, y: number, z: number): number => {
+    const cx = Math.floor(x), cy = Math.floor(y), cz = Math.floor(z)
+    const fx = x - cx, fy = y - cy, fz = z - cz
+    const ex = fx * fx * (3 - 2 * fx), ey = fy * fy * (3 - 2 * fy), ez = fz * fz * (3 - 2 * fz)
+    const n000 = deformHashJs(cx, cy, cz), n100 = deformHashJs(cx + 1, cy, cz)
+    const n010 = deformHashJs(cx, cy + 1, cz), n110 = deformHashJs(cx + 1, cy + 1, cz)
+    const n001 = deformHashJs(cx, cy, cz + 1), n101 = deformHashJs(cx + 1, cy, cz + 1)
+    const n011 = deformHashJs(cx, cy + 1, cz + 1), n111 = deformHashJs(cx + 1, cy + 1, cz + 1)
+    const nx00 = n000 + (n100 - n000) * ex, nx10 = n010 + (n110 - n010) * ex
+    const nx01 = n001 + (n101 - n001) * ex, nx11 = n011 + (n111 - n011) * ex
+    const nxy0 = nx00 + (nx10 - nx00) * ey, nxy1 = nx01 + (nx11 - nx01) * ey
+    return nxy0 + (nxy1 - nxy0) * ez
+  }
+  const carveRipJs = (px: number, py: number, pz: number): number =>
+    (deformNoiseJs(px * 1.15, py * 1.15, pz * 1.15) - 0.5) * 0.06
+    + (deformNoiseJs(px * 2.8, py * 2.8, pz * 2.8) - 0.5) * 0.03
+  const signedDistAndGrad = (
+    qx: number, qy: number, qz: number, nx: number, ny: number, nz: number,
+    px: number, py: number, pz: number,
+  ): readonly [number, V3] => {
+    let hx = qx, hy = qy, hz = qz
+    let cx = Math.floor(hx), cy = Math.floor(hy), cz = Math.floor(hz)
+    let v = occAt(cx, cy, cz)
+    if (v === 0) {
+      const q1x = qx - nx * 0.25, q1y = qy - ny * 0.25, q1z = qz - nz * 0.25
+      const c1x = Math.floor(q1x), c1y = Math.floor(q1y), c1z = Math.floor(q1z)
+      if (c1x !== cx || c1y !== cy || c1z !== cz) {
+        const v1 = occAt(c1x, c1y, c1z)
+        if (v1 !== 0) { v = v1; hx = q1x; hy = q1y; hz = q1z; cx = c1x; cy = c1y; cz = c1z }
+      }
+    }
+    if (v === 0) {
+      // Inside carved cavity: compute negative distance to nearest alive rim cell for smooth edge interpolation.
+      // Outside air (not carved baseline solid) returns NaN so collars are never emitted between outside air and carved holes.
+      if (!isCarved(cx, cy, cz)) return [Number.NaN, [0, 1, 0]]
+      const fx = Math.max(0, Math.min(1, qx - cx))
+      const fy = Math.max(0, Math.min(1, qy - cy))
+      const fz = Math.max(0, Math.min(1, qz - cz))
+      let dMin = 0.5
+      let gx = 0, gy = 0, gz = 0
+      if (occAt(cx - 1, cy, cz) !== 0) { const d = fx; if (d < dMin) dMin = d; gx += 1 / (d + 0.08) }
+      if (occAt(cx + 1, cy, cz) !== 0) { const d = 1 - fx; if (d < dMin) dMin = d; gx -= 1 / (d + 0.08) }
+      if (occAt(cx, cy - 1, cz) !== 0) { const d = fy; if (d < dMin) dMin = d; gy += 1 / (d + 0.08) }
+      if (occAt(cx, cy + 1, cz) !== 0) { const d = 1 - fy; if (d < dMin) dMin = d; gy -= 1 / (d + 0.08) }
+      if (occAt(cx, cy, cz - 1) !== 0) { const d = fz; if (d < dMin) dMin = d; gz += 1 / (d + 0.08) }
+      if (occAt(cx, cy, cz + 1) !== 0) { const d = 1 - fz; if (d < dMin) dMin = d; gz -= 1 / (d + 0.08) }
+      return [-Math.max(0.01, dMin), [gx, gy, gz]]
+    }
+    const mask = (v & 3) === 2 ? (v >> 2) : 0
+    if (mask === 0) return [1.0, [0, 1, 0]]
+    const fx = Math.max(0, Math.min(1, hx - cx))
+    const fy = Math.max(0, Math.min(1, hy - cy))
+    const fz = Math.max(0, Math.min(1, hz - cz))
+    const dNX = (mask & 1) ? fx : 2, dPX = (mask & 2) ? 1 - fx : 2
+    const dNY = (mask & 4) ? fy : 2, dPY = (mask & 8) ? 1 - fy : 2
+    const dNZ = (mask & 16) ? fz : 2, dPZ = (mask & 32) ? 1 - fz : 2
+    const dX = Math.min(dNX, dPX), dY = Math.min(dNY, dPY), dZ = Math.min(dNZ, dPZ)
+    let d = Math.min(dX, dY, dZ)
+    const cx0 = Math.max(0.5 - dX, 0), cy0 = Math.max(0.5 - dY, 0), cz0 = Math.max(0.5 - dZ, 0)
+    const cLen = Math.hypot(cx0, cy0, cz0)
+    if (cLen > 1e-4) d = 0.5 - cLen
+    let gx = 0, gy = 0, gz = 0
+    if (mask & 1) gx -= 1 / (dNX + 0.08)
+    if (mask & 2) gx += 1 / (dPX + 0.08)
+    if (mask & 4) gy -= 1 / (dNY + 0.08)
+    if (mask & 8) gy += 1 / (dPY + 0.08)
+    if (mask & 16) gz -= 1 / (dNZ + 0.08)
+    if (mask & 32) gz += 1 / (dPZ + 0.08)
+    return [d + carveRipJs(px, py, pz), [gx, gy, gz]]
+  }
+  const scalarAt = (v0: SubV): number =>
+    signedDistAndGrad(
+      v0.s[0] * occScale - ox, v0.s[1] * occScale - oy, v0.s[2] * occScale - oz,
+      v0.n[0], v0.n[1], v0.n[2],
+      v0.p[0], v0.p[1], v0.p[2],
+    )[0]
+
+  const out: number[] = []
+  const emitClippedQuad = (corners: CapCorner[], normal: V3) => {
+    let poly = corners
+    for (const pl of planes) {
+      poly = clipPolygon(poly, pl)
+      if (poly.length < 3) return
+    }
+    for (let i = 1; i + 1 < poly.length; i++) {
+      for (const c of [poly[0], poly[i], poly[i + 1]]) out.push(...c.rest, ...normal, ...c.support)
+    }
+  }
+
+  // Part A: 3D extruded torn-metal sheet-thickness collar along the smooth non-planar carved contour on the exterior shell.
+  const padRest = 1.6 * invOcc
+  const rMinX = (carveBox[0] + ox) * invOcc - padRest
+  const rMinY = (carveBox[1] + oy) * invOcc - padRest
+  const rMinZ = (carveBox[2] + oz) * invOcc - padRest
+  const rMaxX = (carveBox[3] + 1 + ox) * invOcc + padRest
+  const rMaxY = (carveBox[4] + 1 + oy) * invOcc + padRest
+  const rMaxZ = (carveBox[5] + 1 + oz) * invOcc + padRest
+  const maxSubEdge = Math.max(0.55 * invOcc, 0.55)
+  const collarDepth = Math.max(thickness, 1.35)
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const vCount = v.byteLength / VERTEX_BYTES
+  const posCache = new Float32Array(vCount * 3)
+  const nrmCache = new Float32Array(vCount * 3)
+  const depthCache = new Float32Array(vCount).fill(-1)
+  for (let i = 0; i < vCount; i++) {
+    const o = i * VERTEX_BYTES
+    posCache[i * 3] = readHalf(v.getUint16(o, true))
+    posCache[i * 3 + 1] = readHalf(v.getUint16(o + 2, true))
+    posCache[i * 3 + 2] = readHalf(v.getUint16(o + 4, true))
+    const n = readNormal(v, o)
+    nrmCache[i * 3] = n[0]; nrmCache[i * 3 + 1] = n[1]; nrmCache[i * 3 + 2] = n[2]
+  }
+  const depthOfVertex = (id: number): number => {
+    let d = depthCache[id]
+    if (d >= 0) return d
+    const px = posCache[id * 3], py = posCache[id * 3 + 1], pz = posCache[id * 3 + 2]
+    const nx = nrmCache[id * 3], ny = nrmCache[id * 3 + 1], nz = nrmCache[id * 3 + 2]
+    d = Math.max(0, heroBackingStep(backingSolid, px * invPer + gox, py * invPer + goy, pz * invPer + goz, nx, ny, nz)) * 0.25 * gridPer
+    depthCache[id] = d
+    return d
+  }
+
+  interface SubV { readonly p: V3; readonly n: V3; readonly s: V3 }
+  const lerpSubV = (u: SubV, w: SubV, t: number): SubV => {
+    const rawN = add(mul(u.n, 1 - t), w.n, t)
+    const nl = length(rawN)
+    return {
+      p: [u.p[0] + (w.p[0] - u.p[0]) * t, u.p[1] + (w.p[1] - u.p[1]) * t, u.p[2] + (w.p[2] - u.p[2]) * t],
+      n: nl > 1e-5 ? mul(rawN, 1 / nl) : u.n,
+      s: [u.s[0] + (w.s[0] - u.s[0]) * t, u.s[1] + (w.s[1] - u.s[1]) * t, u.s[2] + (w.s[2] - u.s[2]) * t],
+    }
+  }
+  const processTri = (a: SubV, b: SubV, c: SubV, depthLeft: number) => {
+    const minX = Math.min(a.p[0], b.p[0], c.p[0]), maxX = Math.max(a.p[0], b.p[0], c.p[0])
+    if (maxX < rMinX || minX > rMaxX) return
+    const minY = Math.min(a.p[1], b.p[1], c.p[1]), maxY = Math.max(a.p[1], b.p[1], c.p[1])
+    if (maxY < rMinY || minY > rMaxY) return
+    const minZ = Math.min(a.p[2], b.p[2], c.p[2]), maxZ = Math.max(a.p[2], b.p[2], c.p[2])
+    if (maxZ < rMinZ || minZ > rMaxZ) return
+    if (depthLeft > 0) {
+      const eAB = Math.hypot(b.p[0] - a.p[0], b.p[1] - a.p[1], b.p[2] - a.p[2])
+      const eBC = Math.hypot(c.p[0] - b.p[0], c.p[1] - b.p[1], c.p[2] - b.p[2])
+      const eCA = Math.hypot(a.p[0] - c.p[0], a.p[1] - c.p[1], a.p[2] - c.p[2])
+      const maxE = Math.max(eAB, eBC, eCA)
+      if (maxE > maxSubEdge) {
+        if (eAB >= eBC && eAB >= eCA) {
+          const m = lerpSubV(a, b, 0.5)
+          processTri(a, m, c, depthLeft - 1); processTri(m, b, c, depthLeft - 1)
+        } else if (eBC >= eCA) {
+          const m = lerpSubV(b, c, 0.5)
+          processTri(a, b, m, depthLeft - 1); processTri(a, m, c, depthLeft - 1)
+        } else {
+          const m = lerpSubV(c, a, 0.5)
+          processTri(a, b, m, depthLeft - 1); processTri(m, b, c, depthLeft - 1)
+        }
+        return
+      }
+    }
+    const verts = [a, b, c] as const
+    const ds = [scalarAt(a), scalarAt(b), scalarAt(c)]
+    const fin = [Number.isFinite(ds[0]), Number.isFinite(ds[1]), Number.isFinite(ds[2])] as const
+    const finCount = (fin[0] ? 1 : 0) + (fin[1] ? 1 : 0) + (fin[2] ? 1 : 0)
+    if (finCount < 2) return
+    const pts: SubV[] = []
+    if (finCount === 3) {
+      if (ds[0] < 0 && ds[1] < 0 && ds[2] < 0) return
+      if (ds[0] >= 0 && ds[1] >= 0 && ds[2] >= 0) {
+        // A small triangle below maxSubEdge can still clip a corner of a removed cell between two covered vertices.
+        // Check midpoints of cross-cell edges before rejecting an all-covered leaf.
+        if (depthLeft > 0) {
+          const sameCell = (u: SubV, w: SubV) =>
+            Math.floor(u.s[0] * occScale - ox) === Math.floor(w.s[0] * occScale - ox)
+            && Math.floor(u.s[1] * occScale - oy) === Math.floor(w.s[1] * occScale - oy)
+            && Math.floor(u.s[2] * occScale - oz) === Math.floor(w.s[2] * occScale - oz)
+          if (!sameCell(a, b)) {
+            const m = lerpSubV(a, b, 0.5)
+            const dm = scalarAt(m)
+            if (Number.isFinite(dm) && dm < 0) {
+              processTri(a, m, c, depthLeft - 1); processTri(m, b, c, depthLeft - 1)
+              return
+            }
+          }
+          if (!sameCell(b, c)) {
+            const m = lerpSubV(b, c, 0.5)
+            const dm = scalarAt(m)
+            if (Number.isFinite(dm) && dm < 0) {
+              processTri(a, b, m, depthLeft - 1); processTri(a, m, c, depthLeft - 1)
+              return
+            }
+          }
+          if (!sameCell(c, a)) {
+            const m = lerpSubV(c, a, 0.5)
+            const dm = scalarAt(m)
+            if (Number.isFinite(dm) && dm < 0) {
+              processTri(a, b, m, depthLeft - 1); processTri(m, b, c, depthLeft - 1)
+              return
+            }
+          }
+        }
+        return
+      }
+      for (let j = 0; j < 3; j++) {
+        const k = (j + 1) % 3
+        if ((ds[j] < 0) === (ds[k] < 0)) continue
+        const t = ds[j] / (ds[j] - ds[k])
+        pts.push(lerpSubV(verts[j], verts[k], t))
+      }
+    } else {
+      // One vertex lies in outside air (NaN): preserve the valid carve crossing if the other two straddle alive/carved,
+      // terminating the collar cleanly where the alive shell ends along the (alive, outside-air) edge.
+      const airIdx = !fin[0] ? 0 : !fin[1] ? 1 : 2
+      const i0 = (airIdx + 1) % 3, i1 = (airIdx + 2) % 3
+      if ((ds[i0] < 0) === (ds[i1] < 0)) return
+      const aliveIdx = ds[i0] >= 0 ? i0 : i1
+      const carvedIdx = ds[i0] < 0 ? i0 : i1
+      const tCross = ds[aliveIdx] / (ds[aliveIdx] - ds[carvedIdx])
+      pts.push(lerpSubV(verts[aliveIdx], verts[carvedIdx], tCross))
+      let lo = 0, hi = 1
+      for (let step = 0; step < 4; step++) {
+        const mid = (lo + hi) * 0.5
+        const sv = scalarAt(lerpSubV(verts[aliveIdx], verts[airIdx], mid))
+        if (Number.isFinite(sv) && sv >= 0) lo = mid; else hi = mid
+      }
+      pts.push(lerpSubV(verts[aliveIdx], verts[airIdx], (lo + hi) * 0.5))
+    }
+    if (pts.length !== 2) return
+    const p0 = pts[0], p1 = pts[1]
+    const seg = add(p1.p, p0.p, -1)
+    if (length(seg) < 1e-4) return
+    const avgNRaw = add(p0.n, p1.n)
+    const avgNLen = length(avgNRaw)
+    const avgN = avgNLen > 1e-5 ? mul(avgNRaw, 1 / avgNLen) : p0.n
+    const midP: V3 = [(p0.p[0] + p1.p[0]) * 0.5, (p0.p[1] + p1.p[1]) * 0.5, (p0.p[2] + p1.p[2]) * 0.5]
+    const midS: V3 = [(p0.s[0] + p1.s[0]) * 0.5, (p0.s[1] + p1.s[1]) * 0.5, (p0.s[2] + p1.s[2]) * 0.5]
+    const [, grad] = signedDistAndGrad(
+      midS[0] * occScale - ox, midS[1] * occScale - oy, midS[2] * occScale - oz,
+      avgN[0], avgN[1], avgN[2],
+      midP[0], midP[1], midP[2],
+    )
+    const holeTanRaw = add(grad, avgN, -dot(grad, avgN))
+    const holeTanLen = length(holeTanRaw)
+    const holeDir = holeTanLen > 1e-4 ? mul(holeTanRaw, 1 / holeTanLen) : [0, 1, 0] as V3
+    // Tuck outer edge slightly beneath the surviving exterior rim so organic noise ripples leave zero pinholes,
+    // then curl the inner edge subtly into the cavity like blast-torn sheet steel.
+    const lipOut0 = add(add(p0.p, p0.n, -0.04), holeDir, -0.14)
+    const lipOut1 = add(add(p1.p, p1.n, -0.04), holeDir, -0.14)
+    const lipIn0 = add(add(p0.p, p0.n, -collarDepth), holeDir, collarDepth * 0.14)
+    const lipIn1 = add(add(p1.p, p1.n, -collarDepth), holeDir, collarDepth * 0.14)
+    const edgeA = add(lipOut1, lipOut0, -1)
+    const edgeB = add(lipIn0, lipOut0, -1)
+    const rawWallN = cross(edgeA, edgeB)
+    const wallNLen = length(rawWallN)
+    const flip = wallNLen > 1e-5 && dot(rawWallN, holeDir) < 0
+    const wallN = wallNLen > 1e-5 ? mul(rawWallN, (flip ? -1 : 1) / wallNLen) : holeDir
+    // Keep both support offsets on the same inward side so length(rest - support) increases monotonically from
+    // outer torn steel lip (~2.15 -> bright sheared steel) to inner recessed edge (~3.6 -> dark charred steel).
+    const c0Out: CapCorner = { rest: lipOut0, support: add(lipOut0, p0.n, -2.15) }
+    const c1Out: CapCorner = { rest: lipOut1, support: add(lipOut1, p1.n, -2.15) }
+    const c0In: CapCorner = { rest: lipIn0, support: add(lipIn0, p0.n, -3.6) }
+    const c1In: CapCorner = { rest: lipIn1, support: add(lipIn1, p1.n, -3.6) }
+    emitClippedQuad(flip ? [c1Out, c0Out, c0In, c1In] : [c0Out, c1Out, c1In, c0In], wallN)
+  }
+
+  for (const range of mesh.ranges) {
+    if (range.layer === 1 || range.layer === 5 || range.layer === 6) continue
+    for (let i = range.first; i < range.first + range.count; i += 3) {
+      const i0 = indices.getUint16(i * 2, true)
+      const o0 = i0 * VERTEX_BYTES
+      const part0 = v.getUint8(o0 + 19)
+      const flags0 = v.getUint8(o0 + 17)
+      if (part0 === HERO_PART_ID.ENGINE_BAY || (flags0 & 4) !== 0 || !((partMask >>> part0) & 1)) continue
+      const i1 = indices.getUint16((i + 1) * 2, true)
+      const i2 = indices.getUint16((i + 2) * 2, true)
+      const x0 = posCache[i0 * 3], y0 = posCache[i0 * 3 + 1], z0 = posCache[i0 * 3 + 2]
+      const x1 = posCache[i1 * 3], y1 = posCache[i1 * 3 + 1], z1 = posCache[i1 * 3 + 2]
+      const x2 = posCache[i2 * 3], y2 = posCache[i2 * 3 + 1], z2 = posCache[i2 * 3 + 2]
+      if (Math.max(x0, x1, x2) < rMinX || Math.min(x0, x1, x2) > rMaxX
+        || Math.max(y0, y1, y2) < rMinY || Math.min(y0, y1, y2) > rMaxY
+        || Math.max(z0, z1, z2) < rMinZ || Math.min(z0, z1, z2) > rMaxZ) continue
+      const n0: V3 = [nrmCache[i0 * 3], nrmCache[i0 * 3 + 1], nrmCache[i0 * 3 + 2]]
+      const n1: V3 = [nrmCache[i1 * 3], nrmCache[i1 * 3 + 1], nrmCache[i1 * 3 + 2]]
+      const n2: V3 = [nrmCache[i2 * 3], nrmCache[i2 * 3 + 1], nrmCache[i2 * 3 + 2]]
+      const d0 = depthOfVertex(i0), d1 = depthOfVertex(i1), d2 = depthOfVertex(i2)
+      processTri(
+        { p: [x0, y0, z0], n: n0, s: [x0 - n0[0] * d0, y0 - n0[1] * d0, z0 - n0[2] * d0] },
+        { p: [x1, y1, z1], n: n1, s: [x1 - n1[0] * d1, y1 - n1[1] * d1, z1 - n1[2] * d1] },
+        { p: [x2, y2, z2], n: n2, s: [x2 - n2[0] * d2, y2 - n2[1] * d2, z2 - n2[2] * d2] },
+        5,
+      )
+    }
+  }
+
+  // Part B (coarse-core mesh cars): watertight recessed dark structural chassis backing walls on surviving coarse
+  // cells directly behind the non-planar carved cavity, clamped inside the hull so they never poke through paint.
+  if (backWall) {
+    // Compute exterior mesh rest AABB so chassis backing never pokes beyond the outer shell bounds.
+    let mMinX = Infinity, mMinY = Infinity, mMinZ = Infinity
+    let mMaxX = -Infinity, mMaxY = -Infinity, mMaxZ = -Infinity
+    for (let i = 0; i < vCount; i++) {
+      const px = posCache[i * 3], py = posCache[i * 3 + 1], pz = posCache[i * 3 + 2]
+      if (px < mMinX) mMinX = px; if (px > mMaxX) mMaxX = px
+      if (py < mMinY) mMinY = py; if (py > mMaxY) mMaxY = py
+      if (pz < mMinZ) mMinZ = pz; if (pz > mMaxZ) mMaxZ = pz
+    }
+    const hullPad = 0.6
+    const clampAxis = (val: number, lo: number, hi: number): number =>
+      hi - lo > hullPad * 2 ? Math.max(lo + hullPad, Math.min(hi - hullPad, val)) : val
+    const clampHull = (v3: V3): V3 => [
+      clampAxis(v3[0], mMinX, mMaxX),
+      clampAxis(v3[1], mMinY, mMaxY),
+      clampAxis(v3[2], mMinZ, mMaxZ),
+    ]
+    const FACES: readonly { readonly dir: V3; readonly u: V3; readonly v: V3 }[] = [
+      { dir: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0] },
+      { dir: [1, 0, 0], u: [0, 1, 0], v: [0, 0, 1] },
+      { dir: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1] },
+      { dir: [0, 1, 0], u: [0, 0, 1], v: [1, 0, 0] },
+      { dir: [0, 0, -1], u: [0, 1, 0], v: [1, 0, 0] },
+      { dir: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+    ]
+    const x0 = Math.max(0, carveBox[0] - 1), x1 = Math.min(sx - 1, carveBox[3] + 1)
+    const y0 = Math.max(0, carveBox[1] - 1), y1 = Math.min(sy - 1, carveBox[4] + 1)
+    const z0 = Math.max(0, carveBox[2] - 1), z1 = Math.min(sz - 1, carveBox[5] + 1)
+    const cornerSigns: readonly (readonly [number, number])[] = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    for (let y = y0; y <= y1; y++) {
+      const yOff = y * slice
+      for (let z = z0; z <= z1; z++) {
+        const row = yOff + z * sx
+        for (let x = x0; x <= x1; x++) {
+          const val = carvedBytes[row + x]
+          if ((val & 3) !== 2) continue
+          const faceMask = val >> 2
+          if (faceMask === 0) continue
+          for (let f = 0; f < 6; f++) {
+            if (((faceMask >>> f) & 1) === 0) continue
+            const { dir, u, v: vAxis } = FACES[f]
+            // Sit flush on the exact coarse cell face (0.5) so adjacent and perpendicular backing quads join watertight with zero pinholes.
+            const cx = x + 0.5 + dir[0] * 0.50
+            const cy = y + 0.5 + dir[1] * 0.50
+            const cz = z + 0.5 + dir[2] * 0.50
+            const quad: CapCorner[] = []
+            for (const [su, sv] of cornerSigns) {
+              const uAir = !baseSolid(x + u[0] * su, y + u[1] * su, z + u[2] * su)
+                || !baseSolid(x + dir[0] + u[0] * su, y + dir[1] + u[1] * su, z + dir[2] + u[2] * su)
+              const vAir = !baseSolid(x + vAxis[0] * sv, y + vAxis[1] * sv, z + vAxis[2] * sv)
+                || !baseSolid(x + dir[0] + vAxis[0] * sv, y + dir[1] + vAxis[1] * sv, z + dir[2] + vAxis[2] * sv)
+              // Full 0.51 overlap on interior corners for watertight backing; tuck corners bordering outside air safely inside the hull.
+              const uSpan = uAir ? 0.28 : 0.51
+              const vSpan = vAir ? 0.28 : 0.51
+              const dInset = (uAir || vAir) ? 0.14 : 0.0
+              const rx = (cx + u[0] * su * uSpan + vAxis[0] * sv * vSpan - dir[0] * dInset + ox) * invOcc
+              const ry = (cy + u[1] * su * uSpan + vAxis[1] * sv * vSpan - dir[1] * dInset + oy) * invOcc
+              const rz = (cz + u[2] * su * uSpan + vAxis[2] * sv * vSpan - dir[2] * dInset + oz) * invOcc
+              const rest = clampHull([rx, ry, rz])
+              // Support offset >= 4.0 shades as recessed dark charred structural chassis steel in CUT_CORE.
+              quad.push({ rest, support: [rest[0] - dir[0] * 4.5, rest[1] - dir[1] * 4.5, rest[2] - dir[2] * 4.5] })
+            }
+            const e1 = add(quad[1].rest, quad[0].rest, -1)
+            const e2 = add(quad[2].rest, quad[0].rest, -1)
+            const nCross = cross(e1, e2)
+            if (length(nCross) < 1e-4) continue
+            emitClippedQuad(dot(nCross, dir) >= 0 ? quad : [quad[0], quad[3], quad[2], quad[1]], dir)
+          }
+        }
+      }
+    }
+  }
+  return Float32Array.from(out)
+}
+
 /** Per-lineage fine-cell thermal dose. Positions and sigma are in original primary fine cells. */
 export interface HeroHit {
   triangle: number | null
@@ -3763,7 +4332,14 @@ export interface HeroHit {
   distanceCells: number
 }
 
-function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3, maxDistance: number): HeroHit | undefined {
+function pickAsset(
+  asset: Asset,
+  instance: HeroInstance,
+  eye: V3,
+  direction: V3,
+  maxDistance: number,
+  cachedLive?: SkinState['live'],
+): HeroHit | undefined {
   const { mesh, backing, size: [w, h, d], gridSize: [gw, gh, gd], gridPer, gridOrigin } = asset
   const planes = normalizePlanes(instance.planes ?? [])
   const restOrigin = instance.deformOrigin ?? [0, 0, 0], scale = instance.deformScale ?? 1
@@ -3774,6 +4350,69 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
   }
   const live = instance.live
   const liveScale = live?.scale ?? 1
+  const planesKey = planes.length ? planes.map(p => `${p[0]},${p[1]},${p[2]},${p[3]}`).join(';') : ''
+  const liveCarved = live
+    ? (cachedLive && cachedLive.grid === live && cachedLive.revision === live.revision
+        && Math.abs(cachedLive.scale - liveScale) < 1e-6 && cachedLive.planesKey === planesKey && cachedLive.carvedBytes
+        ? { bytes: cachedLive.carvedBytes, hasNonPlanarCarve: cachedLive.hasNonPlanarCarve, carveMask: cachedLive.carveMask, carveBox: cachedLive.carveBox }
+        : buildCarvedOccupancy(live, asset, liveScale, planes))
+    : null
+  const deformHashPick = (x: number, y: number, z: number): number => {
+    const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453
+    return s - Math.floor(s)
+  }
+  const deformNoisePick = (x: number, y: number, z: number): number => {
+    const cx = Math.floor(x), cy = Math.floor(y), cz = Math.floor(z)
+    const fx = x - cx, fy = y - cy, fz = z - cz
+    const ex = fx * fx * (3 - 2 * fx), ey = fy * fy * (3 - 2 * fy), ez = fz * fz * (3 - 2 * fz)
+    const n000 = deformHashPick(cx, cy, cz), n100 = deformHashPick(cx + 1, cy, cz)
+    const n010 = deformHashPick(cx, cy + 1, cz), n110 = deformHashPick(cx + 1, cy + 1, cz)
+    const n001 = deformHashPick(cx, cy, cz + 1), n101 = deformHashPick(cx + 1, cy, cz + 1)
+    const n011 = deformHashPick(cx, cy + 1, cz + 1), n111 = deformHashPick(cx + 1, cy + 1, cz + 1)
+    const nx00 = n000 + (n100 - n000) * ex, nx10 = n010 + (n110 - n010) * ex
+    const nx01 = n001 + (n101 - n001) * ex, nx11 = n011 + (n111 - n011) * ex
+    const nxy0 = nx00 + (nx10 - nx00) * ey, nxy1 = nx01 + (nx11 - nx01) * ey
+    return nxy0 + (nxy1 - nxy0) * ez
+  }
+  const liveCarvedCovered = (sup: V3, norm: V3, pt: V3, layer: number): boolean => {
+    if (!live || !liveCarved) return true
+    const [sx, sy, sz] = live.size
+    const [ox, oy, oz] = live.origin
+    const slice = sx * sz
+    const at = (cx: number, cy: number, cz: number): number =>
+      cx >= 0 && cx < sx && cy >= 0 && cy < sy && cz >= 0 && cz < sz ? liveCarved.bytes[cy * slice + cz * sx + cx] : 0
+    const qx = sup[0] * liveScale - ox, qy = sup[1] * liveScale - oy, qz = sup[2] * liveScale - oz
+    let hx = qx, hy = qy, hz = qz
+    let cx = Math.floor(hx), cy = Math.floor(hy), cz = Math.floor(hz)
+    let hitV = at(cx, cy, cz)
+    if (hitV === 0) {
+      const q1x = qx - norm[0] * 0.25, q1y = qy - norm[1] * 0.25, q1z = qz - norm[2] * 0.25
+      const c1x = Math.floor(q1x), c1y = Math.floor(q1y), c1z = Math.floor(q1z)
+      if (c1x !== cx || c1y !== cy || c1z !== cz) {
+        hitV = at(c1x, c1y, c1z)
+        hx = q1x; hy = q1y; hz = q1z; cx = c1x; cy = c1y; cz = c1z
+      }
+    }
+    if (hitV === 0) return false
+    if ((hitV & 3) === 2 && (hitV >> 2) !== 0 && layer !== 1) {
+      const mask = hitV >> 2
+      const fx = Math.max(0, Math.min(1, hx - cx))
+      const fy = Math.max(0, Math.min(1, hy - cy))
+      const fz = Math.max(0, Math.min(1, hz - cz))
+      const dNX = (mask & 1) ? fx : 2, dPX = (mask & 2) ? 1 - fx : 2
+      const dNY = (mask & 4) ? fy : 2, dPY = (mask & 8) ? 1 - fy : 2
+      const dNZ = (mask & 16) ? fz : 2, dPZ = (mask & 32) ? 1 - fz : 2
+      const dX = Math.min(dNX, dPX), dY = Math.min(dNY, dPY), dZ = Math.min(dNZ, dPZ)
+      let dRim = Math.min(dX, dY, dZ)
+      const cx0 = Math.max(0.5 - dX, 0), cy0 = Math.max(0.5 - dY, 0), cz0 = Math.max(0.5 - dZ, 0)
+      const cLen = Math.hypot(cx0, cy0, cz0)
+      if (cLen > 1e-4) dRim = 0.5 - cLen
+      const rip = (deformNoisePick(pt[0] * 1.15, pt[1] * 1.15, pt[2] * 1.15) - 0.5) * 0.06
+        + (deformNoisePick(pt[0] * 2.8, pt[1] * 2.8, pt[2] * 2.8) - 0.5) * 0.03
+      if (dRim + rip < 0) return false
+    }
+    return true
+  }
   const invPer = 1 / (gridPer || 1)
   const backingSolid = (gx: number, gy: number, gz: number) => {
     const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
@@ -3821,7 +4460,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     } else if (live) {
       const sup = interp(a.support, b.support, c.support)
       const norm = interp(a.n, b.n, c.n)
-      if (!heroSupportCovered(live, liveScale, sup[0], sup[1], sup[2], norm[0], norm[1], norm[2])) return
+      if (!liveCarvedCovered(sup, norm, point, layer)) return
     }
     best = distance
     hit = { triangle, rest: [...point], uv: [a.uv[0]*(1-u-v)+b.uv[0]*u+c.uv[0]*v, a.uv[1]*(1-u-v)+b.uv[1]*u+c.uv[1]*v],
@@ -3846,14 +4485,20 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     test(a, vertices[indices.getUint16(i*2+2, true)]!, vertices[indices.getUint16(i*2+4, true)]!,
       range.layer, range.subrole, i/3)
   }
-  if (planes.length) {
-    const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? mesh.hasEngineBay))
-    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), backWall, partMask)
+  const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? mesh.hasEngineBay))
+  const thick = capThickness(instance.sheetThickness)
+  const testCapStream = (caps: Float32Array) => {
     const cap = (i: number): Vertex => {
       const p: V3 = [caps[i], caps[i+1], caps[i+2]]
       return { p, q: transform(p, HERO_CUT_CORE, 0, 0), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
     }
     for (let i = 0; i < caps.length; i += 27) test(cap(i), cap(i+9), cap(i+18), HERO_CUT_CORE, 0, null)
+  }
+  if (planes.length) {
+    testCapStream(makeCaps(mesh, planes, thick, backWall, partMask))
+  }
+  if (live && liveCarved?.hasNonPlanarCarve && liveCarved.carveMask && liveCarved.carveBox) {
+    testCapStream(makeCarveCaps(asset, liveCarved.carveMask, liveCarved.bytes, liveCarved.carveBox, live, liveScale, planes, thick, backWall, partMask))
   }
   return hit
 }
@@ -4101,6 +4746,7 @@ ${DYN_SHADOW_STRUCTS_WGSL}
 ${CRASH_SHADING_WGSL}
 ${HERO_SUBROLE_WGSL}
 ${Object.entries(HERO_LAYER_ID).map(([k, v]) => `const ${k} = ${v}u;`).join('\n')}
+const CUT_CORE = ${HERO_CUT_CORE}u;
 
 struct HeroShadowCascade {
   offset: vec3f,
@@ -4165,11 +4811,20 @@ fn shadowPartVisible(part: u32) -> bool {
   return shadowProjectClip(worldPos);
 }
 
+@vertex fn vs_shadow_cap(
+  @location(0) p: vec3f,
+) -> @builtin(position) vec4f {
+  let moved = shadowMovePos(p, vec4u(CUT_CORE, 0u, 0u, 0u));
+  let worldPos = (obj.worldMat * vec4f(moved, 1.0)).xyz;
+  return shadowProjectClip(worldPos);
+}
+
 struct ShadowCarvedV {
   @builtin(position) position: vec4f,
   @location(0) rest: vec3f,
   @location(1) support: vec3f,
   @location(2) restNormal: vec3f,
+  @location(3) @interpolate(flat) layer: u32,
 }
 
 @vertex fn vs_shadow_carved(
@@ -4181,11 +4836,29 @@ struct ShadowCarvedV {
   let depth = f32(tags.y >> 4u) * 0.25 * obj.occScale.w;
   let support = p.xyz - rn * depth;
   if (!shadowPartVisible(tags.w)) {
-    return ShadowCarvedV(vec4f(2.0, 2.0, 2.0, 1.0), p.xyz, support, rn);
+    return ShadowCarvedV(vec4f(2.0, 2.0, 2.0, 1.0), p.xyz, support, rn, tags.x);
   }
   let moved = shadowMovePos(p.xyz, tags);
   let worldPos = (obj.worldMat * vec4f(moved, 1.0)).xyz;
-  return ShadowCarvedV(shadowProjectClip(worldPos), p.xyz, support, rn);
+  return ShadowCarvedV(shadowProjectClip(worldPos), p.xyz, support, rn, tags.x);
+}
+
+fn shadowCarvedRimD(q: vec3f, cell: vec3i, mask: u32) -> f32 {
+  let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
+  let dNX = select(2.0, f.x, (mask & 1u) != 0u);
+  let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
+  let dNY = select(2.0, f.y, (mask & 4u) != 0u);
+  let dPY = select(2.0, 1.0 - f.y, (mask & 8u) != 0u);
+  let dNZ = select(2.0, f.z, (mask & 16u) != 0u);
+  let dPZ = select(2.0, 1.0 - f.z, (mask & 32u) != 0u);
+  let dX = min(dNX, dPX);
+  let dY = min(dNY, dPY);
+  let dZ = min(dNZ, dPZ);
+  var d = min(min(dX, dY), dZ);
+  let cVec = max(vec3f(0.5) - vec3f(dX, dY, dZ), vec3f(0.0));
+  let cLen = length(cVec);
+  if (cLen > 0.0001) { d = 0.5 - cLen; }
+  return d;
 }
 
 @fragment fn fs_shadow_carved(in: ShadowCarvedV) {
@@ -4204,17 +4877,27 @@ struct ShadowCarvedV {
       let dim = vec3i(textureDimensions(liveOcc));
       let q = in.support * obj.occScale.xyz - obj.occOrigin.xyz;
       let c0 = vec3i(floor(q));
-      var solid = false;
+      var hitV = 0u;
+      var hitQ = q;
+      var hitC = c0;
       if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
-        if (textureLoad(liveOcc, c0, 0).r != 0u) { solid = true; }
+        hitV = textureLoad(liveOcc, c0, 0).r;
       }
-      if (!solid) {
-        let c1 = vec3i(floor(q - in.restNormal * 0.25));
+      if (hitV == 0u) {
+        let q1 = q - in.restNormal * 0.25;
+        let c1 = vec3i(floor(q1));
         if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
-          if (textureLoad(liveOcc, c1, 0).r != 0u) { solid = true; }
+          hitV = textureLoad(liveOcc, c1, 0).r;
+          hitQ = q1;
+          hitC = c1;
         }
       }
-      if (!solid) { discard; }
+      if (hitV == 0u) { discard; }
+      if ((hitV & 3u) == 2u && (hitV >> 2u) != 0u && in.layer != 1u) {
+        let dRim = shadowCarvedRimD(hitQ, hitC, hitV >> 2u);
+        let rip = (deformNoise(in.rest * 1.15) - 0.5) * 0.06 + (deformNoise(in.rest * 2.8) - 0.5) * 0.03;
+        if (dRim + rip < 0.0) { discard; }
+      }
     }
   }
 }
@@ -4361,8 +5044,14 @@ interface SkinState {
     readonly view: GPUTextureView
     /** Conservative rest-space AABB of cells changed from intact baseline (`null` when cropped or full-car diff). */
     readonly dirtyBounds: readonly [number, number, number, number, number, number] | null
+    /** Non-planar carve metadata cached for `makeCarveCaps` (`false` / `null` when only planar Cleave or glass shatter occurred). */
+    readonly hasNonPlanarCarve: boolean
+    readonly carvedBytes: Uint8Array<ArrayBuffer> | null
+    readonly carveMask: Uint8Array<ArrayBuffer> | null
+    readonly carveBox: readonly [number, number, number, number, number, number] | null
   }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
+  capPrefs?: { readonly thick: number; readonly backWall: boolean }
   /** Cached per-slot `objectGroup` keyed by `slot.instances` buffer + bound views to avoid per-frame `createBindGroup`. */
   objGroups?: WeakMap<GPUBuffer, { occ: GPUTextureView; heat: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>
 }
@@ -4434,6 +5123,8 @@ export interface HeroShadowCaster {
   readonly ejected?: boolean
   readonly planes?: readonly HeroPlane[]
   readonly live?: HeroCrop
+  readonly sheetThickness?: number
+  readonly hasEngineBay?: boolean
 }
 
 export interface HeroShadowStats {
@@ -4518,16 +5209,28 @@ function checkCrop(crop: HeroCrop, original: V3) {
     !Number.isSafeInteger(n) || n < 0 || n + crop.size[i] > original[i])) throw new RangeError('Invalid hero occupancy crop')
 }
 
+interface CarvedOccupancyResult {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly carveMask: Uint8Array<ArrayBuffer> | null
+  readonly hasNonPlanarCarve: boolean
+  readonly carveBox: readonly [number, number, number, number, number, number] | null
+}
+
 /**
- * Packs a carved live occupancy grid into r8uint bytes: `0` = empty, `1` = intact live cell, `2` = live cell
- * bordering a non-planar carved hole (triggers charred/torn-metal crater rim shading with zero extra texture loads).
+ * Packs a carved live occupancy grid into r8uint bytes (#1141, #1146):
+ * - `0` = empty (carved or outside air)
+ * - `1` = intact live cell (no non-planar carved neighbor within 1 cell)
+ * - `2` = live cell diagonally (26-connected) bordering a non-planar carved hole
+ * - `2 | (faceMask << 2)` = live cell 6-face bordering one or more non-planar carved-away baseline solid cells
+ *   (bits 2..7 encode `-X,+X,-Y,+Y,-Z,+Z` carved neighbors so the fragment shader computes continuous distance & edge curl
+ *   with zero extra texture loads).
  */
 function buildCarvedOccupancy(
   live: HeroCrop,
   asset: Asset,
   occScale: number,
   planes: readonly HeroPlane[],
-): Uint8Array<ArrayBuffer> {
+): CarvedOccupancyResult {
   const [sx, sy, sz] = live.size
   const n = sx * sy * sz
   const out = new Uint8Array(n)
@@ -4535,7 +5238,9 @@ function buildCarvedOccupancy(
   for (let i = 0; i < n; i++) if (kinds[i] !== 0) out[i] = 1
   const [gw, gh, gd] = asset.gridSize
   const backing = asset.solidMask
-  if (!backing.length || backing.length !== gw * gh * gd) return out
+  if (!backing.length || backing.length !== gw * gh * gd) {
+    return { bytes: out, carveMask: null, hasNonPlanarCarve: false, carveBox: null }
+  }
   const slice = sx * sz, gSlice = gw * gd
   const invScale = 1 / (occScale || 1)
   const gridFactor = invScale / (asset.gridPer || 1)
@@ -4556,6 +5261,30 @@ function buildCarvedOccupancy(
     }
     return false
   }
+  const carveMask = new Uint8Array(n)
+  let minX = sx, minY = sy, minZ = sz, maxX = -1, maxY = -1, maxZ = -1
+  let hasNonPlanarCarve = false
+  for (let y = 0; y < sy; y++) {
+    const yOff = y * slice
+    for (let z = 0; z < sz; z++) {
+      const row = yOff + z * sx
+      for (let x = 0; x < sx; x++) {
+        if (out[row + x] === 0 && baseSolid(x, y, z) && !planeClipped(x, y, z)) {
+          carveMask[row + x] = 1
+          hasNonPlanarCarve = true
+          if (x < minX) minX = x; if (x > maxX) maxX = x
+          if (y < minY) minY = y; if (y > maxY) maxY = y
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
+        }
+      }
+    }
+  }
+  const isCarvedSolid = (nx: number, ny: number, nz: number): boolean => {
+    if (nx >= 0 && nx < sx && ny >= 0 && ny < sy && nz >= 0 && nz < sz) {
+      return carveMask[ny * slice + nz * sx + nx] !== 0
+    }
+    return baseSolid(nx, ny, nz) && !planeClipped(nx, ny, nz)
+  }
   const DIRS = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]] as const
   for (let y = 0; y < sy; y++) {
     const yOff = y * slice
@@ -4563,18 +5292,63 @@ function buildCarvedOccupancy(
       const row = yOff + z * sx
       for (let x = 0; x < sx; x++) {
         if (out[row + x] === 0) continue
+        let faceMask = 0
         for (let d = 0; d < 6; d++) {
           const nx = x + DIRS[d][0], ny = y + DIRS[d][1], nz = z + DIRS[d][2]
-          const liveEmpty = nx < 0 || nx >= sx || ny < 0 || ny >= sy || nz < 0 || nz >= sz || out[ny * slice + nz * sx + nx] === 0
-          if (liveEmpty && baseSolid(nx, ny, nz) && !planeClipped(nx, ny, nz)) {
-            out[row + x] = 2
-            break
+          if (isCarvedSolid(nx, ny, nz)) {
+            faceMask |= 1 << d
+            hasNonPlanarCarve = true
+            if (nx < minX) minX = nx; if (nx > maxX) maxX = nx
+            if (ny < minY) minY = ny; if (ny > maxY) maxY = ny
+            if (nz < minZ) minZ = nz; if (nz > maxZ) maxZ = nz
           }
+        }
+        if (faceMask !== 0) out[row + x] = 2 | (faceMask << 2)
+      }
+    }
+  }
+  if (!hasNonPlanarCarve) {
+    return { bytes: out, carveMask: null, hasNonPlanarCarve: false, carveBox: null }
+  }
+  // Tag 26-connected diagonal-only rim neighbors as `3 | (diagMask << 2)` so carved rim shading is
+  // C0-continuous across cell corners and handles sparse 1-cell shells without midpoint jumps.
+  const dx0 = Math.max(0, minX - 1), dx1 = Math.min(sx - 1, maxX + 1)
+  const dy0 = Math.max(0, minY - 1), dy1 = Math.min(sy - 1, maxY + 1)
+  const dz0 = Math.max(0, minZ - 1), dz1 = Math.min(sz - 1, maxZ + 1)
+  for (let y = dy0; y <= dy1; y++) {
+    const yOff = y * slice
+    for (let z = dz0; z <= dz1; z++) {
+      const row = yOff + z * sx
+      for (let x = dx0; x <= dx1; x++) {
+        if (out[row + x] !== 1) continue
+        let diagMask = 0
+        for (let oy2 = -1; oy2 <= 1; oy2++) {
+          for (let oz2 = -1; oz2 <= 1; oz2++) {
+            for (let ox2 = -1; ox2 <= 1; ox2++) {
+              if ((ox2 === 0 ? 0 : 1) + (oy2 === 0 ? 0 : 1) + (oz2 === 0 ? 0 : 1) < 2) continue
+              if (isCarvedSolid(x + ox2, y + oy2, z + oz2)) {
+                if (ox2 < 0) diagMask |= 1; else if (ox2 > 0) diagMask |= 2
+                if (oy2 < 0) diagMask |= 4; else if (oy2 > 0) diagMask |= 8
+                if (oz2 < 0) diagMask |= 16; else if (oz2 > 0) diagMask |= 32
+              }
+            }
+          }
+        }
+        if (diagMask !== 0) {
+          // If removed diagonals sit on opposite sides of any axis, clear diagMask to 0 (tag 3) so the decoder never
+          // combines opposite signs from different diagonal neighbors into a phantom uncarved corner.
+          if ((diagMask & 3) === 3 || (diagMask & 12) === 12 || (diagMask & 48) === 48) diagMask = 0
+          out[row + x] = 3 | (diagMask << 2)
         }
       }
     }
   }
-  return out
+  return {
+    bytes: out,
+    carveMask,
+    hasNonPlanarCarve: true,
+    carveBox: [minX, minY, minZ, maxX, maxY, maxZ],
+  }
 }
 
 /** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative coarse core grids. */
@@ -4723,12 +5497,14 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     readonly selBufs: readonly [GPUBuffer, GPUBuffer]
     readonly solidPipe: GPURenderPipeline
     readonly carvedPipe: GPURenderPipeline
+    readonly capPipe: GPURenderPipeline
   }
   interface HeroShadowDraw {
     readonly asset: Asset
     readonly objGroup: GPUBindGroup
     readonly offset: number
     readonly carved: boolean
+    readonly cap: GPUBuffer | null
     readonly mask: number
   }
   let shadowGpu: HeroShadowGpu | null = null
@@ -4794,11 +5570,18 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
       depthStencil,
     })
+    const capPipe = device.createRenderPipeline({
+      label: 'hero-shadow-cap',
+      layout: pipeLayout,
+      vertex: { module: shadowMod, entryPoint: 'vs_shadow_cap', buffers: capLayout },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil,
+    })
     const selBufs: readonly [GPUBuffer, GPUBuffer] = [
       device.createBuffer({ label: 'hero-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       device.createBuffer({ label: 'hero-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
     ]
-    shadowGpu = { cascadeLayout, objLayout, selBufs, solidPipe, carvedPipe }
+    shadowGpu = { cascadeLayout, objLayout, selBufs, solidPipe, carvedPipe, capPipe }
     return shadowGpu
   }
 
@@ -4863,10 +5646,11 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         (b.low[1] + b.size[1] + live.origin[1]) * invOcc,
         (b.low[2] + b.size[2] + live.origin[2]) * invOcc,
       ]
-      const carvedBytes = buildCarvedOccupancy(live, asset, occScaleVal, allPlanes)
+      const carved = buildCarvedOccupancy(live, asset, occScaleVal, allPlanes)
+      const carvedBytes = carved.bytes
       if (sameLayout) {
         const box = sameScale && samePlanes && priorLive.revision+1 === live.revision ? dirty : undefined
-        // Expand dirty upload by 1 cell so crater-rim tags (`2u`) on neighboring intact cells upload too.
+        // Expand dirty upload by 1 cell so crater-rim tags (`2u` + face mask) on neighboring intact cells upload too.
         const uploadBox = box
           ? {
             low: [Math.max(0, box.low[0] - 1), Math.max(0, box.low[1] - 1), Math.max(0, box.low[2] - 1)] as V3,
@@ -4888,7 +5672,13 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             Math.max(prevB[3], nextB[3]), Math.max(prevB[4], nextB[4]), Math.max(prevB[5], nextB[5]),
           ] as const
           : null
-        state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
+        state.live = {
+          grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds,
+          hasNonPlanarCarve: carved.hasNonPlanarCarve,
+          carvedBytes: carved.hasNonPlanarCarve ? carvedBytes : null,
+          carveMask: carved.carveMask,
+          carveBox: carved.carveBox,
+        }
       } else {
         const texture = volume(device,live.size,'r8uint',carvedBytes,true)
         occupancyWrites.whole++
@@ -4906,9 +5696,52 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           }
           : undefined
         const dirtyBounds = !priorLive && fullUnchangedLayout && initBox && live.base !== undefined ? boxBounds(initBox) : null
-        state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
+        state.live = {
+          grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds,
+          hasNonPlanarCarve: carved.hasNonPlanarCarve,
+          carvedBytes: carved.hasNonPlanarCarve ? carvedBytes : null,
+          carveMask: carved.carveMask,
+          carveBox: carved.carveBox,
+        }
       }
     }
+  }
+
+  function ensureSkinCap(
+    state: SkinState,
+    asset: Asset,
+    allPlanes: readonly HeroPlane[],
+    live: HeroCrop | undefined,
+    occScaleVal: number,
+    partMask: number,
+    thick: number,
+    backWall: boolean,
+  ): Held<GPUBuffer> | null {
+    const hasCarveCaps = Boolean(live && state.live?.hasNonPlanarCarve)
+    if (allPlanes.length === 0 && !hasCarveCaps) {
+      if (state.cap?.gpu) { state.cap.gpu.release(); state.cap = undefined }
+      return null
+    }
+    const liveTag = hasCarveCaps ? `${state.live!.revision}:${live!.origin.join(',')}:${live!.size.join(',')}:${occScaleVal}` : ''
+    const capKey = JSON.stringify([allPlanes, thick, backWall, partMask, liveTag])
+    if (state.cap?.key !== capKey) {
+      const planeData = allPlanes.length ? makeCaps(asset.mesh, allPlanes, thick, backWall, partMask) : null
+      const carveData = hasCarveCaps && state.live?.carveMask && state.live.carvedBytes && state.live.carveBox
+        ? makeCarveCaps(asset, state.live.carveMask, state.live.carvedBytes, state.live.carveBox, live!, occScaleVal, allPlanes, thick, backWall, partMask)
+        : null
+      let data: Float32Array<ArrayBuffer>
+      if (planeData && planeData.length && carveData && carveData.length) {
+        data = new Float32Array(planeData.length + carveData.length)
+        data.set(planeData, 0)
+        data.set(carveData, planeData.length)
+      } else {
+        data = (planeData && planeData.length ? planeData : carveData) ?? new Float32Array()
+      }
+      const cap = data.length ? hold(uploadBuffer(device, 'hero-cut-strip', data, GPUBufferUsage.VERTEX), b => b.destroy()) : null
+      state.cap?.gpu?.release()
+      state.cap = { key: capKey, gpu: cap }
+    }
+    return state.cap?.gpu ?? null
   }
 
   function requireAlive() {
@@ -5209,7 +6042,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     const asset = lineage.value.asset
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
       get lampSources() { return asset.lampSources ??= heroLampSources(asset.mesh, asset.size[2]/2) },
-      bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, hasGlass: asset.draws.some((r) => r.layer === 1), pick: (instance, eye, dir, max) => pickAsset(requireSkin(skin).lineage.value.asset, instance, eye, dir, max), release: () => dropSkin(state) }
+      bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, hasGlass: asset.draws.some((r) => r.layer === 1), pick: (instance, eye, dir, max) => { const s = requireSkin(skin); return pickAsset(s.lineage.value.asset, instance, eye, dir, max, s.live) }, release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
@@ -5458,19 +6291,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           const partMask = instance.partMask ?? HERO_ALL_PARTS
           if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
           const parts = packLivery(partMask, instance.livery, instance.liveryOn)
-          if (allPlanes.length === 0) {
-            if (state.cap?.gpu) { state.cap.gpu.release(); state.cap = undefined }
-          } else {
-            const thick = capThickness(instance.sheetThickness)
-            const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay))
-            const capKey = JSON.stringify([allPlanes,thick,backWall,parts[0]])
-            if (state.cap?.key !== capKey) {
-              const data = makeCaps(asset.mesh,allPlanes,thick,backWall,parts[0])
-              const cap = data.length ? hold(uploadBuffer(device,'hero-cut-strip',data,GPUBufferUsage.VERTEX),b => b.destroy()) : null
-              state.cap?.gpu?.release()
-              state.cap = { key: capKey, gpu: cap }
-            }
-          }
+          const thick = capThickness(instance.sheetThickness)
+          const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay))
+          state.capPrefs = { thick, backWall }
+          ensureSkinCap(state, asset, allPlanes, live, occScaleVal, parts[0], thick, backWall)
 
           const offset = j*stride
           const base = offset/4
@@ -5918,12 +6742,20 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
 
         const objGroup = shadowObjectGroupFor(sg, state, shadowUniformBuf, occupancy?.view ?? dummyOccView, crash?.view ?? dummyCrashView)
         // Retain GPU resources bound into the shadow pass so a later `prepare()` rebuild in the same frame
-        // cannot destroy an old crash/occupancy texture before `queue.submit()` completes (#1141).
+        // cannot destroy an old crash/occupancy/cap buffer before `queue.submit()` completes (#1141, #1146).
         shadowRetained.push(state.lineage.retain())
         if (occupancy) shadowRetained.push(occupancy.gpu.retain())
         if (crash?.gpu) shadowRetained.push(crash.gpu.retain())
         const carved = Boolean(occupancy || planeCount > 0)
-        shadowDraws.push({ asset, objGroup, offset, carved, mask })
+        const shadowThick = caster.sheetThickness !== undefined ? capThickness(caster.sheetThickness) : (state.capPrefs?.thick ?? capThickness(undefined))
+        const shadowBackWall = caster.hasEngineBay !== undefined
+          ? (asset.gridPer > 1 || (!!caster.ejected && caster.hasEngineBay))
+          : (state.capPrefs?.backWall ?? (asset.gridPer > 1 || (!!caster.ejected && asset.mesh.hasEngineBay)))
+        const shadowCapHeld = carved && shadowThick > 0
+          ? ensureSkinCap(state, asset, allPlanes, live, occScaleVal, partMask, shadowThick, shadowBackWall)
+          : null
+        if (shadowCapHeld) shadowRetained.push(shadowCapHeld.retain())
+        shadowDraws.push({ asset, objGroup, offset, carved, cap: shadowCapHeld?.value ?? null, mask })
       }
       device.queue.writeBuffer(shadowUniformBuf, 0, shadowWordsF32, 0, needBytes / 4)
       shadowCasterCount = shadowDraws.length
@@ -5952,6 +6784,15 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         pass.drawIndexed(d.asset.mesh.indices.byteLength / 2)
         shadowDrawCount++
         if (d.carved) shadowCarvedDrawCount++; else shadowSolidDrawCount++
+        if (d.cap) {
+          pass.setPipeline(shadowGpu.capPipe)
+          boundPipe = shadowGpu.capPipe
+          pass.setBindGroup(1, d.objGroup, [d.offset])
+          pass.setVertexBuffer(0, d.cap)
+          pass.draw(d.cap.size / CAP_VERTEX_BYTES)
+          shadowDrawCount++
+          shadowCarvedDrawCount++
+        }
       }
     },
     shadowStats() {

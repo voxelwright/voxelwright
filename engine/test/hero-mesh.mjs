@@ -2497,22 +2497,45 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     assert.equal(usedPipes.at(-1)?.cullMode, 'back')
     intactFrame.discard()
 
-    // 2. Actively carved car switches to carved pipeline and tags non-planar crater rim cells as 2u.
+    // 2. Actively carved car switches to carved pipeline, encodes 6-face + diagonal crater rim masks,
+    //    and generates a non-empty 3D CUT_CORE carve collar + chassis backing buffer (#1141, #1146).
     const carvedCoarse = coarseKinds.slice()
-    carvedCoarse[(7 * 20 + 10) * 49 + 24] = 0 // single 10 cm crater cell in middle of body
+    carvedCoarse[(2 * 20 + 1) * 49 + 4] = 0 // single 10 cm crater cell inside the triangle footprint (rest x=16..20, y=8..12, z=4..8)
     const carvedFrame = renderer.prepare(view, target, temporal, [{
       skin, worldMat, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
     }])
     carvedFrame.recordOpaque(pass)
-    assert.ok(carvedFrame.drawn.carvedCalls > 0 && carvedFrame.drawn.solidCalls === 0, 'carved car routes to carved pipeline')
+    assert.ok(carvedFrame.drawn.carvedCalls >= 2 && carvedFrame.drawn.solidCalls === 0,
+      'non-planar carved car draws exterior + 3D CUT_CORE carve cap/backing on carved pipeline')
     assert.equal(usedPipes.at(-1)?.fragEntry, 'colourVel')
     const occWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
     assert.ok(occWrite, 'coarse occupancy uploaded on demand')
     assert.deepEqual(occWrite.size, coarseSize, 'live occupancy texture stays at coarse 10 cm resolution')
-    assert.ok(occWrite.bytes.includes(2), 'live cells bordering non-planar carved hole carry crater rim value 2u')
+    // WebGPU 3D texture layout is (z * height + y) * width + x (`writeVolume` transposes y-z-x -> z-y-x).
+    const texAt = (x, y, z) => (z * coarseSize[1] + y) * coarseSize[0] + x
+    // -X face neighbor (3, 2, 1) borders carved (4, 2, 1) on its +X face -> bit 1 (rim) + bit 3 (+X mask = 2 << 2 = 8) = 10.
+    assert.equal(occWrite.bytes[texAt(3, 2, 1)], 2 | (2 << 2),
+      'face neighbor of non-planar carved cell carries rim bit + exact 6-face mask')
+    // Diagonal 26-connected neighbor (3, 1, 1) of carved (4, 2, 1) carries diagonal rim tag 3 | ((+X | +Y) << 2).
+    assert.equal(occWrite.bytes[texAt(3, 1, 1)], 3 | ((2 | 8) << 2),
+      'diagonal 26-connected neighbor of non-planar carved cell carries diagonal rim tag + direction mask')
+    // Far intact cell stays 1.
+    assert.equal(occWrite.bytes[texAt(24, 7, 10)], 1,
+      'far intact cell stays 1u with zero false rim tagging')
     carvedFrame.discard()
 
-    // 3. Removing a glass cell (kind 11) never paints crater soot (2u) onto adjacent painted chassis cells.
+    // 2b. Capsule carve (non-planar laser/beam trench) also builds non-empty CUT_CORE cap geometry and 6-face rim masks (#1146).
+    const capCoarse = coarseKinds.slice()
+    for (let x = 2; x <= 5; x++) capCoarse[(2 * 20 + 1) * 49 + x] = 0
+    const capFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat, live: { kinds: capCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 },
+    }])
+    capFrame.recordOpaque(pass)
+    assert.ok(capFrame.drawn.carvedCalls >= 2 && capFrame.drawn.triangles > 10,
+      'capsule-carved coarse car draws 3D non-planar carve collar & chassis backing')
+    capFrame.discard()
+
+    // 3. Removing a glass cell (kind 11) never paints crater soot (2u) or spawns non-planar carve caps.
     const glassPacked = packHeroMesh({
       vertices: Float32Array.of(
         5, 4, 4, 0, 0, -1, 0, 0,
@@ -2538,19 +2561,94 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     const glassFrame = glassRenderer.prepare(view, target, temporal, [{
       skin: glassSkin, worldMat, live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
     }])
+    glassFrame.recordOpaque(pass)
     const glassOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
-    assert.ok(glassOccWrite && !glassOccWrite.bytes.includes(2), 'shattering a glass cell leaves zero 2u crater rim soot on neighboring cells')
+    assert.ok(glassOccWrite && glassOccWrite.bytes.every((b) => (b & 2) === 0),
+      'shattering a glass cell leaves zero crater rim bits on neighboring cells')
+    assert.equal(glassFrame.drawn.carvedCalls, 1,
+      'shattering glass alone never emits spurious non-planar CUT_CORE carve caps')
     glassFrame.discard()
 
-    // 3b. Adding a cut plane that passes through the carved hole invalidates cached rim tags even on the same revision.
+    // 3b. Adding a cut plane that owns all carved cells invalidates cached rim tags on the SAME revision and clears all rim bits.
+    const occWritesBeforePlane = texWrites.filter((w) => w.label === 'hero-r8uint').length
     const planeFrame = renderer.prepare(view, target, temporal, [{
       skin, worldMat,
-      live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+      live: { kinds: capCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 },
       planes: [[1, 0, 0, -25 * 4]],
     }])
-    const planeOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
-    assert.ok(planeOccWrite && planeOccWrite !== occWrite, 'changing cut planes refreshes cached crater rim tags')
+    const occWritesAfterPlane = texWrites.filter((w) => w.label === 'hero-r8uint')
+    assert.equal(occWritesAfterPlane.length, occWritesBeforePlane + 1, 'changing cut planes uploads a fresh occupancy texture on the same revision')
+    const planeOccWrite = occWritesAfterPlane.at(-1)
+    assert.ok(planeOccWrite.bytes.every((b) => (b & 2) === 0), 'planar Cleave plane owning all carved cells clears all non-planar rim bits')
     planeFrame.discard()
+
+    // 3c. Non-planar structural carve opens engineBay sub-mesh visibility, while shattering glass alone (including shifted rest-box origin) keeps it hidden (#1146).
+    const { heroSubMeshInstances } = await import('../page/hero-vehicle.ts')
+    const subPiece = (more) => ({
+      cell: 1, rot: [0, 0, 0, 1], pos: [0, 0, 0], born: { com: [0, 0, 0], size: restSize },
+      hero: {
+        skin, subs: [{ sub: { slot: 'engineBay', id: 'bay', visibility: 'engineBay' }, skin }],
+        original: { kinds: glassBaseline, size: coarseSize }, front: 0, planes: [], ...more,
+      },
+    })
+    assert.equal(heroSubMeshInstances(subPiece({}), [0, 0, 0]).length, 0, 'intact hood keeps engineBay sub-mesh hidden')
+    assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 } }), [0, 0, 0]).length, 0,
+      'shattering glass alone never exposes engineBay sub-mesh while body panels stay intact (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({
+      original: { kinds: glassBaseline, size: coarseSize, origin: [-1, 0, 0] },
+      live: { kinds: shattered, size: coarseSize, origin: [-1, 0, 0], scale: 0.25, revision: 1 },
+    }), [0, 0, 0]).length, 0,
+      'shattering glass alone with a shifted heroRestBox.low origin still keeps engineBay hidden (#1146)')
+    // Fractional origin crop (`1.9 - 0.9 = 0.9999999999999999` in IEEE 754) rounds before indexing so structural carves are detected.
+    const fracOrig = new Uint16Array(4 * 2 * 1).fill(12)
+    fracOrig[0] = 11; fracOrig[4] = 11
+    const fracLive = new Uint16Array(3 * 2 * 1).fill(12)
+    fracLive[0] = 0 // removed steel cell at original (1, 0, 0)
+    assert.equal(heroSubMeshInstances(subPiece({
+      original: { kinds: fracOrig, size: [4, 2, 1], origin: [0.9, 0, 0] },
+      live: { kinds: fracLive, size: [3, 2, 1], origin: [1.9, 0, 0], scale: 0.25, revision: 1 },
+    }), [0, 0, 0]).length, 1,
+      'fractional origin crop rounds relative offsets before indexing and detects removed structural cells (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 1,
+      'non-planar structural carve exposes engineBay sub-mesh behind carved holes (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({ ejected: true, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 0,
+      'ejected plane-less carved debris chunk still carries zero sub-meshes')
+
+    // 3d. A small triangle below maxSubEdge whose 3 vertices are all covered still emits a 3D collar (even with backWall=false)
+    // when an edge clips across a removed cell corner (#1146).
+    const clipPacked = packHeroMesh({
+      vertices: Float32Array.of(
+        0.9, 1.2, 0.5, 0, 0, -1, 0, 0,
+        1.2, 0.9, 0.5, 0, 0, -1, 1, 0,
+        0.9, 0.9, 0.5, 0, 0, -1, 0, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const clipBuf = clipPacked.buffer.slice(clipPacked.byteOffset, clipPacked.byteOffset + clipPacked.byteLength)
+    const clipSha = createHash('sha256').update(new Uint8Array(clipBuf)).digest('hex')
+    const clipRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => clipBuf }), 'rgba16float')
+    const clipSize = [2, 2, 2]
+    const clipBase = new Uint16Array(8).fill(12)
+    const clipSkin = await clipRenderer.loadSkin('corner-clip', 1, {
+      descriptor: { version: 1, url: '/clip.hms', sha256: clipSha, byteLength: clipBuf.byteLength },
+      baseline: { size: clipSize, kinds: clipBase, restSize: clipSize, per: 1, origin: [0, 0, 0] },
+    })
+    const clipLive = clipBase.slice()
+    // Remove cell (1, 1, 0) and (1, 1, 1); triangle edge (0.9,1.2) -> (1.2,0.9) crosses (1.05,1.05) inside (1,1,0).
+    clipLive[(1 * 2 + 0) * 2 + 1] = 0
+    clipLive[(1 * 2 + 1) * 2 + 1] = 0
+    const clipFrame = clipRenderer.prepare(view, target, temporal, [{
+      skin: clipSkin, worldMat, live: { kinds: clipLive, size: clipSize, origin: [0, 0, 0], scale: 1, revision: 1 },
+    }])
+    clipFrame.recordOpaque(pass)
+    assert.ok(clipFrame.drawn.carvedCalls >= 2 && clipFrame.drawn.triangles > 1,
+      'small corner-clipping triangle emits 3D collar cap even when all three vertices are covered and backWall is false')
+    clipFrame.discard()
+    clipSkin.release()
+    clipRenderer.destroy()
 
     // 4. Ejected opaqueGlass skins skip the backface-culled merged solid pipeline so inner faces stay visible.
     const ejectedSkin = await renderer.loadSkin('coarse-car-ejected', 1, {
