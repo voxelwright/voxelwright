@@ -238,6 +238,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const rangeScratch: { firstIndex: number; indexCount: number }[] = []
   let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0
   let frameNo = 0
+  let occEpoch = 0
   let velocity = false, auxFrames = 0
   let drawsNow = 0, solidDrawsNow = 0, carvedDrawsNow = 0, trianglesNow = 0, queueBytes = 0
   let shadowCastersNow = 0, shadowDrawsNow = 0
@@ -299,10 +300,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         format: 'r8uint',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       })
-      entry = { texture, view: texture.createView({ dimension: '3d' }), size: [w, h, d], revision: -1, planesKey: '', seen: frameNo, groups: new Map() }
+      entry = { texture, view: texture.createView({ dimension: '3d' }), size: [w, h, d], revision: -1, planesKey: '', seen: occEpoch, groups: new Map() }
       m.occ.set(carKey, entry)
     }
-    entry.seen = frameNo
+    entry.seen = occEpoch
     const planesKey = planes && planes.length ? planes.map((p) => `${p[0]},${p[1]},${p[2]},${p[3]}`).join(';') : ''
     if (entry.revision !== live.revision || entry.planesKey !== planesKey) {
       const bytes = new Uint8Array(w * h * d)
@@ -617,10 +618,25 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     queueBytes = totalQueue
   }
 
+  function sweepExpiredOcc() {
+    for (let mi = 0; mi < models.length; mi++) {
+      const m = models[mi]
+      for (const [k, e] of m.occ) {
+        if (e.seen < occEpoch - 2) {
+          m.shadowOccGroups.delete(e.view)
+          e.texture.destroy()
+          m.occ.delete(k)
+        }
+      }
+    }
+  }
+
   function collectAll(carsOf: (id: string, out: HuskCarPose[]) => readonly HuskCarPose[], cam: HuskCamera, width: number, height: number) {
     for (const p of hidden) p.meshDrawn = false
     hidden.clear()
+    occEpoch++
     carsSeen = 0; carsMeshed = 0; carsDamaged = 0; totalVisible = 0
+    shadowCastersNow = 0; shadowDrawsNow = 0
     byLevel.fill(0)
     activePlanGroups.length = 0
 
@@ -687,6 +703,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   function prepare(input: HuskStreetInput): boolean {
     active = null
     // Upload at most one slice per frame across all models (before early return so loads with no cars in view finish).
+    sweepExpiredOcc()
     stepUploads()
     if (!totalVisible) return false
     frameNo++
@@ -719,7 +736,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         for (const e of m.occ.values()) e.groups.clear()
       }
       if (!m.loaded || !m.shown.length) {
-        for (const [k, e] of m.occ) if (e.seen < frameNo - 2) { m.shadowOccGroups.delete(e.view); e.texture.destroy(); m.occ.delete(k) }
+        for (const [k, e] of m.occ) if (e.seen < occEpoch - 2) { m.shadowOccGroups.delete(e.view); e.texture.destroy(); m.occ.delete(k) }
         continue
       }
       if (m.shown.length > m.carCap || !m.cars) {
@@ -827,7 +844,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       }
       device.queue.writeBuffer(m.cars, 0, m.recs.buffer, 0, m.shown.length * CAR_REC_WORDS * 4)
       if (m.last.size > 2 * m.carsSeen + 8) for (const [k, l] of m.last) if (l.seen < frameNo - 2) m.last.delete(k)
-      for (const [k, e] of m.occ) if (e.seen < frameNo - 2) { m.shadowOccGroups.delete(e.view); e.texture.destroy(); m.occ.delete(k) }
+      for (const [k, e] of m.occ) if (e.seen < occEpoch - 2) { m.shadowOccGroups.delete(e.view); e.texture.destroy(); m.occ.delete(k) }
       for (let li = 0; li < m.loaded.levels.length; li++) {
         const L = m.loaded.levels[li]
         const n = m.countOf[L.level]

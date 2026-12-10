@@ -153,6 +153,7 @@ export interface ScenePassInput {
   timedBase: boolean
   timedPace: boolean
   streetMeshCars?: readonly HeroPosed[]
+  resetInProgress?: boolean
 }
 
 export interface ScenePassOut {
@@ -547,11 +548,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     deformOrigin: HeroShadowCaster['deformOrigin']
     frontZ: boolean
     partMask: number
+    ejected: boolean
     planes: HeroShadowCaster['planes']
     live: HeroShadowCaster['live']
   }
   const heroShadowPool: MutableHeroShadowCaster[] = []
-  const heroShadowCastersScratch: HeroShadowCaster[] = []
+  const heroShadowCastersScratch: MutableHeroShadowCaster[] = []
   const pushHeroShadowCaster = (p: HeroPosed): void => {
     const hero = p.hero
     if (!hero || !(p.cell > 0)) return
@@ -565,6 +567,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         deformOrigin: undefined,
         frontZ: false,
         partMask: HERO_ALL_PARTS >>> 0,
+        ejected: false,
         planes: undefined,
         live: undefined,
       }
@@ -597,6 +600,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     let partMask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
     if (hero.livery && !hero.liveryOn) partMask = (partMask & ~hero.livery.equipmentParts) >>> 0
     slot.partMask = partMask
+    slot.ejected = Boolean(hero.ejected)
     slot.planes = hero.planes.length ? hero.planes : undefined
     slot.live = hero.live
     heroShadowCastersScratch.push(slot)
@@ -1018,8 +1022,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         const hasShadowMeshes = Boolean(fallingRef && carShadowsOn && fallingRef.castShadows(dynShadows, v))
         const heroRef = getHeroRenderer()
         heroShadowCastersScratch.length = 0
-        if (heroRef && carShadowsOn && !off.has('hero') && !indoors) {
-          if (fallingRef) {
+        if (heroRef && carShadowsOn && !indoors) {
+          if (fallingRef && !off.has('hero')) {
             const list = fallingRef.list()
             for (let i = 0; i < list.length; i++) {
               const p = list[i]
@@ -1031,8 +1035,17 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
             for (let i = 0; i < streetCars.length; i++) pushHeroShadowCaster(streetCars[i])
           }
         }
-        const hasHeroShadows = Boolean(heroRef && heroRef.castShadows(dynShadows, heroShadowCastersScratch))
-        const huskActive = carShadowsOn && !off.has('husk') && !indoors ? huskStreet() : null
+        let hasHeroShadows = false
+        try {
+          hasHeroShadows = Boolean(heroRef && heroRef.castShadows(dynShadows, heroShadowCastersScratch))
+        } finally {
+          for (let i = 0; i < heroShadowCastersScratch.length; i++) {
+            const s = heroShadowCastersScratch[i]
+            s.deform = undefined; s.deformOrigin = undefined; s.planes = undefined; s.live = undefined
+          }
+          heroShadowCastersScratch.length = 0
+        }
+        const huskActive = carShadowsOn && !off.has('husk') && !indoors && !input.resetInProgress ? huskStreet() : null
         const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.

@@ -334,10 +334,17 @@ struct HuskShadowCarvedV {
   @location(1) normal: vec3f,
   @builtin(instance_index) inst: u32,
 ) -> HuskShadowCarvedV {
-  let p = huskShadowMovePos(pos, inst);
+  let boxOff = cars[inst].boxOffset;
+  let restPos = pos + boxOff.xyz;
+  var p = pos;
+  var n = normal;
+  if (cars[inst].deform.status.x > 0.5) {
+    let bent = deformSmooth(restPos, normal, cars[inst].deform, boxOff.w > 0.5);
+    p = bent.pos - boxOff.xyz;
+    n = bent.norm;
+  }
   let worldPos = (cars[inst].world * vec4f(p, 1.0)).xyz;
-  let restPos = pos + cars[inst].boxOffset.xyz;
-  return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, normal, inst);
+  return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, n, inst);
 }
 
 @fragment fn fs_shadow_carved(in: HuskShadowCarvedV) {

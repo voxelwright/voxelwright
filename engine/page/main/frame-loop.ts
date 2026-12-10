@@ -1002,6 +1002,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       sceneInputScratch.timedBase = timedBase
       sceneInputScratch.timedPace = timedPace
       sceneInputScratch.streetMeshCars = streetMeshCars
+      sceneInputScratch.resetInProgress = isResetInProgress()
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
 
       const upscaleMode = getUpscaleMode()

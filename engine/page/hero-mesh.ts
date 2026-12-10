@@ -3900,7 +3900,7 @@ struct ShadowCarvedV {
   for (var i = 0u; i < pc; i++) {
     if (dot(obj.planes[i], vec4f(in.rest, 1.0)) < -0.0001) { discard; }
   }
-  if ((obj.planeMode.y & 1u) != 0u) {
+  if ((obj.planeMode.y & 1u) != 0u && !((obj.planeMode.y & 2u) != 0u && obj.planeMode.z != 0xffffffffu)) {
     var checkOcc = true;
     if (obj.liveDirtyLo.w > 0.5) {
       if (any(in.rest < obj.liveDirtyLo.xyz) || any(in.rest > obj.liveDirtyHi.xyz)) {
@@ -4134,6 +4134,7 @@ export interface HeroShadowCaster {
   readonly deformOrigin?: V3
   readonly frontZ?: boolean
   readonly partMask?: number
+  readonly ejected?: boolean
   readonly planes?: readonly HeroPlane[]
   readonly live?: HeroCrop
 }
@@ -4155,7 +4156,7 @@ export interface HeroRenderer {
   occupancyWrites(): ReturnType<typeof heroOccupancyWrites>
   prepare(view: HeroView, target: HeroTarget, temporal: HeroTemporal, instances: readonly HeroInstance[],
     debug?: ShaderDebugView): HeroFrame
-  /** Queues HMS1 poly-mesh directional shadow casters (LOD1 when intact/crumpled, full skin when damaged/carved, #1141). */
+  /** Queues HMS1 poly-mesh directional shadow casters (LOD1 when intact, full skin when crumpled/damaged/carved, #1141). */
   castShadows(shadows: DynamicShadows, casters: readonly HeroShadowCaster[]): boolean
   /** Records depth-only mesh shadow draws into the active cascade pass. */
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
@@ -5485,7 +5486,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
 
         const partMask = (caster.partMask ?? HERO_ALL_PARTS) >>> 0
         shadowWordsU32[base + 84] = planeCount
-        shadowWordsU32[base + 85] = occupancy ? 1 : 0
+        shadowWordsU32[base + 85] = (occupancy ? 1 : 0) | (caster.ejected ? 2 : 0)
         shadowWordsU32[base + 86] = partMask
         shadowWordsU32[base + 87] = Number(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2))
 

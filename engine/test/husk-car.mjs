@@ -485,7 +485,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     const carvedCoarse = pristineCoarse.slice()
     carvedCoarse[(1 * cd + 2) * cw + 3] = 0 // single crater cell in interior
     carList.rove.push({
-      key: 4, pos: [160, 0, -5], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pRoveCleaved],
+      key: 4, pos: [120, 0, -5], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pRoveCleaved],
       planes: [[-1, 0, 0, 100]],
       coarseLive: { kinds: carvedCoarse, size: [cw, ch, cd], origin: [0, 0, 0], revision: 1, pristine: pristineCoarse, pristineSize: [cw, ch, cd] },
     })
@@ -533,22 +533,30 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     }, 0)
     const shadowPipesC1 = []
     const shadowDrawsC1 = []
+    let boundGroup1 = ''
     hs.recordShadow({
       setPipeline(p) { shadowPipesC1.push(p.label) },
-      setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
-      drawIndexed(count, instances, firstIndex) { shadowDrawsC1.push({ count, instances, firstIndex }) },
+      setBindGroup(slot, bg) { if (slot === 1) boundGroup1 = bg?.label ?? '' },
+      setVertexBuffer() {}, setIndexBuffer() {},
+      drawIndexed(count, instances, firstIndex, _baseVertex, firstInstance) {
+        shadowDrawsC1.push({ count, instances, firstIndex, firstInstance, group: boundGroup1 })
+      },
     }, 1)
     assert.ok(shadowPipesC0.includes('husk-shadow-solid') && shadowPipesC0.includes('husk-shadow-carved'), 'Cascade 0 binds vertex-only husk-shadow-solid for intact/crumpled cars and husk-shadow-carved for carved car')
     assert.ok(shadowDrawsC0.some((d) => d.instances >= 2), 'intact/crumpled HSK1 cars shadow-draw in an instanced batch')
-    assert.ok(shadowPipesC1.includes('husk-shadow-solid'), 'Cascade 1 binds husk-shadow-solid for mid-range cars')
-    assert.ok(shadowDrawsC1.some((d) => d.instances === 1), 'Cascade 1 skips near cars wholly inside cascade0Alone and draws mid-range intact car')
+    assert.ok(shadowPipesC1.includes('husk-shadow-solid') && !shadowPipesC1.includes('husk-shadow-carved'), 'Cascade 1 binds husk-shadow-solid only (near carved car skipped)')
+    assert.equal(shadowDrawsC1.length, 1, 'Cascade 1 emits exactly one batch draw for the single mid-range Rove')
+    assert.equal(shadowDrawsC1[0].instances, 1, 'Cascade 1 draws 1 instance (mid-range Rove)')
+    assert.equal(shadowDrawsC1[0].firstInstance, 3, 'Cascade 1 draws mid-range Rove slot (after 3 C0 Rove cars), not Patrol (slot 0) or near cars')
     carList.rove.pop()
     carList.rove.pop()
     carList.rove.pop()
 
-    // Repair clears damage count; unload restores all voxel pieces.
+    // Repair clears damage count; skipping castShadows resets published shadow stats to 0; unload restores all voxel pieces.
     pRoveHit.deform.dentCount = 0; pRoveHit.deform.health = 1; pRoveHit.deform.hoodDamage = 0; pRoveHit.deform.scuff = 0
     hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    assert.equal(hs.stats().shadowCasters, 0, 'collectAll clears published shadowCasters when dynamic shadows are skipped')
+    assert.equal(hs.stats().shadowDraws, 0, 'collectAll clears published shadowDraws when dynamic shadows are skipped')
     assert.equal(pRoveHit.meshDrawn, true, 'repaired car stays on mesh')
     assert.equal(hs.stats().damaged, 0)
     await hs.warm('rgba16float')
