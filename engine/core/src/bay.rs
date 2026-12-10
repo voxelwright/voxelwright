@@ -9758,7 +9758,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             let max_slope_h = if *pitched || is_house { 20 } else { 4 };
             let on_roof_slope = (p.far >= 3.0 * size as f32 || (is_house && p.looks & 2 == 0))
                 && *roof - *wall_top <= max_slope_h && mid > *wall_top && mid <= *step_below;
-            if mid > *roof {
+            let cell = if mid > *roof {
                 0
             } else if mid > *roof - size || on_roof_slope {
                 if material(b.wall) == GLASS {
@@ -9784,6 +9784,16 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 front(b, p, mid - b.base, *roof - b.base, (mid - c.g).max(32), *step_far, size, *pitched)
             } else {
                 b.wall
+            };
+            // Vallejo at Prescott Court (#1186): the exposed wall above the lower podium
+            // carries the podium's green siding. Keep the upper wall neutral at this setback.
+            if cell == b.wall && mid > 226 && *roof >= 280
+                && (525_578..525_640).contains(&x) && (662_950..663_000).contains(&z)
+                && b.low == [525_578, 662_858] && b.high == [526_063, 663_342]
+            {
+                kind(material(cell), grey(4))
+            } else {
+                cell
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {

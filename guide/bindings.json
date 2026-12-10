@@ -692,6 +692,7 @@
     "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
     "engine/page/main/street-kept.ts": "lines:me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car",
     "engine/page/neighborhood.ts": "file",
+    "engine/page/walkin-interiors.ts": "lines:^const frontOut = |^\\[lo, hi, 7, doorH \\+ 1,|^\\[d0, d1, 1, doorH \\+ 1,|^\\[d0 - 1, d1 \\+ 1, 0, 1,|^\\[d1, d1 \\+ 1,",
     "engine/page/neighborhood-props.ts": "lines:^const groceryCrates =|^const x0 = 0\\.06|^halfWidth: \\(g\\.c|^halfDepth: \\(g\\.c|^height: g\\.c\\(top\\)",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [

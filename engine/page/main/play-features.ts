@@ -44,7 +44,7 @@ import type { Street } from '../street.ts'
 import type { CarChoice, CarSummon, Remade } from '../summon.ts'
 import type { Born } from '../told.ts'
 import { fleetModels } from '../valet-models.ts'
-import type { WalkInManager } from '../walkin-interiors.ts'
+import type { WalkInManager, WalkInPlacement } from '../walkin-interiors.ts'
 import { wasmView } from '../wasm.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
@@ -98,6 +98,7 @@ export interface PlayFeaturesDeps {
   readonly jumped: () => void
   readonly features: PlayFeaturesRegistry
   readonly getStreetLife: () => Street | null
+  readonly onStorefrontPlacement: (fit: WalkInPlacement) => void
   readonly getCachedPlaces: () => PlacesPayload | null
   readonly ensurePlacesPayload: () => Promise<PlacesPayload | null>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
@@ -281,6 +282,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
       lay: layCells,
       shellRetained: laidStill,
+      onPlacement: deps.onStorefrontPlacement,
       blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
       onSfx: (k) => { void import('../delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
     }) : null
