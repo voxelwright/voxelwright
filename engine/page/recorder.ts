@@ -108,6 +108,8 @@ export interface VehicleSnap {
   stuck: number
   blocked: boolean
   living: boolean
+  /** True when a living car has active crash hull shortening (allows crushed bumper-to-bumper clearance, #1141). */
+  crushed?: boolean
 }
 
 const VALID_TRAFFIC_WAITS = new Set(['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'])
@@ -1716,6 +1718,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const heading = Math.atan2(w.front[2], w.front[0])
       const long = t.motor.front < 2 ? t.size[0] : t.size[2]
       const wide = t.motor.front < 2 ? t.size[2] : t.size[0]
+      const crushed = Boolean(deps.alive.damage?.(t)?.dentCount || t.state?.needsRepair)
       out.push({
         id: -t.id, // negative IDs distinguish core living bodies from street.ts vehicles
         kind: 'living',
@@ -1725,7 +1728,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         heading: r3(heading),
         v: r1(Math.abs(t.state?.speed ?? 0)),
         long, wide,
-        road: '', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: true,
+        road: '', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: true, crushed,
       })
     }
     let livingCount = out.length
@@ -2389,7 +2392,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const b = checkable[j]
           if (Math.abs(a.x - b.x) > 120 || Math.abs(a.z - b.z) > 120 || Math.abs(a.y - b.y) > 25) continue
           if (a.kind === 'parked' && b.kind === 'parked') continue
-          const pen = obbPenetration(a.x, a.z, a.heading, a.long * 0.5, a.wide * 0.5, b.x, b.z, b.heading, b.long * 0.5, b.wide * 0.5)
+          const crushAllowance = (a.crushed ? 2.35 : 0) + (b.crushed ? 2.35 : 0)
+          const pen = obbPenetration(a.x, a.z, a.heading, a.long * 0.5, a.wide * 0.5, b.x, b.z, b.heading, b.long * 0.5, b.wide * 0.5) - crushAllowance
           if (pen >= OVERLAP_MIN_CELLS) {
             const pairKey = a.id < b.id ? `${a.id}:${b.id}` : `${b.id}:${a.id}`
             activePairs.add(pairKey)

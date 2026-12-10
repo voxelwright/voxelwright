@@ -493,8 +493,8 @@ try {
     const trimBlock = trimStart >= 0 && trimEnd > trimStart ? HERO_SHADER.slice(trimStart, trimEnd) : ''
     const forbiddenRichterLiterals = ['in.rest.y >= 24.8', 'dz < 16.5', 'dz < 17.5', 'in.rest.y < 23.0', 'in.rest.y - 18.2', 'in.rest.x > 171.5']
     const foundLiterals = forbiddenRichterLiterals.filter((lit) => trimBlock.includes(lit))
-    expect('TRIM_MATTE/ENGINE_BAY WGSL uses normalized baseline ratios with zero hardcoded Richter fine-cell literals',
-      trimBlock.length > 0 && foundLiterals.length === 0 && trimBlock.includes('textureDimensions(baseline)'),
+    expect('TRIM_MATTE/ENGINE_BAY WGSL uses normalized restSize ratios with zero hardcoded Richter fine-cell literals',
+      trimBlock.length > 0 && foundLiterals.length === 0 && trimBlock.includes('obj.restSize.xyz'),
       { foundLiterals })
     const door = [12,7], beside = [21,6], outside = [1,1]
     let r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]])
@@ -773,18 +773,22 @@ try {
     catch (e) { badPartError = String(e) }
     expect('HMS1 decoder rejects partId 32', /Invalid HMS1/.test(badPartError ?? ''), badPartError)
 
-    // covered(): recessed, interior and modular parts skip the exterior-shell occupancy test (they float
-    // beyond the shell here), yet partMask and clip planes still hide them; a plain exterior part is culled.
+    // Early-Z intact draw skips occupancy culling completely, while carved occStatus keeps recessed, interior and
+    // modular parts without exterior voxel support, culls unsupported exterior parts, and still respects partMask & clip planes (#1141).
     const coverSkin = await gpu.loadSkin('cover', 1, { descriptor: coverDesc, baseline })
     const shown = (r) => r.col.map(c => !isBg(c))
-    const coverAll = shown(await draw([pose(coverSkin)], coverCentres, { debug: 'material' }))
-    expect('covered() keeps engine bay, cockpit, modular, grille backing and liner parts without exterior voxel support, and still culls a plain exterior part',
+    const coverIntact = shown(await draw([pose(coverSkin)], coverCentres, { debug: 'material' }))
+    expect('Early-Z intact pipeline draws all intact quads with zero occupancy discard',
+      coverIntact.every(Boolean), { shown: coverIntact })
+    const coverLive = crop([0, 0, 0], size, () => true, 1)
+    const coverAll = shown(await draw([pose(coverSkin, { live: coverLive })], coverCentres, { debug: 'material' }))
+    expect('carved occStatus() keeps engine bay, cockpit, modular, grille backing and liner parts without exterior voxel support, and still culls a plain exterior part',
       coverQuads.every((q, i) => coverAll[i] === q.keep), { shown: coverAll, quads: coverQuads.map(q => q.name) })
-    const coverHidden = shown(await draw([pose(coverSkin, { partMask: (~((1 << 9) | (1 << 10) | (1 << 16) | (1 << 31))) >>> 0 })], coverCentres, { debug: 'material' }))
-    expect('covered() exemptions still respect partMask: hiding parts 9, 10, 16 and 31 removes exactly those quads',
+    const coverHidden = shown(await draw([pose(coverSkin, { live: coverLive, partMask: (~((1 << 9) | (1 << 10) | (1 << 16) | (1 << 31))) >>> 0 })], coverCentres, { debug: 'material' }))
+    expect('carved occStatus() exemptions still respect partMask: hiding parts 9, 10, 16 and 31 removes exactly those quads',
       coverHidden.every((on, i) => on === (i >= 4 && coverQuads[i].keep)), coverHidden)
-    const coverClipped = shown(await draw([pose(coverSkin, { planes: [[1,0,0,-11.4]] })], coverCentres, { debug: 'material' }))
-    expect('covered() exemptions still respect clip planes: a plane at x = 11.4 removes the quads left of it',
+    const coverClipped = shown(await draw([pose(coverSkin, { live: coverLive, planes: [[1,0,0,-11.4]] })], coverCentres, { debug: 'material' }))
+    expect('carved occStatus() exemptions still respect clip planes: a plane at x = 11.4 removes the quads left of it',
       coverClipped.every((on, i) => on === (i >= 3 && coverQuads[i].keep)), coverClipped)
     coverSkin.release()
 

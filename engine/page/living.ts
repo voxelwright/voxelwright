@@ -1,7 +1,7 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
-import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
+import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, unpackCoarseMask, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
@@ -849,7 +849,7 @@ export function living(o: {
   /** The eye: metres, and which way it looks; `tilt` turns its whole frame (main.ts `view`), as it does in the seat. */
   pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
   /** Draws a block of finer cells as a piece (pieces.ts), for a thing's fine look: placed each frame where the body is. */
-  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array }) => Piece
+  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array; meshOnly?: boolean }) => Piece
   /** Updates an existing fine-look Piece in place after local skin destruction or repair (#584). */
   refitLook?: (piece: Piece, kinds: Uint16Array, size: [number, number, number], surface?: Uint32Array) => void
   /** How high the ground is at a place (metres). */
@@ -1146,6 +1146,8 @@ export function living(o: {
     heroPartMask?: number
     shatteredGlass: number
     detail?: number
+    /** True when this worn look is a coarse-only mesh car (zero 2.5 cm fine voxel skin, #1141). */
+    coarseHero?: boolean
     /** Its kinds and glass as it was worn, which cars of one model share: what its panes are found from (#958). */
     pristine: { readonly kinds: Uint16Array; readonly size: readonly [number, number, number]; readonly glass: Int16Array }
   }
@@ -1154,6 +1156,8 @@ export function living(o: {
     heroGeneration?: number
     /** Renderer ids of the sub-mesh roots loading or loaded under `heroGeneration`, so a release cancels them too. */
     heroSubIds?: string[]
+    /** True when this hero vehicle uses only its 10 cm coarse core (no 2.5 cm fine voxel array, #1141). */
+    coarseHero?: boolean
     exteriorAir?: Uint8Array
     kinds: Uint16Array
     size: [number, number, number]
@@ -1180,6 +1184,7 @@ export function living(o: {
   interface ChunkSkin {
     parentId: number
     cutKind: number
+    coarseHero?: boolean
     heroPlanes?: HeroPlane[]
     heroPartMask?: number
     charred: number
@@ -1345,8 +1350,9 @@ export function living(o: {
     parent?: WornHero,
     partMask?: number,
     hulk = false,
+    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number] },
   ) => {
-    if (!orig.hero || !heroRenderer || !piece.skin) return
+    if (!orig.hero || !heroRenderer || (!orig.coarseHero && !piece.skin)) return
     releaseWornHero(piece.hero)
     piece.hero = undefined
     const renderer = heroRenderer
@@ -1357,11 +1363,14 @@ export function living(o: {
     const lod1Root = parent?.lod1 ?? orig.hero.lod1
     const lod1 = lod1Root ? renderer.forkSkin(lod1Root, lod1PieceId(id), ++heroGeneration) : undefined
     piece.hero = { skin, ...(subs.length ? { subs } : {}), ...(lod1 ? { lod1 } : {}), original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
-    // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
-    // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
-    if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
-    // An intact car's live occupancy is filled a slab a frame from now on, so a blow sends only its own box (#958).
-    if (!hulk && !piece.hero.live) renderer.warmLive(skin, orig.hero.original.kinds)
+    // Burned wreck hulks and intact/ejected-panel coarse mesh cars skip occupancy cropping and stay on Early-Z solid (#1141).
+    if (!hulk) {
+      if (orig.coarseHero) {
+        if (coarseLive) updateHeroOccupancy(piece, coarseLive.kinds, coarseLive.size, undefined, undefined, 1 / orig.per, coarseLive.origin)
+      } else if (piece.skin) {
+        updateHeroOccupancy(piece, piece.skin, piece.born.size)
+      }
+    }
     if (piece.charred) {
       skin.heat.seedBlast(orig.front)
       // Sub-mesh skins keep their own heat fields: scorch the cockpit and engine bay with the shell.
@@ -1384,17 +1393,22 @@ export function living(o: {
     void (async () => {
       try {
         if (!o.heroRenderer) throw new Error('Hero renderer unavailable')
-        const [renderer, mechanical] = await Promise.all([o.heroRenderer(), mechanicalOwnership(config.mechanical, orig.size)])
+        const [renderer, mechanical] = await Promise.all([
+          o.heroRenderer(),
+          orig.coarseHero ? Promise.resolve(() => false) : mechanicalOwnership(config.mechanical, orig.size),
+        ])
         if (!current()) return
         heroRenderer = renderer
-        // Sub-mesh buffers share the parent's fine rest grid, so the parent baseline sizes their heat and occupancy.
-        // The coarse far exterior loads last, so the sub roots keep their places.
+        // Coarse mesh cars pass only the ~15 KiB 10 cm body core + restBox metadata (zero 2.5 cm fine skin, #1141).
+        const baseline = orig.coarseHero
+          ? { kinds: orig.kinds, size: orig.coarseSize, restSize: orig.size, per: orig.per, origin: orig.low }
+          : orig
         const lod1Config = config.lod1
         const settled = await Promise.allSettled([
-          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig,
+          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline,
             ...(config.surfaceMask ? { surfaceMask: config.surfaceMask } : {}) }),
-          ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline: orig })),
-          ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline: orig })] : []),
+          ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline })),
+          ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline })] : []),
         ])
         const loaded = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
         const failed = settled.find(r => r.status === 'rejected')
@@ -1414,9 +1428,9 @@ export function living(o: {
           paint: { tint: config.tint, paintMaterialId: config.paintMaterialId, livery: config.livery, liveryOn: config.liveryOn, lamps: config.lamps },
           original: {
             kinds: orig.kinds,
-            size: orig.size,
+            size: orig.coarseHero ? orig.coarseSize : orig.size,
             mechanical,
-            get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) },
+            get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.coarseHero ? orig.coarseSize : orig.size)) },
             cabinSill,
           },
         }
@@ -1427,7 +1441,11 @@ export function living(o: {
         }
         if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false)
         for (const [id, chunk] of chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
-          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes, undefined, chunk.heroPartMask, chunk.cutKind === 4)
+          const shift = fineShiftOf(orig, thing.id)
+          const coarseLive = orig.coarseHero && chunk.cutKind <= 3
+            ? { kinds: chunk.kinds, size: chunk.size, origin: [chunk.off[0] - shift[0], chunk.off[1] - shift[1], chunk.off[2] - shift[2]] as const }
+            : undefined
+          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes, undefined, chunk.heroPartMask, chunk.cutKind === 4, coarseLive)
         }
         heroStatus.set(thing, { status: 'ready' })
       } catch (error) {
@@ -1571,19 +1589,29 @@ export function living(o: {
     if (orig && primary && (primary.kinds !== orig.kinds || primary.shatteredGlass !== 0 || primary.piece.texOffset || primary.piece.charred || hadHeroState)) {
       primary.low = [...orig.low]
       primary.shatteredGlass = 0
-      const surf = decodeOrigSurface(orig)
-      try {
-        remeshWorn(primary, orig.kinds, [...orig.size], surf, {
-          texOffset: undefined,
-          detailSpan: undefined,
-          croppedDetail: false,
-          charred: 0,
-          lampMask: undefined,
-        })
-      } finally {
-        if (orig.surfaceB64 && surf) releaseBuffer(surf.buffer)
+      if (orig.coarseHero) {
+        primary.kinds = orig.kinds
+        primary.glass = primary.pristine.glass
+        primary.piece.texOffset = undefined
+        primary.piece.detailSpan = undefined
+        primary.piece.croppedDetail = false
+        primary.piece.charred = 0
+        primary.piece.lampMask = undefined
+      } else {
+        const surf = decodeOrigSurface(orig)
+        try {
+          remeshWorn(primary, orig.kinds, [...orig.size], surf, {
+            texOffset: undefined,
+            detailSpan: undefined,
+            croppedDetail: false,
+            charred: 0,
+            lampMask: undefined,
+          })
+        } finally {
+          if (orig.surfaceB64 && surf) releaseBuffer(surf.buffer)
+        }
+        primary.surface = undefined
       }
-      primary.surface = undefined
     }
     if (orig && primary && thing.hero) {
       const heroHeatDirty = Boolean(
@@ -1623,12 +1651,85 @@ export function living(o: {
       repairLook(thing)
     }
   }
+  /**
+   * Mounts a hero mesh vehicle using ONLY its 10 cm coarse `Body.cells` core (~26 KiB):
+   * zero 2.5 cm fine voxel decode, zero 1.25 cm cabin smoothing, zero `pieces.ts` voxel face buffers (#1141).
+   */
+  const wearHero = (thing: Thing) => {
+    const config = thing.hero
+    if (!config || !o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing)) {
+      if (!looks.has(thing)) pendingDents.delete(thing)
+      return
+    }
+    const t0 = performance.now()
+    const firstFine = thing.fine?.[0]
+    const restBox = config.restBox ?? (firstFine
+      ? { size: [...firstFine.size] as [number, number, number], per: firstFine.per, low: [...firstFine.low] as [number, number, number] }
+      : { size: [thing.size[0] * 4, thing.size[1] * 4, thing.size[2] * 4] as [number, number, number], per: 4, low: [0, 0, 0] as [number, number, number] })
+    const coarseKinds = Uint16Array.from(thing.cells)
+    const coarseSize: [number, number, number] = [thing.size[0], thing.size[1], thing.size[2]]
+    const piece = o.look(EMPTY_FINE_CELLS, restBox.size, { smooth: false, meshOnly: true })
+    piece.born.com = [0, 0, 0]
+    piece.cell = 0
+    piece.meshDrawn = true
+    if ((thing.controls ?? 'drive') === 'drive') {
+      piece.lamps = [0, 0, 0, thing.motor.front + 1]
+      piece.parked = thing === riding ? false : (thing.parked ?? true)
+      piece.strobes = thing === riding ? (Boolean(config.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
+    }
+    if (config.wheels && thing.motor.feet.length === config.wheels.feet.length) {
+      thing.wheelProfile = config.wheels
+    }
+    const primaryOrig: OrigSkin = {
+      coarseHero: true,
+      kinds: coarseKinds,
+      size: [restBox.size[0], restBox.size[1], restBox.size[2]],
+      low: [restBox.low[0], restBox.low[1], restBox.low[2]],
+      per: restBox.per,
+      carveWheels: false,
+      motor: thing.motor,
+      wheelProfile: thing.wheelProfile,
+      thingLow: [thing.low[0], thing.low[1], thing.low[2]],
+      coarseSize,
+      front: (thing.motor.front & 3) as VehicleFront,
+    }
+    origSkins.set(thing.id, primaryOrig)
+    // Scale coarse glass coordinates into HMS1 rest units so impact cracks center accurately on windows.
+    const rawGlass = glassOf(coarseKinds, coarseSize)
+    const restGlass = new Int16Array(rawGlass.length)
+    for (let g = 0; g < rawGlass.length; g += 3) {
+      restGlass[g] = Math.round((rawGlass[g] - restBox.low[0]) * restBox.per)
+      restGlass[g + 1] = Math.round((rawGlass[g + 1] - restBox.low[1]) * restBox.per)
+      restGlass[g + 2] = Math.round((rawGlass[g + 2] - restBox.low[2]) * restBox.per)
+    }
+    looks.set(thing, [{
+      piece,
+      kinds: coarseKinds,
+      size: [restBox.size[0], restBox.size[1], restBox.size[2]],
+      low: [restBox.low[0], restBox.low[1], restBox.low[2]],
+      per: restBox.per,
+      glass: restGlass,
+      shatteredGlass: 0,
+      coarseHero: true,
+      pristine: { kinds: coarseKinds, size: coarseSize, glass: restGlass },
+    }])
+    loadHero(thing, primaryOrig)
+    if (thing.cells.length) {
+      thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), [{ kinds: thing.cells, size: thing.size, per: 1, low: [0, 0, 0] }])
+    }
+    const queued = pendingDents.get(thing)
+    pendingDents.delete(thing)
+    const windows = queued ? replayDents(thing, queued) : 0
+    arrivalsWorn.push({ kit: true, late: false, ms: +(performance.now() - t0).toFixed(2), at: t0, scans: 0, cells: coarseKinds.length, faces: 0, glass: restGlass.length / 3, dents: queued?.length ?? 0, windows })
+    if (arrivalsWorn.length > 256) arrivalsWorn.shift()
+    thing.fine = undefined
+    thing.finePending = undefined
+  }
   const wear = (thing: Thing, parts: WearPart[], late = false) => {
+    if (thing.hero) { wearHero(thing); return }
     if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) { if (!looks.has(thing)) pendingDents.delete(thing); return }
     const t0 = performance.now(), work0 = lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes
-    // When a hero vehicle carries its own modular `cockpit` sub-mesh, skip the multi-million-cell interior voxel skin (#929).
-    const hasCockpitSub = Boolean(thing.hero?.subMeshes?.some((sub) => sub.slot === 'cockpit'))
-    const wornParts = hasCockpitSub ? parts.filter((f, i) => !(i > 0 && f.per > 4)) : parts
+    const wornParts = parts
     // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces
     // (counted with its kit, off the page's thread, where it came with one: look-kit.ts, #958).
     let faces = 0
@@ -1902,6 +2003,20 @@ export function living(o: {
    */
   const breakWindow = (thing: Thing, { w, z, at, rot, speed }: Broke) => {
     const orig = origSkins.get(thing.id)
+    if (w.coarseHero && orig) {
+      const res = stripWindowGlass(w.kinds, orig.coarseSize, 1, (thing.motor.front & 3) as VehicleFront, z, undefined)
+      if (res.removedCount <= 0) return
+      if (w.piece.cracks) w.piece.cracks[z] = null
+      const before = w.kinds
+      w.kinds = res.kinds
+      const shift = fineShiftOf(orig, thing.id)
+      updateHeroOccupancy(w.piece, res.kinds, orig.coarseSize, res.dirty, before, 1 / w.per, [-shift[0], -shift[1], -shift[2]])
+      for (const [fx, fy, fz] of res.centroids) {
+        const offset = turned(rot, [fx - orig.low[0], fy - orig.low[1], fz - orig.low[2]])
+        o.fx?.shatterGlass?.([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]], Math.min(1, speed / 95))
+      }
+      return
+    }
     const heroActive = Boolean(w.piece.hero)
     const surf = heroActive ? w.surface : ensureWornSurface(thing.id, w)
     // Its panes, found ahead (`tendPanes`): the outside air is only needed to find them here, for a look cut since.
@@ -2557,7 +2672,8 @@ export function living(o: {
               return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface, ...(f.wheelProfile ? { wheelProfile: f.wheelProfile } : {}), ...(f.carvedFallback ? { carvedFallback: f.carvedFallback } : {}), ...(f.kit ? { kit: f.kit } : {}) }] : []
             })
             const parts = toWearParts(m.fine ?? [])
-            if (parts.length) wear(thing, parts)
+            if (thing.hero && o.look) wearHero(thing)
+            else if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {
                 if (!thing.alive || !things.includes(thing)) return
@@ -2583,6 +2699,8 @@ export function living(o: {
       if (preTickSkins.size) preTickSkins.clear()
       if (hasClips && clips) for (const clip of clips) {
         if (clip.childId !== clip.parentId && clip.cutKind <= 3 && !preTickSkins.has(clip.parentId)) {
+          const orig = origSkins.get(clip.parentId)
+          if (orig?.coarseHero) continue
           const pt = things.find((t) => t.id === clip.parentId)
           const pw = pt && looks.get(pt)?.[0]
           if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
@@ -2593,6 +2711,130 @@ export function living(o: {
         if (!orig || !o.look) continue
         const shift = fineShiftOf(orig, clip.parentId)
         const plane = clipHeroPlane(clip, shift, orig.per)
+        if (orig.coarseHero) {
+          // Coarse 10 cm hero destruction path (#1141): zero 2.5 cm `clipFineSkin` scans and zero voxel remeshing.
+          if (clip.childId === clip.parentId) {
+            const thing = things.find((t) => t.id === clip.childId)
+            const w = thing && looks.get(thing)?.[0]
+            if (!thing || !w) continue
+            if (clip.cutKind === 5 && clip.params[1] >= 0.5) {
+              const pMask = panelPartMask(Math.round(clip.params[0]))
+              if (pMask) {
+                w.heroPartMask = ((w.heroPartMask ?? HERO_ALL_PARTS) & ~pMask) >>> 0
+                if (w.piece.hero) w.piece.hero.partMask = w.heroPartMask
+              }
+            } else if (clip.cutKind <= 3) {
+              const coarseMask = unpackCoarseMask(clip.mask, clip.size)
+              if (plane) {
+                (w.heroPlanes ??= []).push(plane)
+                if (w.piece.hero && !w.piece.hero.planes.includes(plane)) w.piece.hero.planes.push(plane)
+              }
+              updateHeroOccupancy(w.piece, coarseMask, clip.size, undefined, undefined, 1 / orig.per, [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]])
+            }
+            continue
+          }
+          const existing = chunkSkins.get(clip.childId)
+          if (existing) {
+            const coarseMask = unpackCoarseMask(clip.mask, clip.size)
+            let anySolid = false
+            for (let k = 0; k < coarseMask.length; k++) if (coarseMask[k]) { anySolid = true; break }
+            if (!anySolid) {
+              existing.piece.destroy()
+              existing.cabinPiece?.destroy()
+              chunkSkins.delete(clip.childId)
+              smolderingWrecks.delete(clip.childId)
+              maybePruneOrigSkin(existing.parentId)
+              continue
+            }
+            existing.off = [clip.off[0], clip.off[1], clip.off[2]]
+            existing.size = [clip.size[0], clip.size[1], clip.size[2]]
+            existing.kinds = Uint16Array.from(coarseMask)
+            if (plane) {
+              (existing.heroPlanes ??= []).push(plane)
+              if (existing.piece.hero && !existing.piece.hero.planes.includes(plane)) existing.piece.hero.planes.push(plane)
+            }
+            updateHeroOccupancy(existing.piece, coarseMask, clip.size, undefined, undefined, 1 / orig.per, [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]])
+            continue
+          }
+          if (clip.cutKind === 5 && clip.params[1] >= 0.5) continue
+          const parentThing = things.find((t) => t.id === clip.parentId)
+          const parentWorn = parentThing && looks.get(parentThing)?.[0]
+          let heroPartMask: number | undefined
+          if (clip.cutKind === 4) {
+            const detachedBits = Math.round(clip.params[0])
+            heroPartMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.GLASS_FIXED) & ~detachedPanelsPartMask(detachedBits)) >>> 0
+          } else if (clip.cutKind === 5) {
+            const pMask = panelPartMask(Math.round(clip.params[0]))
+            if (pMask !== 0) heroPartMask = pMask
+          }
+          let coarseMask: Uint8Array<ArrayBuffer> | undefined
+          if (clip.cutKind <= 3) {
+            coarseMask = unpackCoarseMask(clip.mask, clip.size)
+            let anySolid = false
+            for (let k = 0; k < coarseMask.length; k++) if (coarseMask[k]) { anySolid = true; break }
+            if (!anySolid) {
+              o.send({ vanish: clip.childId })
+              const rawBody = o.piece(clip.childId)
+              if (rawBody) rawBody.cell = 0
+              continue
+            }
+          }
+          const piece = o.look(EMPTY_FINE_CELLS, orig.size, { smooth: false, meshOnly: true })
+          piece.born.com = [0, 0, 0]
+          piece.cell = 0
+          piece.meshDrawn = true
+          piece.lamps = [0, 0, 0, orig.front + 1]
+          const isHulk = clip.cutKind === 4
+          const isExplodedPanel = clip.cutKind === 5 && (brokeSet.has(clip.parentId) || clip.params[2] >= 0.5 || !things.some((t) => t.id === clip.parentId && t.alive))
+          const charred = isHulk ? 0.94 : isExplodedPanel ? 0.90 : 0
+          piece.charred = charred
+          piece.lampMask = [0, 0, 0, 0]
+          if (isHulk) {
+            const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), [0, 0, 0]) : undefined
+            const [rw, rh, rd] = orig.size
+            const blastDents = [
+              { center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]), radius: Math.max(12, rw * 0.24), dir: new Float64Array([0.12, -0.96, 0.24]), depth: Math.min(2.2, Math.max(1.6, rh * 0.032)) },
+              { center: new Float64Array([rw * 0.28, rh * 0.90, rd * 0.68]), radius: Math.max(10, rw * 0.21), dir: new Float64Array([-0.14, -0.92, -0.34]), depth: Math.min(2.0, Math.max(1.6, rh * 0.026)) },
+            ]
+            if (baseDef) {
+              const combined = [...baseDef.dents.slice(0, 4), ...blastDents]
+              piece.deform = { ...baseDef, dents: combined, dentCount: combined.length, revision: baseDef.revision + 1, cabin: new Float64Array([0, 0, 0, 0, 0, 0]), maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.10) }
+            } else {
+              piece.deform = { dents: blastDents, dentCount: blastDents.length, revision: 1, front: orig.front, health: 0, hoodDamage: 1, glassCrack: new Float64Array([1, 1, 1, 1]), cornerDamage: new Float32Array([1, 1, 1, 1]), scuff: 1, cabin: new Float64Array([0, 0, 0, 0, 0, 0]), maxCrushCells: Math.max(4, rh * 0.10) }
+            }
+          }
+          const heroPlanes = plane ? [plane] : []
+          const coarseLive = coarseMask
+            ? { kinds: coarseMask, size: clip.size, origin: [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]] as const }
+            : undefined
+          attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero ?? chunkSkins.get(clip.parentId)?.piece.hero, heroPartMask, isHulk, coarseLive)
+          chunkSkins.set(clip.childId, {
+            coarseHero: true,
+            heroPlanes,
+            heroPartMask,
+            parentId: clip.parentId,
+            cutKind: clip.cutKind,
+            charred,
+            piece,
+            kinds: coarseMask ? Uint16Array.from(coarseMask) : EMPTY_FINE_CELLS,
+            size: coarseMask ? [clip.size[0], clip.size[1], clip.size[2]] : [...orig.coarseSize],
+            per: orig.per,
+            off: [clip.off[0], clip.off[1], clip.off[2]],
+            texOffset: [0, 0, 0],
+            fineOriginInOrig: [shift[0], shift[1], shift[2]],
+            seenOnce: false,
+            waitTicks: 0,
+          })
+          if (isHulk) {
+            const f = FRONTS[orig.front], half = (orig.front < 2 ? orig.coarseSize[0] : orig.coarseSize[2]) * 0.5
+            smolderingWrecks.set(clip.childId, {
+              age: 0,
+              maxAge: 28,
+              hoodFromCom: [f[0] * half * 0.68, orig.coarseSize[1] * 0.06, f[2] * half * 0.68],
+            })
+          }
+          continue
+        }
         if (clip.childId === clip.parentId) {
           const thing = things.find((t) => t.id === clip.childId)
           const w = thing && looks.get(thing)?.[0]

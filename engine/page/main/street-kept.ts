@@ -221,14 +221,26 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     })
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
-    const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
-    const hasCockpitSubMesh = Boolean(m.heroMesh && Array.isArray(m.heroSubMeshes) && m.heroSubMeshes.some(
-      (sub) => Boolean(sub && typeof sub === 'object' && (sub as { slot?: unknown }).slot === 'cockpit'),
-    ))
     const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
-    // Skip decoding & smooth-baking the multi-million-cell interior voxel skin when a hero cockpit sub-mesh renders it (#929).
-    const keptLooks = hasCockpitSubMesh && rawLooks ? rawLooks.filter((f, idx) => !(idx > 0 && f.per > 4)) : rawLooks
-    const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
+    let hero: VehicleHero | undefined
+    if (m.heroMesh) {
+      // Mesh cars keep only the 10 cm coarse `cells` core; skip decoding/baking 2.5 cm fine & 1.25 cm cabin voxel skins (#1141).
+      let hv = deps.getHeroVehicleMod()
+      if (!hv) {
+        hv = await import('../hero-vehicle.ts')
+        deps.setHeroVehicleMod(hv)
+      }
+      try {
+        hero = hv.vehicleHero(m, file, paint === undefined ? undefined : {}, cells)
+        const primaryMeta = rawLooks?.[0]
+        if (hero && primaryMeta) {
+          hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+        }
+      } catch (error) { console.warn(`${file}: ${String(error)}`) }
+      if (hero) return { ...m, cells, fine: undefined, hero }
+    }
+    const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
+    const fine = rawLooks ? await Promise.all(rawLooks.map(async (f, idx) => {
       const polished = f.roles ? palette(f) : f.palette
       // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
       const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
@@ -236,17 +248,6 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
       return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
     })) : undefined
-    let hero: VehicleHero | undefined
-    // A paint laid over its roles (the Valet's) is none of its variants: the car's livery comes off.
-    if (m.heroMesh) {
-      let hv = deps.getHeroVehicleMod()
-      if (!hv) {
-        hv = await import('../hero-vehicle.ts')
-        deps.setHeroVehicleMod(hv)
-      }
-      try { hero = hv.vehicleHero(m, file, paint === undefined ? undefined : {}, fine?.[0]?.cells) }
-      catch (error) { console.warn(`${file}: ${String(error)}`) }
-    }
     return { ...m, cells, fine, hero }
   }
 

@@ -1,4 +1,4 @@
-// HMS1 exterior skins. Drawn over the authoritative fine core in its original rest coordinates.
+// HMS1 exterior skins. Drawn over the coarse 10 cm structural core (with optional legacy 1:1 grid in tests).
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLE_WGSL, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
@@ -13,7 +13,7 @@ import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } 
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
-export const HERO_INSTANCE_BYTES = 1168
+export const HERO_INSTANCE_BYTES = 1216
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
 import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
@@ -29,13 +29,6 @@ const VERTEX_BYTES = 20
 const KIDNEY_DEPTH = 6
 const CRASH_RIG_NONE = new Float32Array(CRASH_RIG_OUT_FLOATS)
 const CAP_VERTEX_BYTES = 36
-/**
- * Cells of a car's live occupancy filled a frame ahead of a crash (#958): 8 rows of a patrol car's 195 by 80, 0.2 ms on
- * an M1 Pro and about 0.6 on a ROG Ally, so the whole car (58 rows) is ready in 8 frames. One car a frame.
- */
-export const WARM_LIVE_CELLS = 131_072
-/** Cars whose live occupancy is kept filled ahead at once (each about 0.9 MB of GPU memory for a patrol car). */
-export const WARM_LIVE_MAX = 6
 /**
  * Frames between two builds of one car's crash field (#958). A car's first blow builds its field on that frame; the blows
  * that follow it (a chase's crash lands a dozen in as many frames) are gathered into the next build, at most this many
@@ -88,18 +81,25 @@ export function setHeroSurfaceMaskTier(phone: boolean): number {
 export type HeroChart = readonly [layer: number, subrole: number, u: number, v: number, width: number, height: number]
 export interface HeroGrid {
   readonly size: V3
-  /** Authoritative x-fastest, then z, then y fine kinds. */
+  /** Authoritative x-fastest, then z, then y kinds (coarse 10 cm core on mesh cars, or 1:1 grid in tests). */
   readonly kinds: ArrayLike<number>
+  /** HMS1 rest-space extent when `kinds` is at coarser resolution than HMS1 vertices (defaults to `size`). */
+  readonly restSize?: V3
+  /** Origin of HMS1 rest-space `(0,0,0)` in `kinds` grid units when coarse (e.g. `look.low`, defaults to `[0,0,0]`). */
+  readonly origin?: V3
+  /** Rest units per `kinds` grid cell (e.g. `4` for 10 cm coarse core under 2.5 cm HMS1; defaults to `restSize[0]/size[0]` or `1`). */
+  readonly per?: number
 }
 export interface HeroCrop extends HeroGrid {
   readonly origin: V3
+  /** Occupancy-grid cells per HMS1 rest unit (e.g. `0.25` for coarse 10 cm occupancy under 2.5 cm HMS1; defaults to `1`). */
+  readonly scale?: number
   /** Replace all contents as one revision with the corresponding core and pose. */
   readonly revision: number
   /** Dirty local texture box from the preceding revision, when dimensions and crop origin match. */
   readonly dirty?: { readonly low: V3; readonly size: V3 }
   /**
-   * The first revision only: the intact kinds `dirty` is measured from (the array given to `warmLive`), so a texture
-   * filled from them ahead of the blow takes only that box (#958).
+   * Optional intact baseline reference for incremental dirty tracking.
    */
   readonly base?: ArrayLike<number>
 }
@@ -115,6 +115,10 @@ interface DrawRange {
   readonly count: number
   readonly layer: number
   readonly subrole: number
+  /** True when the range carries double-sided faces (glass, cabin liner, or wheel-arch liners `flags & 4`). */
+  readonly doubleSided?: boolean
+  /** True when any triangle in the range belongs to a front panel that crash deformation can open (`crashOpened`). */
+  readonly hasCrashOpenable?: boolean
 }
 interface MeshData {
   readonly vertices: Uint8Array<ArrayBuffer>
@@ -164,18 +168,31 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
   for (let p = 32; p < vertexOffset; p += 16) {
     const [first, count, layer, subrole] = [word(p), word(p + 4), word(p + 8), word(p + 12)]
     if (first !== next || !count || count % 3 || count > indexCount - next || layer > 6 || subrole > MAX_HERO_SUBROLE) throw fail()
+    let doubleSided = layer === 1 || layer === 5
+    let hasCrashOpenable = false
     for (let i = first; i < first + count; i += 3) {
       const [a, b, c] = [0, 1, 2].map(k => half(indexOffset + (i + k) * 2))
       if (a === b || b === c || c === a || [a, b, c].some(id =>
         id >= vertexCount || vertices[id * VERTEX_BYTES + 16] !== layer
         || vertices[id * VERTEX_BYTES + 18] !== subrole)) throw fail()
+      if (!doubleSided && ((vertices[a * VERTEX_BYTES + 17] | vertices[b * VERTEX_BYTES + 17] | vertices[c * VERTEX_BYTES + 17]) & 4) !== 0) {
+        doubleSided = true
+      }
+      if (!hasCrashOpenable && layer !== 1) {
+        const part = vertices[a * VERTEX_BYTES + 19]
+        if (part === HERO_PART_ID.HOOD || part === HERO_PART_ID.FRONT_BUMPER
+            || part === HERO_PART_ID.FENDER_FL || part === HERO_PART_ID.FENDER_FR
+            || part === HERO_PART_ID.LAMPS_FRONT) {
+          hasCrashOpenable = true
+        }
+      }
       if (subrole) {
         const [ua, ub, uc] = [a, b, c].map(id => vertexOffset + id * VERTEX_BYTES + 12)
         if ((half(ub) - half(ua)) * (half(uc + 2) - half(ua + 2))
             === (half(uc) - half(ua)) * (half(ub + 2) - half(ua + 2))) throw fail()
       }
     }
-    ranges.push({ first, count, layer, subrole })
+    ranges.push({ first, count, layer, subrole, doubleSided, hasCrashOpenable })
     next += count
   }
   if (next !== indexCount) throw fail()
@@ -519,7 +536,14 @@ interface Asset {
   lampSources?: HeroLamp[]
   readonly mesh: MeshData
   readonly draws: readonly DrawRange[]
+  /** HMS1 rest-space extent (e.g. `[195, 58, 80]`). */
   readonly size: V3
+  /** Coarse (or 1:1) baseline occupancy grid dimensions (`backing`). */
+  readonly gridSize: V3
+  /** Rest units per baseline grid cell (`4` for 10 cm coarse core under 2.5 cm HMS1; `1` for 1:1 tests). */
+  readonly gridPer: number
+  /** Origin of HMS1 rest `(0,0,0)` in baseline grid coordinates (typically `look.low`, default `[0,0,0]`). */
+  readonly gridOrigin: V3
   readonly vertex: GPUBuffer
   readonly index: GPUBuffer
   readonly chart: GPUBuffer
@@ -535,9 +559,8 @@ interface Asset {
   readonly surfaceMask: GPUTexture | null
   surfaceMaskView?: GPUTextureView
   readonly backing: Uint8Array<ArrayBuffer>
-  readonly baseline: GPUTexture
-  baselineView?: GPUTextureView
-  readonly releaseBaseline?: () => void
+  /** Full solid mask of the coarse/baseline grid (1 where solid, 0 where empty) for crater-rim detection (#1141). */
+  readonly solidMask: Uint8Array<ArrayBuffer>
   readonly bytes: HeroArchetypeBytes
 }
 function resolveDrawCharts(mesh: MeshData, charts: readonly HeroChart[]) {
@@ -585,10 +608,18 @@ const OCC_RIM_Y = Float64Array.from({ length: 6 }, (_, i) => Math.sin(OCC_TILT) 
 // Bake coarse hemisphere visibility from the intact shell at upload. The GPU
 // copy uses position.w for AO; the validated HMS1 bytes stay intact.
 // Zero per-vertex heap allocations so streaming a new hero vehicle archetype never triggers GC hitches.
-export function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint8Array, size: V3) {
+export function vertexOcclusion(
+  vertices: Uint8Array<ArrayBuffer>,
+  backing: Uint8Array,
+  size: V3,
+  per = 1,
+  gridOrigin: V3 = [0, 0, 0],
+) {
   const result = vertices.slice()
   const v = new DataView(result.buffer)
   const w = size[0], h = size[1], d = size[2], slice = d * w
+  const invPer = 1 / (per || 1)
+  const gox = gridOrigin[0], goy = gridOrigin[1], goz = gridOrigin[2]
   for (let i = 0; i < result.length; i += VERTEX_BYTES) {
     const px = readHalf(v.getUint16(i, true))
     const py = readHalf(v.getUint16(i + 2, true))
@@ -611,10 +642,12 @@ export function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint
     const bx = ny * tz - nz * ty, by = nz * tx - nx * tz, bz = nx * ty - ny * tx
     const ox = px + nx * 1.5, oy = py + ny * 1.5, oz = pz + nz * 1.5
     let blocked = 0
-    // Center ray along normal (radii 2, 4, 7)
+    // Center ray along normal (radii 2, 4, 7 rest cells, scaled into baseline grid)
     for (let r = 0; r < 3; r++) {
       const rad = r === 0 ? 2 : r === 1 ? 4 : 7
-      const x = Math.floor(ox + nx * rad), y = Math.floor(oy + ny * rad), z = Math.floor(oz + nz * rad)
+      const x = Math.floor((ox + nx * rad) * invPer + gox)
+      const y = Math.floor((oy + ny * rad) * invPer + goy)
+      const z = Math.floor((oz + nz * rad) * invPer + goz)
       if (x >= 0 && x < w && y >= 0 && y < h && z >= 0 && z < d && backing[y * slice + z * w + x]) {
         blocked++
         break
@@ -629,7 +662,9 @@ export function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint
       const dz = cnz + tz * rx + bz * ry
       for (let r = 0; r < 3; r++) {
         const rad = r === 0 ? 2 : r === 1 ? 4 : 7
-        const x = Math.floor(ox + dx * rad), y = Math.floor(oy + dy * rad), z = Math.floor(oz + dz * rad)
+        const x = Math.floor((ox + dx * rad) * invPer + gox)
+        const y = Math.floor((oy + dy * rad) * invPer + goy)
+        const z = Math.floor((oz + dz * rad) * invPer + goz)
         if (x >= 0 && x < w && y >= 0 && y < h && z >= 0 && z < d && backing[y * slice + z * w + x]) {
           blocked++
           break
@@ -641,6 +676,64 @@ export function vertexOcclusion(vertices: Uint8Array<ArrayBuffer>, backing: Uint
     v.setUint16(i + 6, 0x3800 + Math.round((ao - 0.5) * 2048), true)
   }
   return result
+}
+
+/**
+ * Encodes each vertex's inward backing depth (`0..15`, in 0.25-baseline-cell steps along `-restNormal`) into
+ * bits `4..7` of the GPU vertex copy's `flags` byte (wire HMS1 uses only bits `0..2`). Replaces the 27-297 tap
+ * `supportedCell()` baseline-texture lookup with a 1-2 tap coarse occupancy check on carved cars (#1141).
+ */
+export function encodeBackingDepth(
+  vertices: Uint8Array<ArrayBuffer>,
+  backing: Uint8Array,
+  gridSize: V3,
+  per = 1,
+  gridOrigin: V3 = [0, 0, 0],
+): Uint8Array<ArrayBuffer> {
+  const [sx, sy, sz] = gridSize
+  const slice = sx * sz
+  const vCount = vertices.byteLength / VERTEX_BYTES
+  const v = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength)
+  const invPer = 1 / (per || 1)
+  const gox = gridOrigin[0], goy = gridOrigin[1], goz = gridOrigin[2]
+  const solidAt = (gx: number, gy: number, gz: number) => {
+    const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
+    return x >= 0 && x < sx && y >= 0 && y < sy && z >= 0 && z < sz && backing[y * slice + z * sx + x] !== 0
+  }
+  for (let i = 0; i < vCount; i++) {
+    const off = i * VERTEX_BYTES
+    if ((vertices[off + 17] & 0xf8) !== 0) {
+      throw new RangeError('Wire HMS1 vertex uses reserved GPU flag bits')
+    }
+    const px = readHalf(v.getUint16(off, true))
+    const py = readHalf(v.getUint16(off + 2, true))
+    const pz = readHalf(v.getUint16(off + 4, true))
+    let nx = v.getInt16(off + 8, true) / 32767
+    let ny = v.getInt16(off + 10, true) / 32767
+    let nz = 1 - Math.abs(nx) - Math.abs(ny)
+    if (nz < 0) {
+      const ox0 = (1 - Math.abs(ny)) * Math.sign(nx || 1)
+      ny = (1 - Math.abs(nx)) * Math.sign(ny || 1)
+      nx = ox0
+    }
+    const nInv = 1 / Math.hypot(nx, ny, nz)
+    nx *= nInv; ny *= nInv; nz *= nInv
+    const gx0 = px * invPer + gox, gy0 = py * invPer + goy, gz0 = pz * invPer + goz
+    // Prefer k=1 (0.25 grid cells inward) first so boundary-aligned faces avoid float-rounding jitter.
+    let bestK = 0
+    if (solidAt(gx0 - nx * 0.25, gy0 - ny * 0.25, gz0 - nz * 0.25)) {
+      bestK = 1
+    } else if (solidAt(gx0, gy0, gz0)) {
+      bestK = 0
+    } else {
+      for (let k = 2; k <= 15; k++) {
+        const d = k * 0.25
+        if (solidAt(gx0 - nx * d, gy0 - ny * d, gz0 - nz * d)) { bestK = k; break }
+      }
+    }
+    vertices[off + 17] = (vertices[off + 17] & 0x0f) | (bestK << 4)
+  }
+  return vertices
 }
 
 /** Shared baseline occupancy + 3x3x3 dilation keyed by the immutable baseline grid (`#929`). */
@@ -896,88 +989,16 @@ interface PreparedAsset {
   readonly atlasMips: Uint8Array<ArrayBuffer>[]
   readonly maskData: { side: number; levels: Uint8Array<ArrayBuffer>[] } | null
   readonly backing: Uint8Array<ArrayBuffer>
-  readonly volumeBytes: Uint8Array<ArrayBuffer> | null
-  readonly baselineKey: object | null
+  readonly solidMask: Uint8Array<ArrayBuffer>
   readonly size: V3
+  readonly gridSize: V3
+  readonly gridPer: number
+  readonly gridOrigin: V3
 }
 
-interface BaselineTexEntry {
-  readonly size: V3
-  readonly texture: GPUTexture
-  refs: number
-}
-const deviceBaselineTextures = new WeakMap<GPUDevice, WeakMap<object, BaselineTexEntry>>()
-const deviceBaselineCounts = new WeakMap<GPUDevice, Set<BaselineTexEntry>>()
-
-function baselineTexStore(device: GPUDevice) {
-  let map = deviceBaselineTextures.get(device)
-  let active = deviceBaselineCounts.get(device)
-  if (!map || !active) {
-    map = new WeakMap()
-    active = new Set()
-    deviceBaselineTextures.set(device, map)
-    deviceBaselineCounts.set(device, active)
-  }
-  return { map, active }
-}
-
-function hasBaselineTexture(device: GPUDevice, baselineKey: object | null, size: V3): boolean {
-  if (!baselineKey) return false
-  const entry = deviceBaselineTextures.get(device)?.get(baselineKey)
-  return Boolean(entry && entry.size[0] === size[0] && entry.size[1] === size[1] && entry.size[2] === size[2])
-}
-
-function acquireBaselineTexture(
-  device: GPUDevice,
-  baselineKey: object | null,
-  size: V3,
-  backing: Uint8Array<ArrayBuffer>,
-  volumeBytes: Uint8Array<ArrayBuffer> | null,
-): { texture: GPUTexture; release: () => void } {
-  if (baselineKey) {
-    const { map, active } = baselineTexStore(device)
-    const existing = map.get(baselineKey)
-    if (existing && existing.size[0] === size[0] && existing.size[1] === size[1] && existing.size[2] === size[2]) {
-      existing.refs++
-      return {
-        texture: existing.texture,
-        release: () => {
-          if (--existing.refs === 0) {
-            active.delete(existing)
-            if (map.get(baselineKey) === existing) map.delete(baselineKey)
-            existing.texture.destroy()
-          }
-        },
-      }
-    }
-    const texture = device.createTexture({ label: 'hero-r8uint', size, dimension: '3d', format: 'r8uint',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-    const bytes = volumeBytes ?? packVolumeBytes(size, backing, true, undefined, true)
-    device.queue.writeTexture({ texture, origin: [0, 0, 0] }, bytes, { bytesPerRow: size[0], rowsPerImage: size[1] }, size)
-    const entry: BaselineTexEntry = { size: [size[0], size[1], size[2]], texture, refs: 1 }
-    map.set(baselineKey, entry)
-    active.add(entry)
-    return {
-      texture,
-      release: () => {
-        if (--entry.refs === 0) {
-          active.delete(entry)
-          if (map.get(baselineKey) === entry) map.delete(baselineKey)
-          entry.texture.destroy()
-        }
-      },
-    }
-  }
-  const texture = device.createTexture({ label: 'hero-r8uint', size, dimension: '3d', format: 'r8uint',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-  const bytes = volumeBytes ?? packVolumeBytes(size, backing, true, undefined, true)
-  device.queue.writeTexture({ texture, origin: [0, 0, 0] }, bytes, { bytesPerRow: size[0], rowsPerImage: size[1] }, size)
-  return { texture, release: () => texture.destroy() }
-}
-
-/** Number of active shared `hero-r8uint` 3D baseline textures on `device` (for tests and memory telemetry). */
-export function heroBaselineTextureCount(device: GPUDevice): number {
-  return deviceBaselineCounts.get(device)?.size ?? 0
+/** Number of active 3D baseline textures on `device` — always 0 under coarse-core architecture (#1141). */
+export function heroBaselineTextureCount(_device: GPUDevice): number {
+  return 0
 }
 
 /**
@@ -1018,14 +1039,19 @@ async function prepareAssetPaced(
   checkLive: () => void,
 ): Promise<PreparedAsset> {
   const { baseline, charts = [] } = input
-  const baselineKey = typeof baseline.kinds === 'object' && baseline.kinds !== null ? baseline.kinds : null
+  const gridSize: V3 = [baseline.size[0], baseline.size[1], baseline.size[2]]
+  const restSize: V3 = baseline.restSize ? [baseline.restSize[0], baseline.restSize[1], baseline.restSize[2]] : [...gridSize]
+  const gridPer = baseline.per ?? (baseline.restSize ? restSize[0] / Math.max(1, gridSize[0]) : 1)
+  const gridOrigin: V3 = baseline.origin ? [baseline.origin[0], baseline.origin[1], baseline.origin[2]] : [0, 0, 0]
   const step1 = await scheduleHeroSlice(() => {
     checkLive()
     const mesh = decodeMesh(payload)
-    if (extent(device, baseline.size) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
+    if (extent(device, gridSize) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
     const { draws, rects } = resolveDrawCharts(mesh, charts)
     const backing = heroBaselineOccupancy(baseline)
-    return { mesh, draws, rects, backing }
+    const solidMask = new Uint8Array(baseline.kinds.length)
+    for (let i = 0; i < baseline.kinds.length; i++) if (baseline.kinds[i] !== 0) solidMask[i] = 1
+    return { mesh, draws, rects, backing, solidMask }
   })
   // The crash rig is found here, a slice of its own, not in the first crash's frame (#958: 3.8 ms there, cold).
   await scheduleHeroSlice(() => {
@@ -1034,11 +1060,11 @@ async function prepareAssetPaced(
   })
   const occluded = await scheduleHeroSlice(() => {
     checkLive()
-    return vertexOcclusion(step1.mesh.vertices, step1.backing, baseline.size)
+    return vertexOcclusion(step1.mesh.vertices, step1.backing, gridSize, gridPer, gridOrigin)
   })
   const vertices = await scheduleHeroSlice(() => {
     checkLive()
-    return markBaselineSupported(occluded, step1.mesh.indices, step1.backing, baseline.size)
+    return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
   })
   const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
   const maskData = mask && input.surfaceMask && maskSide > 0
@@ -1047,7 +1073,7 @@ async function prepareAssetPaced(
       return surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
     })
     : null
-  const { atlasMips, volumeBytes } = await scheduleHeroSlice(() => {
+  const atlasMips = await scheduleHeroSlice(() => {
     checkLive()
     const mips = Math.log2(step1.mesh.atlasSide) + 1
     const levels: Uint8Array<ArrayBuffer>[] = []
@@ -1057,17 +1083,16 @@ async function prepareAssetPaced(
       const side = step1.mesh.atlasSide >> level
       if (side > 1) mip = atlasMip(mip, side, step1.mesh.hasAlbedoAtlas)
     }
-    const needVolume = !hasBaselineTexture(device, baselineKey, baseline.size)
-    return { atlasMips: levels, volumeBytes: needVolume ? packVolumeBytes(baseline.size, step1.backing, true, undefined, true) : null }
+    return levels
   })
   return {
     mesh: step1.mesh, draws: step1.draws, rects: step1.rects, vertices,
-    atlasMips, maskData, backing: step1.backing, volumeBytes, baselineKey, size: [...baseline.size],
+    atlasMips, maskData, backing: step1.backing, solidMask: step1.solidMask, size: restSize, gridSize, gridPer, gridOrigin,
   }
 }
 
 function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
-  const { mesh, draws, rects, vertices, atlasMips, maskData, backing, volumeBytes, baselineKey, size } = prep
+  const { mesh, draws, rects, vertices, atlasMips, maskData, backing, solidMask, size, gridSize, gridPer, gridOrigin } = prep
   const vertex = uploadBuffer(device, 'hero-vertices', vertices, GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
@@ -1091,9 +1116,8 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
       maskBytes += levels[i].byteLength
     }
   }
-  const { texture: baselineTexture, release: releaseBaseline } = acquireBaselineTexture(device, baselineKey, size, backing, volumeBytes)
-  const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: backing.length, surfaceMask: maskBytes }
-  return { mesh, draws, vertex, index, chart, rects, atlas, surfaceMask, backing, baseline: baselineTexture, releaseBaseline, size,
+  const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: 0, surfaceMask: maskBytes }
+  return { mesh, draws, vertex, index, chart, rects, atlas, surfaceMask, backing, solidMask, size, gridSize, gridPer, gridOrigin,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
 }
 
@@ -1104,8 +1128,6 @@ function destroyAsset(asset: Asset) {
   asset.vertexCharts?.destroy()
   asset.atlas.destroy()
   asset.surfaceMask?.destroy()
-  if (asset.releaseBaseline) asset.releaseBaseline()
-  else asset.baseline.destroy()
 }
 
 interface CacheEntry {
@@ -1424,6 +1446,8 @@ struct Instance {
   rig: array<vec4f, 24>,
   // #957: conservative carved-occupancy AABB in rest cells (+-6 cell pad for backing/cowl/3x3x3 offsets; w > 0.5 valid).
   liveDirtyLo: vec4f, liveDirtyHi: vec4f,
+  // #1141: HMS1 rest-grid dimensions (xyz, w = 1/y), live occupancy origin (xyz, w = coarse flag), and scale (xyz = occ/rest, w = rest/occ).
+  restSize: vec4f, occOrigin: vec4f, occScale: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -1444,8 +1468,7 @@ ${localLightsEval()}
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlasSampler: sampler;
 @group(1) @binding(2) var opaqueScene: texture_2d<f32>;
-@group(1) @binding(3) var baseline: texture_3d<u32>;
-@group(1) @binding(4) var surfaceMask: texture_2d<f32>;
+@group(1) @binding(3) var surfaceMask: texture_2d<f32>;
 @group(2) @binding(0) var<uniform> obj: Instance;
 @group(2) @binding(1) var occupancy: texture_3d<u32>;
 @group(2) @binding(2) var heatGrid: texture_3d<f32>;
@@ -1662,7 +1685,10 @@ fn partVisible(part: u32) -> bool {
 }
 @vertex fn meshVertex(@location(0) p: vec4f, @location(1) n: vec2f, @location(2) uv: vec2f,
                      @location(3) tags: vec4u, @location(4) rect: vec4f) -> SurfaceVertex {
-  var out = vertexAt(p.xyz, octNormal(n), uv, tags, rect, p.xyz, p.w);
+  let rn = octNormal(n);
+  // #1141: bits 4..7 of tags.y hold the precomputed inward backing depth (0..15 in 0.25-grid-cell steps).
+  let depth = f32(tags.y >> 4u) * 0.25 * obj.occScale.w;
+  var out = vertexAt(p.xyz, rn, uv, tags, rect, p.xyz - rn * depth, p.w);
   // Every corner of a triangle carries its part, so a hidden part leaves the
   // whole triangle outside the clip volume.
   if (!partVisible(tags.w)) { out.position = vec4f(2.0, 2.0, 2.0, 1.0); }
@@ -1672,30 +1698,9 @@ fn partVisible(part: u32) -> bool {
   return vertexAt(p, n, vec2f(0), vec4u(CUT_CORE,0,0,0), vec4f(0,0,1,1), supportP, 1.0);
 }
 
-fn supportedCell(p: vec3f) -> vec3i {
-  let origin = vec3i(floor(p));
-  let size = vec3i(textureDimensions(baseline));
-  // Strict interior fast path (#957): for any p with fract(p) > 0, origin is strictly closer than all 26 neighbors.
-  if (all(origin >= vec3i(0)) && all(origin < size) && all(p > vec3f(origin)) && textureLoad(baseline, origin, 0).r != 0u) {
-    return origin;
-  }
-  var best = vec3i(-1);
-  var bestDist = 1e6;
-  // y,z,x iteration is increasing original fine linear index, including distance ties.
-  for (var y = -1; y <= 1; y++) {
-    for (var z = -1; z <= 1; z++) {
-      for (var x = -1; x <= 1; x++) {
-        let cell = origin + vec3i(x,y,z);
-        if (any(cell < vec3i(0)) || any(cell >= size)) { continue; }
-        let d = vec3f(cell) + 0.5 - p;
-        let d2 = dot(d,d);
-        if (d2 < bestDist && textureLoad(baseline, cell, 0).r != 0u) {
-          best = cell; bestDist = d2;
-        }
-      }
-    }
-  }
-  return best;
+fn sampleOcc(cell: vec3i, dim: vec3i) -> u32 {
+  if (any(cell < vec3i(0)) || any(cell >= dim)) { return 0u; }
+  return textureLoad(occupancy, cell, 0).r;
 }
 // #584 stage 2: front panels a crash field opens (the lifted hood, the popped bumper, the fenders, the lamps). Their
 // inner faces draw as dark primed steel wherever a gap shows them, instead of letting the eye through the car.
@@ -1705,72 +1710,66 @@ fn crashOpened(in: SurfaceVertex) -> bool {
     || part == ${HERO_PART_ID.FRONT_BUMPER}u || part == ${HERO_PART_ID.FENDER_FL}u || part == ${HERO_PART_ID.FENDER_FR}u
     || part == ${HERO_PART_ID.LAMPS_FRONT}u);
 }
-fn covered(in: SurfaceVertex, front: bool) -> bool {
-  if (in.world.y < view.tubeAnchor.w) { return false; }
+// #1141: carved/clipped coverage status (0 = discard, 1 = alive intact cell, 2 = alive non-planar carved crater rim).
+// Uses at most 2 coarse occupancy loads + analytic cut planes (replaces the 27-297 tap fine baseline lookup).
+fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
+  if (in.world.y < view.tubeAnchor.w) { return 0u; }
   let layer = in.tags.x;
-  if (layer != CUT_CORE && !partVisible(in.tags.w)) { return false; }
-  if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return false; }
+  if (layer != CUT_CORE && !partVisible(in.tags.w)) { return 0u; }
+  if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return 0u; }
   if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u
-      && !crashOpened(in)) { return false; }
+      && !crashOpened(in)) { return 0u; }
   for (var i = 0; i < obj.crop.w; i++) {
-    if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return false; }
+    if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return 0u; }
   }
   // CUT_CORE sheared-steel cross-section caps are clipped strictly by planes and hull bounds,
   // never discarded on cropped occupancy misses on support.
   if (layer == CUT_CORE) {
-    let dim = vec3f(textureDimensions(baseline));
-    if (any(in.rest < vec3f(-0.5)) || any(in.rest > dim + vec3f(0.5))) { return false; }
+    let dim = obj.restSize.xyz;
+    if (any(in.rest < vec3f(-0.5)) || any(in.rest > dim + vec3f(0.5))) { return 0u; }
     if ((obj.sizeMode.w & 1u) != 0u) {
-      let own = vec3i(floor(in.rest)) - obj.crop.xyz;
-      if (any(own < vec3i(-2)) || any(own > vec3i(obj.sizeMode.xyz) + vec3i(2))) { return false; }
+      let own = in.rest * obj.occScale.xyz - obj.occOrigin.xyz;
+      let pad = select(2.0, 0.75, obj.occOrigin.w > 0.5);
+      if (any(own < vec3f(-pad)) || any(own > vec3f(obj.sizeMode.xyz) + vec3f(pad))) { return 0u; }
     }
-    return true;
+    return 1u;
   }
   // Ejected breakaway panels with an explicit subset partMask render as complete crisp automotive panels
   // without discarding triangles on coarse cropped occupancy misses.
   if ((obj.sizeMode.w & 4u) != 0u && obj.parts.x != 0xffffffffu) {
-    return true;
+    return 1u;
   }
+  if ((obj.sizeMode.w & 1u) == 0u) { return 1u; }
   // Recessed, interior and modular parts sit away from exterior shell voxels: the engine bay deep in
   // the hollow hood cavity, the cockpit, the recessed grille backing (TRIM_MATTE sub 9), wheel-arch
-  // liners (flags & 4) and standalone modular sub-meshes (ids 16..=31). partVisible and the clip planes
-  // (above) and the surviving chunk's crop bounds decide whether they belong to this piece. Exterior
-  // body shells keep the dynamic voxel occupancy test below for blast craters and carving.
+  // liners (flags & 4) and standalone modular sub-meshes (ids 16..=31). partVisible, clip planes and
+  // the surviving chunk's coarse occupancy crop bounds decide whether they belong to this piece.
   if (in.tags.w == ${HERO_PART_ID.ENGINE_BAY}u || in.tags.w == ${HERO_PART_ID.COCKPIT}u || in.tags.w >= ${MODULAR_PART_START}u
       || (layer == TRIM_MATTE && in.tags.z == SUB_TRIM_MATTE_GRILLE_INTAKE) || (in.tags.y & 4u) != 0u) {
-    if ((obj.sizeMode.w & 1u) == 0u) { return true; }
-    let own = vec3i(floor(in.rest)) - obj.crop.xyz;
-    return all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz));
+    let own = vec3i(floor(in.rest * obj.occScale.xyz - obj.occOrigin.xyz));
+    return select(0u, 1u, all(own >= vec3i(0)) && all(own < vec3i(obj.sizeMode.xyz)));
   }
-  let outsideDirty = (obj.sizeMode.w & 1u) == 0u
-    || (obj.liveDirtyLo.w > 0.5 && (any(in.rest < obj.liveDirtyLo.xyz) || any(in.rest > obj.liveDirtyHi.xyz)));
-  if (outsideDirty && (in.tags.y & ${HERO_GPU_FLAG_BASELINE_SUPPORTED}u) != 0u) { return true; }
-  var cell = supportedCell(in.supportScuff.xyz);
-  // Rounded inward fascia and recessed trim may sit farther from the primary
-  // backing than a plain exterior face. Resolve the backing using the source
-  // fan and the immutable grid only.
-  if (cell.x < 0 && (layer == BODY_PAINT || layer == TRIM_MATTE || layer == CHROME_METAL || layer == LAMP || layer == CABIN_SHELL)) {
-    let offsets = array<f32,${HERO_BACKING_OFFSETS.length}>(${HERO_BACKING_OFFSETS.map(n => n.toFixed(1)).join(',')});
-    for (var i = 0u; i < ${HERO_BACKING_OFFSETS.length}u && cell.x < 0; i++) {
-      cell = supportedCell(in.rest + in.restNormal*offsets[i]);
-    }
+  if (obj.liveDirtyLo.w > 0.5 && (any(in.rest < obj.liveDirtyLo.xyz) || any(in.rest > obj.liveDirtyHi.xyz))) {
+    return 1u;
   }
-  if (cell.x < 0 && layer == CABIN_SHELL) {
-    let longitudinal = select(${HERO_COWL_BACKING[0]}.0,${-HERO_COWL_BACKING[0]}.0,(obj.sizeMode.w & 8u) != 0u);
-    let lift = ${HERO_COWL_BACKING[1]}.0;
-    let cowl = select(vec3f(longitudinal,lift,0),vec3f(0,lift,longitudinal),obj.state.w > .5);
-    cell = supportedCell(in.rest + cowl);
+  let q = in.supportScuff.xyz * obj.occScale.xyz - obj.occOrigin.xyz;
+  let occDim = vec3i(obj.sizeMode.xyz);
+  let c0 = vec3i(floor(q));
+  let v0 = sampleOcc(c0, occDim);
+  if (v0 != 0u) { return v0; }
+  // One inward boundary nudge for fragments straddling an integer cell face.
+  let c1 = vec3i(floor(q - in.restNormal * 0.25));
+  if (any(c1 != c0)) {
+    let v1 = sampleOcc(c1, occDim);
+    if (v1 != 0u) { return v1; }
   }
-  if (cell.x < 0) { return false; }
-  if ((obj.sizeMode.w & 1u) == 0u) { return true; }
-  let live = cell - obj.crop.xyz;
-  if (any(live < vec3i(0)) || any(live >= vec3i(obj.sizeMode.xyz))) { return false; }
-  return textureLoad(occupancy, live, 0).r != 0u;
+  return 0u;
 }
 fn charAt(p: vec3f) -> f32 {
   if ((obj.sizeMode.w & 2u) == 0u) { return 0.0; }
   let dim = vec3i(textureDimensions(heatGrid));
-  let q = clamp(p - vec3f(0.5), vec3f(0.0), vec3f(dim - vec3i(1)));
+  let scale = vec3f(dim) / max(obj.restSize.xyz, vec3f(1.0));
+  let q = clamp(p * scale - vec3f(0.5), vec3f(0.0), vec3f(dim - vec3i(1)));
   let i0 = vec3i(floor(q));
   let i1 = min(i0 + vec3i(1), dim - vec3i(1));
   let f = q - vec3f(i0);
@@ -2308,7 +2307,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.rough = 0.04; m.metal = 0.0; m.coat = 1.0; m.coatRough = 0.03; m.dielectric = 0.06;
       } else {
         m.optics = 1;
-        let size = vec3f(textureDimensions(baseline));
+        let size = obj.restSize.xyz;
         let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,obj.state.w > .5);
         let towardRear = select(longitudinal,1.0-longitudinal,(mode & 8u) == 0u);
         // OEM glazing: a light green-grey solar tint on the windscreen and front doors, and privacy glass that steps in
@@ -2352,7 +2351,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       }
     }
     case TRIM_MATTE: {
-      let size = vec3f(textureDimensions(baseline));
+      let size = obj.restSize.xyz;
       let halfW = size.z * 0.5;
       let nx = in.rest.x / max(size.x, 1.0);
       let ny = in.rest.y / max(size.y, 1.0);
@@ -2489,7 +2488,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       // The lens's own width over height, from the chart's tangents (world length per unit of u and of v).
       let lensAspect = clamp(length(t) / max(length(b), 1e-6), 0.25, 8.0);
       if (sub == 0u) {
-        let size = vec3f(textureDimensions(baseline));
+        let size = obj.restSize.xyz;
         let frontZ = obj.state.w > 0.5;
         let longitudinal = select(in.rest.x/size.x,in.rest.z/size.z,frontZ);
         let frontHalf = (longitudinal >= .5) != ((obj.sizeMode.w & 8u) != 0u);
@@ -2511,7 +2510,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         m.albedo = lens*.22 + vec3f(.006);
         m.flopColor = m.albedo;
         m.rough = .12;
-        let phase = u32(in.rest.z < f32(textureDimensions(baseline).z)*.5) + 2u*u32(sub == SUB_LAMP_STROBE_BLUE);
+        let phase = u32(in.rest.z < obj.restSize.z * .5) + 2u*u32(sub == SUB_LAMP_STROBE_BLUE);
         let flash = f32((u32(view.localLampFrame.w) >> phase) & 1u);
         // An ejected panel (mode bit 4), a wreck (WRECKED), or switched-off strobes (STROBES_OFF) stay dark.
         let live = select(1.0, 0.0, (obj.sizeMode.w & ${4 | WRECKED | STROBES_OFF}u) != 0u);
@@ -2956,7 +2955,7 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       skyUp = mix(fill,evalSkyIrradianceSH(up)*(skyExposure/PI),blend);
       skyDiffuse = mix(skyDiffuse,evalSkyIrradianceSH(n)*(skyExposure/PI),blend);
     }
-    let height = in.rest.y / f32(textureDimensions(baseline).y);
+    let height = in.rest.y * obj.restSize.w;
     let hasProbe = view.envProbe.x > 0.01;
     let chassisVisibility = select(
       mix(select(.40, .62, hasProbe), 1.0, smoothstep(select(.12, .04, hasProbe), select(.68, .32, hasProbe), height)),
@@ -3174,31 +3173,68 @@ fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
     }
   }
 }
+// #1141: charred torn-metal edge treatment on non-planar carved boundaries (occupancy value == 2u).
+fn applyCarvedRim(in: SurfaceVertex, mIn: Material) -> Material {
+  var m = mIn;
+  if (in.tags.x == CUT_CORE || in.tags.x == GLASS) { return m; }
+  let grain = deformNoise(in.rest * 1.45);
+  let torn = smoothstep(0.22, 0.78, grain);
+  let soot = mix(vec3f(0.055, 0.057, 0.062), vec3f(0.16, 0.17, 0.185), torn);
+  let edgeWeight = 0.72 + 0.20 * torn;
+  m.albedo = mix(m.albedo, soot, edgeWeight);
+  m.flopColor = m.albedo;
+  m.rough = mix(m.rough, 0.78, edgeWeight);
+  m.metal = mix(m.metal, mix(0.22, 0.62, torn), edgeWeight);
+  m.coat *= (1.0 - edgeWeight);
+  m.iridescence *= (1.0 - edgeWeight);
+  m.charAmt = max(m.charAmt, edgeWeight * 0.85);
+  m.ao *= (1.0 - 0.25 * edgeWeight);
+  return m;
+}
 struct WithVelocity { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+// #1141: Early-Z-preserving entry points for intact and crumpled-only mesh cars (zero discard, zero occupancy fetch).
+@fragment fn colourSolid(in: SurfaceVertex, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let m = material(in, front);
+  return display(in, m, front);
+}
+@fragment fn colourVelSolid(in: SurfaceVertex, @builtin(front_facing) front: bool) -> WithVelocity {
+  let m = material(in, front);
+  return WithVelocity(display(in, m, front), motion(in));
+}
+@fragment fn auxSolid(in: SurfaceVertex, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let m = material(in, front);
+  let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
+  return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);
+}
+// Carved/cleaved/reflected entry points with analytic cut planes and coarse 10 cm occupancy culling.
 @fragment fn colour(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let keep = covered(in,front);
-  let m = material(in,front);
-  if (!keep) { discard; }
+  let status = occStatus(in,front);
+  var m = material(in,front);
+  if (status == 0u) { discard; }
+  if (status == 2u) { m = applyCarvedRim(in, m); }
   return display(in,m,front);
 }
 @fragment fn colourVel(in: SurfaceVertex,@builtin(front_facing) front: bool) -> WithVelocity {
-  let keep = covered(in,front);
-  let m = material(in,front);
-  if (!keep) { discard; }
+  let status = occStatus(in,front);
+  var m = material(in,front);
+  if (status == 0u) { discard; }
+  if (status == 2u) { m = applyCarvedRim(in, m); }
   return WithVelocity(display(in,m,front),motion(in));
 }
 @fragment fn aux(in: SurfaceVertex,@builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let keep = covered(in,front);
-  let m = material(in,front);
-  if (!keep) { discard; }
+  let status = occStatus(in,front);
+  var m = material(in,front);
+  if (status == 0u) { discard; }
+  if (status == 2u) { m = applyCarvedRim(in, m); }
   let optic = in.tags.x==1u || m.metal>=.6 || in.tags.x==CUT_CORE || dot(m.emission,m.emission)>1e-6;
   return vec4f(select(clamp(m.albedo,vec3f(.25),vec3f(1)),vec3f(1),optic),m.reactive);
 }
 @fragment fn probe(in: SurfaceVertex,@builtin(front_facing) front: bool) {
-  let keep = covered(in,front);
-  let m = material(in,front);
+  let status = occStatus(in,front);
+  var m = material(in,front);
   let slot = findProbeSlot(in.position.xy);
-  if (slot < 0 || !keep) { return; }
+  if (slot < 0 || status == 0u) { return; }
+  if (status == 2u) { m = applyCarvedRim(in, m); }
   let depth = textureLoad(finalDepth,vec2i(in.position.xy),0);
   if (abs(depth-in.position.z)>0.00000018) { return; }
   let terms = shade(in,m,front);
@@ -3363,7 +3399,7 @@ export interface HeroHit {
 }
 
 function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3, maxDistance: number): HeroHit | undefined {
-  const { mesh, backing, size: [w, h, d] } = asset
+  const { mesh, backing, size: [w, h, d], gridSize: [gw, gh, gd], gridPer, gridOrigin } = asset
   const planes = normalizePlanes(instance.planes ?? [])
   const restOrigin = instance.deformOrigin ?? [0, 0, 0], scale = instance.deformScale ?? 1
   const m = instance.worldMat
@@ -3372,16 +3408,22 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const [x, y, z] = add(restOrigin, warped, scale)
     return [m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14]]
   }
-  const backingCell = (p: V3): V3 | undefined => {
-    const [ox, oy, oz] = p.map(Math.floor)
-    let closest: V3 | undefined
-    let best = Infinity
-    for (let y = oy - 1; y <= oy + 1; y++) for (let z = oz - 1; z <= oz + 1; z++) for (let x = ox - 1; x <= ox + 1; x++) {
-      if (x < 0 || x >= w || y < 0 || y >= h || z < 0 || z >= d || !backing[(y*d+z)*w+x]) continue
-      const distance = (x+.5-p[0])**2 + (y+.5-p[1])**2 + (z+.5-p[2])**2
-      if (distance < best) { best = distance; closest = [x, y, z] }
+  const live = instance.live
+  const liveScale = live?.scale ?? (live && live.size.every((n, i) => n <= asset.gridSize[i]) && asset.gridPer > 1 ? 1 / asset.gridPer : 1)
+  const invPer = 1 / (gridPer || 1)
+  const backingDepthOf = (p: V3, n: V3): number => {
+    const gx0 = p[0] * invPer + gridOrigin[0], gy0 = p[1] * invPer + gridOrigin[1], gz0 = p[2] * invPer + gridOrigin[2]
+    const solidAt = (gx: number, gy: number, gz: number) => {
+      const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
+      return x >= 0 && x < gw && y >= 0 && y < gh && z >= 0 && z < gd && backing[(y * gd + z) * gw + x] !== 0
     }
-    return closest
+    if (solidAt(gx0 - n[0] * 0.25, gy0 - n[1] * 0.25, gz0 - n[2] * 0.25)) return 0.25 * gridPer
+    if (solidAt(gx0, gy0, gz0)) return 0
+    for (let k = 2; k <= 15; k++) {
+      const dist = k * 0.25
+      if (solidAt(gx0 - n[0] * dist, gy0 - n[1] * dist, gz0 - n[2] * dist)) return dist * gridPer
+    }
+    return 0
   }
   const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
   const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
@@ -3401,7 +3443,6 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const interp = (p: V3, r: V3, s: V3) => add(add(mul(p, 1-u-v), r, u), s, v)
     const point = interp(a.p, b.p, c.p)
     if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
-    const live = instance.live
     const skipOccupancy = (layer === HERO_CUT_CORE)
       || (!!instance.ejected && partMask !== HERO_ALL_PARTS && layer !== HERO_CUT_CORE)
       || (a.part === HERO_PART_ID.ENGINE_BAY && layer !== HERO_CUT_CORE)
@@ -3409,33 +3450,29 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
       if (layer === HERO_CUT_CORE) {
         if (point[0] < -0.5 || point[1] < -0.5 || point[2] < -0.5 || point[0] > w + 0.5 || point[1] > h + 0.5 || point[2] > d + 0.5) return
         if (live) {
-          const fl: V3 = [Math.floor(point[0]), Math.floor(point[1]), Math.floor(point[2])]
-          const [x, y, z] = add(fl, live.origin, -1), [sx, sy, sz] = live.size
-          if (x < -2 || y < -2 || z < -2 || x > sx + 2 || y > sy + 2 || z > sz + 2) return
+          const [sx, sy, sz] = live.size
+          const pad = liveScale < 0.99 ? 0.75 : 2
+          const ox = point[0] * liveScale - live.origin[0], oy = point[1] * liveScale - live.origin[1], oz = point[2] * liveScale - live.origin[2]
+          if (ox < -pad || oy < -pad || oz < -pad || ox > sx + pad || oy > sy + pad || oz > sz + pad) return
         }
       } else if (a.part === HERO_PART_ID.ENGINE_BAY && live) {
-        const fl: V3 = [Math.floor(point[0]), Math.floor(point[1]), Math.floor(point[2])]
-        const [x, y, z] = add(fl, live.origin, -1), [sx, sy, sz] = live.size
-        if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz) return
+        const [sx, sy, sz] = live.size
+        const ox = Math.floor(point[0] * liveScale - live.origin[0]), oy = Math.floor(point[1] * liveScale - live.origin[1]), oz = Math.floor(point[2] * liveScale - live.origin[2])
+        if (ox < 0 || ox >= sx || oy < 0 || oy >= sy || oz < 0 || oz >= sz) return
       }
-    } else {
-      let cell = backingCell(interp(a.support, b.support, c.support))
-      if (!cell && (layer === 0 || layer === 2 || layer === 3 || layer === 4 || layer === 5)) {
-        const normal = interp(a.n, b.n, c.n)
-        for (const offset of HERO_BACKING_OFFSETS) {
-          cell = backingCell(add(point, normal, offset))
-          if (cell) break
-        }
-      }
-      if (!cell && layer === 5) {
-        const [back, lift] = HERO_COWL_BACKING
-        const longitudinal = instance.frontNegative ? -back : back
-        cell = backingCell(add(point, instance.frontZ ? [0,lift,longitudinal] : [longitudinal,lift,0]))
-      }
-      if (!cell) return
-      if (live) {
-        const [x, y, z] = add(cell, live.origin, -1), [sx, sy, sz] = live.size
-        if (x < 0 || x >= sx || y < 0 || y >= sy || z < 0 || z >= sz || !live.kinds[(y*sz+z)*sx+x]) return
+    } else if (live) {
+      const sup = interp(a.support, b.support, c.support)
+      const norm = interp(a.n, b.n, c.n)
+      const [sx, sy, sz] = live.size
+      const qx = sup[0] * liveScale - live.origin[0]
+      const qy = sup[1] * liveScale - live.origin[1]
+      const qz = sup[2] * liveScale - live.origin[2]
+      const hasLive = (cx: number, cy: number, cz: number) =>
+        cx >= 0 && cx < sx && cy >= 0 && cy < sy && cz >= 0 && cz < sz && live.kinds[(cy * sz + cz) * sx + cx] !== 0
+      const c0x = Math.floor(qx), c0y = Math.floor(qy), c0z = Math.floor(qz)
+      if (!hasLive(c0x, c0y, c0z)
+          && !hasLive(Math.floor(qx - norm[0] * 0.25), Math.floor(qy - norm[1] * 0.25), Math.floor(qz - norm[2] * 0.25))) {
+        return
       }
     }
     best = distance
@@ -3450,7 +3487,9 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     let x = Math.max(-1, bytes.getInt16(i+8, true)/32767), y = Math.max(-1, bytes.getInt16(i+10, true)/32767)
     const z = 1-Math.abs(x)-Math.abs(y)
     if (z < 0) [x,y] = [(1-Math.abs(y))*Math.sign(x || 1), (1-Math.abs(x))*Math.sign(y || 1)]
-    vertices.push({ p, q: transform(p), support: p, n: mul([x,y,z], 1/Math.hypot(x,y,z)),
+    const n = mul([x,y,z], 1/Math.hypot(x,y,z))
+    const depth = backingDepthOf(p, n)
+    vertices.push({ p, q: transform(p), support: add(p, n, -depth), n,
       uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17), part: bytes.getUint8(i+19) })
   }
   for (const range of mesh.ranges) for (let i = range.first; i < range.first + range.count; i += 3) {
@@ -3471,7 +3510,12 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
 }
 
 export class HeroHeat {
+  /** Backing 3D grid resolution (coarse 10 cm for hero vehicles, or 1:1 when `scale === 1`). */
   readonly size: V3
+  /** Rest-space dimensions in HMS1 coordinates. */
+  readonly restSize: V3
+  /** Rest units per heat-grid texel (`4` on coarse 10 cm hero cars; `1` by default). */
+  readonly scale: number
   private bytes?: Uint8Array<ArrayBuffer>
   private exposure?: Float32Array<ArrayBuffer>
   private blastSeeded = false
@@ -3484,8 +3528,19 @@ export class HeroHeat {
   private dirtyTo = -Infinity
   revision = 0
 
-  constructor(size: V3) {
-    this.size = [...size]
+  constructor(restSize: V3, scale = 1) {
+    this.restSize = [...restSize]
+    this.scale = scale > 0 ? scale : 1
+    this.size = [
+      Math.max(1, Math.ceil(restSize[0] / this.scale)),
+      Math.max(1, Math.ceil(restSize[1] / this.scale)),
+      Math.max(1, Math.ceil(restSize[2] / this.scale)),
+    ]
+  }
+
+  private toGrid(rest: V3): V3 {
+    const s = this.scale
+    return s === 1 ? rest : [rest[0] / s, rest[1] / s, rest[2] / s]
   }
 
   /** Absent until the first deposit. Healthy lineages only need the shared dummy texture. */
@@ -3493,7 +3548,8 @@ export class HeroHeat {
 
   at(rest: V3): number {
     this.payOwed(0,this.size[1])
-    const [x,y,z] = rest.map(Math.floor), [sx,sy,sz] = this.size
+    const g = this.toGrid(rest)
+    const [x,y,z] = g.map(Math.floor), [sx,sy,sz] = this.size
     if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) return 0
     return (this.bytes?.[(y*sz+z)*sx+x] ?? 0)/255
   }
@@ -3516,11 +3572,11 @@ export class HeroHeat {
     this.revision++
     const axis = front >= 2 ? 2 : 0
     const across = 2-axis
-    const span = this.size[axis]
+    const span = this.restSize[axis]
     const deposit = (long: number, height: number, side: number, radius: number, gain: number) => {
-      const center: [number,number,number] = [0,this.size[1]*height,0]
+      const center: [number,number,number] = [0,this.restSize[1]*height,0]
       center[axis] = span*((front & 1) ? 1-long : long)
-      center[across] = this.size[across]*side
+      center[across] = this.restSize[across]*side
       this.deposit(center,span*radius,1,gain)
     }
     deposit(.79,.48,.5,.34,1.25)
@@ -3536,8 +3592,9 @@ export class HeroHeat {
   deposit(center: V3, sigma: number, seconds: number, gain = 1): void {
     if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
         || !Number.isFinite(sigma+seconds+gain)) return
+    const gc = this.toGrid(center), gs = sigma / this.scale
     this.payOwed(0,this.size[1])
-    this.lay(center,sigma,seconds,gain,0,this.size[1])
+    this.lay(gc,gs,seconds,gain,0,this.size[1])
   }
 
   /**
@@ -3550,9 +3607,10 @@ export class HeroHeat {
   owe(center: V3, sigma: number, seconds: number, gain = 1): void {
     if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
         || !Number.isFinite(sigma+seconds+gain)) return
-    const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
+    const gc = this.toGrid(center), gs = sigma / this.scale
+    const from = Math.max(0,Math.floor(gc[1]-gs*3.5)), to = Math.min(this.size[1],Math.ceil(gc[1]+gs*3.5))
     if (to <= from) return
-    this.owed.push({ center: [center[0],center[1],center[2]], sigma, seconds, gain, from, laid: new Uint8Array(to-from), next: from, each: Math.ceil((to-from)/HEAT_OWED_FRAMES) })
+    this.owed.push({ center: [gc[0],gc[1],gc[2]], sigma: gs, seconds, gain, from, laid: new Uint8Array(to-from), next: from, each: Math.ceil((to-from)/HEAT_OWED_FRAMES) })
     owingHeat.add(this)
     this.revision++
   }
@@ -3595,9 +3653,10 @@ export class HeroHeat {
   burn(center: V3, sigma: number, seconds: number, gain = 1): void {
     if (!center.every(Number.isFinite) || !(sigma > 0 && seconds > 0 && gain > 0)
         || !Number.isFinite(sigma+seconds+gain)) return
+    const gc = this.toGrid(center), gs = sigma / this.scale
     let b = this.burning
-    if (!b || b.at[0] !== center[0] || b.at[1] !== center[1] || b.at[2] !== center[2] || b.at[3] !== sigma) {
-      b = this.burning = { at: [center[0],center[1],center[2],sigma], owed: new Float32Array(BURN_SLABS), full: new Float32Array(BURN_SLABS), next: 0 }
+    if (!b || b.at[0] !== gc[0] || b.at[1] !== gc[1] || b.at[2] !== gc[2] || b.at[3] !== gs) {
+      b = this.burning = { at: [gc[0],gc[1],gc[2],gs], owed: new Float32Array(BURN_SLABS), full: new Float32Array(BURN_SLABS), next: 0 }
     }
     for (let j = 0; j < BURN_SLABS; j++) b.owed[j] += seconds
     const j = b.next
@@ -3605,11 +3664,11 @@ export class HeroHeat {
     const owed = b.owed[j]
     b.owed[j] = 0
     if (gain <= b.full[j]) return
-    const from = Math.max(0,Math.floor(center[1]-sigma*3.5)), to = Math.min(this.size[1],Math.ceil(center[1]+sigma*3.5))
+    const from = Math.max(0,Math.floor(gc[1]-gs*3.5)), to = Math.min(this.size[1],Math.ceil(gc[1]+gs*3.5))
     const y0 = from+Math.floor((to-from)*j/BURN_SLABS), y1 = from+Math.floor((to-from)*(j+1)/BURN_SLABS)
     if (y1 <= y0) return
     this.payOwed(y0,y1)
-    b.full[j] = this.lay(center,sigma,owed,gain,y0,y1) ? 0 : gain
+    b.full[j] = this.lay(gc,gs,owed,gain,y0,y1) ? 0 : gain
   }
 
   /** The rows changed since they were last taken (for an upload of only those), or null; taking them clears them. */
@@ -3827,8 +3886,6 @@ interface SkinState {
     /** Conservative rest-space AABB of cells changed from intact baseline (`null` when cropped or full-car diff). */
     readonly dirtyBounds: readonly [number, number, number, number, number, number] | null
   }
-  /** Its live occupancy filled ahead from its intact kinds (`warmLive`), a slab of rows a frame until `next` is its height. */
-  warm?: { readonly kinds: ArrayLike<number>; readonly size: V3; next: number; gpu: Held<GPUTexture> | null; view: GPUTextureView | null }
   cap?: { readonly key: string; readonly gpu: Held<GPUBuffer> | null }
   /** Cached per-slot `objectGroup` keyed by `slot.instances` buffer + bound views to avoid per-frame `createBindGroup`. */
   objGroups?: WeakMap<GPUBuffer, { occ: GPUTextureView; heat: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>
@@ -3842,6 +3899,10 @@ interface Draw {
   readonly offset: number
   readonly cap: GPUBuffer | null
   readonly opaqueGlass: boolean
+  /** True when this instance needs fragment discard (active live carve, analytic cut planes, or reflection clip plane). */
+  readonly carved: boolean
+  readonly ejected: boolean
+  readonly crashActive: boolean
 }
 interface Slot {
   readonly view: GPUBuffer
@@ -3864,8 +3925,8 @@ interface Slot {
 
 export interface HeroFrame {
   readonly count: number
-  /** What this frame's record calls have drawn so far: draw calls and triangles (#957 census). */
-  readonly drawn: { calls: number; triangles: number }
+  /** What this frame's record calls have drawn so far: draw calls, triangles, and Early-Z solid vs carved split (#957, #1141). */
+  readonly drawn: { calls: number; triangles: number; solidCalls: number; carvedCalls: number }
   recordOpaque(pass: GPURenderPassEncoder): void
   /** Supply the latest behind-pane copy for layered coloured transmission. */
   recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
@@ -3884,11 +3945,7 @@ export interface HeroRenderer {
   loadSkin(id: HeroSkin['id'], generation: number, input: HeroAssetInput): Promise<HeroSkin>
   forkSkin(parent: HeroSkin, id: HeroSkin['id'], generation: number): HeroSkin
   releaseSkin(id: HeroSkin['id'], generation: number): void
-  /**
-   * Fills this skin's live occupancy from its intact kinds ahead of any damage, `WARM_LIVE_CELLS` a frame inside
-   * `prepare`, nearest the eye first (#958): its first damaged revision (`HeroCrop.base` set to these kinds) then
-   * writes only its dirty box on the blow's frame. Asked of at most `WARM_LIVE_MAX` skins at once; others fill whole.
-   */
+  /** Retained as a no-op under coarse 10 cm occupancy (#1141: zero pre-warmed 3D textures on intact cars). */
   warmLive(skin: HeroSkin, kinds: ArrayLike<number>): void
   /** How cars' live occupancy textures were written, and why each whole one was (`heroOccupancyWrites`): read by the play gate. */
   occupancyWrites(): ReturnType<typeof heroOccupancyWrites>
@@ -3930,11 +3987,78 @@ function normalizePlanes(planes: readonly HeroPlane[]): HeroPlane[] {
 }
 
 function checkCrop(crop: HeroCrop, original: V3) {
-  if (!Number.isSafeInteger(crop.revision) || crop.origin.some((n,i) =>
+  if (!Number.isSafeInteger(crop.revision)) throw new RangeError('Invalid hero occupancy crop')
+  if (crop.scale !== undefined) {
+    if (!Number.isFinite(crop.scale) || crop.scale <= 0 || !crop.origin.every(Number.isFinite)
+        || crop.size.some(n => !Number.isSafeInteger(n) || n <= 0)) {
+      throw new RangeError('Invalid hero occupancy crop')
+    }
+    return
+  }
+  if (crop.origin.some((n,i) =>
     !Number.isSafeInteger(n) || n < 0 || n + crop.size[i] > original[i])) throw new RangeError('Invalid hero occupancy crop')
 }
 
-/** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative fine grids. */
+/**
+ * Packs a carved live occupancy grid into r8uint bytes: `0` = empty, `1` = intact live cell, `2` = live cell
+ * bordering a non-planar carved hole (triggers charred/torn-metal crater rim shading with zero extra texture loads).
+ */
+function buildCarvedOccupancy(
+  live: HeroCrop,
+  asset: Asset,
+  occScale: number,
+  planes: readonly HeroPlane[],
+): Uint8Array<ArrayBuffer> {
+  const [sx, sy, sz] = live.size
+  const n = sx * sy * sz
+  const out = new Uint8Array(n)
+  const kinds = live.kinds
+  for (let i = 0; i < n; i++) if (kinds[i] !== 0) out[i] = 1
+  const [gw, gh, gd] = asset.gridSize
+  const backing = asset.solidMask
+  if (!backing.length || backing.length !== gw * gh * gd) return out
+  const slice = sx * sz, gSlice = gw * gd
+  const invScale = 1 / (occScale || 1)
+  const gridFactor = invScale / (asset.gridPer || 1)
+  const ox = live.origin[0], oy = live.origin[1], oz = live.origin[2]
+  const gox = asset.gridOrigin[0], goy = asset.gridOrigin[1], goz = asset.gridOrigin[2]
+  const baseSolid = (lx: number, ly: number, lz: number): boolean => {
+    const gx = Math.floor((lx + ox) * gridFactor + gox)
+    const gy = Math.floor((ly + oy) * gridFactor + goy)
+    const gz = Math.floor((lz + oz) * gridFactor + goz)
+    return gx >= 0 && gx < gw && gy >= 0 && gy < gh && gz >= 0 && gz < gd && backing[gy * gSlice + gz * gw + gx] !== 0
+  }
+  const planeClipped = (lx: number, ly: number, lz: number): boolean => {
+    if (!planes.length) return false
+    const rx = (lx + ox + 0.5) * invScale, ry = (ly + oy + 0.5) * invScale, rz = (lz + oz + 0.5) * invScale
+    for (let k = 0; k < planes.length; k++) {
+      const p = planes[k]
+      if (p[0] * rx + p[1] * ry + p[2] * rz + p[3] < 0.25 * invScale) return true
+    }
+    return false
+  }
+  const DIRS = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]] as const
+  for (let y = 0; y < sy; y++) {
+    const yOff = y * slice
+    for (let z = 0; z < sz; z++) {
+      const row = yOff + z * sx
+      for (let x = 0; x < sx; x++) {
+        if (out[row + x] === 0) continue
+        for (let d = 0; d < 6; d++) {
+          const nx = x + DIRS[d][0], ny = y + DIRS[d][1], nz = z + DIRS[d][2]
+          const liveEmpty = nx < 0 || nx >= sx || ny < 0 || ny >= sy || nz < 0 || nz >= sz || out[ny * slice + nz * sx + nx] === 0
+          if (liveEmpty && baseSolid(nx, ny, nz) && !planeClipped(nx, ny, nz)) {
+            out[row + x] = 2
+            break
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative coarse core grids. */
 export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch, warmFormat?: GPUTextureFormat): Promise<HeroRenderer> {
   const module = await shader(device,'hero-mesh',HERO_SHADER)
   const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
@@ -3945,8 +4069,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     tex(10,'float','cube'), { binding: 11, visibility: fStage(), sampler: { type: 'filtering' } },
   ] })
   const assetLayout = device.createBindGroupLayout({ label: 'hero-asset', entries: [
-    tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'), tex(3,'uint','3d'),
-    tex(4,'float'),
+    tex(0,'float'), { binding: 1, visibility: fStage(), sampler: { type: 'filtering' } }, tex(2,'unfilterable-float'),
+    tex(3,'float'),
   ] })
   const objectLayout = device.createBindGroupLayout({ label: 'hero-object', entries: [
     uniform(0,HERO_INSTANCE_BYTES,vStage(),true), tex(1,'uint','3d'), tex(2,'unfilterable-float','3d'),
@@ -4053,28 +4177,61 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   function requireAlive() {
     if (dead) throw new Error('Hero renderer is destroyed')
   }
-  function pipeDescriptor(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean, merged = false): { key: string; desc: GPURenderPipelineDescriptor } {
-    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}${merged ? '/merged' : ''}`
+  function pipeDescriptor(
+    kind: PassKind,
+    format: GPUTextureFormat,
+    mirrored: boolean,
+    cap: boolean,
+    debug: ShaderDebugView,
+    sceneLighting: boolean,
+    side: number,
+    detailAtlas: boolean,
+    merged = false,
+    solid = false,
+    cullMode: GPUCullMode = 'none',
+  ): { key: string; desc: GPURenderPipelineDescriptor } {
+    const useSolid = solid && kind !== 'probe' && !cap
+    const effSide = useSolid ? 0 : side
+    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${effSide}/${detailAtlas}${merged ? '/merged' : ''}${useSolid ? `/solid/${cullMode}` : ''}`
     const targets: GPUColorTargetState[] = [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
     if (kind === 'colourVel') targets.push({ format: VELOCITY_FORMAT })
+    const entryPoint = useSolid
+      ? (kind === 'colourVel' ? 'colourVelSolid' : kind === 'aux' ? 'auxSolid' : 'colourSolid')
+      : kind
+    const fragConstants: Record<string, number> = {
+      CAP: Number(cap),
+      DETAIL_ATLAS: Number(detailAtlas),
+      ...(useSolid ? {} : { PANE_SIDE: side }),
+      ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
+      ...(kind === 'colour' || kind === 'colourVel' ? { DEBUG: heroDebugMode(debug) } : {}),
+    }
     return {
       key,
       desc: {
         label: `hero-${key}`, layout: kind === 'probe' ? probePipeLayout : beautyLayout,
         vertex: { module, entryPoint: cap ? 'capVertex' : 'meshVertex', buffers: cap ? capLayout : merged ? mergedLayout : meshLayout,
           constants: { PREVIOUS: Number(kind === 'colourVel' || kind === 'probe') } },
-        fragment: { module, entryPoint: kind, targets,
-          constants: { CAP: Number(cap), PANE_SIDE: side, DETAIL_ATLAS: Number(detailAtlas), ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
-            ...(kind === 'colour' || kind === 'colourVel' ? { DEBUG: heroDebugMode(debug) } : {}) } },
-        primitive: { topology: 'triangle-list', frontFace: mirrored ? 'cw' : 'ccw' },
+        fragment: { module, entryPoint, targets, constants: fragConstants },
+        primitive: { topology: 'triangle-list', frontFace: mirrored ? 'cw' : 'ccw', cullMode: useSolid ? cullMode : 'none' },
         depthStencil: kind === 'probe' ? undefined : {
           format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'equal' : 'less',
         },
       },
     }
   }
-  function pipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, cap: boolean, debug: ShaderDebugView, sceneLighting: boolean, side: number, detailAtlas: boolean) {
-    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, debug, sceneLighting, side, detailAtlas)
+  function pipe(
+    kind: PassKind,
+    format: GPUTextureFormat,
+    mirrored: boolean,
+    cap: boolean,
+    debug: ShaderDebugView,
+    sceneLighting: boolean,
+    side: number,
+    detailAtlas: boolean,
+    solid = false,
+    cullMode: GPUCullMode = 'none',
+  ) {
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, debug, sceneLighting, side, detailAtlas, false, solid, cullMode)
     let pipeline = pipes.get(key)
     if (pipeline) return pipeline
     pipeline = device.createRenderPipeline(desc)
@@ -4082,14 +4239,23 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     return pipeline
   }
   /** The whole-skin pipeline only once it is compiled (rule 11): until then a skin keeps its range draws. */
-  function mergedPipe(kind: PassKind, format: GPUTextureFormat, mirrored: boolean, debug: ShaderDebugView, sceneLighting: boolean, detailAtlas: boolean) {
-    return pipes.get(pipeDescriptor(kind, format, mirrored, false, debug, sceneLighting, 0, detailAtlas, true).key)
+  function mergedPipe(
+    kind: PassKind,
+    format: GPUTextureFormat,
+    mirrored: boolean,
+    debug: ShaderDebugView,
+    sceneLighting: boolean,
+    detailAtlas: boolean,
+    solid = false,
+    cullMode: GPUCullMode = 'none',
+  ) {
+    return pipes.get(pipeDescriptor(kind, format, mirrored, false, debug, sceneLighting, 0, detailAtlas, true, solid, cullMode).key)
   }
   // Pre-compile scene-lighting pipeline variants sequentially (max 1 in-flight, paced across rAF + delay in browsers)
   // instead of dumping 24 `createRenderPipelineAsync` calls into `Promise.all`, which starved WebKit's serial Metal
   // work queue for 7-8 seconds on iPhone when the first hero car loaded (#903).
-  // Core beauty + glass + aux variants compile first; `loadSkin` awaits only `warmCoreReady` in browsers so street
-  // cars appear immediately while secondary (`detailAtlas`, `cap`, `mirrored`) variants finish pacing in the background.
+  // Core Early-Z solid beauty + glass + aux variants compile first; secondary carved/cap/detailAtlas/mirrored variants
+  // finish pacing in the background.
   const inBrowser = typeof requestAnimationFrame === 'function'
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
   const isWebKitBrowser = inBrowser && (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
@@ -4101,10 +4267,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       else resolve()
     })
   })
-  type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?]
-  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged]: Variant) => {
+  type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?, boolean?, GPUCullMode?]
+  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged, solid, cullMode]: Variant) => {
     if (dead) return
-    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged)
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged, solid, cullMode)
     if (pipes.has(key)) return
     try {
       const compiled = await device.createRenderPipelineAsync(desc)
@@ -4115,24 +4281,34 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   }
   const coreVariants: readonly Variant[] = warmFormat
     ? [
+        // Early-Z intact/crumpled pipelines (zero discard) compile first (#1141).
+        ['colourVel', warmFormat, false, false, 0, false, false, true, 'back'],
+        ['colourVel', warmFormat, false, false, 0, false, false, true, 'none'],
+        ['colourVel', warmFormat, false, false, 0, false, false, true, 'front'],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'back'],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'none'],
+        ['colour', warmFormat, false, false, 0, false, false, true, 'back'],
+        ['colour', warmFormat, false, false, 0, false, false, true, 'none'],
+        // A street's far LOD1 cars drawn whole in one Early-Z call (#957, #1141).
+        ['colourVel', warmFormat, false, false, 0, false, true, true, 'back'],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'],
+        ['colour', warmFormat, false, false, 0, false, true, true, 'back'],
+      ]
+    : []
+  const secondaryVariants: readonly Variant[] = warmFormat
+    ? [
+        ['colourVel', warmFormat, false, false, 0, true, true, true, 'back'],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'],
+        ['colour', warmFormat, false, false, 0, true, true, true, 'back'],
         ['colourVel', warmFormat, false, false, 0, false],
         ['colourVel', warmFormat, false, false, 1, false],
         ['colourVel', warmFormat, false, false, 2, false],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
         ['colour', warmFormat, false, false, 0, false],
-        // A street's far cars drawn whole (#957).
-        ['colourVel', warmFormat, false, false, 0, false, true],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true],
-        ['colour', warmFormat, false, false, 0, false, true],
-      ]
-    : []
-  const secondaryVariants: readonly Variant[] = warmFormat
-    ? [
-        ['colourVel', warmFormat, false, false, 0, true, true],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
-        ['colour', warmFormat, false, false, 0, true, true],
         ['colour', warmFormat, false, false, 1, false],
         ['colour', warmFormat, false, false, 2, false],
+        ['colourVel', warmFormat, false, false, 0, true, false, true, 'back'],
+        ['colourVel', warmFormat, false, false, 0, true, false, true, 'none'],
         ['colourVel', warmFormat, false, false, 0, true],
         ['colourVel', warmFormat, false, false, 1, true],
         ['colourVel', warmFormat, false, false, 2, true],
@@ -4212,14 +4388,13 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     let group = rec.byScene.get(scene)
     if (group) return group
     const atlasView = (asset.atlasView ??= asset.atlas.createView())
-    const baselineView = (asset.baselineView ??= asset.baseline.createView())
     const maskView = surfaceMaskOn && asset.surfaceMask ? (asset.surfaceMaskView ??= asset.surfaceMask.createView()) : dummyDetailView
     group = device.createBindGroup({ layout: assetLayout, entries: [
       { binding: 0, resource: atlasView }, { binding: 1, resource: sampler },
-      { binding: 2, resource: scene }, { binding: 3, resource: baselineView },
+      { binding: 2, resource: scene },
       // No mask (sub-meshes, the LOD1, older bakes, a failed load, or switched off): the shared zero texel, whose
       // alpha keeps the coarse layers.
-      { binding: 4, resource: maskView },
+      { binding: 3, resource: maskView },
     ] })
     rec.byScene.set(scene, group)
     return group
@@ -4253,7 +4428,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     if (skins.get(state.skin.id) !== state) return
     skins.delete(state.skin.id)
     state.live?.gpu.release()
-    dropWarm(state)
     state.cap?.gpu?.release()
     state.lineage.release()
   }
@@ -4267,43 +4441,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
     return skin
-  }
-  let warmCount = 0
-  let warmScratch = new Uint8Array(0)
-  const warmBox: { low: [number, number, number]; size: [number, number, number] } = { low: [0, 0, 0], size: [0, 0, 0] }
-  function dropWarm(state: SkinState) {
-    if (!state.warm) return
-    state.warm.gpu?.release()
-    state.warm = undefined
-    warmCount--
-  }
-  /** One slab of rows of the unfinished warm occupancy nearest the eye (`warmLive`). */
-  function pumpWarm(instances: readonly HeroInstance[], eye: ArrayLike<number>) {
-    if (!warmCount) return
-    let best: SkinState | undefined, bestDistSq = Infinity
-    for (let k = 0; k < instances.length; k++) {
-      const inst = instances[k], state = skins.get(inst.skin.id)
-      if (!state || state.skin !== inst.skin || !state.warm || state.warm.next >= state.warm.size[1]) continue
-      const dx = inst.worldMat[12] - eye[0], dy = inst.worldMat[13] - eye[1], dz = inst.worldMat[14] - eye[2]
-      const distSq = dx * dx + dy * dy + dz * dz
-      if (distSq < bestDistSq) { bestDistSq = distSq; best = state }
-    }
-    const warm = best?.warm
-    if (!warm) return
-    const [w, h, d] = warm.size
-    if (!warm.gpu) {
-      const texture = device.createTexture({ label: 'hero-r8uint-live', size: warm.size, dimension: '3d', format: 'r8uint',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-      warm.gpu = hold(texture, t => t.destroy())
-      warm.view = texture.createView()
-    }
-    const rows = Math.max(1, Math.min(h - warm.next, Math.floor(WARM_LIVE_CELLS / (w * d))))
-    if (warmScratch.length < rows * w * d) warmScratch = new Uint8Array(rows * w * d)
-    warmBox.low[1] = warm.next
-    warmBox.size[0] = w; warmBox.size[1] = rows; warmBox.size[2] = d
-    writeVolume(device, warm.gpu.value, warm.size, warm.kinds, warmBox, false, warmScratch)
-    occupancyWrites.ahead++
-    warm.next += rows
   }
   function requireSkin(skin: HeroSkin): SkinState {
     const state = skins.get(skin.id)
@@ -4338,8 +4475,11 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       try {
         const [asset] = await Promise.all([request.loaded, warmGate])
         if (pending.get(id) !== request || dead) throw new Error('Hero skin generation superseded')
-        if (asset.size.some((n,i) => n !== input.baseline.size[i])) throw new Error('Hero baseline extent differs for the same hash')
-        const lineage = hold<Lineage>({ originId: id, asset, heat: new HeroHeat(asset.size) }, value => {
+        const wantRest = input.baseline.restSize ?? input.baseline.size
+        if (asset.size.some((n,i) => n !== wantRest[i])) throw new Error('Hero baseline extent differs for the same hash')
+        // Shrink lineage heatGrid to coarse 10 cm resolution (61x smaller than 2.5 cm fine; small synthetic tests keep scale 1).
+        const heatScale = Math.max(1, Math.round(asset.gridPer), asset.size[0] > 100 ? Math.max(1, Math.round(asset.size[0] / 50)) : 1)
+        const lineage = hold<Lineage>({ originId: id, asset, heat: new HeroHeat(asset.size, heatScale) }, value => {
           value.heatTexture?.gpu.release()
           request.release()
         })
@@ -4369,13 +4509,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       if (state?.skin.generation === generation) dropSkin(state)
     },
     occupancyWrites: heroOccupancyWrites,
-    warmLive(skin,kinds) {
-      const state = skins.get(skin.id)
-      if (!state || state.skin !== skin || state.live || state.warm || warmCount >= WARM_LIVE_MAX) return
-      const size = state.lineage.value.asset.size
-      if (kinds.length !== extent(device,size)) return
-      state.warm = { kinds, size, next: 0, gpu: null, view: null }
-      warmCount++
+    warmLive() {
+      // No-op (#1141): coarse 10 cm occupancy (~15 KiB) is uploaded on demand only when a car is carved.
     },
     prepare(view,target,temporal,instances,debug = 'beauty') {
       requireAlive()
@@ -4457,7 +4592,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       }
       const viewGroup = vg.group
 
-      if (temporal.main) { mainFrame++; pumpWarm(instances, view.eye); settleHeroHeat() }
+      if (temporal.main) { mainFrame++; settleHeroHeat() }
       crashFrame++
       if ((crashFrame & 63) === 0) forgetCrashGrids(false)
       // Rate-limit crash-field rebuilds to at most 1 dirty vehicle per frame, prioritizing the nearest car to the camera (#929),
@@ -4520,6 +4655,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           if (allPlanes.length > 4 && !live) throw new Error('More than four hero cuts require authoritative occupancy')
           const priorLive = state.live
           if (priorLive && !live) throw new Error('Repair a damaged hero with a fresh skin generation')
+          const occScaleVal = live
+            ? (live.scale ?? (live.size.every((n, i) => n <= asset.gridSize[i]) && asset.gridPer > 1 ? 1 / asset.gridPer : 1))
+            : (1 / (asset.gridPer || 1))
           if (live) {
             checkCrop(live,asset.size)
             if (priorLive && priorLive.revision > live.revision) throw new Error('Stale hero occupancy revision')
@@ -4532,44 +4670,50 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
                 || !Number.isSafeInteger(dirty.size[i]) || dirty.size[i] <= 0 || n+dirty.size[i] > live.size[i]))) {
                 throw new RangeError('Invalid hero occupancy update')
               }
-              const warm = state.warm
-              // In place even while a frame drawn from it is still on the GPU (it holds the texture until then): the queue
-              // runs this write after the work already sent, and no other skin shares a car's live texture. Asking for
-              // `exclusive` here made every revision after the first a new texture packed whole (#958).
               const fullUnchangedLayout = live.origin[0] === 0 && live.origin[1] === 0 && live.origin[2] === 0
-                && live.size[0] === asset.size[0] && live.size[1] === asset.size[1] && live.size[2] === asset.size[2]
+                && live.size[0] === asset.gridSize[0] && live.size[1] === asset.gridSize[1] && live.size[2] === asset.gridSize[2]
+                && Math.abs(occScaleVal - 1 / (asset.gridPer || 1)) < 1e-4
+              const invOcc = 1 / (occScaleVal || 1)
               const boxBounds = (b: { readonly low: V3; readonly size: V3 }): readonly [number, number, number, number, number, number] => [
-                b.low[0], b.low[1], b.low[2], b.low[0] + b.size[0], b.low[1] + b.size[1], b.low[2] + b.size[2],
+                (b.low[0] + live.origin[0]) * invOcc,
+                (b.low[1] + live.origin[1]) * invOcc,
+                (b.low[2] + live.origin[2]) * invOcc,
+                (b.low[0] + b.size[0] + live.origin[0]) * invOcc,
+                (b.low[1] + b.size[1] + live.origin[1]) * invOcc,
+                (b.low[2] + b.size[2] + live.origin[2]) * invOcc,
               ]
+              const carvedBytes = buildCarvedOccupancy(live, asset, occScaleVal, allPlanes)
               if (sameLayout) {
                 const box = priorLive.revision+1 === live.revision ? dirty : undefined
-                writeVolume(device,priorLive.gpu.value,live.size,live.kinds,box)
-                occupancyWrites[box ? 'box' : 'whole']++
-                if (!box) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
+                // Expand dirty upload by 1 cell so crater-rim tags (`2u`) on neighboring intact cells upload too.
+                const uploadBox = box
+                  ? {
+                    low: [Math.max(0, box.low[0] - 1), Math.max(0, box.low[1] - 1), Math.max(0, box.low[2] - 1)] as V3,
+                    size: [
+                      Math.min(live.size[0], box.low[0] + box.size[0] + 1) - Math.max(0, box.low[0] - 1),
+                      Math.min(live.size[1], box.low[1] + box.size[1] + 1) - Math.max(0, box.low[1] - 1),
+                      Math.min(live.size[2], box.low[2] + box.size[2] + 1) - Math.max(0, box.low[2] - 1),
+                    ] as V3,
+                  }
+                  : undefined
+                writeVolume(device,priorLive.gpu.value,live.size,carvedBytes,uploadBox,true)
+                occupancyWrites[uploadBox ? 'box' : 'whole']++
+                if (!uploadBox) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
                 const prevB = priorLive.dirtyBounds
-                const dirtyBounds = prevB && box && fullUnchangedLayout
+                const nextB = box ? boxBounds(box) : null
+                const dirtyBounds = prevB && nextB && fullUnchangedLayout
                   ? [
-                    Math.min(prevB[0], box.low[0]), Math.min(prevB[1], box.low[1]), Math.min(prevB[2], box.low[2]),
-                    Math.max(prevB[3], box.low[0] + box.size[0]), Math.max(prevB[4], box.low[1] + box.size[1]), Math.max(prevB[5], box.low[2] + box.size[2]),
+                    Math.min(prevB[0], nextB[0]), Math.min(prevB[1], nextB[1]), Math.min(prevB[2], nextB[2]),
+                    Math.max(prevB[3], nextB[3]), Math.max(prevB[4], nextB[4]), Math.max(prevB[5], nextB[5]),
                   ] as const
                   : null
                 state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
-              } else if (!priorLive && warm?.gpu && warm.view && warm.next >= warm.size[1] && dirty && live.base === warm.kinds
-                  && fullUnchangedLayout && live.size.every((n,i) => n === warm.size[i])) {
-                // Filled ahead from the intact kinds this revision was cut from (`warmLive`): only the blow's box is sent.
-                writeVolume(device,warm.gpu.value,live.size,live.kinds,dirty)
-                occupancyWrites.box++
-                state.live = { grid: live, revision: live.revision, gpu: warm.gpu, view: warm.view, dirtyBounds: boxBounds(dirty) }
-                warm.gpu = null
-                dropWarm(state)
               } else {
-                const texture = volume(device,live.size,'r8uint',live.kinds)
+                const texture = volume(device,live.size,'r8uint',carvedBytes,true)
                 occupancyWrites.whole++
-                wholeWhy[priorLive ? 'layout' : !warm ? 'cold' : warm.next < warm.size[1] ? 'unwarmed' : 'cut']++
+                wholeWhy[priorLive ? 'layout' : 'cold']++
                 wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
                 priorLive?.gpu.release()
-                dropWarm(state)
-                // First blow from intact baseline (`live.base` set on revision 1) still carries the exact carved box.
                 const dirtyBounds = !priorLive && fullUnchangedLayout && dirty && live.base !== undefined ? boxBounds(dirty) : null
                 state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
               }
@@ -4667,13 +4811,20 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
           const db = live ? state.live?.dirtyBounds ?? null : null
           if (db) {
-            // Pad by +-6 cells (HERO_BACKING_OFFSETS -4..+3, HERO_COWL_BACKING -3..+2, supportedCell +-1).
-            words[base+284] = db[0] - 6; words[base+285] = db[1] - 6; words[base+286] = db[2] - 6; words[base+287] = 1
-            words[base+288] = db[3] + 6; words[base+289] = db[4] + 6; words[base+290] = db[5] + 6; words[base+291] = 0
+            const pad = occScaleVal < 0.99 ? 8 : 6
+            words[base+284] = db[0] - pad; words[base+285] = db[1] - pad; words[base+286] = db[2] - pad; words[base+287] = 1
+            words[base+288] = db[3] + pad; words[base+289] = db[4] + pad; words[base+290] = db[5] + pad; words[base+291] = 0
           } else {
             words[base+284] = 0; words[base+285] = 0; words[base+286] = 0; words[base+287] = 0
             words[base+288] = 0; words[base+289] = 0; words[base+290] = 0; words[base+291] = 0
           }
+          // #1141: restSize (xyz, 1/y), occOrigin (xyz, coarseFlag), occScale (xyz = occ/rest, w = rest/occ).
+          words[base+292] = asset.size[0]; words[base+293] = asset.size[1]; words[base+294] = asset.size[2]; words[base+295] = 1 / Math.max(1, asset.size[1])
+          words[base+296] = live ? live.origin[0] : 0
+          words[base+297] = live ? live.origin[1] : 0
+          words[base+298] = live ? live.origin[2] : 0
+          words[base+299] = occScaleVal < 0.99 ? 1 : 0
+          words[base+300] = occScaleVal; words[base+301] = occScaleVal; words[base+302] = occScaleVal; words[base+303] = 1 / Math.max(1e-4, occScaleVal)
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 
@@ -4692,8 +4843,11 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             heatEntry?.view ?? dummyHeatView,
             crash?.view ?? dummyCrashView,
           )
+          const hasClipPlane = (view.clipBelowY ?? -1e9) > -1e8
+          const carved = Boolean(live || allPlanes.length > 0 || hasClipPlane)
           draws.push({ asset, skin: instance.skin, opaqueGroup: groupFor(asset,dummySceneView), glassGroup: groupFor(asset,target.opaqueScene ?? dummySceneView),
-            objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass })
+            objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass,
+            carved, ejected: !!instance.ejected, crashActive: Boolean(crash?.gpu) })
         }
         if (draws.length) device.queue.writeBuffer(slot.instances,0,words,0,required/4)
       } catch (error) {
@@ -4707,21 +4861,35 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         requireAlive()
         if (ended) throw new Error('Hero frame slot already released')
       }
-      const drawn = { calls: 0, triangles: 0 }
+      const drawn = { calls: 0, triangles: 0, solidCalls: 0, carvedCalls: 0 }
       function record(pass: GPURenderPassEncoder, kind: PassKind, glass: boolean, scene?: GPUTextureView, only?: ReadonlySet<HeroSkin>, side = 0) {
         requireFrame()
         if (!draws.length) return
         const format = kind === 'aux' || kind === 'probe' ? VIS_NORMAL_FORMAT : target.format
+        const sceneLight = !!view.lighting, detailOn = !!view.detailAtlas
         // A skin whose panes draw opaque has every range in this pass: with each vertex's chart bound it is one call,
-        // not one a range (#957: ten far street cars made about 300 calls a frame).
-        const whole = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,!!view.lighting,!!view.detailAtlas) : undefined
-        let wholeDrawn = 0
-        if (whole) {
+        // not one a range (#957). Intact/crumpled cars use Early-Z solid (`cullMode: 'back'`, zero discard, #1141).
+        const wholeSolid = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,sceneLight,detailOn,true,'back') : undefined
+        const wholeCarved = !glass && kind !== 'probe' ? mergedPipe(kind,format,mirrored,debug,sceneLight,detailOn,false,'none') : undefined
+        let boundPipe: GPURenderPipeline | null = null
+        let viewBound = false
+        const bindPipe = (p: GPURenderPipeline) => {
+          if (boundPipe !== p) {
+            pass.setPipeline(p)
+            boundPipe = p
+            if (!viewBound) { pass.setBindGroup(0,viewGroup); viewBound = true }
+          }
+        }
+        const wholeSkipped = new Set<Draw>()
+        if (wholeSolid || wholeCarved) {
           for (const draw of draws) {
             if (!draw.opaqueGlass || (only && !only.has(draw.skin))) continue
+            const p = draw.carved ? wholeCarved : wholeSolid
+            if (!p) continue
             const charts = vertexChartsOf(draw.asset)
             if (!charts) continue
-            if (!wholeDrawn++) { pass.setPipeline(whole); pass.setBindGroup(0,viewGroup) }
+            wholeSkipped.add(draw)
+            bindPipe(p)
             pass.setBindGroup(1,draw.opaqueGroup)
             pass.setBindGroup(2,draw.objectGroup,[draw.offset])
             pass.setVertexBuffer(0,draw.asset.vertex)
@@ -4730,33 +4898,54 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             const n = draw.asset.mesh.indices.byteLength / 2
             pass.drawIndexed(n)
             drawn.calls++; drawn.triangles += n / 3
+            if (draw.carved) drawn.carvedCalls++; else drawn.solidCalls++
           }
         }
-        pass.setPipeline(pipe(kind,format,mirrored,false,debug,!!view.lighting,side,!!view.detailAtlas))
-        pass.setBindGroup(0,viewGroup)
+        const solidBackPipe = kind !== 'probe' ? pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'back') : null
+        const solidNonePipe = kind !== 'probe' ? pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'none') : null
+        const solidFrontPipe = kind !== 'probe' && glass && side === 1 ? pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'front') : null
+        let carvedPipe: GPURenderPipeline | null = null
+        const getCarvedPipe = () => carvedPipe ??= pipe(kind,format,mirrored,false,debug,sceneLight,side,detailOn,false,'none')
         for (const draw of draws) {
           if (only && !only.has(draw.skin)) continue
           if (glass && draw.opaqueGlass) continue
-          if (wholeDrawn && draw.opaqueGlass && draw.asset.vertexCharts) continue
+          if (wholeSkipped.has(draw)) continue
           const paneCopy = scene ?? (kind === 'probe' ? paneCopies.get(draw.skin)?.get(side) : undefined)
           if (glass && scene && kind !== 'probe') {
             let copies = paneCopies.get(draw.skin)
             if (!copies) { copies = new Map(); paneCopies.set(draw.skin,copies) }
             copies.set(side,scene)
           }
-          pass.setBindGroup(1,glass ? (paneCopy ? groupFor(draw.asset,paneCopy) : draw.glassGroup) : draw.opaqueGroup)
-          pass.setBindGroup(2,draw.objectGroup,[draw.offset])
-          pass.setVertexBuffer(0,draw.asset.vertex)
-          pass.setIndexBuffer(draw.asset.index,'uint16')
+          const useCarved = kind === 'probe' || draw.carved
+          const bg1 = glass ? (paneCopy ? groupFor(draw.asset,paneCopy) : draw.glassGroup) : draw.opaqueGroup
+          let groupBound = false
           for (const [k,range] of draw.asset.draws.entries()) {
             if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
+            let targetPipe: GPURenderPipeline
+            if (useCarved) {
+              targetPipe = getCarvedPipe()
+            } else if (glass) {
+              targetPipe = side === 1 ? solidFrontPipe! : side === 2 ? solidBackPipe! : solidNonePipe!
+            } else {
+              const needNone = Boolean(range.doubleSided || draw.ejected || (draw.crashActive && range.hasCrashOpenable))
+              targetPipe = needNone ? solidNonePipe! : solidBackPipe!
+            }
+            bindPipe(targetPipe)
+            if (!groupBound) {
+              pass.setBindGroup(1,bg1)
+              pass.setBindGroup(2,draw.objectGroup,[draw.offset])
+              pass.setVertexBuffer(0,draw.asset.vertex)
+              pass.setIndexBuffer(draw.asset.index,'uint16')
+              groupBound = true
+            }
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
             drawn.calls++; drawn.triangles += range.count / 3
+            if (useCarved) drawn.carvedCalls++; else drawn.solidCalls++
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {
-          pass.setPipeline(pipe(kind,format,mirrored,true,debug,!!view.lighting,0,false))
+          bindPipe(pipe(kind,format,mirrored,true,debug,sceneLight,0,false,false,'none'))
           for (const draw of draws) {
             if (!draw.cap) continue
             pass.setBindGroup(1,draw.opaqueGroup)
@@ -4764,6 +4953,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             pass.setVertexBuffer(0,draw.cap)
             pass.draw(draw.cap.size/CAP_VERTEX_BYTES)
             drawn.calls++; drawn.triangles += draw.cap.size / CAP_VERTEX_BYTES / 3
+            drawn.carvedCalls++
           }
         }
       }

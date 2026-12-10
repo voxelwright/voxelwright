@@ -3836,8 +3836,8 @@ export function street(o: {
     if (streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
     const ext = lods(m)
     if (!ext.length) return
-    // On phones warm only one exterior LOD and one paint so boot stays well inside `BUDGET.maxStreetFaces` (#255).
-    const indices = DEVICE === 'phone' ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
+    // Mesh cars never decode 2.5 cm fine voxel LODs; warm only the coarsest sleeping fallback while HMS1 loads (#1141).
+    const indices = (DEVICE === 'phone' || (m.heroMesh && streetMeshOn())) ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
     const paints = m.variants.length > 0 ? (DEVICE === 'phone' ? [0] : [0, ...(m.variants.length > 1 ? [1] : [])]) : [-1]
     for (const i of indices) for (const paint of paints) {
       const key = `${m.id}/${paint}/${i}`
@@ -4225,11 +4225,10 @@ export function street(o: {
         const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
         const medExit = curIdx >= 1 ? medDist + 100 : medDist
         wantIdx = d < fineExit ? lod.length - 1 : d < medExit ? Math.min(lod.length - 1, 1) : 0
-        // On constrained devices, a hero-mesh car already drawn by streetMesh only uses its voxel piece for shadows;
-        // keep it on lod[0] so it never occupies heavyFaceCap slots needed by non-mesh vehicles.
-        if (DEVICE === 'phone' && c.model.heroMesh && streetMeshOn() && c.piece?.meshDrawn) wantIdx = 0
+        // Hero-mesh cars draw via HMS1 (never 2.5 cm fine voxel skins), so keep any sleeping fallback on lod[0] (#1141).
+        if (c.model.heroMesh && streetMeshOn()) wantIdx = 0
         // Prefetch the next finer LOD before crossing the switch distance so exterior resolution upgrades silently.
-        if (wantIdx < lod.length - 1 && !(DEVICE === 'phone' && c.model.heroMesh && streetMeshOn() && c.piece?.meshDrawn)) {
+        if (wantIdx < lod.length - 1 && !(c.model.heroMesh && streetMeshOn())) {
           const prefetchAt = wantIdx === 0 && lod.length > 2 ? medDist + 200 : fineDist + 160
           if (d < prefetchAt) bornOf(c.model, c.paint, lod[wantIdx + 1].i)
         }
@@ -4617,40 +4616,47 @@ export function street(o: {
     c.waking = true
     try {
       const m = c.model
-      const parts = wakeParts(m, o2.inside)
-      // Kick off urgent off-thread face generation immediately without blocking the physics spawn.
-      for (let k = 0; k < parts.length; k++) bornOf(m, c.paint, parts[k].i, true)
       const kinds = c.paint >= 0 ? m.variants[c.paint].body : m.body.palette
       const body = unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], kinds)
-      const outside = new Set(lods(m).map((x) => x.i))
-      const extPartIdx = parts.findIndex(({ i }) => outside.has(i))
-      const syncLooks = parts.length ? parts.map(({ i }) => fineKeptSync.get(`${m.id}/${c.paint}/${i}`)) : []
-      if (KITS_ON) for (const { i } of parts) {
-        const key = `${m.id}/${c.paint}/${i}`
-        kitStats.woke[fineKeptSync.get(key)?.kit ? 'kept' : fineKept.has(key) ? 'owed' : askedAhead.has(key) ? 'dropped' : 'unasked']++
-      }
-      const allSyncReady = parts.length === 0 || syncLooks.every((x) => x !== undefined)
-      const fine = allSyncReady && parts.length
-        ? buildFineParts(m, c.paint, parts, syncLooks as FineCells[], outside)
-        : undefined
-      const outsideSync = extPartIdx >= 0 ? syncLooks[extPartIdx]?.cells : undefined
       const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
       const paintOpt = c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined
       let hero: VehicleHero | undefined
-      try { hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, paintOpt, outsideSync) }
-      catch (error) { console.warn(`${m.id}: ${String(error)}`) }
-      const finePending: Promise<Fine[]> | undefined = !allSyncReady && parts.length
-        ? Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i))).then((looks) => {
-            if (c.evicted) return []
-            const outCells = extPartIdx >= 0 ? looks[extPartIdx]?.cells : undefined
-            if (hero && !outsideSync && outCells && !(hero.livery && hero.liveryOn)) {
-              const fin = heroPaintFinish(paintOpt, outCells)
-              if (fin.tint) hero.tint = fin.tint
-              if (fin.paintMaterialId !== undefined) hero.paintMaterialId = fin.paintMaterialId
-            }
-            return buildFineParts(m, c.paint, parts, looks, outside)
-          })
-        : undefined
+      let fine: Fine[] | undefined
+      let finePending: Promise<Fine[]> | undefined
+      if (m.heroMesh) {
+        // Mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode/bake (#1141).
+        try {
+          hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, paintOpt, body)
+          const primaryMeta = wakeParts(m, false)[0]?.l
+          if (hero && primaryMeta) {
+            hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+          }
+        } catch (error) { console.warn(`${m.id}: ${String(error)}`) }
+      }
+      if (!hero) {
+        const parts = wakeParts(m, o2.inside)
+        // Kick off urgent off-thread face generation immediately without blocking the physics spawn.
+        for (let k = 0; k < parts.length; k++) bornOf(m, c.paint, parts[k].i, true)
+        const outside = new Set(lods(m).map((x) => x.i))
+        const extPartIdx = parts.findIndex(({ i }) => outside.has(i))
+        const syncLooks = parts.length ? parts.map(({ i }) => fineKeptSync.get(`${m.id}/${c.paint}/${i}`)) : []
+        if (KITS_ON) for (const { i } of parts) {
+          const key = `${m.id}/${c.paint}/${i}`
+          kitStats.woke[fineKeptSync.get(key)?.kit ? 'kept' : fineKept.has(key) ? 'owed' : askedAhead.has(key) ? 'dropped' : 'unasked']++
+        }
+        const allSyncReady = parts.length === 0 || syncLooks.every((x) => x !== undefined)
+        fine = allSyncReady && parts.length
+          ? buildFineParts(m, c.paint, parts, syncLooks as FineCells[], outside)
+          : undefined
+        const outsideSync = extPartIdx >= 0 ? syncLooks[extPartIdx]?.cells : undefined
+        finePending = !allSyncReady && parts.length
+          ? Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i))).then((looks) => {
+              if (c.evicted) return []
+              return buildFineParts(m, c.paint, parts, looks, outside)
+            })
+          : undefined
+        void outsideSync
+      }
       const isParked = c.kind === 'parked' && !c.toDrive
       const thing = await o.alive.spawn({
         hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
@@ -4819,7 +4825,7 @@ export function street(o: {
     const at = kitsEye ? [eye[0] + (eye[0] - kitsEye[0]) * lead, eye[1], eye[2] + (eye[2] - kitsEye[2]) * lead] : eye
     kitsEye = [eye[0], eye[1], eye[2]]
     kitsLookedAt = now
-    const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor)
+    const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor && !c.model.heroMesh)
     const keyOf = (m: Model, paint: number, i: number) => `${m.id}/${paint}/${i}`
     const partsOf = (c: Car) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i))
     // First the looks the city sends into a chase on demand (its police liveries): those cars are put on the road and
@@ -4827,6 +4833,7 @@ export function street(o: {
     // that arrived late). Then the nearest cars'.
     const sent: string[] = []
     for (const m of ready.values()) {
+      if (m.heroMesh) continue
       const livery = m.motor ? policeLiveryName(m) : null, paint = livery ? m.variants.findIndex((v) => v.name === livery) : -1
       if (paint >= 0) for (const { i } of wakeParts(m, false)) sent.push(keyOf(m, paint, i))
     }
@@ -4850,9 +4857,15 @@ export function street(o: {
       return
     }
   }
-  /** Sleeping cars of a mesh model drawn as their hero mesh (street-mesh.ts, #584). */
+  /** Sleeping cars of a mesh model drawn as their hero mesh (street-mesh.ts, #584, #1141 coarse-only). */
   const streetMesh = o.heroRenderer ? createStreetMesh({ renderer: o.heroRenderer, cars: o.cars,
-    primary: (m) => wakeParts(m as Model, false)[0]?.i, cells: (m, paint, i) => fineCells(m as Model, paint, i) }) : undefined
+    primary: (m) => wakeParts(m as Model, false)[0]?.i,
+    cells: (m, paint, i) => fineCells(m as Model, paint, i),
+    body: (m, paint) => {
+      const full = m as Model
+      const kinds = paint >= 0 ? full.variants[paint].body : full.body.palette
+      return unrun(full.body.runs, full.size[0] * full.size[1] * full.size[2], kinds)
+    } }) : undefined
   /** Lets a living car go back to being drawn where it stands, if it was never moved and nobody is near it. */
   const sleep = (c: Car) => {
     if (!c.thing) return

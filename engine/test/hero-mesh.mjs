@@ -1413,7 +1413,7 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 784 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig and carved dirty AABB')
+  assert.equal(HERO_INSTANCE_BYTES, 832 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize and coarse occupancy transform')
   // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
   assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
   assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
@@ -1424,12 +1424,21 @@ test('the hero shader moves rigid parts, the hood and the seams with one functio
   assert.match(src, /let t = clamp\(\(along - hood\.x\) \/ span, 0\.0, 1\.0\);/)
   assert.match(src, /let lift = t \* mix\(hood\.z, hood\.w, s\);/)
   // An opened front panel's inner face draws as dark primed steel instead of letting the eye through the car.
-  assert.match(src, /&& !crashOpened\(in\)\) \{ return false; \}/)
+  assert.match(src, /&& !crashOpened\(in\)\) \{ return 0u; \}/)
   assert.match(src, /let matteBack = !front && \(\(obj\.sizeMode\.w & 4u\) != 0u \|\| m\.charAmt > 0\.5 \|\| openedBack\);/)
-  // Damaged hero cars skip 27-tap supportedCell outside the carved dirty AABB and fast-path strict interior cells (#957).
+  // Option A-Lean (#1141): 27-297 tap supportedCell and 3D baseline texture are deleted; Early-Z solid entry points have zero discard.
   assert.match(src, /liveDirtyLo: vec4f, liveDirtyHi: vec4f/)
   assert.match(src, /obj\.liveDirtyLo\.w > 0\.5 && \(any\(in\.rest < obj\.liveDirtyLo\.xyz\) \|\| any\(in\.rest > obj\.liveDirtyHi\.xyz\)\)/)
-  assert.match(src, /if \(all\(origin >= vec3i\(0\)\) && all\(origin < size\) && all\(p > vec3f\(origin\)\) && textureLoad\(baseline, origin, 0\)\.r != 0u\)/)
+  assert.doesNotMatch(src, /fn supportedCell\(/)
+  assert.doesNotMatch(src, /var baseline: texture_3d<u32>/)
+  for (const fn of ['colourSolid', 'colourVelSolid', 'auxSolid']) {
+    const idx = src.indexOf(`@fragment fn ${fn}(`)
+    assert.ok(idx >= 0, `missing Early-Z solid entry point ${fn}`)
+    const nextFrag = src.indexOf('@fragment fn ', idx + 12)
+    const body = nextFrag > idx ? src.slice(idx, nextFrag) : src.slice(idx, idx + 400)
+    assert.doesNotMatch(body, /\bdiscard\b/, `${fn} must contain zero discard for Early-Z`)
+    assert.doesNotMatch(body, /occStatus|textureLoad\(occupancy/, `${fn} must never sample occupancy`)
+  }
 })
 
 test('each car\'s lamp signature packs into parts.y with zero as the old look, and the shader reads every style (#584)', async () => {
@@ -1468,9 +1477,9 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.equal(ENGINE_FIRE, 0.78)
   const living = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
   // The blow's heat deposit (the only one outside a fire) waits for the engine to burn.
-  const deposit = living.indexOf('w.piece.hero.skin.heat.deposit(at')
+  const deposit = living.indexOf('w.piece.hero.skin.heat.owe(at')
   const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)
-  assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
+  assert.ok(gate > 0 && deposit > gate && deposit - gate < 400, 'the blow deposit sits under its gate')
   assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const overlays = readFileSync(new URL('../page/main/frame-overlays.ts', import.meta.url), 'utf8')
   assert.match(overlays, /if \(!indoors && !off\.has\('puffs'\) && \(falling\?\.debugView \?\? 'beauty'\) === 'beauty'\) smoke\.draw\(/)
@@ -1799,7 +1808,8 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
     assert.equal(loadCalls, loadsBeforeRepair, 'repairLook fast-paths already-loaded orig.hero without re-fetching')
     assert.equal(forkCalls, forksBeforeRepair + 2, 'repairLook synchronously forks fresh exterior + cockpit skins')
     assert.equal(alive.heroStatus(thing).status, 'ready')
-    assert.ok(refits.length >= 2 && refits.at(-1) === extCells, 'repairLook restores original exterior cells')
+    assert.equal(refits.length, 0, 'coarse mesh car never runs 2.5 cm voxel refitLook on damage or repair (#1141)')
+    assert.equal(heroPiece.hero.live, undefined, 'repairLook clears carved coarse occupancy')
     assert.equal(heroPiece.hero.partMask, undefined, 'repairLook clears heroPartMask on the primary hero binding')
     assert.equal(heroPiece.hero.planes?.length ?? 0, 0, 'repairLook clears heroPlanes on the primary hero binding')
     alive.forget()
@@ -1899,15 +1909,13 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     assert.ok(precompiledLabels.some((l) => l.includes('/false/true/beauty/true/0/false')), 'warmReady precompiles cap=true')
 
     const baselineTextures = texCreated.filter((t) => t.label === 'hero-r8uint' && t.size[0] === 4)
-    assert.equal(baselineTextures.length, 1, 'shared baseline creates exactly 1 hero-r8uint 3D texture across exterior, sub-mesh, and lod1')
-    assert.equal(heroBaselineTextureCount(mockDevice), 1)
+    assert.equal(baselineTextures.length, 0, 'coarse-core mesh cars allocate zero GPU 3D baseline textures (#1141)')
+    assert.equal(heroBaselineTextureCount(mockDevice), 0)
+    assert.equal(extSkin.bytes.baseline, 0, 'archetype baseline GPU bytes must be 0')
     extSkin.release()
-    assert.equal(heroBaselineTextureCount(mockDevice), 1, 'shared hero-r8uint survives until all skins release')
-    assert.equal(baselineTextures[0].destroyed, false)
     subSkin.release()
     lod1Skin.release()
-    assert.equal(heroBaselineTextureCount(mockDevice), 0, 'last skin release frees shared hero-r8uint texture')
-    assert.equal(baselineTextures[0].destroyed, true)
+    assert.equal(heroBaselineTextureCount(mockDevice), 0)
 
     // Crash-field rebuild budget (1 car/frame, prioritizing nearest to view.eye) + texture reuse on matching dims.
     const skinNear = await renderer.loadSkin('near', 1, { descriptor: { version: 1, url: '/a.hms', sha256: shaA, byteLength: hmsA.byteLength }, baseline })
@@ -2303,5 +2311,130 @@ test('decodeSurfaceMask downscales 2048x2048 masks during createImageBitmap on p
     setHeroSurfaceMaskTier(prevTier > 0 && prevTier <= PHONE_SURFACE_MASK_SIDE)
     globalThis.createImageBitmap = prevCreateBitmap
     globalThis.OffscreenCanvas = prevOffscreen
+  }
+})
+
+test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, coarse 10 cm heatGrid/occupancy, and non-planar crater rim tagging', async () => {
+  const prevG = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+    GPUColorWrite: globalThis.GPUColorWrite,
+  }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 1, VERTEX: 2, INDEX: 4, COPY_DST: 8, STORAGE: 16 }
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
+  globalThis.GPUColorWrite = { ALL: 15 }
+  try {
+    const { packHeroMesh } = await import('../sf/hero-mesh.mjs')
+    const { createHash } = await import('node:crypto')
+    const { HeroHeat } = await import('../page/hero-mesh.ts')
+    const atlas = new Uint8Array(128 * 128 * 4).fill(128)
+    const packed = packHeroMesh({
+      vertices: Float32Array.of(
+        4, 4, 4, 0, 0, -1, 0, 0,
+        24, 4, 4, 0, 0, -1, 1, 0,
+        24, 16, 4, 0, 0, -1, 1, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const buf = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength)
+    const sha = createHash('sha256').update(new Uint8Array(buf)).digest('hex')
+    const pipelines = []
+    const texWrites = []
+    const texCreated = []
+    const mockDevice = {
+      limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+      lost: new Promise(() => {}),
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: (d) => d,
+      createPipelineLayout: (d) => d,
+      createSampler: () => ({}),
+      createBuffer: (d) => ({ size: d.size, label: d.label, destroy() {} }),
+      createTexture: (d) => {
+        const t = { label: d.label, size: d.size, format: d.format, createView: () => ({ tex: t }), destroy() {} }
+        texCreated.push(t)
+        return t
+      },
+      createBindGroup: (d) => d,
+      createRenderPipeline: (d) => {
+        const p = { label: d.label, fragEntry: d.fragment?.entryPoint, cullMode: d.primitive?.cullMode }
+        pipelines.push(p)
+        return p
+      },
+      createRenderPipelineAsync: async (d) => mockDevice.createRenderPipeline(d),
+      queue: {
+        writeBuffer() {},
+        writeTexture(dst, data) {
+          texWrites.push({ label: dst.texture.label, size: dst.texture.size, bytes: Uint8Array.from(data) })
+        },
+        onSubmittedWorkDone: async () => {},
+      },
+    }
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => buf }), 'rgba16float')
+    // Coarse 10 cm body (49x15x20 = 14,700 cells) backing a 196x60x80 HMS1 rest grid (per = 4).
+    const coarseSize = [49, 15, 20]
+    const restSize = [196, 60, 80]
+    const coarseKinds = new Uint16Array(49 * 15 * 20).fill(12)
+    const skin = await renderer.loadSkin('coarse-car', 1, {
+      descriptor: { version: 1, url: '/coarse.hms', sha256: sha, byteLength: buf.byteLength },
+      baseline: { size: coarseSize, kinds: coarseKinds, restSize, per: 4, origin: [0, 0, 0] },
+    })
+    assert.equal(skin.bytes.baseline, 0, 'zero GPU 3D baseline bytes allocated')
+    assert.deepEqual(skin.heat.size, [49, 15, 20], 'lineage HeroHeat shrinks to coarse 10 cm resolution (64x smaller)')
+    assert.equal(skin.heat.scale, 4)
+    skin.heat.deposit([98, 30, 40], 12, 2, 1)
+    assert.ok(skin.heat.at([98, 30, 40]) > 0.5, 'coarse HeroHeat accepts rest-space coordinates')
+    assert.ok(skin.heat instanceof HeroHeat)
+
+    const usedPipes = []
+    const pass = {
+      setPipeline(p) { usedPipes.push(p) },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      draw() {},
+    }
+    const dummy = {}
+    const view = {
+      vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [0.2, 0.2, 0.2, 1], tubeAnchor: [0, 0, 0], tubeLights: dummy, knobs: dummy,
+    }
+    const target = { width: 64, height: 64, format: 'rgba16float' }
+    const temporal = { ndcJitter: [0, 0], writeVelocity: true, main: true }
+    const worldMat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+    // 1. Intact car draws strictly through Early-Z solid pipeline with zero discard and hardware backface culling.
+    const intactFrame = renderer.prepare(view, target, temporal, [{ skin, worldMat }])
+    intactFrame.recordOpaque(pass)
+    assert.ok(intactFrame.drawn.solidCalls > 0 && intactFrame.drawn.carvedCalls === 0, 'intact car uses Early-Z solid pipeline')
+    assert.equal(usedPipes.at(-1)?.fragEntry, 'colourVelSolid')
+    assert.equal(usedPipes.at(-1)?.cullMode, 'back')
+    intactFrame.discard()
+
+    // 2. Actively carved car switches to carved pipeline and tags non-planar crater rim cells as 2u.
+    const carvedCoarse = coarseKinds.slice()
+    carvedCoarse[(7 * 20 + 10) * 49 + 24] = 0 // single 10 cm crater cell in middle of body
+    const carvedFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+    }])
+    carvedFrame.recordOpaque(pass)
+    assert.ok(carvedFrame.drawn.carvedCalls > 0 && carvedFrame.drawn.solidCalls === 0, 'carved car routes to carved pipeline')
+    assert.equal(usedPipes.at(-1)?.fragEntry, 'colourVel')
+    const occWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
+    assert.ok(occWrite, 'coarse occupancy uploaded on demand')
+    assert.deepEqual(occWrite.size, coarseSize, 'live occupancy texture stays at coarse 10 cm resolution')
+    assert.ok(occWrite.bytes.includes(2), 'live cells bordering non-planar carved hole carry crater rim value 2u')
+    carvedFrame.discard()
+
+    renderer.destroy()
+  } finally {
+    Object.assign(globalThis, prevG)
   }
 })

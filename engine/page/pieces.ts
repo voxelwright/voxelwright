@@ -2172,6 +2172,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
   const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now(), budget?: { remaining: number }): Faces => {
+    // Mesh-owned pieces carry zero voxel faces and never build or sort voxel `bent` buffers (#1141).
+    if (piece.meshDrawn || piece.born.faces.length === 0) {
+      if (piece.bent) releaseBent(piece)
+      return piece
+    }
     const state = piece.deform
     if (!state?.dentCount && !piece.hero) {
       if (piece.bent) releaseBent(piece)

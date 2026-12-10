@@ -194,6 +194,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     wake,
     piece: (id) => moving.get(id),
     look: (kinds, size, opts) => {
+      if (opts?.meshOnly) {
+        const piece = falling.add({
+          id: 0, cells: 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [0, 0, 0],
+          faces: new Uint32Array(0),
+        })
+        piece.meshDrawn = true
+        return piece
+      }
       const key = size.join()
       let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map())
       let born = by.get(key)
