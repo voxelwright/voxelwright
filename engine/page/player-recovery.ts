@@ -99,21 +99,103 @@ for (let z = -LANDING_REACH; z <= LANDING_REACH; z += LANDING_STEP) {
   }
 }
 
-export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number): Landing | null {
+/**
+ * The nearest landing to `from` inside the search disc. With `accept`, the nearest landing it approves wins, and the
+ * nearest valid one is the fallback, so a place with no approved landing still gets someone.
+ */
+export function findLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0, level?: number, accept?: (land: Landing) => boolean): Landing | null {
   const cx = Math.round(center.x), cz = Math.round(center.z)
   const points = offsets.map((o) => {
     const x = cx + o.x, z = cz + o.z
     return { x, z, distance: (x - from.x) ** 2 + (z - from.z) ** 2 }
   }).sort((a, b) => a.distance - b.distance)
-  let closestLevel: Landing | null = null
+  let closestLevel: Landing | null = null, unapproved: Landing | null = null
   for (const p of points) {
     if (p.distance < minDistance ** 2) continue
     const land = landingAt(g, p.x, p.z, body, bay, level)
     if (!land) continue
-    if (level === undefined || Math.abs(land.y - level) <= body.rise) return land
+    if (level === undefined || Math.abs(land.y - level) <= body.rise) {
+      if (!accept || accept(land)) return land
+      unapproved ??= land
+      continue
+    }
     if (!closestLevel || Math.abs(land.y - level) < Math.abs(closestLevel.y - level)) closestLevel = land
   }
-  return closestLevel
+  return unapproved ?? closestLevel
+}
+
+/** A person or a car arriving somewhere should see this much open ground ahead: 8 m, a short block's width. */
+export const CLEAR_AHEAD = 80
+const HEADINGS = 16
+/** Picking a heading looks this many times further than the clear distance a landing needs. */
+const SCORE_REACH = 4
+/** One cell, so a wall or a drop a single cell thick cannot fall between two samples. */
+const RAY_STEP = 1
+/** Rays across the body are this far apart, in cells. An obstacle under 20 cm wide can pass between two. */
+const LATERAL_STEP = 2
+
+/**
+ * How far, in cells and up to `limit`, a body at `land` can go along `yaw` before something stops it: a wall,
+ * a step taller than `rise`, water, a drop, or ground that has not loaded. Yaw follows the camera: 0 faces -z.
+ * Rays every two cells across the body, out to its edge (a car's half-width is under 1.2 m whatever its footprint radius), so a gap narrower than the body does not count as open.
+ */
+export function clearAhead(g: RecoveryGround, land: Landing, yaw: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
+  const dx = Math.sin(yaw), dz = -Math.cos(yaw)
+  const side = Math.min(body.radius, 12)
+  // A ray every two cells across the body, so a post between the middle and the edge is seen too.
+  const laterals = [0]
+  for (let l = LATERAL_STEP; l < side + LATERAL_STEP; l += LATERAL_STEP) laterals.push(-Math.min(l, side), Math.min(l, side))
+  // Every cell of the body's height above what it may step over, up to a person's head, so a slab between two probes cannot slip through.
+  const top = Math.min(body.height, 20) - 1
+  let nearest = limit
+  for (const lateral of laterals) {
+    let previous = land.y
+    for (let d = RAY_STEP; d <= nearest; d += RAY_STEP) {
+      const x = Math.round(land.x + dx * d - dz * lateral), z = Math.round(land.z + dz * d + dx * lateral)
+      const f = g.loaded(x, z, 0) ? g.feet(x, z) : NaN
+      let wall = false
+      if (Number.isFinite(f)) for (let h = body.rise + 1; h <= top && !wall; h++) wall = g.kind(x, f + h, z) !== 0
+      const under = Number.isFinite(f) ? g.kind(x, f - 1, z) : 0
+      if (!Number.isFinite(f) || wall || Math.abs(f - previous) > body.rise || !under || (under & 15) === 5 || (bay && f < 1)) {
+        nearest = d - RAY_STEP
+        break
+      }
+      previous = f
+    }
+  }
+  return nearest
+}
+
+/** The sixteen headings, a fixed grid from yaw 0 so landing selection and arrival judge the same ones. */
+const HEADING_GRID = Array.from({ length: HEADINGS }, (_, i) => (i / HEADINGS) * Math.PI * 2)
+/** The angle between two headings, 0 to pi. */
+const turnBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
+
+/** Some heading from `land` has `limit` cells of open ground. A landing in a closed alley has none, and a better one may be a few steps away. */
+export function opensOnto(g: RecoveryGround, land: Landing, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): boolean {
+  return HEADING_GRID.some((yaw) => clearAhead(g, land, yaw, body, bay, limit) >= limit)
+}
+
+/** The nearest landing that opens onto clear ground, or the nearest landing at all where none does. Not for decks or tunnels, whose floor the street-level ground query cannot judge. */
+export function findOpenLanding(g: RecoveryGround, center: Column, from: Column, body: Footprint, bay: boolean, minDistance = 0): Landing | null {
+  return findLanding(g, center, from, body, bay, minDistance, undefined, (land) => opensOnto(g, land, body, bay))
+}
+
+/**
+ * The heading to arrive with. A move that arrives already facing open ground keeps `prefer`; otherwise the
+ * grid heading with the most open ground wins, the one nearest `prefer` on a tie. These are the headings `opensOnto` judges, so a landing it approved has one. Facing the wall of the alley a hospital
+ * opens onto, or the Bay a car just left, is never the answer when another way is clear.
+ */
+export function openHeading(g: RecoveryGround, land: Landing, prefer: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
+  if (clearAhead(g, land, prefer, body, bay, limit) >= limit) return prefer
+  let best = prefer, reach = -1, nearest = Infinity
+  // Score further out than the limit, so of two headings that are both clear for 8 m the one that runs on wins. A bank
+  // that is open for 8 m along the water's edge and then stops at the water loses to the street that keeps going.
+  for (const yaw of HEADING_GRID) {
+    const r = clearAhead(g, land, yaw, body, bay, limit * SCORE_REACH), turn = turnBetween(yaw, prefer)
+    if (r > reach || (r === reach && turn < nearest)) { best = yaw; reach = r; nearest = turn }
+  }
+  return best
 }
 
 /** A jam takes sustained attempts to move, or sustained overlap with solid geometry. Time is in sim seconds. */

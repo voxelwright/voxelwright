@@ -156,6 +156,7 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
 - **Flipped car:** Flip controls work reliably and show the HUD prompt on how to flip.
 - **Stuck in geometry / models:** Automatic stuck detection shows a key prompt to recover; Pause/Menu also has an **"Unstuck"** button that moves the player (and current car if inside one) to the nearest flat ground.
 - **Arrested / busted by police:** Respawn at the nearest Police Department (PD).
+- **Arrival heading (#1219):** Every recovery (hospital, PD, shore, Unstuck) arrives facing open ground — at least 8 m of clear street ahead, never a wall — and a car pulled from the Bay faces away from the water. Gated by `engine/test/sf-recovery.mjs`.
 
 ### Scope Pruning
 - Hide or disable half-finished prototypes, dev-only controls, and cut modes (street races, multiplayer) in public production builds.
