@@ -16,6 +16,7 @@
 import type { Piece } from './pieces.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
+import type { DynamicShadows } from './dynamic-shadows.ts'
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
@@ -340,6 +341,8 @@ export interface HuskStreetStats {
   draws: number
   solidDraws: number
   carvedDraws: number
+  shadowCasters?: number
+  shadowDraws?: number
   pipelines: number
   triangles: number
   velocity: boolean
@@ -363,6 +366,10 @@ export interface HuskStreetPass {
   collect(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
   /** Multi-model collect: fetches each loaded model's cars via `carsOf`, filters damaged cars, plans global LODs, and hides intact voxel looks. */
   collectAll(carsOf: (name: string, out: HuskCarPose[]) => readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
+  /** Queues LOD2/L3 poly-mesh directional shadow casters for all meshed cars in Cascade 0 / Cascade 1 (#1141). */
+  castShadows?(shadows: DynamicShadows): boolean
+  /** Records depth-only instanced LOD2/L3 mesh shadows into the active cascade pass (#1141). */
+  recordShadow?(pass: GPURenderPassEncoder, cascade: 0 | 1): void
   stats(): HuskStreetStats
   /** Lamp centres for `name` (backwards-compatible single-model accessor). */
   readonly lampAt: VehicleLampAt | null

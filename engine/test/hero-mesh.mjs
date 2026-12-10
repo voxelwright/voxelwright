@@ -2487,6 +2487,19 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     glassSkin.release()
     glassRenderer.destroy()
     renderer.destroy()
+
+    // 5. Beauty and shadow passes share one single owner for crash-field & rig vertex deformation (#1141).
+    const { HERO_CRASH_MOVE_WGSL, HERO_SHADER, HERO_SHADOW_WGSL } = await import('../page/hero-mesh.ts')
+    assert.ok(HERO_CRASH_MOVE_WGSL.includes('fn crashMove(') && HERO_CRASH_MOVE_WGSL.includes('fn rigGroup('),
+      'HERO_CRASH_MOVE_WGSL owns crashMove and rigGroup')
+    assert.ok(HERO_SHADER.includes(HERO_CRASH_MOVE_WGSL),
+      'HERO_SHADER includes HERO_CRASH_MOVE_WGSL verbatim')
+    assert.ok(HERO_SHADOW_WGSL.includes(HERO_CRASH_MOVE_WGSL),
+      'HERO_SHADOW_WGSL includes HERO_CRASH_MOVE_WGSL verbatim')
+    assert.equal(HERO_SHADOW_WGSL.split('fn crashMove(').length - 1, 1,
+      'HERO_SHADOW_WGSL defines crashMove exactly once via shared HERO_CRASH_MOVE_WGSL')
+    assert.equal(HERO_SHADOW_WGSL.includes('shadowCrashPos'), false,
+      'HERO_SHADOW_WGSL keeps zero duplicate shadowCrashPos copy')
   } finally {
     Object.assign(globalThis, prevG)
   }
