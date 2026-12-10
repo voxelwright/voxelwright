@@ -1533,7 +1533,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         // Style C (#1051): fog keeps to a low bank over the water instead of filling the whole view (`fogLowLying`).
         const skyC = getSkyControls()
         const fogLow = skyC.fogLowLying * fogBank(fogLvl)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.96 * fogLow) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
         const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
         // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
         // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
@@ -1577,9 +1577,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         // Style C dawn bank (C-03, #1160): a low sun lights the bank cream, not the cool grey of a midday fog. 0 with the switch off and at night.
         const bankWarm = fogBankWarmAmount(skyC, march.sun.s[1], fogLvl, fogDayBlend)
         if (bankWarm > 0) {
-          fSunColScratch[0] *= 1 + 0.12 * bankWarm; fSunColScratch[1] *= 1 - 0.10 * bankWarm; fSunColScratch[2] *= 1 - 0.45 * bankWarm
-          fAmbSkyScratch[0] *= 1 + 0.10 * bankWarm; fAmbSkyScratch[1] *= 1 - 0.02 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.28 * bankWarm
-          fAmbGndScratch[0] *= 1 + 0.10 * bankWarm; fAmbGndScratch[1] *= 1 - 0.02 * bankWarm; fAmbGndScratch[2] *= 1 - 0.28 * bankWarm
+          fSunColScratch[0] *= 1 + 0.30 * bankWarm; fSunColScratch[1] *= 1 - 0.02 * bankWarm; fSunColScratch[2] *= 1 - 0.56 * bankWarm
+          fAmbSkyScratch[0] *= 1 + 0.24 * bankWarm; fAmbSkyScratch[1] *= 1 + 0.01 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.44 * bankWarm
+          fAmbGndScratch[0] *= 1 + 0.24 * bankWarm; fAmbGndScratch[1] *= 1 + 0.01 * bankWarm; fAmbGndScratch[2] *= 1 - 0.44 * bankWarm
+          fAlbedoScratch[0] = Math.min(1, fAlbedoScratch[0] + 0.06 * bankWarm)
+          fAlbedoScratch[2] = Math.max(0.5, fAlbedoScratch[2] - 0.08 * bankWarm)
         }
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every

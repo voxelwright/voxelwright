@@ -128,6 +128,63 @@ export function judgeFogBank({ p90, fogShare, openShare, fogRedOverBlue }) {
 }
 
 /**
+ * Dawn sky cloud cover above the fog bank (C-03, #1160): a clear sunrise sky varies smoothly horizontally across each row
+ * (even with a warm sunrise glow off to one side), whereas clouds introduce local luma and R-B bumps around a row's quadratic
+ * trend. Share of sampled upper-sky pixels deviating by > 8 in luma or R-B from their row's quadratic fit:
+ *
+ *   sky above the bank                                        cloud share   rms luma   rms R-B
+ *   C-03 plate 0.56-0.98 x 0.01-0.16 + 0.28-0.44 x 0.01-0.16     0.078        3.58       3.86
+ *   fog-dawn anchor 0.02-0.98 x 0.02-0.30
+ *     main 4eb02e8b5 (Ultra, GI on)                              0.876       12.20      33.00
+ *
+ * Bound: cloudShare <= 0.30 (well below overcast 0.87, clear margin above C-03's 0.08) and skyMean >= 24 (not a dark frame).
+ */
+export const FOG_SKY_RECTS = Object.freeze([[0.02, 0.02, 0.98, 0.30]])
+export const C03_SKY_RECTS = Object.freeze([[0.56, 0.01, 0.98, 0.16], [0.28, 0.01, 0.44, 0.16]])
+export const FOG_CLOUD_SHARE_MAX = 0.30
+export function fogSkyCloudCover(pngBuf, rects = FOG_SKY_RECTS) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h)
+  let disturbed = 0, total = 0, meanSum = 0
+  const quadResid = (xs, ys) => {
+    const n = xs.length
+    let s1 = 0, s2 = 0, s3 = 0, s4 = 0, y0 = 0, y1 = 0, y2 = 0
+    for (let i = 0; i < n; i++) {
+      const t = xs[i], t2 = t * t, v = ys[i]
+      s1 += t; s2 += t2; s3 += t2 * t; s4 += t2 * t2; y0 += v; y1 += t * v; y2 += t2 * v
+    }
+    const A = [[n, s1, s2, y0], [s1, s2, s3, y1], [s2, s3, s4, y2]]
+    for (let c = 0; c < 3; c++) {
+      const piv = A[c][c]
+      for (let j = c; j < 4; j++) A[c][j] /= piv
+      for (let r = 0; r < 3; r++) if (r !== c) { const f = A[r][c]; for (let j = c; j < 4; j++) A[r][j] -= f * A[c][j] }
+    }
+    const c0 = A[0][3], c1 = A[1][3], c2 = A[2][3]
+    return ys.map((v, i) => v - (c0 + c1 * xs[i] + c2 * xs[i] * xs[i]))
+  }
+  for (const r of rects) {
+    const x0 = Math.floor(r[0] * w), y0 = Math.floor(r[1] * h), x1 = Math.floor(r[2] * w), y1 = Math.floor(r[3] * h)
+    const sy = Math.max(1, Math.floor((y1 - y0) / 48)), sx = Math.max(1, Math.floor((x1 - x0) / 120))
+    for (let y = y0; y < y1; y += sy) {
+      const ls = [], rbs = []
+      for (let x = x0; x < x1; x += sx) {
+        const i = (y * w + x) * ch, red = data[i], grn = data[i + 1], blu = data[i + 2]
+        const l = 0.2126 * red + 0.7152 * grn + 0.0722 * blu
+        ls.push(l); rbs.push(red - blu); meanSum += l
+      }
+      if (ls.length < 6) continue
+      const ts = ls.map((_, k) => k / (ls.length - 1))
+      const rl = quadResid(ts, ls), rc = quadResid(ts, rbs)
+      for (let k = 0; k < ls.length; k++) { total++; if (Math.abs(rl[k]) > 8 || Math.abs(rc[k]) > 8) disturbed++ }
+    }
+  }
+  return { cloudShare: total ? disturbed / total : 1, skyMean: total ? meanSum / total : 0 }
+}
+export function judgeFogSkyClouds({ cloudShare, skyMean = 255 }) {
+  if (!(skyMean >= GOLDEN_MEASURABLE_MEAN) || !Number.isFinite(cloudShare)) return [`dawn upper sky not measurable (mean ${Number(skyMean).toFixed(1)} < ${GOLDEN_MEASURABLE_MEAN}): a black or failed capture`]
+  return cloudShare <= FOG_CLOUD_SHARE_MAX ? [] : [`dawn sky cloud share ${cloudShare.toFixed(3)} > ${FOG_CLOUD_SHARE_MAX} (too cloudy above the bank; C-03 0.078)`]
+}
+
+/**
  * Fog dawn mint stripe (C-03, #1051 follow-up), bound about ten times the plate's share: bright (max channel >= 200), saturated (>= 0.1), green-dominant pixels (hue 110-170,
  * G over R and B by 12) in the horizon rows (y 0.40..0.60). C-03's plate holds 0.001; p2a2f's frames held 0.107-0.110 (a mint band above the far shore).
  */
@@ -210,6 +267,9 @@ if (has('self-check')) {
   if (judgeFogBank({ p90: 208, fogShare: 0.329, openShare: 0.312, fogRedOverBlue: 1.164 }).length) bad.push('the C-03 plate\'s fog bank should pass')
   if (judgeFogBank({ p90: 217, fogShare: 0.671, openShare: 0.027, fogRedOverBlue: 0.907 }).length === 0) bad.push('main\'s fog sheet should fail')
   if (judgeFogBank({ p90: 120, fogShare: 0.3, openShare: 0.3, fogRedOverBlue: 1.1 }).length === 0) bad.push('a bay with no fog should fail')
+  if (judgeFogSkyClouds({ cloudShare: 0.078, skyMean: 180 }).length) bad.push('the C-03 plate\'s clear dawn sky should pass')
+  if (judgeFogSkyClouds({ cloudShare: 0.876, skyMean: 180 }).length === 0) bad.push('main\'s cloudy dawn sky should fail')
+  if (judgeFogSkyClouds({ cloudShare: 0, skyMean: 0 }).length === 0) bad.push('a black dawn sky should fail')
   if (judgeFogDawn(0.107).length === 0) bad.push('p2a2f\'s mint stripe (0.107) should fail')
   if (judgeFogDawn(0.0011).length) bad.push('the C-03 plate (0.001) should pass')
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
@@ -224,9 +284,9 @@ if (png && has('golden')) {
   process.exit(fails.length ? 1 : 0)
 }
 if (png && has('fog')) {
-  const buf = readFileSync(png), m = has('plate') ? 0 : mintStripeShare(buf), b = fogBankMeasure(buf, has('plate') ? C03_WATER_RECTS : FOG_WATER_RECTS)
-  const fails = [...judgeFogDawn(m), ...judgeFogBank(b)]
-  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: mint share ${m.toFixed(4)}, water band p90 ${b.p90.toFixed(0)}, fog ${b.fogShare.toFixed(3)}, open ${b.openShare.toFixed(3)}, fog R/B ${b.fogRedOverBlue.toFixed(3)}`)
+  const buf = readFileSync(png), m = has('plate') ? 0 : mintStripeShare(buf), b = fogBankMeasure(buf, has('plate') ? C03_WATER_RECTS : FOG_WATER_RECTS), c = fogSkyCloudCover(buf, has('plate') ? C03_SKY_RECTS : FOG_SKY_RECTS)
+  const fails = [...judgeFogDawn(m), ...judgeFogBank(b), ...judgeFogSkyClouds(c)]
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: mint share ${m.toFixed(4)}, water band p90 ${b.p90.toFixed(0)}, fog ${b.fogShare.toFixed(3)}, open ${b.openShare.toFixed(3)}, fog R/B ${b.fogRedOverBlue.toFixed(3)}, sky clouds ${c.cloudShare.toFixed(3)}`)
   for (const f of fails) console.log(`         ${f}`)
   process.exit(fails.length ? 1 : 0)
 }

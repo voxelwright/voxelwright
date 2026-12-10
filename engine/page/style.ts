@@ -98,7 +98,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   fogBankBreakup: 1,
   fogBankReach: 2200,
   fogBankWarm: 1,
-  fogBankCloudCover: 0.47,
+  fogBankCloudCover: 0.38,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
