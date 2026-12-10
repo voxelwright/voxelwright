@@ -103,6 +103,19 @@ pub fn panel_local_box(size: [usize; 3], front: u8, panel_idx: usize) -> ([usize
     ([xa, ya, za], [xb, yb, zb])
 }
 
+/// Maps a breakaway panel's original uncropped coarse bounding box into `b`'s current cropped local grid (#1151).
+fn panel_box_in_current(b: &Body, front: u8, panel_idx: usize) -> ([usize; 3], [usize; 3]) {
+    let (orig_lo, orig_hi) = panel_local_box(b.orig_size, front, panel_idx);
+    let mut lo = [0usize; 3];
+    let mut hi = [0usize; 3];
+    for a in 0..3 {
+        let off = b.born[a].wrapping_sub(b.orig_born[a]);
+        lo[a] = (orig_lo[a] as i32 - off).clamp(0, b.size[a] as i32) as usize;
+        hi[a] = (orig_hi[a] as i32 - off).clamp(0, b.size[a] as i32) as usize;
+    }
+    (lo, hi)
+}
+
 struct VehicleImpact {
     body: usize,
     point: V,
@@ -590,8 +603,11 @@ impl Live {
                 if (self.detached_panels & (1u8 << p_idx)) != 0 {
                     continue;
                 }
-                let local_box = panel_local_box(b.size, self.front, p_idx);
+                let local_box = panel_box_in_current(b, self.front, p_idx);
                 let (lo, hi) = local_box;
+                if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+                    continue;
+                }
                 let mut d2 = 0.0f32;
                 for a in 0..3 {
                     let c = local_grid[a].clamp(lo[a] as f32, hi[a] as f32);
@@ -2799,7 +2815,10 @@ impl Bodies {
             if !clear {
                 continue;
             }
-            let (lo, hi) = panel_local_box(b.size, front, p_idx);
+            let (lo, hi) = panel_box_in_current(b, front, p_idx);
+            if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
+                continue;
+            }
             let mut cleared: Vec<([usize; 3], Kind)> = Vec::new();
             for y in lo[1]..hi[1].min(b.size[1]) {
                 for z in lo[2]..hi[2].min(b.size[2]) {
@@ -8800,6 +8819,60 @@ mod handling_307_tests {
             assert!(b0.restore_cut(id0, SKIN_CUT_PLANE, params) > 0);
             assert!(b512.restore_cut(id512, SKIN_CUT_PLANE, params) > 0);
             assert_eq!(the(&b0, id0).cells, the(&b512, id512).cells, "local restore_cut is invariant to solver world position");
+        }
+        // Part D: Detaching frontBumper BEFORE a structural crop restores identical cells when `restore_cut` runs before `restore_damage`.
+        {
+            let mut live_b = Bodies::new();
+            let l_low = level(&mut live_b);
+            let l_id = car(&mut live_b, l_low);
+            let front_pos = {
+                let b = the(&live_b, l_id);
+                let nose = [b.size[0] as f32 - 1.0, b.size[1] as f32 * 0.4, b.size[2] as f32 * 0.5];
+                add(b.pos, turn(b.rot, sub(nose, b.com)))
+            };
+            let parts = live_b.apply_vehicle_impact(VehicleImpact {
+                body: live_b.list.iter().position(|b| b.id == l_id).unwrap(),
+                point: front_pos,
+                outward: [1.0, 0.0, 0.0],
+                speed: 140.0,
+                push: 40_000.0,
+            });
+            assert!(parts.iter().any(|p| p.panel == Some(0)), "frontBumper detached before cleave");
+            for part in &parts {
+                live_b.spawn_detached_part(l_id, part);
+            }
+            let cut_params = [5.0, 5.0, 9.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+            assert!(live_b.restore_cut(l_id, SKIN_CUT_PLANE, cut_params) > 0);
+            let orig_occupied = |b: &Body| -> Vec<([i32; 3], Kind)> {
+                let mut out = Vec::new();
+                for y in 0..b.size[1] {
+                    for z in 0..b.size[2] {
+                        for x in 0..b.size[0] {
+                            let k = b.cells[b.at(x, y, z)];
+                            if k != 0 {
+                                out.push(([
+                                    x as i32 + b.born[0] - b.orig_born[0],
+                                    y as i32 + b.born[1] - b.orig_born[1],
+                                    z as i32 + b.born[2] - b.orig_born[2],
+                                ], k));
+                            }
+                        }
+                    }
+                }
+                out.sort_unstable();
+                out
+            };
+            let expected_count = the(&live_b, l_id).count;
+            let expected_cells = orig_occupied(the(&live_b, l_id));
+            let snap_d = live_b.damage_snapshot(l_id).unwrap();
+
+            let mut rec_b = Bodies::new();
+            let r_low = level(&mut rec_b);
+            let r_id = car(&mut rec_b, r_low);
+            assert!(rec_b.restore_cut(r_id, SKIN_CUT_PLANE, cut_params) > 0);
+            assert!(rec_b.restore_damage(r_id, &snap_d));
+            assert_eq!(the(&rec_b, r_id).count, expected_count, "panel-then-cut recovery preserves exact cell count");
+            assert_eq!(orig_occupied(the(&rec_b, r_id)), expected_cells, "panel-then-cut recovery preserves exact world-anchored cells");
         }
     }
 }

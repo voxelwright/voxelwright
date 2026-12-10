@@ -587,6 +587,16 @@ export function heroControlsOf(raw: unknown): VehicleHero | null {
       })
     }
   }
+  let restBox: { readonly size: [number, number, number]; readonly per: number; readonly low: [number, number, number] } | undefined
+  if (o.restBox !== undefined) {
+    if (!o.restBox || typeof o.restBox !== 'object' || Array.isArray(o.restBox)) return null
+    const rb = o.restBox as Record<string, unknown>
+    if (!Array.isArray(rb.size) || rb.size.length !== 3 || !rb.size.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 512)) return null
+    if (rb.size[0] * rb.size[1] * rb.size[2] > 5_000_000) return null
+    if (typeof rb.per !== 'number' || !Number.isInteger(rb.per) || rb.per < 1 || rb.per > 8) return null
+    if (!finiteTuple(rb.low, 3) || rb.low.some((v) => Math.abs(v) > 64)) return null
+    restBox = { size: [rb.size[0], rb.size[1], rb.size[2]], per: rb.per, low: [rb.low[0], rb.low[1], rb.low[2]] }
+  }
   let finePer: number | undefined
   if (o.finePer !== undefined) {
     if (typeof o.finePer !== 'number' || !Number.isInteger(o.finePer) || o.finePer < 1 || o.finePer > 8) return null
@@ -611,6 +621,7 @@ export function heroControlsOf(raw: unknown): VehicleHero | null {
     ...(cockpit ? { cockpit } : {}),
     ...(lod1 && lod1Charts ? { lod1, lod1Charts } : {}),
     ...(surfaceMask ? { surfaceMask } : {}),
+    ...(restBox ? { restBox } : {}),
     ...(finePer !== undefined ? { finePer } : {}),
     ...(fineLow ? { fineLow } : {}),
   }

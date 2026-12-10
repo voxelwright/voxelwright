@@ -2097,7 +2097,23 @@ pub extern "C" fn living_damage_set(id: u32, count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         let words: Vec<u32> = i.edits.iter().take(count).map(|&w| w as u32).collect();
         reclaim_edits_scratch(&mut i.edits);
-        (words.len() == count && moving(i).restore_damage(id, &words)) as u32
+        if words.len() != count {
+            return 0;
+        }
+        let clear = !i.out_pending;
+        let (ok, grew) = {
+            let b = moving(i);
+            if clear {
+                b.out.clear();
+            }
+            let len_before = b.out.len();
+            let ok = b.restore_damage(id, &words);
+            (ok, b.out.len() > len_before)
+        };
+        if grew {
+            i.out_pending = true;
+        }
+        ok as u32
     })
 }
 

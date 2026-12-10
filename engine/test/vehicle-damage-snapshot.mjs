@@ -375,6 +375,18 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   const r2 = coreB.edits_room(p2.length)
   new Uint32Array(coreB.memory.buffer, r2, p2.length).set(p2)
   assert.equal(coreB.living_damage_set(spawnedB.id, p2.length), 1)
+  // Verify on an uncropped car that `living_damage_set` with a detached front bumper marks `out_pending`
+  // so the very next `bodies_flush()` delivers the panel-cleared BORN record (#1151).
+  const coreC = await loadCore()
+  const spawnedC = spawnOn(coreC)
+  const intactBornC = readTold(spawnedC.words).born.find((b) => b.id === spawnedC.id)
+  const rc = coreC.edits_room(p2.length)
+  new Uint32Array(coreC.memory.buffer, rc, p2.length).set(p2)
+  assert.equal(coreC.living_damage_set(spawnedC.id, p2.length), 1)
+  const flushAfterPanelN = coreC.bodies_flush()
+  const flushAfterPanelWords = new Uint32Array(coreC.memory.buffer, coreC.bodies_words(), flushAfterPanelN).slice()
+  const panelBornC = readTold(flushAfterPanelWords).born.find((b) => b.id === spawnedC.id)
+  assert.ok(panelBornC && panelBornC.cells < intactBornC.cells, `bodies_flush delivered panel-cleared BORN (${panelBornC?.cells} < ${intactBornC.cells})`)
   const physB = unpackPhysicalDamage(new Uint32Array(coreB.memory.buffer, coreB.living_damage_ptr(), coreB.living_damage_get(spawnedB.id)))
   assert.deepEqual(physB.wheel_health, physA.wheel_health, 'restored wheel_health exact match')
   assert.deepEqual(physB.hull_crush, physA.hull_crush, 'restored hull_crush exact match')
@@ -550,6 +562,11 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   assert.equal(huskPoses.length, 1, 'HSK1-only shared vehicle is collected by living.huskCars')
   assert.equal(huskPoses[0].key, spawnedB.id)
   assert.equal(huskPoses[0].hide.length, 1, 'HSK1-only vehicle exposes coarse body in hide[] until mesh draws')
+  assert.deepEqual(huskPoses[0].paint?.color, SAMPLE_HUSK.paint.color, 'huskCars forwards saved HSK1 paint override')
+  // Once structurally damaged (e.g. cut/plane with zero dents), vehicle is excluded from the intact HSK1 pass.
+  const cutOnlySnap = damageOf({ ...freshDamageSnapshot(1), cuts: [{ kind: 2, params: [20, 4, 8, 1, 0, 0, 1, 0] }], planes: [[1, 0, 0, -21]] })
+  clientHusk.made.heard({ by: 'the world', thing: { id: 'husk-only-1', controls: { ...huskOnlyCtrl, damage: cutOnlySnap } } }, true)
+  assert.equal(clientHusk.alive.huskCars('toro_furia_60', []).length, 0, 'structurally cut vehicle is excluded from intact HSK1 pass')
   console.log('  ok   direct core.wasm + living.ts round-trip (plane cleave, partMask, wheel_health, charred, glassCrack, HMS1/HSK1-only, partial STATE loss, >48 impacts, CWE-409 bound)')
 }
 
@@ -724,7 +741,7 @@ try {
         controls: {
           scheme: 'drive',
           motor: { ...baseCar.motor, power: 190, top: 140, tough: 145 },
-          hero: SAMPLE_HERO,
+          hero: recBefore.controls.hero,
           husk: SAMPLE_HUSK,
         },
       },

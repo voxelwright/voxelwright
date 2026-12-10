@@ -422,20 +422,30 @@ function syncPhysicalIntoDamage(a) {
   setArr('hull_crush', phys.hull_crush)
   const masked = (d.partMask & ~detachedPanelsPartMask(phys.detached_panels)) >>> 0
   if (masked !== d.partMask) { d.partMask = masked; changed = true }
-  // Burning or wrecked vehicles carry durable charring so late/restored clients show identical scorched state.
+  // Wrecked vehicles carry durable charring so late/restored clients show identical scorched state.
   if (phys.wrecked && d.charred < 0.94) { d.charred = 0.94; changed = true }
-  else if (fireSeen && a.pose) {
-    const p = a.pose.at, reach = Math.max(...a.size) * 0.75 + 6
-    for (let i = 0; i + 2 < fireSeen.length; i += 3) {
-      if (Math.hypot(fireSeen[i] - p[0], fireSeen[i + 1] - p[1], fireSeen[i + 2] - p[2]) <= reach) {
-        const nextChar = Math.min(0.94, Math.max(d.charred, 0.35))
-        if (nextChar > d.charred) { d.charred = nextChar; changed = true }
-        break
-      }
-    }
-  }
   a.lastPhysBits = physicalBitsOf(d)
   return changed
+}
+/** Applies `motor` to living body `a` and re-restores authoritative physical damage clamped to the motor's wheel layout (#1151). */
+function applyMotorWithDamage(a, motor, scheme = a.controls.scheme) {
+  if (!a.body || !motorOf(a.body, numbers(motor))) return { ok: false, trimmed: false }
+  let trimmed = false
+  if (scheme === 'drive' && a.damage) {
+    const wheelCount = Math.min(4, motor.feet.length)
+    const wheelMask = wheelCount >= 4 ? 0xf : ((1 << wheelCount) - 1)
+    const prevDet = a.damage.detached_wheels ?? 0
+    const prevCarved = a.damage.carved_wheels ?? 0
+    a.damage.detached_wheels &= wheelMask
+    a.damage.carved_wheels &= wheelMask
+    trimmed = a.damage.detached_wheels !== prevDet || a.damage.carved_wheels !== prevCarved
+    for (let w = wheelCount; w < 4; w++) {
+      if (a.damage.wheel_health[w] !== 1) { a.damage.wheel_health[w] = 1; trimmed = true }
+    }
+    writeCoreDamage(a.body, a.damage)
+    a.lastPhysBits = physicalBitsOf(a.damage)
+  }
+  return { ok: true, trimmed }
 }
 /** Persists `a.damage` as a new durable revision in `controls.damage` via durable `ECHO` if its state actually changed. */
 function commitDamage(id, a, now = Date.now()) {
@@ -484,27 +494,13 @@ function live(id, value, rows, fresh, name = '', beforePost) {
       ...(prev.damage !== undefined && cleanControls.damage === undefined ? { damage: prev.damage } : {}),
     }
     if (name) known.name = name
-    if (known.body && motorOf(known.body, numbers(cleanControls.motor))) {
-      // `Live::set` resets wheel/panel/hull state; re-apply authoritative damage clamped to the new wheel layout (#1151).
-      if (cleanControls.scheme === 'drive' && known.damage) {
-        const wheelCount = Math.min(4, cleanControls.motor.feet.length)
-        const wheelMask = wheelCount >= 4 ? 0xf : ((1 << wheelCount) - 1)
-        const prevDet = known.damage.detached_wheels ?? 0
-        const prevCarved = known.damage.carved_wheels ?? 0
-        known.damage.detached_wheels &= wheelMask
-        known.damage.carved_wheels &= wheelMask
-        let trimmed = known.damage.detached_wheels !== prevDet || known.damage.carved_wheels !== prevCarved
-        for (let w = wheelCount; w < 4; w++) {
-          if (known.damage.wheel_health[w] !== 1) { known.damage.wheel_health[w] = 1; trimmed = true }
-        }
-        writeCoreDamage(known.body, known.damage)
-        known.lastPhysBits = physicalBitsOf(known.damage)
-        if (trimmed) {
-          known.damage.rev++
-          known.lastDamageSig = damageSignature(known.damage)
-          known.damagePending = false
-          known.controls = { ...known.controls, damage: compactDamage(known.damage) }
-        }
+    if (known.body) {
+      const { ok, trimmed } = applyMotorWithDamage(known, cleanControls.motor, cleanControls.scheme)
+      if (ok && trimmed && known.damage) {
+        known.damage.rev++
+        known.lastDamageSig = damageSignature(known.damage)
+        known.damagePending = false
+        known.controls = { ...known.controls, damage: compactDamage(known.damage) }
       }
     }
     return known.controls
@@ -722,7 +718,16 @@ function heed(words) {
         changed = true
       }
       const g0 = d.glassCrack[0], g1 = d.glassCrack[1], g2 = d.glassCrack[2], g3 = d.glassCrack[3]
-      accumulateGlassCrack(d.glassCrack, local, a.size, a.controls.motor.front, hit.speed, hit.push)
+      // Normalize glass height & zone in the exterior's rest frame so server glassCrack matches `deform.ts:307-309` (#1151).
+      const rb = a.controls.hero?.restBox
+      const f0 = a.controls.fine?.[0]
+      const extLow = rb ? rb.low : f0 ? f0.low : [0, 0, 0]
+      const extSize = rb
+        ? [rb.size[0] / rb.per, rb.size[1] / rb.per, rb.size[2] / rb.per]
+        : f0 ? [f0.size[0] / f0.per, f0.size[1] / f0.per, f0.size[2] / f0.per]
+        : a.size
+      const extLocal = [local[0] - extLow[0], local[1] - extLow[1], local[2] - extLow[2]]
+      accumulateGlassCrack(d.glassCrack, extLocal, extSize, a.controls.motor.front, hit.speed, hit.push)
       if (d.glassCrack[0] !== g0 || d.glassCrack[1] !== g1 || d.glassCrack[2] !== g2 || d.glassCrack[3] !== g3) changed = true
       if (changed) {
         impactChanged.add(id)
@@ -1520,7 +1525,11 @@ const driven = livingThings({ alive, folk, clock: simNow, rate: () => body.rate,
   },
   place: (a, at, rot) => { core.living_place(a.body, at[0], at[1], at[2], rot[0], rot[1], rot[2], rot[3]); nudged = true },
   hear: (rule, event, e) => ruled.happen(event, e, rule),
-  retune: (a, motor) => { const n = numbers(motor), room = core.edits_room(n.length); new Float32Array(core.memory.buffer, room, n.length).set(n); core.living_motor(a.body, n.length); nudged = true },
+  retune: (a, motor) => {
+    if (a.body) syncPhysicalIntoDamage(a)
+    applyMotorWithDamage(a, motor)
+    nudged = true
+  },
   take: (id) => {
     const a = alive.get(id)
     if (!a) return
@@ -1987,6 +1996,8 @@ function handle(said) {
     return was?.held ?? []
   }
   if (said.flushDamage) {
+    stopped = true
+    clearInterval(tickTimer)
     for (const [vid, a] of alive) if (syncPhysicalIntoDamage(a) || a.damagePending) commitDamage(vid, a)
     if (id !== undefined) parentPort.postMessage({ id, flushed: true })
     return
@@ -2443,11 +2454,11 @@ if (zones) {
 
 // Its own clock: sixty times a second while anything moves, burns or flows.
 let last = performance.now()
-setInterval(() => {
+const tickTimer = setInterval(() => {
   const now = performance.now(), wallDt = Math.min(0.1, Math.max(0, (now - last) / 1000))
   last = now
-  // Not while the core is being swapped: the old one must say nothing more, and the new one is not whole yet.
-  if (swapping) { last = performance.now(); return }
+  // Not while the core is being swapped or shutting down: the old one must say nothing more, and the new one is not whole yet.
+  if (swapping || stopped) { last = performance.now(); return }
   const askDt = wallDt * body.rate
   if (!nudged && !core.bodies_count() && !core.bodies_burning() && !core.bodies_flowing()) {
     if (fireSeen && !core.bodies_burning()) fireSeen = null

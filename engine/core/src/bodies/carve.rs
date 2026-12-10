@@ -796,6 +796,7 @@ fn finalize_carve(
     let old_hull = crushed_hull(body);
     let feet_held = feet_held(body, &removed_cells);
     let old_orig_born = body.orig_born;
+    let old_orig_size = body.orig_size;
     let effective_skin_parent = if body.skin_parent != 0 {
         body.skin_parent
     } else if body.live.as_ref().is_some_and(|l| l.rides()) {
@@ -984,6 +985,7 @@ fn finalize_carve(
                     passing: old_passing,
                     born: new_born,
                     orig_born: if effective_skin_parent != 0 { old_orig_born } else { new_born },
+                    orig_size: if effective_skin_parent != 0 { old_orig_size } else { [sx, sy, sz] },
                     skin_parent: effective_skin_parent,
                     live: None,
                     asleep: false,
