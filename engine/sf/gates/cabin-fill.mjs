@@ -41,26 +41,48 @@ const STEP = 0.4
  */
 export function rasterize(grid, mesh, labelOf) {
   const { W, H, D, lo } = grid, P = mesh.positions
+  const hi = [lo[0] + W, lo[1] + H, lo[2] + D]
   for (let t = 0; t < mesh.triangles; t++) {
     const label = labelOf(t)
     if (!label) continue
     const i = mesh.indices[t * 3] * 3, j = mesh.indices[t * 3 + 1] * 3, k = mesh.indices[t * 3 + 2] * 3
-    // A triangle wholly outside the grid marks nothing: skip it before sampling, so a cockpit a transform scaled or
-    // moved far out costs nothing, and one inside the grid is bounded by its size.
-    let outside = false
-    for (let c = 0; c < 3 && !outside; c++) {
-      const n = [W, H, D][c]
-      outside = Math.max(P[i + c], P[j + c], P[k + c]) < lo[c] || Math.min(P[i + c], P[j + c], P[k + c]) >= lo[c] + n
+    let poly = [[P[i], P[i + 1], P[i + 2]], [P[j], P[j + 1], P[j + 2]], [P[k], P[k + 1], P[k + 2]]]
+    // Only the part inside the grid is sampled: a triangle wholly outside costs nothing, and one reaching far past the
+    // grid (a cockpit a transform scaled or moved) is clipped to it first, so its samples are bounded by the grid.
+    let inside = true
+    for (let c = 0; c < 3; c++) {
+      const a = Math.min(poly[0][c], poly[1][c], poly[2][c]), b = Math.max(poly[0][c], poly[1][c], poly[2][c])
+      if (b < lo[c] || a >= hi[c]) { inside = null; break }
+      if (a < lo[c] || b > hi[c]) inside = false
     }
-    if (outside) continue
-    const e1 = [P[j] - P[i], P[j + 1] - P[i + 1], P[j + 2] - P[i + 2]], e2 = [P[k] - P[i], P[k + 1] - P[i + 1], P[k + 2] - P[i + 2]]
-    const m = Math.max(1, Math.ceil(Math.max(Math.hypot(...e1), Math.hypot(...e2), Math.hypot(e1[0] - e2[0], e1[1] - e2[1], e1[2] - e2[2])) / STEP))
-    for (let a = 0; a <= m; a++) for (let b = 0; a + b <= m; b++) {
-      const u = a / m, v = b / m
-      const x = Math.floor(P[i] + e1[0] * u + e2[0] * v - lo[0]), y = Math.floor(P[i + 1] + e1[1] * u + e2[1] * v - lo[1]), z = Math.floor(P[i + 2] + e1[2] * u + e2[2] * v - lo[2])
-      if (x < 0 || y < 0 || z < 0 || x >= W || y >= H || z >= D) continue
-      grid.cells[x + W * (z + D * y)] = label
-    }
+    if (inside === null) continue
+    if (!inside) for (let c = 0; c < 3 && poly.length >= 3; c++) poly = clipSlab(clipSlab(poly, c, lo[c], 1), c, hi[c], -1)
+    for (let f = 1; f + 1 < poly.length; f++) sampleTriangle(grid, poly[0], poly[f], poly[f + 1], label)
+  }
+}
+
+/** The part of polygon `poly` on the side of the plane `x[c] = at` that `sign` points to (Sutherland–Hodgman). */
+function clipSlab(poly, c, at, sign) {
+  const out = []
+  for (let n = 0; n < poly.length; n++) {
+    const a = poly[n], b = poly[(n + 1) % poly.length]
+    const da = (a[c] - at) * sign, db = (b[c] - at) * sign
+    if (da >= 0) out.push(a)
+    if ((da >= 0) !== (db >= 0)) { const u = da / (da - db); out.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]) }
+  }
+  return out
+}
+
+/** Mark every cell triangle `a b c` (fine cells) crosses, sampled every `STEP` of a cell along its longest edge. */
+function sampleTriangle(grid, a, b, c, label) {
+  const { W, H, D, lo } = grid
+  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+  const m = Math.max(1, Math.ceil(Math.max(Math.hypot(...e1), Math.hypot(...e2), Math.hypot(e1[0] - e2[0], e1[1] - e2[1], e1[2] - e2[2])) / STEP))
+  for (let p = 0; p <= m; p++) for (let q = 0; p + q <= m; q++) {
+    const u = p / m, v = q / m
+    const x = Math.floor(a[0] + e1[0] * u + e2[0] * v - lo[0]), y = Math.floor(a[1] + e1[1] * u + e2[1] * v - lo[1]), z = Math.floor(a[2] + e1[2] * u + e2[2] * v - lo[2])
+    if (x < 0 || y < 0 || z < 0 || x >= W || y >= H || z >= D) continue
+    grid.cells[x + W * (z + D * y)] = label
   }
 }
 

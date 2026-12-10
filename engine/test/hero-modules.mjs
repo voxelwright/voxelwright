@@ -1633,6 +1633,13 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   cabinFill(exterior, [placed(cabin, [100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1])], { eye, seats })
   const took = performance.now() - t0
   assert.ok(took < 5000, 'a cockpit scaled 100x is skipped where it leaves the grid')
+  // One huge triangle crossing the grid is clipped to it: it marks the cells it crosses there, and only those.
+  const { rasterize } = await import('../sf/gates/cabin-fill.mjs')
+  const small = { W: 40, H: 40, D: 40, lo: [0, 0, 0], cells: new Uint8Array(40 ** 3) }
+  const t1 = performance.now()
+  rasterize(small, { positions: Float32Array.from([-4000, 20.5, -4000, 4000, 20.5, -4000, 0, 20.5, 8000]), indices: [0, 1, 2], triangles: 1 }, () => 1)
+  assert.ok(performance.now() - t1 < 1000, 'a huge crossing triangle samples only its part in the grid')
+  assert.equal(small.cells.reduce((n, v) => n + v, 0), 40 * 40, 'it fills the one layer it crosses, whole')
   const fallback = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
   assert.ok(fallback && fallback.sub.slot === 'cockpit', 'unknown id falls back to the saloon cabin look')
   const none = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats, look: null })
