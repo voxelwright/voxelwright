@@ -13,6 +13,7 @@ globalThis.location = new URL('http://localhost/?bay=1_1')
 const { ON, place } = await import('../page/bay.ts')
 const { createRecovery } = await import('../page/main/recovery.ts')
 const { policeFeature } = await import('../page/features/police.ts')
+const { jumpSpeedOf } = await import('../page/person.ts')
 const { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
 delete globalThis.location
 
@@ -227,6 +228,8 @@ test('damage is ignored during living recovery, and ordinary movement stays harm
   equal(body.damage({ kind: 'fall', speed: 230 }, at), false)
   blocked = false
   equal(body.damage({ kind: 'fall', speed: 40 }, at), false)
+  const jumpSpeed = jumpSpeedOf({ jump: 300 })
+  equal(body.damage({ kind: 'fall', speed: jumpSpeed + 2, jumpSpeed }, at), false)
   equal(body.damage({ kind: 'explosion', radius: 16, distance: 51 }, at), false)
   equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
   const after = body.health

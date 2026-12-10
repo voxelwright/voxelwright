@@ -523,7 +523,7 @@ In solo San Francisco free roam (`engine/page/police.ts`, `engine/page/police-ui
 
 ## Health and recovery
 
-Your body has 100 health on foot and in a vehicle. The bar sits beneath the minimap in San Francisco free roam. Long falls, hard collisions, nearby explosions and officer fire all draw from the same health. Shared worlds also report hits from other players' cannon shots and thrown objects, along with hazards such as hard pushes and projectiles from rules. Health starts regenerating six seconds after the last hit.
+Your body has 100 health on foot and in a vehicle. The bar sits beneath the minimap in San Francisco free roam. Long falls, hard collisions, nearby explosions and officer fire all draw from the same health. Shared worlds also report hits from other players' cannon shots and thrown objects, along with projectiles and blasts from rules. Scripted pushes move you without taking health, and a jump powered by a rule is safe when you land at its starting height. Health starts regenerating six seconds after the last hit.
 
 At zero health, you return on foot with full health at a clear spot by the hospital nearest where you died. The fatal hit fixes that location even if the map or ground is still loading. A fatal officer shot shows **Wasted** and clears your wanted stars. Other causes show **Recovering…** and leave the pursuit in place. Further hits cannot hurt you while recovery is pending or underway. Worlds without hospitals fall back to safe ground.
 

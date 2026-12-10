@@ -10,7 +10,8 @@ export interface DamageOrigin { readonly x: number; readonly z: number }
 export type ImpactKind = 'collision' | 'weapon' | 'hazard'
 export type PlayerDamage =
   | { kind: 'police'; amount: number }
-  | { kind: 'fall' | ImpactKind; speed: number }
+  | { kind: 'fall'; speed: number; jumpSpeed?: number }
+  | { kind: ImpactKind; speed: number }
   | { kind: 'explosion'; radius: number; distance: number }
 
 export interface PlayerDeath {
@@ -25,7 +26,7 @@ function damageAmount(hit: PlayerDamage): number {
   switch (hit.kind) {
     case 'police': return hit.amount
     // Ignore jumps, parachute landings and ordinary road contact. Speeds are in cells/s.
-    case 'fall': return (hit.speed - 80) * (100 / 140)
+    case 'fall': return (hit.speed - Math.max(80, (hit.jumpSpeed ?? 0) + 5)) * (100 / 140)
     case 'collision': return (hit.speed - 85) * (100 / 175)
     // Held objects leave the hand at 130 cells/s. Faster cannon shots and rule throws hit harder.
     case 'weapon':

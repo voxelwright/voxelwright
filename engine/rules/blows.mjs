@@ -172,7 +172,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       else if (tag === 10 && (words[at] === 0 || words[at + 1] === 0)) {
         // What was thrown met the world, and no body: its rule hears where, once for each thing thrown.
         const body = words[at] || words[at + 1], t = thrown.get(body)
-        if (t && !t.landed) {
+        if (t && !t.cannon && !t.landed) {
           t.landed = true
           const kind = words[at + (words[at] ? 8 : 7)], thrower = t.from && folk.get(t.from)
           // The rule that threw it hears; thrown by a person themselves, with no rule asking, every rule does.
@@ -188,7 +188,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
           thrown.get(other)?.hit.add(hit)
           const from = thrown.get(other), living = thing(other), kind = words[at + (hit === a ? 8 : 7)]
           const thrower = from?.from && folk.get(from.from)
-          const by = from ? { kind: 'thrown', rule: from.rule, ...(thrower ? { from: who(thrower) } : {}), material: MATERIALS[kind & 15], ...(from.thing ? { thing: from.thing, called: from.called } : {}), ...(from.tag ? { tag: from.tag } : {}) } : living ? { kind: 'thing', id: living } : { kind: 'loose', material: MATERIALS[kind & 15] }
+          const by = from && !from.cannon ? { kind: 'thrown', rule: from.rule, ...(thrower ? { from: who(thrower) } : {}), material: MATERIALS[kind & 15], ...(from.thing ? { thing: from.thing, called: from.called } : {}), ...(from.tag ? { tag: from.tag } : {}) } : living ? { kind: 'thing', id: living } : { kind: 'loose', material: MATERIALS[kind & 15] }
           const where = [f[at + 2], f[at + 3], f[at + 4]]
           const e = { whom: who(p), by, speed: Math.round(f[at + 5]), push: Math.round(f[at + 6]), at: where.map(Math.round), up: Math.max(0, Math.min(1, (where[1] - p.at[1]) / BOX[1])) }
           // Away from where it touched them, along the ground.
@@ -199,7 +199,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
           // An actor's own rule hears of it with the id it gave; everyone hears of a person or a seat.
           if (p.rule) hear(p.rule, 'struck', { ...e, whom: { ...e.whom, mine: true } }); else happen('struck', e)
           if (!p.rule && !p.seat) {
-            const kind = from?.rule ? 'hazard' : from?.from ? 'weapon' : 'collision'
+            const kind = from?.rule ? 'hazard' : from?.cannon || from?.from ? 'weapon' : 'collision'
             post({ blow: { by: p.by, hit: pageHit(p, kind, e.speed) } })
           }
         }
@@ -220,7 +220,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
         const ownGhost = ghosts.get(by)
         const hit = new Set()
         if (ownGhost) hit.add(ownGhost)
-        thrown.set(words[i + 2], { from: by, t: simTime(now), hit })
+        thrown.set(words[i + 2], { cannon: true, from: by, t: simTime(now), hit })
       }
     },
     /**
@@ -309,7 +309,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
       // Someone at a page is moved by their own page; a body the world walks is put on the ground by a hard push.
       if (w.speed >= 30 && (p.rule || p.seat)) { p.down = simTime(now) + 2500; p.goal = null }
       reel(p, w.to, now)
-      if (!p.rule && !p.seat) post({ blow: { by: p.by, push: v, hit: pageHit(p, 'hazard', w.speed) } })
+      if (!p.rule && !p.seat) post({ blow: { by: p.by, push: v } })
     },
     /** `world.down(id, {for})`: someone is on the ground for so many seconds; none gets them up. */
     down(rule, w, now, wrong) {

@@ -234,7 +234,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     { RagdollLiveController, raycastFolkBones, resolveShotImpact }, { BONE, RAGDOLL_MODE },
     { traceWorldRay }, { strikePedestrians }, { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks }, { stunts },
-    { behindAt, person }, { shots }, { ball, boxes: boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream },
+    { behindAt, person, jumpSpeedOf }, { shots }, { ball, boxes: boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream },
     { NAMED }, { restedRows, rowsOf, thing }, { lent, sharedLent }, { presence, seedOf }, { rehireDelay },
     { createToldScratch, extrapolatePose, read, readInto }, { hands }, { before: beforeEye, block, inHand: carried },
     { making }, { kept }, { signs }, { gather }, { things }, { asker, later }, { GT_COUPE },
@@ -473,7 +473,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       const [x, y, z] = event.at
       // The Bay already owns water recovery. The bed under the water is not a fatal landing.
       if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
-      playerHealth.damage({ kind: 'fall', speed: event.speed }, { x, z })
+      playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
     },
     setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, stream, read, rehireDelay,
   })
