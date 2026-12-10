@@ -2,6 +2,9 @@
 // round-trip (names, triangles, which textures each uses), whose manifest wheels stand in their arch openings measured
 // from the pack's own vertices, and which draws nothing until its switch is on. No GPU.
 //
+// Normal maps (#976): a 16-bit normal map's gentle gradient survives pack and decode within 0.05 degrees (an 8-bit one
+// does not), and the octahedral codec, its row deltas and the 16-bit PNG reader round-trip.
+//
 //   node test/husk-pack.mjs     a synthetic car always; real packs in <workbench dir>/husk/*.bin when present
 //                               (`VW_WORKBENCH_DIR`, else <tmpdir>/vw-workbench)
 
@@ -12,7 +15,8 @@ import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
-import { readPng } from '../sf/detail.mjs'
+import { readPng, readPng16 } from '../sf/detail.mjs'
+import { decodeNormalOctSection, encodeNormalOctSection, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
 import { huskDrawPlan } from '../page/husk-view.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
@@ -528,6 +532,106 @@ const faceSet = (index) => {
   ok(`cut panes: ${cut.header.bindings.panes.map((p) => `${p.part} -> ${p.zoneName}`).join(', ')}`)
 }
 
+// ── Normal map precision (#976): octahedral 12-bit, from an 8- or 16-bit PNG ──
+{
+  const DEG = 180 / Math.PI
+  const angle = (a, b) => DEG * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (Math.hypot(...a) * Math.hypot(...b))))
+  /** An RGB PNG of 8 or 16 bits whose texel (x, y) is `at(x, y)`, components in 0..1. */
+  const rgbPng = (w, h, depth, at) => {
+    const chunk = (type, data) => {
+      const b = Buffer.alloc(12 + data.length)
+      b.writeUInt32BE(data.length, 0); b.write(type, 4, 'ascii'); data.copy(b, 8)
+      b.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data])), 8 + data.length)
+      return b
+    }
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = depth; ihdr[9] = 2
+    const bpp = depth / 8 * 3, stride = w * bpp, raw = Buffer.alloc((stride + 1) * h), max = depth === 16 ? 65535 : 255
+    let prev = Buffer.alloc(stride)
+    for (let y = 0; y < h; y++) {
+      const line = Buffer.alloc(stride), f = y % 5 // every filter type in turn, so the reader's unfiltering is exercised
+      for (let x = 0; x < w; x++) at(x, y).forEach((c, k) => { const v = Math.round(c * max); if (depth === 16) line.writeUInt16BE(v, x * bpp + k * 2); else line[x * bpp + k] = v })
+      raw[y * (stride + 1)] = f
+      for (let i = 0; i < stride; i++) {
+        const a = i >= bpp ? line[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+        const pred = f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? (pa <= pb && pa <= pc ? a : pb <= pc ? b : c) : 0
+        raw[y * (stride + 1) + 1 + i] = (line[i] - pred) & 255
+      }
+      prev = line
+    }
+    return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
+  }
+  // A gentle gradient, the slow curvature a clear coat reflects: tilted -8..8 degrees along x and -5..5 along y.
+  const W = 128, H = 96
+  const field = (x, y) => { const v = [Math.tan(((x + 0.5) / W - 0.5) * 16 / DEG), Math.tan(((y + 0.5) / H - 0.5) * 10 / DEG), 1], l = Math.hypot(...v); return v.map((c) => c / l) }
+  const asRgb = (x, y) => field(x, y).map((c) => c * 0.5 + 0.5)
+  const png16 = rgbPng(W, H, 16, asRgb), png8 = rgbPng(W, H, 8, asRgb)
+
+  // The 16-bit reader keeps every bit; its 8-bit form rounds; an 8-bit PNG still reads as before.
+  const wide = readPng16(png16), narrow = readPng(png16), eight = readPng(png8)
+  let wideOff = 0, narrowOff = 0
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const want = asRgb(x, y), t = (y * W + x) * 4
+    for (let k = 0; k < 3; k++) {
+      wideOff = Math.max(wideOff, Math.abs(wide.data[t + k] - Math.round(want[k] * 65535)))
+      narrowOff = Math.max(narrowOff, Math.abs(narrow.data[t + k] - Math.round(want[k] * 255)), Math.abs(eight.data[t + k] - Math.round(want[k] * 255)))
+    }
+    assert.equal(wide.data[t + 3], 65535)
+  }
+  assert.equal(wide.depth, 16)
+  assert.equal(wideOff, 0, 'readPng16 reads a 16-bit PNG exactly')
+  assert.ok(narrowOff <= 1, `readPng rounds a 16-bit PNG to 8 bits (off by ${narrowOff})`)
+
+  // Through the pack: a car whose outside carries the 16-bit map; decode the section it wrote.
+  const { nodes, manifest } = syntheticCar()
+  const errorOf = (normalPng) => {
+    nodes[0].normalPng = normalPng
+    const pack = decodeHuskPack(packHusk(readGlbParts(glb(nodes)), manifest))
+    const part = pack.parts.find((p) => p.name === 'outside')
+    assert.equal(part.normal, 'outside.normalOct')
+    assert.deepEqual(part.normalMap, { encoding: NORMAL_OCT_ENCODING, bits: 12, width: W, height: H })
+    const pairs = decodeNormalOctSection(part.normalBytes, W, H)
+    let max = 0, maxF16 = 0
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const t = y * W + x, u = octFromStored(pairs[t * 2]), v = octFromStored(pairs[t * 2 + 1])
+      max = Math.max(max, angle(octDecode(u, v), field(x, y)))
+      // What the page's rg16float texture holds: the same coordinates rounded to half floats.
+      maxF16 = Math.max(maxF16, angle(octDecode(Math.f16round(u), Math.f16round(v)), field(x, y)))
+    }
+    return { max, maxF16 }
+  }
+  const packed16 = errorOf(png16)
+  assert.ok(packed16.max < 0.05, `a 16-bit gradient packs and decodes within 0.05 degrees (max ${packed16.max.toFixed(4)})`)
+  // The negative control: the same field as today's 8-bit RGB map, decoded as the page used to (rgb * 2 - 1).
+  let rgb8 = 0
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = (y * W + x) * 4
+    rgb8 = Math.max(rgb8, angle([0, 1, 2].map((k) => eight.data[t + k] / 255 * 2 - 1), field(x, y)))
+  }
+  assert.ok(rgb8 > 0.05, `the same gradient as an 8-bit RGB map is off by more than 0.05 degrees (max ${rgb8.toFixed(3)})`)
+  const packed8 = errorOf(png8)
+  ok(`normal map: a 16-bit gradient packs within ${packed16.max.toFixed(4)} deg (${packed16.maxF16.toFixed(4)} as rg16float); as 8-bit RGB it was ${rgb8.toFixed(3)} deg (${packed8.max.toFixed(3)} packed from 8-bit); 16-bit PNG reader exact`)
+
+  // The codec: the precise quantiser over the whole sphere (the lower half folds), and the section's row deltas in bands.
+  let seed = 976, worst = 0
+  const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32 }
+  for (let i = 0; i < 20000; i++) {
+    const z = rand() * 2 - 1, a = rand() * Math.PI * 2, r = Math.sqrt(1 - z * z), n = [r * Math.cos(a), r * Math.sin(a), z]
+    const [qu, qv] = octQuantise(...n)
+    worst = Math.max(worst, angle(octDecode(octFromStored(qu), octFromStored(qv)), n))
+  }
+  assert.ok(worst < 0.05, `octahedral 12-bit over the sphere within 0.05 degrees (max ${worst.toFixed(4)}, seed 976)`)
+  assert.deepEqual(octDecode(octFromStored(2047), octFromStored(2047)), [0, 0, 1], 'the flat normal is exact')
+  const pairs = Uint16Array.from({ length: 37 * 23 * 2 }, () => Math.floor(rand() * 4095))
+  const bytes = encodeNormalOctSection(pairs, 37, 23)
+  assert.deepEqual(decodeNormalOctSection(bytes, 37, 23), pairs, 'the section round-trips')
+  const reader = normalOctRows(bytes, 37, 23), out = []
+  for (let band; (band = reader.next(5));) out.push(...band.data)
+  assert.deepEqual(Uint16Array.from(out), pairs, 'the section round-trips in bands of rows, as the page reads it')
+  assert.throws(() => normalOctRows(bytes.subarray(4), 37, 23), /section is/, 'a short section is refused')
+  ok(`octahedral codec: ${worst.toFixed(4)} deg over 20,000 directions; the section round-trips whole and in bands`)
+}
+
 // ── Phone variant (#961): top level L1 + 1K textures, GPU allocation <= 30 MB per model ──
 {
   const { nodes, manifest } = bigCar({ panes: true })
@@ -555,7 +659,7 @@ const faceSet = (index) => {
   }
   const outsidePart = phonePack.parts.find((p) => p.name === 'outside')
   assert.deepEqual(pngDimensions(outsidePart.colourBytes), { width: 1024, height: 1024 }, '2K colour downsampled to 1K')
-  assert.deepEqual(pngDimensions(outsidePart.normalBytes), { width: 1024, height: 1024 }, '2K normal downsampled to 1K')
+  assert.deepEqual([outsidePart.normalMap.width, outsidePart.normalMap.height, outsidePart.normalBytes.byteLength], [1024, 1024, 1024 * 1024 * 4], '2K normal downsampled to 1K (octahedral, 4 bytes a texel)')
   assert.ok(phoneGpu.total <= HUSK_PHONE_MAX_BYTES, `phone pack GPU memory ${(phoneGpu.total / 1e6).toFixed(2)} MB must be <= ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB`)
   for (const lv of [1, 2, 3, 4]) {
     const plan = huskDrawPlan(phonePack.header, lv)
