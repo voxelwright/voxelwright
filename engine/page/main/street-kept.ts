@@ -76,7 +76,7 @@ export interface SignPassesResult {
 }
 
 export interface StreetKeptDeps {
-  readonly onPlayerCollision: (speed: number, at: readonly number[]) => void
+  readonly onPlayerCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly far: Link | null
   readonly core: Core
