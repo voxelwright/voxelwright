@@ -5,6 +5,8 @@
 # outside = labels 0|2 -> 60K tris, 2K colour + 2K normal; cabin = labels 1|2 -> 8K tris, 1K colour. Route, as measured in the spike:
 #   weld by position -> meshoptimizer simplifyWithUpdate (outside to 5x the budget, cabin to its budget) -> outside: open3d quadric to 60K,
 #   then a least-squares fit to the high surface with borders locked -> xatlas -> ray-cast colour and normal transfer, normals in MikkTSpace.
+# The normal map here is the high geometry's own, 8-bit: a stand-in that keeps the part drawable; the `normals` node (normalbake.py, #976)
+# bakes the one the game draws, after pack, at 16 bits in the game's frame. The generator's own normal texture is not read (#976).
 # See .agents/skills/meshoptimizer-xatlas-mikktspace for the settings and why.
 import sys, os, json, struct, time, shutil, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -42,8 +44,8 @@ def node(script, *args):
     return r.stdout.strip()
 
 # ---- load, split, weld ---------------------------------------------------------------------------------------------------
-m = glbio.read(src, want_image=True, want_normal=True)
-pos, nrm, uv, idx, col, nmp = m['pos'], m['nrm'], m['uv'], m['idx'], m['img'], m['nimg']
+m = glbio.read(src, want_image=True)
+pos, nrm, uv, idx, col = m['pos'], m['nrm'], m['uv'], m['idx'], m['img']
 lab = np.zeros(len(idx), np.uint8) if OUTSIDE_ONLY else np.load(labp)
 assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
 MM = float(os.environ['CAR_MM']) / float(np.ptp(pos, axis=0).max())   # mm per source unit, as reduce.py: the longest side is the car's length
@@ -121,16 +123,6 @@ def mikk(lp, ln, fl, li, tag):
     node('reduce_mikk.mjs', pre); t = np.fromfile(f'{pre}_tan.f32', np.float32).reshape(-1, 4).astype(np.float64)
     vt = np.stack([np.bincount(c, t[:, j], len(lp)) for j in range(3)], 1); vs = np.bincount(c, t[:, 3], len(lp))
     return unit(vt), np.where(vs < 0, -1.0, 1.0)
-def tangents(pos_, idx_, uv_, n):   # the high part's own frame, for decoding the generator's normal texture: per-vertex UV-gradient tangents (GL v up), the rule zebra.py reads
-    uv_ = uv_.astype(np.float64).copy(); uv_[:, 1] = 1 - uv_[:, 1]; pos_ = pos_.astype(np.float64)
-    e1 = pos_[idx_[:, 1]] - pos_[idx_[:, 0]]; e2 = pos_[idx_[:, 2]] - pos_[idx_[:, 0]]; d1 = uv_[idx_[:, 1]] - uv_[idx_[:, 0]]; d2 = uv_[idx_[:, 2]] - uv_[idx_[:, 0]]
-    det = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]; r = np.where(np.abs(det) > 1e-20, 1 / np.where(det == 0, 1, det), 0)[:, None]
-    Tf = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) * r; Bf = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) * r
-    vt = np.zeros_like(pos_); vb = np.zeros_like(pos_)
-    for k in range(3):
-        for j in range(3): vt[:, j] += np.bincount(idx_[:, k], Tf[:, j], len(pos_)); vb[:, j] += np.bincount(idx_[:, k], Bf[:, j], len(pos_))
-    vt -= n * (vt * n).sum(1, keepdims=True); vt = unit(vt); s = np.where((np.cross(n, vt) * vb).sum(1) < 0, -1.0, 1.0)
-    return vt, s
 def sample(img, uvs):   # bilinear, wrapping, as a texture lookup
     H, W = img.shape[:2]; x = (uvs[:, 0] % 1) * W - 0.5; y = (uvs[:, 1] % 1) * H - 0.5
     x0 = np.floor(x).astype(int); y0 = np.floor(y).astype(int); fx = (x - x0)[:, None]; fy = (y - y0)[:, None]
@@ -216,14 +208,7 @@ def transfer(name, p):
         def to_low(v):   # a world normal in the low part's tangent frame (+Y up, GL), 0..255
             Tn = unit(TT - N * (TT * N).sum(1, keepdims=True)); Bn = np.cross(N, Tn) * S[:, None]
             return (np.c_[(v * Tn).sum(1), (v * Bn).sum(1), (v * N).sum(1)] * 0.5 + 0.5) * 255
-        save(fill(to_low(Hn)), f'{name}-normal-nosrc.png'); mark(f'{name}-normal-nosrc')
-        if p['nmp'] is None: Pn = Hn   # no normal texture on the source: the map is the high geometry's own
-        else:   # the generator's normal texture, decoded in the high part's frame at the hit (tangents only where a hit landed)
-            near = np.zeros(len(hp), bool); near[np.unique(ht)] = True; sub = hix[near[hix].any(1)]
-            vt, vs = tangents(hp, sub, huv, hnu); Ht = unit((vt[ht] * hw).sum(1)); Hs = vs[ht[:, 0]]
-            tn = sample(p['nmp'], Huv) / 255 * 2 - 1; Ht = unit(Ht - Hn * (Ht * Hn).sum(1, keepdims=True)); Hb = np.cross(Hn, Ht) * Hs[:, None]
-            Pn = unit(tn[:, :1] * Ht + tn[:, 1:2] * Hb + tn[:, 2:3] * Hn)
-        save(fill(to_low(Pn)), f'{name}-normal.png'); imgs['normal'] = f'{out}/{name}-normal.png'; mark(f'{name}-normal')
+        save(fill(to_low(Hn)), f'{name}-normal.png'); imgs['normal'] = f'{out}/{name}-normal.png'; mark(f'{name}-normal')
     write_glb(name, lp, ln, luv, li, imgs)
     mark(f'{name}-export'); return dict(miss=float(miss.mean()), texels=int(inside.sum()))
 
@@ -255,8 +240,8 @@ def write_glb(name, lp, ln, luv, li, imgs):
         fh.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(B))); fh.write(struct.pack('<II', len(js), 0x4E4F534A)); fh.write(js); fh.write(struct.pack('<II', len(B), 0x004E4942)); fh.write(B)
 
 rep = {'route': 'fast', 'mm_per_unit': MM, 'parts': {}}
-parts['outside']['col'], parts['outside']['nmp'] = col, nmp
-if 'cabin' in parts: parts['cabin']['col'], parts['cabin']['nmp'] = col, None
+parts['outside']['col'] = col
+if 'cabin' in parts: parts['cabin']['col'] = col
 for k, p in parts.items():
     r = transfer(k, p)
     rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], **r}

@@ -171,7 +171,7 @@ def verdict(car, cover, ref_has_gaps, kept=None, runs=None):
 def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25, wheels=None, wells=None, control=False, use_nmap=True):
     t0 = time.time(); os.makedirs(out, exist_ok=True)
     if ref:
-        rper, frame = render(ref, views, mmpx, wheels, wells)
+        rper, frame = render(ref, views, mmpx, wheels, wells, use_nmap=False)   # the reference shape is the faired geometry (#976)
         per, _ = render(path, views, mmpx, wheels, wells, control, use_nmap, frame=frame)
     else: per, frame = rper, _ = render(path, views, mmpx, wheels, wells, control, use_nmap)
     rpaint, _ = paint_mask(rper)

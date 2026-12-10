@@ -1,8 +1,8 @@
-# The paint bake took (smoothshade.py's report: paint texels > 0, panes untouched), then the smoothed car becomes the car (#976;
-# was inline in assemble.sh, followed by its copy).   python -I paint_check.py <car-smooth.json> <car-smooth.glb> <out car.glb> [car-masked.glb]
-# car-masked.glb is car-smooth.glb with lampmask.py's mask map attached (#961); when given, it becomes the car instead.
+# The normal bake took (normalbake.py's report: every baked part has texels), then the baked car becomes the car (#976).
+#   python -I paint_check.py <car-normal.json> <car-normal.glb> <out car.glb> [car-masked.glb]
+# car-masked.glb is car-normal.glb with lampmask.py's mask map attached (#961); when given, it becomes the car instead.
 import sys, json, shutil
 repp, glbp, outp = sys.argv[1:4]; glbp = sys.argv[4] if len(sys.argv) > 4 else glbp
-r = json.load(open(repp)); n = r['body']['texels_paint']; print('paint texels', n)
-if not (n > 0 and not r['panes']): sys.exit(1)
+parts = json.load(open(repp))['parts']; print('baked texels', {k: v['texels'] for k, v in parts.items()})
+if not parts or not all(v['texels'] > 0 for v in parts.values()): sys.exit('paint_check: the normal bake took no texels')
 shutil.copyfile(glbp, outp)

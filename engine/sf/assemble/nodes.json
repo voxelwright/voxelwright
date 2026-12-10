@@ -63,7 +63,7 @@
       "choices": { "fast": {}, "blender": { "tool": "blender", "program": "reduce.py", "uses": [] } },
       "args": ["{body}", "{work}/labels.npy", "{work}"],
       "inputs": ["{body}", "{work}/labels.npy"],
-      "outputs": ["{work}/outside.glb", "{work}/cabin.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/cabin-base.png", "{work}/reduce.json"]
+      "outputs": ["{work}/outside.glb", "{work}/cabin.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/cabin-base.png", "{work}/reduce.json"]
     },
     {
       "name": "fairdark", "routes": ["uncut"], "tool": "node", "program": "fairdark.mjs", "uses": ["../source-fair.mjs", "../detail.mjs"],
@@ -75,7 +75,7 @@
       "name": "reduce", "routes": ["uncut"], "tool": "python", "program": "reduce_fast.py", "uses": ["glbio.py", "reduce_dec.mjs", "reduce_mikk.mjs"],
       "args": ["--outside-only", "{work}/body-faired.glb", "{work}"],
       "inputs": ["{work}/body-faired.glb"],
-      "outputs": ["{work}/outside.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/reduce.json"]
+      "outputs": ["{work}/outside.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/reduce.json"]
     },
     {
       "name": "openings", "routes": ["twomesh"], "tool": "python", "program": "panes.py", "uses": ["glbio.py", "open_parts.py"],
@@ -114,48 +114,42 @@
       "outputs": ["{work}/car-packed.glb"]
     },
     {
-      "name": "paintcolour", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
-      "args": ["{work}/car-packed.glb", "packed", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
-      "inputs": ["{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
-      "outputs": ["{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz"]
+      "name": "sourceref", "routes": ["uncut"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
+      "args": ["{work}/body-faired.glb", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{work}/body-faired.glb", "{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
+      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
     },
     {
-      "name": "paint", "routes": ["twomesh"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py"],
-      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--nosrc", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png"],
-      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png"],
-      "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
+      "name": "sourceref", "routes": ["twomesh"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
+      "args": ["{body}", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{body}", "{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
+      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
     },
     {
-      "name": "paint", "routes": ["uncut"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "crease.py"],
-      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--or-bake", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png", "--judge", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
-      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png", "{work}/wheels.json", "{work}/wells/car.json"],
-      "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
+      "name": "normals", "routes": ["uncut"], "tool": "python", "program": "normalbake.py", "uses": ["glbio.py", "glbw.py", "glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"], "budgetS": 20,
+      "args": ["{work}/car-packed.glb", "{work}/body-faired.glb", "{work}/car-normal.glb"],
+      "inputs": ["{work}/car-packed.glb", "{work}/body-faired.glb"],
+      "outputs": ["{work}/car-normal.glb", "{work}/car-normal.json"]
     },
     {
-      "name": "seamfair", "routes": ["uncut"], "tool": "python", "program": "seamfair.py", "uses": ["glbio.py", "glbx.py", "glbw.py", "zebra.py", "smoothshade.py"],
-      "args": ["{work}/car-smooth.glb", "{work}/car-seam.glb", "--high", "{work}/body-faired.glb", "--packed-normal", "{work}/outside-normal.png", "--route", "uncut"],
-      "inputs": ["{work}/car-smooth.glb", "{work}/body-faired.glb", "{work}/outside-normal.png"],
-      "outputs": ["{work}/car-seam.glb", "{work}/car-seam.json"]
-    },
-    {
-      "name": "seamfair", "routes": ["twomesh"], "tool": "python", "program": "seamfair.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "smoothshade.py"],
-      "args": ["{work}/car-smooth.glb", "{work}/car-seam.glb", "--route", "twomesh"],
-      "inputs": ["{work}/car-smooth.glb"],
-      "outputs": ["{work}/car-seam.glb", "{work}/car-seam.json"]
+      "name": "normals", "routes": ["twomesh"], "tool": "python", "program": "normalbake.py", "uses": ["glbio.py", "glbw.py", "glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"], "budgetS": 20,
+      "args": ["{work}/car-packed.glb", "{body}", "{work}/car-normal.glb", "--parts", "outside"],
+      "inputs": ["{work}/car-packed.glb", "{body}"],
+      "outputs": ["{work}/car-normal.glb", "{work}/car-normal.json"]
     },
     {
       "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py"],
       "when": "keyViews",
-      "args": ["{body}", "{work}/car-seam.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
-      "inputs": ["{body}", "{work}/car-seam.glb",
+      "args": ["{body}", "{work}/car-normal.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
+      "inputs": ["{body}", "{work}/car-normal.glb",
         "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
         "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
       "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
     },
     {
       "name": "paintcheck", "tool": "python", "program": "paint_check.py",
-      "args": ["{work}/car-smooth.json", "{work}/car-seam.glb", "{out}/car.glb"],
-      "inputs": ["{work}/car-smooth.json", "{work}/car-seam.glb"],
+      "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
+      "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
       "outputs": ["{out}/car.glb"],
       "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
     },
@@ -167,8 +161,8 @@
     },
     {
       "name": "crease", "tool": "python", "program": "crease.py",
-      "args": ["{work}/zebra", "packed", "car"],
-      "inputs": ["{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"],
+      "args": ["{work}/zebra", "source", "car"],
+      "inputs": ["{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"],
       "stdout": "{gates}/crease.json"
     },
     {
