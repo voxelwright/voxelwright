@@ -426,20 +426,35 @@ export function isLaneClear(q: LaneClearQuery, obstacles: readonly ObstacleBox[]
 
 /**
  * Smoothly moves a lateral offset (`laneShift`, `overtakeShift`, or `sirenYieldShift`) toward `target`
- * without snapping, returning the updated offset and instantaneous lateral speed (cells/s) for steering yaw.
+ * without snapping or instantaneous sideways phase-shifting (#1177). When `prevVel` is supplied, lateral
+ * velocity is acceleration-limited (`maxAccelCellsPerSec2`) and follows a smooth braking envelope into `target`.
  */
 export function stepLateralShift(
   current: number,
   target: number,
   dt: number,
   maxRateCellsPerSec: number,
+  prevVel?: number,
+  maxAccelCellsPerSec2 = 28,
 ): { value: number; vel: number } {
   const diff = target - current
   if (Math.abs(diff) < 0.02 || dt <= 0) return { value: target, vel: 0 }
-  const desiredVel = clamp(diff * 3.4, -maxRateCellsPerSec, maxRateCellsPerSec)
-  const step = desiredVel * dt
-  if (Math.abs(step) >= Math.abs(diff)) return { value: target, vel: diff / Math.max(dt, 1e-4) }
-  return { value: current + step, vel: desiredVel }
+  if (maxRateCellsPerSec <= 1e-4) return { value: current, vel: 0 }
+  const sign = diff > 0 ? 1 : -1
+  const brakeLimit = Math.sqrt(2 * maxAccelCellsPerSec2 * Math.abs(diff))
+  const desiredMag = Math.min(Math.abs(diff) * 2.2, maxRateCellsPerSec, brakeLimit)
+  const desiredVel = sign * desiredMag
+  let vel = desiredVel
+  if (prevVel !== undefined && Number.isFinite(prevVel)) {
+    const maxDv = maxAccelCellsPerSec2 * dt
+    const dv = clamp(desiredVel - prevVel, -maxDv, maxDv)
+    vel = clamp(prevVel + dv, -maxRateCellsPerSec, maxRateCellsPerSec)
+  }
+  const step = vel * dt
+  if (Math.sign(step) === sign && Math.abs(step) >= Math.abs(diff)) {
+    return { value: target, vel: 0 }
+  }
+  return { value: current + step, vel }
 }
 
 // ── 3. Budgeted Local Junction Detour Planner ────────────────────────────────

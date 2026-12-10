@@ -101,7 +101,7 @@ export interface WalkInManagerOptions {
   shellRetained: (editIndex: number) => boolean
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
-  /** Optional gentle horizontal push-out when the on-foot player walks into a solid fixture. */
+  /** Optional legacy horizontal push-out callback; prefer wiring `pushOutFoot` into `me.footPushOut` (#1132). */
   pushPlayer?: (vxCells: number, vzCells: number) => void
   onInsideChanged?: (place: StorePlaceMeta | null) => void
   onSfx?: (kind: 'door' | 'scan' | 'tap') => void
@@ -132,6 +132,8 @@ export interface WalkInManager {
     candidates: readonly StorePlaceMeta[],
     priorityStore?: StorePlaceMeta | null,
   ): void
+  /** Zero-alloc horizontal separation vector `[sx, 0, sz]` (cells) from solid indoor fixtures & standing shop NPCs (#1132). */
+  pushOutFoot(x: number, y: number, z: number, radius?: number, out?: [number, number, number]): [number, number, number] | null
   /** Projects floating hot-pink shelf markers when standing inside a walk-in store with an active order. */
   projectOverlay(project: Project): void
   /** Returns indoor store radar floorplan while standing inside a walk-in shop. */
@@ -1264,30 +1266,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
     if (!currentInside) return
 
-    // 4. Gentle solid-fixture pushback while walking on foot inside the shop
+    // 4. Solid-fixture collision is resolved smoothly through `pushOutFoot` wired into `me.footPushOut`
+    // (canceling inward walk input + gently settling overlap without arcade bounce chain reactions, #1132).
     const [lx, lz] = walkInWorldToLocal(currentInside.fit, player.x, player.z)
-    if (player.onFoot && opts.pushPlayer) {
-      const r = 0.30
-      for (const c of currentInside.colliders) {
-        if (lx + r > c.x0 && lx - r < c.x1 && lz + r > c.z0 && lz - r < c.z1) {
-          const penL = (lx + r) - c.x0
-          const penR = c.x1 - (lx - r)
-          const penF = (lz + r) - c.z0
-          const penB = c.z1 - (lz - r)
-          const minP = Math.min(penL, penR, penF, penB)
-          let pushLx = 0, pushLz = 0
-          if (minP === penL) pushLx = -1
-          else if (minP === penR) pushLx = 1
-          else if (minP === penF) pushLz = -1
-          else pushLz = 1
-          // Map local push vector (pushLx, pushLz) into world XZ cells/s
-          const wx = (pushLx * (-currentInside.fit.nz) + pushLz * (-currentInside.fit.nx)) * 22
-          const wz = (pushLx * currentInside.fit.nx + pushLz * (-currentInside.fit.nz)) * 22
-          opts.pushPlayer(wx, wz)
-          break
-        }
-      }
-    }
 
     // 5. Contextual shelf / checkout / pickup interaction cues while inside!
     let wantKey = ''
@@ -1558,6 +1539,82 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     return folkBuf
   }
 
+  const pushOutFoot = (
+    x: number,
+    y: number,
+    z: number,
+    radius = 3.0,
+    out?: [number, number, number],
+  ): [number, number, number] | null => {
+    if (radius <= 0 || hydrated.size === 0) return null
+    const wxM = x / M, wyM = y / M, wzM = z / M, rM = radius / M
+    let shop: HydratedShop | null = currentInside
+    if (!shop) {
+      for (const s of hydrated.values()) {
+        const [slx, slz] = walkInWorldToLocal(s.fit, wxM, wzM)
+        const sdy = wyM - s.fit.floorYCells / M
+        if (slx >= -0.4 && slx <= s.fit.widthM + 0.4 && slz >= -0.4 && slz <= s.fit.depthM + 0.4 && sdy >= -0.8 && sdy <= s.fit.heightM) {
+          shop = s
+          break
+        }
+      }
+    }
+    if (!shop) return null
+    const dy = wyM - shop.fit.floorYCells / M
+    if (dy < -0.8 || dy > shop.fit.heightM) return null
+    let [lx, lz] = walkInWorldToLocal(shop.fit, wxM, wzM)
+    const startLx = lx, startLz = lz
+    // Resolve overlap against solid indoor counters, shelves, aisles, and fridges.
+    for (let i = 0; i < shop.colliders.length; i++) {
+      const c = shop.colliders[i]
+      if (lx + rM <= c.x0 || lx - rM >= c.x1 || lz + rM <= c.z0 || lz - rM >= c.z1) continue
+      const cx = lx < c.x0 ? c.x0 : lx > c.x1 ? c.x1 : lx
+      const cz = lz < c.z0 ? c.z0 : lz > c.z1 ? c.z1 : lz
+      const ex = lx - cx, ez = lz - cz
+      const d2 = ex * ex + ez * ez
+      if (d2 >= rM * rM) continue
+      if (d2 > 1e-8) {
+        const d = Math.sqrt(d2)
+        const pen = rM - d
+        lx += (ex / d) * pen
+        lz += (ez / d) * pen
+      } else {
+        const penL = (lx + rM) - c.x0
+        const penR = c.x1 - (lx - rM)
+        const penF = (lz + rM) - c.z0
+        const penB = c.z1 - (lz - rM)
+        const minP = Math.min(penL, penR, penF, penB)
+        if (minP === penL) lx -= penL
+        else if (minP === penR) lx += penR
+        else if (minP === penF) lz -= penF
+        else lz += penB
+      }
+    }
+    // Gentle non-penetration against standing shop NPCs (0.28 m capsule radius) without bouncing.
+    const npcR = rM + 0.28
+    const npcR2 = npcR * npcR
+    for (let i = 0; i < shop.bp.npcs.length; i++) {
+      const npc = shop.bp.npcs[i]
+      const dx = lx - npc.x, dz = lz - npc.z
+      const d2 = dx * dx + dz * dz
+      if (d2 >= npcR2) continue
+      const d = Math.sqrt(d2)
+      const pen = npcR - d
+      if (d > 1e-4) {
+        lx += (dx / d) * pen
+        lz += (dz / d) * pen
+      } else {
+        lz -= pen
+      }
+    }
+    const dlx = lx - startLx, dlz = lz - startLz
+    if (dlx === 0 && dlz === 0) return null
+    const sepX = (dlx * (-shop.fit.nz) + dlz * (-shop.fit.nx)) * M
+    const sepZ = (dlx * shop.fit.nx + dlz * (-shop.fit.nz)) * M
+    if (out) { out[0] = sepX; out[1] = 0; out[2] = sepZ; return out }
+    return [sepX, 0, sepZ]
+  }
+
   return {
     get currentPlace() { return currentInside?.place ?? null },
     get currentPlacement() { return currentInside?.fit ?? null },
@@ -1588,6 +1645,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       for (const shop of hydrated.values()) syncShopBeacons(shop)
     },
     frame,
+    pushOutFoot,
     projectOverlay,
     indoorMapState,
     lights,
