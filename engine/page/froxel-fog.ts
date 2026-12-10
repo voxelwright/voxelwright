@@ -464,7 +464,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
           + valueNoise3(qb * 2.2 + vec3f(7.1, 3.3, 1.9)) * 0.28
           + valueNoise3(qb * 4.5 + vec3f(13.7, 5.1, 9.3)) * 0.16;
         let ragged = nb + (wisp - 0.5) * 0.30;
-        let mask = smoothstep(0.51, 0.80, ragged);
+        let mask = smoothstep(0.46, 0.76, ragged);
         bankMod = mix(1.0, mask, breakup);
         // Uneven billowing crests: thin edges hug the water while dense bank cores swell organically upward.
         topMod = mix(topMod, 180.0 + pow(mask, 1.15) * 920.0 + (wisp - 0.5) * 280.0, breakup);
@@ -669,6 +669,8 @@ const COMPOSITE_WGSL = /* wgsl */ `
 struct FroxelCompositeView {
   // xy: active viewport size (0 => fall back to sceneDepth dimensions), z: hasFarDepth (0/1), w: skyWeight (0..1)
   viewport: vec4f,
+  // x: forward.y, y: right.y * tanHalf * aspect, z: up.y * tanHalf, w: eyeAboveSea (cells; > 0 clamps distant ocean rays to sea plane)
+  seaRay: vec4f,
 }
 
 @group(0) @binding(0) var froxelFogVolume: texture_3d<f32>;
@@ -683,7 +685,7 @@ ${FROXEL_FOG_WGSL}
 @group(0) @binding(6) var<storage, read> edgeBits: array<u32>;
 @group(0) @binding(7) var<storage, read_write> discontinuityMask: array<atomic<u32>>;
 
-fn sceneSurface(px: vec2i) -> vec2f {
+fn sceneSurface(px: vec2i, uv: vec2f) -> vec2f {
   let z = textureLoad(sceneDepth, px, 0);
   let nearD = froxelFogParams.flags.y;
   let farD = froxelFogParams.flags.z;
@@ -698,6 +700,18 @@ fn sceneSurface(px: vec2i) -> vec2f {
     let w = textureLoad(farDepth, fpx, 0);
     if (w > 0.0) {
       linearDepth = min(linearDepth, 1.0 / w);
+      isSky = false;
+    }
+  }
+  // Distant bay water past the marched voxel boxes writes sky depth (z = 1.0); intersect downward rays with the sea plane
+  // so fog depth is continuous across the voxel-box boundary instead of jumping straight to maxDist (#1160).
+  if (isSky && compView.seaRay.w > 0.0) {
+    let ndcX = uv.x * 2.0 - 1.0;
+    let ndcY = 1.0 - uv.y * 2.0;
+    let rayOffY = compView.seaRay.x + compView.seaRay.y * ndcX + compView.seaRay.z * ndcY;
+    if (rayOffY < -1e-4) {
+      let seaLinearDepth = compView.seaRay.w / (-rayOffY);
+      linearDepth = min(linearDepth, seaLinearDepth);
       isSky = false;
     }
   }
@@ -720,9 +734,10 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   let hi = min(vec2i(ceil((vec2f(gid.xy) + 1.5) * tile)), screen);
   var dMin = 1e30;
   var dMax = 0.0;
+  let invScreen = 1.0 / max(vec2f(screen), vec2f(1.0));
   for (var y = lo.y; y < hi.y; y++) {
     for (var x = lo.x; x < hi.x; x++) {
-      let d = sceneSurface(vec2i(x,y)).x;
+      let d = sceneSurface(vec2i(x,y), (vec2f(f32(x), f32(y)) + 0.5) * invScreen).x;
       dMin = min(dMin, d);
       dMax = max(dMax, d);
     }
@@ -762,7 +777,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   let activeDims = select(depthDims, compView.viewport.xy, compView.viewport.x > 0.5 && compView.viewport.y > 0.5);
   let uv = pos.xy / max(activeDims, vec2f(1.0));
   let px = clamp(vec2i(pos.xy), vec2i(0), vec2i(depthDims) - vec2i(1));
-  let surface = sceneSurface(px);
+  let surface = sceneSurface(px, uv);
   let linearDepth = surface.x;
   let isSky = surface.y > 0.5;
   var fog = sampleFroxelFog(uv, linearDepth);
@@ -776,7 +791,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
     let base = vec2i(floor(grid));
     let f = fract(grid);
     let centreUv = (vec2f(col) + 0.5) / vec2f(dims.xy);
-    let refDepth = sceneSurface(min(vec2i(centreUv * activeDims), vec2i(activeDims)-1)).x;
+    let refDepth = sceneSurface(min(vec2i(centreUv * activeDims), vec2i(activeDims)-1), centreUv).x;
     let sameSurface = abs(refDepth - linearDepth) <= 0.10 * min(refDepth, linearDepth);
     let refFog = sampleFroxelFog(centreUv, linearDepth);
     var sum = vec4f(0.0);
@@ -785,7 +800,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
       let offset = vec2i(j & 1, j >> 1);
       let tap = clamp(base + offset, vec2i(0), vec2i(dims.xy)-1);
       let tapUv = (vec2f(tap) + 0.5) / vec2f(dims.xy);
-      let d = sceneSurface(min(vec2i(tapUv * activeDims), vec2i(activeDims)-1)).x;
+      let d = sceneSurface(min(vec2i(tapUv * activeDims), vec2i(activeDims)-1), tapUv).x;
       let delta = abs(d - linearDepth) / max(min(d, linearDepth), 0.001);
       let value = sampleFroxelFog(tapUv, linearDepth);
       let spatial = select(1.0 - f, f, offset != vec2i(0));
@@ -1314,10 +1329,11 @@ export async function createFroxelFog(
   }
   const compViewUniforms = device.createBuffer({
     label: 'froxel-composite-view-u',
-    size: 16,
+    size: 32,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
-  const compViewF32 = new Float32Array(new ArrayBuffer(16))
+  const compViewF32 = new Float32Array(new ArrayBuffer(32))
+  let lastSeaFwdY = 0, lastSeaRightY = 0, lastSeaUpY = 0, lastEyeAboveSea = 0
 
   const sampler = device.createSampler({
     label: 'froxel-linear',
@@ -1987,8 +2003,17 @@ export async function createFroxelFog(
       injectF32[109] = (ey - cWind[1] * time) * ridgeScale
       injectF32[110] = (ez - cWind[2] * time) * ridgeScale
       injectF32[111] = windShear
-      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = Math.max(0, Math.min(1, params.bankBreakup ?? 0)); injectF32[114] = 0; injectF32[115] = 0
+      const bankBreakup = Math.max(0, Math.min(1, params.bankBreakup ?? 0))
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = 0; injectF32[115] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
+      if (bankBreakup > 0 && ey > heightBase) {
+        lastSeaFwdY = view.forward[1]
+        lastSeaRightY = view.right[1] * view.tanHalf * aspect
+        lastSeaUpY = view.up[1] * view.tanHalf
+        lastEyeAboveSea = ey - heightBase
+      } else {
+        lastSeaFwdY = 0; lastSeaRightY = 0; lastSeaUpY = 0; lastEyeAboveSea = 0
+      }
 
       // Keep sampling uniform block in sync for `FROXEL_FOG_WGSL` consumers.
       samplingF32[0] = nearDist
@@ -2055,11 +2080,18 @@ export async function createFroxelFog(
       const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const hasFar = params.farDepth ? 1 : 0
       const skyWeight = Math.max(0, Math.min(1, params.skyWeight ?? 1))
-      if (vw !== compViewF32[0] || vh !== compViewF32[1] || hasFar !== compViewF32[2] || skyWeight !== compViewF32[3]) {
+      if (
+        vw !== compViewF32[0] || vh !== compViewF32[1] || hasFar !== compViewF32[2] || skyWeight !== compViewF32[3]
+        || lastSeaFwdY !== compViewF32[4] || lastSeaRightY !== compViewF32[5] || lastSeaUpY !== compViewF32[6] || lastEyeAboveSea !== compViewF32[7]
+      ) {
         compViewF32[0] = vw
         compViewF32[1] = vh
         compViewF32[2] = hasFar
         compViewF32[3] = skyWeight
+        compViewF32[4] = lastSeaFwdY
+        compViewF32[5] = lastSeaRightY
+        compViewF32[6] = lastSeaUpY
+        compViewF32[7] = lastEyeAboveSea
         device.queue.writeBuffer(compViewUniforms, 0, compViewF32)
       }
       const farView = params.farDepth ?? dummyFarDepthView

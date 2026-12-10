@@ -552,34 +552,34 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     if (dawnExtra > 0.0) {
       let y0 = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
       // Pale, luminous cyan upper sky matching C-03 (brighter and paler than noon cobalt).
-      let cyanSky = vec3f(max(y0, 0.03) * 2.15) * vec3f(0.55, 1.02, 1.32);
+      let cyanSky = vec3f(max(y0, 0.03) * 2.35) * vec3f(0.48, 1.05, 1.36);
       lum = mix(lum, cyanSky, 0.90 * dawnExtra * smoothstep(0.10, 0.42, sinLat));
     }
     let toSunDawn = pow(0.5 + 0.5 * cos(az), 1.5);
-    let bandExp = mix(6.0, mix(3.6, 1.65, toSunDawn), dawnExtra);
+    let bandExp = mix(6.0, mix(3.8, 1.55, toSunDawn), dawnExtra);
     let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), bandExp);
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
-    let dawnGlow = mix(vec3f(1.20, 1.00, 0.86), vec3f(1.48, 1.12, 0.66), toSunDawn) * (1.28 + 0.34 * toSunDawn);
+    let dawnGlow = mix(vec3f(1.16, 1.02, 0.88), vec3f(1.62, 1.24, 0.60), toSunDawn) * (1.30 + 0.45 * toSunDawn);
     let bandTarget = vec3f(mean) * mix(vec3f(1.0), dawnGlow, dawnExtra);
     lum = mix(lum, bandTarget, clamp(whiten * band, 0.0, 1.0));
   }
 
-  // Golden-hour warm (#1051, #1160): arc the clear sky through luminous apricot-gold (low) -> rose-peach (mid) -> crisp
-  // sunset blue (high) instead of mixing orange directly into blue across gray-beige (C-04). Zero leaves the radiance untouched.
+  // Golden-hour warm (#1051, #1160): arc the clear sky through broad luminous apricot-gold (low) -> delicate rose-peach (mid) ->
+  // crisp sunset blue (high) instead of mixing orange directly into blue across gray-beige (C-04). Zero leaves the radiance untouched.
   let warm = u.camUp.w;
   if (warm > 0.0) {
     // Rows below horizontal (which at camera height still see sky past the dip) take the full low-sky weight, so the grade has no seam at the horizon.
-    let lowGold = 1.0 - smoothstep(0.08, 0.34, sinLat);
-    let midRose = smoothstep(0.10, 0.28, sinLat) * (1.0 - smoothstep(0.32, 0.68, sinLat));
-    let highBlue = smoothstep(0.42, 0.78, sinLat);
+    let lowGold = 1.0 - smoothstep(0.22, 0.48, sinLat);
+    let midRose = smoothstep(0.24, 0.44, sinLat) * (1.0 - smoothstep(0.48, 0.74, sinLat));
+    let highBlue = smoothstep(0.48, 0.80, sinLat);
     let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
     let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
-    let goldHue = mix(vec3f(1.0, 0.70, 0.36) * (1.0 / 0.739), vec3f(1.0, 0.64, 0.26) * (1.0 / 0.689), toSun);
-    let roseHue = vec3f(1.0, 0.60, 0.72) * (1.0 / 0.694);
-    let blueHue = vec3f(0.42, 0.72, 1.38) * (1.0 / 0.704);
-    lum = mix(lum, vec3f(y) * goldHue, warm * lowGold * (0.94 + 0.06 * toSun));
-    lum = mix(lum, vec3f(y) * roseHue, warm * midRose * 0.85);
-    lum = mix(lum, vec3f(y) * blueHue, warm * highBlue * 0.55);
+    let goldHue = mix(vec3f(1.0, 0.72, 0.34) * (1.0 / 0.752), vec3f(1.0, 0.66, 0.24) * (1.0 / 0.702), toSun);
+    let roseHue = vec3f(1.0, 0.62, 0.70) * (1.0 / 0.707);
+    let blueHue = vec3f(0.40, 0.72, 1.40) * (1.0 / 0.701);
+    lum = mix(lum, vec3f(y) * goldHue, warm * lowGold * (0.95 + 0.05 * toSun));
+    lum = mix(lum, vec3f(y) * roseHue, warm * midRose * 0.75);
+    lum = mix(lum, vec3f(y) * blueHue, warm * highBlue * 0.60);
   }
 
   let outRgb = clamp(lum, vec3f(0.0), vec3f(F16_CLAMP_MAX));
