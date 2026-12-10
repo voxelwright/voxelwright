@@ -202,6 +202,22 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
+  if (folk) {
+    // Per-foot ground sampler for skinned characters (#1078): resolves discrete 1-voxel road camber/kerb/terrace steps
+    // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
+    folk.footGround = (x, z, refY) => {
+      const ix = Math.floor(x), iz = Math.floor(z)
+      const g = core.ground_at(ix, iz)
+      const f = core.feet_at(ix, iz)
+      if (g <= -25) return refY ?? f
+      if (refY !== undefined) {
+        if (Math.abs(f - refY) <= 4) return f
+        if (Math.abs(g + 1 - refY) <= 4) return g + 1
+        return refY
+      }
+      return (f - g > 25 || f < g - 4) ? g + 1 : f
+    }
+  }
   const propPush: [number, number, number] = [0, 0, 0]
   me.footPushOut = (x, y, z, radius, out) => {
     const car = streetLife?.pushOutFoot(x, y, z, radius, out)

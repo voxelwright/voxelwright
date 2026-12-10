@@ -22,6 +22,20 @@ export interface LimbRig {
   /** [thigh, shin, foot] per side, or null. */
   readonly legL: readonly [number, number, number] | null
   readonly legR: readonly [number, number, number] | null
+  /** Toe base bone index per side (-1 where absent). */
+  readonly toeL: number
+  readonly toeR: number
+  /** Bind-pose ankle & toe Y in model space (cells above the Y=0 sole plane). */
+  readonly ankleLY: number
+  readonly ankleRY: number
+  readonly toeLY: number
+  readonly toeRY: number
+  /**
+   * 12-direction convex-hull sole contour offsets per foot (`[along0, side0, ..., along11, side11]`, 24 floats)
+   * relative to the ankle in the bind-pose `(ankle -> toe)` XZ basis, or `null` when unavailable.
+   */
+  readonly soleL: Float32Array | null
+  readonly soleR: Float32Array | null
 }
 
 function normName(name: string): string {
@@ -43,6 +57,97 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
   }
   const spine: number[] = []
   for (const k of ['spine', 'spine1', 'spine2', 'spine3']) { const i = get(k); if (i >= 0) spine.push(i) }
+  const legL = chain('leftupleg', 'leftleg', 'leftfoot')
+  const legR = chain('rightupleg', 'rightleg', 'rightfoot')
+  const toeL = get('lefttoebase')
+  const toeR = get('righttoebase')
+  let ankleLY = 0, ankleRY = 0, toeLY = 0, toeRY = 0
+  let soleL: Float32Array | null = null, soleR: Float32Array | null = null
+  if ((legL || legR) && asset.evalOrder?.length && asset.rootNorm) {
+    const n = asset.nodes.length
+    const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
+    for (let i = 0; i < n; i++) {
+      const nd = asset.nodes[i]
+      t[i * 3] = nd.translation[0]; t[i * 3 + 1] = nd.translation[1]; t[i * 3 + 2] = nd.translation[2]
+      r[i * 4] = nd.rotation[0]; r[i * 4 + 1] = nd.rotation[1]; r[i * 4 + 2] = nd.rotation[2]; r[i * 4 + 3] = nd.rotation[3]
+      s[i * 3] = nd.scale[0]; s[i * 3 + 1] = nd.scale[1]; s[i * 3 + 2] = nd.scale[2]
+    }
+    forwardKinematics(asset, t, r, s, wm)
+    if (legL) ankleLY = wm[legL[2] * 16 + 13]
+    if (legR) ankleRY = wm[legR[2] * 16 + 13]
+    if (toeL >= 0) toeLY = wm[toeL * 16 + 13]
+    if (toeR >= 0) toeRY = wm[toeR * 16 + 13]
+
+    if (legL && legR && asset.staticVertices?.length && asset.skinJoints?.length && asset.skinWeights?.length && asset.inverseBindMatrices?.length && asset.jointNodes?.length) {
+      const nJoints = asset.jointNodes.length
+      const J = new Float32Array(nJoints * 16)
+      for (let j = 0; j < nJoints; j++) mulMat4Into(wm, asset.jointNodes[j] * 16, asset.inverseBindMatrices, j * 16, J, j * 16)
+      const footLJoints = new Uint8Array(nJoints), footRJoints = new Uint8Array(nJoints)
+      for (let j = 0; j < nJoints; j++) {
+        const k = normName(asset.nodes[asset.jointNodes[j]].name)
+        if (k === 'leftfoot' || k === 'lefttoebase') footLJoints[j] = 1
+        else if (k === 'rightfoot' || k === 'righttoebase') footRJoints[j] = 1
+      }
+      const basis = (ankle: number, toe: number): [number, number, number, number] => {
+        const ax = wm[ankle * 16 + 12], az = wm[ankle * 16 + 14]
+        const tx = toe >= 0 ? wm[toe * 16 + 12] : ax, tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.5
+        const dx = tx - ax, dz = tz - az, l = Math.hypot(dx, dz)
+        return l > 1e-4 ? [ax, az, dx / l, dz / l] : [ax, az, 0, -1]
+      }
+      const [axL, azL, dxL, dzL] = basis(legL[2], toeL)
+      const [axR, azR, dxR, dzR] = basis(legR[2], toeR)
+      const DIRS = 12
+      const hullL = new Float32Array(DIRS * 2), hullR = new Float32Array(DIRS * 2)
+      const bestL = new Float64Array(DIRS).fill(-Infinity), bestR = new Float64Array(DIRS).fill(-Infinity)
+      const V = asset.staticVertices, sj = asset.skinJoints, sw = asset.skinWeights
+      const ca = new Float64Array(DIRS), sa = new Float64Array(DIRS)
+      for (let k = 0; k < DIRS; k++) { ca[k] = Math.cos((k * Math.PI * 2) / DIRS); sa[k] = Math.sin((k * Math.PI * 2) / DIRS) }
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let wL = 0, wR = 0
+        for (let i = 0; i < 4; i++) {
+          const w = sw[v * 4 + i] / 65535
+          if (!w) continue
+          const j = sj[v * 4 + i]
+          if (footLJoints[j]) wL += w
+          if (footRJoints[j]) wR += w
+        }
+        if (wL <= 0.5 && wR <= 0.5) continue
+        const o = v * 12, x = V[o], y = V[o + 1], z = V[o + 2]
+        let wx = 0, wy = 0, wz = 0
+        for (let i = 0; i < 4; i++) {
+          const w = sw[v * 4 + i] / 65535
+          if (!w) continue
+          const jo = sj[v * 4 + i] * 16
+          wx += w * (J[jo] * x + J[jo + 4] * y + J[jo + 8] * z + J[jo + 12])
+          wy += w * (J[jo + 1] * x + J[jo + 5] * y + J[jo + 9] * z + J[jo + 13])
+          wz += w * (J[jo + 2] * x + J[jo + 6] * y + J[jo + 10] * z + J[jo + 14])
+        }
+        if (wy > 0.7) continue
+        if (wL > 0.5) {
+          const px = wx - axL, pz = wz - azL, al = px * dxL + pz * dzL, sd = px * -dzL + pz * dxL
+          for (let k = 0; k < DIRS; k++) {
+            const p = al * ca[k] + sd * sa[k]
+            if (p > bestL[k]) { bestL[k] = p; hullL[k * 2] = al; hullL[k * 2 + 1] = sd }
+          }
+        }
+        if (wR > 0.5) {
+          const px = wx - axR, pz = wz - azR, al = px * dxR + pz * dzR, sd = px * -dzR + pz * dxR
+          for (let k = 0; k < DIRS; k++) {
+            const p = al * ca[k] + sd * sa[k]
+            if (p > bestR[k]) { bestR[k] = p; hullR[k * 2] = al; hullR[k * 2 + 1] = sd }
+          }
+        }
+      }
+      if (bestL[0] > -Infinity) {
+        for (let k = 0; k < DIRS; k++) { hullL[k * 2] += ca[k] * 0.05; hullL[k * 2 + 1] += sa[k] * 0.05 }
+        soleL = hullL
+      }
+      if (bestR[0] > -Infinity) {
+        for (let k = 0; k < DIRS; k++) { hullR[k * 2] += ca[k] * 0.05; hullR[k * 2 + 1] += sa[k] * 0.05 }
+        soleR = hullR
+      }
+    }
+  }
   const rig: LimbRig = {
     hips: asset.bones.hips >= 0 ? asset.bones.hips : get('hips'),
     spine,
@@ -50,8 +155,16 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
     head: asset.bones.head >= 0 ? asset.bones.head : get('head'),
     armL: chain('leftarm', 'leftforearm', 'lefthand'),
     armR: chain('rightarm', 'rightforearm', 'righthand'),
-    legL: chain('leftupleg', 'leftleg', 'leftfoot'),
-    legR: chain('rightupleg', 'rightleg', 'rightfoot'),
+    legL,
+    legR,
+    toeL,
+    toeR,
+    ankleLY,
+    ankleRY,
+    toeLY,
+    toeRY,
+    soleL,
+    soleR,
   }
   rigs.set(asset, rig)
   return rig

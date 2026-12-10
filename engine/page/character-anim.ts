@@ -50,8 +50,10 @@ export const MAX_LOCO_WARP = (80 * Math.PI) / 180
 const SLOPE_LEAN_PER_GRADE = 0.32
 export const SLOPE_LEAN_UP_MAX = 0.2
 export const SLOPE_LEAN_DOWN_MAX = 0.08
-/** The most the hips drop so the downhill foot reaches its ground (cells). */
+/** The most the hips shift vertically so both feet reach uneven ground or steps (cells). */
 const SLOPE_HIP_DROP_MAX = 3
+/** Ignore per-foot ground samples farther than this from `p.at[1]` (cells: walls, awnings, bridges). */
+const FOOT_GROUND_IGNORE = 4
 /** A push reels the chest this far at its hardest (radians), the head turning back by half of it, the arms out a little. */
 export const REEL_CHEST_MAX = 0.16
 const REEL_ARMS_OUT = 0.14
@@ -243,6 +245,12 @@ export interface CharacterAnimInstance {
   /** This loop's idle cadence (a rate factor) and how many loops of the standing clip have played (#1130). */
   cadence: number
   cycles: number
+  /** Per-foot grounding state (model-space Y offsets in cells, #1078): smoothed across walking steps. */
+  footOffL: number
+  footOffR: number
+  hipOff: number
+  lastGroundY: number
+  hasFootGround: boolean
 }
 
 /**
@@ -343,6 +351,11 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     warp: 0,
     cadence: 1,
     cycles: 0,
+    footOffL: 0,
+    footOffR: 0,
+    hipOff: 0,
+    lastGroundY: 0,
+    hasFootGround: false,
   }
 }
 
@@ -1054,20 +1067,84 @@ const END_Q = new Float64Array(4)
 const FOOT_AT = new Float64Array(6)
 
 /**
- * Model-space corrections laid over the clips (#1083, #1130, #1131, #1176), on `inst.localR`/`localT`:
+ * Samples the highest valid ground elevation (world cells) under a shoe's footprint (heel, ankle, toe tip, and both
+ * lateral sole edges) and returns the offset relative to `py` in model-space cells (`(ground - py) / scale`).
+ */
+function sampleFootGround(
+  wm: Float32Array,
+  ankle: number,
+  toe: number,
+  sole: Float32Array | null,
+  px: number, py: number, pz: number,
+  cosYaw: number, sinYaw: number,
+  scale: number,
+  footGround: (x: number, z: number, refY?: number) => number,
+): number {
+  const ax = wm[ankle * 16 + 12], az = wm[ankle * 16 + 14]
+  const tx = toe >= 0 ? wm[toe * 16 + 12] : ax
+  const tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.5
+  let dx = tx - ax, dz = tz - az
+  const len = Math.hypot(dx, dz)
+  if (len > 1e-4) { dx /= len; dz /= len } else { dx = 0; dz = -1 }
+  const rx = -dz, rz = dx
+
+  let best = -Infinity
+  let hits = 0
+  const probe = (lx: number, lz: number): void => {
+    const wx = px + scale * (cosYaw * lx - sinYaw * lz)
+    const wz = pz + scale * (sinYaw * lx + cosYaw * lz)
+    const gy = footGround(wx, wz, py)
+    if (Number.isFinite(gy) && Math.abs(gy - py) <= FOOT_GROUND_IGNORE) {
+      if (gy > best) best = gy
+      hits++
+    }
+  }
+  probe(ax, az)
+  if (sole) {
+    for (let k = 0; k < sole.length; k += 2) {
+      const al = sole[k], sd = sole[k + 1]
+      probe(ax + dx * al + rx * sd, az + dz * al + rz * sd)
+    }
+  } else {
+    const mx = 0.5 * (ax + tx), mz = 0.5 * (az + tz)
+    probe(ax - dx * 0.85, az - dz * 0.85)
+    probe(tx + dx * 0.85, tz + dz * 0.85)
+    probe(mx + rx * 0.7, mz + rz * 0.7)
+    probe(mx - rx * 0.7, mz - rz * 0.7)
+  }
+  if (!hits) return 0
+  return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
+}
+
+/**
+ * Model-space corrections laid over the clips (#1083, #1130, #1131, #1176, #1078), on `inst.localR`/`localT`:
  *  - legs turned toward the way an armed body moves, the chest kept on its aim (strafing, backing off);
- *  - a lean into a slope, and each foot set on the slope's plane with the hips let down for the lower one;
+ *  - a lean into a slope, and each foot grounded onto the slope or discrete per-foot voxel step with hips shifted so
+ *    neither shoe clips or floats;
  *  - a reel the way a push went, the head held up, the arms a little out;
  *  - elbows drawn in toward the sides in a standing loop (a phone held at the waist splayed them 17 to 28 cm).
  */
-function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPlan, override: CharacterClipOverride | null | undefined, speedH: number): void {
+function adjustPose(
+  inst: CharacterAnimInstance,
+  p: Person,
+  plan: LayeredClipPlan,
+  override: CharacterClipOverride | null | undefined,
+  speedH: number,
+  dt: number,
+  snapImmediate: boolean,
+  teleported: boolean,
+): void {
   const asset = inst.asset
-  if (override?.clip || p.inCar || p.ragdollPose?.limbs?.length || p.vaulting || p.gettingUp || (p.down ?? 0) > 0.05) return
+  if (override?.clip || p.inCar || p.ragdollPose?.limbs?.length || p.vaulting || p.gettingUp || (p.down ?? 0) > 0.05) {
+    inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
+    return
+  }
   const rig = limbRigFor(asset)
   if (rig.hips < 0 || !rig.spine.length) return
   const warp = Math.abs(inst.warp) > 1e-3 ? inst.warp : 0
   // A frame or two off the ground (the grace before the jump clip) still stands on the slope.
   const grounded = inst.loco.aloftFor < ALOFT_GRACE_SECONDS && !p.frame && !p.canopy
+  const hasFootSample = grounded && Boolean(rig.legL && rig.legR && (p.footGround || p.footGroundL !== undefined || p.footGroundR !== undefined))
   // The slope, as rise per cell along the model's own X and Z (feet at the origin, facing -Z).
   let gmx = 0, gmz = 0
   if (grounded && speedH > 2 && Math.abs(inst.grade) > 0.02) {
@@ -1079,7 +1156,7 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
   const sloped = Math.abs(gmx) + Math.abs(gmz) > 0.02
   const reel = p.struck && (p.down ?? 0) < 0.5 ? reelEnvelope(p.struck.t) : 0
   const standing = !plan.upper && !reel && isStandingClip(asset, plan.base.clip)
-  if (!warp && !sloped && !reel && !standing) return
+  if (!warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1127,29 +1204,114 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
     }
   }
 
-  // 4. On a slope each foot stands on the slope's plane through the origin, turned to lie on it; the hips come down
-  // as far as the lower foot needs, so the leg reaches without straightening past the knee.
-  if (sloped && rig.legL && rig.legR) {
-    const legs = [rig.legL, rig.legR]
-    let drop = 0
+  // 4. Per-foot grounding & slope IK (#1176, #1078): each foot is placed on its ground (sampled per shoe footprint
+  // when available, or the slope plane through the origin), with the hips shifted so neither leg stretches past reach
+  // nor clips into a +1-voxel camber/terrace step. Flat terraces yield zero offset.
+  if (rig.legL && rig.legR && (sloped || hasFootSample || inst.hasFootGround)) {
+    const legs = [rig.legL, rig.legR] as const
+    const scale = inst.variety.heightScale || 1
+    let shiftL = 0, shiftR = 0, hipShift = 0
+
     for (let k = 0; k < 2; k++) {
       const f = legs[k][2] * 16
       FOOT_AT[k * 3] = wm[f + 12]; FOOT_AT[k * 3 + 1] = wm[f + 13]; FOOT_AT[k * 3 + 2] = wm[f + 14]
-      drop = Math.min(drop, gmx * wm[f + 12] + gmz * wm[f + 14])
     }
-    drop = Math.max(-SLOPE_HIP_DROP_MAX, drop)
-    if (drop < 0) {
-      translateNodeModel(asset, wm, inst.localT, rig.hips, 0, drop, 0)
-      forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+
+    if (hasFootSample) {
+      const py = p.at[1]
+      const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
+      const dL = p.footGroundL !== undefined
+        ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
+        : sampleFootGround(wm, rig.legL[2], rig.toeL, rig.soleL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround!)
+      const dR = p.footGroundR !== undefined
+        ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
+        : sampleFootGround(wm, rig.legR[2], rig.toeR, rig.soleR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround!)
+
+      const ankleLiftL = FOOT_AT[1] - rig.ankleLY
+      const ankleLiftR = FOOT_AT[4] - rig.ankleRY
+      const toeLiftL = rig.toeL >= 0 ? wm[rig.toeL * 16 + 13] - rig.toeLY : ankleLiftL
+      const toeLiftR = rig.toeR >= 0 ? wm[rig.toeR * 16 + 13] - rig.toeRY : ankleLiftR
+      const liftL = Math.max(0, Math.min(ankleLiftL, toeLiftL))
+      const liftR = Math.max(0, Math.min(ankleLiftR, toeLiftR))
+      const wL = 1 - smoothstep01((liftL - 0.25) / 1.0)
+      const wR = 1 - smoothstep01((liftR - 0.25) / 1.0)
+      const rawL = dL >= 0 ? Math.max(0, dL - liftL) : dL * wL
+      const rawR = dR >= 0 ? Math.max(0, dR - liftR) : dR * wR
+      const isSit = p.move?.move === NAMED.sit
+      const rawHip = isSit ? 0 : Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, Math.min(rawL, rawR)))
+
+      if (!inst.hasFootGround || snapImmediate || teleported || (p.walking ?? 0) <= 0.12) {
+        inst.footOffL = rawL
+        inst.footOffR = rawR
+        inst.hipOff = rawHip
+      } else {
+        const dpy = (py - inst.lastGroundY) / scale
+        const kDown = 1 - Math.exp(-dt * 18)
+        const kHip = 1 - Math.exp(-dt * 14)
+        inst.footOffL = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, inst.footOffL - dpy))
+        inst.footOffR = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, inst.footOffR - dpy))
+        inst.hipOff = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, inst.hipOff - dpy))
+        inst.footOffL = rawL >= inst.footOffL ? rawL : inst.footOffL + (rawL - inst.footOffL) * kDown
+        inst.footOffR = rawR >= inst.footOffR ? rawR : inst.footOffR + (rawR - inst.footOffR) * kDown
+        inst.hipOff = inst.hipOff + (rawHip - inst.hipOff) * kHip
+      }
+      inst.lastGroundY = py
+      inst.hasFootGround = true
+      shiftL = inst.footOffL
+      shiftR = inst.footOffR
+      hipShift = inst.hipOff
+    } else if (inst.hasFootGround) {
+      if (snapImmediate || teleported) {
+        inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
+      } else {
+        const kDecay = Math.exp(-dt * 14)
+        inst.footOffL *= kDecay; inst.footOffR *= kDecay; inst.hipOff *= kDecay
+        if (Math.abs(inst.footOffL) < 1e-3 && Math.abs(inst.footOffR) < 1e-3 && Math.abs(inst.hipOff) < 1e-3) {
+          inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
+        }
+      }
+      shiftL = inst.footOffL
+      shiftR = inst.footOffR
+      hipShift = inst.hipOff
     }
-    qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
-    for (let k = 0; k < 2; k++) {
-      const [a, b, c] = legs[k]
-      const fx = FOOT_AT[k * 3], fy = FOOT_AT[k * 3 + 1], fz = FOOT_AT[k * 3 + 2]
-      quatFromMat(wm, c * 16, FOOT_Q, 0)
-      qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0)
-      const kx = wm[b * 16 + 12] - wm[a * 16 + 12], ky = wm[b * 16 + 13] - wm[a * 16 + 13], kz = wm[b * 16 + 14] - wm[a * 16 + 14]
-      solveTwoBone(asset, wm, inst.localR, legs[k], fx, fy + gmx * fx + gmz * fz, fz, kx, ky, kz, 1, END_Q)
+
+    if (sloped && !hasFootSample) {
+      shiftL += gmx * FOOT_AT[0] + gmz * FOOT_AT[2]
+      shiftR += gmx * FOOT_AT[3] + gmz * FOOT_AT[5]
+      hipShift = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(hipShift, shiftL, shiftR))
+    }
+
+    const tiltAnkle = sloped && !hasFootSample
+    if (tiltAnkle || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
+      if (Math.abs(hipShift) > 1e-4) {
+        translateNodeModel(asset, wm, inst.localT, rig.hips, 0, hipShift, 0)
+        forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+      }
+      if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
+      const toes = [rig.toeL, rig.toeR]
+      for (let k = 0; k < 2; k++) {
+        const s = k === 0 ? shiftL : shiftR
+        if (!tiltAnkle && Math.abs(s - hipShift) < 1e-4) continue
+        const [a, b, c] = legs[k]
+        const fx = FOOT_AT[k * 3], fy = FOOT_AT[k * 3 + 1], fz = FOOT_AT[k * 3 + 2]
+        quatFromMat(wm, c * 16, FOOT_Q, 0)
+        if (tiltAnkle) qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0)
+        else { END_Q[0] = FOOT_Q[0]; END_Q[1] = FOOT_Q[1]; END_Q[2] = FOOT_Q[2]; END_Q[3] = FOOT_Q[3] }
+        let kx = wm[b * 16 + 12] - wm[a * 16 + 12], ky = wm[b * 16 + 13] - wm[a * 16 + 13], kz = wm[b * 16 + 14] - wm[a * 16 + 14]
+        const toe = toes[k]
+        let fdx = toe >= 0 ? wm[toe * 16 + 12] - fx : 0, fdz = toe >= 0 ? wm[toe * 16 + 14] - fz : -1
+        const fdl = Math.hypot(fdx, fdz)
+        if (fdl > 1e-4) { fdx /= fdl; fdz /= fdl } else { fdx = 0; fdz = -1 }
+        let rx = fx - wm[a * 16 + 12], ry = fy + s - wm[a * 16 + 13], rz = fz - wm[a * 16 + 14]
+        const rl = Math.hypot(rx, ry, rz) || 1
+        rx /= rl; ry /= rl; rz /= rl
+        const along = kx * rx + ky * ry + kz * rz
+        const px = kx - rx * along, py_ = ky - ry * along, pz = kz - rz * along
+        if (Math.hypot(px, py_, pz) < 0.25 || px * fdx + pz * fdz < 0.1) {
+          kx += fdx * 0.5; kz += fdz * 0.5
+        }
+        solveTwoBone(asset, wm, inst.localR, legs[k], fx, fy + s, fz, kx, ky, kz, 1, END_Q)
+      }
     }
   }
 
@@ -1464,7 +1626,7 @@ export function stepCharacterAnim(
     warpWant = Math.max(-MAX_LOCO_WARP, Math.min(MAX_LOCO_WARP, rel))
   }
   inst.warp = snapImmediate || teleported ? warpWant : inst.warp + (warpWant - inst.warp) * (1 - Math.exp(-dt * 12))
-  adjustPose(inst, p, plan, override, speedH)
+  adjustPose(inst, p, plan, override, speedH, dt, snapImmediate, teleported)
 
   // Placement, then the ragdoll (which is relative to it), then any snapshot blend over both.
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)

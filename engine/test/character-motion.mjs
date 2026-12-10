@@ -128,6 +128,141 @@ check(() => {
   }
   ok(`#1078 every pack's soles sit within half a cell of Y=0 in the bind pose and through its idle (${raw.length} packs)`)
 })
+check(() => {
+  // #1078: standing across a discrete 1-voxel (10 cm) camber/terrace step keeps both shoes clear of the +1 voxel
+  // (no sinking) and grounded on each foot's own surface (no floating), while flat ground keeps zero IK offset.
+  const HALF_CELL = 0.5
+  const stepGround = (x) => (Math.floor(x) >= 100 ? 1 : 0)
+  const flatGround = () => 0
+  const measureFeet = (asset, inst, ground) => {
+    const footL = new Set(), footR = new Set()
+    asset.jointNodes.forEach((n, j) => {
+      const nm = asset.nodes[n].name
+      if (/left.*(foot|toe)/i.test(nm)) footL.add(j)
+      if (/right.*(foot|toe)/i.test(nm)) footR.add(j)
+    })
+    const J = inst.currJoints, M = inst.model, V = asset.staticVertices
+    let worstSink = 0, minYL = Infinity, minYR = Infinity, maxGL = -Infinity, maxGR = -Infinity
+    for (let v = 0; v < asset.vertexCount; v++) {
+      let fL = 0, fR = 0
+      for (let i = 0; i < 4; i++) {
+        const w = asset.skinWeights[v * 4 + i] / 65535
+        if (!w) continue
+        const j = asset.skinJoints[v * 4 + i]
+        if (footL.has(j)) fL += w
+        if (footR.has(j)) fR += w
+      }
+      if (fL <= 0.5 && fR <= 0.5) continue
+      const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
+      let lx = 0, ly = 0, lz = 0
+      for (let i = 0; i < 4; i++) {
+        const w = asset.skinWeights[v * 4 + i] / 65535
+        if (!w) continue
+        const j = asset.skinJoints[v * 4 + i]
+        lx += w * (J[j * 16] * x + J[j * 16 + 4] * y + J[j * 16 + 8] * z + J[j * 16 + 12])
+        ly += w * (J[j * 16 + 1] * x + J[j * 16 + 5] * y + J[j * 16 + 9] * z + J[j * 16 + 13])
+        lz += w * (J[j * 16 + 2] * x + J[j * 16 + 6] * y + J[j * 16 + 10] * z + J[j * 16 + 14])
+      }
+      const wx = M[0] * lx + M[4] * ly + M[8] * lz + M[12]
+      const wy = M[1] * lx + M[5] * ly + M[9] * lz + M[13]
+      const wz = M[2] * lx + M[6] * ly + M[10] * lz + M[14]
+      const g = ground(wx, wz)
+      const gNear = Math.max(g, ground(wx - 0.1, wz), ground(wx + 0.1, wz), ground(wx, wz - 0.1), ground(wx, wz + 0.1))
+      worstSink = Math.max(worstSink, g - wy)
+      if (fL > 0.5) { minYL = Math.min(minYL, wy); maxGL = Math.max(maxGL, gNear) }
+      if (fR > 0.5) { minYR = Math.min(minYR, wy); maxGR = Math.max(maxGR, gNear) }
+    }
+    return { worstSink, maxFloat: Math.max(minYL - maxGL, minYR - maxGR) }
+  }
+
+  // Without per-foot grounding, a character straddling the 1-voxel camber step sinks > 0.9 cells.
+  const ungrounded = createAnimInstance(byName.get('resident-01-tech-founder'))
+  stepCharacterAnim(ungrounded, { at: [99.5, 0, 100.5], yaw: 0, seed: 1 }, [0, 0, 0], 0)
+  const ungroundedRes = measureFeet(ungrounded.asset, ungrounded, stepGround)
+  assert.ok(ungroundedRes.worstSink > 0.9, `expected ungrounded camber stance to sink > 0.9 cells, got ${ungroundedRes.worstSink.toFixed(2)}`)
+
+  let worstSinkAll = 0, worstFloatAll = 0
+  for (const asset of packs) {
+    // Flat terrace: zero offsets, flush at Y=0.
+    const flatInst = createAnimInstance(asset, crowdVariety(7, asset.name))
+    stepCharacterAnim(flatInst, { at: [100.5, 0, 100.5], yaw: 0, seed: 7, footGround: flatGround }, [0, 0, 0], 0)
+    assert.equal(flatInst.footOffL, 0, `${asset.name}: flat terrace left foot offset should be 0`)
+    assert.equal(flatInst.footOffR, 0, `${asset.name}: flat terrace right foot offset should be 0`)
+    assert.equal(flatInst.hipOff, 0, `${asset.name}: flat terrace hip offset should be 0`)
+    const flatRes = measureFeet(asset, flatInst, flatGround)
+    assert.ok(flatRes.worstSink <= HALF_CELL && flatRes.maxFloat <= HALF_CELL, `${asset.name}: flat terrace not flush`)
+
+    // Straddling a 1-voxel step across yaws & both lower/upper center sides.
+    for (const yaw of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      for (const px of [98.5, 99.5, 100.5, 101.5]) {
+        const py = stepGround(px, 100.5)
+        const inst = createAnimInstance(asset, crowdVariety(7, asset.name))
+        stepCharacterAnim(inst, { at: [px, py, 100.5], yaw, seed: 7, footGround: stepGround }, [0, 0, 0], 0)
+        const res = measureFeet(asset, inst, stepGround)
+        worstSinkAll = Math.max(worstSinkAll, res.worstSink)
+        worstFloatAll = Math.max(worstFloatAll, res.maxFloat)
+        assert.ok(res.worstSink <= HALF_CELL, `${asset.name} yaw=${yaw.toFixed(2)} x=${px}: shoe sinks ${res.worstSink.toFixed(2)} cells into +1 step`)
+        assert.ok(res.maxFloat <= HALF_CELL, `${asset.name} yaw=${yaw.toFixed(2)} x=${px}: shoe floats ${res.maxFloat.toFixed(2)} cells above ground`)
+      }
+    }
+  }
+  ok(`#1078 standing across a 1-voxel (10 cm) camber step keeps all ${packs.length} packs flush (worst sink ${worstSinkAll.toFixed(2)} cells, worst float ${worstFloatAll.toFixed(2)} cells; flat offset 0)`)
+})
+check(() => {
+  // #1078: walking across a longitudinal 1-voxel camber step and up/down a transverse 1-voxel terrace step.
+  const HALF_CELL = 0.5
+  const checkWalk = (asset, label, startX, ground) => {
+    const rig = limbRigFor(asset)
+    const footJoints = new Set()
+    asset.jointNodes.forEach((n, j) => { if (/foot|toe/i.test(asset.nodes[n].name)) footJoints.add(j) })
+    const inst = createAnimInstance(asset)
+    let z = 100.5, worstSink = 0, prevHipY = null, maxHipJump = 0
+    for (let f = 0; f < 150; f++) {
+      z -= 14.5 * DT
+      const py = ground(startX, z)
+      stepCharacterAnim(inst, { at: [startX, py, z], yaw: 0, seed: 1, walking: 1, pace: 14.5, footGround: ground }, [0, 0, 0], f * DT)
+      for (const v of inst.worldMats) assert.ok(Number.isFinite(v), `${asset.name} ${label}: non-finite joint`)
+      const hipY = world(inst, rig.hips)[1]
+      if (prevHipY !== null) maxHipJump = Math.max(maxHipJump, Math.abs(hipY - prevHipY))
+      prevHipY = hipY
+      const J = inst.currJoints, M = inst.model, V = asset.staticVertices
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let foot = 0
+        for (let i = 0; i < 4; i++) {
+          const w = asset.skinWeights[v * 4 + i] / 65535
+          if (w && footJoints.has(asset.skinJoints[v * 4 + i])) foot += w
+        }
+        if (foot <= 0.5) continue
+        const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], zz = V[o + 2]
+        let lx = 0, ly = 0, lz = 0
+        for (let i = 0; i < 4; i++) {
+          const w = asset.skinWeights[v * 4 + i] / 65535
+          if (!w) continue
+          const j = asset.skinJoints[v * 4 + i]
+          lx += w * (J[j * 16] * x + J[j * 16 + 4] * y + J[j * 16 + 8] * zz + J[j * 16 + 12])
+          ly += w * (J[j * 16 + 1] * x + J[j * 16 + 5] * y + J[j * 16 + 9] * zz + J[j * 16 + 13])
+          lz += w * (J[j * 16 + 2] * x + J[j * 16 + 6] * y + J[j * 16 + 10] * zz + J[j * 16 + 14])
+        }
+        const wx = M[0] * lx + M[4] * ly + M[8] * lz + M[12]
+        const wy = M[1] * lx + M[5] * ly + M[9] * lz + M[13]
+        const wz = M[2] * lx + M[6] * ly + M[10] * lz + M[14]
+        worstSink = Math.max(worstSink, ground(wx, wz) - wy)
+      }
+    }
+    assert.ok(worstSink <= HALF_CELL, `${asset.name} ${label}: walking shoe sank ${worstSink.toFixed(2)} cells`)
+    assert.ok(maxHipJump < 0.65, `${asset.name} ${label}: hip jumped ${maxHipJump.toFixed(2)} cells in one frame`)
+    return worstSink
+  }
+
+  let worstWalk = 0
+  for (const name of ['style-c', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+    const a = byName.get(name)
+    worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-low', 99.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
+    worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-high', 100.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
+    worstWalk = Math.max(worstWalk, checkWalk(a, 'terrace-up-down', 100.5, (_x, z) => (Math.floor(z) <= 95 && Math.floor(z) >= 85 ? 1 : 0)))
+  }
+  ok(`#1078 walking across 1-voxel camber and terrace up/down steps keeps both shoes clear (worst sink ${worstWalk.toFixed(2)} cells) and hips smooth`)
+})
 
 // ── #1083: gait changes keep the feet in step; boundaries do not flip; facing turns smoothly ──
 const gaitSwitchCheck = (asset, label) => {
