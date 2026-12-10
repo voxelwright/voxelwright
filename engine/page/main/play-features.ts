@@ -1,5 +1,6 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import type { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
@@ -131,7 +132,8 @@ export interface PlayFeaturesDeps {
   readonly getPlayerSiren: () => { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null
   readonly getResetInProgress: () => boolean
   readonly recoveryBusy: () => boolean
-  readonly onPoliceRelease: (kind: 'busted' | 'wasted', from: OutcomeOrigin) => void
+  readonly playerHealth: PlayerHealth
+  readonly onPoliceRelease: (from: OutcomeOrigin) => void
   readonly resetting: Set<() => void>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
@@ -431,6 +433,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             introSt === 'chase'
           )
         },
+        body: deps.playerHealth,
         recovering: deps.recoveryBusy,
         civiliansNear: (at, radius) => {
           let count = 0

@@ -304,7 +304,8 @@
       "gates": [
         "node engine/test/garage.mjs",
         "node engine/test/garages.mjs",
-        "node engine/test/sf-garage.mjs"
+        "node engine/test/sf-garage.mjs",
+        "node --test engine/test/player-recovery.mjs"
       ],
       "watchedPaths": [
         "engine/page/garage.ts",
@@ -314,12 +315,15 @@
         "engine/page/delivery-vehicles.ts",
         "engine/page/delivery-ui.ts",
         "engine/page/features/delivery.ts",
+        "engine/page/player-health.ts",
+        "engine/page/main/recovery.ts",
+        "engine/page/police.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
         { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": false },
         { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": false },
-        { "id": "loop-recovery-all", "text": "Death->hospital, Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },
+        { "id": "loop-recovery-all", "text": "Every death shows Wasted, clears wanted stars and respawns at the nearest hospital. Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },
         { "id": "loop-prune-cut", "text": "Street races, multiplayer, and unfinished dev modes hidden in public build", "done": false }
       ],
       "signoffs": []

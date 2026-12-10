@@ -2,13 +2,19 @@
 import { deepEqual, equal, ok } from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
+import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../page/player-health.ts'
+import { emptyFrame } from '../page/feature-registry.ts'
+import { derivePoliceHud } from '../page/police-ui.ts'
+import { POLICE_STATIONS } from '../sf/map.mjs'
 
 // A small, resident Bay tile enables water detection without the streaming server.
 globalThis.location = new URL('http://localhost/?bay=1_1')
 const { ON, place } = await import('../page/bay.ts')
-const { createRecovery } = await import('../page/main/recovery.ts')
-const { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
+const { createRecovery, RECOVERY_EDGES } = await import('../page/main/recovery.ts')
+const { actions } = await import('../page/actions.ts')
+const { policeFeature } = await import('../page/features/police.ts')
+const { jumpSpeedOf } = await import('../page/person.ts')
+const { facilityNear, findLanding, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
 delete globalThis.location
 
 const flat = {
@@ -25,16 +31,27 @@ test('combat respawn chooses the nearest hospital in world metres', () => {
     { kind: 'landmark', x: 52000, z: 65700, name: 'Nearby landmark' },
     { kind: 'hospital', x: 52040, z: 65720, name: 'West' },
   ]
-  equal(hospitalNear(sites, { x: 520000, z: 657000 })?.name, 'West')
-  equal(hospitalNear(sites, { x: 521080, z: 657200 })?.name, 'East')
+  equal(facilityNear(sites, 'hospital', { x: 520000, z: 657000 })?.name, 'West')
+  equal(facilityNear(sites, 'hospital', { x: 521080, z: 657200 })?.name, 'East')
 })
 
 test('arrest respawn chooses different stations across the city', () => {
-  const stations = SF_POLICE_STATIONS.map(([name, lat, lon]) => ({ ...place(lat, lon), name }))
+  const stations = POLICE_STATIONS.map(([name, lat, lon]) => ({ ...place(lat, lon), name }))
   equal(stations.length, 10)
   ok(stations.every((s) => s.frame === '10n4250'))
   equal(nearestPlace(stations, place(37.7987, -122.4097), () => true)?.name, 'Central Station')
   equal(nearestPlace(stations, place(37.7428, -122.482), () => true)?.name, 'Taraval Station')
+})
+
+test('an arrest and a death pick their destination the same way, by the kind of place', () => {
+  const sites = [
+    { kind: 'hospital', x: 100, z: 100, name: 'Clinic' },
+    { kind: 'police', x: 200, z: 100, name: 'Precinct' },
+    { kind: 'police', x: 900, z: 100, name: 'Far Precinct' },
+  ]
+  equal(facilityNear(sites, 'police', { x: 1000, z: 1000 })?.name, 'Precinct')
+  equal(facilityNear(sites, 'hospital', { x: 2000, z: 1000 })?.name, 'Clinic')
+  equal(facilityNear(sites.slice(0, 1), 'police', { x: 0, z: 0 }), null)
 })
 
 test('shore search uses the coastline in world space and returns dry land', () => {
@@ -99,6 +116,7 @@ test('Unstuck can stay on the bridge deck above water', () => {
 })
 
 const central = place(37.798645, -122.409863)
+const mission = place(37.762681, -122.421970)
 const hospitalX = central.x + 600, hospitalZ = central.z - 20
 function recoveryDocument() {
   const elements = new Map()
@@ -106,12 +124,132 @@ function recoveryDocument() {
     createElement() {
       const classList = new Set()
       classList.remove = classList.delete
-      return { classList, append() {}, setAttribute() {}, addEventListener() {} }
+      return { classList, children: [], append(...children) { this.children.push(...children) }, setAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() { this.removed = true } }
     },
-    body: { append(el) { elements.set(el.id, el) } },
+    body: { append(...children) { for (const el of children) elements.set(el.id, el) } },
   }
   return elements
 }
+
+for (const hit of [
+  { kind: 'police', amount: 7 },
+  { kind: 'fall', speed: 230 },
+  { kind: 'explosion', radius: 16, distance: 9 },
+  { kind: 'collision', speed: playerImpactSpeed([
+    { a: 7, b: 0, flags: 1, speed: 45 }, { a: 7, b: 3, flags: 3, speed: 280 },
+    { a: 2, b: 9, flags: 3, speed: 470 },
+  ], 7, 0) },
+  { kind: 'weapon', speed: 430 },
+  { kind: 'hazard', speed: 330 },
+]) test(`${hit.kind} death reaches the hospital nearest the fatal hit and returns control`, { timeout: 4000 }, async () => {
+  const elements = recoveryDocument()
+  let locked = false, relocations = 0, releaseControl
+  const recovered = new Promise((resolve) => { releaseControl = resolve })
+  const deaths = []
+  const health = new PlayerHealth((death) => { deaths.push(death); controller.onDeath(death) },
+    () => controller.busy || controller.facilityPending)
+  const police = policeFeature
+  const from = { x: hospitalX + 500, z: hospitalZ }
+  const pose = { x: from.x / 10, y: 3, z: from.z / 10, yaw: 0, pitch: 0 }
+  const player = { ...from, y: 11, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
+  const hospitals = [
+    { kind: 'hospital', name: 'Near Hospital', x: hospitalX / 10, z: hospitalZ / 10 },
+    { kind: 'hospital', name: 'Far Hospital', x: hospitalX / 10 + 140, z: hospitalZ / 10 },
+  ]
+  let walking = true, down = 3
+  const notices = []
+  const controller = createRecovery({
+    core: { ground_at: flat.ground, feet_at: flat.feet, world_kind: flat.kind },
+    inner: () => ({}),
+    controls: {
+      push(mode) {
+        equal(mode.neutralMovement, true)
+        equal(locked, false)
+        locked = true
+        return () => { locked = false }
+      },
+      always: () => () => {},
+    },
+    me: {
+      get on() { return walking },
+      get feet() { return walking ? { at: [pose.x * 10, 11, pose.z * 10], yaw: 0 } : null },
+      walk(on) { walking = on },
+      down(seconds) { down = seconds },
+    },
+    alive: { riding: null }, pose, home: from,
+    hud: { notice: (text) => notices.push(text) },
+    map: () => ({ places: hospitals }), ensureMap: async () => true,
+    available: () => true, racing: () => false, promptAllowed: () => true,
+    outcomePending: () => police.phase === 'busted',
+    occupied: () => false, prepare: async () => () => {},
+    jumpEye: (to) => Object.assign(pose, to),
+    onRelocate: () => { relocations++ },
+    onFacilityRecovered() { health.restore(); releaseControl() },
+    onPlayerDeath: () => police.onPlayerDeath(),
+  })
+  const frame = emptyFrame()
+  police.init({
+    body: health, street: () => null, groundAt: flat.ground, hasLos: () => false,
+    player: () => player, suspended: () => false, civiliansNear: () => 0,
+    recovering: () => controller.busy || controller.facilityPending,
+  })
+  try {
+    police.setWanted(3)
+    while (health.health > 0) ok(health.damage(hit, from))
+    deepEqual(deaths, [{ cause: hit.kind, from }])
+    equal(health.health, 0)
+    const banner = elements.get('recovery-wasted')
+    equal(banner.textContent, 'WASTED')
+    equal(banner.hidden, false)
+    equal(police.stars, 0)
+    equal(derivePoliceHud(police.snapshot()).showStars, false)
+    const atFarHospital = { x: hospitals[1].x * 10, z: hospitalZ }
+    equal(health.damage({ kind: 'explosion', radius: 50, distance: 0 }, atFarHospital), false)
+    pose.x = hospitals[1].x
+    for (let i = 0; i < 30; i++) police.onTick(0.1, frame)
+    controller.frame(0.02)
+    equal(locked, true)
+    equal(banner.hidden, false)
+    equal(health.damage({ kind: 'fall', speed: 500 }, atFarHospital), false)
+    await recovered
+    equal(locked, false)
+    equal(controller.busy, false)
+    equal(controller.facilityPending, false)
+    equal(health.health, PLAYER_MAX_HEALTH)
+    equal(walking, true)
+    equal(down, 0)
+    equal(relocations, 1)
+    equal(deaths.length, 1)
+    equal(pose.x, hospitals[0].x)
+    equal(pose.z, hospitals[0].z)
+    equal(banner.hidden, true)
+    equal(police.stars, 0)
+    equal(derivePoliceHud(police.snapshot()).showStars, false)
+    deepEqual(notices, ['Recovered at Near Hospital.'])
+  } finally {
+    police.destroy()
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('damage is ignored during living recovery, and ordinary movement stays harmless', () => {
+  let blocked = true
+  const body = new PlayerHealth(() => { throw new Error('unexpected death') }, () => blocked)
+  const at = { x: 0, z: 0 }
+  equal(body.damage({ kind: 'fall', speed: 230 }, at), false)
+  blocked = false
+  equal(body.damage({ kind: 'fall', speed: 40 }, at), false)
+  const jumpSpeed = jumpSpeedOf({ jump: 300 })
+  equal(body.damage({ kind: 'fall', speed: jumpSpeed + 2, jumpSpeed }, at), false)
+  equal(body.damage({ kind: 'explosion', radius: 16, distance: 51 }, at), false)
+  equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
+  const after = body.health
+  equal(body.damage({ kind: 'collision', speed: 140 }, at), false)
+  equal(body.health, after)
+  body.step(0.36)
+  equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
+})
 
 for (const [outcome, x, z, message, loading] of [
   ['busted', central.x, central.z, 'Released at Central Station.'],
@@ -134,6 +272,8 @@ for (const [outcome, x, z, message, loading] of [
   const hospitals = [
     { kind: 'hospital', name: 'Test Hospital', x: hospitalX / 10, z: hospitalZ / 10 },
     { kind: 'hospital', name: 'Other Hospital', x: hospitalX / 10 + 1000, z: hospitalZ / 10 },
+    { kind: 'police', name: 'Central Station', x: central.x / 10, z: central.z / 10 },
+    { kind: 'police', name: 'Mission Station', x: mission.x / 10, z: mission.z / 10 },
   ]
   let available = false, racing = false, mapReady = !lateMap, mapRequests = 0
   const rideAt = [original.x * 10, 23, original.z * 10]
@@ -223,7 +363,6 @@ for (const [outcome, x, z, message, loading] of [
       equal(elements.get('recovery-fade').classList.has('covered'), false)
       deepEqual(calls, [])
       if (outcome === 'busted') {
-        const mission = place(37.762681, -122.421970)
         rideAt[0] = mission.x
         rideAt[2] = mission.z
       } else rideAt[0] += 10000
@@ -349,4 +488,542 @@ test('the flip cue recognizes either side and the roof at arbitrary yaw', () => 
   equal(tipped([1, 0, 0, 0]), true)
   equal(tipped([0.5, 0.5, 0.5, 0.5]), true)
   equal(tipped([-Math.SQRT1_2, 0, 0, Math.SQRT1_2]), true)
+})
+
+// ── The recovery state machine (#1210): one test per transition, and a reset from every state. ──
+
+const seen = new Set()
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r }); return Object.assign(promise, { resolve }) }
+const nap = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const station = { kind: 'police', name: 'Test Station', x: central.x / 10 + 50, z: central.z / 10 }
+const clinic = { kind: 'hospital', name: 'Test Clinic', x: central.x / 10 - 50, z: central.z / 10 }
+const home = { x: central.x, z: central.z }
+const there = { x: central.x, z: central.z }
+
+/** A flat world with every gate in the test's hands. Wall time is mocked, so a cooldown is crossed by advancing `clock.now`. */
+function rig(t, { map = { places: [station, clinic] }, tilesLoaded = true, dry = true } = {}) {
+  const elements = recoveryDocument()
+  const clock = { now: performance.now() }
+  t.mock.method(performance, 'now', () => clock.now)
+  t.mock.method(console, 'warn', () => {})
+  const g = {
+    available: true, map, tilesLoaded, dry, needGate: null, prepareGate: null, prepareFails: false, blockStaged: false, relocateThrows: false, jumpThrows: false, recovered: 0,
+    held: 0, groundHeld: 0, groundReleased: 0, notes: [], trace: [], mapRequests: 0, jumps: 0, staged: [],
+  }
+  const entered = new Map()
+  const pose = { x: central.x / 10, y: 3, z: central.z / 10, yaw: 0, pitch: 0 }
+  const controller = createRecovery({
+    core: {
+      ground_at: () => g.dry ? 10 : -30, feet_at: () => g.dry ? 11 : -29,
+      world_kind: (_x, y) => y <= (g.dry ? 10 : -30) ? 7 : 0, world_solid: () => 0,
+    },
+    inner: () => ({}),
+    controls: { push: () => { g.held++; return () => { g.held-- } }, always: () => () => {} },
+    me: { on: false, feet: null, walk() {}, down() {} },
+    alive: { riding: null },
+    pose, home,
+    hud: { notice: (message) => g.notes.push(message) },
+    map: () => g.map,
+    ensureMap: async () => { g.mapRequests++; return false },
+    available: () => g.available, racing: () => false, promptAllowed: () => true, outcomePending: () => false,
+    occupied: (x, _y, z) => {
+      if (g.dropOnProbe) { g.dropOnProbe = false; g.available = false }
+      return g.blockStaged && g.staged.some(([sx, sz]) => sx === x && sz === z)
+    },
+    async prepare(x, z) {
+      await g.prepareGate
+      if (g.prepareFails) return null
+      g.staged.push([x, z])
+      g.groundHeld++
+      return () => { g.groundReleased++ }
+    },
+    jumpEye: (to) => { if (g.jumpThrows) throw new Error('the world refused the placement'); g.jumps++; Object.assign(pose, to) },
+    onRelocate: () => { if (g.relocateThrows) throw new Error('a listener failed') },
+    onFacilityRecovered: () => { g.recovered++ },
+    onTransition(from, to) {
+      g.trace.push(`${from}>${to}`)
+      seen.add(`${from}>${to}`)
+      entered.get(to)?.resolve()
+    },
+  }, {
+    holds: () => g.tilesLoaded,
+    async need() { await g.needGate; g.tilesLoaded = true; return true },
+  })
+  /** Resolves once the machine enters a state. Ask before the move: it may already have moved on. */
+  const enter = (name, fresh = false) => { if (fresh || !entered.has(name)) entered.set(name, deferred()); return entered.get(name) }
+  return { g, clock, controller, elements, enter, pose,
+    covered: () => elements.get('recovery-fade').classList.has('covered') }
+}
+
+/** Starts an arrest (or death) the way a frame does and holds it at `where` with the gates it needs. */
+async function startAt(r, where, kind = 'busted') {
+  if (where === 'searching') { r.g.tilesLoaded = false; r.g.needGate = deferred() }
+  if (where === 'staging') r.g.prepareGate = deferred()
+  r.controller.release(kind, there)
+  r.controller.frame(0.02)
+  if (where === 'fading') return
+  await r.enter(where)
+  await setImmediate()
+}
+
+test('an Unstuck request moves idle through fading, searching, staging and placing and back to idle', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  equal(r.controller.state, 'idle')
+  const placing = r.enter('placing')
+  r.controller.unstuck()
+  equal(r.controller.state, 'fading')
+  ok(r.covered(), 'the screen fades as the move starts')
+  equal(r.g.held, 1, 'movement input is held for the whole move')
+  equal(r.controller.busy, true)
+  await placing
+  deepEqual(r.g.trace, ['idle>fading', 'fading>searching', 'searching>staging', 'staging>placing'])
+  equal(r.g.groundHeld, 1)
+  equal(r.g.groundReleased, 0, 'the staged ground stays pinned until the placement is done')
+  await nap(200)
+  deepEqual(r.g.trace.at(-1), 'placing>idle')
+  equal(r.controller.state, 'idle')
+  equal(r.covered(), false)
+  equal(r.g.held, 0)
+  equal(r.g.groundReleased, 1)
+  equal(r.g.jumps, 1)
+  deepEqual(r.g.notes, ['Moved to clear ground.'])
+})
+
+test('an arrest with no map waits for it, then fades once the map names a police station', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  equal(r.controller.state, 'waitingForMap')
+  deepEqual(r.g.notes, ['Finding the nearest police station…'])
+  equal(r.controller.canRecover(), true, 'play stays free while the map loads')
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1)
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1, 'the loader is not asked again before its retry delay')
+  equal(r.controller.busy, false)
+  r.g.map = { places: [station] }
+  const placing = r.enter('placing')
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  await placing
+  deepEqual(r.g.trace.slice(0, 3), ['idle>waitingForMap', 'waitingForMap>fading', 'fading>searching'])
+  await nap(200)
+  deepEqual(r.g.notes, ['Finding the nearest police station…', 'Released at Test Station.'])
+  equal(r.controller.facilityPending, false)
+  equal(r.controller.state, 'idle')
+})
+
+test('a death with no map says it is finding a hospital', (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  deepEqual(r.g.notes, ['Finding the nearest hospital…'])
+  r.controller.dispose()
+})
+
+test('Unstuck during the map wait runs, then the wait resumes without announcing itself twice', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  equal(r.controller.canRecover(), true)
+  r.controller.unstuck()
+  equal(r.controller.state, 'fading')
+  await nap(300)
+  equal(r.controller.state, 'waitingForMap')
+  equal(r.controller.facilityPending, true, 'the owed arrest or death survives the Unstuck move')
+  deepEqual(r.g.notes, ['Finding the nearest hospital…', 'Moved to clear ground.'])
+  deepEqual(r.g.trace, ['idle>waitingForMap', 'waitingForMap>fading', 'fading>searching', 'searching>staging', 'staging>placing', 'placing>waitingForMap'])
+  r.controller.dispose()
+})
+
+test('searching finds no landing: it says so, rests in cooldown, and returns to idle after the delay', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { dry: false })
+  r.controller.unstuck()
+  await r.enter('cooldown')
+  equal(r.controller.state, 'cooldown')
+  deepEqual(r.g.trace, ['idle>fading', 'fading>searching', 'searching>cooldown'])
+  deepEqual(r.g.notes, ['No clear ground nearby.'])
+  equal(r.covered(), false)
+  equal(r.g.held, 0)
+  equal(r.controller.canRecover(), true, 'Unstuck stays available during a cooldown')
+  r.clock.now += 1900
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'cooldown')
+  r.clock.now += 200
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'idle')
+})
+
+test('a manual Unstuck during a cooldown starts a new move', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { dry: false })
+  r.controller.unstuck()
+  await r.enter('cooldown')
+  r.g.dry = true
+  const idle = r.enter('idle')
+  equal(r.controller.unstuck(), true)
+  equal(r.controller.state, 'fading')
+  await idle
+  ok(r.g.trace.includes('cooldown>fading'))
+  equal(r.g.notes.at(-1), 'Moved to clear ground.')
+})
+
+test('an arrest that comes in during a cooldown does not wait it out', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { dry: false })
+  r.controller.unstuck()
+  await r.enter('cooldown')
+  r.controller.release('busted', there)
+  equal(r.controller.state, 'idle')
+  r.g.dry = true
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  await nap(300)
+  equal(r.g.notes.at(-1), 'Released at Test Station.')
+})
+
+test('staging that cannot load its ground rests in cooldown and keeps an arrest owed', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.prepareFails = true
+  await startAt(r, 'staging')
+  r.g.prepareGate.resolve()
+  await r.enter('cooldown')
+  equal(r.controller.facilityPending, true)
+  equal(r.g.notes.length, 0, 'an arrest retries quietly')
+  equal(r.g.groundHeld, 0)
+  r.clock.now += 2100
+  r.g.prepareFails = false
+  r.g.prepareGate = null
+  const placing = r.enter('placing')
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  await placing
+  await nap(200)
+  equal(r.g.notes.at(-1), 'Released at Test Station.')
+  deepEqual(r.g.trace.filter((s) => s.startsWith('cooldown')), ['cooldown>idle'])
+})
+
+test('a landing taken while its ground loads sends staging back to searching once, then gives up', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.blockStaged = true
+  r.controller.unstuck()
+  await r.enter('cooldown')
+  deepEqual(r.g.trace, ['idle>fading', 'fading>searching', 'searching>staging', 'staging>searching', 'searching>staging', 'staging>cooldown'])
+  deepEqual(r.g.notes, ['The landing became blocked. Try Unstuck again.'])
+  equal(r.g.groundReleased, r.g.groundHeld, 'each blocked landing releases its ground')
+  equal(r.g.held, 0)
+})
+
+test('a landing taken once is replaced by the next clear spot', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.blockStaged = true
+  // Only the first staged landing is taken. The second prepare frees the rest.
+  const push = r.g.staged.push.bind(r.g.staged)
+  r.g.staged.push = (spot) => { if (r.g.staged.length) r.g.blockStaged = false; return push(spot) }
+  const placing = r.enter('placing')
+  r.controller.unstuck()
+  await placing
+  deepEqual(r.g.trace.slice(0, 5), ['idle>fading', 'fading>searching', 'searching>staging', 'staging>searching', 'searching>staging'])
+  equal(r.g.groundReleased, 1, 'the taken landing released its ground')
+  await nap(200)
+  equal(r.controller.state, 'idle')
+})
+
+test('a placement that fails rests in cooldown and releases what it held', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.jumpThrows = true
+  r.controller.unstuck()
+  await r.enter('cooldown')
+  deepEqual(r.g.trace.slice(-2), ['staging>placing', 'placing>cooldown'])
+  deepEqual(r.g.notes, ['Recovery could not finish. Try Unstuck again.'])
+  equal(r.g.groundReleased, r.g.groundHeld)
+  equal(r.g.held, 0)
+})
+
+test('a relocation hook that throws after the player is placed does not replay the move', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.relocateThrows = true
+  const idle = r.enter('idle')
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  await idle
+  equal(r.g.jumps, 1, 'the player was placed once')
+  equal(r.g.recovered, 1, 'recovery still completes')
+  deepEqual(r.g.notes, ['Released at Test Station.'])
+  equal(r.controller.facilityPending, false)
+  ok(!r.g.trace.includes('placing>cooldown'))
+})
+
+test('a manual Unstuck during an arrest retry keeps the retry time', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.prepareFails = true
+  await startAt(r, 'staging')
+  r.g.prepareGate.resolve()
+  await r.enter('cooldown')
+  r.g.prepareFails = false
+  r.g.prepareGate = null
+  const idle = r.enter('idle', true)
+  equal(r.controller.canRecover(), true)
+  r.controller.unstuck()
+  await idle
+  equal(r.controller.state, 'idle')
+  equal(r.controller.facilityPending, true)
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'idle', 'the owed arrest does not start before its retry time')
+  equal(r.controller.canRecover(), true, 'Unstuck stays available until then')
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('an arrest or death does not wait for a map that never loads', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  equal(r.controller.state, 'waitingForMap')
+  r.controller.frame(0.02)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'it keeps asking for a while')
+  r.clock.now += 2000
+  const idle = r.enter('idle', true)
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  await idle
+  deepEqual(r.g.notes, ['Finding the nearest police station…', 'The city map did not load. Moved to clear ground.'])
+  equal(r.g.jumps, 1)
+  equal(r.g.recovered, 1)
+  equal(r.controller.facilityPending, false)
+  // The next arrest waits for the map again.
+  r.controller.release('wasted', there)
+  equal(r.controller.state, 'waitingForMap')
+  r.controller.dispose()
+})
+
+// What is owed has its own clock. An Unstuck or a cooldown in between must not move it.
+
+test('a failed Unstuck during an arrest retry does not delay the arrest', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.prepareFails = true
+  await startAt(r, 'staging')
+  r.g.prepareGate.resolve()
+  await r.enter('cooldown')
+  r.g.prepareFails = false
+  r.g.prepareGate = null
+  r.clock.now += 1500
+  r.g.dry = false
+  const cooldown = r.enter('cooldown', true)
+  equal(r.controller.unstuck(), true)
+  await cooldown
+  // Past the arrest's retry time, still inside the cooldown of the failed Unstuck.
+  r.clock.now += 600
+  r.g.dry = true
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('a failed Unstuck during the map wait keeps Unstuck available and does not announce the wait again', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null, dry: false })
+  r.controller.release('wasted', there)
+  const cooldown = r.enter('cooldown')
+  r.controller.unstuck()
+  await cooldown
+  equal(r.controller.canRecover(), true, 'only the map is missing')
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap')
+  deepEqual(r.g.notes, ['Finding the nearest hospital…', 'No clear ground nearby.'])
+  r.controller.dispose()
+})
+
+test('a map that arrives during a cooldown starts the owed death at once', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null, dry: false })
+  r.controller.release('wasted', there)
+  const cooldown = r.enter('cooldown')
+  r.controller.unstuck()
+  await cooldown
+  r.g.map = { places: [clinic] }
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('once the map wait is given up, a failed move retries after the cooldown without waiting again', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  r.clock.now += 12_100
+  r.g.prepareFails = true
+  const cooldown = r.enter('cooldown')
+  r.controller.frame(0.02)
+  await cooldown
+  r.g.prepareFails = false
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  deepEqual(r.g.notes, ['Finding the nearest police station…'])
+  r.controller.dispose()
+})
+
+test('an Unstuck during the map wait does not restart its time limit', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  r.controller.frame(0.02)
+  r.clock.now += 10_000
+  const back = r.enter('waitingForMap', true)
+  r.controller.unstuck()
+  await back
+  r.clock.now += 2500
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+for (const paused of [11_000, 12_100]) test(`a ${paused / 1000} s pause before the map was ever asked for does not count against its time limit`, (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  r.controller.frame(0)
+  r.clock.now += paused
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'the map gets the whole limit from the first request')
+  r.clock.now += 1100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('the rest between map requests does not count against the time limit of the next wait', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  await setImmediate()
+  // The map loads, that arrest finishes, and a death comes while the loader is still resting.
+  r.g.map = { places: [station, clinic] }
+  const idle = r.enter('idle', true)
+  r.controller.frame(0.02)
+  await idle
+  r.g.map = null
+  r.controller.release('wasted', there)
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1, 'not asked again yet')
+  r.clock.now += 2600
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 2)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'the map gets the whole limit from the request')
+  r.clock.now += 1100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+// A busy state that loses the world ends in one of three places. An arrest goes back in line (cooldown). An Unstuck
+// ends in idle, or back in the map wait when a death was already waiting there. A move in progress ignores new arrests and deaths.
+for (const where of ['fading', 'searching', 'staging']) for (const [how, leave] of [['an arrest', 'cooldown'], ['an Unstuck', 'idle'], ['an Unstuck during the map wait', 'waitingForMap']]) {
+  test(`${where} loses the world during ${how} and ends in ${leave}`, { timeout: 4000 }, async (t) => {
+    const r = rig(t, { map: how === 'an Unstuck during the map wait' ? null : { places: [station, clinic] } })
+    if (how === 'an arrest') await startAt(r, where)
+    else {
+      if (how !== 'an Unstuck') r.controller.release('wasted', there)
+      if (where === 'staging') r.g.prepareGate = deferred()
+      if (where === 'searching') r.g.dropOnProbe = true
+      r.controller.unstuck()
+      if (where === 'staging') { await r.enter('staging'); await setImmediate() }
+    }
+    if (where !== 'searching' || how === 'an arrest') equal(r.controller.state, where)
+    const ended = r.enter(leave, true)
+    // A move under way refuses a second arrest.
+    r.controller.release('busted', there)
+    if (where !== 'searching' || how === 'an arrest') r.g.available = false
+    r.g.needGate?.resolve()
+    r.g.prepareGate?.resolve()
+    await ended
+    await setImmediate()
+    equal(r.controller.state, leave)
+    equal(r.g.trace.at(-1), `${where}>${leave}`)
+    equal(r.covered(), false)
+    equal(r.g.held, 0)
+    equal(r.g.groundReleased, r.g.groundHeld, 'ground staged before the world went away is released')
+    equal(r.g.jumps, 0)
+    equal(r.controller.facilityPending, leave !== 'idle', 'an interrupted arrest or a waiting death stays owed; nothing else does')
+    r.controller.dispose()
+  })
+}
+
+for (const where of ['idle', 'waitingForMap', 'fading', 'searching', 'staging', 'placing', 'cooldown']) {
+  test(`reset from ${where} returns to idle, drops what is owed and releases what is held`, { timeout: 4000 }, async (t) => {
+    const r = rig(t, { map: where === 'waitingForMap' ? null : { places: [station, clinic] }, dry: where !== 'cooldown' })
+    if (where === 'idle') r.controller.release('busted', there), r.controller.release('wasted', there), r.controller.reset()
+    else if (where === 'waitingForMap') r.controller.release('busted', there)
+    else if (where === 'cooldown') { r.controller.unstuck(); await r.enter('cooldown') }
+    else if (where === 'placing') { const placing = r.enter('placing'); r.controller.unstuck(); await placing }
+    else await startAt(r, where)
+    if (where !== 'idle') equal(r.controller.state, where)
+    r.controller.release('busted', there)
+    const jumps = r.g.jumps
+    r.controller.reset()
+    equal(r.controller.state, 'idle')
+    equal(r.controller.facilityPending, false)
+    equal(r.controller.busy, false)
+    equal(r.covered(), false)
+    equal(r.elements.get('recovery-prompt').hidden, true)
+    equal(r.g.held, 0)
+    equal(r.g.groundReleased, r.g.groundHeld)
+    // Work that was in flight when the reset came must not finish the move or leave ground pinned.
+    r.g.needGate?.resolve()
+    r.g.prepareGate?.resolve()
+    await nap(250)
+    equal(r.controller.state, 'idle')
+    equal(r.g.jumps, jumps, 'a reset move never relocates the player afterward')
+    equal(r.g.groundReleased, r.g.groundHeld, 'ground that finished staging after the reset is released at once')
+    equal(r.g.held, 0)
+    if (where === 'staging') equal(r.g.groundHeld, 1, 'the late staging was exercised')
+  })
+}
+
+test('dispose stops recovery and removes its listener, key binding and page nodes', { timeout: 4000 }, async (t) => {
+  const elements = recoveryDocument()
+  const bound = [], unbound = []
+  const clicks = { added: 0, removed: 0 }
+  const original = globalThis.document.createElement
+  globalThis.document.createElement = (...args) => {
+    const el = original(...args)
+    el.addEventListener = () => { clicks.added++ }
+    el.removeEventListener = () => { clicks.removed++ }
+    return el
+  }
+  const home = { x: 0, z: 0 }
+  const controller = createRecovery({
+    core: { ground_at: () => 10, feet_at: () => 11, world_kind: () => 7, world_solid: () => 0 },
+    inner: () => ({}),
+    controls: { push: () => () => {}, always: (code) => { bound.push(code); return () => { unbound.push(code) } } },
+    me: { on: false, feet: null }, alive: { riding: null },
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, home, hud: { notice() {} },
+    map: () => null, ensureMap: async () => false,
+    available: () => true, racing: () => false, promptAllowed: () => true, outcomePending: () => false,
+    occupied: () => false, prepare: async () => () => {}, jumpEye() {}, onRelocate() {},
+  }, { holds: () => true, need: async () => true })
+  const first = actions.codeOf('unstuck')
+  deepEqual(bound, [first])
+  actions.rebind('unstuck', 'KeyJ')
+  try {
+    deepEqual(bound, [first, 'KeyJ'], 'a rebind moves the key binding while the controller lives')
+    controller.dispose()
+    deepEqual(unbound, [first, 'KeyJ'])
+    actions.rebind('unstuck', 'KeyK')
+    deepEqual(bound, [first, 'KeyJ'], 'after dispose a rebind no longer reaches the controller')
+    equal(clicks.removed, 1)
+    ok(elements.get('recovery-fade').removed)
+    ok(elements.get('recovery-prompt').removed)
+    equal(controller.state, 'idle')
+  } finally {
+    actions.reset('unstuck')
+    delete globalThis.document
+  }
+})
+
+test('every move between states the machine allows was taken, and nothing else', () => {
+  const allowed = new Set(Object.entries(RECOVERY_EDGES).flatMap(([from, tos]) => tos.map((to) => `${from}>${to}`)))
+  deepEqual([...allowed].filter((edge) => !seen.has(edge)), [], 'an allowed transition no test takes')
+  deepEqual([...seen].filter((edge) => !allowed.has(edge)), [])
 })

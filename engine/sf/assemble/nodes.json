@@ -132,8 +132,14 @@
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
-      "name": "seamfair", "tool": "python", "program": "seamfair.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "smoothshade.py"],
-      "args": ["{work}/car-smooth.glb", "{work}/car-seam.glb", "--route", "{route}"],
+      "name": "seamfair", "routes": ["uncut"], "tool": "python", "program": "seamfair.py", "uses": ["glbio.py", "glbx.py", "glbw.py", "zebra.py", "smoothshade.py"],
+      "args": ["{work}/car-smooth.glb", "{work}/car-seam.glb", "--high", "{work}/body-faired.glb", "--packed-normal", "{work}/outside-normal.png", "--route", "uncut"],
+      "inputs": ["{work}/car-smooth.glb", "{work}/body-faired.glb", "{work}/outside-normal.png"],
+      "outputs": ["{work}/car-seam.glb", "{work}/car-seam.json"]
+    },
+    {
+      "name": "seamfair", "routes": ["twomesh"], "tool": "python", "program": "seamfair.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "smoothshade.py"],
+      "args": ["{work}/car-smooth.glb", "{work}/car-seam.glb", "--route", "twomesh"],
       "inputs": ["{work}/car-smooth.glb"],
       "outputs": ["{work}/car-seam.glb", "{work}/car-seam.json"]
     },

@@ -1,7 +1,7 @@
 // Free-roam Police & Wanted System deterministic test suite:
 //   - Non-omniscient witnessing (0 witnesses = 0 stars, civilian delay, immediate police witness)
 //   - 5-star escalation, chases, cruiser routing & wrecking
-//   - Disembarked foot officers & SWAT shootouts, LOS gating, vehicle armor, player counter-play, Wasted & health regen
+//   - Disembarked foot officers & SWAT shootouts, LOS gating, vehicle armor, player counter-play, death & health regen
 //   - Busted arrest timer & escape by speed
 //   - All wanted-clearing paths: evade + cooldown, indoor hiding, unseen vehicle swap, garage respray, Fixer bribe, surrender
 //   - Pure HUD derivation & minimap layer drawing + policeFeature suspension/reset lifecycle
@@ -17,13 +17,14 @@ const {
   WITNESS_CALL_DELAY_S,
   BUST_SECONDS,
   OUTCOME_HOLD_SECONDS,
-  PLAYER_MAX_HEALTH,
-  HEALTH_REGEN_DELAY_S,
   FIXER_DIAL_SECONDS,
   FIXER_COOLDOWN_SECONDS,
   SIGHT_RANGE_CELLS,
   SWAP_VEHICLE_SIGHT_MULT,
 } = await import('../page/police.ts')
+
+const { PlayerHealth, PLAYER_MAX_HEALTH, HEALTH_REGEN_DELAY_S } = await import('../page/player-health.ts')
+const testBody = () => new PlayerHealth(() => {}, () => false)
 
 const { derivePoliceHud, drawPoliceMapLayer } = await import('../page/police-ui.ts')
 const { RACE_MAP_COLORS } = await import('../page/racing/race-minimap.ts')
@@ -74,15 +75,17 @@ function makeHarness({ los = true, spawnAtOffset = [220, 0] } = {}) {
     },
   }
 
-  const sys = new PoliceSystem(adapter, 1337)
+  const deaths = []
+  const body = new PlayerHealth((death) => { deaths.push(death); sys.onPlayerDeath() }, () => sys.phase === 'busted')
+  const sys = new PoliceSystem(adapter, body, 1337)
   const player = { x: 0, y: 100, z: 0, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
   const stepSec = (seconds, dt = 0.1) => {
     const steps = Math.round(seconds / dt)
-    for (let i = 0; i < steps; i++) sys.step(dt, player)
+    for (let i = 0; i < steps; i++) { sys.step(dt, player); body.step(dt) }
   }
 
   return {
-    sys,
+    sys, body, deaths,
     player,
     cruisers,
     sirenLog,
@@ -153,11 +156,13 @@ ok('disembarked officers engage in LOS shootouts, never shoot through walls, and
   // Restore LOS: officers fire shots and damage the player.
   h.setLos(true)
   h.sys.setWantedLevel(4, [0, 100, 0])
-  h.stepSec(5.0)
-  const evs = h.sys.drainEvents()
-  const shots = evs.filter((e) => e.type === 'officer_shot')
-  assert.ok(shots.length >= 2, `expected officer gunfire with LOS, got ${shots.length}`)
-  assert.ok(h.sys.health < PLAYER_MAX_HEALTH, 'player should take gunfire damage during open shootout')
+  let shots = 0
+  for (let i = 0; i < 50 && (shots < 2 || h.body.health === PLAYER_MAX_HEALTH); i++) {
+    h.stepSec(0.1)
+    shots += h.sys.drainEvents().filter((event) => event.type === 'officer_shot').length
+  }
+  assert.ok(shots >= 2, `expected officer gunfire with LOS, got ${shots}`)
+  assert.ok(h.body.health > 0 && h.body.health < PLAYER_MAX_HEALTH, 'the player is wounded and can return fire')
 
   // Player shoots and KOs an officer -> officer goes down and stops firing.
   const hitOk = h.sys.onOfficerHit(firstOfficer.seed, 100, true)
@@ -166,7 +171,7 @@ ok('disembarked officers engage in LOS shootouts, never shoot through walls, and
   assert.equal(h.sys.officersDown, 1)
 })
 
-ok('vehicle armor reduces gunfire damage and Wasted respawns player with cleared wanted level', () => {
+ok('vehicle armor reduces gunfire damage and a lethal officer shot clears the pursuit', () => {
   const h = makeHarness({ los: true, spawnAtOffset: [200, 0] })
   h.player.driving = true
   h.player.speed = 10
@@ -178,28 +183,18 @@ ok('vehicle armor reduces gunfire damage and Wasted respawns player with cleared
     assert.ok(vehShots.every((e) => e.shot.inVehicle && e.shot.damage <= 5), 'vehicle armor should cap small-arms hit damage')
   }
 
-  // Put player on foot and let heavy SWAT fire drop health to 0 -> Wasted -> respawn.
+  // Put the player on foot and let SWAT fire drop health to zero.
   h.player.driving = false
   h.player.speed = 0
-  let sawWasted = false
-  let sawRespawn = false
-  for (let i = 0; i < 400; i++) {
+  let clearedOnDeath = false
+  for (let i = 0; i < 400 && h.body.health > 0; i++) {
     h.sys.step(0.1, h.player)
-    for (const e of h.sys.drainEvents()) {
-      if (e.type === 'phase_changed' && e.phase === 'wasted') {
-        sawWasted = true
-        h.player.x = 1000
-      }
-      if (e.type === 'wasted_respawn') {
-        sawRespawn = true
-        assert.deepEqual(e.from, { x: 0, z: 0 })
-      }
-    }
-    if (sawRespawn) break
+    const events = h.sys.drainEvents()
+    if (events.some((e) => e.type === 'cleared' && e.reason === 'wasted')) clearedOnDeath = true
   }
-  assert.ok(sawWasted, 'should enter wasted phase at 0 health')
-  assert.ok(sawRespawn, 'should emit wasted_respawn after hold')
-  assert.equal(h.sys.health, PLAYER_MAX_HEALTH)
+  assert.ok(clearedOnDeath)
+  assert.deepEqual(h.deaths, [{ cause: 'police', from: { x: 0, z: 0 } }])
+  assert.equal(h.body.health, 0, 'police clearing cannot restore the body before it reaches the hospital')
   assert.equal(h.sys.stars, 0)
   assert.equal(h.sys.phase, 'clear')
 })
@@ -207,13 +202,13 @@ ok('vehicle armor reduces gunfire damage and Wasted respawns player with cleared
 ok('health regenerates passively after combat cooldown', () => {
   const h = makeHarness({ los: true, spawnAtOffset: [200, 0] })
   h.sys.setWantedLevel(3, [0, 100, 0])
-  for (let i = 0; i < 80 && h.sys.health === PLAYER_MAX_HEALTH; i++) h.sys.step(0.1, h.player)
-  assert.ok(h.sys.health < PLAYER_MAX_HEALTH)
-  const hurt = h.sys.health
+  for (let i = 0; i < 80 && h.body.health === PLAYER_MAX_HEALTH; i++) h.sys.step(0.1, h.player)
+  assert.ok(h.body.health < PLAYER_MAX_HEALTH)
+  const hurt = h.body.health
   // Clear wanted so no more shots arrive, wait past regen delay.
   h.sys.onGarageRespray()
   h.stepSec(HEALTH_REGEN_DELAY_S + 4)
-  assert.ok(h.sys.health > hurt, 'health should regenerate after out-of-combat delay')
+  assert.ok(h.body.health > hurt, 'health should regenerate after out-of-combat delay')
 })
 
 ok('Busted arrest triggers when slow near a seeing cop for BUST_SECONDS, and releases clean', () => {
@@ -327,7 +322,7 @@ ok('Way 4 to clear: Fixer phone call clears 1-4 stars, enforces cooldown, refuse
   assert.equal(h.sys.snapshot().fixerReady, true)
 })
 
-ok('HUD view derivation shows health always while active and maps wanted/busted/wasted states cleanly', () => {
+ok('HUD view derivation shows health always while active and maps wanted and arrest states cleanly', () => {
   const h = makeHarness({ los: true, spawnAtOffset: [400, 0] })
   const clearHud = derivePoliceHud(h.sys.snapshot())
   assert.equal(clearHud.visible, true)
@@ -419,7 +414,7 @@ ok('ambient street police cruisers act as police (witness, pursue, sirens, minim
       streetPool.delete(id)
     },
   }
-  const sys = new PoliceSystem(adapter, 4242)
+  const sys = new PoliceSystem(adapter, testBody(), 4242)
   const player = { x: 0, y: 100, z: 0, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
 
   // 1. While clear: ambient street cruisers are tracked as patrolling and drawn as blue dots with ZERO FOV cones.
@@ -504,6 +499,7 @@ ok('policeFeature lifecycle suspends cleanly during races/shared worlds and rese
   }
   const frame = emptyFrame()
   policeFeature.init({
+    body: testBody(),
     street: () => street,
     groundAt: () => 0,
     hasLos: () => true,
@@ -571,6 +567,7 @@ ok('reinforcement cruisers spawn behind or flanking player camera heading, and p
   // Player looking east (+X, yaw = Math.PI / 2) at origin.
   const playerPose = { x: 0, y: 0, z: 0, yaw: Math.PI / 2, speed: 0, driving: false, vehicleKey: null, indoors: false }
   policeFeature.init({
+    body: testBody(),
     street: () => street,
     groundAt: () => 0,
     hasLos: () => true,
@@ -615,7 +612,7 @@ ok('police LOS raycasts are staggered at ~5 Hz across units instead of checking 
     setCruiserSiren() {},
     removeCruiser(id) { cruisers.delete(id) },
   }
-  const sys = new PoliceSystem(adapter, 999)
+  const sys = new PoliceSystem(adapter, testBody(), 999)
   const player = { x: 0, y: 100, z: 0, yaw: 0, speed: 20, driving: true, vehicleKey: 'armored:black', indoors: false }
   sys.setWantedLevel(5, [0, 100, 0])
   // Step with coarse 0.1 s ticks until all 6 cruisers + 8 officers are active (vehicle armor + speed prevents Wasted/Busted).

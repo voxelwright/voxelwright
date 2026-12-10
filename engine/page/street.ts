@@ -1617,6 +1617,7 @@ export function street(o: {
   onNearMiss?: (info: NearMiss) => void
   /** Called when the driven vehicle collides with a street vehicle (for sparks, audio, and events). */
   onCrash?: (info: StreetCrash) => void
+  onPlayerCollision?: (speed: number, at: readonly [number, number, number]) => void
   /** Called when a nearby traffic car honks back after the player honks or at a stuck robotaxi. */
   onHorn?: (info: TrafficHorn) => void
   /** A nearby moving vehicle has reached the closest point of its pass. */
@@ -7944,6 +7945,7 @@ export function street(o: {
         if (crashShocks.length > 16) crashShocks.shift()
         for (const tCar of traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = simTime - 2.5
         if (m.ridden || closing > 30) o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing?.id })
+        if (m.ridden) o.onPlayerCollision?.(closing, [m.x, m.y, m.z])
       } else if (m.thing && closing > 0 && now - (c.hitAt ?? -99) > 0.45) {
         // What has no motor does not wake (cable cars, trams, buses): solid. The mover is thrown back off it; whoever
         // drives is dented, with sparks and the sound.
@@ -7955,6 +7957,7 @@ export function street(o: {
           crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: o.clock() })
           if (crashShocks.length > 16) crashShocks.shift()
           o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing?.id })
+          if (m.ridden) o.onPlayerCollision?.(closing, [m.x, m.y, m.z])
         }
       }
     }
@@ -8437,7 +8440,7 @@ export function street(o: {
     },
     pushOutFoot(x, y, z, radius = 3.0, out) {
       if (!on || radius <= 0) return null
-      let px = x, pz = z
+      let px = x, pz = z, hitSpeed = 0
       const r2 = radius * radius
       const pushCar = (c: Car) => {
         if (c.evicted) return
@@ -8473,6 +8476,7 @@ export function street(o: {
         }
         px += (nlx * hx + nlz * rx) * pen
         pz += (nlx * hz + nlz * rz) * pen
+        hitSpeed = Math.max(hitSpeed, c.v * nlx)
       }
       for (const c of parked.values()) pushCar(c)
       for (let i = 0; i < traffic.length; i++) pushCar(traffic[i])
@@ -8480,6 +8484,7 @@ export function street(o: {
       for (let i = 0; i < cables.length; i++) pushCar(cables[i])
       for (let i = 0; i < trams.length; i++) pushCar(trams[i])
       for (const c of pending.keys()) pushCar(c)
+      if (hitSpeed > 0) o.onPlayerCollision?.(hitSpeed, [x, y, z])
       const sepX = px - x, sepZ = pz - z
       if (sepX === 0 && sepZ === 0) return null
       if (out) { out[0] = sepX; out[1] = 0; out[2] = sepZ; return out }

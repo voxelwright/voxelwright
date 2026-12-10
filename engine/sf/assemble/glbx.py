@@ -45,10 +45,13 @@ def read(path, images=True):
             if 'scale' in node: M = M * np.array(node['scale'])[None, :]
             if 'rotation' in node: M = _quat_mat(node['rotation']) @ M
             if 'translation' in node: t = np.array(node['translation'])
+        neg_det = np.linalg.det(M) < 0
         for p in J['meshes'][node['mesh']]['primitives']:
             at = p['attributes']; mat = J['materials'][p['material']] if 'material' in p else {}
             pos = acc(at['POSITION']).astype(np.float64) @ M.T + t
-            part = {'name': node.get('name', ''), 'pos': pos, 'idx': acc(p['indices']).reshape(-1, 3).astype(np.int64)}
+            idx = acc(p['indices']).reshape(-1, 3).astype(np.int64)
+            if neg_det: idx = idx[:, [0, 2, 1]]
+            part = {'name': node.get('name', ''), 'pos': pos, 'idx': idx}
             if 'NORMAL' in at:
                 n = acc(at['NORMAL']).astype(np.float64) @ np.linalg.inv(M); part['nrm'] = n / np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
             if 'TEXCOORD_0' in at: part['uv'] = acc(at['TEXCOORD_0']).astype(np.float64)

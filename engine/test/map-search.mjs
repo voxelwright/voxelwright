@@ -66,11 +66,14 @@ const mockMap = {
     mkPlace('North Beach', 37.8035, -122.4095, 'hood'),
     mkPlace('Mission District', 37.7599, -122.4148, 'hood'),
     mkPlace('Castro', 37.7609, -122.4350, 'hood'),
+    mkPlace('Central Station', 37.798645, -122.409863, 'police'),
   ],
   title: 'San Francisco',
 }
 
 const idx = buildSearchIndex(mockMap, placesPayload)
+// Police stations are in the map for recovery to find. They are not searchable places.
+assert.ok(!idx.pois.some((p) => p.name === 'Central Station'), 'a police station in the map must not be indexed for search')
 assert.ok(idx.pois.length >= 13_000, `expected >= 13,000 indexed SF POIs, got ${idx.pois.length}`)
 
 // 1. Normalization & category alias detection

@@ -102,7 +102,32 @@ try {
   const releasedLogIdx = blastEchoIdx ? messages.findIndex((m, idx) => idx >= blastEchoIdx && m.counts?.[3] === 1) : -1
   const pageBlow = messages.find((m) => m.blow?.by === 'page-player' && m.blow.down === 3.5)
   check(blastEchoIdx > 0 && releasedLogIdx >= blastEchoIdx, `rule world.blast posts echo.blast before released log (echoIdx=${blastEchoIdx - 1}, logIdx=${releasedLogIdx})`)
-  check(!!pageBlow, `blast near page player sends blow.down=3.5 (${JSON.stringify(pageBlow ?? null)})`)
+  check(pageBlow?.blow.hit?.damage.kind === 'explosion' && pageBlow.blow.hit.damage.radius === 6 &&
+    pageBlow.blow.hit.from.x === 705, `a rule blast sends its damage contact with knockdown (${JSON.stringify(pageBlow ?? null)})`)
+
+  // Scripted movement is safe. Rule projectiles and cannon balls report distinct damage causes.
+  const PUSH_RULE = `on('said', (world, e) => {
+    if (e.text === 'launch') world.push('cannon-target', { to: [1, 0, 0], speed: 330 })
+    if (e.text === 'hazard') world.throw({ from: [672, 211, 4140], to: [1, 0, 0], speed: 430, size: 2, material: 'wood' })
+  })`
+  w.postMessage({ ask: { by: 'test', rule: { id: 'push-test', name: 'Push', source: PUSH_RULE } } })
+  await wait(400)
+  const shotAt = [705, 220, 4140]
+  w.postMessage({ here: { by: 'cannon-target', name: 'Target', at: shotAt, yaw: 0 } })
+  await ask({ seat: { op: 'say', by: 'target', text: 'launch' } })
+  const launch = await until('scripted launch', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.push?.[0] === 330))
+  check(launch && !launch.blow.hit, 'a scripted launch pushes a player without dealing damage')
+  await ask({ seat: { op: 'say', by: 'target', text: 'hazard' } })
+  const hazard = await until('rule damage', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'hazard'))
+  check(hazard?.blow.hit.damage.speed >= 300 && hazard.blow.hit.from.x === 705, `a rule projectile reaches the intended page as a hazard (${JSON.stringify(hazard ?? null)})`)
+  w.postMessage({ here: { by: 'cannon-player', name: 'Shooter', at: [662, shotAt[1], shotAt[2]], yaw: 0 } })
+  await ask({ ask: { by: 'cannon-player', ball: { from: [674, shotAt[1] - 9, shotAt[2]], speed: [430, 0, 0], radius: 2, kind: 12 | (5 << 8) } } })
+  const shot = await until('cannon damage', () => messages.find((m) => m.blow?.by === 'cannon-target' && m.blow.hit?.damage.kind === 'weapon'))
+  check(shot?.blow.hit.damage.speed >= 300 && shot.blow.hit.from.z === shotAt[2],
+    `the cannon contacts the target as a weapon (${JSON.stringify(shot ?? null)})`)
+  const loose = await until('existing loose strike event', () => said.find((text) => text === 'struck Target by loose'))
+  check(!!loose, 'rules still see a cannon impact as a loose strike')
+  check(!messages.some((m) => m.blow?.by === 'cannon-player' && m.blow.hit?.damage.kind === 'weapon'), 'the cannon does not damage its shooter')
 
   // 5. #410 item 10: Taking a living thing away (`like: null`) does NOT fire `broke`, crash stimulus, or duplicate `gone`.
   const TAKE_RULE = `
