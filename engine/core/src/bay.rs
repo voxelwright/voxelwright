@@ -1750,6 +1750,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     }
     let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
     clean_ground(&mut p);
+    level_street_mounds(&mut p);
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
     if p.tstep > 0 {
@@ -2280,6 +2281,260 @@ thread_local! {
     static SIDEWALK_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The bake's class at each sample of `Pack::ground` (`GRASS_HERE` off the class grid), into `cls_grid` (`gw * gw`).
+fn ground_classes(p: &Pack, cls_grid: &mut [u8]) {
+    let gw = p.gw as usize;
+    let gwi = p.gw;
+    if p.gstep % p.tstep == 0 {
+        let ratio = p.gstep / p.tstep;
+        let ti0 = (p.gx0 - p.tx0).div_euclid(p.tstep);
+        let tj0 = (p.gz0 - p.tz0).div_euclid(p.tstep);
+        let tw = p.tw;
+        let twu = tw as usize;
+        for gj in 0..gwi {
+            let tj = tj0 + gj * ratio;
+            let row = gj as usize * gw;
+            if tj < 0 || tj >= tw {
+                cls_grid[row..row + gw].fill(GRASS_HERE);
+                continue;
+            }
+            let trow = tj as usize * twu;
+            for gi in 0..gwi {
+                let ti = ti0 + gi * ratio;
+                cls_grid[row + gi as usize] = if ti >= 0 && ti < tw { p.class[trow + ti as usize] } else { GRASS_HERE };
+            }
+        }
+    } else {
+        for gj in 0..gwi {
+            let z = p.gz0 + gj * p.gstep;
+            let row = gj as usize * gw;
+            for gi in 0..gwi {
+                let x = p.gx0 + gi * p.gstep;
+                cls_grid[row + gi as usize] = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
+            }
+        }
+    }
+}
+
+/// How far round a street sample the street's own surface is read when looking for what was left on it (#1115): a
+/// square 7 m across. A plane or a steady grade is its own opening over it; a lump narrower than the square is not.
+const MOUND_OPEN_M: i32 = 35;
+/// A mound starts where the ground stands 30 cm over the street's surface (twice a kerb, and over a car's ground
+/// clearance of about 15 cm: a car cannot drive it), and takes in its skirt down to 20 cm (over a kerb's 15 cm, so a
+/// raised pavement beside a road is never a mound's skirt).
+const MOUND_HIGH: i32 = 30;
+const MOUND_SKIRT: i32 = 20;
+/// A mound has a side to the street steeper than 35%: the steepest San Francisco street is about 31.5%.
+const MOUND_STEEP: f32 = 0.35;
+/// A raised surface wider than 80 m² with a top as smooth as paving (within 12 cm of its own plane) is a terrace, a
+/// raised plaza or a ramp, not a thing left on the street, and stays.
+const MOUND_WIDE_M2: i32 = 80;
+const MOUND_SMOOTH: f64 = 1.2; // cells: 12 cm
+
+#[derive(Default)]
+struct MoundScratch {
+    cls: Vec<u8>,
+    street: Vec<bool>,
+    tmp: Vec<i16>,
+    opened: Vec<i16>,
+    seen: Vec<u32>,
+    comp: Vec<usize>,
+    stack: Vec<usize>,
+}
+
+thread_local! {
+    static MOUND_SCRATCH: std::cell::RefCell<MoundScratch> = std::cell::RefCell::new(MoundScratch::default());
+}
+
+/// Lidar leftovers on streets (#1115): a parked truck, a tree's crown or a pile that stood on a road or a pavement
+/// when it was surveyed, baked into the ground as a grey mound. Each is lowered to a plane fitted through the street
+/// round it. The street's surface is the opening of the ground over road and pavement samples (not built on, not a
+/// flight of steps, not water); a lump above it by `MOUND_HIGH` with a side steeper than `MOUND_STEEP` is a mound.
+/// Nothing is raised; a mound touching a flight of steps, and a wide raised surface with a smooth top (a terrace, a
+/// ramp), stay. A surveyed tree there still stands: its crown and trunk are drawn from the trunks, not the ground.
+/// The rule reads only the pack, so the page's cook and a check that loads the pack get the same ground.
+/// Returns how many ground samples it lowered.
+fn level_street_mounds(p: &mut Pack) -> usize {
+    let gw = p.gw as usize;
+    if p.gstep <= 0 || p.gstep > 20 || p.tstep <= 0 || gw < 8 || p.tw < 5 || p.ground.len() != gw * gw {
+        return 0;
+    }
+    let gn = gw * gw;
+    let step = p.gstep;
+    let r = (MOUND_OPEN_M / step).max(1) as isize;
+    // Heights in cells of 10 cm.
+    let high = (MOUND_HIGH / 10) as i16;
+    let skirt = (MOUND_SKIRT / 10) as i16;
+    MOUND_SCRATCH.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let MoundScratch { cls, street, tmp, opened, seen, comp, stack } = &mut *guard;
+        cls.resize(gn, 0);
+        street.resize(gn, false);
+        tmp.resize(gn, 0);
+        opened.resize(gn, 0);
+        seen.clear();
+        seen.resize(gn, 0);
+        ground_classes(p, cls);
+        for k in 0..gn {
+            let c = cls[k];
+            street[k] = c & BUILT == 0 && matches!(c & 7, ROAD | PAVEMENT) && c & (7 | STEPS) != PAVEMENT | STEPS && p.ground[k] > 5;
+        }
+        // The opening (a min, then a max) of the ground over street samples, in separable runs along rows and columns.
+        const NONE_HI: i16 = i16::MAX;
+        const NONE_LO: i16 = i16::MIN;
+        let pass = |src: &[i16], dst: &mut [i16], horiz: bool, erode: bool, street: &[bool]| {
+            for b in 0..gw {
+                for a in 0..gw {
+                    let mut m = if erode { NONE_HI } else { NONE_LO };
+                    for d in -r..=r {
+                        let (aa, bb) = if horiz { (a as isize + d, b as isize) } else { (a as isize, b as isize + d) };
+                        if aa < 0 || bb < 0 || aa >= gw as isize || bb >= gw as isize {
+                            continue;
+                        }
+                        let k = bb as usize * gw + aa as usize;
+                        let v = src[k];
+                        if !street[k] || v == NONE_HI || v == NONE_LO {
+                            continue;
+                        }
+                        m = if erode { m.min(v) } else { m.max(v) };
+                    }
+                    dst[b * gw + a] = m;
+                }
+            }
+        };
+        pass(&p.ground, tmp, true, true, street);
+        pass(tmp, opened, false, true, street);
+        pass(opened, tmp, true, false, street);
+        pass(tmp, opened, false, false, street);
+        let over = |k: usize, ground: &[i16], opened: &[i16]| -> i16 {
+            let o = opened[k];
+            if !street[k] || o == NONE_HI || o == NONE_LO { i16::MIN } else { ground[k].saturating_sub(o) }
+        };
+        let mut lowered = 0usize;
+        let mut mark = 0u32;
+        for k0 in 0..gn {
+            if seen[k0] != 0 || over(k0, &p.ground, opened) < high {
+                continue;
+            }
+            // The mound: samples over the street by its skirt, joined to one over it by `high`.
+            mark += 1;
+            comp.clear();
+            stack.clear();
+            stack.push(k0);
+            seen[k0] = mark;
+            while let Some(c) = stack.pop() {
+                comp.push(c);
+                let (a, b) = (c % gw, c / gw);
+                for (da, db) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
+                    let (aa, bb) = (a as isize + da, b as isize + db);
+                    if aa < 0 || bb < 0 || aa >= gw as isize || bb >= gw as isize {
+                        continue;
+                    }
+                    let nk = bb as usize * gw + aa as usize;
+                    if seen[nk] == 0 && over(nk, &p.ground, opened) >= skirt {
+                        seen[nk] = mark;
+                        stack.push(nk);
+                    }
+                }
+            }
+            // The street round it: a least-squares plane, its steepest side, and whether it meets a flight of steps.
+            let (mut m, mut sx, mut sy, mut sz, mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
+            let mut steep = 0f32;
+            let mut by_steps = false;
+            for &c in comp.iter() {
+                let (a, b) = (c % gw, c / gw);
+                for (da, db) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
+                    let (aa, bb) = (a as isize + da, b as isize + db);
+                    if aa < 0 || bb < 0 || aa >= gw as isize || bb >= gw as isize {
+                        continue;
+                    }
+                    let nk = bb as usize * gw + aa as usize;
+                    if seen[nk] == mark {
+                        continue;
+                    }
+                    if cls[nk] & (7 | STEPS) == PAVEMENT | STEPS {
+                        by_steps = true;
+                    }
+                    if !street[nk] {
+                        continue;
+                    }
+                    steep = steep.max((p.ground[c] - p.ground[nk]) as f32 / step as f32);
+                    let (x, y, v) = (aa as f64, bb as f64, p.ground[nk] as f64);
+                    m += 1.0; sx += x; sy += y; sz += v; sxx += x * x; sxy += x * y; syy += y * y; sxz += x * v; syz += y * v;
+                }
+            }
+            if by_steps || m < 3.0 || steep < MOUND_STEEP {
+                continue;
+            }
+            // A small mound has too few street samples round it to fit a plane by: their mean is its level.
+            let [c0, cx, cy] = (m >= 6.0).then(|| solve3([[m, sx, sy], [sx, sxx, sxy], [sy, sxy, syy]], [sz, sxz, syz])).flatten().unwrap_or([sz / m, 0.0, 0.0]);
+            // A mound that runs on into ground off the street as high as itself is a bank the street's outline
+            // overlaps, not a thing left on the street: cutting it would open a cliff in the bank. It stays.
+            let into_bank = comp.iter().any(|&c| {
+                let (a, b) = (c % gw, c / gw);
+                [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)].into_iter().any(|(da, db)| {
+                    let (aa, bb) = (a as isize + da, b as isize + db);
+                    if aa < 0 || bb < 0 || aa >= gw as isize || bb >= gw as isize {
+                        return false;
+                    }
+                    let nk = bb as usize * gw + aa as usize;
+                    !street[nk] && cls[nk] & 7 != WATER_HERE && p.ground[nk] as f64 - (c0 + cx * aa as f64 + cy * bb as f64) >= high as f64
+                })
+            });
+            if into_bank {
+                continue;
+            }
+            // A wide raised surface with a smooth top stays (a terrace, a raised plaza, a ramp).
+            if comp.len() as i32 * step * step >= MOUND_WIDE_M2 * 100 && top_roughness(&p.ground, comp, gw) < MOUND_SMOOTH {
+                continue;
+            }
+            for &c in comp.iter() {
+                let (a, b) = ((c % gw) as f64, (c / gw) as f64);
+                let plane = (c0 + cx * a + cy * b).round();
+                if (p.ground[c] as f64) > plane {
+                    p.ground[c] = plane.clamp(i16::MIN as f64 + 1.0, i16::MAX as f64 - 1.0) as i16;
+                    lowered += 1;
+                }
+            }
+        }
+        lowered
+    })
+}
+
+/// Solves a 3×3 linear system by Cramer's rule, or `None` where it is singular.
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let d = det(a);
+    if d.abs() < 1e-6 {
+        return None;
+    }
+    let col = |i: usize| {
+        let mut m = a;
+        for j in 0..3 {
+            m[j][i] = b[j];
+        }
+        det(m) / d
+    };
+    Some([col(0), col(1), col(2)])
+}
+
+/// How far a set of ground samples lies from its own least-squares plane: the root mean square, in cells.
+fn top_roughness(ground: &[i16], comp: &[usize], gw: usize) -> f64 {
+    let (mut m, mut sx, mut sy, mut sz, mut sxx, mut sxy, mut syy, mut sxz, mut syz) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
+    for &c in comp {
+        let (x, y, v) = ((c % gw) as f64, (c / gw) as f64, ground[c] as f64);
+        m += 1.0; sx += x; sy += y; sz += v; sxx += x * x; sxy += x * y; syy += y * y; sxz += x * v; syz += y * v;
+    }
+    let Some([c0, cx, cy]) = solve3([[m, sx, sy], [sx, sxx, sxy], [sy, sxy, syy]], [sz, sxz, syz]) else { return 0.0 };
+    let mut e = 0f64;
+    for &c in comp {
+        let (x, y) = ((c % gw) as f64, (c / gw) as f64);
+        let d = ground[c] as f64 - (c0 + cx * x + cy * y);
+        e += d * d;
+    }
+    (e / m).sqrt()
+}
+
 /// Heal enclosed DEM sinkholes, BART/subway stairwell pits, and narrow sidewalk/road trenches on `Pack::ground`
 /// without flattening real hills, cliffs, highway underpasses/tunnels, or outdoor stairways connecting two grades.
 fn clean_ground(p: &mut Pack) {
@@ -2315,35 +2570,7 @@ fn clean_ground(p: &mut Pack) {
     if src_vec.len() < gn { src_vec.resize(gn, 0); }
     let cls_grid = &mut cls_grid_vec[..gn];
     let src = &mut src_vec[..gn];
-    if p.gstep % p.tstep == 0 {
-        let ratio = p.gstep / p.tstep;
-        let ti0 = (p.gx0 - p.tx0).div_euclid(p.tstep);
-        let tj0 = (p.gz0 - p.tz0).div_euclid(p.tstep);
-        let tw = p.tw;
-        let twu = tw as usize;
-        for gj in 0..gwi {
-            let tj = tj0 + gj * ratio;
-            let row = gj as usize * gw;
-            if tj < 0 || tj >= tw {
-                cls_grid[row..row + gw].fill(GRASS_HERE);
-                continue;
-            }
-            let trow = tj as usize * twu;
-            for gi in 0..gwi {
-                let ti = ti0 + gi * ratio;
-                cls_grid[row + gi as usize] = if ti >= 0 && ti < tw { p.class[trow + ti as usize] } else { GRASS_HERE };
-            }
-        }
-    } else {
-        for gj in 0..gwi {
-            let z = p.gz0 + gj * p.gstep;
-            let row = gj as usize * gw;
-            for gi in 0..gwi {
-                let x = p.gx0 + gi * p.gstep;
-                cls_grid[row + gi as usize] = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
-            }
-        }
-    }
+    ground_classes(p, cls_grid);
 
     // Pass A: Narrow road/sidewalk potholes and slit trenches (radius <= 2 m), skipping stairways (`STEPS`).
     // Border cells (`gi == 0 | gw-1` or `gj == 0 | gw-1`) can bridge at most 1 axis, never >= 2.
@@ -14098,6 +14325,68 @@ mod tests {
         assert!(p.ground[(11 * gw + 11) as usize] >= 96, "road sinkhole must heal (got {})", p.ground[(11 * gw + 11) as usize]);
         assert!(p.ground[(5 * gw + 20) as usize] >= 98, "narrow sidewalk trench must heal (got {})", p.ground[(5 * gw + 20) as usize]);
         assert_eq!(p.ground[(30 * gw + 20) as usize], 40, "open linear road underpass must stay open");
+    }
+
+    #[test]
+    fn a_mound_left_on_a_street_is_lowered_but_banks_steps_and_terraces_stay() {
+        // A 60 m pack of road on a 5% grade along x (1 m ground samples, 50 cm classes).
+        let gw = 60i32;
+        let tw = 120i32;
+        let grade = |gi: i32| 100 + gi / 2;
+        let mut p = Pack {
+            gstep: 10, gw, gx0: 0, gz0: 0,
+            ground: (0..gw * gw).map(|k| grade(k % gw) as i16).collect(),
+            tstep: 5, tw, tx0: 0, tz0: 0,
+            top: vec![NONE; (tw * tw) as usize],
+            class: vec![ROAD; (tw * tw) as usize],
+            tint: vec![grey(5); (tw * tw) as usize],
+            under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
+            verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
+            near: PatchIndex::default(), stems: PatchIndex::default(),
+            fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+        };
+        let set_class = |p: &mut Pack, gi: std::ops::RangeInclusive<i32>, gj: std::ops::RangeInclusive<i32>, c: u8| {
+            for j in gj.start() * 2..=gj.end() * 2 + 1 {
+                for i in gi.start() * 2..=gi.end() * 2 + 1 {
+                    p.class[(j * tw + i) as usize] = c;
+                }
+            }
+        };
+        let raise = |p: &mut Pack, gi: std::ops::RangeInclusive<i32>, gj: std::ops::RangeInclusive<i32>, by: i32| {
+            for j in gj.clone() {
+                for i in gi.clone() {
+                    p.ground[(j * gw + i) as usize] = (grade(i) + by) as i16;
+                }
+            }
+        };
+        // 1. A truck-sized mound (3 m by 7 m, 2.5 m high) in the middle of the road.
+        raise(&mut p, 10..=16, 8..=10, 25);
+        // 2. A 3 m by 4 m lump of road that runs on into a grass bank as high as itself.
+        set_class(&mut p, 40..=50, 0..=6, GRASS_HERE);
+        raise(&mut p, 40..=50, 0..=6, 30);
+        raise(&mut p, 43..=46, 7..=9, 30);
+        // 3. A 3 m lump over a flight of steps.
+        set_class(&mut p, 10..=12, 30..=32, PAVEMENT | STEPS);
+        raise(&mut p, 10..=12, 33..=35, 15);
+        set_class(&mut p, 10..=12, 33..=35, PAVEMENT);
+        // 4. A raised terrace 10 m by 10 m, 50 cm up, with a top as smooth as paving.
+        raise(&mut p, 35..=44, 40..=49, 5);
+        let before = p.ground.clone();
+        let lowered = level_street_mounds(&mut p);
+        let at = |p: &Pack, gi: i32, gj: i32| p.ground[(gj * gw + gi) as usize] as i32;
+        for gj in 8..=10 {
+            for gi in 10..=16 {
+                assert!((at(&p, gi, gj) - grade(gi)).abs() <= 1, "the truck's mound is the road's grade again at ({gi}, {gj}): {}", at(&p, gi, gj));
+            }
+        }
+        assert!(lowered >= 21, "lowered {lowered} samples");
+        assert_eq!(at(&p, 44, 8), grade(44) + 30, "a lump running on into a bank stays");
+        assert_eq!(at(&p, 11, 34), grade(11) + 15, "a lump over a flight of steps stays");
+        assert_eq!(at(&p, 40, 45), grade(40) + 5, "a smooth raised terrace stays");
+        assert!(p.ground.iter().zip(&before).all(|(a, b)| a <= b), "nothing is raised");
+        // The ground off the street is never touched.
+        assert_eq!(at(&p, 45, 3), grade(45) + 30);
     }
 
     #[test]

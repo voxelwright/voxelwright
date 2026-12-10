@@ -1,6 +1,6 @@
 // Lumps left on streets: lidar returns baked into a road's or a pavement's ground (#1115).
 //
-//   node sf/check-street-mounds.mjs [--dist dist-sf] [--every 24] [--box x0,z0,x1,z1] [--json report.json] [--list 20] [--strict]
+//   node sf/check-street-mounds.mjs [--dist dist-sf] [--core page/core.wasm] [--every 24] [--box x0,z0,x1,z1] [--json report.json] [--list 20] [--strict]
 //
 // It reads a built San Francisco folder through this checkout's core (`npm run core`), as sf/check-streets.mjs does,
 // over a fixed citywide sample of level-0 tiles: every `--every`th tile (sorted by key; `--every 1` is the whole city,
@@ -26,8 +26,16 @@
 // listed as kept (#228, #364) and not counted. A mound over 80 m² is counted and also marked `wide` (more often a
 // bank the street's outline overlaps, or a real raised plaza, than a thing left on the street).
 //
+// Each mound is also given a class by what is round it, so what is left can be told apart:
+//   - `street`: it stands on the street, with street or lower ground all round: a thing left there when the
+//     survey flew (a parked truck, a crown, a pile). The core lowers these when it loads a pack (bay.rs
+//     `level_street_mounds`), so on a current core this class is what that repair missed.
+//   - `bank`: it runs on into ground off the street (grass, a yard, a building's plinth) as high as itself: the street's outline overlaps
+//     a bank, which cutting would open into a cliff (#1114 owns the street's edge).
+//   - `shore`: it meets water: paving rolling down a seawall into the bay.
+//
 // Bound: no mound on a street (none a driver should meet). It lists the count; exit 1 with `--strict` when over the
-// bound (the repair in the build is still to come: #1115).
+// bound (#1115: the bank and shore classes are still to be settled).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -41,6 +49,7 @@ const arg = (name, fallback) => {
   return v
 }
 const dist = resolve(here, arg('dist', 'dist-sf'))
+const corePath = resolve(here, arg('core', 'page/core.wasm'))
 const boxText = arg('box', null)
 if (boxText != null && !/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/.test(boxText)) throw Error('--box takes x0,z0,x1,z1 in cells, x1 > x0 and z1 > z0')
 const box = boxText?.split(',').map(Number) ?? null
@@ -57,7 +66,7 @@ const STEEP = 0.35
 const WIDE = 80 // m²
 const S = 5 // 50 cm a sample
 const R = 6 // 13 samples: a 6.5 m square
-const ROAD = 0, PAVEMENT = 1, STEPS = 64
+const ROAD = 0, PAVEMENT = 1, WATER = 5, STEPS = 64, BED = -30
 const PAVED = new Set([6, 7]) // asphalt, concrete: what a driver reads as street (a bank drawn as grass is not)
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
@@ -72,8 +81,8 @@ const keys = box
 if (!keys.length) throw Error('no level-0 tiles in this sample: nothing would be read')
 const sampled = new Set(keys)
 
-const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports
-if (!api.bay_street_probe) throw Error('page/core.wasm has no bay_street_probe: npm run core')
+const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(corePath)))).exports
+if (!api.bay_street_probe) throw Error(`${corePath} has no bay_street_probe: npm run core`)
 const give = (bytes, call, what) => {
   const at = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
@@ -100,7 +109,7 @@ const hold = (key) => {
 // in the sample, else in the first sampled tile it reaches into.
 const MARGIN = 20
 const T = size / S, W = T + 2 * MARGIN, N = W * W
-const g = new Int16Array(N), street = new Uint8Array(N), raw = new Int16Array(N), sort = new Uint8Array(N), stem = new Uint8Array(N)
+const g = new Int16Array(N), street = new Uint8Array(N), raw = new Int16Array(N), sort = new Uint8Array(N), stem = new Uint8Array(N), what = new Uint8Array(N)
 const tmp = new Int16Array(N), opened = new Int16Array(N), seen = new Uint8Array(N)
 const NONE_LO = -32768, NONE_HI = 32767
 /** One separable pass of a min (erode) or max (dilate) over street samples, a (2R+1) run along rows or columns. */
@@ -133,7 +142,7 @@ for (const key of keys) {
     const at = api.bay_street_probe(x0 + a * S, z0 + b * S) // before the view: the call may grow memory
     const p = new Int32Array(api.memory.buffer, at, 8)
     const s = p[1] & 7
-    g[k] = p[2]; raw[k] = p[0]; sort[k] = s; stem[k] = p[6]
+    g[k] = p[2]; raw[k] = p[0]; sort[k] = s; stem[k] = p[6]; what[k] = p[3]
     street[k] = p[0] >= 0 && (s === ROAD || s === PAVEMENT) && !(p[1] & 16) && p[3] !== 1 && PAVED.has(p[7] & 15) ? 1 : 0
     const inside = a >= MARGIN && b >= MARGIN && a < MARGIN + T && b < MARGIN + T
     if (inside) streetM2 += street[k] * (S / 10) ** 2
@@ -177,6 +186,20 @@ for (const key of keys) {
     const D = det3(A)
     if (Math.abs(D) < 1e-6) continue
     const [c0, cx, cy] = [0, 1, 2].map((i) => det3(A.map((row, j) => row.map((v, t) => (t === i ? B[j] : v)))) / D)
+    // What is round it off the street: water (a shore), or ground as high as the mound itself (a bank, a yard or a
+    // building's raised plinth the street's outline overlaps).
+    let shore = false, bank = false
+    for (const c of comp) {
+      const a = c % W, b = (c - a) / W
+      for (const [da, db] of NB) {
+        const aa = a + da, bb = b + db
+        if (aa < 0 || bb < 0 || aa >= W || bb >= W) continue
+        const nk = bb * W + aa
+        if (inComp.has(nk) || street[nk]) continue
+        if ((raw[nk] & 7) === WATER || g[nk] <= BED) shore = true
+        else if (g[nk] - (c0 + cx * aa + cy * bb) >= HIGH) bank = true
+      }
+    }
     let above = 0, top = 0, at = k0, onSteps = false, tree = false, roads = 0
     for (const c of comp) {
       const a = c % W, b = (c - a) / W
@@ -198,7 +221,7 @@ for (const key of keys) {
     const bridge = api.bay_bridge_y(x, z, 0) > g[at] || api.bay_bridge_y(x, z, 1) > g[at]
     const m1 = {
       tile: key, at: [x / 10, g[at] / 10, z / 10], high: +(top / 10).toFixed(2), area: +area.toFixed(2), steep: +steep.toFixed(2),
-      on: roads * 2 >= above ? 'road' : 'pavement', tree, wide: area > WIDE,
+      on: roads * 2 >= above ? 'road' : 'pavement', tree, wide: area > WIDE, class: shore ? 'shore' : bank ? 'bank' : 'street',
     }
     if (onSteps || bridge) kept.push({ ...m1, kept: onSteps ? 'steps' : 'bridge' })
     else mounds.push(m1)
@@ -210,10 +233,11 @@ const km2 = streetM2 / 1e6
 const fail = count > BOUND.mounds
 const by = (f) => mounds.filter(f).length
 console.log(`mounds: ${count} on ${km2.toFixed(2)} km² of street in ${keys.length} tiles (${by((m) => m.on === 'road')} on roads, ${by((m) => m.on === 'pavement')} on pavements; ${by((m) => m.high >= 1)} a metre or more high; ${by((m) => m.tree)} by a surveyed tree; ${by((m) => m.wide)} wider than ${WIDE} m²), bound ${BOUND.mounds} ${fail ? (strict ? 'FAIL' : 'over (listed; --strict fails it)') : 'pass'}`)
+console.log(`by class: ${by((m) => m.class === 'street')} on the street (things left there), ${by((m) => m.class === 'bank')} against a bank, ${by((m) => m.class === 'shore')} at the shore`)
 console.log(`kept: ${kept.length} over surveyed steps or under a surveyed bridge deck`)
 const worst = [...mounds].sort((p, q) => q.high * Math.min(q.area, WIDE) - p.high * Math.min(p.area, WIDE))
 for (const m of worst.slice(0, listN))
-  console.log(`    ${m.tile} at [${m.at.map((v) => v.toFixed(1))}] m: ${m.high.toFixed(1)} m high over ${m.area.toFixed(1)} m², side ${(m.steep * 100).toFixed(0)}%, on a ${m.on}${m.tree ? ', by a surveyed tree' : ''}${m.wide ? ', wide' : ''}`)
+  console.log(`    ${m.tile} at [${m.at.map((v) => v.toFixed(1))}] m: ${m.high.toFixed(1)} m high over ${m.area.toFixed(1)} m², side ${(m.steep * 100).toFixed(0)}%, on a ${m.on} (${m.class})${m.tree ? ', by a surveyed tree' : ''}${m.wide ? ', wide' : ''}`)
 console.log(`${fail && strict ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${keys.length} tiles, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
 const out = arg('json', null)
 if (out) writeFileSync(out, JSON.stringify({ release: pointer.release, tiles: keys.length, streetKm2: km2, bound: BOUND, count, mounds: worst, kept }, null, 2))
