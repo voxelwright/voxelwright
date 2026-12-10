@@ -694,6 +694,13 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.deepEqual(huskStreetModels(new URLSearchParams(''), sampleDefaults), [{ id: 'rove', pack: 'rove', enabled: true }, { id: 'patrol', pack: 'patrol_v2', enabled: true }], 'config table supplies enabled models when no query override is given')
   assert.deepEqual(huskStreetModels(new URLSearchParams('huskCars=0'), sampleDefaults), [], 'huskCars=0 disables even when config table is populated')
   assert.deepEqual(huskStreetModels(new URLSearchParams('huskCars=patrol,furia'), sampleDefaults), [{ id: 'patrol', pack: 'patrol_v2', enabled: true }, { id: 'furia', pack: 'furia', enabled: true }], 'query list inherits custom pack stem from defaults')
+  // Shipped packs (`realm.husk`, written by `sf/build.mjs --husk` / `--husk-dir`): auto-enabled by variant, kill-switchable.
+  const shipped = [{ id: 'rove', desktop: true, phone: true }, { id: 'patrol', desktop: true, phone: false }, { id: 'furia', desktop: false, phone: true }, { id: '../evil', desktop: true, phone: true }]
+  assert.deepEqual(huskStreetModels(new URLSearchParams(''), [], shipped, 'desktop'), [{ id: 'rove', pack: 'rove', enabled: true }, { id: 'patrol', pack: 'patrol', enabled: true }], 'desktop auto-enables shipped desktop packs')
+  assert.deepEqual(huskStreetModels(new URLSearchParams(''), [], shipped, 'phone'), [{ id: 'rove', pack: 'rove', enabled: true }, { id: 'furia', pack: 'furia', enabled: true }], 'phone auto-enables only models with a shipped .phone.bin (zero 404s)')
+  assert.deepEqual(huskStreetModels(new URLSearchParams('huskCars=0'), [], shipped, 'desktop'), [], 'huskCars=0 disables shipped realm.husk packs')
+  assert.deepEqual(huskStreetModels(new URLSearchParams('huskCar=0'), [], shipped, 'phone'), [], 'huskCar=0 disables shipped realm.husk packs')
+  assert.deepEqual(huskStreetModels(new URLSearchParams(''), [{ id: 'rove', enabled: false }], shipped, 'desktop'), [{ id: 'patrol', pack: 'patrol', enabled: true }], 'defaults enabled:false opts a model out of realm.husk')
 
   assert.equal(huskVariantFor(new URLSearchParams(''), false, 'desktop'), 'desktop')
   assert.equal(huskVariantFor(new URLSearchParams(''), true, 'desktop'), 'phone')
@@ -714,10 +721,13 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
     assert.ok(statics.every((l) => l.startsWith('import type ')), `${name} imports the street pass by type only`)
   }
   assert.equal([...boot.matchAll(/import\('\.\.\/husk-street\.ts'\)/g)].length, 1, 'tier2 imports the street pass in one place, lazily')
-  assert.match(boot, /const huskModels = huskStreetModels\(query\)\n\s+if \(huskModels\.length\) \{/, 'only when ?huskCar=, ?huskCars= or HUSK_STREET_MODELS asks')
+  assert.match(boot, /const huskVariant = huskVariantFor\(query, phone, budgetTier\)\n\s+const huskModels = huskStreetModels\(query, undefined, LOCAL\?\.husk, huskVariant\)\n\s+if \(huskModels\.length\) \{/, 'only when ?huskCar=, ?huskCars=, HUSK_STREET_MODELS or LOCAL.husk asks')
   assert.match(boot, /if \(loadedCount === 1\) \{\n\s+setHuskStreet\(hs\)/, 'the slot is set only once a pack has loaded')
-  assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk\) \{\n\s+streetLifeForHusk = streetLife \?\? null\n\s+aliveForHusk = ph\?\.alive \?\? null\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null; aliveForHusk = null \}/, 'nothing is collected without the pass, and streetLifeForHusk / aliveForHusk are cleared immediately')
+  assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk\) \{\n\s+if \(off\.has\('husk'\)\) \{\n\s+husk\.clear\?\.\(\)\n\s+\} else \{\n\s+streetLifeForHusk = streetLife \?\? null\n\s+aliveForHusk = ph\?\.alive \?\? null\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null; aliveForHusk = null \}/, 'nothing is collected without the pass or with off.husk, and streetLifeForHusk / aliveForHusk are cleared immediately')
   assert.match(streetSrc, /husk\?\.lampAtFor\(c\.model\.id\) \?\? null/, 'street.ts resolves per-model lamp offsets for every loaded husk model')
+  assert.match(streetSrc, /if \(husk && husk\.names\.includes\(m\.id\)\) \{[\s\S]*?\(husk\.ownsPiece \? husk\.ownsPiece\(p\) : p\.meshDrawn\)[\s\S]*?meshWheelList\.push\(/, 'street.ts meshCars skips HMS1 double-draw when HSK1 owns a model and gates 3D wheels on active HSK1 claim')
+  assert.match(streetSrc, /const huskModel = isHuskModel\(m\.id\)\n\s+if \(!huskModel && m\.heroMesh\) \{/, 'street.ts wake skips HMS1 hero mount when HSK1 owns a model (wakes on 10 cm coarse core)')
+  assert.match(overlays, /if \(p\.hero && p\.cell > 0 && !huskOwns\?\.ownsPiece\?\.\(p\)\) heroPiecesScratch\.push\(p\)/, 'frame-overlays skips HMS1 hero draw for any woken piece claimed by HSK1 (zero double-draw on wake-before-load)')
   assert.match(overlays, /if \(husk && !indoors && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)
   assert.match(overlays, /if \(drawHusk && husk\) husk\.recordGlass\(tail\)/)

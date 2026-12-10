@@ -920,12 +920,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   let froxelFogRan = false
       let deferredFroxelSkyWeight: number | null = null
 
+      const huskActive = huskStreet() as HuskStreet | null
+      const huskOwns = huskActive && !off.has('husk') && !podiumActive ? huskActive : null
       heroPiecesScratch.length = 0
       const fallingList = falling ? falling.list() : null
       if (heroRenderer && fallingList && !off.has('pieces') && !off.has('hero') && !indoors) {
         for (let i = 0; i < fallingList.length; i++) {
           const p = fallingList[i]
-          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
+          if (p.hero && p.cell > 0 && !huskOwns?.ownsPiece?.(p)) heroPiecesScratch.push(p)
         }
       }
       const heroPieces = heroPiecesScratch
@@ -958,7 +960,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // anchor the city envProbe to the player's ridden car or the nearest mesh-drawn car piece with 20% distance
       // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
       // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
-      const huskActive = huskStreet() as HuskStreet | null
       if (probePos === undefined && huskActive && huskActive.hasVisible && !indoors && !podiumActive && !off.has('husk')) {
         const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
         let bestPiece: Piece | undefined

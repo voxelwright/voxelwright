@@ -12,8 +12,9 @@
 // only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
 // cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
 // then a folder of links to its own files, with the record copied in and an index that lists both (#961).
-// `--husk <name>.bin` (with `--fast` only; repeatable) copies an HSK1 pack to `sf/husk/<name>.bin`, which
-// `?huskCar=<name>` draws over that model's nearest street cars (#961).
+// `--husk <id>[.phone].bin` (repeatable) and `--husk-dir <dir>` (repeatable) copy validated HSK1 desktop and phone
+// packs to `sf/husk/` and list them in `realm.husk` so the page renders those street models as their HSK1 meshes
+// by default (overridable by `?huskCars=0` or `?huskCar=`, #961). Works in both `--fast` and release builds.
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -52,6 +53,7 @@ import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
+import { inspectHuskPackFile } from './husk-read.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -69,8 +71,15 @@ const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
-const huskPacks = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
-if (huskPacks.length && !fast) { console.error('--husk goes with --fast: a release never carries a generated car\'s pack'); process.exit(1) }
+const huskPackArgs = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const huskDirs = process.argv.flatMap((a, i) => (a === '--husk-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const huskPacks = [...huskPackArgs]
+for (const dir of huskDirs) {
+  if (!existsSync(dir)) fail(`--husk-dir ${dir} does not exist`)
+  for (const name of readdirSync(dir).sort()) {
+    if (/\.bin$/i.test(name)) huskPacks.push(join(dir, name))
+  }
+}
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
@@ -446,6 +455,34 @@ const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
   `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,
 ].join('')
+// ── Shipped HSK1 mesh car packs (#961, --husk / --husk-dir): both --fast and release builds ──
+// Copied to `sf/husk/<id>[.phone].bin` and recorded in `realm.husk` BEFORE `sf/index.html` is written so the page
+// enables shipped models automatically without 404s (and phones only fetch models with a validated `.phone.bin`).
+if (huskPacks.length) {
+  const shipped = new Map()
+  const seenFiles = new Map()
+  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
+  for (const file of huskPacks) {
+    if (!existsSync(file)) fail(`--husk ${file} does not exist`)
+    const bytes = readFileSync(file)
+    let info
+    try { info = inspectHuskPackFile(basename(file), bytes, { release: !fast }) } catch (e) { fail(`--husk ${file}: ${e.message}`) }
+    const key = `${info.id}:${info.variant}`
+    if (seenFiles.has(key)) fail(`duplicate --husk pack for ${info.fileName}: ${seenFiles.get(key)} and ${file}`)
+    seenFiles.set(key, file)
+    copyFileSync(file, join(out, 'sf', 'husk', info.fileName))
+    let entry = shipped.get(info.id)
+    if (!entry) { entry = { id: info.id, desktop: false, phone: false }; shipped.set(info.id, entry) }
+    entry[info.variant] = true
+    console.log(`  --husk ${info.fileName}: ${(info.bytes / 1048576).toFixed(2)} MiB disk, ${(info.gpuBytes / 1e6).toFixed(2)} MB GPU (${file})`)
+  }
+  realm.husk = [...shipped.values()].sort((a, b) => a.id.localeCompare(b.id))
+  if (!fast) {
+    for (const entry of realm.husk) {
+      if (entry.desktop && !entry.phone) console.warn(`  warn --husk ${entry.id}: desktop pack shipped without ${entry.id}.phone.bin (phones will skip HSK1 for ${entry.id})`)
+    }
+  }
+}
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
 put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
@@ -565,17 +602,6 @@ if (landingScript) {
   const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
-
-// `--husk <name>.bin` (#961, with `--fast` only; repeatable): an HSK1 pack (sf/husk-pack.mjs) kept outside the
-// repository, copied to sf/husk/ (a --fast build compresses nothing) so the page's `?huskCar=<name>` draws street cars of model <name>
-// as its mesh (page/husk-car.ts). Never in a release: a release is not `--fast`.
-for (const file of huskPacks) {
-  const name = basename(file, '.bin')
-  if (!/^[a-z0-9_-]{1,80}$/i.test(name) || readFileSync(file).subarray(0, 4).toString('latin1') !== 'HSK1') fail(`--husk ${file} is not an HSK1 pack named <name>.bin`)
-  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
-  copyFileSync(file, join(out, 'sf', 'husk', `${name}.bin`))
-  console.log(`  --husk ${name}: ${file} (open sf/index.html?streetModel=${name}&huskCar=${name})`)
-}
 
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {

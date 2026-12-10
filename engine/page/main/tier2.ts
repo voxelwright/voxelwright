@@ -277,13 +277,13 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
 
-  // Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>`, `?huskCars=a,b,c`, or
-  // `HUSK_STREET_MODELS` loads `husk/<name>.bin` (or `husk/<name>.phone.bin` on phone/constrained tiers, <= 30 MB)
-  // beside the page (sf/build.mjs --husk), else the workbench's, and draws intact street cars of each model as its
-  // instanced mesh. Off unless asked: nothing is imported, fetched or made until then.
-  const huskModels = huskStreetModels(query)
+  // Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>`, `?huskCars=a,b,c`,
+  // `HUSK_STREET_MODELS`, or `LOCAL.husk` (packs shipped by `sf/build.mjs --husk` / `--husk-dir`) loads
+  // `husk/<name>.bin` (or `husk/<name>.phone.bin` on phone/constrained tiers, <= 30 MB) and draws street cars of each
+  // model as its instanced mesh. Off when no models are active: nothing is imported, fetched or made until then.
+  const huskVariant = huskVariantFor(query, phone, budgetTier)
+  const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant)
   if (huskModels.length) {
-    const huskVariant = huskVariantFor(query, phone, budgetTier)
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })

@@ -40,10 +40,17 @@ export interface HuskStreetModelConfig {
   readonly enabled?: boolean
 }
 
+/** Shipped HSK1 pack entry recorded in `realm.husk` by `sf/build.mjs --husk` / `--husk-dir` (#961). */
+export interface HuskShippedPack {
+  readonly id: string
+  readonly desktop?: boolean
+  readonly phone?: boolean
+}
+
 /**
- * Default street models rendered as HSK1 meshes (#961). Empty until look fixes land so no packs are fetched by
- * default; populate with `{ id: 'rove' }, { id: 'patrol' }, { id: 'furia' }` (or pass `?huskCars=rove,patrol,furia`)
- * to enable multi-model mesh traffic.
+ * Default street models rendered as HSK1 meshes (#961). Builds that ship packs via `sf/build.mjs --husk` or
+ * `--husk-dir` populate `realm.husk` automatically so shipped models enable by default without 404s; this table
+ * stays empty for builds without packs (or can supply custom pack stems / opt-outs).
  */
 export const HUSK_STREET_MODELS: readonly HuskStreetModelConfig[] = Object.freeze([])
 
@@ -368,6 +375,10 @@ export interface HuskStreetPass {
   collect(cars: readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
   /** Multi-model collect: fetches each loaded model's cars via `carsOf`, filters damaged cars, plans global LODs, and hides intact voxel looks. */
   collectAll(carsOf: (name: string, out: HuskCarPose[]) => readonly HuskCarPose[], cam: HuskCamera, width: number, height: number): void
+  /** Releases all currently hidden pieces and resets visible counts (used when the husk pass is disabled via `off.has('husk')`). */
+  clear?(): void
+  /** True when `piece` is currently claimed/drawn by the HSK1 street pass this frame. */
+  ownsPiece?(piece: Piece): boolean
   /** Queues LOD2/L3 poly-mesh directional shadow casters for all meshed cars in Cascade 0 / Cascade 1 (#1141). */
   castShadows?(shadows: DynamicShadows): boolean
   /** Records depth-only instanced LOD2/L3 mesh shadows into the active cascade pass (#1141). */
@@ -414,10 +425,18 @@ export function huskCarsParam(query: Pick<URLSearchParams, 'get'>): string[] {
 }
 
 /**
- * Resolves the active street models from URL query overrides or the default config table (`HUSK_STREET_MODELS`).
+ * Resolves the active street models from URL query overrides, `HUSK_STREET_MODELS`, and packs shipped in the build
+ * (`realm.husk`, written by `sf/build.mjs --husk` / `--husk-dir`).
  * Explicit `?huskCars=0|false` or `?huskCar=0|false` (when `huskCars` is absent) forces off (`[]`).
+ * When `variant` is `'phone'`, `realm.husk` entries without a shipped `.phone.bin` (`phone: true`) are skipped so
+ * phones never 404 or fall back to desktop packs.
  */
-export function huskStreetModels(query: Pick<URLSearchParams, 'get'>, defaults: readonly HuskStreetModelConfig[] = HUSK_STREET_MODELS): HuskStreetModelConfig[] {
+export function huskStreetModels(
+  query: Pick<URLSearchParams, 'get'>,
+  defaults: readonly HuskStreetModelConfig[] = HUSK_STREET_MODELS,
+  shipped?: readonly HuskShippedPack[],
+  variant: HuskVariant = 'desktop',
+): HuskStreetModelConfig[] {
   const rawList = query.get('huskCars')?.trim() ?? ''
   const rawSingle = query.get('huskCar')?.trim() ?? ''
   if (rawList === '0' || rawList === 'false') return []
@@ -429,7 +448,23 @@ export function huskStreetModels(query: Pick<URLSearchParams, 'get'>, defaults: 
       return { id, pack: def?.pack ?? id, enabled: true }
     })
   }
-  return defaults.filter((d) => d.enabled !== false).map((d) => ({ id: d.id, pack: d.pack ?? d.id, enabled: true }))
+  const out: HuskStreetModelConfig[] = []
+  const seen = new Set<string>()
+  const disabled = new Set<string>()
+  for (const d of defaults) {
+    if (d.enabled === false) { disabled.add(d.id); continue }
+    if (seen.has(d.id)) continue
+    seen.add(d.id)
+    out.push({ id: d.id, pack: d.pack ?? d.id, enabled: true })
+  }
+  for (const s of shipped ?? []) {
+    if (!isValidName(s.id) || seen.has(s.id) || disabled.has(s.id)) continue
+    const hasVariant = variant === 'phone' ? s.phone === true : (s.desktop === true || (s.desktop === undefined && s.phone === undefined))
+    if (!hasVariant) continue
+    seen.add(s.id)
+    out.push({ id: s.id, pack: s.id, enabled: true })
+  }
+  return out
 }
 
 /** Selects the HSK1 pack variant for this device (`phone` on phone/constrained tier, overridable by `?huskVariant=`). */

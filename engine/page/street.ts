@@ -3855,12 +3855,29 @@ export function street(o: {
       bornOf(next.m, next.paint, next.i)
     }
   }
+  const isHuskModel = (id: string) => Boolean(huskStreet()?.names.includes(id))
+  const huskWheelCache = new WeakMap<Model, WheelProfile | null>()
+  const huskWheelsOf = (m: Model): WheelProfile | undefined => {
+    const cached = huskWheelCache.get(m)
+    if (cached !== undefined) return cached ?? undefined
+    let profile = ownWheelsOf(m)
+    let failed = false
+    if (!profile && m.heroWheels !== undefined && m.motor) {
+      try {
+        const parsed = parseHeroWheels(m.heroWheels, new URL(`${m.id}.json`, o.cars).href)
+        if (parsed && parsed.feet.length === m.motor.feet.length) profile = parsed
+      } catch (error) { failed = true; console.warn(`${m.id}: ${String(error)}`) }
+    }
+    if (profile || (m.motor && !failed)) huskWheelCache.set(m, profile ?? null)
+    return profile
+  }
   const enqueueModelWarm = (m: Model) => {
-    if (streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
+    const huskHandles = isHuskModel(m.id)
+    if (!huskHandles && streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
     const ext = lods(m)
     if (!ext.length) return
-    // Mesh cars never decode 2.5 cm fine voxel LODs; warm only the coarsest sleeping fallback while HMS1 loads (#1141).
-    const indices = (DEVICE === 'phone' || (m.heroMesh && streetMeshOn())) ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
+    // Mesh cars never decode 2.5 cm fine voxel LODs; warm only the coarsest sleeping fallback while HMS1/HSK1 loads (#1141).
+    const indices = (DEVICE === 'phone' || huskHandles || (m.heroMesh && streetMeshOn())) ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
     const paints = m.variants.length > 0 ? (DEVICE === 'phone' ? [0] : [0, ...(m.variants.length > 1 ? [1] : [])]) : [-1]
     for (const i of indices) for (const paint of paints) {
       const key = `${m.id}/${paint}/${i}`
@@ -4241,13 +4258,14 @@ export function street(o: {
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
     const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus' || c.model.kind === 'trolley'
+    const huskHandles = isHuskModel(c.model.id)
     const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
     // Prewarm hero-mesh skins & paint ahead of the draw horizon (including on phones, where model-wide prewarming is
     // off and `meshCars` only sees `drawn`) so incoming cars never flash voxels while loading.
-    if (streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < meshMaxDist * 1.4 && (!c.thing || c.landing)) {
+    if (!huskHandles && streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < meshMaxDist * 1.4 && (!c.thing || c.landing)) {
       streetMesh.warm(c.model, c.paint)
     }
-    const heroHorizon = c.model.heroMesh && streetMeshOn()
+    const heroHorizon = !huskHandles && c.model.heroMesh && streetMeshOn()
       ? meshMaxDist * (c.piece?.meshDrawn ? STREET_MESH_HYSTERESIS : 1)
       : CAR_DRAWN
     const classMax = isTransit ? TRANSIT_DRAWN : heroHorizon
@@ -4265,10 +4283,11 @@ export function street(o: {
         const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
         const medExit = curIdx >= 1 ? medDist + 100 : medDist
         wantIdx = d < fineExit ? lod.length - 1 : d < medExit ? Math.min(lod.length - 1, 1) : 0
-        // Hero-mesh cars draw via HMS1 (never 2.5 cm fine voxel skins), so keep any sleeping fallback on lod[0] (#1141).
-        if (c.model.heroMesh && streetMeshOn()) wantIdx = 0
+        // Hero-mesh and HSK1 cars draw via poly mesh (never 2.5 cm fine voxel skins), so keep any sleeping fallback on lod[0] (#1141, #961).
+        const polyMesh = huskHandles || Boolean(c.model.heroMesh && streetMeshOn())
+        if (polyMesh) wantIdx = 0
         // Prefetch the next finer LOD before crossing the switch distance so exterior resolution upgrades silently.
-        if (wantIdx < lod.length - 1 && !(c.model.heroMesh && streetMeshOn())) {
+        if (wantIdx < lod.length - 1 && !polyMesh) {
           const prefetchAt = wantIdx === 0 && lod.length > 2 ? medDist + 200 : fineDist + 160
           if (d < prefetchAt) bornOf(c.model, c.paint, lod[wantIdx + 1].i)
         }
@@ -4665,7 +4684,8 @@ export function street(o: {
       let coarseMesh: Making['coarseMesh']
       let fine: Fine[] | undefined
       let finePending: Promise<Fine[]> | undefined
-      if (m.heroMesh) {
+      const huskModel = isHuskModel(m.id)
+      if (!huskModel && m.heroMesh) {
         // Mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode/bake (#1141, #1213).
         try {
           const paintBody = m.body.roles ? unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], bodyPaletteOf(m, c.paint)) : body
@@ -4707,6 +4727,7 @@ export function street(o: {
           : undefined
       }
       const isParked = c.kind === 'parked' && !c.toDrive
+      const wakeWheels = ownWheelsOf(m) ?? (huskModel ? huskWheelsOf(m) : undefined)
       const thing = await o.alive.spawn({
         hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
         cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive',
@@ -4714,7 +4735,7 @@ export function street(o: {
         ...(fine ? { fine } : {}),
         ...(finePending ? { finePending } : {}),
         ambient: !c.toDrive, parked: isParked, strobes: !!(c.emergency && c.sirenActive),
-        ...(ownWheelsOf(m) ? { ownWheels: ownWheelsOf(m) } : {}),
+        ...(wakeWheels ? { ownWheels: wakeWheels } : {}),
       })
       if (c.evicted || !thing.alive) {
         if (thing.alive) o.alive.vanish(thing)
@@ -8049,10 +8070,23 @@ export function street(o: {
       meshWheelList.length = 0
       const mesh = streetMesh
       const meshOn = streetMeshOn()
+      const husk = huskStreet()
       const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
       for (const c of drawn) {
         const p = c.piece, m = c.model, motor = m.motor
         if (!p) continue
+        if (husk && husk.names.includes(m.id)) {
+          // HSK1 owns the body mesh at every distance (no HMS1 double-draw / Z-fighting); wheels.ts draws 3D wheels only
+          // while HSK1 actually claims this piece (so voxel fallback before L4 upload or with `off.has('husk')` never doubles wheels, #961).
+          if (mesh) mesh.release(c.id)
+          if (motor && (husk.ownsPiece ? husk.ownsPiece(p) : p.meshDrawn)) {
+            const profile = huskWheelsOf(m)
+            meshWheelList.push({ id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+              bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+              look: motor.wheels, hasFine: true, ...(profile ? { profile } : {}) })
+          }
+          continue
+        }
         const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
         if (mesh && meshOn && motor && m.heroMesh) {
           // Prewarm hero mesh skins & paint ahead of entry distance so cars never pop from voxels to mesh in view.

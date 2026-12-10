@@ -1051,6 +1051,21 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     get name() { return (models.find((m) => m.loaded !== null) ?? models[0])?.name ?? '' },
     get names() { return models.filter((m) => m.loaded !== null).map((m) => m.name) },
     get hasVisible() { return totalVisible > 0 },
+    ownsPiece(piece) { return hidden.has(piece) },
+    clear() {
+      for (const p of hidden) p.meshDrawn = false
+      hidden.clear()
+      totalVisible = 0
+      carsSeen = 0; carsMeshed = 0; carsDamaged = 0
+      shadowCastersNow = 0; shadowDrawsNow = 0
+      byLevel.fill(0)
+      for (let mi = 0; mi < models.length; mi++) {
+        const m = models[mi]
+        m.shown.length = 0; m.activeCars.length = 0
+        m.carsSeen = 0; m.carsMeshed = 0; m.carsDamaged = 0
+        m.byLevel.fill(0)
+      }
+    },
     setCarPaint(key, paint) {
       if (paint) paintOverrides.set(key, paint)
       else paintOverrides.delete(key)
@@ -1080,8 +1095,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         if (unloaded) return
         const [kind, fmt, vel] = steps[i]
         gpu.pipelineFor(kind, fmt, vel)
-        if (i + 1 < steps.length) await new Promise<void>((r) => setTimeout(r, 0))
+        await new Promise<void>((r) => setTimeout(r, 0))
       }
+      if (unloaded) return
+      gpu.shadowPipelineFor('solid')
+      await new Promise<void>((r) => setTimeout(r, 0))
+      if (unloaded) return
+      gpu.shadowPipelineFor('carved')
     },
     collect,
     collectAll,

@@ -731,9 +731,19 @@ export function createHuskGpu(device: GPUDevice) {
   async function loadSliced(url: string): Promise<HuskSlices> {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`husk pack fetch failed (${res.status}): ${url}`)
-    const buf = await res.arrayBuffer()
-    const { header: raw, section } = readContainer(buf, 'HSK1')
-    const header = raw as unknown as HuskHeader
+    let readSection: ((name: string) => Uint8Array) | null = null
+    let packByteLength = 0
+    const header = await (async () => {
+      const raw = await res.arrayBuffer()
+      packByteLength = raw.byteLength
+      const p = readContainer(raw, 'HSK1')
+      readSection = p.section
+      return p.header as unknown as HuskHeader
+    })()
+    const section = (name: string) => {
+      if (!readSection) throw new Error(`husk pack: section ${name} read after upload settled`)
+      return readSection(name)
+    }
     const levelNos = header.levels ? header.levels.map((l) => l.level) : [0]
     const plans = levelNos.map((n) => huskDrawPlan(header, n))
     const totalVertices = plans.reduce((a, pl) => a + pl.vertices, 0), totalIndices = plans.reduce((a, pl) => a + pl.indices, 0)
@@ -791,21 +801,42 @@ export function createHuskGpu(device: GPUDevice) {
       vBase += plan.vertices; iBase += plan.indices
     }
     // A level's geometry, made when its turn comes (not all at once): its parts rebased into the shared buffers' ranges.
+    const asF32 = (b: Uint8Array) => (b.byteOffset & 3) === 0 ? new Float32Array(b.buffer, b.byteOffset, b.byteLength >> 2) : new Float32Array(b.slice().buffer)
+    const asU32 = (b: Uint8Array) => (b.byteOffset & 3) === 0 ? new Uint32Array(b.buffer, b.byteOffset, b.byteLength >> 2) : new Uint32Array(b.slice().buffer)
     const assemble = (u: LevelUpload) => {
       const { plan } = u
-      const vd = new Float32Array(plan.vertices * VERTEX_FLOATS), fd = new Float32Array(plan.vertices * 9), id = new Uint32Array(plan.indices)
-      for (const r of plan.ranges) {
-        const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
-        if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
-        vd.set(new Float32Array(v.slice().buffer), r.baseVertex * VERTEX_FLOATS)
-        const src = new Uint32Array(ix.slice().buffer), gv = u.v + r.baseVertex
-        for (let k = 0; k < src.length; k++) id[r.firstIndex + k] = src[k] + gv
-        // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
-        if (r.part.frame) fd.set(new Float32Array(section(`${r.stem}.frame`).slice().buffer), r.baseVertex * 9)
-      }
       const bytesOf = (a: Float32Array | Uint32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
       const add = (buffer: GPUBuffer, at: number, data: Uint8Array) => { for (let o = 0; o < data.byteLength; o += HUSK_UPLOAD_CHUNK) u.chunks.push({ buffer, at: at + o, data: data.subarray(o, Math.min(data.byteLength, o + HUSK_UPLOAD_CHUNK)) }) }
-      add(vertex, u.v * VERTEX_FLOATS * 4, bytesOf(vd)); add(frame, u.v * 36, bytesOf(fd)); add(index, u.i * 4, bytesOf(id))
+      const id = new Uint32Array(plan.indices)
+      if (plan.ranges.length === 1 && plan.ranges[0].baseVertex === 0 && plan.vertices === plan.ranges[0].part.vertexCount) {
+        // Single-part uncut level: stream vertex & tangent-frame bytes directly from the pack buffer with zero memcpy.
+        const r = plan.ranges[0]
+        const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
+        if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
+        const src = asU32(ix), gv = u.v + r.baseVertex
+        for (let k = 0; k < src.length; k++) id[k] = src[k] + gv
+        add(vertex, u.v * VERTEX_FLOATS * 4, v)
+        if (r.part.frame) {
+          const f = section(`${r.stem}.frame`)
+          if (f.byteLength !== r.part.vertexCount * 36) throw new Error(`husk pack: ${r.stem}.frame does not match its header`)
+          add(frame, u.v * 36, f)
+        } else if (plan.vertices > 0) {
+          add(frame, u.v * 36, new Uint8Array(plan.vertices * 36))
+        }
+        add(index, u.i * 4, bytesOf(id))
+      } else {
+        const vd = new Float32Array(plan.vertices * VERTEX_FLOATS), fd = new Float32Array(plan.vertices * 9)
+        for (const r of plan.ranges) {
+          const v = section(`${r.stem}.vertex`), ix = section(`${r.stem}.index`)
+          if (v.byteLength !== r.part.vertexCount * VERTEX_FLOATS * 4 || ix.byteLength !== r.part.indexCount * 4) throw new Error(`husk pack: ${r.stem} does not match its header`)
+          vd.set(asF32(v), r.baseVertex * VERTEX_FLOATS)
+          const src = asU32(ix), gv = u.v + r.baseVertex
+          for (let k = 0; k < src.length; k++) id[r.firstIndex + k] = src[k] + gv
+          // Parts without a normal map keep zero frames: the shader then falls back to the vertex normal.
+          if (r.part.frame) fd.set(asF32(section(`${r.stem}.frame`)), r.baseVertex * 9)
+        }
+        add(vertex, u.v * VERTEX_FLOATS * 4, bytesOf(vd)); add(frame, u.v * 36, bytesOf(fd)); add(index, u.i * 4, bytesOf(id))
+      }
       u.bytes = u.chunks.reduce((a, c) => a + c.data.byteLength, 0)
       u.assembled = true
     }
@@ -822,10 +853,16 @@ export function createHuskGpu(device: GPUDevice) {
     const readyPromise = new Promise<void>((res, rej) => { resolveReady = res; rejectReady = rej })
     readyPromise.catch(() => {})
     const texturesOk = (u: LevelUpload) => u.jobs.every((j) => (u.lowOnly ? j.low : j.full))
+    const EMPTY_BYTES = new Uint8Array(0)
     const settle = () => {
       let all = true
       for (const u of uploads) { u.done = u.geometryDone && texturesOk(u); if (!u.done) all = false }
-      if (all) resolveReady?.()
+      if (all) {
+        // Release pack ArrayBuffer references once every level and texture mip is on the GPU (#961).
+        readSection = null
+        for (const j of jobs.values()) { j.bytes = EMPTY_BYTES; j.normal = null }
+        resolveReady?.()
+      }
     }
     const loaded: HuskLoaded = {
       vertex, frame, index, textures, draws: (levels.find((l) => l.level === 0) ?? levels[0]).draws, levels, header, paintRefLum: HUSK_DEFAULT_REF_LUM,
@@ -885,7 +922,7 @@ export function createHuskGpu(device: GPUDevice) {
       return Math.max(0, Math.min(n, geometryBytes + [...jobs.values()].reduce((a, j) => a + mipChainBytes(j.w, j.h, 4), 0)))
     }
     return {
-      loaded, bytes: buf.byteLength, queueBytes, step, failed: () => failed, whenReady: () => readyPromise,
+      loaded, bytes: packByteLength, queueBytes, step, failed: () => failed, whenReady: () => readyPromise,
       ready: (level) => uploads.some((x) => x.level === level && x.done),
     }
   }
