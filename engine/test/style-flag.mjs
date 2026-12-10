@@ -47,8 +47,21 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     reflectedSkyWhiten: 0,
     goldenHorizonWarm: 0,
     dawnHorizonWhiten: 0,
+    fogBankBreakup: 0,
+    fogBankReach: 0,
+    fogBankWarm: 0,
+    fogBankCloudCover: 0,
   })
   assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
+})
+
+check('fogBankWarmAmount: dawn bank only; zero with the switch off, at night, at a high sun and without a bank (#1160)', () => {
+  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+  assert.equal(styleMod.fogBankWarmAmount(off, 0.02, 0.78, 1), 0, 'switch off')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 0), 0, 'night (no daylight)')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.6, 0.78, 1), 0, 'high sun')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.04, 1), 0, 'golden-hour haze is not a bank')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 1), 1, 'dawn bank')
 })
 
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
