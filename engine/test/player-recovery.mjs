@@ -46,6 +46,9 @@ test('a one-cell wall, and a corridor narrower than the body, do not count as op
   // A wall one cell thick at z = -22, between where a coarse ray would sample.
   const thin = { ...flat, kind: (_x, y, z) => y <= 10 ? 7 : z === -22 ? 7 : 0 }
   equal(clearAhead(thin, land, 0, ON_FOOT_LANDING, false), 21)
+  // A slab hanging between the heights a coarse probe would check: feet at 11, solid from 19 to 26.
+  const slab = { ...flat, kind: (_x, y, z) => y <= 10 ? 7 : z === -22 && y >= 19 && y <= 26 ? 7 : 0 }
+  equal(clearAhead(slab, land, 0, ON_FOOT_LANDING, false), 21)
   // Walls at |x| >= 3 from 1.5 m ahead leave a 5-cell gap, which the 8-cell footprint cannot pass.
   const gap = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : Math.abs(x) >= 3 && z <= -15 ? 7 : 0 }
   ok(clearAhead(gap, land, 0, ON_FOOT_LANDING, false) < CLEAR_AHEAD)

@@ -140,15 +140,16 @@ const RAY_STEP = 1
 export function clearAhead(g: RecoveryGround, land: Landing, yaw: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
   const dx = Math.sin(yaw), dz = -Math.cos(yaw)
   const side = Math.min(body.radius, 12)
-  // Wall probes stay inside the body's own height, above the ground, below what a person's head clears.
-  const heights = [land.y + 6, land.y + Math.min(body.height, 20) - 4]
+  // Every cell of the body's height above what it may step over, up to a person's head, so a slab between two probes cannot slip through.
+  const top = Math.min(body.height, 20) - 1
   let nearest = limit
   for (const lateral of [0, -side, side]) {
     let previous = land.y
     for (let d = RAY_STEP; d <= nearest; d += RAY_STEP) {
       const x = Math.round(land.x + dx * d - dz * lateral), z = Math.round(land.z + dz * d + dx * lateral)
       const f = g.loaded(x, z, 0) ? g.feet(x, z) : NaN
-      const wall = Number.isFinite(f) && heights.some((h) => g.kind(x, h + f - land.y, z) !== 0)
+      let wall = false
+      if (Number.isFinite(f)) for (let h = body.rise + 1; h <= top && !wall; h++) wall = g.kind(x, f + h, z) !== 0
       const under = Number.isFinite(f) ? g.kind(x, f - 1, z) : 0
       if (!Number.isFinite(f) || wall || Math.abs(f - previous) > body.rise || !under || (under & 15) === 5 || (bay && f < 1)) {
         nearest = d - RAY_STEP
