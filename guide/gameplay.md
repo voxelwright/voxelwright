@@ -533,7 +533,7 @@ In solo play, falling or driving into the Bay briefly fades the screen to black 
 
 If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The keyboard shortcut defaults to Backslash when that key is available. The prompt shows your current shortcut, which you can change in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it. If no nearby spot fits, you stay where you are and see a notice.
 
-Quick Race suspends health damage. A hospital or police-station recovery already pending waits until you leave the race. The nearest hospital or police station comes from the city map, so in the Bay a recovery waits for the map to load while you keep playing.
+Quick Race suspends health damage. A hospital or police-station recovery already pending waits until you leave the race. The nearest hospital or police station comes from the city map, so in the Bay a recovery waits for the map to load while you keep playing. If the map does not load within 12 seconds you are moved to clear ground and told why.
 
 ## The intro chase's road
 

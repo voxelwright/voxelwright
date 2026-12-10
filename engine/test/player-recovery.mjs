@@ -507,7 +507,7 @@ function rig(t, { map = { places: [station, clinic] }, tilesLoaded = true, dry =
   t.mock.method(performance, 'now', () => clock.now)
   t.mock.method(console, 'warn', () => {})
   const g = {
-    available: true, map, tilesLoaded, dry, needGate: null, prepareGate: null, prepareFails: false, blockStaged: false, relocateThrows: false,
+    available: true, map, tilesLoaded, dry, needGate: null, prepareGate: null, prepareFails: false, blockStaged: false, relocateThrows: false, jumpThrows: false, recovered: 0,
     held: 0, groundHeld: 0, groundReleased: 0, notes: [], trace: [], mapRequests: 0, jumps: 0, staged: [],
   }
   const entered = new Map()
@@ -537,8 +537,9 @@ function rig(t, { map = { places: [station, clinic] }, tilesLoaded = true, dry =
       g.groundHeld++
       return () => { g.groundReleased++ }
     },
-    jumpEye: (to) => { g.jumps++; Object.assign(pose, to) },
-    onRelocate: () => { if (g.relocateThrows) throw new Error('the world refused the placement') },
+    jumpEye: (to) => { if (g.jumpThrows) throw new Error('the world refused the placement'); g.jumps++; Object.assign(pose, to) },
+    onRelocate: () => { if (g.relocateThrows) throw new Error('a listener failed') },
+    onFacilityRecovered: () => { g.recovered++ },
     onTransition(from, to) {
       g.trace.push(`${from}>${to}`)
       seen.add(`${from}>${to}`)
@@ -723,15 +724,74 @@ test('a landing taken once is replaced by the next clear spot', { timeout: 4000 
   equal(r.controller.state, 'idle')
 })
 
-test('placing that throws rests in cooldown and releases what it held', { timeout: 4000 }, async (t) => {
+test('a placement that fails rests in cooldown and releases what it held', { timeout: 4000 }, async (t) => {
   const r = rig(t)
-  r.g.relocateThrows = true
+  r.g.jumpThrows = true
   r.controller.unstuck()
   await r.enter('cooldown')
   deepEqual(r.g.trace.slice(-2), ['staging>placing', 'placing>cooldown'])
   deepEqual(r.g.notes, ['Recovery could not finish. Try Unstuck again.'])
   equal(r.g.groundReleased, r.g.groundHeld)
   equal(r.g.held, 0)
+})
+
+test('a relocation hook that throws after the player is placed does not replay the move', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.relocateThrows = true
+  const idle = r.enter('idle')
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  await idle
+  equal(r.g.jumps, 1, 'the player was placed once')
+  equal(r.g.recovered, 1, 'recovery still completes')
+  deepEqual(r.g.notes, ['Released at Test Station.'])
+  equal(r.controller.facilityPending, false)
+  ok(!r.g.trace.includes('placing>cooldown'))
+})
+
+test('a manual Unstuck during an arrest retry keeps the retry time', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.prepareFails = true
+  await startAt(r, 'staging')
+  r.g.prepareGate.resolve()
+  await r.enter('cooldown')
+  r.g.prepareFails = false
+  r.g.prepareGate = null
+  const idle = r.enter('idle', true)
+  equal(r.controller.canRecover(), true)
+  r.controller.unstuck()
+  await idle
+  equal(r.controller.state, 'idle')
+  equal(r.controller.facilityPending, true)
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'idle', 'the owed arrest does not start before its retry time')
+  equal(r.controller.canRecover(), true, 'Unstuck stays available until then')
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('an arrest or death does not wait for a map that never loads', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  equal(r.controller.state, 'waitingForMap')
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'it keeps asking for a while')
+  r.clock.now += 2000
+  const idle = r.enter('idle', true)
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  await idle
+  deepEqual(r.g.notes, ['Finding the nearest police station…', 'The city map did not load. Moved to clear ground.'])
+  equal(r.g.jumps, 1)
+  equal(r.g.recovered, 1)
+  equal(r.controller.facilityPending, false)
+  // The next arrest waits for the map again.
+  r.controller.release('wasted', there)
+  equal(r.controller.state, 'waitingForMap')
+  r.controller.dispose()
 })
 
 // A busy state that loses the world ends in one of three places. An arrest goes back in line (cooldown). An Unstuck
