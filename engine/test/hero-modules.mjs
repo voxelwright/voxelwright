@@ -1599,6 +1599,30 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   const seatless = cabinFill(exterior, [{ ...cabin, indices: Uint16Array.from(keep), triangles: keep.length / 3 }], { eye, seats })
   assert.ok(seatless.share >= 0.8, `without seats the shell still reads lined: ${JSON.stringify(seatless)}`)
   assert.equal(cabinFillHolds(seatless).ok, false, `but no seats fail: ${JSON.stringify(seatless)}`)
+  // Every seat is judged on its own: the front seats kept and the rear bench's seat taken out (seat cells behind
+  // 23 body cells) fails, though the lines at all three seats together still meet a seat over half the time.
+  assert.ok(full.seatsEach.length === 3 && full.seatsEach.every((e) => e.share >= 0.5), `every seat is met: ${JSON.stringify(full.seatsEach)}`)
+  const frontOnly = []
+  for (let t = 0; t < cabin.triangles; t++) {
+    const a = cabin.indices[t * 3], slot = Math.floor(cabin.uvs[a * 2 + 1] * 8) * 8 + Math.floor(cabin.uvs[a * 2] * 8)
+    if (slot > 2 || cabin.positions[a * 3] > 23 * 4) frontOnly.push(cabin.indices[t * 3], cabin.indices[t * 3 + 1], cabin.indices[t * 3 + 2])
+  }
+  const rearless = cabinFill(exterior, [{ ...cabin, indices: Uint16Array.from(frontOnly), triangles: frontOnly.length / 3 }], { eye, seats })
+  const pooled = rearless.seatsEach.reduce((n, e) => n + e.seen, 0) / rearless.seatLines
+  assert.ok(pooled >= 0.5 && rearless.seats < 0.5, `the rear seat fails alone (pooled ${pooled}): ${JSON.stringify(rearless.seatsEach)}`)
+  assert.equal(cabinFillHolds(rearless).ok, false)
+  // The measure is the glass's area, not its triangles: every pane triangle split in four reads the same.
+  const pos = [...exterior.positions], idx = [], lay = []
+  for (let t = 0; t < exterior.triangles; t++) {
+    const [a, b, c] = [0, 1, 2].map((k) => exterior.indices[t * 3 + k])
+    if (exterior.triLayer[t] !== 1) { idx.push(a, b, c); lay.push(exterior.triLayer[t]); continue }
+    const mid = (u, v) => { pos.push(...[0, 1, 2].map((k) => (pos[u * 3 + k] + pos[v * 3 + k]) / 2)); return pos.length / 3 - 1 }
+    const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a)
+    idx.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca); lay.push(1, 1, 1, 1)
+  }
+  const finer = cabinFill({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx), triLayer: Uint8Array.from(lay), triangles: lay.length }, [cabin], { eye, seats })
+  assert.ok(Math.abs(finer.share - full.share) < 0.01 && Math.abs(finer.worst - full.worst) < 0.02 && Math.abs(finer.area - full.area) < 0.02 * full.area,
+    `finer glass, same measure: ${finer.share}/${finer.worst}/${finer.area} against ${full.share}/${full.worst}/${full.area}`)
   const fallback = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
   assert.ok(fallback && fallback.sub.slot === 'cockpit', 'unknown id falls back to the saloon cabin look')
   const none = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats, look: null })

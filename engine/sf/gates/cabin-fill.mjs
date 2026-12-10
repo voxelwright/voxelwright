@@ -16,7 +16,11 @@ import { decodeHms, readBake } from './hms-read.mjs'
 
 export const FILL_FLOOR = 0.8
 export const FILL_WORST = 0.6
-export const MIN_LINES = 40
+/** The least glass a view must show past the panes (m², counted lines' area) for its share to be judged. */
+export const MIN_AREA = 0.1
+/** Metres between sight lines on a pane: each glass triangle is cut into pieces about this size, one line each,
+ * weighted by its piece's area, so how finely the glass is triangulated does not change the measure. */
+export const SAMPLE = 0.1
 /**
  * Of the sight lines through the glass aimed behind each seated person's shoulders and head (from the record's seat
  * to its eye, the top fifth, 18 cm behind that line), the share that meet the cabin from `SEAT_BEFORE` before that
@@ -93,7 +97,14 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
     const area = Math.hypot(...n) / 2
     if (!(area > 1e-6)) continue
     const nn = n.map((x) => x / (2 * area))
-    panes.push({ p, n: nn, area })
+    // Cut into k x k pieces about `SAMPLE` across, a sight line at each piece's middle carrying its area.
+    const cuts = Math.max(1, Math.ceil(Math.max(Math.hypot(...e1), Math.hypot(...e2), Math.hypot(e1[0] - e2[0], e1[1] - e2[1], e1[2] - e2[2])) / (SAMPLE * perMetre)))
+    const w = area / (cuts * cuts)
+    for (let a = 0; a < cuts; a++) for (let b = 0; a + b < cuts; b++) {
+      for (const [u, v] of a + b < cuts - 1 ? [[a + 1 / 3, b + 1 / 3], [a + 2 / 3, b + 2 / 3]] : [[a + 1 / 3, b + 1 / 3]]) {
+        panes.push({ p: [0, 1, 2].map((c) => P[i * 3 + c] + (e1[c] * u + e2[c] * v) / cuts), n: nn, w })
+      }
+    }
     if (Math.abs(nn[2]) > 0.6) { sideY.push(p[1]); sideA.push(area) }
   }
   if (!panes.length || sideY.length < 4) return null
@@ -138,31 +149,32 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
   const views = []
   for (let v = 0; v < 12; v++) {
     const eye = cameras[v]
-    let filled = 0, hollow = 0, through = 0, trim = 0
-    for (const { p, n } of panes) {
+    let filled = 0, hollow = 0, through = 0, trim = 0, filledArea = 0, hollowArea = 0
+    for (const { p, n, w } of panes) {
       const d = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]], len = Math.hypot(...d)
       // A pane seen from this side: its face toward the eye (both faces count for a double-sided pane).
       if (Math.abs((d[0] * n[0] + d[1] * n[1] + d[2] * n[2]) / len) < 0.15) continue
       const hit = look(eye, p)
       if (!hit) continue
-      if (hit.result === 'filled') filled++
-      else if (hit.result === 'hollow') { hollow++; hollowAt?.push({ view: v * 30, at: hit.at }) }
+      if (hit.result === 'filled') { filled++; filledArea += w }
+      else if (hit.result === 'hollow') { hollow++; hollowArea += w; hollowAt?.push({ view: v * 30, at: hit.at }) }
       else if (hit.result === 'through') through++
       else trim++
     }
-    const counted = filled + hollow
-    views.push({ angle: v * 30, filled, hollow, through, trim, share: counted ? +(filled / counted).toFixed(3) : null })
+    const counted = filledArea + hollowArea, m2 = perMetre * perMetre
+    views.push({ angle: v * 30, filled, hollow, through, trim, area: +(counted / m2).toFixed(3), filledArea: filledArea / m2, share: counted ? +(filledArea / counted).toFixed(3) : null })
   }
 
   // The seats: behind each person in the record, the top fifth of the way from the hip up to the eye, 18 cm behind
   // that line and 8 cm to either side, looked at from every camera through the glass.
-  let seen = 0, missing = 0
+  const seatsEach = []
   const cell = perMetre / 10
   const driver = eyeAt && seats?.length ? driverOf(seats, eyeAt) : null
   for (const seat of driver ? seats : []) {
     // Each seated person's eye stands where the driver's does from the driver's seat.
     const hip = seat.map((x) => x * cell)
     const head = [seat[0] + eyeAt[0] - driver[0], seat[1] + eyeAt[1] - driver[1], seat[2]].map((x) => x * cell)
+    let seen = 0, missing = 0
     for (const f of [0.8, 0.9, 1]) for (const side of [-1, 0, 1]) {
       const target = [hip[0] + (head[0] - hip[0]) * f - 0.18 * perMetre, hip[1] + (head[1] - hip[1]) * f, hip[2] + side * 0.08 * perMetre]
       for (const eye of cameras) {
@@ -173,11 +185,20 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
         else if (hit.result !== 'trim') missing++
       }
     }
+    seatsEach.push({ seat, seen, missing, share: seen + missing >= MIN_SEAT_LINES ? +(seen / (seen + missing)).toFixed(3) : null })
   }
-  const filled = views.reduce((s, v) => s + v.filled, 0), counted = views.reduce((s, v) => s + v.filled + v.hollow, 0)
-  const worst = Math.min(...views.filter((v) => v.filled + v.hollow >= MIN_LINES).map((v) => v.share))
-  const seatLines = seen + missing
-  return { share: counted ? +(filled / counted).toFixed(3) : 0, seats: seatLines >= MIN_SEAT_LINES ? +(seen / seatLines).toFixed(3) : null, seatLines, worst: Number.isFinite(worst) ? worst : 0, belt: +belt.toFixed(2), lines: counted, views }
+  // Overall and worst view by glass area; the seats by the worst seat with lines enough to judge (a seat no line
+  // reaches is not judged, but one at least must be).
+  const filledArea = views.reduce((s, v) => s + v.filledArea, 0), countedArea = views.reduce((s, v) => s + v.area, 0)
+  const judged = views.filter((v) => v.area >= MIN_AREA)
+  const judgedSeats = seatsEach.filter((s) => s.share !== null)
+  const seatLines = seatsEach.reduce((n, s) => n + s.seen + s.missing, 0)
+  return {
+    share: countedArea ? +(filledArea / countedArea).toFixed(3) : 0,
+    seats: judgedSeats.length ? Math.min(...judgedSeats.map((s) => s.share)) : null, seatLines, seatsEach,
+    worst: judged.length ? Math.min(...judged.map((v) => v.share)) : null,
+    belt: +belt.toFixed(2), lines: views.reduce((n, v) => n + v.filled + v.hollow, 0), area: +countedArea.toFixed(3), views,
+  }
 }
 
 /** The seat nearest the eye along and across the car: the driver's (a rear seat can sit nearer it across). */
@@ -187,8 +208,12 @@ const driverOf = (seats, eye) => seats.reduce((a, b) => (Math.hypot(b[0] - eye[0
 export function cabinFillHolds(fill) {
   if (!fill) return { ok: false, note: 'no side glass to look through' }
   if (fill.share < FILL_FLOOR) return { ok: false, note: `${Math.round(fill.share * 100)}% of sight lines through the glass meet the cabin (at least ${FILL_FLOOR * 100}%)` }
-  if (fill.seats === null) return { ok: false, note: `too few sight lines reach the seats through the glass to judge them (${fill.seatLines}, at least ${MIN_SEAT_LINES}; does the record have seats and an eye?)` }
-  if (fill.seats < SEAT_FLOOR) return { ok: false, note: `${Math.round(fill.seats * 100)}% of sight lines aimed at the seated meet a seat (at least ${SEAT_FLOOR * 100}%)` }
+  if (fill.seats === null) return { ok: false, note: `too few sight lines reach any seat through the glass to judge it (${fill.seatLines} in all, at least ${MIN_SEAT_LINES} a seat; does the record have seats and an eye?)` }
+  if (fill.seats < SEAT_FLOOR) {
+    const s = fill.seatsEach.filter((e) => e.share !== null).reduce((a, b) => (b.share < a.share ? b : a))
+    return { ok: false, note: `${Math.round(fill.seats * 100)}% of sight lines aimed at the seat at ${JSON.stringify(s.seat)} meet it (at least ${SEAT_FLOOR * 100}% at every seat)` }
+  }
+  if (fill.worst === null) return { ok: false, note: `no view shows ${MIN_AREA} m² of glass with the cabin or the shell past it, to judge` }
   if (fill.worst < FILL_WORST) return { ok: false, note: `the worst view meets the cabin on ${Math.round(fill.worst * 100)}% of its sight lines (at least ${FILL_WORST * 100}%)` }
   return { ok: true, note: '' }
 }
@@ -199,8 +224,8 @@ export function cabinFillHolds(fill) {
  */
 export function hollowWhere(fill, hollowAt, perMetre = 40) {
   if (!fill?.views?.length) return 'no views'
-  // The worst of the views the gate counts (40 lines or more), as `cabinFill` takes `worst`.
-  const counted = fill.views.filter((v) => v.share !== null && v.filled + v.hollow >= MIN_LINES)
+  // The worst of the views the gate judges (`MIN_AREA` of glass or more), as `cabinFill` takes `worst`.
+  const counted = fill.views.filter((v) => v.share !== null && v.area >= MIN_AREA)
   if (!counted.length) return 'no view has enough sight lines to judge'
   const worst = counted.reduce((a, b) => (b.share < a.share ? b : a))
   const spots = new Map()
@@ -210,13 +235,18 @@ export function hollowWhere(fill, hollowAt, perMetre = 40) {
     spots.set(key, (spots.get(key) ?? 0) + 1)
   }
   const busiest = [...spots].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([at, n]) => `${n} at (${at})`).join('; ')
-  return `view ${worst.angle}: ${worst.filled} filled, ${worst.hollow} hollow, ${worst.trim} on trim; hollow ends ${busiest || 'nowhere'}`
+  return `view ${worst.angle}: ${Math.round(worst.share * 100)}% of ${worst.area} m², ${worst.filled} lines filled, ${worst.hollow} hollow, ${worst.trim} on trim; hollow ends ${busiest || 'nowhere'}`
 }
 
-/** The decoded cockpit sub-meshes a baked record names (`heroSubMeshes`, slot `cockpit`). */
+/**
+ * The decoded cockpit sub-meshes a baked record names (`heroSubMeshes`, slot `cockpit`), and the ids of any it names
+ * whose file is not there (`missing`): measuring without one would judge a cabin the bake did not ship.
+ */
 export function readCockpits(bakeDir, record) {
-  return (record.heroSubMeshes ?? []).filter((s) => s.slot === 'cockpit' && s.descriptor?.url && existsSync(join(bakeDir, s.descriptor.url)))
-    .map((s) => decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))))
+  const named = (record.heroSubMeshes ?? []).filter((s) => s.slot === 'cockpit')
+  const missing = named.filter((s) => !s.descriptor?.url || !existsSync(join(bakeDir, s.descriptor.url))).map((s) => s.id)
+  const meshes = named.filter((s) => !missing.includes(s.id)).map((s) => decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))))
+  return { meshes, missing }
 }
 
 export const gate = {
@@ -228,8 +258,10 @@ export const gate = {
   async run({ id, bakeDir }) {
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: null, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }
-    const fill = cabinFill(bake.mesh, readCockpits(bakeDir, bake.record), { eye: bake.record.eye, seats: bake.record.seats })
     const limit = { share: FILL_FLOOR, worst: FILL_WORST, seats: SEAT_FLOOR }
+    const cockpits = readCockpits(bakeDir, bake.record)
+    if (cockpits.missing.length) return { status: 'unmeasured', measure: null, limit, where: null, note: `${id} names cockpit sub-meshes with no file: ${cockpits.missing.join(', ')}` }
+    const fill = cabinFill(bake.mesh, cockpits.meshes, { eye: bake.record.eye, seats: bake.record.seats })
     if (!fill) return { status: 'unmeasured', measure: null, limit, where: null, note: `${id} has no side glass to look through` }
     const { ok, note } = cabinFillHolds(fill)
     return { status: ok ? 'pass' : 'fail', measure: { share: fill.share, worst: fill.worst, seats: fill.seats, lines: fill.lines }, limit, where: null, note }

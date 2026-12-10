@@ -268,8 +268,11 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false, l
     parts.push(box([(rBack(rsy) + rx + 0.3) / 2, (floorY + rsy - 0.09) / 2, middle], [rx + 0.3 - rBack(rsy), Math.max(0.04, rsy - 0.09 - floorY), width], 'base', { steps: 4 }))
     const rTop = Math.min(rey - 0.08, belt + 0.25), rh = rTop - rsy, ry = (rTop + rsy) / 2
     parts.push(box([rBack(ry) - 0.07, ry, middle], [0.14, rh / Math.cos(Math.atan(0.3)), width], 'seat', { tilt: Math.atan(0.3), steps: 5 }))
-    for (const s of rears.length > 1 ? rears : [[0, 0, middle - 0.38], [0, 0, middle + 0.38]]) {
-      parts.push(box([rBack(rTop + 0.09) - 0.05, rTop + 0.09, s[2]], [0.1, 0.17, 0.26], 'bolster', { tilt: Math.atan(0.3), steps: 2 }))
+    // A headrest behind every rear seat the record has; a bench with one seat (the middle) keeps the outboard two too.
+    const rests = rears.map((s) => s[2])
+    if (rears.length === 1) rests.push(middle - 0.38, middle + 0.38)
+    for (const z of rests.filter((z, i) => rests.findIndex((o) => Math.abs(o - z) < 0.2) === i)) {
+      parts.push(box([rBack(rTop + 0.09) - 0.05, rTop + 0.09, z], [0.1, 0.17, 0.26], 'bolster', { tilt: Math.atan(0.3), steps: 2 }))
     }
     deckFront = rBack(rsy) - 0.12
   }

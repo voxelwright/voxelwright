@@ -466,7 +466,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside = null, e
     stats: {
       modules: moduleBake ? moduleBake.stats : 'procedural',
       ...(interior ? { interior: interior.stats } : {}),
-      cabinThroughGlass: { share: cabinThroughGlass.share, worst: cabinThroughGlass.worst, seats: cabinThroughGlass.seats, lines: cabinThroughGlass.lines },
+      cabinThroughGlass: { share: cabinThroughGlass.share, worst: cabinThroughGlass.worst, seats: cabinThroughGlass.seats, lines: cabinThroughGlass.lines, area: cabinThroughGlass.area },
       source: 'curve-sliced',
       landmarks,
       byteLength: heroBytes.length,
