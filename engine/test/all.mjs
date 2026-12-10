@@ -48,6 +48,7 @@ let checks = [
   ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', 'test/main-structure.mjs'], false, here, { noCore: true }],
+  ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],
   ['acoustics', 'node', ['test/acoustics.mjs'], false],
   ['wasm-pillars-ffi', 'node', ['test/wasm-pillars-ffi.mjs'], false],
   ['ffi-abi', 'node', ['test/ffi-abi.mjs'], false],
