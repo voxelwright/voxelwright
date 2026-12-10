@@ -201,7 +201,7 @@ npm --prefix deploy run ship
     `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix site run build` and `node deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
-    The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the processed pack from `engine/.recorded-sound/` or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
+    The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
 
     `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
   </Step>

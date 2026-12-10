@@ -100,7 +100,7 @@ A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.pn
 3. Put the digest in `engine/sf/pilot/current.json` (`version`, `release`, `manifest`).
 4. Run `node engine/sf/build.mjs`. It builds the pinned release from the paint folder and fails if that folder does not hold it. `--staged DIR` builds whatever another staging folder's pointer names. The build fills the quality-11 Brotli cache the bundle needs.
 
-The build embeds the processed Sonniss world recordings when the recording inputs are available. Local builds pick up the files from `engine/.recorded-sound/`, and CI supplies the input directory through `VOXELWRIGHT_RECORDED_SOUND`. Public deployment verifies the assembled audio bundle.
+The build embeds the processed Sonniss world recordings when the recording inputs are available. Local builds pick up the private output of the [recording pack builder](../sound/packs/README.md). CI supplies the input directory through `VOXELWRIGHT_RECORDED_SOUND`. Public deployment verifies the assembled audio bundle.
 5. Run `node deploy/data.mjs pack` and commit the pin, the manifest copy and `deploy/data.json` together.
 
 Other checkouts keep their own pin, because `build.mjs` takes the release this checkout names.
