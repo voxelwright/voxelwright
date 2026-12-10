@@ -132,6 +132,80 @@ function fetchSearchIssues(milestoneTitle, searchQuery, labels = [], root = ROOT
   return JSON.parse(raw)
 }
 
+function fetchBlockingCounts(milestoneNumber, root = ROOT) {
+  const counts = new Map()
+  if (!milestoneNumber) return counts
+  try {
+    let cursor = null
+    for (let page = 0; page < 10; page++) {
+      const afterArg = cursor ? `, after: "${cursor}"` : ''
+      const query = `query { repository(owner:"voxelwright", name:"voxelwright") { milestone(number:${Number(milestoneNumber)}) { issues(states:[OPEN], first:100${afterArg}) { pageInfo { hasNextPage endCursor } nodes { number blockedBy(first:25) { nodes { number state } } } } } } }`
+      const raw = run('gh', ['api', 'graphql', '-f', `query=${query}`], root)
+      const data = JSON.parse(raw)?.data?.repository?.milestone?.issues
+      if (!data) break
+      for (const issue of data.nodes ?? []) {
+        for (const blocker of issue.blockedBy?.nodes ?? []) {
+          if (blocker.state === 'OPEN') {
+            counts.set(blocker.number, (counts.get(blocker.number) ?? 0) + 1)
+          }
+        }
+      }
+      if (!data.pageInfo?.hasNextPage || !data.pageInfo?.endCursor) break
+      cursor = data.pageInfo.endCursor
+    }
+  } catch {
+    return counts
+  }
+  return counts
+}
+
+export function scoreIssuePriority(issue, rubric, blockingCounts = new Map()) {
+  const names = (issue.labels ?? []).map(l => typeof l === 'string' ? l : l.name)
+  const manualPriority = names.includes('priority:p0') ? 2 : names.includes('priority:p1') ? 1 : 0
+  const blockingCount = blockingCounts.get(issue.number) ?? 0
+  let pillarGap = 0
+  let incompleteSubchecks = 0
+  for (const pillar of rubric?.pillars ?? []) {
+    if (!names.includes(pillar.label)) continue
+    const cur = LEVEL_NUM[pillar.currentLevel] ?? 0
+    const tgt = LEVEL_NUM[pillar.targetLevel] ?? 3
+    const gap = Math.max(0, tgt - cur)
+    const incomplete = (pillar.subchecks ?? []).filter(s => !s.done).length
+    if (gap > pillarGap || (gap === pillarGap && incomplete > incompleteSubchecks)) {
+      pillarGap = gap
+      incompleteSubchecks = incomplete
+    }
+  }
+  const isBug = names.includes('bug') ? 1 : 0
+  return { manualPriority, blockingCount, pillarGap, incompleteSubchecks, isBug }
+}
+
+export function sortReadyIssues(issues, rubric, blockingCounts = new Map()) {
+  return [...issues]
+    .map(issue => ({
+      issue,
+      priority: scoreIssuePriority(issue, rubric, blockingCounts),
+    }))
+    .sort((a, b) => {
+      if (b.priority.manualPriority !== a.priority.manualPriority) {
+        return b.priority.manualPriority - a.priority.manualPriority
+      }
+      if (b.priority.blockingCount !== a.priority.blockingCount) {
+        return b.priority.blockingCount - a.priority.blockingCount
+      }
+      if (b.priority.pillarGap !== a.priority.pillarGap) {
+        return b.priority.pillarGap - a.priority.pillarGap
+      }
+      if (b.priority.incompleteSubchecks !== a.priority.incompleteSubchecks) {
+        return b.priority.incompleteSubchecks - a.priority.incompleteSubchecks
+      }
+      if (b.priority.isBug !== a.priority.isBug) {
+        return b.priority.isBug - a.priority.isBug
+      }
+      return a.issue.number - b.issue.number
+    })
+}
+
 export function buildNextQueue(rubric, { label = null, lane = null, root = ROOT } = {}) {
   const m = rubric.milestone.title
   const laneLabel = normalizeLaneLabel(lane)
@@ -141,11 +215,12 @@ export function buildNextQueue(rubric, { label = null, lane = null, root = ROOT 
   const needsOwner = fetchSearchIssues(m, 'is:open label:needs-owner', labels, root)
   const inProgress = fetchSearchIssues(m, 'is:open label:in-progress', labels, root)
   const linkedPr = fetchSearchIssues(m, 'is:open linked:pr', labels, root)
+  const blockingCounts = fetchBlockingCounts(rubric.milestone?.number, root)
   const activeMap = new Map()
   for (const i of [...inProgress, ...linkedPr]) activeMap.set(i.number, i)
-  const slim = list => list.map(i => {
+  const slim = (list, priorityByNumber = null) => list.map(i => {
     const names = (i.labels ?? []).map(l => l.name)
-    return {
+    const entry = {
       number: i.number,
       title: i.title,
       url: i.url,
@@ -153,7 +228,13 @@ export function buildNextQueue(rubric, { label = null, lane = null, root = ROOT 
       pillars: names.filter(n => n.startsWith('v1:')),
       labels: names,
     }
+    if (priorityByNumber?.has(i.number)) {
+      entry.priority = priorityByNumber.get(i.number)
+    }
+    return entry
   })
+  const sortedReady = sortReadyIssues(ready, rubric, blockingCounts)
+  const priorityByNumber = new Map(sortedReady.map(r => [r.issue.number, r.priority]))
   return {
     generatedAt: new Date().toISOString(),
     milestone: rubric.milestone,
@@ -165,7 +246,7 @@ export function buildNextQueue(rubric, { label = null, lane = null, root = ROOT 
       needsOwner: needsOwner.length,
       blocked: blocked.length,
     },
-    ready: slim(ready),
+    ready: slim(sortedReady.map(r => r.issue), priorityByNumber),
     inProgressOrPr: slim([...activeMap.values()]),
     needsOwner: slim(needsOwner),
     blocked: slim(blocked),
@@ -186,7 +267,9 @@ export function renderNextTerminal(queue) {
     for (const i of queue.ready) {
       const laneTag = i.lane ? `[${i.lane}] ` : ''
       const tags = i.pillars.length ? `[${i.pillars.join(',')}] ` : ''
-      lines.push(`  #${i.number}  ${laneTag}${tags}${i.title}`)
+      const prioTag = i.priority?.manualPriority === 2 ? '[P0] ' : i.priority?.manualPriority === 1 ? '[P1] ' : ''
+      const unblockTag = i.priority?.blockingCount > 0 ? `(unblocks:${i.priority.blockingCount}) ` : ''
+      lines.push(`  #${i.number}  ${prioTag}${laneTag}${tags}${unblockTag}${i.title}`)
     }
   }
   if (queue.needsOwner.length) {
@@ -439,6 +522,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       pillars: Object.fromEntries(report.pillars.map(p => [p.id, {
         level: p.currentLevel,
         target: p.targetLevel,
+        subchecksDone: p.subchecksDone,
+        subchecksTotal: p.subchecksTotal,
         open: p.openIssues.length,
         staleness: p.staleness.state,
       }])),
