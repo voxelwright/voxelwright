@@ -32,13 +32,18 @@ const PROFILES = {
 const LEVELS = ['full', '300k', '150k', '60k']
 const TIERS = ['min', 'med', 'high', 'ultra']
 
+// (An option given with nothing after it would quietly take its default: say so instead.)
+for (const name of ['profile', 'prefs', 'levels', 'scale', 'seconds', 'wait', 'json', 'workbench-dir']) {
+  const i = process.argv.indexOf(`--${name}`)
+  if (i >= 2 && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { console.error(`--${name} needs a value`); process.exit(1) }
+}
 const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'ultra')
 const levels = arg('levels', LEVELS.join(',')).split(',').filter(Boolean)
 const scaleArg = arg('scale', '1'), pinScale = scaleArg === 'free' ? null : Number(scaleArg)
 const seconds = Number(arg('seconds', '6')), waitS = Number(arg('wait', '600'))
 if (!PROFILES[profileName]) { console.error(`--profile is one of ${Object.keys(PROFILES).join(', ')}`); process.exit(1) }
 if (prefs !== 'auto' && !TIERS.includes(prefs)) { console.error(`--prefs is auto or one of ${TIERS.join(', ')}`); process.exit(1) }
-if (levels.some((l) => !LEVELS.includes(l))) { console.error(`--levels are of ${LEVELS.join(', ')}`); process.exit(1) }
+if (!levels.length || levels.some((l) => !LEVELS.includes(l))) { console.error(`--levels are of ${LEVELS.join(', ')}`); process.exit(1) }
 if (pinScale !== null && !(pinScale > 0 && pinScale <= 1)) { console.error('--scale is a number in (0, 1] or free'); process.exit(1) }
 if (!(seconds > 0 && seconds <= 60)) { console.error('--seconds is a number in (0, 60]'); process.exit(1) }
 if (!(waitS >= 0 && Number.isFinite(waitS * 1000))) { console.error('--wait is a finite number of seconds, 0 or more'); process.exit(1) }
@@ -63,7 +68,7 @@ const giveBack = await turn()
 // Every turn on the GPU, so no other check draws beside this one; after `--wait` seconds it runs anyway, void if anyone held a turn.
 const giveQuiet = await quiet({ within: waitS * 1000 })
 const peersAtStart = others()
-const r1 = (x) => Math.round(x * 10) / 10
+const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10)
 const rows = []
 let device = null, code = 0, server = null, browser = null
 try {
@@ -163,10 +168,11 @@ try {
 } finally {
   await browser?.close().catch(() => {})
   server?.stop()
-  giveQuiet?.()
-  giveBack?.()
 }
+// (Looked for while the turns are still held: once given back, a check that waited would be taken for a competitor.)
 const peers = others()
+giveQuiet?.()
+giveBack?.()
 console.log(`source-levels-perf (${profileName}, ${prefs}, scale ${pinScale ?? 'free'}): ${JSON.stringify(device)}`)
 if (peers || peersAtStart) { console.log('  void: another check held the GPU during the run'); code = code || 2 }
 if (arg('json', '')) writeFileSync(resolve(arg('json', '')), JSON.stringify({ profile: profileName, prefs, pinScale, device, rows }, null, 2))
