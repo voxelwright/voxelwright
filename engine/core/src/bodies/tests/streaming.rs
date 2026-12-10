@@ -1797,6 +1797,118 @@ fn skin_clip_emitted_on_vehicle_carve_split_and_repeat_carve() {
 }
 
 #[test]
+fn skin_clip_two_intersecting_cuts_preserve_orig_born_and_cumulative_crop_offsets() {
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    let (orig_born, orig_size, orig_cells) = {
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        (b.orig_born, b.size, b.cells.clone())
+    };
+    assert_eq!(orig_born, low);
+
+    // Cut 1: X = 12 plane removes low-X tail so the surviving car's own `born` shifts to `orig_born + [>=13, 0, 0]`.
+    let cut1_world = {
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        bodies.origin.told(carve::local_to_world(b, [12.0, 5.0, 9.0]))
+    };
+    bodies.out.clear();
+    let rem1 = bodies.carve_plane(id, cut1_world, [1.0, 0.0, 0.0], 2.0);
+    assert!(rem1 > 0, "Cut 1 must remove cells");
+    let clips1 = collect_skin_clips(&bodies.out);
+    let self1 = clips1.iter().find(|c| c.0 == id && c.1 == id).expect("Cut 1 self SKIN_CLIP");
+    assert_eq!(self1.4, SKIN_CUT_PLANE);
+    assert!(self1.2[0] >= 12, "Cut 1 must crop surviving car's low-X corner: off={:?}", self1.2);
+    let cut1_params = self1.5;
+    assert!((cut1_params[0] - 12.0).abs() < 0.25, "Cut 1 plane X in orig_born coords: {}", cut1_params[0]);
+
+    let off1 = self1.2;
+    let body_after_1 = bodies.list.iter().find(|b| b.id == id).unwrap();
+    assert_eq!(body_after_1.orig_born, orig_born, "orig_born unchanged after Cut 1 crop");
+    assert_eq!(
+        off1,
+        [
+            body_after_1.born[0] - orig_born[0],
+            body_after_1.born[1] - orig_born[1],
+            body_after_1.born[2] - orig_born[2],
+        ]
+    );
+
+    // Cut 2: intersecting Z = 6 plane through the ALREADY-CROPPED surviving car (in orig_born coords: X = 26, Z = 6).
+    // Convert orig_born point to the cropped body's local frame, then to world, mirroring live gameplay input.
+    let cut2_world = {
+        let b = bodies.list.iter().find(|b| b.id == id).unwrap();
+        let local_in_cropped = [26.0 - off1[0] as f32, 5.0 - off1[1] as f32, 6.0 - off1[2] as f32];
+        bodies.origin.told(carve::local_to_world(b, local_in_cropped))
+    };
+    bodies.out.clear();
+    let rem2 = bodies.carve_plane(id, cut2_world, [0.0, 0.0, 1.0], 2.0);
+    assert!(rem2 > 0, "Cut 2 must remove cells from already-cropped car");
+    let clips2 = collect_skin_clips(&bodies.out);
+    assert!(clips2.len() >= 2, "Cut 2 must emit SKIN_CLIP for surviving car and split island: got {}", clips2.len());
+
+    let self2 = clips2.iter().find(|c| c.0 == id && c.1 == id).expect("Cut 2 self SKIN_CLIP");
+    let island2 = clips2.iter().find(|c| c.0 != id && c.1 == id).expect("Cut 2 split island SKIN_CLIP");
+    assert_eq!(self2.4, SKIN_CUT_PLANE);
+    assert_eq!(island2.4, SKIN_CUT_PLANE);
+    let cut2_params = self2.5;
+    // Cut 2's emitted params MUST be in orig_born space (X ~ 26, Z ~ 6), never cropped local space (X ~ 13).
+    assert!((cut2_params[0] - 26.0).abs() < 0.25, "Cut 2 plane X must be in orig_born coords: {}", cut2_params[0]);
+    assert!((cut2_params[2] - 6.0).abs() < 0.25, "Cut 2 plane Z must be in orig_born coords: {}", cut2_params[2]);
+    // Cumulative crop offset on surviving car: X stayed >= off1[0] AND Z shifted to >= 6.
+    assert!(self2.2[0] >= off1[0], "Cut 2 self off.x must stay cumulative: {:?} vs off1={:?}", self2.2, off1);
+    assert!(self2.2[2] >= 6, "Cut 2 self off.z must shift after low-Z removal: {:?}", self2.2);
+    // Split island from already-cropped car also carries cumulative off.x >= off1[0].
+    assert!(island2.2[0] >= off1[0], "Cut 2 island off.x must stay cumulative: {:?} vs off1={:?}", island2.2, off1);
+
+    // Every set bit in both Cut 2 SKIN_CLIP masks must map via (coord + off) to an original solid cell in orig_cells
+    // and sit on the kept side of both Cut 1 (x >= 13) and its own side of Cut 2 (|z + 0.5 - 6| > 1).
+    let [ow, _oh, od] = orig_size;
+    for &(cid, pid, off, sz, _, _, ref mask) in [self2, island2] {
+        assert_eq!(pid, id);
+        let b = bodies.list.iter().find(|b| b.id == cid).unwrap();
+        assert_eq!(b.orig_born, orig_born);
+        assert_eq!(b.skin_parent, id);
+        assert_eq!(off, [b.born[0] - orig_born[0], b.born[1] - orig_born[1], b.born[2] - orig_born[2]]);
+        let [sw, sh, sd] = [sz[0] as usize, sz[1] as usize, sz[2] as usize];
+        for y in 0..sh {
+            for z in 0..sd {
+                for x in 0..sw {
+                    let ci = (y * sd + z) * sw + x;
+                    let bit = (mask[ci >> 5] >> (ci & 31)) & 1;
+                    assert_eq!(bit != 0, b.cells[ci] != 0, "bitmask parity on body {cid}");
+                    if bit != 0 {
+                        let ox = (x as i32 + off[0]) as usize;
+                        let oy = (y as i32 + off[1]) as usize;
+                        let oz = (z as i32 + off[2]) as usize;
+                        assert_eq!(
+                            b.cells[ci],
+                            orig_cells[(oy * od + oz) * ow + ox],
+                            "surviving cell at ({x},{y},{z}) + off {off:?} must match original cell kind"
+                        );
+                        assert!((ox as f32 + 0.5) > 13.0, "surviving cell must lie past Cut 1 kerf: ox={ox}");
+                        assert!(((oz as f32 + 0.5) - 6.0).abs() > 1.0 - 1e-4, "surviving cell must lie outside Cut 2 kerf: oz={oz}");
+                    }
+                }
+            }
+        }
+    }
+
+    // Replaying Cut 1 then Cut 2 via `restore_cut` with the emitted orig_born params must reproduce exact born/size/cells.
+    let mut replay = Bodies::new();
+    let low_r = living::tests::level(&mut replay);
+    let id_r = living::tests::car(&mut replay, low_r);
+    assert!(replay.restore_cut(id_r, SKIN_CUT_PLANE, cut1_params) > 0, "restore_cut Cut 1");
+    replay.out.clear();
+    assert!(replay.restore_cut(id_r, SKIN_CUT_PLANE, cut2_params) > 0, "restore_cut Cut 2");
+    let replay_clips = collect_skin_clips(&replay.out);
+    let replay_self = replay_clips.iter().find(|c| c.0 == id_r && c.1 == id_r).expect("restore_cut self SKIN_CLIP");
+    assert_eq!(replay_self.2, self2.2, "restore_cut Cut 2 off must match live intersecting cut");
+    assert_eq!(replay_self.3, self2.3, "restore_cut Cut 2 size must match live intersecting cut");
+    assert_eq!(replay_self.6, self2.6, "restore_cut Cut 2 occupancy mask must match live intersecting cut");
+}
+
+#[test]
 fn fatal_vehicle_shatter_spawns_intact_hulk_and_breakaway_panels_not_voronoi() {
     let mut bodies = Bodies::new();
     let low = living::tests::level(&mut bodies);

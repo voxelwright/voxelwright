@@ -4693,6 +4693,10 @@ export function bakeGlbToCar(opts) {
           heroWheels: hero.heroWheels,
         }, hero), hero), hero)
         assertPageDrawsLooks(record, id)
+        const coreGate = gateHeroCar({ record, hmsBytes: hero.heroBytes })
+        if (!coreGate.pass) {
+          throw new Error(`Hero "${id}" failed coarse-core gate: ${coreGate.why}`)
+        }
         const totalMs = +(performance.now() - t0).toFixed(0)
         const stage2Ms = +(performance.now() - s2Start).toFixed(0)
         let coarseCells = 0
@@ -4716,6 +4720,7 @@ export function bakeGlbToCar(opts) {
             coarseCells,
             metrics: stage1.baked.metrics,
             hero: hero.stats,
+            coreGate: { pass: coreGate.pass, why: coreGate.why },
           },
         }
       }

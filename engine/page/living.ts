@@ -1,7 +1,7 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
-import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, unpackCoarseMask, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
+import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import type { HuskCarPose } from './husk-car.ts'
@@ -13,7 +13,7 @@ import type { HuskCarPose } from './husk-car.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
@@ -1579,9 +1579,31 @@ export function living(o: {
     }
     return [...params]
   }
-  const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number]): DeformState | undefined => {
+  const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number], includeCrashField = true): DeformState | undefined => {
     if (!src || src.dentCount === 0) return undefined
     const [tx, ty, tz] = texOffset
+    const impactCount = includeCrashField ? (src.impactCount ?? 0) : 0
+    let impacts: Float32Array | undefined
+    if (includeCrashField && src.impacts && impactCount > 0) {
+      impacts = src.impacts.slice(0, impactCount * CRASH_IMPACT_FLOATS)
+      if (tx !== 0 || ty !== 0 || tz !== 0) {
+        for (let i = 0; i < impactCount; i++) {
+          const o = i * CRASH_IMPACT_FLOATS
+          impacts[o] -= tx; impacts[o + 1] -= ty; impacts[o + 2] -= tz
+        }
+      }
+    }
+    const wheelCount = includeCrashField ? (src.wheelCount ?? 0) : 0
+    let wheels: Float32Array | undefined
+    if (includeCrashField && src.wheels && wheelCount > 0) {
+      wheels = src.wheels.slice(0, wheelCount * CRASH_WHEEL_FLOATS)
+      if (tx !== 0 || ty !== 0 || tz !== 0) {
+        for (let i = 0; i < wheelCount; i++) {
+          const o = i * CRASH_WHEEL_FLOATS
+          wheels[o] -= tx; wheels[o + 1] -= ty; wheels[o + 2] -= tz
+        }
+      }
+    }
     return {
       dents: src.dents.map((d) => ({
         center: new Float64Array([d.center[0] - tx, d.center[1] - ty, d.center[2] - tz]),
@@ -1602,6 +1624,10 @@ export function living(o: {
         src.cabin[3] - tx, src.cabin[4] - ty, src.cabin[5] - tz,
       ]),
       maxCrushCells: src.maxCrushCells,
+      ...(impacts ? { impacts, impactCount } : {}),
+      ...(wheels ? { wheels, wheelCount } : {}),
+      ...(includeCrashField && src.fineSize ? { fineSize: new Float64Array(src.fineSize) } : {}),
+      ...(includeCrashField && src.per !== undefined ? { per: src.per } : {}),
     }
   }
   const repairLook = (thing: Thing) => {
@@ -1807,42 +1833,17 @@ export function living(o: {
           if (w.appliedCutKeys?.has(sig)) return
           ;(w.appliedCutKeys ??= new Set()).add(sig)
         }
-        const coarseMask = unpackCoarseMask(clip.mask, clip.size)
-        const nextOrigin: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
-        const prevKinds = w.coarseLive?.kinds ?? w.kinds
-        const prevSize = w.coarseLive?.size ?? orig.coarseSize
-        const prevOrigin: [number, number, number] = w.coarseLive?.origin ?? [-shift[0], -shift[1], -shift[2]]
-        const [mw, mh, md] = clip.size
-        const [pw, ph, pd] = prevSize
-        const dx = Math.round(nextOrigin[0] - prevOrigin[0])
-        const dy = Math.round(nextOrigin[1] - prevOrigin[1])
-        const dz = Math.round(nextOrigin[2] - prevOrigin[2])
-        const nextKinds = new Uint16Array(mw * mh * md)
-        for (let y = 0; y < mh; y++) {
-          const py = y + dy
-          for (let z = 0; z < md; z++) {
-            const pz = z + dz
-            const dstRow = (y * md + z) * mw
-            for (let x = 0; x < mw; x++) {
-              if (!coarseMask[dstRow + x]) continue
-              const px = x + dx
-              if (px >= 0 && px < pw && py >= 0 && py < ph && pz >= 0 && pz < pd) {
-                nextKinds[dstRow + x] = prevKinds[(py * pd + pz) * pw + px]
-              } else {
-                nextKinds[dstRow + x] = 12
-              }
-            }
-          }
-        }
-        w.kinds = nextKinds
-        w.coarseLive = { kinds: nextKinds, size: [mw, mh, md], origin: nextOrigin }
+        const prevGrid: CoarseOccupancyGrid = w.coarseLive ?? { kinds: w.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] }
+        const remapped = remapCoarseClip(clip, shift, prevGrid)
+        w.kinds = remapped.kinds
+        w.coarseLive = { kinds: remapped.kinds, size: remapped.size, origin: remapped.origin }
         w.coarseLiveRev = (w.coarseLiveRev ?? 0) + 1
         if (plane) {
           w.heroPlanes ??= []
           w.heroPlanes.push(plane)
           if (w.piece.hero && w.piece.hero.planes !== w.heroPlanes) w.piece.hero.planes.push(plane)
         }
-        updateHeroOccupancy(w.piece, nextKinds, clip.size, undefined, undefined, 1 / orig.per, nextOrigin)
+        updateHeroOccupancy(w.piece, remapped.kinds, remapped.size, undefined, undefined, 1 / orig.per, remapped.origin)
       }
       return
     }
@@ -2745,21 +2746,29 @@ export function living(o: {
       }
     }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
+    const LIVING_FINE_OUT_SQ = 620 * 620
+    const LIVING_FINE_IN_SQ = 580 * 580
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
+      const distSq = body ? (body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2 : 0
+      const hasHeroOrHusk = Boolean(worn[0]?.piece.hero || worn[0]?.coarseHero || worn[0]?.coarseHusk || thing.husk)
+      // Non-hero living vehicles (e.g. sculpted 2.5 cm coupes or legacy voxel sedans) fall back to their lightweight
+      // 10 cm coarse body beyond 60 m (58 m / 62 m hysteresis) so distant cars never submit 40k–290k fine faces (#957).
+      const wasFineHidden = Boolean(worn[0] && worn[0].piece.cell === 0)
+      const farFine = Boolean(body && body.born.faces.length > 0 && thing !== riding && !hasHeroOrHusk && !thing.lookHeld && distSq > (wasFineHidden ? LIVING_FINE_IN_SQ : LIVING_FINE_OUT_SQ))
       // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails,
       // except while the street is still holding and drawing the parked mesh (`thing.lookHeld`) or while an
       // HSK1 street mesh is actively hiding it (`coarseHusk`, #1141).
       const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].coarseHusk && !worn[0].piece.hero && !thing.lookHeld)
-      if (body) body.cell = coarseWaiting ? 1 : (worn[0]?.coarseHusk ? 1 : 0)
-      const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+      if (body) body.cell = coarseWaiting || farFine ? 1 : (worn[0]?.coarseHusk ? 1 : 0)
+      const farInterior = body && thing !== riding && distSq > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
       const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
         if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
-        if (thing.lookHeld || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
+        if (thing.lookHeld || farFine || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
       }
@@ -3438,19 +3447,21 @@ export function living(o: {
       // (cutKind <= 3) in the same batch still extract their voxels while preserving earlier ticks' panel/glass loss.
       const preTickSkins = preTickSkinsScratch
       if (preTickSkins.size) preTickSkins.clear()
-      const preTickCoarse = new Map<number, { kinds: Uint16Array; size: readonly [number, number, number]; origin: readonly [number, number, number] }>()
+      const preTickCoarse = new Map<number, { readonly grid: CoarseOccupancyGrid; readonly heroPlanes: readonly HeroPlane[]; readonly deform?: DeformState }>()
+      const activeCoarseSource = new Map<number, { readonly grid: CoarseOccupancyGrid; readonly heroPlanes: readonly HeroPlane[]; readonly deform?: DeformState }>()
       if (hasClips && clips) for (const clip of clips) {
         if (clip.childId !== clip.parentId && clip.cutKind <= 3) {
           const orig = origSkins.get(clip.parentId)
           if (orig?.coarseHero) {
             if (!preTickCoarse.has(clip.parentId)) {
+              const shift = fineShiftOf(orig, clip.parentId)
               const pt = things.find((t) => t.id === clip.parentId)
               const pw = pt && looks.get(pt)?.[0]
               const srcLive = pw?.coarseLive
               preTickCoarse.set(clip.parentId, {
-                kinds: srcLive ? srcLive.kinds : (pw?.kinds ?? orig.kinds),
-                size: srcLive ? srcLive.size : orig.coarseSize,
-                origin: srcLive ? srcLive.origin : [0, 0, 0],
+                grid: srcLive ?? { kinds: pw?.kinds ?? orig.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] },
+                heroPlanes: pw?.heroPlanes ? [...pw.heroPlanes] : [],
+                deform: pt ? dents.get(dentId(pt, 0)) : undefined,
               })
             }
             continue
@@ -3484,40 +3495,31 @@ export function living(o: {
             const thing = things.find((t) => t.id === clip.childId)
             const w = thing && looks.get(thing)?.[0]
             if (!thing || !w) { bufferSelfClip(); continue }
+            if (clip.cutKind <= 3) {
+              activeCoarseSource.set(clip.parentId, {
+                grid: w.coarseLive ?? { kinds: w.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] },
+                heroPlanes: w.heroPlanes ? [...w.heroPlanes] : [],
+                deform: dents.get(dentId(thing, 0)),
+              })
+            }
             applySelfSkinClip(thing, orig, w, clip)
             continue
           }
           const existing = chunkSkins.get(clip.childId)
           if (existing) {
-            const coarseMask = unpackCoarseMask(clip.mask, clip.size)
-            const [mw, mh, md] = clip.size
-            const nextKinds = new Uint16Array(mw * mh * md)
-            const prevOff = existing.off, prevSize = existing.size, prevKinds = existing.kinds
-            const hasPrevGrid = prevKinds.length === prevSize[0] * prevSize[1] * prevSize[2]
-            let anySolid = false
-            for (let y = 0; y < mh; y++) {
-              const py = clip.off[1] + y - prevOff[1]
-              for (let z = 0; z < md; z++) {
-                const pz = clip.off[2] + z - prevOff[2]
-                for (let x = 0; x < mw; x++) {
-                  const idx = (y * md + z) * mw + x
-                  if (!coarseMask[idx]) continue
-                  if (hasPrevGrid) {
-                    const px = clip.off[0] + x - prevOff[0]
-                    if (px >= 0 && px < prevSize[0] && py >= 0 && py < prevSize[1] && pz >= 0 && pz < prevSize[2]) {
-                      const k = prevKinds[(py * prevSize[2] + pz) * prevSize[0] + px]
-                      if (!k) continue
-                      nextKinds[idx] = k
-                      anySolid = true
-                      continue
-                    }
-                  }
-                  nextKinds[idx] = 1
-                  anySolid = true
-                }
-              }
+            const hasPrevGrid = existing.kinds.length === existing.size[0] * existing.size[1] * existing.size[2]
+            const prevGrid: CoarseOccupancyGrid | undefined = hasPrevGrid
+              ? { kinds: existing.kinds, size: existing.size, origin: [existing.off[0] - shift[0], existing.off[1] - shift[1], existing.off[2] - shift[2]] }
+              : undefined
+            if (clip.cutKind <= 3) {
+              activeCoarseSource.set(clip.parentId, {
+                grid: prevGrid ?? { kinds: orig.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] },
+                heroPlanes: [...(existing.heroPlanes ?? [])],
+                deform: existing.piece.deform,
+              })
             }
-            if (!anySolid) {
+            const remapped = remapCoarseClip(clip, shift, prevGrid)
+            if (!remapped.anySolid) {
               existing.piece.destroy()
               existing.cabinPiece?.destroy()
               chunkSkins.delete(clip.childId)
@@ -3526,14 +3528,14 @@ export function living(o: {
               continue
             }
             existing.off = [clip.off[0], clip.off[1], clip.off[2]]
-            existing.size = [clip.size[0], clip.size[1], clip.size[2]]
-            existing.kinds = nextKinds
+            existing.size = remapped.size
+            existing.kinds = remapped.kinds
             existing.coarseCarved = true
             if (plane) {
               (existing.heroPlanes ??= []).push(plane)
               if (existing.piece.hero && !existing.piece.hero.planes.includes(plane)) existing.piece.hero.planes.push(plane)
             }
-            updateHeroOccupancy(existing.piece, nextKinds, clip.size, undefined, undefined, 1 / orig.per, [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]])
+            updateHeroOccupancy(existing.piece, remapped.kinds, remapped.size, undefined, undefined, 1 / orig.per, remapped.origin)
             continue
           }
           if (clip.cutKind === 5 && clip.params[1] >= 0.5) continue
@@ -3547,47 +3549,22 @@ export function living(o: {
             const pMask = panelPartMask(Math.round(clip.params[0]))
             if (pMask !== 0) heroPartMask = pMask
           }
+          const splitSrc = activeCoarseSource.get(clip.parentId) ?? preTickCoarse.get(clip.parentId)
           let coarseKinds: Uint16Array | undefined
+          let coarseOrigin: [number, number, number] | undefined
           if (clip.cutKind <= 3) {
-            const coarseMask = unpackCoarseMask(clip.mask, clip.size)
-            const [mw, mh, md] = clip.size
-            const srcSnap = preTickCoarse.get(clip.parentId)
             const srcLive = parentWorn?.coarseLive
-            const srcKinds = srcSnap ? srcSnap.kinds : (srcLive ? srcLive.kinds : (parentWorn?.kinds ?? orig.kinds))
-            const srcSize = srcSnap ? srcSnap.size : (srcLive ? srcLive.size : orig.coarseSize)
-            const srcOrigin = srcSnap ? srcSnap.origin : (srcLive ? srcLive.origin : ([0, 0, 0] as const))
-            const hasSrcGrid = srcKinds.length === srcSize[0] * srcSize[1] * srcSize[2]
-            const childOrigin: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
-            coarseKinds = new Uint16Array(mw * mh * md)
-            let anySolid = false
-            for (let y = 0; y < mh; y++) {
-              const sy = childOrigin[1] + y - srcOrigin[1]
-              for (let z = 0; z < md; z++) {
-                const sz = childOrigin[2] + z - srcOrigin[2]
-                for (let x = 0; x < mw; x++) {
-                  const idx = (y * md + z) * mw + x
-                  if (!coarseMask[idx]) continue
-                  if (hasSrcGrid) {
-                    const sx = childOrigin[0] + x - srcOrigin[0]
-                    if (sx >= 0 && sx < srcSize[0] && sy >= 0 && sy < srcSize[1] && sz >= 0 && sz < srcSize[2]) {
-                      const k = srcKinds[(sy * srcSize[2] + sz) * srcSize[0] + sx]
-                      if (!k) continue
-                      coarseKinds[idx] = k
-                      anySolid = true
-                      continue
-                    }
-                  }
-                  coarseKinds[idx] = 1
-                  anySolid = true
-                }
-              }
-            }
-            if (!anySolid) {
+            const fallbackGrid: CoarseOccupancyGrid = srcLive
+              ?? { kinds: parentWorn?.kinds ?? orig.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] }
+            const remapped = remapCoarseClip(clip, shift, splitSrc?.grid ?? fallbackGrid)
+            if (!remapped.anySolid) {
               o.send({ vanish: clip.childId })
               const rawBody = o.piece(clip.childId)
               if (rawBody) rawBody.cell = 0
               continue
             }
+            coarseKinds = remapped.kinds
+            coarseOrigin = remapped.origin
           }
           const piece = o.look(EMPTY_FINE_CELLS, orig.size, { smooth: false, meshOnly: true })
           piece.born.com = [0, 0, 0]
@@ -3600,7 +3577,7 @@ export function living(o: {
           piece.charred = charred
           piece.lampMask = [0, 0, 0, 0]
           if (isHulk) {
-            const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), [0, 0, 0]) : undefined
+            const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), [0, 0, 0], false) : undefined
             const [rw, rh, rd] = orig.size
             const blastDents = [
               { center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]), radius: Math.max(12, rw * 0.24), dir: new Float64Array([0.12, -0.96, 0.24]), depth: Math.min(2.2, Math.max(1.6, rh * 0.032)) },
@@ -3612,10 +3589,14 @@ export function living(o: {
             } else {
               piece.deform = { dents: blastDents, dentCount: blastDents.length, revision: 1, front: orig.front, health: 0, hoodDamage: 1, glassCrack: new Float64Array([1, 1, 1, 1]), cornerDamage: new Float32Array([1, 1, 1, 1]), scuff: 1, cabin: new Float64Array([0, 0, 0, 0, 0, 0]), maxCrushCells: Math.max(4, rh * 0.10) }
             }
+          } else if (clip.cutKind <= 3) {
+            const baseDef = splitSrc ? splitSrc.deform : (parentThing ? dents.get(dentId(parentThing, 0)) : undefined)
+            piece.deform = cloneDeform(baseDef, [0, 0, 0])
           }
-          const heroPlanes = plane ? [plane] : []
-          const coarseLive = coarseKinds
-            ? { kinds: coarseKinds, size: clip.size, origin: [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]] as const }
+          const inheritedPlanes = clip.cutKind <= 3 ? (splitSrc?.heroPlanes ?? []) : []
+          const heroPlanes = plane ? [...inheritedPlanes, plane] : [...inheritedPlanes]
+          const coarseLive = coarseKinds && coarseOrigin
+            ? { kinds: coarseKinds, size: [clip.size[0], clip.size[1], clip.size[2]] as const, origin: coarseOrigin }
             : undefined
           attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero ?? chunkSkins.get(clip.parentId)?.piece.hero, heroPartMask, isHulk, coarseLive)
           chunkSkins.set(clip.childId, {
@@ -3806,7 +3787,7 @@ export function living(o: {
         if (isHulk) {
           // Clone any prior crash dents AND add shallow blast roof/pillar buckling dents: the greenhouse visibly buckles
           // but the wreck keeps its own silhouette (an SUV stays an SUV, never a flattened box) (#584).
-          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset) : undefined
+          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset, false) : undefined
           const [rw, rh, rd] = res.size
           const blastDents = [
             {

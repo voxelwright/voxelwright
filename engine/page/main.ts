@@ -376,7 +376,6 @@ async function main() {
   overlayRenderer = createOverlayRenderer({
     device, sceneFormat: gpu.sceneFormat, canvas, phone, query, heroGlassMax: HERO_GLASS_MAX, off, march, farModel,
     billowsAsked: query.get('billows') !== '0', podiumHost: !!podiumHost, pluginDraws,
-    heroSceneCopy: pipelines.heroSceneCopy,
     getHeroRenderer: () => pipelines.heroRenderer, getHeroVehicleMod: () => pipelines.heroVehicleMod,
     getSourceDisplay: () => slots.sourceDisplay,
     getStreetMeshOn: () => slots.getStreetMeshOn(), getFalling: () => pipelines.falling,

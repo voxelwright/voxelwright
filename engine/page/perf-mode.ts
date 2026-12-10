@@ -170,7 +170,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     fastShade: false,
     maxCanvasPixels: Infinity,
     marchDetail: 1,
-    farDetail: 0.75,
+    farDetail: 1.5,
     autotile: true,
     dynShadows: true,
     dynShadowSize: 512,

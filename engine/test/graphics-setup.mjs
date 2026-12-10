@@ -355,7 +355,7 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(QUALITY_SPECS.min.farDetail, 2.0)
   assert.equal(QUALITY_SPECS.min.marchDetail, 2.25)
   assert.equal(QUALITY_SPECS.min.maxCanvasPixels, 480_000)
-  assert.equal(QUALITY_SPECS.med.farDetail, 0.75)
+  assert.equal(QUALITY_SPECS.med.farDetail, 1.5)
   assert.equal(BUDGETS.igpu.driveMinRenderScale, 0.35)
   setBudgetTier('igpu')
   assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.35)
