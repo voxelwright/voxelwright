@@ -1165,6 +1165,12 @@ pub extern "C" fn bay_roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
     bay::roof_kind(pack_idx, bldg_idx)
 }
 
+/// Diagnostic: cells the parapet of a fitted flat roof rises (`0` = no ring, #1108), or `-1` for any other building.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
+    bay::roof_parapet(pack_idx, bldg_idx)
+}
+
 /// Diagnostic: number of kept clean rooftop boxes in loaded pack `pack_idx` (#1108), or `-1` if out of bounds.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_roof_boxes(pack_idx: i32) -> i32 {

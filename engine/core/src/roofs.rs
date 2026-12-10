@@ -366,6 +366,9 @@ pub(crate) struct FitInput<'a> {
     pub inside: &'a [bool],
     pub repaired: &'a [i16],
     pub min_roof: &'a [i16],
+    /// The lowest flat deck rendering would not lift (`ground + 22` at the footprint's highest ground), or
+    /// `i32::MIN` where no roof sample is low enough for `min_roof` to have missed it.
+    pub ground_clear: i32,
     pub pack_tint: &'a [u8],
     pub is_living_foliage: fn(u8) -> bool,
 }
@@ -659,6 +662,8 @@ fn extract_rooftop_boxes(
     let du_dj = step_f * frame.uz;
     let dv_dj = step_f * frame.ux;
 
+    let across = (15 + inp.tstep - 1) / inp.tstep;
+    let min_count = (across * across) as usize;
     let mut total_box_samples = 0usize;
     let w = inp.w;
     let h = inp.h;
@@ -717,8 +722,9 @@ fn extract_rooftop_boxes(
         let span_u = bu1 - bu0;
         let span_v = bv1 - bv0;
 
-        // Keep only real rooftop features: >= 1.5 m x 1.5 m (>= 9 samples at 0.5 m) and >= 1.0 m above deck.
-        if count < 9 || span_u < 15.0 || span_v < 15.0 {
+        // Keep only real rooftop features: >= 1.5 m x 1.5 m and >= 1.0 m above deck. `min_count` is the samples
+        // that cover that square at this spacing: 9 at 0.5 m, 4 at 1 m.
+        if count < min_count || span_u < 15.0 || span_v < 15.0 {
             continue;
         }
         let sample_area = count as f32 * step_f * step_f;
@@ -1203,7 +1209,7 @@ pub(crate) fn fit_building(
 
     let (w, h) = (inp.w, inp.h);
     let mut total_inside = 0usize;
-    let mut max_floor_req = inp.b_base + 22;
+    let mut max_floor_req = (inp.b_base + 22).max(inp.ground_clear);
 
     for lj in 0..h {
         let row_k = lj * w;

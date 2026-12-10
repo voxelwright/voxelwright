@@ -998,7 +998,8 @@
     "engine/sf/valet-fleet.mjs": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack",
     "engine/sf/ship-cars.mjs": "lines:planShipValet|valet-fleet\\.mjs|valet-podium\\.mjs|valet-portraits\\.mjs",
     "engine/test/valet-portraits.mjs": "lines:^const \\[W, H\\] =|createImageBitmap|^const (dir|rolesDir) =|lit < 0.04|glassLuma > paintLuma",
-    "engine/sf/valet-portraits.mjs": "lines:meshFleet|function encoderKind"
+    "engine/sf/valet-portraits.mjs": "lines:meshFleet|function encoderKind",
+    "engine/sf/roof-profile-check.mjs": "lines:^(dense|compare|raw|check): \\{ type|^tileKeys = \\[|^if \\(values.compare && values.check\\)|^sum.flatChecked > 0|^sum.flatMultiHeight === 0|^sum.parapet\\w+Fail === 0"
   },
   "guide/site.md": {
     "site/package.json": [

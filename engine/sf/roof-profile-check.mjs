@@ -154,6 +154,7 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
     parapetClean: 0,
     parapetStrayFail: 0,
     parapetJaggedFail: 0,
+    parapetMissingFail: 0,
     maxParapetStrayCells: 0,
     maxParapetSpreadCells: 0,
     worstFlat: [],
@@ -240,6 +241,10 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
     }
 
     // 2. Measure parapet outline stray distance & uniformity along straight outer edges (>= 3 m).
+    // A fitted rim rises up to 10 cells, level with the lowest rooftop box, so the edge is measured up to the
+    // roof's own rim; a scanned roof has none to report.
+    const rim = rawMode ? -1 : api.bay_roof_parapet(0, bi)
+    const rimTop = modeH + Math.max(9, rim)
     let maxStray = 0
     const edgeHeights = []
     let checkedEdges = 0
@@ -266,7 +271,7 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
           const pr0 = probeBuilding(verts, b, x0, z0)
           if (pr0.inside && pr0.far <= 1.0 && !ownedByEarlier(bi, x0, z0)) {
             const h0 = api.feet_at(x0, z0) - 1
-            if (h0 >= b.base + 22 && h0 < modeH + 10) edgeHeights.push(h0)
+            if (h0 >= b.base + 22 && h0 <= rimTop) edgeHeights.push(h0)
           }
         }
         for (const d of [1.5, 2.5, 3.5, 4.5, 5.5]) {
@@ -291,9 +296,12 @@ function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {
       if (spread > stats.maxParapetSpreadCells) stats.maxParapetSpreadCells = spread
       const strayBad = maxStray > 1.05
       const jaggedBad = spread > 0
+      // A roof the fitter gave a rim must show it: a bare deck edge has no spread either.
+      const missingBad = rim > 0 && minE !== modeH + rim
       if (strayBad) stats.parapetStrayFail++
       if (jaggedBad) stats.parapetJaggedFail++
-      if (!strayBad && !jaggedBad) stats.parapetClean++
+      if (missingBad) stats.parapetMissingFail++
+      if (!strayBad && !jaggedBad && !missingBad) stats.parapetClean++
     }
   }
 
@@ -317,6 +325,7 @@ function summarize(name, results) {
     parapetClean: 0,
     parapetStrayFail: 0,
     parapetJaggedFail: 0,
+    parapetMissingFail: 0,
     maxParapetStrayCells: 0,
     maxParapetSpreadCells: 0,
     decodeMsMedian: 0,
@@ -339,6 +348,7 @@ function summarize(name, results) {
     sum.parapetClean += r.parapetClean
     sum.parapetStrayFail += r.parapetStrayFail
     sum.parapetJaggedFail += r.parapetJaggedFail
+    sum.parapetMissingFail += r.parapetMissingFail
     if (r.maxParapetStrayCells > sum.maxParapetStrayCells) sum.maxParapetStrayCells = r.maxParapetStrayCells
     if (r.maxParapetSpreadCells > sum.maxParapetSpreadCells) sum.maxParapetSpreadCells = r.maxParapetSpreadCells
     times.push(r.decodeMs)
@@ -369,6 +379,11 @@ const { values } = parseArgs({
   },
 })
 
+if (values.compare && values.check) {
+  console.error('roof-profile-check: --check judges one mode, so run it without --compare')
+  process.exit(2)
+}
+
 const { releaseDir, releaseId } = resolveRelease(values.dist ?? null)
 const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
 const level0 = manifest.levels.find((l) => l.level === 0)
@@ -389,6 +404,13 @@ if (values.tiles) {
 
 const wasmPath = values.wasm ? resolve(values.wasm) : join(engineRoot, 'page/core.wasm')
 const wasmMod = await WebAssembly.compile(readFileSync(wasmPath))
+// A core from before fitted roofs would score its lidar scan as "fitted". It can still take a `--raw` baseline.
+const exported = new Set(WebAssembly.Module.exports(wasmMod).map((e) => e.name))
+const missing = ['bay_roofs', 'bay_roof_kind', 'bay_roof_parapet'].filter((n) => !exported.has(n))
+if ((values.compare || !values.raw) && missing.length) {
+  console.error(`roof-profile-check: ${wasmPath} has no ${missing.join(', ')}, so it cannot measure fitted roofs (use --raw for a baseline)`)
+  process.exit(2)
+}
 const tileBytes = tileKeys.map((k) => {
   const entry = level0.tiles[k]
   if (!entry) throw Error(`Tile ${k} not found in manifest`)
@@ -421,10 +443,11 @@ if (values.compare) {
       sum.flatChecked > 0 &&
       sum.flatMultiHeight === 0 &&
       sum.parapetStrayFail === 0 &&
-      sum.parapetJaggedFail === 0
+      sum.parapetJaggedFail === 0 &&
+      sum.parapetMissingFail === 0
     if (!pass) {
       console.error(
-        `FAIL roof-profile-check: flatMultiHeight=${sum.flatMultiHeight}/${sum.flatChecked} (maxDistinct=${sum.maxDistinctInFlat}), parapetStrayFail=${sum.parapetStrayFail}/${sum.parapetChecked} (maxStray=${sum.maxParapetStrayCells} cells), parapetJaggedFail=${sum.parapetJaggedFail}/${sum.parapetChecked} (maxSpread=${sum.maxParapetSpreadCells} cells)`,
+        `FAIL roof-profile-check: flatMultiHeight=${sum.flatMultiHeight}/${sum.flatChecked} (maxDistinct=${sum.maxDistinctInFlat}), parapetStrayFail=${sum.parapetStrayFail}/${sum.parapetChecked} (maxStray=${sum.maxParapetStrayCells} cells), parapetJaggedFail=${sum.parapetJaggedFail}/${sum.parapetChecked} (maxSpread=${sum.maxParapetSpreadCells} cells), parapetMissingFail=${sum.parapetMissingFail}/${sum.parapetChecked}`,
       )
       process.exit(1)
     }

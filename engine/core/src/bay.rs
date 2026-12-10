@@ -754,6 +754,18 @@ pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
     })
 }
 
+/// Diagnostic: how many cells the parapet of building `bldg_idx`'s fitted flat roof rises (`0` = no ring), or
+/// `-1` if it has no fitted flat roof (#1108).
+pub fn roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
+    let (Ok(pi), Ok(bi)) = (usize::try_from(pack_idx), usize::try_from(bldg_idx)) else {
+        return -1;
+    };
+    PACKS.with_borrow(|packs| match packs.get(pi).and_then(|p| p.roofs.get(bi)).map(|r| r.kind) {
+        Some(RoofKind::Flat { parapet_h, .. }) => i32::from(parapet_h),
+        _ => -1,
+    })
+}
+
 /// Diagnostic: count of clean rooftop boxes in loaded pack `pack_idx` (#1108).
 pub fn roof_boxes_count(pack_idx: i32) -> i32 {
     let Ok(pi) = usize::try_from(pack_idx) else { return -1 };
@@ -4542,6 +4554,20 @@ fn repair_building_roofs(p: &mut Pack) {
             continue;
         }
         if fit_enabled {
+            // `min_roof` is `ground + 16` held over `b_base + 22`, so it hides ground up to 0.6 m over the base,
+            // where rendering's `ground + 22` still lifts a deck under `b_base + 28`. Read such a lot cell by cell.
+            let mut ground_clear = i32::MIN;
+            if valid_heights.iter().any(|&v| i32::from(v) < b_base + 28) {
+                for lj in 0..h {
+                    for li in 0..w {
+                        if inside[lj * w + li] {
+                            let x = tx0 + (i0 + li as i32) * tstep + half;
+                            let z = tz0 + (j0 + lj as i32) * tstep + half;
+                            ground_clear = ground_clear.max(p.ground(x, z) + 22);
+                        }
+                    }
+                }
+            }
             let fitted = roofs::fit_building(
                 &FitInput {
                     verts: &p.verts[b_first..b_first + b_count],
@@ -4557,6 +4583,7 @@ fn repair_building_roofs(p: &mut Pack) {
                     inside,
                     repaired,
                     min_roof,
+                    ground_clear,
                     pack_tint: &p.tint,
                     is_living_foliage: living_roof_foliage,
                 },
@@ -16442,6 +16469,8 @@ mod style_c_roofs {
         assert_eq!(load(), 1);
         assert_eq!(roof_kind(0, 0), 1, "bldg 0 must fit as Flat");
         assert_eq!(roof_kind(0, 1), 1, "rotated bldg 1 must fit as Flat");
+        assert_eq!(roof_parapet(0, 0), footing(20, 80).0 - footing(21, 80).0, "reported rim matches the drawn one");
+        assert_eq!(roof_parapet(0, 2), -1, "no such building");
 
         // 1. Interior flat facet of Bldg 0 is literally ONE height (zero terraced contours) and ONE tint.
         let mut deck_heights = std::collections::BTreeSet::new();
@@ -16610,6 +16639,70 @@ mod style_c_roofs {
         for z in 170..230 {
             assert_eq!(footing(200, z).0 - 1, s_mid, "shed cross-axis wavered at z={z}");
         }
+        clear();
+    }
+
+    /// A one-roof `BAY1` pack for the fitter: a 16 m square building (x, z = 20..180, base 100) on a lot at
+    /// `ground` cells, its roof samples `tstep` apart and `roof(i, j)` high.
+    fn one_roof_pack(ground: i16, tstep: i32, roof: impl Fn(i32, i32) -> i16) -> Vec<u8> {
+        let (gw, gstep, tw) = (33i32, 10i32, 320 / tstep);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, 4, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(ground.to_le_bytes()); }
+        let built = |i: i32, j: i32| [i, j].iter().all(|&n| (20..180).contains(&(n * tstep + tstep / 2)));
+        for j in 0..tw {
+            for i in 0..tw {
+                bytes.extend(if built(i, j) { roof(i, j) } else { NONE }.to_le_bytes());
+            }
+        }
+        for j in 0..tw {
+            for i in 0..tw {
+                bytes.push(if built(i, j) { BUILT | PAVEMENT } else { PAVEMENT });
+            }
+        }
+        bytes.extend(vec![grey(8); (tw * tw) as usize]);
+        for v in [0, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, 35 | (32 << 8), 100] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for [x, z, l] in [[20i32, 180, 3], [20, 20, 1], [180, 20, 1], [180, 180, 4 | 1]] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+        bytes
+    }
+
+    fn load_pack(bytes: &[u8]) {
+        clear();
+        roofs(true);
+        style(false);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+    }
+
+    /// #1108: rendering lifts every roof to `ground + 22`, so a flat deck under that on a lot up to 0.6 m over
+    /// the building's base must not be fitted.
+    #[test]
+    fn fitted_flat_roof_never_needs_the_ground_clearance_lift() {
+        load_pack(&one_roof_pack(106, 5, |_, _| 122));
+        assert_eq!(roof_kind(0, 0), 0, "a deck at 122 over ground at 106 would be drawn at 128");
+        load_pack(&one_roof_pack(106, 5, |_, _| 128));
+        assert_eq!(roof_kind(0, 0), 1, "a deck at 128 clears the same lot");
+        assert_eq!(footing(100, 100).0 - 1, 128);
+        load_pack(&one_roof_pack(100, 5, |_, _| 122));
+        assert_eq!(roof_kind(0, 0), 1, "a deck at 122 clears a lot at the base");
+        assert_eq!(footing(100, 100).0 - 1, 122);
+        clear();
+    }
+
+    /// #1108: a rooftop box qualifies by its size in metres, so at 1 m sample spacing four samples are enough.
+    #[test]
+    fn fitted_rooftop_box_qualifies_by_size_at_one_metre_spacing() {
+        load_pack(&one_roof_pack(100, 10, |i, j| if (6..8).contains(&i) && (6..8).contains(&j) { 316 } else { 300 }));
+        assert_eq!(roof_kind(0, 0), 1, "the roof must fit as Flat");
+        assert_eq!(roof_boxes_count(0), 1, "a 2 m square, 1.6 m tall box must be kept");
+        assert_eq!(footing(70, 70).0 - 1, 316);
         clear();
     }
 
