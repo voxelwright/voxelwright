@@ -5,7 +5,9 @@
 // It draws an HSK1 pack (engine/sf/husk-pack.mjs: parts in the car's own frame, fine cells, x forward, y up, z right,
 // y 0 the tyres' floor) with the source view's lit shader (oracle-glb.ts LIT_WGSL): `outside` with its colour, normal
 // map and clear coat, `cabin` with its colour, rougher and uncoated (the vertex's kind), and the panes as dark glass,
-// blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). The
+// blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). On an
+// uncut car (one sealed body, glass in its mask map) whose level carries a cabin (assemble/interior.py, #1214), the mask
+// glass's pane ranges draw in that glass pass too (`huskMaskGlassSplit`); without a cabin they stay opaque mask glass. The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
