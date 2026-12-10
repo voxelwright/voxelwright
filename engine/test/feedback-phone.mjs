@@ -110,7 +110,7 @@ try {
   }
 } finally {
   await browser.close()
-  await server.close?.()
+  server.stop()
 }
 check(errors.length === 0, `no page errors (${errors.join(' | ') || 'none'})`)
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }

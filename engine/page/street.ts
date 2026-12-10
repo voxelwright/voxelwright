@@ -15,6 +15,7 @@
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
 import { actions } from './actions.ts'
+import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
 import { heroPaintFinish, parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
 import { huskStreet, type HuskCarPose } from './husk-car.ts'
@@ -7592,32 +7593,37 @@ export function street(o: {
   }
 
   // ── Taking a parked car, charging robotaxi, or stopped traffic car ──
-  const coarse = matchMedia('(pointer: coarse)')
-  let cue: { car: Car; key: string; remove(): void } | null = null, beside: (() => void) | null = null
-  const dropCue = () => { cue?.remove(); cue = null; beside?.(); beside = null }
-  actions.onChange(() => { if (cue) dropCue() })
-  const offer = (feet: readonly number[] | null) => {
+  let cue: Car | null = null, beside: (() => void) | null = null
+  const dropCue = () => { if (!cue) return; cue = null; beside?.(); beside = null; offerEnter('take', null) }
+  /** A car's outline from above, written over for each car looked at. */
+  const outline: Footprint = { x: 0, y: 0, z: 0, fx: 1, fz: 0, halfLong: 0, halfWide: 0 }
+  const gapTo = (c: Car, feet: readonly number[], look: readonly number[]) => {
+    outline.x = c.x; outline.y = c.y; outline.z = c.z; outline.fx = Math.cos(c.heading); outline.fz = Math.sin(c.heading)
+    outline.halfLong = c.model.long / 2; outline.halfWide = c.model.wide / 2
+    return enterGap(feet, look[0], look[2], outline)
+  }
+  const offer = (feet: readonly number[] | null, look: readonly number[]) => {
     const wheelOpen = document.documentElement.classList.contains('choosing')
-    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = 45
+    // The nearest car within two metres of the player that is looked at (hud-enter.ts, #1277).
+    let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = Infinity
     if (on && feet && !o.alive.riding && !o.alive.near && !wheelOpen) {
       for (const c of parked.values()) {
-        if (c.thing || !c.model.motor || Math.abs(c.y - feet[1]) > 25) continue
-        const d = Math.hypot(c.x - feet[0], c.z - feet[2]) - c.model.long / 2
-        if (d < Math.min(far, 35)) { far = d; best = c; bestSource = 'parked' }
+        if (c.thing || !c.model.motor) continue
+        const d = gapTo(c, feet, look)
+        if (d !== null && d < far) { far = d; best = c; bestSource = 'parked' }
       }
       for (const c of depotCars) {
-        if (!c.model.motor || Math.abs(c.y - feet[1]) > 25) continue
-        const d = Math.hypot(c.x - feet[0], c.z - feet[2]) - c.model.long / 2
-        if (c.v < 25 && d < Math.min(far, 35)) { far = d; best = c; bestSource = 'depot' }
+        if (!c.model.motor || c.v >= 25) continue
+        const d = gapTo(c, feet, look)
+        if (d !== null && d < far) { far = d; best = c; bestSource = 'depot' }
       }
       for (const c of traffic) {
-        if (!c.model.motor || Math.abs(c.y - feet[1]) > 25) continue
-        const d = Math.hypot(c.x - feet[0], c.z - feet[2]) - c.model.long / 2
-        if (c.v < 25 && d < Math.min(far, 28)) { far = d; best = c; bestSource = 'traffic' }
+        if (!c.model.motor || c.v >= 25) continue
+        const d = gapTo(c, feet, look)
+        if (d !== null && d < far) { far = d; best = c; bestSource = 'traffic' }
       }
     }
-    const key = actions.codeOf('vehicle')
-    if (cue && (cue.car !== best || cue.key !== key)) dropCue()
+    if (cue && cue !== best) dropCue()
     if (!best || cue) return
     const car = best, source = bestSource
     const takeIt = () => {
@@ -7639,10 +7645,9 @@ export function street(o: {
       pending.set(car, { inside: true, then: (thing) => o.alive.mount(thing) })
       dropCue()
     }
-    const action = source === 'parked' ? `Drive the ${carName(car.model, car.paint)}` : `Take the ${carName(car.model, car.paint)}`
-    const label = coarse.matches ? action : `${actions.glyph('vehicle', 'keyboard')}  ${action}`
-    cue = { car, key, remove: o.hud.cue(label, () => [car.x, car.y + car.model.size[1] + 4, car.z], takeIt).remove }
-    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; takeIt(); return true } })
+    cue = car
+    offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt })
+    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; enteredVehicle(); takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking on impact, horn reactions, and high-speed near-miss detection ──
@@ -8227,7 +8232,7 @@ export function street(o: {
       lap('wake')
       reachable(feet)
       lap('reachable')
-      offer(feet)
+      offer(feet, view.forward)
       lap('offer')
       const nowShow = simTime
       for (const c of parked.values()) show(c, view, nowShow)
@@ -8282,7 +8287,7 @@ export function street(o: {
       for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
       traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
-      cue?.remove(); cue = null; beside?.(); beside = null
+      dropCue()
       o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
     },

@@ -97,7 +97,7 @@ try {
   const walkUp = (ref) => page.evaluate((ref) => {
     const e = globalThis.engine, t = e.alive.things.find((t) => t.ref === ref), w = t && e.alive.where(t)
     if (!w) return
-    const side = [-w.front[2], w.front[0]], n = Math.hypot(...side) || 1, x = w.at[0] / 10 + (side[0] / n) * 3.2, z = w.at[2] / 10 + (side[1] / n) * 3.2
+    const side = [-w.front[2], w.front[0]], n = Math.hypot(...side) || 1, x = w.at[0] / 10 + (side[0] / n) * 2.4, z = w.at[2] / 10 + (side[1] / n) * 2.4
     e.pose.x = x; e.pose.z = z; e.pose.y = e.ground(x, z) + 1.7; e.pose.yaw = Math.atan2(w.at[0] / 10 - x, -(w.at[2] / 10 - z)); e.pose.pitch = -0.2; e.me.walk(true)
   }, ref)
   /** Gets on the thing near (F), and what the card says. */

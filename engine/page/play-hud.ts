@@ -31,6 +31,7 @@ import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
 import { save } from './save.ts'
+import { placeEnterKey } from './hud-enter.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
@@ -234,7 +235,7 @@ html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   transition: opacity 0.25s ease-out;
 }
-html:not(.first)[data-hud] #realm .act :is(.use, .shoot),
+html:not(.first)[data-hud] #realm .act :is(.use, .shoot, .drive),
 html:not(.first)[data-hud] #realm .act .up.chute {
   color: #ffffff;
 }
@@ -642,8 +643,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { top: auto; }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { top: auto; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + var(--y) - var(--h) / 2);
@@ -662,7 +663,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) .vx-label {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) .vx-label {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -678,6 +679,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
   #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
+  /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. It stands in a
+     second column, clear of the keys that are always there. */
+  #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 90px; --y: 28px; flex-direction: column; gap: 2px; }
+  #realm[data-hud] .act .drive[hidden] { display: none; }
+  html.shooter-hud #realm[data-hud] .act .drive { --x: 146px; --y: 28px; }
 
   #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
   html.shooter-hud #realm[data-hud] .act .use { display: none; }
@@ -750,6 +756,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 82px; --y: 82px; }
     #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 82px; --y: 25px; }
     #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 25px; --y: 82px; }
+    #realm[data-hud] .act .drive { --x: 146px; --y: 28px; }
+    html.shooter-hud #realm[data-hud] .act .drive { --x: 154px; --y: 28px; }
     html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
       right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     }
@@ -777,10 +785,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
-  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { display: none !important; }
   html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
-  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { visibility: hidden; }
+  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
   #realm[data-hud="wheel"] .held { display: none !important; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
@@ -789,8 +797,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
      Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
   #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) { opacity: 0.74; }
-  #realm[data-hud="quiet"].rest .act :is(.use, .shoot) { opacity: 0.93; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
   html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
@@ -872,7 +880,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
     top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
@@ -2470,6 +2478,8 @@ export function playHud(o: {
   let reloadEl: HTMLElement | null = null
   let askVoxelEl: HTMLElement | null = null
   let aimMetAt = -Infinity
+  let driveEl: HTMLElement | null = null, wasDriveVis = false
+  placeEnterKey()
   let cuePos: [number, number] | null = null
   // (Written only when it moves: a style written a frame, even the value it had, is a style the browser works out again.)
   const placed = new WeakMap<HTMLElement, string>()
@@ -2496,7 +2506,9 @@ export function playHud(o: {
       const driving = riding && html.classList.contains('driving')
       const shooterActive = html.classList.contains('shooter-hud')
       const reloadVis = Boolean(reloadEl && !reloadEl.hidden)
-      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || touch !== lastTouch
+      if (!driveEl || !driveEl.isConnected) driveEl = root.querySelector<HTMLElement>('.act .drive')
+      const driveVis = Boolean(driveEl && !driveEl.hidden)
+      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || driveVis !== wasDriveVis || touch !== lastTouch
       if (stateChanged || kitPending || now - lastKitScan >= 1500) {
         lastKitScan = now
         kitPending = false
@@ -2516,6 +2528,7 @@ export function playHud(o: {
         wasDriving = driving
         wasShooter = shooterActive
         wasReloadVis = reloadVis
+        wasDriveVis = driveVis
         // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
         // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
         for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)

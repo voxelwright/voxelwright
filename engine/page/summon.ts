@@ -445,7 +445,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = thing
         dismissNotice()
         if (!opts.alive.riding) {
-          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : `Car delivered nearby: press ${actions.glyph('vehicle', 'keyboard')} to drive`
+          const prompt = isTouch() ? 'Car delivered nearby: walk up to it to drive' : `Car delivered nearby: walk up to it and press ${actions.glyph('vehicle', 'keyboard')}`
           clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
         }
         return thing

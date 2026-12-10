@@ -22,6 +22,10 @@ expands into a centered composer only when opened; mobile puts the minimap top-l
 icon-led slim voxel thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
 
 **Cross-lane slots (November 26):**
+- **Get in (#1277, `engine/page/hud-enter.ts`, `.act .drive`):** a `56×56` steering-wheel key in a second column left of
+  the thumb keys, shown only within 2 m of a vehicle that is looked at. No pill or label floats over a vehicle. At a desk
+  or with a pad there is only F / Triangle, plus one top-left line until the player has got in once
+  (`test/enter-vehicle.mjs`, `test/hud-thumb-keys.mjs`).
 - **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button`):** `44×44` slim voxel key
   sitting at `left: safe + 66px, bottom: safe + 14px` beside `✦` Make (`SLIM_ICONS.car`), auto-hiding while steering,
   riding, choosing a tool, or with a drawer/composer open. At rest it goes as `✦` goes (put away in quiet, dimmed with
