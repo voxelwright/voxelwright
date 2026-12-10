@@ -347,6 +347,7 @@ let checks = [
   ['crowd-wiring', 'node', ['test/crowd-wiring.mjs'], false],
   ['ped-stuck-sunk', 'node', ['test/ped-stuck-sunk.mjs'], false],
   ['ped-yield-car', 'node', ['test/ped-yield-car.mjs'], false],
+  ['npc-avoid-physics', 'node', ['test/npc-avoid-physics.mjs'], false],
   ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
   ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
