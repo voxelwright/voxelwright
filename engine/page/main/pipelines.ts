@@ -268,7 +268,6 @@ export interface PipelinesController {
   ensureVolCloudsSize(needW: number, needH: number): void
   ensureRestirPass(): void
   loadHeroRenderer(): Promise<HeroRenderer>
-  heroSceneCopy(encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView
   ensurePodiumRefl(): void
   applyHeroSurfaceMask(on: boolean): boolean
   bindSmokeSolidSampler(s: Puffs): void
@@ -502,10 +501,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let volCloudsGrowing: Promise<void> | null = null
   let restirOpening: Promise<void> | null = null
   let heroLoading: Promise<HeroRenderer> | undefined
-  const heroCopies: { texture: GPUTexture; view: GPUTextureView }[][] = [[], []]
-  void device.lost.then(() => {
-    for (const pool of heroCopies) for (const copy of pool) copy.texture.destroy()
-  })
 
   let firstPicturedResolve: (() => void) | null = null
   let nearPicturedResolve: (() => void) | null = null
@@ -789,25 +784,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         return hm.createHeroRenderer(device, fetchStored, gpu.sceneFormat)
       })
       .then((renderer) => (ctrl.heroRenderer = renderer)))
-
-  const heroSceneCopy = (encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView => {
-    const pool = heroCopies[Number(mirrored)]
-    let copy = pool[index]
-    const [width, height] = to.size
-    if (!copy || copy.texture.width < width || copy.texture.height < height) {
-      const old = copy
-      if (old) void device.queue.onSubmittedWorkDone().then(() => old.texture.destroy(), () => old.texture.destroy())
-      const texture = device.createTexture({
-        label: 'hero-behind-glass',
-        size: [width, height],
-        format: to.format,
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      pool[index] = copy = { texture, view: texture.createView() }
-    }
-    encoder.copyTextureToTexture({ texture: to.texture }, { texture: copy.texture }, [width, height])
-    return copy.view
-  }
 
   const ensurePodiumRefl = () => {
     if (!getPodiumActive() || ctrl.podiumRefl) return
@@ -1348,7 +1324,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureVolCloudsSize,
     ensureRestirPass,
     loadHeroRenderer,
-    heroSceneCopy,
     ensurePodiumRefl,
     applyHeroSurfaceMask,
     bindSmokeSolidSampler,
