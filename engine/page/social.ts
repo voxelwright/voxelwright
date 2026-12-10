@@ -11,6 +11,7 @@
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
+import { hudZoom } from './hud-shell.ts'
 import type { Person } from './people.ts'
 
 /** Maximum interaction distance in world cells (10 cm per cell => 60 cells = 6.0 m). */
@@ -1066,7 +1067,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (!b || b.width <= 0 || b.height <= 0 || b.left >= box.right || b.right <= box.left || b.top >= box.bottom - lift) continue
       lift = box.bottom - b.top + 8
     }
-    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
+    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift / hudZoom(promptEl)}px`) }
     const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
     const blockers: HudBox[] = [...bodyBoxes]
     const blockerSelectors = [
@@ -1156,8 +1157,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
       if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
-        promptEl.style.setProperty('--soc-dx', `${dx}px`)
-        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+        const zoom = hudZoom(promptEl)
+        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
+        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
         return
       }
     }
@@ -1171,8 +1173,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
       if (!bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
-        promptEl.style.setProperty('--soc-dx', `${dx}px`)
-        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+        const zoom = hudZoom(promptEl)
+        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
+        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
         return
       }
     }

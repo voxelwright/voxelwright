@@ -58,7 +58,7 @@ const STUDIO_CSS = /* css */ `
 }
 [data-panel="studio"] .st-shell.layout-wide { width: min(760px, 96vw); }
 [data-panel="studio"] .st-shell.layout-bottom {
-  top: auto; left: 0; right: 0; bottom: 0; width: 100vw; height: min(50vh, 520px);
+  top: auto; left: 0; right: 0; bottom: 0; width: auto; height: min(50vh, 520px);
   border-left: 0; border-top: 2px solid #37445a; box-shadow: 0 -14px 42px rgba(0,0,0,0.58);
 }
 [data-panel="studio"] .st-top {

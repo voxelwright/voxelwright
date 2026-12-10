@@ -101,7 +101,9 @@ export class Live {
     // A part bigger than that at this screen's density (a long code block, a long list, on a
     // phone at 3x) is drawn at a lower one, a whole number of pixels a voxel: softer, never
     // missing. (Past 32768 CSS px, one pixel a voxel is still too many; no page has needed it.)
-    let dpr = Math.max(1, window.devicePixelRatio || 1);
+    // A part inside a CSS zoom (the game's HUD scale) is drawn that much larger on the screen: its pixels follow.
+    const zoom = this.el.currentCSSZoom > 0 ? this.el.currentCSSZoom : 1;
+    let dpr = Math.max(1, (window.devicePixelRatio || 1) * zoom);
     const most = Math.max(cw, ch);
     if (most * dpr > MAX_CANVAS) dpr = Math.max(1, Math.floor(this.vx * MAX_CANVAS / most)) / this.vx;
     // On a screen past two pixels a CSS pixel (a phone at 3x), nor does it hold more pixels than
@@ -396,6 +398,8 @@ export class Stage {
       this.dpr = window.devicePixelRatio;
       for (const l of this.lives.values()) { l.layout(); l.invalidate(); }
     });
+    // The page says when it changes a CSS zoom its parts sit in (the game's HUD scale, `vx-zoom`): lay them out again.
+    addEventListener('vx-zoom', () => { for (const l of this.lives.values()) { l.layout(); l.invalidate(); } this.resnapSoon(); });
     document.fonts?.addEventListener?.('loadingdone', () => this.resnapSoon());
     // text reflowing above a part moves it without resizing it; the page's height gives that away
     if (document.body) new ResizeObserver(() => this.resnapSoon()).observe(document.body);

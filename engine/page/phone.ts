@@ -8,6 +8,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import type { Sound } from './sound/sound.ts'
+import { hudZoom } from './hud-shell.ts'
 
 export interface PhoneNotification {
   id?: string
@@ -1220,7 +1221,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     handle.addEventListener('pointerdown', (e) => {
       if (!isOpen || drag || e.button !== 0) return
       const y = Number.parseFloat(getComputedStyle(panel).translate.split(' ')[1]) || 0
-      drag = { id: e.pointerId, start: e.clientY - y, y: e.clientY, at: e.timeStamp, speed: 0, moved: false }
+      // The drag is worked in the panel's own px: the pointer's screen px over the HUD zoom (#1184).
+      const cy = e.clientY / hudZoom(panel)
+      drag = { id: e.pointerId, start: cy - y, y: cy, at: e.timeStamp, speed: 0, moved: false }
       suppressHomeClick = false
       handle.setPointerCapture(e.pointerId)
       panel.style.setProperty('--ph-drag', `${y}px`)
@@ -1229,12 +1232,13 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     })
     handle.addEventListener('pointermove', (e) => {
       if (!drag || drag.id !== e.pointerId) return
-      const raw = e.clientY - drag.start
+      const cy = e.clientY / hudZoom(panel)
+      const raw = cy - drag.start
       const height = chassis.offsetHeight
       const y = raw >= 0 ? raw : rubberBand(raw, height)
       const dt = e.timeStamp - drag.at
-      if (dt > 0) drag.speed = (e.clientY - drag.y) / dt
-      drag.y = e.clientY
+      if (dt > 0) drag.speed = (cy - drag.y) / dt
+      drag.y = cy
       drag.at = e.timeStamp
       drag.moved ||= Math.abs(raw) > 4
       panel.style.setProperty('--ph-drag', `${y}px`)
@@ -1242,12 +1246,13 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     })
     const release = (e: PointerEvent) => {
       if (!drag || drag.id !== e.pointerId) return
-      const distance = e.clientY - drag.start
+      const zoom = hudZoom(panel)
+      const distance = e.clientY / zoom - drag.start
       const speed = e.timeStamp - drag.at < 85 ? drag.speed : 0
       const projected = projectMomentum(distance, speed, MOMENTUM_DECAY)
       suppressHomeClick = drag.moved
       if (e.type === 'pointerup' && drag.moved && distance > 4 && projected > Math.min(120, chassis.offsetHeight * 0.35)) {
-        const offscreen = innerHeight - panel.getBoundingClientRect().top + distance + 16
+        const offscreen = (innerHeight - panel.getBoundingClientRect().top) / zoom + distance + 16
         closePhone(offscreen)
       } else {
         resetDrag()

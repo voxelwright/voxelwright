@@ -4,7 +4,7 @@
 //
 // Everything shown here that someone typed (a name, a wish, what was said) is put as text, never as markup.
 import type { Ask } from './ask.ts'
-import { hudZoom, popLayoutRemove } from './hud-shell.ts'
+import { HUD_SCALE_EVENT, hudZoom, popLayoutRemove } from './hud-shell.ts'
 import { written, type Input } from './input.ts'
 import { small } from './picture.ts'
 
@@ -289,12 +289,14 @@ export function hud(input: Input): Hud {
     if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
       const cs = getComputedStyle(toast)
       const parsedTop = parseFloat(cs.top)
-      const tTop = Number.isFinite(parsedTop) ? parsedTop : toast.offsetTop
-      const tLeft = cs.right === 'auto' ? toast.offsetLeft - toast.offsetWidth / 2 : toast.offsetLeft
-      const tRight = tLeft + toast.offsetWidth
-      if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight + 10)
+      // (Its own px, untransformed so an entrance does not move it, times the HUD zoom for screen px, #1184.)
+      const z = hudZoom(toast)
+      const tTop = (Number.isFinite(parsedTop) ? parsedTop : toast.offsetTop) * z
+      const tLeft = (cs.right === 'auto' ? toast.offsetLeft - toast.offsetWidth / 2 : toast.offsetLeft) * z
+      const tRight = tLeft + toast.offsetWidth * z
+      if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight * z + 10)
     }
-    if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
+    if (cards && !cards.hidden && cards.offsetHeight) { const z = hudZoom(cards); under.push((cards.offsetTop + cards.offsetHeight) * z + 6) }
     return under.length ? Math.max(...under) : 0
   }
   // Notices are said to a screen reader too (#384), and their time does not run while the pointer rests on them or the
@@ -394,6 +396,8 @@ export function hud(input: Input): Hud {
     return mine
   }
   const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement; w: number; h: number; lastX: number; lastY: number }>()
+  // A cue's size is kept in screen px, so a new HUD zoom measures it again and writes its place again (#1184).
+  if (typeof addEventListener === 'function') addEventListener(HUD_SCALE_EVENT, () => { for (const c of shown) { c.w = 0; c.h = 0; c.lastX = NaN; c.lastY = NaN } })
   type HudRect = { left: number; top: number; right: number; bottom: number }
   const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
   let cachedClear: HudRect[] = []

@@ -180,7 +180,7 @@
   /* First-person cockpit glass overlay (cockpit.ts): windshield rain, wipers, and night dash glow. */
   [data-panel="cockpit"] { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
   [data-panel="cockpit"][hidden] { display: none; }
-  [data-panel="cockpit"] canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; pointer-events: none; }
+  [data-panel="cockpit"] canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   /* Slim bolted OLED driving cluster (living.ts): recessed speed, gear, 12-segment LED RPM bar, boost bar, DRIFT badge (#812). */
   [data-panel="drive-hud"] { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: none; flex-direction: column; gap: 4px; min-width: 172px; padding: 7px 10px 8px; border-radius: 6px; background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%)); border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); color: var(--vx-hw-ink, #e2ebf0); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 10px 24px rgba(0, 0, 0, 0.46); }
   html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="drive-hud"] { display: flex; }

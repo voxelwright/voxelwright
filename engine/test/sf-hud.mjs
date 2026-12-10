@@ -488,11 +488,26 @@ try {
                 if (r.right - r.left < 2 || r.height < 2) continue
                 if (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) off.push(`${el.id || el.className || el.dataset.panel} ${r.left | 0},${r.top | 0}..${r.right | 0},${r.bottom | 0}`)
               }
-              return { frac: m ? m.height / innerHeight : 0, meets, off: off.slice(0, 4) }
+              // A screen-filling layer inside a zoomed root (the cockpit's glass) still fills the screen and no more:
+              // sized in vw/vh it came out 2836 x 1595 at 1920 x 1080 (the review of #1195).
+              // (It is made on the first seat, so a stand-in with the page's own rules is measured where the HUD puts it.)
+              const over = document.querySelector('#over')
+              let glass = null
+              if (over) {
+                const p = document.createElement('div'), c = document.createElement('canvas')
+                p.dataset.panel = 'cockpit'
+                p.append(c)
+                over.append(p)
+                const r = c.getBoundingClientRect()
+                glass = [Math.round(r.width), Math.round(r.height)]
+                p.remove()
+              }
+              return { frac: m ? m.height / innerHeight : 0, meets, off: off.slice(0, 4), glass }
             })
             check(big.frac >= 0.12, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (at least 12%, #1184)`)
             check(!big.meets, `stand ${w}x${h}: the health bar stays clear of the minimap`)
             check(!big.off.length, `stand ${w}x${h}: no HUD panel runs off the screen${big.off.length ? ` (${big.off.join('; ')})` : ''}`)
+            if (big.glass) check(Math.abs(big.glass[0] - w) <= 1 && Math.abs(big.glass[1] - h) <= 1, `stand ${w}x${h}: the cockpit glass fills the screen exactly (${big.glass.join(' x ')})`)
           }
           await page.setViewportSize(SIZES[size].viewport)
           await page.waitForTimeout(400)

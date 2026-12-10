@@ -260,14 +260,58 @@ export function createEventQueue(limit = 2): EventQueue {
  * (`position: absolute` pinned at its last box, `data-exiting="1"`, `aria-hidden="true"`) so sibling elements
  * glide simultaneously instead of waiting for a dissolve gap. Removes immediately when `instant` or reduced motion.
  */
+/** The HUD's top-level roots, which take the HUD scale as CSS `zoom` on a desk (#1184, play-hud.ts). */
+export const HUD_ROOTS = '#minimap, #realm, #over, #where, #lobby-tag'
+/** Event on `window` when the HUD scale changes; the kit lays its canvases out again on it. */
+export const HUD_SCALE_EVENT = 'vx-zoom'
+
 /**
- * The CSS zoom an element is drawn at (the HUD scale, #1184): 1 where nothing is zoomed or the browser lacks
- * `currentCSSZoom`. A screen-space length written into a zoomed element's style is divided by it; a length read from
- * `offsetWidth` and used against screen coordinates is multiplied by it.
+ * The desktop HUD's scale (#1184): laid out for a window 730 px tall, it grows with the height up to 3x, never so far
+ * that less than 1300 px of layout is left across, times the player's UI scale. 1 by touch, where phones keep their own
+ * layouts. Worked out here as a number, not in CSS: dividing a length by a length in `calc()` needs Chrome 140,
+ * Firefox 158 or Safari 26, and the page writes positions with the same number the stylesheet zooms by.
+ */
+export function hudScaleFor(width: number, height: number, uiScale: number, fine: boolean): number {
+  if (!fine || !(width > 0) || !(height > 0)) return 1
+  const ui = Number.isFinite(uiScale) && uiScale > 0 ? uiScale : 1
+  return Math.round(Math.min(3, Math.max(1, Math.min(height / 730, width / 1300))) * ui * 1e4) / 1e4
+}
+
+let hudScaleNow = 1, hudUiScale = 1
+
+/** Works the HUD scale out for the window as it is and writes it to `--hud-scale`; says so on `window` when it changed. */
+export function updateHudScale(root: HTMLElement = document.documentElement): number {
+  const fine = typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches
+  const next = hudScaleFor(innerWidth, innerHeight, hudUiScale, fine)
+  const changed = next !== hudScaleNow || root.style.getPropertyValue('--hud-scale') === ''
+  hudScaleNow = next
+  if (changed) {
+    root.style.setProperty('--hud-scale', String(next))
+    dispatchEvent(new Event(HUD_SCALE_EVENT))
+  }
+  return next
+}
+
+let hudScaleWatched = false
+/** Keeps `--hud-scale` up to date with the window's size and the kind of pointer. Once per page. */
+export function watchHudScale(): void {
+  if (hudScaleWatched || typeof window === 'undefined') return
+  hudScaleWatched = true
+  updateHudScale()
+  addEventListener('resize', () => updateHudScale(), { passive: true })
+  if (typeof matchMedia === 'function') matchMedia('(pointer: fine)').addEventListener?.('change', () => updateHudScale())
+}
+
+/**
+ * The CSS zoom an element is drawn at (the HUD scale, #1184): `currentCSSZoom` where the browser has it, else the HUD
+ * scale for an element inside a HUD root (Safari before 26.4 zooms without saying so), else 1. A screen-space length
+ * written into a zoomed element's style is divided by it; a length read from `offsetWidth` and used against screen
+ * coordinates is multiplied by it.
  */
 export function hudZoom(el: Element): number {
   const z = (el as Element & { currentCSSZoom?: number }).currentCSSZoom
-  return typeof z === 'number' && z > 0 && Number.isFinite(z) ? z : 1
+  if (typeof z === 'number' && z > 0 && Number.isFinite(z)) return z
+  return hudScaleNow !== 1 && el.closest(HUD_ROOTS) ? hudScaleNow : 1
 }
 
 export function popLayoutRemove(el: HTMLElement, durationMs = 150, instant = false): void {
@@ -404,6 +448,8 @@ export function saveUiAccess(prefs: UiAccessPrefs, storage: StorageLike | null =
 
 export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document.documentElement): void {
   root.style.setProperty('--vw-ui-scale', String(prefs.scale))
+  hudUiScale = prefs.scale
+  if (root === document.documentElement && hudScaleWatched) updateHudScale(root)
   if (prefs.vision === 'none') delete root.dataset.vxVision
   else root.dataset.vxVision = prefs.vision
   if (prefs.captions) root.dataset.vxCaptions = '1'

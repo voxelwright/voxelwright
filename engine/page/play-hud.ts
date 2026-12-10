@@ -24,7 +24,7 @@
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hands } from './hands.ts'
-import { activeHudMode, hudZoom, loadExperimentalTools, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
 import type { Offer } from './link.ts'
 import type { Me } from './person.ts'
@@ -155,16 +155,13 @@ const toolSvg = (toolName: string) => {
 const STYLE = /* css */ `
 /* ── The HUD scales with the screen's height (#1184) ──
    Laid out in CSS px for a 730 px tall window; taller windows (1080p, 4K, a TV) grow the whole desktop HUD together, so
-   the gaps between panels scale with them. The Accessibility "UI scale" slider multiplies it. Only the top-level HUD
-   roots take the zoom (a zoom on a child would compound). Phones keep their own layouts. Script that writes a screen
-   position into a zoomed root divides by hudZoom() (hud-shell.ts). The width bound keeps at least 1300 px of layout
-   across, so a tall narrow window does not push panels off its sides. Inside a zoomed root vh and vw are zoomed too:
-   a rule there that needs the real viewport writes calc(100dvh / var(--hud-scale)). Registered as a number so it is
-   worked out once at the root, not again inside the zoom. */
-@property --hud-scale { syntax: '<number>'; inherits: true; initial-value: 1; }
+   the gaps between panels scale with them. --hud-scale is a number hud-shell.ts updateHudScale() writes on the root
+   (the height over 730, kept to 1300 px of layout across, times the UI scale). Only the top-level HUD roots take the
+   zoom (a zoom on a child would compound). Phones keep their own layouts. Script that writes a screen position into a
+   zoomed root divides by hudZoom(). Inside a zoomed root vh and vw are zoomed too: a rule there that needs the real
+   viewport writes calc(100dvh / var(--hud-scale)), and a box that fills the screen is sized by its fixed inset. */
 @media (pointer: fine) {
-  :root { --hud-scale: calc(clamp(1, min(100vh / 730px, 100vw / 1300px), 3) * var(--vw-ui-scale, 1)); }
-  :is(#minimap, #realm, #over, #where, #lobby-tag) { zoom: var(--hud-scale); }
+  :is(#minimap, #realm, #over, #where, #lobby-tag) { zoom: var(--hud-scale, 1); }
 }
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
@@ -1325,6 +1322,7 @@ export function playHud(o: {
   html.dataset.hud = mode
   const style = document.createElement('style')
   style.textContent = STYLE
+  watchHudScale()
   document.head.append(style)
   const coarse = matchMedia('(pointer: coarse)')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
