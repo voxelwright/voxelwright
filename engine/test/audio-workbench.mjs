@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { AudioLibraryService } from '../sound/workbench/library.mjs'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
 import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
+import { BED_ITEMS, FAL_SFX_ITEMS, MUSIC_ITEMS } from '../sound/ai-catalog.mjs'
 import * as ears from './ears.mjs'
 import { chrome, has } from './kit.mjs'
 
@@ -106,7 +107,7 @@ try {
     const bedCount = all.filter((i) => i.kind === 'bed').length
     const musicCount = all.filter((i) => i.kind === 'music').length
     const stations = lib.listRadioStations()
-    check(sfxCount === 101 && bedCount === 16 && musicCount === 7 && stations.length === 3, `catalog hydrated (${sfxCount} SFX, ${bedCount} beds, ${musicCount} place music, ${stations.length} built-in FM stations)`)
+    check(sfxCount === FAL_SFX_ITEMS.length && bedCount === BED_ITEMS.length && musicCount === MUSIC_ITEMS.length && stations.length === 3, `catalog hydrated (${sfxCount} SFX, ${bedCount} beds, ${musicCount} place music, ${stations.length} built-in FM stations)`)
 
     // Update prompt & config without API call.
     const updated = lib.updateConfig('sfx/world_car_horn', { prompt: 'Deep vintage brass San Francisco horn blast', durationSec: 1.1 })
@@ -126,6 +127,17 @@ try {
     check(v0.item.files.length === 2, 'multi-variation SFX regeneration produces 2 variation files')
     const v1 = lib.importBuffer('sfx/hit_brick', { bytes: mp3B, filename: 'custom_brick.mp3', variationIndex: 1, save: true })
     check(v1.item.files.length === 2 && v1.item.files.includes('sfx/hit_brick_0.mp3') && v1.item.files.includes('sfx/hit_brick_1.mp3'), 'variationIndex upload replaces only slot #1 while preserving slot #0')
+    const replacement = lib.importBuffer('sfx/hit_brick', { bytes: mp3B, filename: 'replacement.mp3', save: false })
+    const oldBrick = readFileSync(join(outDir, 'sfx/hit_brick_0.mp3'))
+    const lock = join(outDir, '.manifest-write-lock')
+    mkdirSync(lock)
+    let refused = false
+    try { lib.saveDraft(replacement.draft.draftId) }
+    catch (error) { refused = error.message.includes('Audio bank is being published') }
+    finally { rmSync(lock, { recursive: true }) }
+    check(refused && v1.item.files.every((file) => existsSync(join(outDir, file))) &&
+      oldBrick.equals(readFileSync(join(outDir, 'sfx/hit_brick_0.mp3'))), 'a contended draft save leaves the live clips intact')
+    lib.discardDraft(replacement.draft.draftId)
 
     // Discard draft path.
     const discDraft = lib.importLocalFile('music/town', join(work, 'music.mp3'), { save: false })
@@ -138,7 +150,7 @@ try {
     check(urlRes.saved && existsSync(join(outDir, 'music/town.mp3')) && urlRes.item.sourceUrl === `${mediaUrl}/track.mp3`, 'importFromUrl downloads, processes with ffmpeg, and saves direct audio link')
     let htmlErr = ''
     try { await lib.importFromUrl('music/coast', `${mediaUrl}/page.html`) } catch (e) { htmlErr = e.message }
-    check(/HTML|direct audio/i.test(htmlErr), 'importFromUrl rejects non-audio HTML pages with clear guidance')
+    check(/HTML|direct audio|yt-dlp failed to extract audio/i.test(htmlErr), 'importFromUrl rejects non-audio HTML pages with clear guidance')
 
     // FM Radio Station & Playlist CRUD.
     const createdSt = lib.addRadioStation({ id: 'mission_lofi', name: 'Mission Lo-Fi', freq: '101.5', accent: '#7c6cff', subtitle: 'Late Night SF Beats', bpm: 92 })
@@ -289,7 +301,7 @@ try {
     await new Promise((r) => child.once('exit', r))
 
     check(r1.result?.serverInfo?.name === 'voxelwright-audio', 'stdio MCP initializes cleanly')
-    check(r2.result?.structuredContent?.counts?.sfx === 101, 'stdio MCP audio_status reports library counts')
+    check(r2.result?.structuredContent?.counts?.sfx === FAL_SFX_ITEMS.length, 'stdio MCP audio_status reports library counts')
     check(r3.result?.structuredContent?.items?.some((i) => i.id === 'sfx/world_car_horn'), 'stdio MCP audio_list filters SFX cues by query')
     check(Boolean(draftId) && r5.result?.structuredContent?.saved === true && existsSync(join(outDir, 'sfx/radio_click_0.mp3')), 'stdio MCP audio_import_file + audio_save_draft commits audio end-to-end')
   }

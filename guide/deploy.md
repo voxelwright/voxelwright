@@ -199,6 +199,8 @@ npm --prefix deploy run ship
     `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix site run build` and `node deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
+    The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the processed pack from `engine/.recorded-sound/` or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
+
     `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
   </Step>
   <Step title="Check what is live">
@@ -229,6 +231,8 @@ Changing the workflow, the environment or the redirects changes what the public 
 ## In CI
 
 [deploy.yml](https://github.com/voxelwright/voxelwright/blob/main/.github/workflows/deploy.yml) splits staging and production on `main`:
+
+The workflow reads `SOUND_OVERLAY_TAG` to fetch the pinned recording inputs from the existing private media repository. The realm build embeds those recordings inside the game. Production verifies the assembled bundle before publishing.
 
 - **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
 - **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).

@@ -316,6 +316,12 @@ console.log('4. Footsteps (elevated/flying/landing), water plunge, sirens & paus
 // Elevated bridge footsteps (eye at y=600 above ground=0)
 postedWorklet.length = 0
 let underWater = false
+let worldSamples = 0
+const playBefore = v.play
+v.play = (patch, how) => {
+  if (how?.sampleOnly) worldSamples++
+  return playBefore(patch, how)
+}
 const sceneWorld = hearing(v, {
   ground: () => 0,
   paving: () => 8,
@@ -352,46 +358,50 @@ sceneWorld.frame([0, 600, 0], 0, 0.05)
 postedWorklet.length = 0
 sceneWorld.frame([25, 600, 0], 1.2, 0.2)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'turning camera while body is stationary produces zero footsteps')
+check(worldSamples === 0, 'turning camera while body is stationary produces zero footsteps')
 
 postedWorklet.length = 0
 bodyFrame(10, 600, 2, 0.2)
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'elevated walkway/bridge footsteps sound when grounded on foot (y=60m)')
+check(worldSamples >= 1 && noteCount() === 0, 'an elevated walkway requests footstep samples without a synthesized stand-in')
 
 // 120 Hz render with a repeated 60 Hz solver sample retains stride accumulation.
 postedWorklet.length = 0
+worldSamples = 0
 for (let i = 1; i <= 25; i++) {
   bodyFrame(10 + i * 0.5, 600, 2)
   walker.frame(0.008)
 }
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'footstep stride accumulates across unchanged 120 Hz sub-frames when grounded and walking')
+check(worldSamples >= 1, 'footstep stride accumulates across unchanged 120 Hz sub-frames when grounded and walking')
 
 postedWorklet.length = 0
+worldSamples = 0
 for (let i = 1; i <= 10; i++) {
   for (let f = 0; f < 6; f++) walker.frame(0.008)
   bodyFrame(22.5 + i * 1.75, 600, 2)
 }
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'footstep stride triggers when body updates span multiple 120 Hz render frames')
+check(worldSamples >= 1, 'footstep stride triggers when body updates span multiple 120 Hz render frames')
 
 // At 10 Hz a road jump can regain foot contact while its measured descent is only 15 cells/s.
 // Descent and contact can both arrive between draws.
 postedWorklet.length = 0
+worldSamples = 0
 bodyFrame(40, 604, 0, 0.1)
 bodyFrame(40, 603, 0, 0.1, false)
 bodyFrame(40, 601.5, 0, 0.1, false)
 bodyFrame(40, 600, 2, 0.1)
 bodyFrame(40, 600, 2)
 sceneWorld.voice.flush()
-check(noteCount() === 1, 'a low-rate road jump produces one impact when descent and contact arrive between draws')
+check(worldSamples === 1, 'a low-rate road jump requests one landing when descent and contact arrive between draws')
 
 postedWorklet.length = 0
+worldSamples = 0
 bodyFrame(40, 600.3, 0)
 bodyFrame(40, 600, 2)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'brief contact loss over a road seam produces no landing')
+check(worldSamples === 0, 'brief contact loss over a road seam produces no landing')
 
 // Flying noclip near ground must stay silent.
 walker.walk(false)
@@ -399,7 +409,7 @@ postedWorklet.length = 0
 sceneWorld.frame([10, 15, 0], 0, 0.1)
 sceneWorld.frame([22, 15, 0], 0, 0.25)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'flying noclip near ground produces zero walking footsteps')
+check(worldSamples === 0, 'flying noclip near ground produces zero walking footsteps')
 
 // Water plunge splash + hysteresis cooldown against bobbing.
 walker.walk(true)
@@ -408,15 +418,16 @@ postedWorklet.length = 0
 sceneWorld.frame([22, 10, 0], 0, 0.08)
 sceneWorld.frame([22, 10, 0], 0, 0.08)
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'entering water triggers water splash SFX once the crossing settles')
+check(worldSamples === 1, 'entering water requests one splash once the crossing settles')
 underWater = false
 sceneWorld.frame([22, 11, 0], 0, 0.1)
 underWater = true
 postedWorklet.length = 0
 sceneWorld.frame([22, 10, 0], 0, 0.1)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'bobbing across the waterline does not spam water splashes')
+check(worldSamples === 1, 'bobbing across the waterline does not spam water splashes')
 underWater = false
+v.play = playBefore
 
 // Siren arbitration: street siren works when police feature is null; player overrides; clearing restores
 postedWorklet.length = 0

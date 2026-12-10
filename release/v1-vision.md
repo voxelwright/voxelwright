@@ -78,7 +78,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 ## Pillar 6 — Sound (`v1:sound`)
 
 - **Action coverage:** Every player and world action has at least one passable audio effect (driving, boost, collisions, footsteps, combat/weapons, impacts, police sirens, UI/phone/garage interactions).
-- **Recorded world sound (#648):** use recordings wherever the supplied packs have a suitable take. Footsteps and landings follow surfaces. City, park and night ambience, passing traffic, water, thunder and voice reactions follow activity in the realm.
+- **Recorded world sound (#648):** ship the suitable Sonniss and Nox recordings in the game players get. City day and night, passing vehicles, thunder, concrete and steel impacts, and broken glass use the supplied Sonniss takes. Footsteps and landings follow their surfaces, and park ambience, water and voices follow activity in the realm. A synthesized stand-in does not satisfy the launch sound audit. Record missing coverage explicitly.
 - **Audio hygiene & settings:**
   - Master, SFX, and Music volume sliders + quick mute toggle in settings.
   - Clean mute/pause on tab blur/backgrounding.

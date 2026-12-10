@@ -1,7 +1,8 @@
 // Effects driven by contact and by where the listener is in the realm.
 import { cueOf, tagCues } from './ai.ts'
 import { HIT, MATERIALS, WORLD } from './kinds.ts'
-import { BUS, type Sound } from './sound.ts'
+import { BUS, type Play, type Sound } from './sound.ts'
+import type { Patch } from './patch.ts'
 import type { Scene } from './world.ts'
 
 /** Contact position in cells and body speed in cells per second. */
@@ -75,6 +76,7 @@ const TERRAIN_PROBES = [80, 220] as const
 const stormDelay = () => 25 + 35 * Math.random()
 
 export function environmentSound(voice: Sound, scene: Scene) {
+  const play = (patch: Patch, how: Play) => voice.play(patch, { ...how, sampleOnly: true })
   // Environment deadlines use elapsed scene time in seconds.
   let clock = 0
   let nextLook = 0
@@ -93,24 +95,24 @@ export function environmentSound(voice: Sound, scene: Scene) {
       const [step, land] = surface(scene, event)
       if (event.kind === 'step') {
         side = -side
-        voice.play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
+        play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
       } else {
-        voice.play(land, { force: Math.min(0.95, 0.35 + event.speed / 170) })
+        play(land, { force: Math.min(0.95, 0.35 + event.speed / 170) })
         const cue = cueOf(extra.landingVoice)
-        if (event.speed > 85 && cue && voice.ai?.hasSample(cue)) voice.play(extra.landingVoice, { force: 0.65 })
+        if (event.speed > 85 && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
       }
     },
     /** Vehicle position in cells and speed in kilometres per hour. */
     pass(at: readonly [number, number, number], kmh: number) {
       if (!scene.afoot?.() || scene.riding?.() || scene.under() || clock < nextPass) return
       nextPass = clock + 1.8
-      voice.play(extra.pass, { at, force: 0.4 + 0.45 * unit((kmh - 20) / 45), reach: 15, travels: false, bus: BUS.ambient })
+      play(extra.pass, { at, force: 0.4 + 0.45 * unit((kmh - 20) / 45), reach: 15, travels: false, bus: BUS.ambient })
     },
     laugh(at: readonly [number, number, number]) {
       const cue = cueOf(extra.npcLaugh)
       if (!cue || !voice.ai?.hasSample(cue) || clock < nextLaugh) return
       nextLaugh = clock + 1
-      voice.play(extra.npcLaugh, { at, force: 0.52, reach: 7, travels: false, bus: BUS.ambient })
+      play(extra.npcLaugh, { at, force: 0.52, reach: 7, travels: false, bus: BUS.ambient })
     },
     /** Eye in cells, delta in seconds, speed in metres per second, height above terrain in metres. */
     frame(eye: readonly [number, number, number], dt: number, under: boolean, cabin: boolean, speed: number, high: number) {
@@ -127,7 +129,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
           waterTime = 0
           if (clock - lastSplash > 0.65) {
             lastSplash = clock
-            voice.play(extra.splash, { force: Math.min(0.8, 0.38 + speed / 20), size: under ? 1.1 : 0.85 })
+            play(extra.splash, { force: Math.min(0.8, 0.38 + speed / 20), size: under ? 1.1 : 0.85 })
           }
         }
       } else waterTime = 0
@@ -137,7 +139,7 @@ export function environmentSound(voice: Sound, scene: Scene) {
         thunderIn = stormDelay()
         const side = Math.random() * Math.PI * 2
         const at = [eye[0] + 1100 * Math.cos(side), eye[1] + 350, eye[2] + 1100 * Math.sin(side)] as const
-        voice.play(extra.thunder, { at, force: cabin ? 0.45 : 0.75, reach: 140, travels: false, bus: BUS.ambient })
+        play(extra.thunder, { at, force: cabin ? 0.45 : 0.75, reach: 140, travels: false, bus: BUS.ambient })
       }
 
       if (!voice.ai || clock < nextLook) return

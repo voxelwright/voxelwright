@@ -23,6 +23,7 @@ import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
 import { saveAudioManifest } from '../sound/bank-write.mjs'
 import { findWorldHits, publishWorldBank } from '../sound/packs/build-world.mjs'
+import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
@@ -449,7 +450,7 @@ try {
     next.entry.packTakes = ['74d674cd']
     publishWorldBank(bundled, [next])
     staleGenerator.sfx.generated = { files: ['sfx/generated.mp3'] }
-    saveAudioManifest(bundled, staleGenerator, { keepWorldRecordings: true })
+    saveAudioManifest(bundled, staleGenerator, { keepWorldRecordings: true, pruneSfx: [verifiedTake, 'sfx/test_0.mp3'] })
     const mergedBank = JSON.parse(readFileSync(manifestFile, 'utf8'))
     check(mergedBank.sfx.test.files[0] === verifiedTake && mergedBank.sfx.generated.files.length === 1 &&
       existsSync(join(bundled, verifiedTake)) && !existsSync(join(bundled, 'sfx/test_0.mp3')),
@@ -480,11 +481,17 @@ try {
 
   if (!nodeOnly) {
     console.log('5. Real Chrome Web Audio playback, spatial delay, underwater muffle & ceiling')
+    const gameDir = join(work, 'game-audio')
+    if (localPacks) {
+      copyGameAudioBank(fileURLToPath(new URL('../page/sound/ai/', import.meta.url)), gameDir)
+      verifyGameAudioBank(gameDir)
+      check(!existsSync(join(gameDir, 'recorded')), 'the game packages new Sonniss clips without loose files')
+    }
     const packServer = createServer((req, res) => {
       const rel = (req.url || '/').replace(/^\/+/, '').split('?')[0]
-      const full = join(packDir, rel)
+      const full = rel.startsWith('game/') ? join(gameDir, rel.slice(5)) : join(packDir, rel)
       if (!existsSync(full)) { res.writeHead(404); res.end('missing'); return }
-      const type = rel.endsWith('.json') ? 'application/json' : 'audio/mpeg'
+      const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.bin') ? 'application/octet-stream' : 'audio/mpeg'
       res.writeHead(200, {
         'Content-Type': type,
         'Access-Control-Allow-Origin': '*',
@@ -608,13 +615,14 @@ try {
       check(rainHz > 840 && rainHz < 920 && ears.rms(rainMuffled.l) < ears.rms(rainDry.l) * 0.45, `AI rain set while suspended starts on resume at ${rainHz.toFixed(0)} Hz and underwater muffle attenuates it by ${ears.db(ears.rms(rainMuffled.l) / Math.max(1e-6, ears.rms(rainDry.l))).toFixed(1)} dB`)
 
       // The realm's actual bundled MP3 bank, reached through the normal hearing API.
-      const recorded = await page.evaluate(async (local) => {
-        const [{ sound }, { hearing }] = await Promise.all([
-          import('/page/sound/sound.ts'), import('/page/sound/world.ts'),
+      const recorded = await page.evaluate(async (gameManifest) => {
+        const [{ sound }, { hearing }, { HIT, BREAK }, { ENVIRONMENT_SFX }] = await Promise.all([
+          import('/page/sound/sound.ts'), import('/page/sound/world.ts'), import('/page/sound/kinds.ts'), import('/page/sound/environment.ts'),
         ])
-        const voice = await sound({ aiMode: 'ai' })
+        const voice = await sound({ aiMode: 'ai', aiManifestUrl: gameManifest ?? undefined })
         await voice.context.resume()
         await voice.ai.ready
+        const coldIsQuiet = !voice.play(ENVIRONMENT_SFX.pass, { sampleOnly: true })
         let hour = 12, top = 3, rain = 0
         const realm = hearing(voice, {
           ground: () => 0, top: () => top, kind: (_x, y) => y === -1 ? 10 : 0, paving: () => 0,
@@ -640,13 +648,14 @@ try {
           await new Promise((done) => setTimeout(done, 50))
         }
         const night = voice.ai.stats.activeBeds.includes('amb_night')
-        let localSounds = null
-        if (local) {
+        let shipped = null
+        if (gameManifest) {
           hour = 12
           top = 6
           realm.frame(near, 0, 0.5)
           const until = Date.now() + 4000
-          while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_city') && voice.ai.hasSample('world_pass') && voice.ai.hasSample('world_thunder'))) {
+          const cues = ['world_pass', 'world_thunder', 'hit_concrete', 'hit_steel', 'break_glass']
+          while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_city') && cues.map((cue) => voice.ai.hasSample(cue)).every(Boolean))) {
             await new Promise((r) => setTimeout(r, 50))
           }
           const before = voice.ai.stats.sfxPlayed
@@ -654,28 +663,33 @@ try {
           const afterPass = voice.ai.stats.sfxPlayed
           rain = 0.9
           for (let i = 0; i < 125 && voice.ai.stats.sfxPlayed === afterPass; i++) realm.frame(near, 0, 0.5)
-          localSounds = {
+          shipped = {
             city: voice.ai.stats.activeBeds.includes('amb_city'),
             pass: afterPass === before + 1,
             thunder: voice.ai.stats.sfxPlayed === afterPass + 1,
+            materials: [HIT.concrete, HIT.steel, BREAK.glass].every((patch) => voice.play(patch)),
           }
+          hour = 2
+          realm.frame(near, 0, 0.5)
+          const cityNightDeadline = Date.now() + 4000
+          while (Date.now() < cityNightDeadline && !voice.ai.stats.activeBeds.includes('amb_city_night')) {
+            await new Promise((r) => setTimeout(r, 50))
+          }
+          shipped.cityNight = voice.ai.stats.activeBeds.includes('amb_city_night')
         }
         voice.ai.mode = 'synth'
-        const synthBefore = voice.ai.stats.sfxPlayed
-        realm.environment.feet({ kind: 'step', at: foot, speed: 15 })
-        voice.flush()
-        const synth = voice.ai.stats.sfxPlayed === synthBefore
+        const noStandIn = !voice.play(ENVIRONMENT_SFX.stepWood, { sampleOnly: true })
         await new Promise((r) => setTimeout(r, 3100))
         const cleared = !voice.ai.stats.activeBeds.some((name) => name.startsWith('amb_'))
         await voice.context.close()
-        return { played, park, night, synth, cleared, localSounds }
-      }, localPacks)
+        return { played, park, night, coldIsQuiet, noStandIn, cleared, shipped }
+      }, localPacks ? `http://127.0.0.1:${packPort}/game/manifest.json` : null)
       if (localPacks) {
-        check(recorded.localSounds?.city && recorded.localSounds.pass && recorded.localSounds.thunder,
-          `local city bed, passing traffic and thunder play via the actual Sonniss overlay (${JSON.stringify(recorded.localSounds)})`)
+        check(recorded.shipped && Object.values(recorded.shipped).every(Boolean),
+          `the packaged game plays city day and night, traffic, thunder and material recordings (${JSON.stringify(recorded.shipped)})`)
       }
-      check(recorded.played === 2 && recorded.park && recorded.night && recorded.synth && recorded.cleared,
-        `bundled wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), synth fallback and bed cleanup work (${recorded.synth}/${recorded.cleared})`)
+      check(recorded.played === 2 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
+        `wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)
 
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {

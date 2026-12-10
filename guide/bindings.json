@@ -521,6 +521,7 @@
     "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
     "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
     "engine/sound/packs/build-world.mjs": "file",
+    "engine/sound/packs/game-bank.mjs": "file",
     "engine/sound/bank-write.mjs": "file",
     "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
   },

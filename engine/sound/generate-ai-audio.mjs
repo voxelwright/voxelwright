@@ -679,6 +679,7 @@ export async function generateCatalog({
 
   const runOne = async (entry) => {
     const { item, model, useFal, promptHash, slots } = entry
+    const pruneSfx = []
 
     for (const slot of slots) {
       if (!slot.cached) {
@@ -700,6 +701,14 @@ export async function generateCatalog({
       }
     }
 
+    const live = readAudioManifest(outDir)
+    const recorded = (kind, cue) => Boolean(live?.[kind]?.[cue]?.packTakes?.length || manifest[kind][cue]?.packTakes?.length)
+    if ((item.kind === 'bed' && recorded('beds', item.cue)) ||
+        (item.kind === 'sfx-fal' && recorded('sfx', item.cue))) {
+      console.log(`  kept recording for ${item.id}`)
+      return
+    }
+
     if (item.kind === 'sfx-fal') {
       const prevFiles = manifest.sfx[item.cue]?.files ?? []
       const files = []
@@ -710,10 +719,7 @@ export async function generateCatalog({
         avgDur += processFalSfx(slot.rawPath, outPath, { maxDurSec: item.durationSec ?? 1.5, loop: !!item.loop })
         files.push(relOut)
       }
-      // Remove any stale variation files from an earlier pack that are no longer referenced.
-      for (const oldRel of prevFiles) {
-        if (!files.includes(oldRel)) rmSync(join(outDir, oldRel), { force: true })
-      }
+      pruneSfx.push(...prevFiles)
       manifest.sfx[item.cue] = {
         files,
         duration: Number((avgDur / slots.length).toFixed(3)),
@@ -729,7 +735,7 @@ export async function generateCatalog({
       let cursor = 0
       for (const sl of item.slices) {
         const count = sl.variations ?? 1
-        if (manifest.sfx[sl.cue]?.packTakes?.length) {
+        if (recorded('sfx', sl.cue)) {
           cursor += count
           continue
         }
@@ -772,7 +778,7 @@ export async function generateCatalog({
       processed++
       console.log(`  processed ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
     }
-    saveManifest(outDir, manifest, { keepWorldRecordings: true })
+    saveManifest(outDir, manifest, { keepWorldRecordings: true, pruneSfx })
   }
 
   await Promise.all(

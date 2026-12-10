@@ -54,6 +54,12 @@ export function buildPlan(opts, sha) {
     })
   }
   if (opts.world) {
+    if (!opts.dev) steps.push({
+      label: 'verify shipped world recordings',
+      cmd: process.execPath,
+      args: ['engine/sound/packs/game-bank.mjs', 'deploy/dist-world/page/sound/ai'],
+      cwd: repo,
+    })
     steps.push({
       label: opts.dev ? 'deploy dev.voxels.world' : 'deploy voxels.world',
       cmd: 'npx',

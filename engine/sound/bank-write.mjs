@@ -1,7 +1,7 @@
 // Shared manifest publication for the sample-bank builders. The lock covers the
 // last read through rename, so slow renders or provider calls stay outside it.
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 export function withAudioBankWrite(root, publish) {
   mkdirSync(root, { recursive: true })
@@ -14,6 +14,23 @@ export function withAudioBankWrite(root, publish) {
   }
   try { return publish() }
   finally { rmSync(lock, { recursive: true, force: true }) }
+}
+
+export function copyAudioBank(source, destination) {
+  if (!existsSync(join(source, 'manifest.json'))) return false
+  withAudioBankWrite(source, () => {
+    cpSync(source, destination, { recursive: true, filter: (path) => !basename(path).startsWith('.') })
+  })
+  return true
+}
+
+/** Caller holds the bank lock and has already published this manifest. */
+export function pruneAudioVariations(root, manifest, candidates) {
+  if (!candidates.length) return
+  const used = new Set(Object.values(manifest.sfx).flatMap((entry) => entry.files ?? []))
+  for (const file of candidates) {
+    if (/^sfx\/[a-z0-9_-]+\.mp3$/.test(file) && !used.has(file)) rmSync(join(root, file), { force: true })
+  }
 }
 
 /** Caller holds the bank lock. The temp file lives on the same filesystem. */
@@ -51,7 +68,7 @@ function mergeAudioImports(live, imported) {
   }
 }
 
-export function saveAudioManifest(root, manifest, { keepWorldRecordings = false, mergeImports = false } = {}) {
+export function saveAudioManifest(root, manifest, { keepWorldRecordings = false, mergeImports = false, pruneSfx = [] } = {}) {
   return withAudioBankWrite(root, () => {
     const live = (keepWorldRecordings || mergeImports) && readAudioManifest(root)
     if (mergeImports) manifest = mergeAudioImports(live || {}, manifest)
@@ -64,6 +81,7 @@ export function saveAudioManifest(root, manifest, { keepWorldRecordings = false,
     }
     manifest.generatedAt = new Date().toISOString()
     replaceAudioManifest(root, manifest)
+    pruneAudioVariations(root, manifest, pruneSfx)
     return manifest
   })
 }

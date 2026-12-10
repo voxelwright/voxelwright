@@ -50,7 +50,7 @@ Open `http://127.0.0.1:5740/page/sound/lab.html` and tap anywhere to start sound
 
 In the game page, `?sound=0` turns sound off, `?audio=ai` (default) or `?audio=synth` switches between recorded and generated samples (`ai/manifest.json`) and the procedural AudioWorklet fallback, `?music=1` turns the place's music on, `?radio=` picks the car radio's first station (`0`, `1` or a station's id), and `?voices=babble` or `?voices=speech` gives a voice to what people say in a shared world.
 
-The [recorded packs](../../sound/packs/README.md) can be rebuilt from the original ZIP archives. To audition the local Sonniss overlay, run `node engine/serve.mjs --recorded-sound` from the repository root.
+The [recorded packs](../../sound/packs/README.md) can be rebuilt from the original ZIP archives. The finished game carries the Sonniss city beds, passing vehicles, thunder, and material impacts in a single recording bundle. To audition the build inputs on the loopback server, run `node engine/serve.mjs --recorded-sound` from the repository root. Surface footsteps, landings, and the new environmental one-shots stay quiet as their clips load.
 
 To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Lyria 3 for music/radio + fal.ai ElevenLabs SFX v3 for beds/SFX):
 

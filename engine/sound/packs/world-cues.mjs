@@ -44,7 +44,6 @@ export const WORLD_PACK_SFX = {
   hit_concrete: { take: sonniss('946ef9b3'), duration: 0.55, count: 1 },
   hit_steel: { take: sonniss('8c41ef90'), duration: 0.65, count: 3, hits: true, gap: 1.0 },
   break_glass: { take: sonniss('d307f665'), duration: 1.2, count: 1 },
-  // Existing in-game pass-by and thunder templates have a synthetic fallback.
   world_pass: { take: sonniss('f16b8276'), duration: 2, count: 3, hits: true, lead: 0.45, gap: 3.5, level: -17 },
   world_thunder: { take: sonniss('237c518b'), duration: 6, count: 1, hits: true, lead: 0.08, gap: 4, level: -17 },
 }

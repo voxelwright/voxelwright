@@ -88,6 +88,29 @@ jobs:
         if: vars.EGG_OVERLAY_TAG != ''
         run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
+      - name: fetch private game recordings
+        if: vars.SOUND_OVERLAY_TAG != ''
+        shell: bash
+        env:
+          SOUND_OVERLAY_TAG: ${{ vars.SOUND_OVERLAY_TAG }}
+          OVERLAY_REPO: ${{ vars.EGG_OVERLAY_REPO }}
+          GH_TOKEN: ${{ secrets.EGG_OVERLAY_TOKEN }}
+        run: |
+          if [[ ! "$SOUND_OVERLAY_TAG" =~ ^sound-overlay-[0-9a-f]{16}$ || -z "$OVERLAY_REPO" ]]; then
+            echo "SOUND_OVERLAY_TAG needs a pinned sound overlay in the private media repository" >&2
+            exit 1
+          fi
+          overlay=$(mktemp -d "$RUNNER_TEMP/sound-overlay.XXXXXX")
+          gh release download "$SOUND_OVERLAY_TAG" --repo "$OVERLAY_REPO" --pattern recorded-sound.tar --dir "$overlay"
+          digest=$(sha256sum "$overlay/recorded-sound.tar")
+          if [[ "${digest:0:16}" != "${SOUND_OVERLAY_TAG#sound-overlay-}" ]]; then
+            echo "Game recording overlay SHA-256 mismatch" >&2
+            exit 1
+          fi
+          mkdir "$overlay/bank"
+          tar --no-same-owner -xf "$overlay/recorded-sound.tar" -C "$overlay/bank"
+          printf 'VOXELWRIGHT_RECORDED_SOUND=%s\n' "$overlay/bank" >> "$GITHUB_ENV"
+
       # The wasm depends only on engine/core and the compiler, so an unchanged core skips Rust entirely.
       - name: cache core.wasm
         id: core-wasm
@@ -142,6 +165,7 @@ jobs:
             node assemble.mjs --dev
           else
             node assemble.mjs
+            node ../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
           fi
         working-directory: deploy
       - name: deploy and check Workers

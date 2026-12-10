@@ -93,6 +93,8 @@ export interface AiManifest {
   stations?: AiRadioStation[]
   beds: Record<string, AiTrackEntry>
   sfx: Record<string, AiSfxEntry>
+  /** Encoded recordings packaged with the game. Clips are byte offsets and lengths within the bundle. */
+  recordedBank?: { file: string; clips: Record<string, readonly [number, number]> }
   /** Each combustion car's simulated engine (engine-sim loops, `engine/sound/engine-loops.mjs`). */
   engines?: Record<string, SimEngineEntry>
   /** The engine a car plays when no engine's `match` fits its name. */
@@ -528,17 +530,28 @@ export function createAiAudio(
   let ambienceDuck = 1
   let bedsDirty = false
   let bedsFlushQueued = false
+  let recordedBytes: Promise<ArrayBuffer | null> | undefined
 
   const loadBuffer = (relFile: string): Promise<AudioBuffer | null> => {
-    if (!manifestBaseUrl || failed.has(relFile)) return Promise.resolve(null)
+    const base = manifestBaseUrl
+    if (!base || failed.has(relFile)) return Promise.resolve(null)
     const cached = touchBuffer(relFile)
     if (cached) return Promise.resolve(cached)
     const inflight = loading.get(relFile)
     if (inflight) return inflight
 
-    const url = new URL(relFile, manifestBaseUrl).href
-    const p = fetch(url)
+    const read = (file: string) => fetch(new URL(file, base).href)
       .then((res) => (res.ok ? res.arrayBuffer() : null))
+    const bank = manifest?.recordedBank
+    const clip = bank?.clips[relFile]
+    const encoded = bank && clip
+      ? (recordedBytes ??= read(bank.file)).then((bytes) => {
+        const [offset, length] = clip
+        return bytes && offset >= 0 && length > 0 && offset + length <= bytes.byteLength
+          ? bytes.slice(offset, offset + length) : null
+      })
+      : read(relFile)
+    const p = encoded
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) {
@@ -655,6 +668,7 @@ export function createAiAudio(
           stations: Array.isArray(json.stations) ? json.stations : undefined,
           beds: json.beds ?? {},
           sfx: json.sfx ?? {},
+          recordedBank: json.recordedBank,
           engines: json.engines && typeof json.engines === 'object' ? json.engines : undefined,
           engineFallback: typeof json.engineFallback === 'string' ? json.engineFallback : undefined,
         }

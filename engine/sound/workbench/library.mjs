@@ -48,8 +48,8 @@ import {
   processLoopTrack,
   resolveApiKey,
   resolveFalKey,
-  saveManifest,
 } from '../generate-ai-audio.mjs'
+import { pruneAudioVariations, replaceAudioManifest, withAudioBankWrite } from '../bank-write.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const soundDir = dirname(here)
@@ -743,10 +743,6 @@ export class AudioLibraryService {
     return { ...base, ...(stations ? { stations } : {}) }
   }
 
-  saveFullManifest(manifest) {
-    saveManifest(this.outDir, manifest)
-  }
-
   // ── Staging / Drafts (`~/.village/engine/sound/workbench-staging/`) ───────
 
   _draftsIndexPath() {
@@ -908,7 +904,7 @@ export class AudioLibraryService {
   }
 
   /** Syncs stations list into both `catalog.json` and `manifest.json` cleanly. */
-  _persistStations(stations, manifest = this.loadFullManifest(), store = this.loadCatalogStore()) {
+  _persistStations(stations, store = this.loadCatalogStore()) {
     const cleanStationsForStore = stations.map((s) => ({
       id: s.id,
       name: s.name,
@@ -930,11 +926,8 @@ export class AudioLibraryService {
       })),
     }))
 
-    store.stations = cleanStationsForStore
-    this.saveCatalogStore(store)
-
     // Keep manifest.stations AND backwards-compatible manifest.radio[stationId] in sync.
-    manifest.stations = cleanStationsForStore.map((s) => ({
+    const manifestStations = cleanStationsForStore.map((s) => ({
       id: s.id,
       name: s.name,
       freq: s.freq,
@@ -946,7 +939,7 @@ export class AudioLibraryService {
     }))
 
     const nextRadio = {}
-    for (const s of manifest.stations) {
+    for (const s of manifestStations) {
       if (!s.tracks.length) continue
       const first = s.tracks[0]
       nextRadio[s.id] = {
@@ -959,8 +952,15 @@ export class AudioLibraryService {
         tracks: s.tracks,
       }
     }
-    manifest.radio = nextRadio
-    this.saveFullManifest(manifest)
+    const manifest = withAudioBankWrite(this.outDir, () => {
+      const live = this.loadFullManifest()
+      live.stations = manifestStations
+      live.radio = nextRadio
+      replaceAudioManifest(this.outDir, live)
+      return live
+    })
+    store.stations = cleanStationsForStore
+    this.saveCatalogStore(store)
     return { manifest, store }
   }
 
@@ -1586,10 +1586,8 @@ export class AudioLibraryService {
       throw new Error(`Target item no longer exists: ${draft.targetId}`)
     }
 
-    const manifest = this.loadFullManifest()
-    const store = this.loadCatalogStore()
-
-    if (item && item.kind === 'sfx') {
+    if (item && item.kind === 'sfx') withAudioBankWrite(this.outDir, () => {
+      const manifest = this.loadFullManifest()
       const prevFiles = manifest.sfx[item.cue]?.files ?? []
       let finalFiles = [...prevFiles]
 
@@ -1609,9 +1607,6 @@ export class AudioLibraryService {
           copyFileSync(join(this.stagingDir, draft.files[i]), dst)
           finalFiles.push(relOut)
         }
-        for (const oldRel of prevFiles) {
-          if (!finalFiles.includes(oldRel)) rmSync(join(this.outDir, oldRel), { force: true })
-        }
       }
 
       const avgDur = finalFiles.reduce((acc, f) => acc + probeDuration(join(this.outDir, f)), 0) / Math.max(1, finalFiles.length)
@@ -1620,8 +1615,11 @@ export class AudioLibraryService {
         duration: Number(avgDur.toFixed(3)),
         source: draft.config.model || draft.config.provider || 'custom',
       }
-      this.saveFullManifest(manifest)
-    } else if (item && (item.kind === 'bed' || item.kind === 'music')) {
+      replaceAudioManifest(this.outDir, manifest)
+      pruneAudioVariations(this.outDir, manifest, prevFiles)
+    })
+    else if (item && (item.kind === 'bed' || item.kind === 'music')) withAudioBankWrite(this.outDir, () => {
+      const manifest = this.loadFullManifest()
       const relOut = `${item.id}.mp3`
       const dst = join(this.outDir, relOut)
       mkdirSync(dirname(dst), { recursive: true })
@@ -1636,8 +1634,9 @@ export class AudioLibraryService {
         source: draft.config.model || draft.config.provider || 'custom',
         sha256: sha256(readFileSync(dst)).slice(0, 16),
       }
-      this.saveFullManifest(manifest)
-    } else if (draft.stationId && draft.trackId) {
+      replaceAudioManifest(this.outDir, manifest)
+    })
+    else if (draft.stationId && draft.trackId) {
       const stations = this.resolveStations()
       const st = stations.find((s) => s.id === draft.stationId)
       if (!st) throw new Error(`Radio station not found: ${draft.stationId}`)
@@ -1671,7 +1670,7 @@ export class AudioLibraryService {
         }
         st.tracks.push(tr)
       }
-      this._persistStations(stations, manifest, store)
+      this._persistStations(stations)
     }
 
     // Persist updated config/provenance into catalog.json.

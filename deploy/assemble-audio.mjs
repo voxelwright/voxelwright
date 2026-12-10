@@ -7,12 +7,13 @@
 //   node deploy/assemble-audio.mjs [--out deploy/dist-audio] [--no-waveforms]
 
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { audioSecurityHeaders } from './audio-worker.mjs'
 import { AudioLibraryService } from '../engine/sound/workbench/library.mjs'
+import { copyAudioBank } from '../engine/sound/bank-write.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
@@ -111,12 +112,11 @@ writeFileSync(join(out, 'index.html'), html)
 writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\nDisallow: /auth/\nDisallow: /staging/\nDisallow: /mcp\n')
 
 // 4. Copy bundled public audio assets (`engine/page/sound/ai/` -> `/audio/`).
-if (existsSync(audioPackDir)) {
-  cpSync(audioPackDir, join(out, 'audio'), { recursive: true })
-}
+const copiedAudio = join(out, 'audio')
+copyAudioBank(audioPackDir, copiedAudio)
 
 // 5. Export sanitized static catalog snapshot for edge fallback if the VPS origin is unreachable.
-const lib = new AudioLibraryService({ outDir: audioPackDir })
+const lib = new AudioLibraryService({ outDir: copiedAudio })
 const snapshot = lib.exportPublicSnapshot({ includeWaveforms })
 writeFileSync(join(out, '_static', 'catalog.json'), JSON.stringify(snapshot))
 
