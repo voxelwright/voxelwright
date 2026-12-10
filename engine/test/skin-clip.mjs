@@ -1059,13 +1059,17 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   assert.ok(lookPieces[0]?.hero, 'loadHero attached WornHero onto coarseHero car')
   alive.frame(1 / 60)
 
-  // Dent the car via `alive.struck` BEFORE cutting!
+  // Dent the car via `alive.struck` BEFORE cutting and snapshot the dent values (never compare live object to itself).
   const bodyBefore = moving.get(carThing.id)
   const hitWorld = [bodyBefore.pos[0] + 15, bodyBefore.pos[1], bodyBefore.pos[2] + 5]
   alive.heard({}, { born: [], gone: [], broke: [], moves: [], dust: [], live: [], figures: [], poses: [], skinClips: [], struck: [{ a: carThing.id, b: 0, at: hitWorld, speed: 120, push: 11000, kindA: MAT_STEEL, kindB: 1, flags: 0 }] })
   alive.frame(1 / 60)
   const preDent = alive.damage(carThing)
-  check(preDent && preDent.dentCount >= 1, `living.ts coarseHero recorded pre-cut dent (dentCount=${preDent?.dentCount})`)
+  assert.ok(preDent && preDent.dentCount >= 1 && (preDent.impactCount ?? 0) >= 1, 'living.ts coarseHero recorded pre-cut dent and crash-field impact')
+  const preDentCount = preDent.dentCount
+  const preImpactCount = preDent.impactCount
+  const preDentCenter = [preDent.dents[0].center[0], preDent.dents[0].center[1], preDent.dents[0].center[2]]
+  check(true, `living.ts coarseHero recorded pre-cut dent (dentCount=${preDentCount}, impactCount=${preImpactCount})`)
 
   const quatRotate = (q, v) => {
     const [qx, qy, qz, qw] = q
@@ -1080,39 +1084,97 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
     const r = quatRotate(body.rot, rel)
     return [body.pos[0] + r[0], body.pos[1] + r[1], body.pos[2] + r[2]]
   }
+  // Cell-by-cell material parity against original intact `cells` catches any 1-cell shift drift or dropped source grid!
+  const assertLiveMaterialParity = (live, clip, label) => {
+    assert.ok(live, `${label} has live hero occupancy`)
+    const [lw, lh, ld] = live.size
+    let solid = 0
+    for (let y = 0; y < lh; y++) for (let z = 0; z < ld; z++) for (let x = 0; x < lw; x++) {
+      const k = live.kinds[(y * ld + z) * lw + x]
+      const origK = cells[((y + clip.off[1]) * d + (z + clip.off[2])) * w + (x + clip.off[0])]
+      const bit = (clip.mask[((y * ld + z) * lw + x) >>> 5] >>> (((y * ld + z) * lw + x) & 31)) & 1
+      assert.equal(k, bit ? origK : 0, `${label} kind mismatch at (${x},${y},${z}) + off=[${clip.off.join(',')}]`)
+      if (k) solid++
+    }
+    assert.ok(solid > 10, `${label} retained ${solid} exact solid cells`)
+    return solid
+  }
 
   // Cut 1: X=12 plane (crops surviving car's born by +13 on X and spawns island1 at X in [0..10]).
   const c1W = worldAtOrig(moving.get(carThing.id), [12, 5, 9])
-  feedWords(core.bodies_carve_plane(carThing.id, c1W[0], c1W[1], c1W[2], 1, 0, 0, 2.0))
+  const t1 = feedWords(core.bodies_carve_plane(carThing.id, c1W[0], c1W[1], c1W[2], 1, 0, 0, 2.0))
   alive.frame(1 / 60)
-  const chunk1 = alive.chunks().find((c) => c.parentId === carThing.id && c.cutKind === CUT_PLANE)
-  assert.ok(chunk1, 'Cut 1 spawned coarseHero split chunk1')
-  check(Boolean(chunk1.piece.deform && chunk1.piece.deform.dentCount >= 1), 'Cut 1 split chunk inherited parent crash dents in rest space')
-  // Verify surviving car piece.pos stays anchored at the uncropped restBox.low world coordinate!
+  const clip1Self = t1.skinClips.find((c) => c.childId === carThing.id && c.parentId === carThing.id)
+  const clip1Isl = t1.skinClips.find((c) => c.childId !== carThing.id && c.parentId === carThing.id)
+  const chunk1 = alive.chunks().find((c) => c.id === clip1Isl?.childId)
+  assert.ok(clip1Self && clip1Isl && chunk1, 'Cut 1 spawned coarseHero split chunk1')
   const carLookPiece = lookPieces[0]
+  assertLiveMaterialParity(carLookPiece.hero.live, clip1Self, 'Cut 1 surviving car')
+  const c1Solid = assertLiveMaterialParity(chunk1.piece.hero?.live, clip1Isl, 'Cut 1 split chunk1')
+  check(
+    Boolean(chunk1.piece.deform && chunk1.piece.deform.dentCount === preDentCount && chunk1.piece.deform.impactCount === preImpactCount && chunk1.piece.deform.per === per),
+    `Cut 1 split chunk1 matched ${c1Solid} exact cells and inherited dents + crash-field impacts`,
+  )
+  // Verify surviving car piece.pos stays anchored at the uncropped restBox.low world coordinate!
   const expectedRestOrigin1 = worldAtOrig(moving.get(carThing.id), restLow)
   for (let a = 0; a < 3; a++) near(carLookPiece.pos[a], expectedRestOrigin1[a], 1e-4, `Cut 1 surviving car rest origin axis ${a}`)
   check(carLookPiece.hero.planes.length === 1 && chunk1.piece.hero?.planes.length === 1, 'Cut 1 attached 1 cleave plane on both surviving car and chunk1')
 
-  // Cut 2: intersecting Z=6 plane through already-cropped surviving car!
+  // Cut 2 + Cut 3 in ONE single-tick batch: carve BOTH the already-cropped surviving car AND split chunk1 together!
+  // Exercises `activeCoarseSource` batch ordering for multi-carve ticks, chunk2 provenance, AND grandchild provenance.
   const c2W = worldAtOrig(moving.get(carThing.id), [26, 5, 6])
-  const t2 = feedWords(core.bodies_carve_plane(carThing.id, c2W[0], c2W[1], c2W[2], 0, 0, 1, 2.0))
+  const n2 = core.bodies_carve_plane(carThing.id, c2W[0], c2W[1], c2W[2], 0, 0, 1, 2.0)
+  const words2 = new Uint32Array(core.memory.buffer, core.bodies_words(), n2).slice()
+  const c3W = worldAtOrig(moving.get(chunk1.id), [5, 5, 9])
+  const n3 = core.bodies_carve_plane(chunk1.id, c3W[0], c3W[1], c3W[2], 0, 0, 1, 2.0)
+  const words3 = new Uint32Array(core.memory.buffer, core.bodies_words(), n3).slice()
+  const combined = new Uint32Array(words2.length + words3.length)
+  combined.set(words2, 0)
+  combined.set(words3, words2.length)
+  const toldBatch = readTold(combined)
+  for (const b of toldBatch.born) {
+    const cur = moving.get(b.id)
+    if (cur) cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells }
+    else moving.set(b.id, makePiece(b))
+  }
+  for (const mv of toldBatch.moves) {
+    const p = moving.get(mv.id)
+    if (p) { p.pos = [...mv.pos]; p.rot = [...mv.rot] }
+  }
+  alive.heard({}, toldBatch)
   alive.frame(1 / 60)
+
   const postDent = alive.damage(carThing)
-  check(postDent && postDent.dentCount === preDent.dentCount, 'surviving car keeps pre-cut dents un-reframed across 2 intersecting cuts')
-  near(postDent.dents[0].center[0], preDent.dents[0].center[0], 1e-6, 'dent center X stays in rest space after 2 crops')
-  near(postDent.dents[0].center[2], preDent.dents[0].center[2], 1e-6, 'dent center Z stays in rest space after 2 crops')
+  check(postDent && postDent.dentCount === preDentCount && postDent.impactCount === preImpactCount, 'surviving car keeps snapshotted pre-cut dents un-reframed across 2 intersecting cuts')
+  near(postDent.dents[0].center[0], preDentCenter[0], 1e-6, 'dent center X matches pre-cut snapshot after 2 crops')
+  near(postDent.dents[0].center[2], preDentCenter[2], 1e-6, 'dent center Z matches pre-cut snapshot after 2 crops')
   const expectedRestOrigin2 = worldAtOrig(moving.get(carThing.id), restLow)
   for (let a = 0; a < 3; a++) near(carLookPiece.pos[a], expectedRestOrigin2[a], 1e-4, `Cut 2 surviving car rest origin axis ${a}`)
-  const clip2Self = t2.skinClips.find((c) => c.childId === carThing.id && c.parentId === carThing.id)
-  const clip2Isl = t2.skinClips.find((c) => c.childId !== carThing.id && c.parentId === carThing.id)
+
+  const t2Only = readTold(words2)
+  const t3Only = readTold(words3)
+  const clip2Self = t2Only.skinClips.find((c) => c.childId === carThing.id && c.parentId === carThing.id)
+  const clip2Isl = t2Only.skinClips.find((c) => c.childId !== carThing.id && c.parentId === carThing.id)
+  const clip3Self = t3Only.skinClips.find((c) => c.childId === chunk1.id && c.parentId === carThing.id)
+  const grandClip = t3Only.skinClips.find((c) => c.childId !== chunk1.id && c.parentId === carThing.id)
   const chunk2 = alive.chunks().find((c) => c.id === clip2Isl?.childId)
-  assert.ok(clip2Self && chunk2 && chunk2.piece.hero?.live && carLookPiece.hero?.live, 'Cut 2 populated live coarse occupancy on surviving car and chunk2')
+  const grandChunk = alive.chunks().find((c) => c.id === grandClip?.childId)
+  assert.ok(clip2Self && clip2Isl && clip3Self && grandClip && chunk2 && grandChunk, 'single-tick batch produced surviving car, chunk2, updated chunk1, and grandchild')
+
+  const s2Solid = assertLiveMaterialParity(carLookPiece.hero.live, clip2Self, 'Cut 2 surviving car')
+  const c2Solid = assertLiveMaterialParity(chunk2.piece.hero?.live, clip2Isl, 'Cut 2 split chunk2')
+  const c1UpdSolid = assertLiveMaterialParity(chunk1.piece.hero?.live, clip3Self, 'Cut 3 updated chunk1')
+  const gSolid = assertLiveMaterialParity(grandChunk.piece.hero?.live, grandClip, 'Cut 3 grandchild chunk')
+  check(true, `single-tick multi-carve batch preserved exact cell-for-cell kinds (self=${s2Solid}, chunk2=${c2Solid}, chunk1'=${c1UpdSolid}, grand=${gSolid})`)
+
   near(chunk2.boxOff[0], (clip2Isl.off[0] - restLow[0]) * per, 1e-5, 'chunk2 boxOff.x matches (off - shift) * per')
   near(chunk2.boxOff[2], (clip2Isl.off[2] - restLow[2]) * per, 1e-5, 'chunk2 boxOff.z matches (off - shift) * per')
   check(carLookPiece.hero.planes.length === 2, `Cut 2 surviving car holds both intersecting cleave planes (${carLookPiece.hero.planes.length})`)
   check(chunk2.piece.hero.planes.length === 2, `Cut 2 split chunk inherited Cut 1 plane + got Cut 2 plane (${chunk2.piece.hero.planes.length})`)
-  check(Boolean(chunk2.piece.deform && chunk2.piece.deform.dentCount >= 1), 'Cut 2 split chunk inherited parent crash dents')
+  check(
+    Boolean(chunk2.piece.deform && chunk2.piece.deform.dentCount === preDentCount && chunk2.piece.deform.impactCount === preImpactCount),
+    'Cut 2 split chunk inherited both analytic dents and crash-field impacts',
+  )
 
   // Verify live `hero.live` populated by `living.ts` directly via `heroSupportCovered` on kept vs island2 rest points!
   const keptRest = [(30.5 - restLow[0]) * per, (5.5 - restLow[1]) * per, (12.5 - restLow[2]) * per]
@@ -1133,16 +1195,24 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
     'heroInstance keeps deformOrigin=[0,0,0] in rest space on both cropped car and chunk2',
   )
 
-  // Cut 3: split an already-split island (chunk1) into chunk1' + grandchild chunk3 -> verifies activeCoarseSource provenance!
-  const c3W = worldAtOrig(moving.get(chunk1.id), [5, 5, 9])
-  const t3 = feedWords(core.bodies_carve_plane(chunk1.id, c3W[0], c3W[1], c3W[2], 0, 0, 1, 2.0))
-  alive.frame(1 / 60)
-  const grandClip = t3.skinClips.find((c) => c.childId !== chunk1.id && c.parentId === carThing.id)
-  assert.ok(grandClip, 'Cut 3 on split island emitted grandchild SKIN_CLIP with root parentId')
-  const grandChunk = alive.chunks().find((c) => c.id === grandClip.childId)
-  check(Boolean(grandChunk) && !vanished.includes(grandClip.childId), `grandchild chunk id=${grandClip.childId} survived via activeCoarseSource (not dropped against root AABB)`)
+  check(!vanished.includes(grandClip.childId), `grandchild chunk id=${grandClip.childId} survived via activeCoarseSource`)
   check(grandChunk.piece.hero?.planes.length === 2, `grandchild chunk inherited Cut 1 plane + got Cut 3 plane (${grandChunk.piece.hero?.planes.length})`)
-  check(Boolean(grandChunk.piece.deform && grandChunk.piece.deform.dentCount >= 1), 'grandchild chunk preserved crash dents across 2 splits')
+  check(
+    Boolean(grandChunk.piece.deform && grandChunk.piece.deform.dentCount === preDentCount && grandChunk.piece.deform.impactCount === preImpactCount),
+    'grandchild chunk preserved analytic dents + crash-field impacts across 2 splits',
+  )
+
+  // Undented-chunk isolation check: clear chunk2's deform (simulating a chunk cut before the car crashed),
+  // then cut chunk2 -> its grandchild MUST NOT inherit the root car's dents via `??` fallback!
+  chunk2.piece.deform = undefined
+  const c4W = worldAtOrig(moving.get(chunk2.id), [26, 5, 2])
+  const t4 = feedWords(core.bodies_carve_plane(chunk2.id, c4W[0], c4W[1], c4W[2], 1, 0, 0, 2.0))
+  alive.frame(1 / 60)
+  const undentedGrandClip = t4.skinClips.find((c) => c.childId !== chunk2.id && c.parentId === carThing.id)
+  assert.ok(undentedGrandClip, 'Cut 4 on undented chunk2 emitted grandchild SKIN_CLIP')
+  const undentedGrand = alive.chunks().find((c) => c.id === undentedGrandClip.childId)
+  assert.ok(undentedGrand, 'undented chunk2 spawned grandchild')
+  check(undentedGrand.piece.deform === undefined, 'grandchild of undented chunk does not inherit root car dents')
 }
 
 console.log(`\nskin-clip: PASS (${passed} checks)`)

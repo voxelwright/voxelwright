@@ -13,7 +13,7 @@ import type { HuskCarPose } from './husk-car.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
@@ -1582,6 +1582,28 @@ export function living(o: {
   const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number]): DeformState | undefined => {
     if (!src || src.dentCount === 0) return undefined
     const [tx, ty, tz] = texOffset
+    const impactCount = src.impactCount ?? 0
+    let impacts: Float32Array | undefined
+    if (src.impacts && impactCount > 0) {
+      impacts = src.impacts.slice(0, impactCount * CRASH_IMPACT_FLOATS)
+      if (tx !== 0 || ty !== 0 || tz !== 0) {
+        for (let i = 0; i < impactCount; i++) {
+          const o = i * CRASH_IMPACT_FLOATS
+          impacts[o] -= tx; impacts[o + 1] -= ty; impacts[o + 2] -= tz
+        }
+      }
+    }
+    const wheelCount = src.wheelCount ?? 0
+    let wheels: Float32Array | undefined
+    if (src.wheels && wheelCount > 0) {
+      wheels = src.wheels.slice(0, wheelCount * CRASH_WHEEL_FLOATS)
+      if (tx !== 0 || ty !== 0 || tz !== 0) {
+        for (let i = 0; i < wheelCount; i++) {
+          const o = i * CRASH_WHEEL_FLOATS
+          wheels[o] -= tx; wheels[o + 1] -= ty; wheels[o + 2] -= tz
+        }
+      }
+    }
     return {
       dents: src.dents.map((d) => ({
         center: new Float64Array([d.center[0] - tx, d.center[1] - ty, d.center[2] - tz]),
@@ -1602,6 +1624,10 @@ export function living(o: {
         src.cabin[3] - tx, src.cabin[4] - ty, src.cabin[5] - tz,
       ]),
       maxCrushCells: src.maxCrushCells,
+      ...(impacts ? { impacts, impactCount } : {}),
+      ...(wheels ? { wheels, wheelCount } : {}),
+      ...(src.fineSize ? { fineSize: new Float64Array(src.fineSize) } : {}),
+      ...(src.per !== undefined ? { per: src.per } : {}),
     }
   }
   const repairLook = (thing: Thing) => {
@@ -3556,10 +3582,10 @@ export function living(o: {
               piece.deform = { dents: blastDents, dentCount: blastDents.length, revision: 1, front: orig.front, health: 0, hoodDamage: 1, glassCrack: new Float64Array([1, 1, 1, 1]), cornerDamage: new Float32Array([1, 1, 1, 1]), scuff: 1, cabin: new Float64Array([0, 0, 0, 0, 0, 0]), maxCrushCells: Math.max(4, rh * 0.10) }
             }
           } else if (clip.cutKind <= 3) {
-            const baseDef = splitSrc?.deform ?? (parentThing ? dents.get(dentId(parentThing, 0)) : undefined)
+            const baseDef = splitSrc ? splitSrc.deform : (parentThing ? dents.get(dentId(parentThing, 0)) : undefined)
             piece.deform = cloneDeform(baseDef, [0, 0, 0])
           }
-          const inheritedPlanes = clip.cutKind <= 3 ? (splitSrc?.heroPlanes ?? parentWorn?.heroPlanes ?? []) : []
+          const inheritedPlanes = clip.cutKind <= 3 ? (splitSrc?.heroPlanes ?? []) : []
           const heroPlanes = plane ? [...inheritedPlanes, plane] : [...inheritedPlanes]
           const coarseLive = coarseKinds && coarseOrigin
             ? { kinds: coarseKinds, size: [clip.size[0], clip.size[1], clip.size[2]] as const, origin: coarseOrigin }
