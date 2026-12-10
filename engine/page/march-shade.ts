@@ -1519,14 +1519,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
-  // Style C (#1159): distant hillside terrain (>1.6 km, e.g. Angel Island at ~6 km) is shaded by broad world-space
-  // macro folds instead of coarse 6 m voxel faces and their sun-map self-shadow speckle (W-01). The fold field is
-  // low-frequency enough (~240 m) that the f32 world position (p + anchor) is exact to far below a pixel.
+  // Style C (#1159): distant daylight hillside terrain (>3.2 km, e.g. Angel Island at ~6 km) is shaded by broad
+  // world-space macro folds instead of coarse 6 m voxel faces and their sun-map self-shadow speckle (W-01).
+  // Gated by daylight (g.day) and >3.2 km so closer dawn Marin hills in fog-dawn (~1.6-3 km) remain untouched.
   var farHillW = 0.0;
   var hillFold = 0.5;
   var hillFoldN = vec3f(0.0, 1.0, 0.0);
-  if (shadeExtra.skyReflect.z > 0.001 && hit.t > 16000.0 && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
-    farHillW = smoothstep(16000.0, 30000.0, hit.t) * shadeExtra.skyReflect.z;
+  if (shadeExtra.skyReflect.z > 0.001 && hit.t > 32000.0 && g.day > 0.25 && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
+    farHillW = smoothstep(32000.0, 48000.0, hit.t) * shadeExtra.skyReflect.z * smoothstep(0.25, 0.65, g.day);
     let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
     let fold0 = noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3;
     let foldX = noise2(wq + vec2f(0.3, 0.0)) * 0.7 + noise2((wq + vec2f(0.3, 0.0)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
@@ -2511,8 +2511,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let nearRefl = 1.0 - smoothstep(3200.0, 12500.0, hit.t);
             add = mix(add, seen * waveMod * 0.78, occluded * 0.68 * nearRefl * waterDay);
             // Gentle horizon paling (applied after aerial perspective below): ramps across under-bridge distance & grazing angles (C-02/DR-03).
-            let farDistW = smoothstep(1600.0, 7500.0, hit.t);
-            let horizonGrazW = smoothstep(0.065, 0.012, max(-rd.y, 0.0)) * smoothstep(1000.0, 2600.0, hit.t);
+            let farDistW = smoothstep(2200.0, 10500.0, hit.t);
+            let horizonGrazW = smoothstep(0.055, 0.010, max(-rd.y, 0.0)) * smoothstep(1400.0, 3200.0, hit.t);
             waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.85) * waterDay * dot(keep, vec3f(0.3333)));
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
@@ -2545,11 +2545,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let sunDirXZ = normalize(g.sun.xz + vec2f(0.0001, 0.0));
             let viewDirXZ = normalize(rd.xz + vec2f(0.0001, 0.0));
             let sunLane = 0.28 + 0.72 * smoothstep(-0.18, 0.42, dot(viewDirXZ, sunDirXZ));
-            let crestMask = smoothstep(0.02, 0.34, waterCrest);
-            let facetGlint = smoothstep(0.42, 0.86, ndhW) * waterSpark;
-            let sunGlint = facetGlint * 2.6 * (0.45 + 0.55 * crestMask) * sunLane * clearDay * distFadeW;
-            let directSpec = pow(ndhW, 42.0) * 2.2 * (0.15 + 1.65 * waterSpark) * (0.35 + 0.65 * crestMask) * clearDay * distFadeW;
-            add += g.lightSun.rgb * vec3f(1.0, 0.98, 0.94) * min(sunGlint + directSpec, 2.35);
+            let crestMask = smoothstep(0.04, 0.36, waterCrest);
+            let facetGlint = smoothstep(0.46, 0.88, ndhW) * waterSpark;
+            let sunGlint = facetGlint * 1.95 * (0.40 + 0.60 * crestMask) * sunLane * clearDay * distFadeW;
+            let directSpec = pow(ndhW, 48.0) * 1.85 * (0.12 + 1.55 * waterSpark) * (0.30 + 0.70 * crestMask) * clearDay * distFadeW;
+            add += g.lightSun.rgb * vec3f(1.0, 0.98, 0.94) * min(sunGlint + directSpec, 1.85);
           }
         }
         if (!hasPane && ((glass && mirror > 0.55 && lamp < 0.25) || (!glass && wp.puddle > 0.45 && mirror > 0.45))) {
@@ -2631,8 +2631,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (waterPaleW > 0.0) {
         let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
-        let mistTarget = mix(vec3f(paleL), col, 0.38) * 1.07 + vec3f(0.010, 0.016, 0.022);
-        col = mix(col, mistTarget, waterPaleW * 0.54);
+        let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.06 + vec3f(0.008, 0.014, 0.020);
+        col = mix(col, mistTarget, waterPaleW * 0.42);
       }
     }
   }

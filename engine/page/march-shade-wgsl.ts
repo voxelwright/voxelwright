@@ -748,29 +748,6 @@ struct StyleCWaterSurface {
   spark: f32,
 }
 
-// One sharp-crested directional wave of the Style C Bay spectrum (#1159). phase is in [0, 1) cycles, anchor-continuous
-// across 64-cell camera rebases; k is the wave vector in world xz (cycles per cell). warp (in cycles) bends the crests
-// and env breaks them into short groups. Footprint filtering uses max(anisoFoot, 0.55 * pxDepth) so no wave aliases
-// along grazing depth and perpendicular waves never outlive forward waves to form radial streaks or diamond lattices.
-fn styleCWavePhase(phase: f32, k: vec2f, slope: f32, sharp: f32, warp: f32, env: f32, fwd: vec2f, pxSide: f32, pxDepth: f32) -> vec4f {
-  let kLen = length(k);
-  let kd = k / kLen;
-  let anisoFoot = length(vec2f(pxSide * dot(kd, vec2f(-fwd.y, fwd.x)), pxDepth * dot(kd, fwd)));
-  let foot = max(anisoFoot, pxDepth * 0.55);
-  let filt = 1.0 - smoothstep(0.10, 0.34, foot * kLen);
-  let th = 6.2831853 * (phase + warp);
-  let w = exp(sharp * (sin(th) - 1.0));
-  let s2 = sharp * sharp;
-  let mean = exp(-sharp) * (1.0 + s2 * (0.25 + s2 * (0.015625 + s2 * 0.000434)));
-  let grad = kd * (slope * cos(th) * w * filt * env);
-  return vec4f(grad, (w - mean) * filt * env, filt);
-}
-
-fn styleCWave(q: vec2f, ab: vec2f, k: vec2f, slope: f32, sharp: f32, warp: f32, env: f32, fwd: vec2f, pxSide: f32, pxDepth: f32) -> vec4f {
-  let phase = fract(ab.x * fract(q.x) + ab.y * fract(q.y));
-  return styleCWavePhase(phase, k, slope, sharp, warp, env, fwd, pxSide, pxDepth);
-}
-
 // Analytic value + gradient of the anchor-wrapped 2D value noise (one 4-corner hash instead of 3 finite-diff taps).
 fn styleCNoiseGrad(p: vec2f) -> vec3f {
   let i0 = vec2i(floor(p)) & vec2i(2047);
@@ -789,83 +766,82 @@ fn styleCNoiseGrad(p: vec2f) -> vec3f {
 }
 
 fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
-  // Style C (#1159): 8 multi-scale directional wave components (0.41 m chop to 24 m Bay swells, zero axis/45-deg
-  // directions) blended with 4 integer-rotated analytic noise octaves. Phase warps stay gentle (<= 0.24 cycles so
-  // crests never curl into concentric fingerprint loops) and envelopes modulate smoothly (0.50..1.38) so there are
-  // zero bald puddles, zero lattices, and zero contour ribbons.
+  // Style C (#1159): continuous broadband 8-octave rotated domain-warped noise spectrum (0.24 m micro-chop to
+  // 31 m Bay swells). Using continuous rotated noise octaves instead of a few discrete sine waves eliminates
+  // long parallel stripes, crossing dot grids, and 4:1 ribbons across every camera height (boardwalk, pier,
+  // skyline, and Golden Gate overlook) while keeping gentle surface variation visible under the distant bridge.
+  // Integer rotation matrices preserve exact mod-2048 wrapping across 64-cell anchor hops.
   let toP = p - g.eye;
-  let fwd = normalize(toP.xz + vec2f(0.0001, 0.0));
   let pxSide = max(dist, 1.0) * g.pixel;
   let grazing = clamp(abs(toP.y) / max(dist, 1.0), 0.045, 1.0);
   let pxDepth = pxSide / grazing;
+  // Balanced side/depth footprint filters subpixel grazing aliasing while keeping broad swells alive under the bridge.
+  let pxFilt = mix(pxSide, pxDepth, 0.38);
   let wPos = p.xz + shadeExtra.anchorInfo.xz;
 
-  // Four anchor-continuous analytic noise octaves using integer-rotated coordinates ([[1,1],[1,-1]] -> 45 deg,
-  // [[2,1],[-1,2]] -> +26.6 deg, [[1,-2],[2,1]] -> -63.4 deg, [[2,-1],[1,2]] -> -26.6 deg; preserves mod-2048 wrap
-  // across 64-cell anchor hops while eliminating axis-aligned bilinear pillows). Each filter uses the octave's actual
-  // rotated spatial frequency (sqrt(2)*0.006, sqrt(5)*0.023, sqrt(5)*0.045, sqrt(5)*0.11).
-  let midF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.0085);
-  let fineF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.051);
-  let chopF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.101);
-  let microF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.246);
+  // Individual per-octave footprint filters at each octave's true rotated spatial frequency (applied before thresholding).
+  let fMacro = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.0032);
+  let f0 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.0085);
+  let f1 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.0134);
+  let f2 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.0325);
+  let f3 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.0514);
+  let f4 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.1006);
+  let f5 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.2460);
+  let f6 = 1.0 - smoothstep(0.10, 0.36, pxFilt * 0.4249);
 
   let qMid = p.xz * 0.006 + shadeExtra.patDeep4.xy;
   let qFine = p.xz * 0.023 + shadeExtra.patDeep3.xy;
   let qChop = p.xz * 0.045 + shadeExtra.patDeep3.zw;
   let qMicro = p.xz * 0.11 + shadeExtra.patWater0.xy;
+  let qSpark = p.xz * 0.19 + shadeExtra.patDeep2.zw;
 
-  let nMid = styleCNoiseGrad(vec2f(qMid.x + qMid.y, qMid.x - qMid.y) + vec2f(1.3, 4.7));
-  let nFine = styleCNoiseGrad(vec2f(qFine.x * 2.0 + qFine.y, -qFine.x + qFine.y * 2.0) + vec2f(3.2, 7.8));
-  let nChop = styleCNoiseGrad(vec2f(qChop.x - qChop.y * 2.0, qChop.x * 2.0 + qChop.y) + vec2f(1.9, 5.4));
-  let nMicro = styleCNoiseGrad(vec2f(qMicro.x * 2.0 - qMicro.y, qMicro.x + qMicro.y * 2.0) + vec2f(4.1, 2.3));
+  // Coarser octaves gently domain-warp finer octaves to form short, irregular painterly wave facets with zero grid.
+  let nMacro = styleCNoiseGrad(wPos * 0.0032 + vec2f(g.time * 0.015, -g.time * 0.010));
+  let n0 = styleCNoiseGrad(vec2f(qMid.x + qMid.y, qMid.x - qMid.y) + vec2f(1.3, 4.7) + nMacro.yz * (0.45 * fMacro));
+  let n1 = styleCNoiseGrad(vec2f(qMid.x * 2.0 - qMid.y, qMid.x + qMid.y * 2.0) + vec2f(7.1, 2.9) + n0.yz * (0.42 * f0));
+  let n2 = styleCNoiseGrad(vec2f(qFine.x - qFine.y, qFine.x + qFine.y) + vec2f(3.2, 7.8) + n1.yz * (0.40 * f1));
+  let n3 = styleCNoiseGrad(vec2f(qFine.x * 2.0 + qFine.y, -qFine.x + qFine.y * 2.0) + vec2f(6.4, 1.5) + n2.yz * (0.38 * f2));
+  let n4 = styleCNoiseGrad(vec2f(qChop.x - qChop.y * 2.0, qChop.x * 2.0 + qChop.y) + vec2f(1.9, 5.4) + n3.yz * (0.36 * f3));
+  let n5 = styleCNoiseGrad(vec2f(qMicro.x * 2.0 - qMicro.y, qMicro.x + qMicro.y * 2.0) + vec2f(4.1, 2.3) + n4.yz * (0.34 * f4));
+  let n6 = styleCNoiseGrad(vec2f(qSpark.x + qSpark.y * 2.0, -qSpark.x * 2.0 + qSpark.y) + vec2f(2.7, 6.1) + n5.yz * (0.30 * f5));
 
-  let warpMid = (nMid.x - 0.5) * midF;
-  let warpFine = (nFine.x - 0.5) * fineF;
-  let eMidA = mix(0.52, 1.34, smoothstep(0.20, 0.80, mix(0.5, nMid.x, midF)));
-  let eMidB = mix(0.52, 1.34, smoothstep(0.20, 0.80, mix(0.5, 1.0 - nMid.x, midF)));
-  let eFineA = mix(0.50, 1.38, smoothstep(0.20, 0.80, mix(0.5, nFine.x, fineF)));
-  let eFineB = mix(0.50, 1.38, smoothstep(0.20, 0.80, mix(0.5, 1.0 - nFine.x, fineF)));
+  // Un-rotate each octave's analytic gradient back to world xz, scaled inversely by rotation stretch (1/sqrt(2), 1/sqrt(5)).
+  let gMacro = nMacro.yz * (0.060 * fMacro);
+  let g0 = vec2f(n0.y + n0.z, n0.y - n0.z) * (0.095 * f0);
+  let g1 = vec2f(2.0 * n1.y + n1.z, -n1.y + 2.0 * n1.z) * (0.062 * f1);
+  let g2 = vec2f(n2.y + n2.z, -n2.y + n2.z) * (0.098 * f2);
+  let g3 = vec2f(2.0 * n3.y - n3.z, n3.y + 2.0 * n3.z) * (0.068 * f3);
+  let g4 = vec2f(n4.y + 2.0 * n4.z, -2.0 * n4.y + n4.z) * (0.064 * f4);
+  let g5 = vec2f(2.0 * n5.y + n5.z, -n5.y + 2.0 * n5.z) * (0.048 * f5);
 
-  // 8-wave multi-scale spectrum: macro swell (24 m) + mid-Bay waves (7.45 m, 5.27 m, 3.27 m) + near chop (1.94 m, 1.32 m, 0.89 m, 0.41 m).
-  let k1 = vec2f(0.0036, -0.0021);
-  let w1 = styleCWavePhase(fract(dot(wPos, k1) + g.time * 0.045), k1, 0.048, 0.70, warpMid * 0.20, eMidA, fwd, pxSide, pxDepth);
-  let w2 = styleCWave(qMid, vec2f(1.0, 2.0), vec2f(0.006, 0.012), 0.095, 0.92, warpMid * 0.22, eMidA, fwd, pxSide, pxDepth);
-  let w3 = styleCWave(qMid, vec2f(3.0, -1.0), vec2f(0.018, -0.006), 0.092, 0.96, -warpMid * 0.24, eMidB, fwd, pxSide, pxDepth);
-  let w4 = styleCWave(qMid, vec2f(5.0, 1.0), vec2f(0.030, 0.006), 0.088, 1.02, warpMid * 0.18 + warpFine * 0.16, eMidA * 0.5 + eFineA * 0.5, fwd, pxSide, pxDepth);
-  let w5 = styleCWave(qFine, vec2f(2.0, 1.0), vec2f(0.046, 0.023), 0.090, 1.12, -warpMid * 0.20 + warpFine * 0.20, eFineA, fwd, pxSide, pxDepth);
-  let w6 = styleCWave(p.xz * 0.034 + shadeExtra.patDeep0.xy, vec2f(1.0, 2.0), vec2f(0.034, 0.068), 0.086, 1.18, warpMid * 0.18 - warpFine * 0.22, eFineB, fwd, pxSide, pxDepth);
-  let w7 = styleCWave(p.xz * 0.05 + shadeExtra.patGlint.xy, vec2f(2.0, -1.0), vec2f(0.10, -0.05), 0.080, 1.24, -warpMid * 0.20 + warpFine * 0.22, eFineA * 0.5 + eFineB * 0.5, fwd, pxSide, pxDepth);
-  let w8 = styleCWave(qMicro, vec2f(1.0, -2.0), vec2f(0.11, -0.22), 0.068, 1.32, warpMid * 0.18 - warpFine * 0.22, eFineB, fwd, pxSide, pxDepth);
+  // Calm crests gently toward the far bridge while retaining visible organic surface variation under the bridge and in skyline-day.
+  let farCalm = 1.0 - 0.48 * smoothstep(2800.0, 14000.0, dist);
+  let grad = (gMacro + g0 + g1 + g2 + g3 + g4 + g5) * farCalm;
 
-  // Subtle rotated organic perturbation (un-rotated back to world xz) breaks any residual wave regularity without pillows.
-  let gFine = vec2f(2.0 * nFine.y - nFine.z, nFine.y + 2.0 * nFine.z) * (0.045 * fineF);
-  let gChop = vec2f(nChop.y + 2.0 * nChop.z, -2.0 * nChop.y + nChop.z) * (0.040 * chopF);
-  let orgGrad = gFine + gChop;
+  // Zero-mean crest field: keeps macro swell subtle (preventing row-median jumps) while mid/near octaves carry rich chop.
+  let vMacro = (nMacro.x - 0.5) * fMacro;
+  let v0 = (n0.x - 0.5) * f0;
+  let v1 = (n1.x - 0.5) * f1;
+  let v2 = (n2.x - 0.5) * f2;
+  let v3 = (n3.x - 0.5) * f3;
+  let v4 = (n4.x - 0.5) * f4;
+  let v5 = (n5.x - 0.5) * f5;
+  let crestRaw = vMacro * 0.25 + v0 * 0.74 + v1 * 1.02 + v2 * 1.04 + v3 * 0.90 + v4 * 0.78 + v5 * 0.60;
 
-  // Calm crests gently across the far Bay under the bridge while keeping mid-Bay (120-260 m) richly textured.
-  let farCalm = 1.0 - 0.68 * smoothstep(2000.0, 8500.0, dist);
-  let grad = (w1.xy + w2.xy + w3.xy + w4.xy + w5.xy + w6.xy + w7.xy + w8.xy + orgGrad) * farCalm;
-
-  // Broad wind patches (~118 m, ~20 m, ~10 m) carry organic mid-Bay tone variation without creating horizontal seams.
-  let wind = ((nMid.x - 0.5) * 1.15 * midF + (nFine.x - 0.5) * 0.72 * fineF + (nChop.x - 0.5) * 0.30 * chopF)
-           * (1.0 - 0.55 * smoothstep(2200.0, 9000.0, dist));
-  let crestRaw = wind + w1.z * 0.48 + w2.z * 0.94 + w3.z * 0.96 + w4.z * 0.92 + w5.z * 0.86 + w6.z * 0.80 + w7.z * 0.72 + w8.z * 0.58;
-
-  // Separated crisp glints on sunlit upper wave crests: each rotated noise octave is footprint-filtered individually
-  // before combining and thresholding so mid/far water never shimmers with subpixel noise.
-  let chopSlope = length(w5.xy + w6.xy + w7.xy + w8.xy + orgGrad);
-  let fFine = mix(0.5, nFine.x, fineF);
-  let fChop = mix(0.5, nChop.x, chopF);
-  let fMicro = mix(0.5, nMicro.x, microF);
-  let glintFine = smoothstep(0.54, 0.72, fFine * 0.60 + fChop * 0.40) * fineF;
-  let glintNear = smoothstep(0.52, 0.70, fChop * 0.55 + fMicro * 0.45) * chopF;
-  let crestTip = smoothstep(0.02, 0.42, w4.z * 0.35 + w5.z * 0.50 + w6.z * 0.60 + w7.z * 0.65 + w8.z * 0.55);
-  let sparkRaw = max(glintNear, glintFine * 0.90) * (0.45 + 0.55 * smoothstep(0.04, 0.22, chopSlope)) * (0.30 + 0.70 * crestTip);
+  // Tight, crisp, separated irregular sun glints on sunlit upper ripple crests: driven by high-frequency rotated
+  // octaves (0.24-0.99 m, never wide 2 m blotches) with each octave filtered individually before thresholding.
+  let nearSlope = length(g3 + g4 + g5);
+  let pMidSpark = mix(0.5, n4.x, f4) * 0.55 + mix(0.5, n5.x, f5) * 0.45;
+  let pNearSpark = mix(0.5, n5.x, f5) * 0.50 + mix(0.5, n6.x, f6) * 0.50;
+  let glintMid = smoothstep(0.58, 0.76, pMidSpark) * f4;
+  let glintNear = smoothstep(0.57, 0.75, pNearSpark) * f5;
+  let crestTip = smoothstep(0.06, 0.36, v2 * 0.45 + v3 * 0.65 + v4 * 0.75 + v5 * 0.65);
+  let sparkRaw = max(glintNear, glintMid * 0.85) * (0.35 + 0.65 * smoothstep(0.04, 0.20, nearSlope)) * (0.25 + 0.75 * crestTip);
 
   var out: StyleCWaterSurface;
   out.normal = normalize(baseN + vec3f(-grad.x, 0.0, -grad.y));
-  out.crest = clamp(crestRaw * 0.72 * farCalm, -1.0, 1.0);
-  out.spark = smoothstep(0.14, 0.52, sparkRaw);
+  out.crest = clamp(crestRaw * 0.92 * farCalm, -1.0, 1.0);
+  out.spark = smoothstep(0.18, 0.58, sparkRaw);
   return out;
 }
 `
