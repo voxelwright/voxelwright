@@ -551,14 +551,14 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let dawnExtra = clamp((whiten - 0.5) * 2.0, 0.0, 1.0);
     if (dawnExtra > 0.0) {
       let y0 = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
-      let cyanSky = vec3f(y0 * 1.25) * vec3f(0.18, 0.95, 1.65);
-      lum = mix(lum, cyanSky, 0.90 * dawnExtra * smoothstep(0.02, 0.32, sinLat));
+      let cyanSky = vec3f(y0 * 1.28) * vec3f(0.20, 0.98, 1.62);
+      lum = mix(lum, cyanSky, 0.90 * dawnExtra * smoothstep(0.02, 0.30, sinLat));
     }
     let toSunDawn = pow(0.5 + 0.5 * cos(az), 1.6);
-    let bandExp = mix(6.0, mix(5.0, 2.2, toSunDawn), dawnExtra);
+    let bandExp = mix(6.0, mix(5.0, 2.0, toSunDawn), dawnExtra);
     let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), bandExp);
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
-    let dawnGlow = mix(vec3f(1.14, 1.04, 0.86), vec3f(1.55, 1.20, 0.58), toSunDawn) * (1.05 + 0.22 * toSunDawn);
+    let dawnGlow = mix(vec3f(1.16, 1.02, 0.86), vec3f(1.52, 1.16, 0.62), toSunDawn) * (1.06 + 0.24 * toSunDawn);
     let bandTarget = vec3f(mean) * mix(vec3f(1.0), dawnGlow, dawnExtra);
     lum = mix(lum, bandTarget, clamp(whiten * band, 0.0, 1.0));
   }
