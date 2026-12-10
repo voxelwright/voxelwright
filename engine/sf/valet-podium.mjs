@@ -11,7 +11,7 @@
 // `--assets` is where the baked cars are (<id>.json and its sidecars; `workbench.mjs bake <glb> --id <id> --offline
 // --out-dir <dir>` makes one from HERO_VEHICLES[id].glb). Requires ImageMagick (the check does not).
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from './detail.mjs'
@@ -93,7 +93,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const assets = at >= 0 ? args.splice(at, 2)[1] : DEFAULT_ASSETS_DIR
   const ids = args.length ? args : [...meshFleet]
   for (const id of ids) if (!meshFleet.includes(id)) throw new Error(`${id} is no mesh car of the Valet (valet-models.ts meshFleet); sf/valet-portraits.mjs draws it`)
-  const tmp = join(fileURLToPath(new URL('../../.voxelwright/valet-podium/', import.meta.url)))
-  mkdirSync(tmp, { recursive: true })
+  // A folder of this run's own: two runs at once never remove each other's frames.
+  const scratch = fileURLToPath(new URL('../../.voxelwright/', import.meta.url))
+  mkdirSync(scratch, { recursive: true })
+  const tmp = mkdtempSync(join(scratch, 'valet-podium-'))
   try { for (const id of ids) photograph(id, assets, tmp) } finally { rmSync(tmp, { recursive: true, force: true }) }
 }

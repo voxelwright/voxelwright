@@ -1540,7 +1540,9 @@ async function stageShotWithFallback(st, stageArgs) {
 /** A shot's `paint`, `r,g,b` or `[r, g, b]` in linear 0..1, or null for none; anything else throws. */
 export function parsePaint(raw) {
   if (raw === undefined || raw === null) return null
-  const rgb = (Array.isArray(raw) ? raw : String(raw).split(',')).map(Number)
+  const parts = Array.isArray(raw) ? raw : String(raw).split(',')
+  // An empty or missing channel is no 0: `,,` and [null, null, null] are malformed, not black.
+  const rgb = parts.map((v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN))
   if (rgb.length !== 3 || rgb.some((v) => !Number.isFinite(v) || v < 0 || v > 1)) throw new Error(`--paint must be r,g,b in linear 0..1 (got ${JSON.stringify(raw)})`)
   return rgb
 }
@@ -1617,7 +1619,7 @@ async function cmdShot(opts = {}) {
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
   const renderer = paint ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
   if (paint || renderer === 'hero-mesh') {
-    const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint } : { reset: true } })
+    const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
   }
   const mode = opts.debug ?? flag('debug', 'color')
