@@ -19,20 +19,20 @@
 // `--plainly` serves every file as it is, as a host with no Brotli copies would: the page must work the same.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, REALM_CHROME, has, here, quiet, realmShot, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'runtime')), seconds = Number(arg('seconds', '10')), mbit = Number(arg('mbit', '25'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'runtime')), seconds = Number(arg('seconds', '10')), mbit = Number(arg('mbit', '25'))
 const M = 10
 const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(arg('far', null) ? ['--far', arg('far')] : [])], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : []), ...(arg('far', null) ? ['--far', arg('far')] : [])], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   console.log(built.stdout.trim())
 }

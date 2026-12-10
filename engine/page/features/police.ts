@@ -14,6 +14,7 @@ import {
   isPoliceSeed,
   type CrimeKind,
   type OfficerShotEvent,
+  type OutcomeOrigin,
   type PlayerContext,
   type PoliceSnapshot,
   type StreetPoliceCar,
@@ -36,6 +37,7 @@ export interface PoliceInit {
   hasLos(from: readonly [number, number, number], to: readonly [number, number, number]): boolean
   player(): PlayerContext
   suspended(): boolean
+  recovering?(): boolean
   /** Count of nearby civilian witnesses (non-police pedestrians & traffic drivers) within `radiusCells`. */
   civiliansNear(at: readonly [number, number, number], radiusCells: number): number
   /** Visual & audio feedback when an officer fires a shot. */
@@ -45,7 +47,7 @@ export interface PoliceInit {
   /** Continuous spatialized siren update (null silences). */
   onSiren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
   /** Called when Busted or Wasted hold finishes to release/respawn the player cleanly. */
-  onRelease?(kind: 'busted' | 'wasted'): void
+  onRelease?(kind: 'busted' | 'wasted', from: OutcomeOrigin): void
   /** Route GPS to a world point (metres). */
   routeTo?(xM: number, zM: number, name: string): Promise<boolean>
   notice?(text: string, ms?: number): void
@@ -151,9 +153,9 @@ function handleEvents(): void {
       else if (e.reason === 'respray') o.notice?.('Resprayed — police lost your description!', 3200)
       else if (e.reason === 'fixer') o.notice?.('Fixer cleared your wanted level.', 3000)
     } else if (e.type === 'busted_release') {
-      o.onRelease?.('busted')
+      o.onRelease?.('busted', e.from)
     } else if (e.type === 'wasted_respawn') {
-      o.onRelease?.('wasted')
+      o.onRelease?.('wasted', e.from)
     }
   }
 }
@@ -298,8 +300,8 @@ export const policeFeature: PoliceFeature = {
   },
 
   surrender() {
-    if (!sys) return false
-    const ok = sys.surrender()
+    if (!sys || !o || o.recovering?.()) return false
+    const ok = sys.surrender(o.player())
     handleEvents()
     return ok
   },
@@ -363,6 +365,7 @@ export const policeFeature: PoliceFeature = {
 
   onTick(dt: number, frame: EngineFrame) {
     if (!sys || !o) return
+    if (o.recovering?.()) { o.onSiren?.(null); return }
     const simDt = dt * frame.worldRate
     clockSec += simDt
     if (o.suspended()) {

@@ -478,7 +478,7 @@ export interface Living {
   /** A frame: what the keys ask of the thing ridden, the cue for one near, and where the eye is if it rides. True while it rides (the eye is then not the page's to move). */
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean }): void
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
@@ -2251,10 +2251,10 @@ export function living(o: {
   }
   const popcount8 = (b: number) => { let n = 0; for (let i = 0; i < 8; i++) if (b & (1 << i)) n++; return n }
 
+  const canClipCarved = (thing: Thing) => Boolean(thing.durableDamage || pendingSelfClips.has(thing.id))
   const wear = (thing: Thing, parts: WearPart[], late = false) => {
     if (thing.hero) { wearHero(thing); return }
-    const canClipCarved = Boolean(thing.durableDamage || pendingSelfClips.has(thing.id))
-    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || (isCarved(thing) && !canClipCarved) || !parts.length) { if (!looks.has(thing)) pendingDents.delete(thing); return }
+    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || (isCarved(thing) && !canClipCarved(thing)) || !parts.length) { if (!looks.has(thing)) pendingDents.delete(thing); return }
     const t0 = performance.now(), work0 = lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes
     const wornParts = parts
     // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces
@@ -2931,7 +2931,7 @@ export function living(o: {
         seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined,
       }
       things.push(thing)
-      const hasSkin = Boolean((thing.kept?.length || thing.hero) && o.look)
+      const hasSkin = Boolean(o.look && (thing.hero || (thing.kept?.length && canClipCarved(thing))))
       if (isCarved(thing) && !hasSkin) cut(thing)
       const kept = thing.kept
       if (thing.hero && o.look) {
@@ -3007,13 +3007,13 @@ export function living(o: {
     return [at.at[0] / M, (at.at[1] + thing.size[1]) / M + 1.7, at.at[2] / M]
   }
   let dismountSuppressed = false
-  const mount = (thing: Thing | null, opts?: { suppressDismount?: boolean }) => {
+  const mount: Living['mount'] = (thing, opts) => {
     const suppress = Boolean(opts?.suppressDismount && !thing)
     if (!suppress && riding && riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(riding, 0, 0, 0)
       const at = where(riding)
-      if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
+      if (at && !opts?.keepEyePosition) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
     if (was && was !== thing) {
@@ -4130,7 +4130,8 @@ export function living(o: {
       // A pad's analog axes (triggers and a curved left stick), and by touch the scheme's keys (drive-touch.ts), added to
       // what the keys say. A car by touch never reads the move stick but through its scheme (slide steers by it, across only).
       const gp = o.input.driveAxes ?? null
-      const t = isDrive ? touch.read() : null
+      const blocked = o.input.movementBlocked
+      const t = isDrive && !blocked ? touch.read() : null
       if (isDrive) { const n = touch.note(); if (n !== lastNote) { lastNote = n; dhNote.textContent = n; dhNote.hidden = !n } }
       if (isDrive && t) {
         axes.go = Math.max(-1, Math.min(1, axes.go + t.go + (gp?.go ?? 0)))
@@ -4147,10 +4148,11 @@ export function living(o: {
         axes.rise = driftRise(axes.rise, axes.turn, axes.go, telemetryNow?.kmh ?? 0, tune.driftBias)
         if (race.hold) { axes.go = 0; axes.rise = 1 }
       }
-      const asked = once
+      if (blocked) axes.go = axes.turn = axes.rise = 0
+      const asked = blocked ? undefined : once
       once = undefined
       if (asked === 'leave') { mount(null); return false }
-      const boostAsk = isDrive && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
+      const boostAsk = isDrive && !blocked && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so

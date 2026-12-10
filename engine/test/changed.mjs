@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -173,6 +173,7 @@ export const OUTSIDE_RUNNERS = {
   'water-layers.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU multi-layer water brick check' },
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
+  'source-levels-perf.mjs': { kind: 'tool', reason: 'frame cost of the workbench source view per level (#947); needs the dev-only reduced copies on this machine, skips without them' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
   'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },

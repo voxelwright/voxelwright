@@ -82,6 +82,8 @@ export interface AiTrackEntry {
 export interface AiSfxEntry {
   files: string[]
   duration: number
+  /** Seconds into the clip that repeat while the cue is held (`holdSfx`): only a sustained cue, such as a horn, has them. */
+  loop?: [number, number]
   source?: string
 }
 
@@ -169,6 +171,8 @@ export interface AiAudio {
   hasCue(cue: string): boolean
   /** Returns true if a Google AI SFX cue exists in the manifest AND its buffer is ready (starts lazy decode if not yet decoded). */
   playSfx(cue: string, opts: AiSfxPlay): boolean
+  /** Starts a sustained cue looping on the world bus and returns what lets it go, or null when it has no loaded loop. */
+  holdSfx(cue: string, opts: { gain: number; force: number }): (() => void) | null
   /** Updates a `SET.*` parameter. Returns true when `ai` owns that bed and `dsp.ts` should receive 0 for it. */
   set(which: number, value: number): boolean
   /** The racing mix's low-pass (Hz) for a lower tier: the radio's music bus, or the city's ambience beds (rain, wind, fire, surf, robotaxi hum). 20000 is open. The player's beds and every one-shot are left alone. */
@@ -503,7 +507,12 @@ export function createAiAudio(
   // playing music, radio, or weather/vehicle beds above the stream cap can never squeeze or thrash SFX.
   const sfxFiles = new Set<string>()
   const sfxInUseUntil = new WeakMap<AudioBuffer, number>()
-  const isSfxBufferInUse = (buf: AudioBuffer): boolean => (sfxInUseUntil.get(buf) ?? 0) > performance.now()
+  /** Recordings being held (`holdSfx`), each by what lets it go. A one-shot of the same clip has its own deadline. */
+  const holds = new Map<() => void, AudioBuffer>()
+  const isSfxBufferInUse = (buf: AudioBuffer): boolean => {
+    for (const held of holds.values()) if (held === buf) return true
+    return (sfxInUseUntil.get(buf) ?? 0) > performance.now()
+  }
   const cacheCapBytes = opts.cacheCapBytes ?? BUDGET.audioCacheBytes
   const sfxCacheCapBytes = opts.sfxCacheCapBytes ?? Math.min(32 << 20, Math.max(4 << 20, Math.floor(cacheCapBytes / 4)))
   const cache = createAudioBufferCache<AudioBuffer>(cacheCapBytes, isBufferInUse)
@@ -634,6 +643,7 @@ export function createAiAudio(
     'radio_whoosh',
     'world_car_door',
     'world_car_start',
+    'world_car_horn',
     'world_ev_door',
     'world_ev_start',
     'world_ev_boost',
@@ -1464,6 +1474,38 @@ export function createAiAudio(
     return true
   }
 
+  const holdSfx = (cue: string, o: { gain: number; force: number }): (() => void) | null => {
+    if (mode !== 'ai' || context.state !== 'running') return null
+    const entry = resolveSfxEntry(cue)?.entry
+    if (!entry?.loop) return null
+    const file = entry.files[0]
+    const buf = touchBuffer(file)
+    if (!buf) { void loadBuffer(file); return null }
+    const src = context.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    src.loopStart = entry.loop[0]
+    src.loopEnd = entry.loop[1]
+    const gain = context.createGain()
+    const level = clamp(o.gain * Math.pow(clamp(o.force, 0.02, 1), 1.15) * 0.95, 0, 1.35)
+    gain.gain.value = level
+    src.connect(gain)
+    gain.connect(worldInput)
+    src.start()
+    if (level > 0.35) duckMusic(level)
+    sfxPlayed++
+    const release = () => {
+      if (!holds.delete(release)) return
+      const now = context.currentTime
+      gain.gain.setValueAtTime(level, now)
+      gain.gain.linearRampToValueAtTime(0.0001, now + 0.05)
+      src.stop(now + 0.06)
+      sfxInUseUntil.set(buf, performance.now() + 1500)
+    }
+    holds.set(release, buf)
+    return release
+  }
+
   const warmupQueue: string[] = []
   const warmupQueued = new Set<string>()
   let warmupDraining = false
@@ -1516,6 +1558,7 @@ export function createAiAudio(
       if (v === mode) return
       mode = v
       if (v === 'synth') {
+        for (const release of [...holds.keys()]) release()
         hushMusic(0.15)
         refreshBeds()
       } else if (manifestLoaded) {
@@ -1578,6 +1621,7 @@ export function createAiAudio(
     updateTrack,
     hushMusic,
     playSfx,
+    holdSfx,
     set,
     warmup,
     engineCar(name) {

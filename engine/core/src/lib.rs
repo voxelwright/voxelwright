@@ -999,6 +999,16 @@ pub extern "C" fn bay_cooked() -> *const u8 {
 /// the same packs.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_load() -> i32 {
+    load_bay(true)
+}
+
+/// Takes a pack for a possible relocation without changing the active edit-pruning focus.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_load_staged() -> i32 {
+    load_bay(false)
+}
+
+fn load_bay(update_focus: bool) -> i32 {
     let held = bay::load();
     // Invalidate `make_finer`'s cached parent sector so it never serves pre-load cells.
     // What sleeps over a fine pack that has come stands on the ground as it now is (sleep.rs `ground_came`, #370).
@@ -1006,13 +1016,13 @@ pub extern "C" fn bay_load() -> i32 {
     INSTANCE.with_borrow_mut(|i| {
         i.finer_of = None;
         if let Some((lo, hi, gstep)) = bay::came() {
-            if gstep <= 10 {
+            if update_focus && gstep <= 10 {
                 i.last_focus_xz = Some([lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])]);
             }
             if let Some(b) = i.bodies.as_mut() {
                 b.ground_came(lo, hi, Some(gstep));
             }
-            if gstep <= 10 {
+            if update_focus && gstep <= 10 {
                 prune_phone_ground_edits(i);
             }
         }
@@ -6547,6 +6557,49 @@ mod tests {
             assert!(pruned >= 100, "explicit world_set_focus move should prune now-distant edits (got {pruned})");
         });
 
+        world_forget();
+        INSTANCE.with_borrow_mut(|i| {
+            i.budget = None;
+            i.keep_limit = None;
+        });
+    }
+
+    #[test]
+    fn staged_bay_load_keeps_player_edits_until_focus_moves() {
+        world_forget();
+        bay_begin();
+        world_budget(2, 16, 48, 1200);
+        world_set_focus(200, 200);
+        for k in 0..400 {
+            let x = 200 + (k % 20) * 64 - 640;
+            let z = 200 + (k / 20) * 64 - 640;
+            let words = [1, 1, x, x + 4, 240, z, 8];
+            let ptr = edits_room(words.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len());
+            }
+            world_edit(-1);
+        }
+        let header = [0x3159_4142i32, 0, 0, 2500, 2500, 2, 3200, 200, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut pack = Vec::new();
+        pack.extend(header.into_iter().flat_map(i32::to_le_bytes));
+        pack.extend([100i16; 4].into_iter().flat_map(i16::to_le_bytes));
+        let ptr = bay_room(pack.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(pack.as_ptr(), ptr, pack.len());
+        }
+        assert_eq!(bay_load_staged(), 1);
+        let intact = || {
+            INSTANCE.with_borrow(|i| {
+                i.bodies.as_ref().unwrap().ground.edits.iter()
+                    .filter(|e| matches!(e, Edit::Runs(r) if !r.is_empty())).count()
+            })
+        };
+        assert_eq!(INSTANCE.with_borrow(|i| i.last_focus_xz), Some([200, 200]));
+        assert_eq!(intact(), 400, "staging must preserve nearby collision edits");
+        world_set_focus(3200, 200);
+        assert!(intact() < 400, "a committed move can prune distant edits");
+        bay::clear();
         world_forget();
         INSTANCE.with_borrow_mut(|i| {
             i.budget = None;
