@@ -39,6 +39,7 @@ import {
   keepExteriorPanelShell,
   stripAllGlass,
   stripPanelFromSkin,
+  stripPanelsFromSkin,
   clusterCentroids,
   glassPaneSteps,
   stripWindowGlass,
@@ -3736,14 +3737,19 @@ export function living(o: {
           const detachedPartsMask = detachedPanelsPartMask(detachedBits)
           heroPartMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.GLASS_FIXED) & ~detachedPartsMask) >>> 0
           if (!orig.hero) {
+            const boxes: [number, number, number, number, number, number][] = []
             for (let p = 0; p < 6; p++) {
               if ((detachedBits & (1 << p)) === 0) continue
               const rawBox = panelCoarseBox(orig.coarseSize, orig.front, p)
-              const shiftedBox: [number, number, number, number, number, number] = [
+              boxes.push([
                 rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
                 rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
-              ]
-              const stripped = stripPanelFromSkin(curKinds, orig.size, orig.per, curSurface, shiftedBox, 0)
+              ])
+            }
+            if (boxes.length > 0) {
+              // One outside-air flood for every panel, none when this is the car's own skin (#958).
+              const air = curKinds === orig.kinds ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+              const stripped = stripPanelsFromSkin(curKinds, orig.size, orig.per, curSurface, boxes, 0, air)
               curKinds = stripped.kinds
               curSurface = stripped.surface
             }

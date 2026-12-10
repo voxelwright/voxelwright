@@ -393,6 +393,8 @@ function isPaintedOrTrim(k: number): boolean {
  * Strips an exterior vehicle body panel (hood, door, trunk lid, bumper) inside `coarseBox` (scaled by `per`),
  * preserving deep interior mechanical cells (at least 2 solid cells inward from exterior air) and non-panel
  * structural core. `minPaintGuard` (default `2`) guards against stripping raw exposed chassis once paint is gone.
+ * `precomputedOutside`: the outside air of `kinds` exactly, when the caller has it (else it is flooded here). `removed`:
+ * the index of each cell taken is pushed onto it.
  */
 export function stripPanelFromSkin(
   kinds: Uint16Array,
@@ -402,6 +404,7 @@ export function stripPanelFromSkin(
   coarseBox: CoarseBox,
   minPaintGuard = 2,
   precomputedOutside?: Uint8Array,
+  removed?: number[],
 ): StripSkinResult {
   const [w, h, d] = size
   const total = w * h * d
@@ -435,7 +438,7 @@ export function stripPanelFromSkin(
   // layer 1 = directly touching outside air / box edge (0 cells inward)
   // layer 2 = directly behind layer 1 (1 cell inward)
   // layer 0 = deep interior mechanical / chassis core (>= 2 cells inward from exterior -> preserved)
-  const outside = precomputedOutside && precomputedOutside.length >= total ? precomputedOutside : outsideAir(kinds, size)
+  const outside = precomputedOutside && precomputedOutside.length >= total ? precomputedOutside : (shellWork.air++, outsideAir(kinds, size))
   const shellDepth = new Uint8Array(total)
   const strideY = w * d
 
@@ -540,6 +543,7 @@ export function stripPanelFromSkin(
         if (shellDepth[i] !== 1 || !isExteriorPanelMaterial(k)) continue
         outKinds[i] = 0
         carvedMask[i] = 1
+        removed?.push(i)
         removedCount++
       }
     }
@@ -565,6 +569,7 @@ export function stripPanelFromSkin(
         if (!backedPanel) continue
         outKinds[i] = 0
         carvedMask[i] = 1
+        removed?.push(i)
         removedCount++
       }
     }
@@ -614,6 +619,7 @@ export function stripPanelFromSkin(
         if (!backedPanel) continue
         outKinds[i] = 0
         carvedMask[i] = 1
+        removed?.push(i)
         removedCount++
       }
     }
@@ -623,7 +629,8 @@ export function stripPanelFromSkin(
     surface === undefined
       ? undefined
       : removedCount > 0
-        ? filterCarvedSurface(surface, size, carvedMask)
+        // Every cell taken lies in the box, so corners far from it are kept without looking (#958).
+        ? filterCarvedSurface(surface, size, carvedMask, { low: [x0, y0, z0], size: [x1 - x0, y1 - y0, z1 - z0] })
         : surface.slice()
 
   return {
@@ -631,6 +638,81 @@ export function stripPanelFromSkin(
     ...(outSurface !== undefined ? { surface: outSurface } : {}),
     removedCount,
   }
+}
+
+/** The queue `growOutsideAir` floods with, kept between calls: a car's skin is ~700K cells. */
+let growQueue = new Uint32Array(0)
+
+/**
+ * Grows `outside`, the outside air (car-sculpt.ts `outsideAir`) of a skin before the cells `cleared` were emptied, in
+ * place into the outside air of `kinds`, that skin after (#958). Air only grows when cells are only taken, and air that
+ * is new reaches the outside through a cleared cell on the grid's edge or beside old outside air, so the flood starts
+ * there and walks only air that is new: the same mask as a whole flood, for the cost of what opened. Returns the count
+ * of cells that became outside air.
+ */
+export function growOutsideAir(kinds: ArrayLike<number>, size: SkinVec3, outside: Uint8Array, cleared: ArrayLike<number>): number {
+  const [w, h, d] = size, total = w * h * d, strideY = w * d
+  if (cleared.length === 0 || total <= 0) return 0
+  if (growQueue.length < total) growQueue = new Uint32Array(total)
+  const q = growQueue
+  let head = 0, tail = 0
+  for (let c = 0; c < cleared.length; c++) {
+    const i = cleared[c]
+    if (i < 0 || i >= total || kinds[i] || outside[i]) continue
+    const x = i % w, rem = (i - x) / w, z = rem % d, y = (rem - z) / d
+    if (
+      x === 0 || x === w - 1 || y === 0 || y === h - 1 || z === 0 || z === d - 1 ||
+      outside[i - 1] || outside[i + 1] || outside[i - w] || outside[i + w] || outside[i - strideY] || outside[i + strideY]
+    ) {
+      outside[i] = 1
+      q[tail++] = i
+    }
+  }
+  while (head < tail) {
+    const i = q[head++]
+    const x = i % w, rem = (i - x) / w, z = rem % d, y = (rem - z) / d
+    let j: number
+    if (x > 0 && !kinds[j = i - 1] && !outside[j]) { outside[j] = 1; q[tail++] = j }
+    if (x + 1 < w && !kinds[j = i + 1] && !outside[j]) { outside[j] = 1; q[tail++] = j }
+    if (z > 0 && !kinds[j = i - w] && !outside[j]) { outside[j] = 1; q[tail++] = j }
+    if (z + 1 < d && !kinds[j = i + w] && !outside[j]) { outside[j] = 1; q[tail++] = j }
+    if (y > 0 && !kinds[j = i - strideY] && !outside[j]) { outside[j] = 1; q[tail++] = j }
+    if (y + 1 < h && !kinds[j = i + strideY] && !outside[j]) { outside[j] = 1; q[tail++] = j }
+  }
+  return tail
+}
+
+/**
+ * `stripPanelFromSkin` for several boxes in turn, each reading the skin the one before left (a burned hulk's detached
+ * panels, living.ts). The outside air is flooded at most once, or not at all when `outside` (that of `kinds`, exactly)
+ * is handed in, and then grown after each strip (`growOutsideAir`): a whole flood a panel was 22-28 ms of one crash's
+ * task on knz-omarchy (#958). `outside` is never written; the air of the result is returned as `outside`.
+ */
+export function stripPanelsFromSkin(
+  kinds: Uint16Array,
+  size: SkinVec3,
+  per: number,
+  surface: Uint32Array | undefined,
+  boxes: readonly CoarseBox[],
+  minPaintGuard = 2,
+  outside?: Uint8Array,
+): StripSkinResult & { outside: Uint8Array } {
+  const total = size[0] * size[1] * size[2]
+  const air = outside && outside.length === total ? outside.slice() : (shellWork.air++, outsideAir(kinds, size))
+  if (boxes.length === 0) return { kinds: kinds.slice(), ...(surface !== undefined ? { surface: surface.slice() } : {}), removedCount: 0, outside: air }
+  let curKinds = kinds, curSurface = surface
+  let removedCount = 0
+  const removed: number[] = []
+  for (const box of boxes) {
+    removed.length = 0
+    const r = stripPanelFromSkin(curKinds, size, per, curSurface, box, minPaintGuard, air, removed)
+    curKinds = r.kinds
+    curSurface = r.surface
+    removedCount += r.removedCount
+    if (r.removedCount > 0) growOutsideAir(curKinds, size, air, removed)
+  }
+  // Each strip hands back fresh arrays, so these are the last one's and nobody else holds them.
+  return { kinds: curKinds as Uint16Array<ArrayBuffer>, ...(curSurface !== undefined ? { surface: curSurface as Uint32Array<ArrayBuffer> } : {}), removedCount, outside: air }
 }
 
 /**
@@ -1032,7 +1114,7 @@ export function stripAllGlass(
 /** Depth fields kept per skin (#704): a car's ejected panels all read its original skin's, which no one writes in place. */
 const shellDepths = new WeakMap<Uint16Array, Map<string, { outside: Uint8Array; depth: Uint8Array }>>()
 
-/** Outside-air floods `shellDepth` made itself because it was not handed the skin's (#958): the checks read it. */
+/** Outside-air floods `shellDepth` and the panel strips made themselves because they were not handed the skin's (#958): the checks read it. */
 export const shellWork = { air: 0 }
 
 /**
