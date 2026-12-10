@@ -35,6 +35,9 @@ const dist = resolve(here, arg('dist', 'dist-sf'))
 const box = arg('box', null)?.split(',').map(Number) ?? null
 const every = Number(arg('every', '24'))
 const listN = Number(arg('list', '20'))
+if (!Number.isInteger(every) || every < 1) throw Error(`--every takes a whole number of 1 or more, not ${arg('every')}`)
+if (!Number.isInteger(listN) || listN < 0) throw Error(`--list takes a whole number of 0 or more, not ${arg('list')}`)
+if (box && (box.length !== 4 || box.some((v) => !Number.isFinite(v)) || box[2] <= box[0] || box[3] <= box[1])) throw Error('--box takes x0,z0,x1,z1 in cells, x1 > x0 and z1 > z0')
 const strict = process.argv.includes('--strict')
 const BOUND = { mounds: 0 }
 const HIGH = 3 // cells: 30 cm
@@ -55,6 +58,7 @@ const all = Object.keys(level0.tiles).sort()
 const keys = box
   ? all.filter((k) => { const [i, j] = k.split('_').map(Number); return (i + 1) * size > box[0] && i * size < box[2] && (j + 1) * size > box[1] && j * size < box[3] })
   : all.filter((_, n) => n % every === 0)
+if (!keys.length) throw Error('no level-0 tiles in this sample: nothing would be read')
 
 const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports
 if (!api.bay_street_probe) throw Error('page/core.wasm has no bay_street_probe: npm run core')
@@ -108,7 +112,8 @@ for (const key of keys) {
   const [x0, z0] = [ti * size, tj * size]
   for (let b = 0; b < W; b++) for (let a = 0; a < W; a++) {
     const k = b * W + a
-    const p = new Int32Array(api.memory.buffer, api.bay_street_probe(x0 + a * S, z0 + b * S), 8)
+    const at = api.bay_street_probe(x0 + a * S, z0 + b * S) // before the view: the call may grow memory
+    const p = new Int32Array(api.memory.buffer, at, 8)
     const s = p[1] & 7
     g[k] = p[2]; raw[k] = p[0]; sort[k] = s; stem[k] = p[6]
     street[k] = p[0] >= 0 && (s === ROAD || s === PAVEMENT) && !(p[1] & 16) && p[3] !== 1 && PAVED.has(p[7] & 15) ? 1 : 0
@@ -159,7 +164,7 @@ for (const key of keys) {
       const h = g[c] - (c0 + cx * a + cy * b)
       if (h >= HIGH) { above++; if (sort[c] === ROAD) roads++ }
       if (h > top) { top = h; at = c }
-      if (raw[c] & STEPS) onSteps = true
+      if ((raw[c] & 7) === PAVEMENT && raw[c] & STEPS) onSteps = true // on a road the bit is rail
       if (stem[c]) tree = true
     }
     const area = above * (S / 10) ** 2

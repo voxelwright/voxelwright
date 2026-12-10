@@ -9583,7 +9583,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
             What::In(_, _, roof, ..) => (1, *roof, 0),
             What::By(_, _, roof, _) => (2, *roof, 0),
             What::Crown { top, trunk, .. } => (3, *top, trunk.is_some() as i32),
-            What::Palm(_) => (4, c.g, 1),
+            What::Palm(palm) => (4, palm.top, (palm.trunk_hi >= palm.trunk_lo) as i32),
             What::Mass(roof, ..) => (5, *roof, 0),
         };
         let stem = if p.stems.is_empty() {
