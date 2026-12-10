@@ -253,10 +253,15 @@ try {
         depthStencilAttachment: { view:depthView,depthClearValue:1,depthLoadOp:clear?'clear':'load',depthStoreOp:'store' },
       })
       let pass = scenePass('clear',true)
-      frame.recordOpaque(pass); pass.end()
-      encoder.copyTextureToTexture({ texture: colour },{ texture: opaque },size)
-      pass = scenePass('load',false)
-      frame.recordGlass(pass); pass.end()
+      frame.recordOpaque(pass)
+      if (options.blendedGlass) {
+        frame.recordGlassBlended(pass); pass.end()
+      } else {
+        pass.end()
+        encoder.copyTextureToTexture({ texture: colour },{ texture: opaque },size)
+        pass = scenePass('load',false)
+        frame.recordGlass(pass); pass.end()
+      }
       let auxPass = encoder.beginRenderPass({ colorAttachments:[colorAttachment(aux,'clear',auxBg)] })
       auxPass.end()
       auxPass = encoder.beginRenderPass({
@@ -413,7 +418,7 @@ try {
       [1,0,0], [-1,0,0], [0,1,0], [0,-1,0], [0,0,1], [0,0,-1],
     ].every((exp, face) => vector(cubeFaceDirCpu(face, 0.5, 0.5), exp, 1e-5))
     expect('envProbeTex cubemap orientation, mip prefilter & colored hero-mesh reflection',
-      dirsOk && ENV_PROBE_CUBEMAP_BYTES === 261888 && ENV_PROBE_VRAM_BYTES === 327168 &&
+      dirsOk && ENV_PROBE_CUBEMAP_BYTES === 261888 && ENV_PROBE_VRAM_BYTES === 261888 &&
       withProbe.probe[0].env[0] > noProbe.probe[0].env[0] + 0.12 &&
       withProbe.probe[0].env[2] > noProbe.probe[0].env[2] + 0.12 &&
       withProbe.probe[0].env[0] > withProbe.probe[0].env[1] * 2.5 &&
@@ -721,6 +726,14 @@ try {
         && smokedPane.probe[0].transmission.rgb.every(v=>v===0)
         && guardThrows({}) && !guardThrows({ opaqueGlass:true }),
       paneEvidence)
+    // Hardware-blended zero-copy street glass inside one render pass (#1155): transmits bright behind-pane colour
+    // without an opaqueScene copy and preserves velocity behind the pane (writeMask: 0).
+    const blendedPane = await draw([pose(repaired)], paneAt, { debug: 'beauty', blendedGlass: true })
+    expect('recordGlassBlended composites transparent hero glass in one pass with zero scene copy and preserves velocity',
+      paneLuma(blendedPane.col[0]) > paneLuma(smokedPane.col[0]) * 1.8
+        && Math.abs(paneLuma(blendedPane.col[0]) - paneLuma(seeThrough.col[0])) < 0.12
+        && vector(blendedPane.vel[0], seeThrough.vel[0], 1e-4),
+      { blended: blendedPane.col[0], seeThrough: seeThrough.col[0], smoked: smokedPane.col[0], vel: blendedPane.vel[0] })
     // A second deposit goes into the field's one texture, and only its rows (#942): the new place chars, the first stays charred.
     repaired.heat.deposit([21.5,6.5,3.5],2,4)
     r = await draw([pose(repaired)],[door,beside])

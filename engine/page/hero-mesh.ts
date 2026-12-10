@@ -1810,6 +1810,7 @@ override CAP: bool = false;
 override SCENE_LIGHTING: bool = false;
 override PANE_SIDE: u32 = 0u;
 override DETAIL_ATLAS: bool = false;
+override GLASS_BLEND: bool = false;
 const CUT_CORE = ${HERO_CUT_CORE}u;
 const PI = 3.14159265;
 
@@ -3313,13 +3314,15 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     if (m.optics == 1.0) {
       let reflected = clamp(lens*knobs.glass0.z,0,1);
       opacity = clamp(select(reflected,knobs.glass0.y,knobs.glass0.y>=0),0,1);
-      let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
-      let behind = textureLoad(opaqueScene,pixel,0).rgb;
-      let neutral = vec3f(dot(behind,vec3f(.2126,.7152,.0722)));
-      // The opaque capture can contain a directly aligned tree or sign.
-      // Smoke the transmitted background chroma along with its brightness.
-      let transmitted = mix(behind,neutral,select(0.0,.58,front)*clamp(knobs.glass0.x,0,1));
-      trans = transmitted * (1.0-opacity) * m.dispersion * knobs.glass0.w;
+      if (!GLASS_BLEND) {
+        let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
+        let behind = textureLoad(opaqueScene,pixel,0).rgb;
+        let neutral = vec3f(dot(behind,vec3f(.2126,.7152,.0722)));
+        // The opaque capture can contain a directly aligned tree or sign.
+        // Smoke the transmitted background chroma along with its brightness.
+        let transmitted = mix(behind,neutral,select(0.0,.58,front)*clamp(knobs.glass0.x,0,1));
+        trans = transmitted * (1.0-opacity) * m.dispersion * knobs.glass0.w;
+      }
       // Front glass reflects crisp city cubemap or broad studio softboxes; inside face reflects cabin.
       let glassSky = select(vec3f(dot(amb,vec3f(.2126,.7152,.0722)))*.08,skyCoat,front);
       let sunGlint = sunIrrad*nl*specular(m.rough,nv,nl,nh)*schlick(f0,vh)*knobs.glass0.z;
@@ -3345,6 +3348,14 @@ fn display(in: SurfaceVertex,m: Material,front: bool) -> vec4f {
     default: {
       let terms = shade(in,m,front);
       if (m.optics == 1.0) {
+        if (GLASS_BLEND) {
+          // Hardware premultiplied-alpha blend inside overlay-tbdr for street play (#1155):
+          // out = terms.hdr * 1.0 + dst * (1.0 - alpha) = terms.hdr + dst * transmit.
+          // Intentional TBDR tradeoff: scalar luminance transmittance avoids 2 full-screen opaqueScene copies
+          // and 2 extra render passes; Studio Podium, reflections, and probes keep per-channel recordGlass.
+          let transmit = clamp((1.0 - terms.opacity) * dot(m.dispersion, vec3f(.2126, .7152, .0722)) * knobs.glass0.w, 0.0, 1.0);
+          return vec4f(terms.hdr, 1.0 - transmit);
+        }
         let pixel = clamp(vec2i(in.position.xy),vec2i(0),vec2i(textureDimensions(opaqueScene))-1);
         let behind = textureLoad(opaqueScene,pixel,0).a;
         let coverage = max(.06,terms.opacity);
@@ -4229,6 +4240,8 @@ export interface HeroFrame {
   recordOpaque(pass: GPURenderPassEncoder): void
   /** Supply the latest behind-pane copy for layered coloured transmission. */
   recordGlass(pass: GPURenderPassEncoder, sceneCopy?: GPUTextureView, skins?: ReadonlySet<HeroSkin>, side?: 0 | 1 | 2): void
+  /** Hardware-blended zero-copy glass pass recorded directly inside `overlay-tbdr` (#1155). */
+  recordGlassBlended(pass: GPURenderPassEncoder, skins?: ReadonlySet<HeroSkin>): void
   /** Attach surfaceAux with load/store and the final depth attachment as read-only. */
   recordAux(pass: GPURenderPassEncoder): void
   /** Attach a scratch rgba16float colour target, with no depth attachment. */
@@ -4712,12 +4725,23 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     merged = false,
     solid = false,
     cullMode: GPUCullMode = 'none',
+    glassBlend = false,
   ): { key: string; desc: GPURenderPipelineDescriptor } {
     const useSolid = solid && kind !== 'probe' && !cap
+    const useGlassBlend = glassBlend && (kind === 'colour' || kind === 'colourVel') && !cap
     const effSide = useSolid ? 0 : side
-    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${effSide}/${detailAtlas}${merged ? '/merged' : ''}${useSolid ? `/solid/${cullMode}` : ''}`
-    const targets: GPUColorTargetState[] = [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
-    if (kind === 'colourVel') targets.push({ format: VELOCITY_FORMAT })
+    const key = `${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${effSide}/${detailAtlas}${merged ? '/merged' : ''}${useSolid ? `/solid/${cullMode}` : ''}${useGlassBlend ? '/gblend' : ''}`
+    const targets: GPUColorTargetState[] = useGlassBlend
+      ? [{
+          format,
+          writeMask: GPUColorWrite.ALL,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
+        }]
+      : [{ format, writeMask: kind === 'probe' ? 0 : GPUColorWrite.ALL }]
+    if (kind === 'colourVel') targets.push(useGlassBlend ? { format: VELOCITY_FORMAT, writeMask: 0 } : { format: VELOCITY_FORMAT })
     const entryPoint = useSolid
       ? (kind === 'colourVel' ? 'colourVelSolid' : kind === 'aux' ? 'auxSolid' : 'colourSolid')
       : kind
@@ -4727,6 +4751,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       ...(useSolid ? {} : { PANE_SIDE: side }),
       ...(kind !== 'aux' ? { SCENE_LIGHTING: Number(sceneLighting) } : {}),
       ...(kind === 'colour' || kind === 'colourVel' ? { DEBUG: heroDebugMode(debug) } : {}),
+      ...(useGlassBlend ? { GLASS_BLEND: 1 } : {}),
     }
     return {
       key,
@@ -4737,7 +4762,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         fragment: { module, entryPoint, targets, constants: fragConstants },
         primitive: { topology: 'triangle-list', frontFace: mirrored ? 'cw' : 'ccw', cullMode: useSolid ? cullMode : 'none' },
         depthStencil: kind === 'probe' ? undefined : {
-          format: DEPTH, depthWriteEnabled: kind !== 'aux', depthCompare: kind === 'aux' ? 'equal' : 'less',
+          format: DEPTH, depthWriteEnabled: kind !== 'aux' && !useGlassBlend, depthCompare: kind === 'aux' ? 'equal' : 'less',
         },
       },
     }
@@ -4753,8 +4778,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     detailAtlas: boolean,
     solid = false,
     cullMode: GPUCullMode = 'none',
+    glassBlend = false,
   ) {
-    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, debug, sceneLighting, side, detailAtlas, false, solid, cullMode)
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, debug, sceneLighting, side, detailAtlas, false, solid, cullMode, glassBlend)
     let pipeline = pipes.get(key)
     if (pipeline) return pipeline
     pipeline = device.createRenderPipeline(desc)
@@ -4790,10 +4816,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       else resolve()
     })
   })
-  type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?, boolean?, GPUCullMode?]
-  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged, solid, cullMode]: Variant) => {
+  type Variant = readonly [PassKind, GPUTextureFormat, boolean, boolean, number, boolean, boolean?, boolean?, GPUCullMode?, boolean?]
+  const compileVariant = async ([kind, format, mirrored, cap, side, detailAtlas, merged, solid, cullMode, glassBlend]: Variant) => {
     if (dead) return
-    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged, solid, cullMode)
+    const { key, desc } = pipeDescriptor(kind, format, mirrored, cap, 'beauty', true, side, detailAtlas, merged, solid, cullMode, glassBlend)
     if (pipes.has(key)) return
     try {
       const compiled = await device.createRenderPipelineAsync(desc)
@@ -4808,6 +4834,11 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colourVel', warmFormat, false, false, 0, false, false, true, 'back'],
         ['colourVel', warmFormat, false, false, 0, false, false, true, 'none'],
         ['colourVel', warmFormat, false, false, 0, false, false, true, 'front'],
+        // Hardware-blended zero-copy street glass inside overlay-tbdr (#1155).
+        ['colourVel', warmFormat, false, false, 0, false, false, true, 'front', true],
+        ['colourVel', warmFormat, false, false, 0, false, false, true, 'back', true],
+        ['colour', warmFormat, false, false, 0, false, false, true, 'front', true],
+        ['colour', warmFormat, false, false, 0, false, false, true, 'back', true],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'none'],
         ['colour', warmFormat, false, false, 0, false, false, true, 'back'],
@@ -4823,6 +4854,17 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     : []
   const secondaryVariants: readonly Variant[] = warmFormat
     ? [
+        // Carved and detail-atlas hardware-blended street glass variants (#1155).
+        ['colourVel', warmFormat, false, false, 1, false, false, false, 'none', true],
+        ['colourVel', warmFormat, false, false, 2, false, false, false, 'none', true],
+        ['colour', warmFormat, false, false, 1, false, false, false, 'none', true],
+        ['colour', warmFormat, false, false, 2, false, false, false, 'none', true],
+        ['colourVel', warmFormat, false, false, 0, true, false, true, 'front', true],
+        ['colourVel', warmFormat, false, false, 0, true, false, true, 'back', true],
+        ['colour', warmFormat, false, false, 0, true, false, true, 'front', true],
+        ['colour', warmFormat, false, false, 0, true, false, true, 'back', true],
+        ['colourVel', warmFormat, false, false, 1, true, false, false, 'none', true],
+        ['colourVel', warmFormat, false, false, 2, true, false, false, 'none', true],
         ['colourVel', warmFormat, false, false, 0, true, true, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'],
         ['colour', warmFormat, false, false, 0, true, true, true, 'back'],
@@ -5463,6 +5505,56 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             throw new Error('Hero glass requires a distinct behind-pane colour copy')
           }
           record(pass,beauty,true,sceneCopy,only,side)
+        },
+        recordGlassBlended(pass, only) {
+          requireFrame()
+          if (!draws.length) return
+          const format = target.format
+          const sceneLight = !!view.lighting, detailOn = !!view.detailAtlas
+          let boundPipe: GPURenderPipeline | null = null
+          let viewBound = false
+          const bindPipe = (p: GPURenderPipeline) => {
+            if (boundPipe !== p) {
+              pass.setPipeline(p)
+              boundPipe = p
+              if (!viewBound) { pass.setBindGroup(0, viewGroup); viewBound = true }
+            }
+          }
+          let solidFrontPipe: GPURenderPipeline | null = null
+          let solidBackPipe: GPURenderPipeline | null = null
+          let carvedSide1Pipe: GPURenderPipeline | null = null
+          let carvedSide2Pipe: GPURenderPipeline | null = null
+          const getSolidFront = () => solidFrontPipe ??= pipe(beauty, format, mirrored, false, debug, sceneLight, 0, detailOn, true, 'front', true)
+          const getSolidBack = () => solidBackPipe ??= pipe(beauty, format, mirrored, false, debug, sceneLight, 0, detailOn, true, 'back', true)
+          const getCarved1 = () => carvedSide1Pipe ??= pipe(beauty, format, mirrored, false, debug, sceneLight, 1, detailOn, false, 'none', true)
+          const getCarved2 = () => carvedSide2Pipe ??= pipe(beauty, format, mirrored, false, debug, sceneLight, 2, detailOn, false, 'none', true)
+          // Draws panes in `prepare()`'s instance order (back-to-front as sorted by `frame-overlays.ts`):
+          // each car draws back-facing panes (side 1) then front-facing panes (side 2) with zero scene copies (#1155).
+          for (const draw of draws) {
+            if (only && !only.has(draw.skin)) continue
+            if (draw.opaqueGlass) continue
+            let groupBound = false
+            for (let side = 1; side <= 2; side++) {
+              const targetPipe = draw.carved
+                ? (side === 1 ? getCarved1() : getCarved2())
+                : (side === 1 ? getSolidFront() : getSolidBack())
+              for (const [k, range] of draw.asset.draws.entries()) {
+                if (range.layer !== 1) continue
+                bindPipe(targetPipe)
+                if (!groupBound) {
+                  pass.setBindGroup(1, draw.opaqueGroup)
+                  pass.setBindGroup(2, draw.objectGroup, [draw.offset])
+                  pass.setVertexBuffer(0, draw.asset.vertex)
+                  pass.setIndexBuffer(draw.asset.index, 'uint16')
+                  groupBound = true
+                }
+                pass.setVertexBuffer(1, draw.asset.chart, k * 16, 16)
+                pass.drawIndexed(range.count, 1, range.first)
+                drawn.calls++; drawn.triangles += range.count / 3
+                if (draw.carved) drawn.carvedCalls++; else drawn.solidCalls++
+              }
+            }
+          }
         },
         recordAux(pass) { record(pass,'aux',false); record(pass,'aux',true) },
         recordProbe(pass,query,finalDepth,scissor) {

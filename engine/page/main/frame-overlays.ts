@@ -1449,7 +1449,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const runOverlayAux = taaActive && overlayAuxNeeded && !off.has('heroAux')
       const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
       const hasHeroGlass = Boolean(mainHero && mainHero.glassSkins.length > 0 && !off.has('heroGlass'))
-      const heroGlassPasses = hasHeroGlass && mainHero ? (activeProbe ? 2 * mainHero.glassSkins.length : 2) : 0
+      // Street play composites hero glass directly inside overlay-tbdr via premultiplied hardware blending (#1155),
+      // eliminating 2 full-screen opaqueScene copies + 2 extra TBDR render passes. Podium, shader probe, and
+      // overlay-aux passes (stylized looks / Photo Mode DoF, which need glass depth for equal-depth recordAux)
+      // keep the depth-writing behind-pane copy pass (`recordHeroGlass`).
+      const inlineHeroGlass = Boolean(hasHeroGlass && !podiumActive && !activeProbe && !runOverlayAux)
+      const heroGlassPasses = hasHeroGlass && mainHero && !inlineHeroGlass ? (activeProbe ? 2 * mainHero.glassSkins.length : 2) : 0
       const inlineCarplay = Boolean(overlayMask && !indoors && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + heroGlassPasses + ((mainHero || drawSource) && runOverlayAux ? 1 : 0) + (drawHusk && runOverlayAux ? 1 : 0) + (drawPeople && folk?.hasSkinned && runOverlayAux ? 1 : 0)
       if (overlayMask) {
@@ -1483,13 +1488,18 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawCrumbs && debris) debris.record(tail)
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
-        // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
-        if (!hasHeroGlass && drawVoxelGlass && falling) falling.recordGlass(tail)
+        // The glass last of all: whoever is behind it (the driver, interior, street) is seen through it.
+        if (inlineHeroGlass && mainHero) {
+          heroGlassSkinSet.clear()
+          for (let index = 0; index < mainHero.glassSkins.length; index++) heroGlassSkinSet.add(mainHero.glassSkins[index])
+          mainHero.frame.recordGlassBlended(tail, heroGlassSkinSet as unknown as ReadonlySet<HeroSkin>)
+        }
+        if ((!hasHeroGlass || inlineHeroGlass) && drawVoxelGlass && falling) falling.recordGlass(tail)
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
         if (drawHusk && husk) husk.recordGlass(tail)
         tail.end()
         if (mainHero) {
-          if (hasHeroGlass) recordHeroGlass(encoder, to, mainHero, false, drawVoxelGlass)
+          if (hasHeroGlass && !inlineHeroGlass) recordHeroGlass(encoder, to, mainHero, false, drawVoxelGlass)
           if (runOverlayAux) {
             auxColorAttach[0].view = march.surfaceAuxView
             auxDepthAttach.view = to.depth

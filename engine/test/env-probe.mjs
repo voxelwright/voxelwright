@@ -106,15 +106,15 @@ test('tiered sizes, mips and VRAM bytes', () => {
   assert.equal(envProbeMipsForSize(64), 5)
   assert.equal(envProbeMipsForSize(128), 6)
   assert.equal(envProbeMipsForSize(256), 7)
-  // Legacy exports are unchanged.
+  // Legacy exports are unchanged (scratch texture removed in #1182: 1 compute pass, 0 copies).
   assert.equal(ENV_PROBE_SIZE, 64)
   assert.equal(ENV_PROBE_MIPS, 5)
-  assert.equal(ENV_PROBE_VRAM_BYTES, 327168)
-  // rgba16float (8 B/texel) x 6 faces, mip chain down to 4 px, plus a half-size scratch chain.
+  assert.equal(ENV_PROBE_VRAM_BYTES, 261888)
+  // rgba16float (8 B/texel) x 6 faces, mip chain down to 4 px, zero scratch texture.
   const chain = (s, n) => { let t = 0; for (let i = 0; i < n; i++, s >>= 1) t += s * s * 6 * 8; return t }
-  assert.equal(envProbeBytesForSize(64), 327168)
-  assert.equal(envProbeBytesForSize(64), chain(64, 5) + chain(32, 4))
-  assert.equal(envProbeBytesForSize(128), chain(128, 6) + chain(64, 5))
-  assert.equal(envProbeBytesForSize(256), chain(256, 7) + chain(128, 6))
-  assert.equal(envProbeBytesForSize(256), 5242368)
+  assert.equal(envProbeBytesForSize(64), 261888)
+  assert.equal(envProbeBytesForSize(64), chain(64, 5))
+  assert.equal(envProbeBytesForSize(128), chain(128, 6))
+  assert.equal(envProbeBytesForSize(256), chain(256, 7))
+  assert.equal(envProbeBytesForSize(256), 4194048)
 })
