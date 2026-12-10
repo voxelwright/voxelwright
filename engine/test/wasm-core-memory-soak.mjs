@@ -16,6 +16,7 @@
 // Run: node engine/test/wasm-core-memory-soak.mjs
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { nearInTurn } from '../page/near-in-turn.ts'
 import { wasmView } from '../page/wasm.ts'
 
 const wasmPath = process.env.VW_CORE_WASM || fileURLToPath(new URL('../page/core.wasm', import.meta.url))
@@ -203,6 +204,50 @@ mainCore.world_budget(2, 8, 64, 128)
   )
 }
 
+// `sector_top8` reads the finer cells of the sector just made, so they outlive `make_sector` however many there are.
+{
+  const core = makeCore()
+  core.fine_cells(1)
+  // The bottom quarter of 40 x 40 cells, high in the air: 1600 finer blocks, past the 1024 kept between sectors.
+  const y = 20 * 64
+  const runs = []
+  for (let z = 0; z < 160; z++) runs.push(0, 160, y * 4, z, 8)
+  const words = Int32Array.from([3, runs.length / 5, ...runs])
+  const at = core.edits_room(words.length)
+  wasmView(Int32Array, core.memory, at, words.length).set(words)
+  core.make_sector(0, 20, 0, 0)
+  check(core.fine_refused() === 0, 'the sector of 1600 finer blocks is taken')
+  const top = core.sector_top8(0, 0, 0, 64) >>> 16
+  check(top === 3, `sector_top8 reads the finer top after make_sector (got ${top}, want 3; a whole cell reads 9)`)
+}
+
+// A phone's page loads one place at a time, and each caller hears back only once its own place is in.
+{
+  const asked = [], gates = [], heard = []
+  const near = nearInTurn((_core, x, z) => { asked.push(`${x},${z}`); return new Promise((r) => gates.push(r)) })
+  const core = {}
+  let finished = 0
+  const ask = (name, x, z, follow) => void near(core, x, z, follow).then(() => heard.push(`${name}@${finished}`))
+  ask('eye', 0, 0, true)
+  ask('host', 5000, 0)
+  ask('own', 0, 9000)
+  ask('tickA', 100, 0, true)
+  ask('tickB', 200, 0, true)
+  ask('hostAgain', 5000, 0)
+  let most = 0
+  for (;;) {
+    await new Promise((r) => setImmediate(r))
+    most = Math.max(most, gates.length)
+    const done = gates.shift()
+    if (!done) break
+    finished++
+    done(true)
+  }
+  check(most === 1, `one load at a time (saw ${most})`)
+  check(asked.join(' ') === '0,0 5000,0 0,9000 200,0', `each destination is loaded, and only the newest follow-the-eye place (loaded ${asked.join(' ')})`)
+  check(heard.join(' ') === 'eye@1 host@2 hostAgain@2 own@3 tickA@4 tickB@4', `each caller hears back after its own place (${heard.join(' ')})`)
+}
+
 // ── 2. 5.0 km 3-core phone streaming soak (worker + main + mover) ──
 console.log('\n2. 5.0 km phone 3-core streaming soak (worker + main + mover)')
 const workerCore = makeCore()
@@ -227,6 +272,7 @@ const wSamples = []
 const mSamples = []
 const mvSamples = []
 const totalSamples = []
+let navDone = 0
 
 for (let i = 0; i < TILES; i++) {
   const x0 = ORIGIN_X + i * L0_SPAN
@@ -304,7 +350,7 @@ for (let i = 0; i < TILES; i++) {
   const nep = mainCore.edits_room(navEdit.length)
   wasmView(Int32Array, mainCore.memory, nep, navEdit.length).set(navEdit)
   mainCore.world_edit(-1)
-  for (let s = 0; s < 14; s++) mainCore.nav_upkeep(cx, cz, 4, 262144)
+  for (let s = 0; s < 14; s++) navDone += mainCore.nav_upkeep(cx, cz, 4, 262144)
   mainCore.world_solid_box(cx - 24, g - 4, cz - 24, cx + 24, g + 24, cz + 24)
 
   // Mover: regrow + periodic blasts + physics steps + collision box queries.
@@ -357,6 +403,7 @@ check(wSlope <= 1.0, `worker steady-state slope <= 1.0 MB/km (got ${wSlope.toFix
 check(wEnd <= 32.0, `worker end linear memory <= 32.0 MB with fine_cells(1) + edits (got ${wEnd.toFixed(2)} MB)`)
 check(mSlope <= 1.5, `main steady-state slope <= 1.5 MB/km (got ${mSlope.toFixed(3)} MB/km)`)
 check(mEnd <= 40.0, `main end linear memory <= 40.0 MB after car smooth mesh + nav_upkeep (got ${mEnd.toFixed(2)} MB)`)
+check(navDone > 0, `main nav_upkeep finished tiles over the drive (${navDone})`)
 check(mainCore.nav_tile_count() <= 128, `main phone nav tile count <= 128 (got ${mainCore.nav_tile_count()})`)
 check(mvSlope <= 2.0, `mover steady-state slope <= 2.0 MB/km (got ${mvSlope.toFixed(3)} MB/km)`)
 check(

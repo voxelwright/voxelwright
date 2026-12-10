@@ -131,7 +131,7 @@ export interface MoverBridgeDeps {
   readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => object
-  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
   readonly world: Pick<World, 'edit' | 'stats'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
@@ -427,7 +427,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!getDissolved() && !eagerNear) return
       const ahead = getAhead()
       const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M), vel: [number, number] | undefined = ahead ? undefined : [engineFrame.eyeVelocity[0], engineFrame.eyeVelocity[1]]
-      void nearMain(getInner(), x, z, vel); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
+      void nearMain(getInner(), x, z, vel, true); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
     }
     tell()
     if (!eagerNear) void afterDissolve.then(tell)

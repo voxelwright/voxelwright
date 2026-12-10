@@ -673,6 +673,7 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/near-in-turn.ts": "file",
     "scripts/race-pilot.mjs": "file",
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",

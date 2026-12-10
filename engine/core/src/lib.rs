@@ -675,12 +675,6 @@ fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
             }
         }
     }
-    for &(key, d2) in entries.iter().take(drop_n) {
-        if d2 <= 25 {
-            break;
-        }
-        i.nav.cache.remove_edit_y(&key);
-    }
 }
 
 /// Enforces a bounded `Ground::edits` payload budget on `Tier::Phone` without changing `edits.len()` or `ours`/index
@@ -921,7 +915,6 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
             }
             Whole::Tree(words) => words,
         };
-        i.scratch.release_oversized_fine();
         words
     })
 }
@@ -6570,6 +6563,8 @@ mod tests {
 
         // 3b. Phone nav_bake_area across a multi-tile drive stays bounded <= PHONE_NAV_TILES_CAP (112 vs 512 desktop).
         nav_reset();
+        // A crater by the origin, whose tile the drive leaves far behind.
+        push_words(&[0, 32, 160, 32, 8, 0]);
         for step in 0..16 {
             let fx = (step * 400) as f32;
             let _ = nav_bake_area(fx, 0.0, 2, 25);
@@ -6580,6 +6575,11 @@ mod tests {
             PHONE_NAV_TILES_CAP,
             nav_tile_count()
         );
+        let origin = (nav::heightfield::world_to_tile(32), nav::heightfield::world_to_tile(32));
+        INSTANCE.with_borrow(|i| {
+            assert!(i.nav.cache.get(origin).is_none(), "the drive should have evicted the origin tile");
+            assert!(i.nav.cache.edit_y_for(origin).is_some(), "an evicted tile's next bake still needs its edit bounds");
+        });
 
         // 4. Desktop tier must NOT prune edits.
         world_forget();

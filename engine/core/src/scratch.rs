@@ -235,9 +235,9 @@ impl Scratch {
         self.lod = lod;
     }
 
-    /// Releases oversized fine-block scratch immediately once a sector has been encoded so subsequent
-    /// Bay tile loads reuse freed linear memory instead of growing it (#544).
-    pub fn release_oversized_fine(&mut self) {
+    /// Releases the fine-block scratch of a sector that had many, as the next one starts (#544). Not sooner:
+    /// `sector_top8` reads the sector just made.
+    fn release_oversized_fine(&mut self) {
         if self.fine.capacity() > KEPT_BLOCKS {
             self.fine = Vec::new();
             self.fine_of = Default::default();

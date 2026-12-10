@@ -359,11 +359,6 @@ impl TileCache {
         }
     }
 
-    #[inline]
-    pub fn remove_edit_y(&mut self, key: &TileKey) {
-        self.edit_y_bounds.remove(key);
-    }
-
     /// Pins up to two tiles so `evict_furthest` never evicts them.
     #[inline]
     pub fn set_pinned(&mut self, pinned: [Option<TileKey>; 2]) {
