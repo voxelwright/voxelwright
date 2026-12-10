@@ -200,6 +200,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     mainChunks.sort()
   }
   const landingScript = landing ? await bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) : null
+  if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
   return { mainScriptHref: `../assets/${entryFiles.main}`, coreAsset, mainChunks, bundleCount: jsFiles().length, entryFiles, landingScript }
 }
 

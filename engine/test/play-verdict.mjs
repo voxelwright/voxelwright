@@ -256,8 +256,9 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
   for (const c of mine) {
     const k = bucketKey(c.at)
     let b = buckets.get(k)
-    if (!b) { b = { totalMs: 0, uploadCalls: 0, names: [] }; buckets.set(k, b) }
+    if (!b) { b = { totalMs: 0, uploadCalls: 0, names: [], calls: [] }; buckets.set(k, b) }
     b.totalMs += c.ms
+    b.calls.push(`${c.call}(${c.on} ${r1(c.ms)}ms)`)
     if (isUpload(c)) { b.uploadCalls++; b.names.push(`${c.call}(${c.on} ${r1(c.ms)}ms)`) }
   }
   let worstBurst = null, worstUploads = null
@@ -271,7 +272,7 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
   if (heavy && heavy.ms > overMs) {
     fail('thread', `${heavy.call} on ${heavy.on} held the page's thread for ${r1(heavy.ms)} ms in the load, over ${overMs} ms`)
   } else if (worstBurst && worstBurst.totalMs > overMs) {
-    fail('thread', `husk upload burst held one frame for ${r1(worstBurst.totalMs)} ms (${worstBurst.names.join(' + ')}), over ${overMs} ms`)
+    fail('thread', `husk calls held one frame for ${r1(worstBurst.totalMs)} ms (${worstBurst.calls.join(' + ')}), over ${overMs} ms`)
   }
   if (worstUploads && worstUploads.uploadCalls > 1) {
     fail('sliced', `${worstUploads.uploadCalls} slow husk upload calls ran in a single frame (${worstUploads.names.join(', ')}): un-sliced upload (budget is at most 1 slice per frame)`)
