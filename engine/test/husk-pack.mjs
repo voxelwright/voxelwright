@@ -124,8 +124,12 @@ function bigCar({ panes }) {
   const body = grid('outside', 200, 200, (u, v) => [Math.cos(v * tau) * Math.sin(u * Math.PI) * 2.3, 0.5 + Math.cos(u * Math.PI) * 0.5, Math.sin(v * tau) * Math.sin(u * Math.PI) * 0.92], { basePng: png(4, 4, [200, 200, 200, 255]), normalPng: png(4, 4, [128, 128, 255, 255]) })
   const cabin = grid('cabin', 80, 75, (u, v) => [-0.5 + u, 0.4 + 0.5 * v, -0.5 + 0.1 * Math.sin(u * 3)], { basePng: png(2, 2, [90, 60, 40, 255]) })
   const tint = [0.02, 0.025, 0.03, 0.75]
-  const pane = (name, n, z) => grid(name, n, n, (u, v) => [-0.6 + 1.2 * u, 0.6 + 0.35 * v, z + 0.01 * Math.sin(u * 2)], { uvs: null, tint })
-  const nodes = [body, cabin, ...(panes ? [pane('pane_windscreen', 141, -0.85), pane('pane_rear', 100, 0.85), pane('pane_left_front_door', 70, -0.95)] : [])]
+  // Panes where a car has them: the windscreen facing forward, the rear glass back, the door glass on the left (-z).
+  const pane = (name, n, shape) => grid(name, n, n, shape, { uvs: null, tint })
+  const nodes = [body, cabin, ...(panes ? [
+    pane('pane_windscreen', 141, (u, v) => [1.2 + 0.2 * v + 0.01 * Math.sin(u * 2), 0.95 - 0.2 * v, -0.6 + 1.2 * u]),
+    pane('pane_rear', 100, (u, v) => [-1.2 - 0.2 * v, 0.95 - 0.2 * v, 0.6 - 1.2 * u]),
+    pane('pane_left_front_door', 70, (u, v) => [-0.6 + 1.2 * u, 0.6 + 0.35 * v, -0.95 + 0.01 * Math.sin(u * 2)])] : [])]
   return { nodes, manifest }
 }
 
@@ -313,18 +317,55 @@ const bindingFaults = (pack, { panes: wantPanes = 0, glass = null } = {}) => {
   const out = [], b = pack.header.bindings
   if (!(pack.header.version >= 3) || !b) return [`no bindings (pack version ${pack.header.version}): repack with sf/husk-pack.mjs`]
   const top = pack.levels[0]
-  // The record's grid and each panel's box, from the outside's own extent.
+  // The record's grid, as the bake makes it (core/src/bake.rs `pose`, pad 2 fine cells, the car's length in 2.5 cm
+  // cells, coarsened by 4 rounding up), and each panel's box in it.
   const outside = top.parts.find((p) => p.name === 'outside')
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < outside.vertex.length; i += 9) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], outside.vertex[i + k]); hi[k] = Math.max(hi[k], outside.vertex[i + k]) }
-  const size = [Math.ceil((hi[0] - lo[0]) / 4), Math.ceil(hi[1] / 4), Math.ceil((hi[2] - lo[2]) / 4)]
+  const size = b.bodyFrom === 'record' ? b.body : [Math.round(pack.header.lengthMm / 25) + 4, Math.ceil(hi[1] - 1e-6) + 4, Math.ceil(Math.max(-lo[2], hi[2]) - 1e-6) * 2 + 4].map((n) => Math.ceil(n / 4))
+  if (b.body.join() !== size.join()) out.push(`body grid ${b.body.join('x')}, the bake's is ${size.join('x')}`)
   const span = (n, f0, f1) => { const a = Math.min(n - 1, Math.max(0, Math.floor(Math.fround(n * Math.fround(f0))))); return [a, Math.min(n, Math.max(a + 1, Math.ceil(Math.fround(n * Math.fround(f1)))))] }
   const boxes = ZONES.map(([s0, s1, y0, y1, w0, w1]) => [span(size[0], s0, s1), span(size[1], y0, y1), span(size[2], w0, w1)])
   const paneIds = new Set(b.panes.map((p) => p.id))
   for (const p of b.panes) if (!(p.zone >= 0 && p.zone <= 3)) out.push(`pane ${p.id}: zone ${p.zone}`)
   if (b.panes.length < wantPanes) out.push(`${b.panes.length} panes, want at least ${wantPanes}`)
+  // Pieces joined by shared edges (vertices welded by position): what comes off when a range is dropped.
+  const pieces = (p, first, count) => {
+    const weld = new Map(), wid = (i) => { const k = `${Math.round(p.vertex[i * 9] * 1000)},${Math.round(p.vertex[i * 9 + 1] * 1000)},${Math.round(p.vertex[i * 9 + 2] * 1000)}`; if (!weld.has(k)) weld.set(k, weld.size); return weld.get(k) }
+    const n = count / 3, parent = Int32Array.from({ length: n }, (_, i) => i), edge = new Map()
+    const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x] } return x }
+    for (let t = 0; t < n; t++) {
+      const w = [0, 1, 2].map((k) => wid(p.index[first + t * 3 + k]))
+      for (let e = 0; e < 3; e++) {
+        const x = w[e], y = w[(e + 1) % 3]
+        if (x === y) continue
+        const key = x < y ? `${x},${y}` : `${y},${x}`
+        if (edge.has(key)) { const r1 = find(edge.get(key)), r2 = find(t); if (r1 !== r2) parent[r1] = r2 } else edge.set(key, t)
+      }
+    }
+    let roots = 0
+    for (let t = 0; t < n; t++) if (find(t) === t) roots++
+    return roots
+  }
+  /** Area, area-weighted middle and normal of a range's triangles. */
+  const measure = (p, first, count) => {
+    let area = 0
+    const mid = [0, 0, 0], nrm = [0, 0, 0]
+    for (let t = first; t < first + count; t += 3) {
+      const v = [0, 1, 2].map((k) => p.index[t + k] * 9)
+      const e1 = [0, 1, 2].map((k) => p.vertex[v[1] + k] - p.vertex[v[0] + k]), e2 = [0, 1, 2].map((k) => p.vertex[v[2] + k] - p.vertex[v[0] + k])
+      const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
+      const vn = [0, 1, 2].map((k) => p.vertex[v[0] + 3 + k] + p.vertex[v[1] + 3 + k] + p.vertex[v[2] + 3 + k])
+      const flip = n[0] * vn[0] + n[1] * vn[1] + n[2] * vn[2] < 0 ? -1 : 1
+      const a = Math.hypot(...n) / 2
+      area += a
+      for (let k = 0; k < 3; k++) { mid[k] += a * (p.vertex[v[0] + k] + p.vertex[v[1] + k] + p.vertex[v[2] + k]) / 3; nrm[k] += flip * n[k] / 2 }
+    }
+    return { area, mid: mid.map((x) => x / (area || 1)), nrm }
+  }
+  const topArea = new Map()
   for (const L of pack.levels) {
-    const seenPanes = new Set()
+    const seenPanes = new Set(), panelArea = new Map()
     for (const p of L.parts) {
       const tag = `L${L.level} ${p.name}`
       if (!Array.isArray(p.ranges)) { out.push(`${tag}: no ranges`); continue }
@@ -343,52 +384,60 @@ const bindingFaults = (pack, { panes: wantPanes = 0, glass = null } = {}) => {
         if (p.kind === 'paint' && ![BODY, GLASS, ...PANEL_PARTS].includes(part)) out.push(`${tag}: paint triangles as part ${part}`)
         if ((part === GLASS) !== (pane >= 0)) out.push(`${tag}: part ${part} with pane ${pane}`)
         if (pane >= 0 && !paneIds.has(pane)) out.push(`${tag}: pane ${pane} not in the header`)
-        if (pane >= 0) seenPanes.add(pane)
+        if (count <= 0 || count % 3 || (part !== GLASS && PANEL_PARTS.indexOf(part) < 0)) continue
+        // Every panel and pane, at every level, comes off as one sheet where it says it is.
+        const n = pieces(p, first, count)
+        const what = pane >= 0 ? `pane ${pane}` : `panel ${PANEL_PARTS.indexOf(part)}`
+        if (n !== 1) out.push(`${tag}: ${what} comes off in ${n} pieces`)
+        const m = measure(p, first, count)
+        if (pane >= 0) {
+          seenPanes.add(pane)
+          const zone = b.panes.find((q) => q.id === pane)?.zone
+          const side = zone === 2 ? m.mid[2] < 0 : zone === 3 ? m.mid[2] > 0 : true
+          const facing = zone === 0 ? m.nrm[0] > 0 : zone === 1 ? m.nrm[0] < 0 : true
+          if (!side || !facing) out.push(`${tag}: ${what} (${['front', 'rear', 'left', 'right'][zone]}) is not where its triangles are`)
+        } else {
+          const panel = PANEL_PARTS.indexOf(part)
+          panelArea.set(panel, (panelArea.get(panel) ?? 0) + m.area)
+          if ((panel === 4 && m.mid[2] >= 0) || (panel === 5 && m.mid[2] <= 0)) out.push(`${tag}: ${what} on the other side of the car`)
+          if (panel < 2 && (panel === 0 ? m.mid[0] <= 0 : m.mid[0] >= 0)) out.push(`${tag}: ${what} at the wrong end of the car`)
+        }
       }
       if (at !== p.indexCount) out.push(`${tag}: ranges cover ${at} of ${p.indexCount} indices`)
     }
-    if (L === top) for (const id of paneIds) if (!seenPanes.has(id)) out.push(`L${L.level}: pane ${id} has no triangles`)
-  }
-  // At the top level each panel lies in its box, on its side, and comes off as one sheet; each pane is one piece.
-  const weld = new Map(), wid = (v, i) => { const k = `${Math.round(v[i * 9] * 1000)},${Math.round(v[i * 9 + 1] * 1000)},${Math.round(v[i * 9 + 2] * 1000)}`; if (!weld.has(k)) weld.set(k, weld.size); return weld.get(k) }
-  const pieces = (p, first, count) => {
-    const parent = new Map(), find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x) } return x }
-    const add = (x) => { if (!parent.has(x)) parent.set(x, x) }
-    for (let t = first; t < first + count; t += 3) {
-      const w = [0, 1, 2].map((k) => wid(p.vertex, p.index[t + k]))
-      w.forEach(add)
-      for (const k of [1, 2]) { const a = find(w[0]), c = find(w[k]); if (a !== c) parent.set(a, c) }
+    if (L === top) {
+      for (const id of paneIds) if (!seenPanes.has(id)) out.push(`L${L.level}: pane ${id} has no triangles`)
+      for (const [k, a] of panelArea) topArea.set(k, a)
+    } else if (L.level <= 3) {
+      // What the top level can drop, every level that still has a body must drop too.
+      // L1 keeps half; the far levels (4,000 and 1,200 triangles a body) a quarter: car2nb's small trunk keeps 44 % at L2.
+      const keep = L.level >= 2 ? 0.25 : 0.5
+      for (const [k, a] of topArea) if ((panelArea.get(k) ?? 0) < keep * a) out.push(`L${L.level}: panel ${k} has ${Math.round(100 * (panelArea.get(k) ?? 0) / a)} % of its top-level area`)
     }
-    return new Set([...parent.keys()].map(find)).size
   }
+  // At the top level each panel lies in the box the physics takes off. Its edge may run a triangle past it and a hole
+  // it closes (a handle recess, a vent) may reach past it: at least IN_BOX of its area inside, none more than BOX_REACH
+  // cells out.
   for (const p of top.parts) {
-    for (const [part, pane, first, count] of p.ranges) {
+    for (const [part, , first, count] of p.ranges) {
       const panel = PANEL_PARTS.indexOf(part)
-      if (pane >= 0 && pieces(p, first, count) !== 1) out.push(`${p.name}: pane ${pane} is in ${pieces(p, first, count)} pieces`)
       if (panel < 0) continue
-      const n = pieces(p, first, count)
-      if (n !== 1) out.push(`${p.name}: panel ${panel} comes off in ${n} pieces`)
-      // A panel lies in the box the physics takes off. Its edge may run a triangle past it and a hole it closes (a
-      // handle recess, a vent) may reach past it: at least IN_BOX of its area inside, none more than BOX_REACH cells out.
-      let inBox = 0, far = 0, area = 0, wrongSide = 0
+      let inBox = 0, far = 0, area = 0
       for (let t = first; t < first + count; t += 3) {
         const v = [0, 1, 2].map((k) => p.index[t + k] * 9)
         const m = [0, 1, 2].map((k) => (p.vertex[v[0] + k] + p.vertex[v[1] + k] + p.vertex[v[2] + k]) / 3)
         const e1 = [0, 1, 2].map((k) => p.vertex[v[1] + k] - p.vertex[v[0] + k]), e2 = [0, 1, 2].map((k) => p.vertex[v[2] + k] - p.vertex[v[0] + k])
         const a = Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]) / 2
         const c = [Math.floor(m[0] / 4 + size[0] / 2), Math.floor(m[1] / 4), Math.floor(m[2] / 4 + size[2] / 2)]
-        const out = Math.max(...boxes[panel].map(([lo, hi], k) => Math.max(lo - c[k], c[k] - (hi - 1), 0)))
+        const off = Math.max(...boxes[panel].map(([l, h], k) => Math.max(l - c[k], c[k] - (h - 1), 0)))
         area += a
-        if (out === 0) inBox += a
-        if (out > BOX_REACH) far += a
-        if ((panel === 4 && m[2] >= 0) || (panel === 5 && m[2] <= 0)) wrongSide++
+        if (off === 0) inBox += a
+        if (off > BOX_REACH) far += a
       }
       if (inBox < IN_BOX * area) out.push(`${p.name}: ${(100 * inBox / area).toFixed(1)} % of panel ${panel} in its box, want ${IN_BOX * 100} %`)
       if (far > 0) out.push(`${p.name}: ${(100 * far / area).toFixed(1)} % of panel ${panel} more than ${BOX_REACH} cells past its box`)
-      if (wrongSide) out.push(`${p.name}: ${wrongSide} triangles of panel ${panel} on the other side of the car`)
     }
   }
-  for (const pn of b.panes) if ((pn.zone === 2 && pn.centre[2] >= 0) || (pn.zone === 3 && pn.centre[2] <= 0)) out.push(`pane ${pn.id}: ${pn.zoneName} pane on the other side`)
   // The mask map's glass, read again here: the panes hold most of it and are mostly glass (four samples a triangle).
   if (glass) {
     // The mask is the part's (`pack.parts`), the geometry the top level's.
@@ -453,11 +502,15 @@ const faceSet = (index) => {
   assert.ok(bindingFaults(gap, want).some((f) => /range at|cover/.test(f)), 'a gap in the ranges fails')
   const swapped = edit((c) => { for (const r of c.levels[0].parts[0].ranges) if (r[0] === 5 || r[0] === 6) r[0] = 11 - r[0] })
   assert.ok(bindingFaults(swapped, want).some((f) => /other side/.test(f)), 'doors swapped left for right fail')
+  const panesSwapped = edit((c) => { for (const L of c.levels) for (const p of L.parts) for (const r of p.ranges) if (r[1] === 2 || r[1] === 3) r[1] = 5 - r[1] })
+  assert.ok(bindingFaults(panesSwapped, want).some((f) => /pane [23] \((left|right)\) is not where/.test(f)), 'left and right panes swapped in every range fail')
+  const flatL1 = edit((c) => { for (const r of c.levels[1].parts[0].ranges) { r[0] = BODY; r[1] = -1 } })
+  assert.ok(bindingFaults(flatL1, want).some((f) => /^L1: panel \d has 0 %/.test(f)), 'a level with its panels dropped fails')
   const lost = edit((c) => { for (const r of c.levels[0].parts[0].ranges) if (r[1] === 2) { r[0] = BODY; r[1] = -1 } })
   assert.ok(bindingFaults(lost, want).some((f) => /pane 2 has no triangles/.test(f)), 'a pane with no triangles fails')
   const thin = decodeHuskPack(packHusk(read.map((p) => ({ ...p, maskPng: null })), manifest))
   assert.ok(bindingFaults(thin, want).some((f) => /0 panes|no mask map/.test(f)), 'a body with no mask map has no panes and fails')
-  ok('a pack with no bindings, a gap, swapped doors, a lost pane and an unmasked body all fail')
+  ok('a pack with no bindings, a gap, swapped doors, swapped panes, a level with no panels, a lost pane and an unmasked body all fail')
 
   // A cut-pane car: each pane_* node is one pane of its own zone; its panels bind as the uncut body's do.
   const tint = [0.02, 0.025, 0.03, 0.75], at = (name, shape) => grid(name, 20, 20, shape, { uvs: null, tint })
@@ -545,7 +598,8 @@ const faceSet = (index) => {
       assert.equal(p.index.length, p.triangles * 3, `${file} ${p.name}: triangles`)
       if (p.kind !== 'glass') assert.ok(p.colourBytes?.length, `${file} ${p.name}: colour map`)
     }
-    if (pack.header.levels) assert.deepEqual(levelFaults(pack), [], `${file}: levels`)
+    // levelFaults judges a desktop pack's five levels; a phone pack starts at L1 (judged in the phone section above).
+    if (pack.header.levels && pack.header.variant !== 'phone') assert.deepEqual(levelFaults(pack), [], `${file}: levels`)
     if (!(pack.header.version >= 3)) console.log(`  warn ${file}: pack version ${pack.header.version} has no panel or pane bindings (#1150): repack with sf/husk-pack.mjs`)
     else {
       const masked = pack.parts.some((p) => p.name === 'outside' && p.maskBytes) && !pack.parts.some((p) => p.kind === 'glass')

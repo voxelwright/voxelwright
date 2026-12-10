@@ -60,14 +60,28 @@ function span(n, f0, f1) {
   return [a, b]
 }
 
-/** The body grid (cells) the record has for a pack whose outside spans `lo..hi` (fine cells), and its panel boxes. */
-export function bodyGrid(lo, hi) {
-  const size = [Math.ceil((hi[0] - lo[0]) / FINE_PER_CELL), Math.ceil(Math.max(hi[1], 0) / FINE_PER_CELL), Math.ceil((hi[2] - lo[2]) / FINE_PER_CELL)]
+/** The bake's padding (fine cells) on every side but the floor: core/src/bake.rs `pose`, sf/bake-mesh.mjs `pad = 2`. */
+export const BAKE_PAD = 2
+/**
+ * The record's body size (10 cm cells) for a pack whose outside spans `lo..hi` (fine cells) and whose car is `lengthMm`
+ * long, as the bake makes it (core/src/bake.rs `pose`): fine `long + 2 pad` by `ceil(top) + 2 pad` by
+ * `2 ceil(max |z|) + 2 pad`, with long the car's length in 2.5 cm cells, then coarsened by 4 rounding up
+ * (sf/bake-mesh.mjs `coarser`). The Rove (4.6 m) is 47 x 18 x 24, where the mesh's own extent gives 46 x 17 x 23.
+ */
+export function recordBodySize(lo, hi, lengthMm) {
+  const long = Math.round(lengthMm / 25)
+  const halfZ = Math.max(Math.abs(lo[2]), Math.abs(hi[2]))
+  const fine = [long + 2 * BAKE_PAD, Math.ceil(Math.max(hi[1], 0) - 1e-6) + 2 * BAKE_PAD, Math.ceil(halfZ - 1e-6) * 2 + 2 * BAKE_PAD]
+  return fine.map((n) => Math.ceil(n / FINE_PER_CELL))
+}
+
+/** The body grid (cells): its size (the record's, `recordBodySize` unless given) and its panel boxes. */
+export function bodyGrid(size) {
   const boxes = PANEL_ZONES.map(([s0, s1, y0, y1, w0, w1]) => {
     const [xa, xb] = span(size[0], s0, s1), [ya, yb] = span(size[1], y0, y1), [za, zb] = span(size[2], w0, w1)
     return [xa, ya, za, xb, yb, zb]
   })
-  /** A pack point (fine cells) as a body cell. */
+  /** A pack point (fine cells) as a body cell (page/husk-car.ts: p / 4 + size / 2 in x and z, p.y / 4 in y). */
   const cell = (x, y, z) => [Math.floor(x / FINE_PER_CELL + size[0] / 2), Math.floor(y / FINE_PER_CELL), Math.floor(z / FINE_PER_CELL + size[2] / 2)]
   return { size, boxes, cell }
 }
@@ -262,22 +276,25 @@ function nearestIndex(geo) {
     if (list) list.push(i)
     else cells.set(k, [i])
   }
+  // Rings of cells outward; stop once no unvisited cell can hold anything nearer than the best found (a point in
+  // ring r + 1 is at least r * S away).
   return (p, n) => {
     const cx = Math.floor(p[0] / S), cy = Math.floor(p[1] / S), cz = Math.floor(p[2] / S)
-    for (let r = 1; r <= 8; r *= 2) {
-      let best = -1, bestD = Infinity, any = -1, anyD = Infinity
+    let best = -1, bestD = Infinity
+    for (let r = 0; r <= 16; r++) {
       for (let x = cx - r; x <= cx + r; x++) for (let y = cy - r; y <= cy + r; y++) for (let z = cz - r; z <= cz + r; z++) {
+        if (Math.max(Math.abs(x - cx), Math.abs(y - cy), Math.abs(z - cz)) !== r) continue
         const list = cells.get(key(x, y, z))
         if (!list) continue
         for (const i of list) {
+          if (geo.nrm[i * 3] * n[0] + geo.nrm[i * 3 + 1] * n[1] + geo.nrm[i * 3 + 2] * n[2] <= 0) continue
           const d = (geo.mid[i * 3] - p[0]) ** 2 + (geo.mid[i * 3 + 1] - p[1]) ** 2 + (geo.mid[i * 3 + 2] - p[2]) ** 2
-          if (d < anyD) { anyD = d; any = i }
-          if (d < bestD && geo.nrm[i * 3] * n[0] + geo.nrm[i * 3 + 1] * n[1] + geo.nrm[i * 3 + 2] * n[2] > 0) { bestD = d; best = i }
+          if (d < bestD) { bestD = d; best = i }
         }
       }
-      if (best >= 0) return best
-      if (any >= 0 && r === 8) return any
+      if (best >= 0 && bestD <= (r * S) ** 2) return best
     }
+    if (best >= 0) return best
     let any = 0, anyD = Infinity
     for (let i = 0; i < geo.count; i++) {
       const d = (geo.mid[i * 3] - p[0]) ** 2 + (geo.mid[i * 3 + 1] - p[1]) ** 2 + (geo.mid[i * 3 + 2] - p[2]) ** 2
@@ -287,7 +304,11 @@ function nearestIndex(geo) {
   }
 }
 
-/** Labels for a simplified copy of a part: each triangle takes the nearest level-0 triangle's facing its way. */
+/**
+ * Labels for a simplified copy of a part: each triangle takes the nearest level-0 triangle's facing its way, then each
+ * label keeps its largest edge-connected piece and every other piece takes the label it shares most edges with, so a
+ * panel or pane stays one sheet at every level (simplification collapses across label edges, which leaves islands).
+ */
 export function transferLabels(level0, vertex, index) {
   const geo = triangleGeometry(vertex, index), near = nearestIndex(level0.geo)
   const part = new Uint8Array(geo.count), pane = new Int16Array(geo.count)
@@ -295,7 +316,37 @@ export function transferLabels(level0, vertex, index) {
     const j = near([geo.mid[i * 3], geo.mid[i * 3 + 1], geo.mid[i * 3 + 2]], [geo.nrm[i * 3], geo.nrm[i * 3 + 1], geo.nrm[i * 3 + 2]])
     part[i] = level0.part[j]; pane[i] = level0.pane[j]
   }
+  oneSheetEach(triangleNeighbours(vertex, index), geo, part, pane)
   return { part, pane }
+}
+
+/** Every panel and pane label down to its largest edge-connected piece; the other pieces join their most-shared neighbour. */
+export function oneSheetEach(adj, geo, part, pane) {
+  const label = (i) => part[i] * 65536 + (pane[i] + 1)
+  for (let round = 0; round < 8; round++) {
+    let moved = 0
+    const byLabel = new Map()
+    for (let i = 0; i < part.length; i++) {
+      if (part[i] === HERO_PART_ID.BODY) continue
+      const l = label(i)
+      if (!byLabel.has(l)) byLabel.set(l, true)
+    }
+    for (const l of byLabel.keys()) {
+      const pieces = components(adj, (i) => label(i) === l)
+      if (pieces.length < 2) continue
+      const areaOf = (ids) => ids.reduce((a, i) => a + geo.area[i], 0)
+      pieces.sort((a, b) => areaOf(b) - areaOf(a))
+      for (const piece of pieces.slice(1)) {
+        const votes = new Map()
+        for (const i of piece) for (const j of adj[i]) { const m = label(j); if (m !== l) votes.set(m, (votes.get(m) ?? 0) + 1) }
+        let to = HERO_PART_ID.BODY * 65536, most = -1
+        for (const [m, v] of votes) if (v > most) { most = v; to = m }
+        for (const i of piece) { part[i] = Math.floor(to / 65536); pane[i] = (to % 65536) - 1 }
+        moved++
+      }
+    }
+    if (!moved) return
+  }
 }
 
 /** The index buffer reordered so equal (part, pane) are contiguous (stable), and its ranges `[part, pane, first, count]`. */
@@ -317,11 +368,11 @@ export function rangeIndices(index, part, pane) {
  * Labels for every part of level 0 (`base`: `{ name, kind, vertex, index }`, pack frame) and the pack's binding table.
  * `masks` maps a paint part's name to its mask PNG bytes. Returns `{ labels: Map(name -> level-0 labels), bindings }`.
  */
-export function bindParts(base, masks) {
+export function bindParts(base, masks, { lengthMm, bodySize = null } = {}) {
   const outside = base.find((p) => p.name === 'outside')
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < outside.vertex.length; i += F) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], outside.vertex[i + k]); hi[k] = Math.max(hi[k], outside.vertex[i + k]) }
-  const grid = bodyGrid(lo, hi)
+  const grid = bodyGrid(bodySize ?? recordBodySize(lo, hi, lengthMm))
   const labels = new Map(), panes = []
   let glassIn = 0, glassAll = 0, paneArea = 0
   for (const p of base) {
@@ -357,7 +408,7 @@ export function bindParts(base, masks) {
   const bindings = {
     version: 1,
     zones: 'PANEL_ZONES, engine/core/src/bodies/living.rs (panel_local_box, front +x)',
-    body: grid.size,
+    body: grid.size, bodyFrom: bodySize ? 'record' : 'bake formula',
     panels, panes,
     // How much of the mask map's glass the pane triangles hold, and how much of their area is glass (four samples each).
     glass: glassAll > 0 ? { coverage: +(glassIn / glassAll).toFixed(3), purity: +(glassIn / (paneArea || 1)).toFixed(3) } : null,
