@@ -186,7 +186,11 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
     O = o3d.core.Tensor; t0 = time.time()
     # Validate explicit --high upfront so missing or malformed high meshes fail fast even on seamless panels
     if not os.path.isfile(high_glb): sys.exit(f'seamfair: --high {high_glb} does not exist')
-    hm = glbio.read(high_glb, want_image=True, want_normal=True)
+    try:
+        hm = glbio.read(high_glb, want_image=colour, want_normal=True)
+    except (KeyError, IndexError):
+        try: hm = glbio.read(high_glb, want_image=False, want_normal=True)
+        except (KeyError, IndexError): hm = glbio.read(high_glb, want_image=False, want_normal=False)
     hp, hn, hix = hm.get('pos'), hm.get('nrm'), hm.get('idx')
     if hp is None or hn is None or hix is None or not len(hp) or not len(hix):
         sys.exit(f'seamfair: --high {high_glb} missing required position, normal, or index data')
@@ -358,11 +362,12 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
 
     L_ac = len(u_vals)
     N_prof = np.zeros((n_all, L_ac, 3), np.float64); W_prof = np.zeros((n_all, L_ac), np.float64)
-    C_prof = np.zeros((n_all, L_ac, 3), np.float64)
+    C_prof = np.zeros((n_all, L_ac, 3), np.float64); center_hit = np.zeros(n_all, bool)
     for ki, wk in enumerate(w_al):
         pk, ak, nk = spine_P[:, ki], spine_a[:, ki], spine_n[:, ki]
         for li, u in enumerate(u_vals):
             ok, hf, hb = cast_batch(pk + ak * u, nk)
+            if ki == K_al and li == K_ac: center_hit = ok
             if not ok.any(): continue
             idx_ok = np.nonzero(ok)[0]; ht = hix[hf[idx_ok]]
             hw = np.stack([1 - hb[idx_ok, 0] - hb[idx_ok, 1], hb[idx_ok, 0], hb[idx_ok, 1]], 1)[:, :, None]
@@ -380,7 +385,7 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
 
     valid_p = W_prof > 1e-6
     inner = slice(K_ac - 1, K_ac + 2)
-    hit_rate = float(valid_p[:, K_ac].mean()) if len(valid_p) else 1.0
+    hit_rate = float(center_hit.mean()) if len(center_hit) else 1.0
     if hit_rate < 0.90:
         sys.exit(f'seamfair: high mesh hit rate {hit_rate:.1%} below 90% floor (misaligned --high {high_glb}?)')
     N_p = np.where(valid_p[..., None], unit(N_prof), nv_all[:, None, :])
@@ -402,8 +407,8 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
     w_eff_c = w_ac_c[None, :] * valid_p
     C_band = (C_p * w_eff_c[..., None]).sum(1) / w_eff_c.sum(1).clip(1e-9)[:, None]
 
-    # Never overwrite texels where the central profile missed the high mesh: keep N_sm and C_sm intact
-    hit_ok = valid_p[:, K_ac] & (w_eff_n.sum(1) >= 0.25)
+    # Never overwrite texels where the central ray missed the high mesh: keep N_sm and C_sm intact
+    hit_ok = center_hit & (w_eff_n.sum(1) >= 0.25)
     has_hcol = colour and hcol is not None and huv is not None
     ws_cov = (w_seam[sel] * hit_ok[:n_cov])[:, None]
     N_cov_out = N_sm.copy(); N_cov_out[sel] = unit(N_sm[sel] * (1 - ws_cov) + N_new_all[:n_cov] * ws_cov)
