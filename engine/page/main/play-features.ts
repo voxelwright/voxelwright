@@ -177,6 +177,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let phoneOs: PhoneOS | null = null
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
+  let walkInPushWrapped = false
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
@@ -283,7 +284,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
       onSfx: (k) => { void import('../delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
     }) : null
-    if (walkInSys) {
+    // Once: a failed init is retried from the top, and each retry would otherwise wrap the last wrapper.
+    if (walkInSys && !walkInPushWrapped) {
+      walkInPushWrapped = true
       const prevPushOut = me.footPushOut
       const walkInPush: [number, number, number] = [0, 0, 0]
       me.footPushOut = (x, y, z, radius, out) => {

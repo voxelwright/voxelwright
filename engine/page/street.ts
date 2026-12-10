@@ -2599,13 +2599,8 @@ export function street(o: {
     /** True if any solid voxel intersects a pedestrian's full 1.8 m height column (`+3..+17`) or shoulders (`±pad`) (#1133, #1134). */
     const pedVoxelBlocked = (px: number, fy: number, pz: number, pad = 1.4): boolean => {
       const ix = Math.round(px), iz = Math.round(pz)
-      if (
-        o.land.world_kind(ix, fy + 3, iz) !== 0 ||
-        o.land.world_kind(ix, fy + 7, iz) !== 0 ||
-        o.land.world_kind(ix, fy + 11, iz) !== 0 ||
-        o.land.world_kind(ix, fy + 15, iz) !== 0 ||
-        o.land.world_kind(ix, fy + 17, iz) !== 0
-      ) return true
+      // Every cell of the column: an overhang one cell thick falls between any spaced samples.
+      for (let h = 3; h <= 17; h++) if (o.land.world_kind(ix, fy + h, iz) !== 0) return true
       if (pad > 0) {
         for (let k = 0; k < 4; k++) {
           const ox = k === 0 ? pad : k === 1 ? -pad : 0
@@ -6985,7 +6980,7 @@ export function street(o: {
       const acc = effGather * (1 - (c.v / Math.max(0.01, effV0)) ** 4 - (gap < Infinity ? (Math.max(0, want) / Math.max(1, gap)) ** 2 : 0))
       c.v = Math.max(0, Math.min(effV0 * 1.05, c.v + Math.max(-effBrake * 3, acc) * dt))
       if (pullingOut && gap > 6 && c.v < 16) {
-        c.v = Math.min(16, c.v + effGather * 1.15 * dt)
+        c.v = Math.min(16, effV0 * 1.05, c.v + effGather * 1.15 * dt)
       }
       if (nudged && !c.rtStuck && why !== 'lights' && gap > 8 && c.v < 18) c.v = Math.min(gap * 1.4, c.v + GATHER * 1.6 * dt)
       if (gap < 5) c.v = Math.min(c.v, Math.max(0, gap) * 2)
