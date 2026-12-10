@@ -905,3 +905,19 @@ test('context_json keeps critical/high anomalies and previousCrash ahead of medi
   assert.equal(parsedStrings.anomalies[0], 'legacy-note-3')
   assert.equal(parsedStrings.anomalies[11], 'legacy-note-14')
 })
+
+test('context_json gives up the previous-crash summary before it gives up every anomaly (#1282)', () => {
+  const wide = (n) => '€'.repeat(n)
+  const spatial = { build: 'b', release_sha: 'r', tile: '0/1_1', street: 's', lat: 0, lon: 0 }
+  const anomalies = Array.from({ length: 6 }, (_, i) => ({ id: `a-${i}`, kind: 'runtime_error', severity: 'critical', summary: wide(160), where: { street: wide(100), tile: wide(40) } }))
+  const gpu = { vendor: wide(120), architecture: wide(120), device: wide(120), description: wide(120) }
+  let dropped = 0
+  // Grow the optional summary across the 8 KiB edge: whatever goes first, it must not be the anomalies.
+  for (let n = 1; n <= 100; n++) {
+    const meta = { meta: { gpu }, previousCrash: { sessionId: 's', street: wide(n), events: Array.from({ length: 4 }, () => ({ kind: wide(40) })) } }
+    const parsed = JSON.parse(buildBoundedContextJson(meta, spatial, anomalies))
+    assert.equal(parsed.anomalies?.length, 6, `previous crash street of ${n}`)
+    if (!parsed.previousCrash) dropped++
+  }
+  assert.ok(dropped > 0, 'the sweep reaches the edge where the summary no longer fits')
+})

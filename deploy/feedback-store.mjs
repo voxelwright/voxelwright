@@ -715,6 +715,8 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
     () => ({ ...core, anomalies: recent.map((a) => compactAnomaly(a, { includeDetail: true, allowNested: true })).filter(Boolean) }),
     () => ({ ...core, anomalies: selectPriorityAnomalies(recent, 8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
     () => ({ ...core, anomalies: selectPriorityAnomalies(recent, 6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
+    // The anomalies are what triage reads: the earlier crash's summary goes before they do.
+    () => ({ ...core, previousCrash: undefined, anomalies: selectPriorityAnomalies(recent, 6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
     () => ({ ...core, anomalies: [] }),
     () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}) }),
   ]
