@@ -10,6 +10,7 @@
 //   8. stunts reset(): clears wasRidingId/session so Reset + alive.forget() never banks a live combo
 //   9. delivery pickDropoffFrom: preserves (0, ±1) storefront normals instead of turning them into (1, ±1)
 //  12. stunts beached car: no wheel down but its hull touching (LIVE touches) is never airborne (#333)
+//  13. stunts score text: commas as en-US writes them, with no Intl formatter on the frame (#958)
 //
 //   node engine/test/stunts-delivery-regressions.mjs
 import assert from 'node:assert/strict'
@@ -54,7 +55,7 @@ globalThis.document = {
 }
 
 const { createDeliveryEngine } = await import('../page/delivery.ts')
-const { createStuntEngine, stunts } = await import('../page/stunts.ts')
+const { createStuntEngine, fmtScore, stunts } = await import('../page/stunts.ts')
 
 let passed = 0
 const ok = (cond, msg) => {
@@ -734,6 +735,15 @@ console.log('13. Delivery: browsing upgrades while driving never shrinks CargoBa
   ok(ctrl.mountedVehicleId === null && ctrl.activeVehicleId === 'suv' && ctrl.cargo.snapshot().looseCount === 0,
     `non-drive ride ignored by delivery cargo bay (mounted=${ctrl.mountedVehicleId}, active=${ctrl.activeVehicleId}, loose=${ctrl.cargo.snapshot().looseCount})`)
   ctrl.destroy()
+}
+
+// 13. The combo HUD's score is written every frame a combo runs: `toLocaleString` loaded the browser's number formats
+// on its first call, 9 ms on the page's thread in a traced chase (#958). Same text, without Intl.
+{
+  const cases = [0, 7, 999, 1000, 12345, 999999, 1000000, 1234567.4, 98765432, -5, 2.5]
+  const want = (n) => Math.max(0, Math.round(n)).toLocaleString('en-US')
+  ok(cases.every((n) => fmtScore(n) === want(n)), `stunt scores read as en-US writes them (${cases.map(fmtScore).join(' ')})`)
+  ok(!/Intl|toLocaleString/.test(String(fmtScore)), 'and the score is written without Intl')
 }
 
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)
