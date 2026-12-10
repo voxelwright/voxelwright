@@ -1222,10 +1222,10 @@ function adjustPose(
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
       const dL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
-        : sampleFootGround(wm, rig.legL[2], rig.toeL, rig.soleL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround!)
+        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, rig.soleL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
       const dR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
-        : sampleFootGround(wm, rig.legR[2], rig.toeR, rig.soleR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround!)
+        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, rig.soleR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
 
       const ankleLiftL = FOOT_AT[1] - rig.ankleLY
       const ankleLiftR = FOOT_AT[4] - rig.ankleRY

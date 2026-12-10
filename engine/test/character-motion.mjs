@@ -209,6 +209,17 @@ check(() => {
   ok(`#1078 standing across a 1-voxel (10 cm) camber step keeps all ${packs.length} packs flush (worst sink ${worstSinkAll.toFixed(2)} cells, worst float ${worstFloatAll.toFixed(2)} cells; flat offset 0)`)
 })
 check(() => {
+  // #1078: `Person` allows one explicit foot elevation with no sampler; the other foot keeps the body's height.
+  const asset = byName.get('style-c')
+  for (const [given, other] of [['L', 'R'], ['R', 'L']]) {
+    const inst = createAnimInstance(asset)
+    stepCharacterAnim(inst, { at: [100.5, 0, 100.5], yaw: 0, seed: 1, [`footGround${given}`]: 1 }, [0, 0, 0], 0)
+    assert.ok(inst[`footOff${given}`] > 0, `only footGround${given}: that foot should rise, got ${inst[`footOff${given}`]}`)
+    assert.equal(inst[`footOff${other}`], 0, `only footGround${given}: the other foot should stay at body height`)
+  }
+  ok('#1078 one explicit foot elevation with no sampler grounds that foot and leaves the other at body height')
+})
+check(() => {
   // #1078: walking across a longitudinal 1-voxel camber step and up/down a transverse 1-voxel terrace step.
   const HALF_CELL = 0.5
   const checkWalk = (asset, label, startX, ground) => {
