@@ -1,4 +1,4 @@
-// Regression checks for WebKit/Safari WebGPU cold-compile and timestamp-readback lifecycle (#431):
+// Regression checks for WebKit/Safari WebGPU cold-compile, fragment-target validation, and timestamp-readback lifecycle (#431, #1267):
 //   1. broadway-wgsl.ts: bwSurface() stays single-exit (<= 1 return) and bwGlyphBits/bwPortalWord avoid
 //      local `var array<...>` dynamic indexing, preventing the 29–73 s Metal AGX compile cliff in WebKit.
 //   2. probe/gpu.ts `readMappedTimestampBuffer`: guards synchronous `getMappedRange()` throws (WebKit
@@ -6,9 +6,15 @@
 //   3. page/march.ts: paces cold `march-shade` pipeline first-draws to one per `onSubmittedWorkDone()`
 //      drain (keeping color attachment count matched) and never overwrites a cached pipeline from an
 //      older async warm.
+//   4. page/far.ts & engine WGSL scan (#1267): WebKit rejects a fragment entry point returning a bare
+//      `@builtin(frag_depth)` when `fragment.targets` is non-empty (even with `writeMask: 0`), throwing
+//      GPUPipelineError on `far fsSeed` / `far fsSeedPortal`. Verify every non-empty-target pipeline in
+//      `far.ts` declares matching `@location(0..N-1)` outputs and no shader pairs bare `frag_depth` with targets.
 //
 //   node engine/test/webkit-gpu-lifecycle.mjs
 import { strict as assert } from 'node:assert'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Safari' },
@@ -528,6 +534,140 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   check(syncPipes.length === syncBeforeNight, `night/full-shade permutation switch during draw() performs zero sync compiles (sync=${syncPipes.length - syncBeforeNight})`)
   await m2.whenWarm()
   check(syncPipes.length === syncBeforeNight, `whenWarm() drains async night shade compile with zero sync compiles (sync=${syncPipes.length - syncBeforeNight})`)
+}
+
+// ── 5. WebKit fragment output / color-target compatibility (#1267) ────────────────────────────────────────────────────
+console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
+{
+  const extractFragmentReturn = (wgsl, entryPoint) => {
+    const re = new RegExp(`@fragment\\s+fn\\s+${entryPoint}\\s*\\(`)
+    const m = re.exec(wgsl)
+    if (!m) return null
+    let i = m.index + m[0].length
+    let depth = 1
+    while (i < wgsl.length && depth > 0) {
+      if (wgsl[i] === '(') depth++
+      else if (wgsl[i] === ')') depth--
+      i++
+    }
+    const brace = wgsl.indexOf('{', i)
+    if (brace < 0) return null
+    const arrow = wgsl.slice(i, brace).trim()
+    return arrow.startsWith('->') ? arrow.slice(2).trim() : ''
+  }
+
+  const fragmentOutputLocations = (wgsl, retType) => {
+    const locs = new Set()
+    if (!retType) return { locs, bareBuiltin: false }
+    if (/^@builtin\s*\(\s*frag_depth\s*\)/.test(retType)) return { locs, bareBuiltin: true }
+    const direct = /@location\s*\(\s*(\d+)\s*\)/.exec(retType)
+    if (direct) { locs.add(Number(direct[1])); return { locs, bareBuiltin: false } }
+    const structName = retType.replace(/\s+/g, '')
+    const sm = new RegExp(`struct\\s+${structName}\\s*\\{([\\s\\S]*?)\\}`).exec(wgsl)
+    if (sm) {
+      for (const lm of sm[1].matchAll(/@location\s*\(\s*(\d+)\s*\)/g)) locs.add(Number(lm[1]))
+    }
+    return { locs, bareBuiltin: false }
+  }
+
+  // 4a: Runtime mock-device validation of far() + warmSecondary() (checks far fsSeed & far fsSeedPortal).
+  const { far } = await import('../page/far.ts')
+  const farPipelines = []
+  const farErrors = []
+  const validateWebKitFragment = (desc) => {
+    if (!desc?.fragment) return
+    const label = desc.label ?? desc.fragment.entryPoint ?? 'unnamed'
+    const targets = desc.fragment.targets ?? []
+    const code = desc.fragment.module?.__code ?? ''
+    const entry = desc.fragment.entryPoint
+    const ret = extractFragmentReturn(code, entry)
+    farPipelines.push({ label, entry, targetCount: targets.length, ret })
+    if (targets.length === 0) return
+    const { locs, bareBuiltin } = fragmentOutputLocations(code, ret)
+    if (bareBuiltin) {
+      const msg = `${label} (${entry}): bare @builtin(frag_depth) return with ${targets.length} color target(s) fails WebKit pipeline validation`
+      farErrors.push(msg)
+      throw new Error(`GPUPipelineError: ${msg}`)
+    }
+    for (let i = 0; i < targets.length; i++) {
+      if (!targets[i]) continue
+      if (!locs.has(i)) {
+        const msg = `${label} (${entry}): color target[${i}] (${targets[i].format}) has no matching @location(${i}) in return type "${ret}"`
+        farErrors.push(msg)
+        throw new Error(`GPUPipelineError: ${msg}`)
+      }
+    }
+  }
+  const farDev = {
+    limits: { maxBufferSize: 256 * 1024 * 1024, maxStorageBufferBindingSize: 128 * 1024 * 1024, minUniformBufferOffsetAlignment: 256 },
+    createShaderModule: (d) => ({
+      __code: d.code,
+      label: d.label,
+      getCompilationInfo: async () => ({ messages: [] }),
+    }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createBuffer: (d) => ({ size: d?.size ?? 0, destroy() {} }),
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createSampler: () => ({}),
+    createBindGroup: () => ({}),
+    createRenderPipeline: (d) => { validateWebKitFragment(d); return { label: d.label, getBindGroupLayout: () => ({}) } },
+    createRenderPipelineAsync: async (d) => { validateWebKitFragment(d); return { label: d.label, getBindGroupLayout: () => ({}) } },
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+  }
+  const fakeMarch = {
+    globals: {},
+    lights: 0,
+    neonLights: [],
+    screen: { portal: false, up: 0 },
+  }
+  const fakeListing = {
+    size: 5000,
+    bands: [1000],
+    lods: [0],
+    tiles: { '100_130': [{ path: '0/100_130.far', bytes: 100 }] },
+  }
+  let farInitErr = null
+  try {
+    const f = await far(farDev, 'rg11b10ufloat', () => fakeMarch, 'http://127.0.0.1/releases/test/manifest.json', fakeListing)
+    f.warmSecondary?.()
+    await new Promise((r) => setTimeout(r, 25))
+  } catch (e) {
+    farInitErr = e instanceof Error ? e.message : String(e)
+  }
+  check(!farInitErr && farErrors.length === 0,
+    `far() + warmSecondary() pass WebKit fragment-target validation (${farPipelines.length} pipelines checked${farInitErr ? `; err=${farInitErr}` : farErrors.length ? `; ${farErrors.join('; ')}` : ''})`)
+  check(farPipelines.some((p) => p.label === 'far fsSeed' && p.targetCount === 1),
+    `far() compiled far fsSeed (1 target, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsSeedPortal' && p.targetCount === 2),
+    `warmSecondary() compiled far fsSeedPortal (2 targets, writeMask: 0)`)
+
+  // 4b: Static tree scan: no WGSL shader in engine/page, engine/blocks, or engine/probe may return bare @builtin(frag_depth)
+  // outside depth-only (targets: []) shaders (only far.ts MERGE `fs` is allowed).
+  const engineRoot = new URL('..', import.meta.url).pathname
+  const walkTs = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walkTs(join(dir, e.name)) : e.name.endsWith('.ts') ? [join(dir, e.name)] : [])
+  const bareDepthSites = []
+  for (const sub of ['page', 'blocks', 'probe']) {
+    for (const file of walkTs(join(engineRoot, sub))) {
+      const src = readFileSync(file, 'utf8')
+      const re = /@fragment\s+fn\s+(\w+)\s*\(/g
+      let m
+      while ((m = re.exec(src))) {
+        let i = m.index + m[0].length, depth = 1
+        while (i < src.length && depth > 0) { if (src[i] === '(') depth++; else if (src[i] === ')') depth--; i++ }
+        const tail = src.slice(i, src.indexOf('{', i)).trim()
+        if (/^->\s*@builtin\s*\(\s*frag_depth\s*\)/.test(tail)) {
+          const rel = file.slice(engineRoot.length)
+          bareDepthSites.push(`${rel}:${m[1]}`)
+        }
+      }
+    }
+  }
+  // Only depth-only `far.ts` MERGE `fs` (`targets: []`) may return bare `@builtin(frag_depth)`.
+  const unexpectedBareDepth = bareDepthSites.filter((s) => s !== 'page/far.ts:fs')
+  check(unexpectedBareDepth.length === 0,
+    `no non-depth-only fragment shader returns bare @builtin(frag_depth) (unexpected: ${unexpectedBareDepth.join(', ') || 'none'})`)
 }
 
 console.log(failures.length ? `\n${failures.length} failed` : '\nall passed')
