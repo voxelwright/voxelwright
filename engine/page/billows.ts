@@ -492,7 +492,7 @@ interface BlastEvent {
   iB: Float32Array<ArrayBuffer>
 }
 
-interface FlameSite {
+export interface FlameSite {
   x: number
   y: number
   z: number
@@ -500,6 +500,157 @@ interface FlameSite {
   height: number
   seed: number
   seenAt: number
+}
+
+const frac = (v: number) => v - Math.floor(v)
+
+const finitePoint3 = (at: readonly [number, number, number]): boolean =>
+  Number.isFinite(at[0]) && Number.isFinite(at[1]) && Number.isFinite(at[2])
+
+const worldSiteKey = (x: number, y: number, z: number): number => {
+  const qx = Math.floor(x * 0.25) & 0x3ffff
+  const qy = Math.floor(y * 0.25) & 0xfff
+  const qz = Math.floor(z * 0.25) & 0x3ffff
+  return qx * 0x40000000 + qy * 0x40000 + qz
+}
+
+const ownerSeed = (ownerId: string | number): number => {
+  if (typeof ownerId === 'number' && Number.isFinite(ownerId)) {
+    return frac(Math.sin(ownerId * 12.9898 + 78.233) * 43758.5453) * 100
+  }
+  const s = String(ownerId)
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
+  return frac(Math.sin((h >>> 0) * 0.001 + 37.719) * 43758.5453) * 100
+}
+
+/**
+ * Pure flame-site lifecycle manager shared by `createBillows` and headless regression checks (#1296).
+ *
+ * Separates world-bucketed burning cells (`addFlame`, refreshed in-place with updated coordinates) from
+ * owner-attached moving flame sites (`setAttachedFlame` / `removeAttachedFlame`) so a moving, repaired,
+ * or removed vehicle never leaves detached flames or smoke billows burning on the street behind it.
+ */
+export class FlameSiteRegistry {
+  readonly world = new Map<number, FlameSite>()
+  readonly attached = new Map<string | number, FlameSite>()
+
+  get size(): number { return this.world.size + this.attached.size }
+
+  addWorld(at: readonly [number, number, number], clock: number, heat = 0.85, height = 14): void {
+    if (!finitePoint3(at)) return
+    const safeHeat = Number.isFinite(heat) ? heat : 0.85
+    const safeHeight = Number.isFinite(height) ? height : 14
+    if (safeHeat <= 0 || safeHeight <= 0) return
+    const key = worldSiteKey(at[0], at[1], at[2])
+    const existing = this.world.get(key)
+    if (existing) {
+      const sameTick = existing.seenAt === clock
+      existing.x = at[0]
+      existing.y = at[1]
+      existing.z = at[2]
+      existing.seenAt = clock
+      existing.heat = sameTick ? Math.max(existing.heat, safeHeat) : safeHeat
+      existing.height = sameTick ? Math.max(existing.height, safeHeight) : safeHeight
+      return
+    }
+    if (this.size >= MAX_FLAME_SITES) {
+      const firstKey = this.world.keys().next().value
+      if (firstKey !== undefined) this.world.delete(firstKey)
+    }
+    const sd = frac(Math.sin(at[0] * 12.9898 + at[1] * 78.233 + at[2] * 37.719) * 43758.5453) * 100
+    this.world.set(key, { x: at[0], y: at[1], z: at[2], heat: safeHeat, height: safeHeight, seed: sd, seenAt: clock })
+  }
+
+  setAttached(ownerId: string | number, at: readonly [number, number, number], clock: number, heat = 0.85, height = 14): void {
+    if (!finitePoint3(at)) {
+      this.attached.delete(ownerId)
+      return
+    }
+    const safeHeat = Number.isFinite(heat) ? heat : 0.85
+    const safeHeight = Number.isFinite(height) ? height : 14
+    if (safeHeat <= 0 || safeHeight <= 0) {
+      this.attached.delete(ownerId)
+      return
+    }
+    const existing = this.attached.get(ownerId)
+    if (existing) {
+      existing.x = at[0]
+      existing.y = at[1]
+      existing.z = at[2]
+      existing.heat = safeHeat
+      existing.height = safeHeight
+      existing.seenAt = clock
+      return
+    }
+    if (this.size >= MAX_FLAME_SITES) {
+      const oldestWorld = this.world.keys().next().value
+      if (oldestWorld !== undefined) {
+        this.world.delete(oldestWorld)
+      } else {
+        const oldestAttached = this.attached.keys().next().value
+        if (oldestAttached !== undefined) this.attached.delete(oldestAttached)
+      }
+    }
+    this.attached.set(ownerId, {
+      x: at[0], y: at[1], z: at[2],
+      heat: safeHeat, height: safeHeight,
+      seed: ownerSeed(ownerId), seenAt: clock,
+    })
+  }
+
+  removeAttached(ownerId: string | number): void {
+    this.attached.delete(ownerId)
+  }
+
+  prune(clock: number): void {
+    for (const [k, s] of this.world) {
+      const age = clock - s.seenAt
+      if (age > FLAME_TTL || age < -FLAME_TTL * 4) this.world.delete(k)
+    }
+    for (const [k, s] of this.attached) {
+      const age = clock - s.seenAt
+      if (age > FLAME_TTL || age < -FLAME_TTL * 4) this.attached.delete(k)
+    }
+  }
+
+  pruneAfter(t: number): void {
+    for (const [k, s] of this.world) {
+      if (s.seenAt > t) this.world.delete(k)
+    }
+    for (const [k, s] of this.attached) {
+      if (s.seenAt > t) this.attached.delete(k)
+    }
+  }
+
+  hasClose(eye: readonly [number, number, number], maxDist = FLAME_MAX_DIST): boolean {
+    if (this.size === 0) return false
+    const maxD2 = maxDist * maxDist
+    for (const s of this.world.values()) {
+      const dx = s.x - eye[0], dz = s.z - eye[2]
+      if (dx * dx + dz * dz <= maxD2) return true
+    }
+    for (const s of this.attached.values()) {
+      const dx = s.x - eye[0], dz = s.z - eye[2]
+      if (dx * dx + dz * dz <= maxD2) return true
+    }
+    return false
+  }
+
+  collectClose(eye: readonly [number, number, number], out: FlameSite[], maxDist = FLAME_MAX_DIST): void {
+    out.length = 0
+    for (const s of this.world.values()) {
+      if (Math.hypot(s.x - eye[0], s.z - eye[2]) <= maxDist) out.push(s)
+    }
+    for (const s of this.attached.values()) {
+      if (Math.hypot(s.x - eye[0], s.z - eye[2]) <= maxDist) out.push(s)
+    }
+  }
+
+  clear(): void {
+    this.world.clear()
+    this.attached.clear()
+  }
 }
 
 export interface BillowsStats {
@@ -515,6 +666,10 @@ export interface Billows {
   spawnBlast(at: readonly [number, number, number], radius: number): void
   /** Register a close-range burning cell (world cells) to emit 3D tapered flame tongues when within 24 m. */
   addFlame(at: readonly [number, number, number], heat?: number, height?: number): void
+  /** Update or attach a moving owner-tracked flame site (e.g. a vehicle engine bay) in place with zero street trail (#1296). */
+  setAttachedFlame?(ownerId: string | number, at: readonly [number, number, number], heat?: number, height?: number): void
+  /** Immediately remove an owner-tracked flame site (e.g. on vehicle repair, garage entry, or removal, #1296). */
+  removeAttachedFlame?(ownerId: string | number): void
   /** Advance simulation clock by `dt` seconds. */
   step(dt: number): void
   /** Set absolute clock (seconds) for Time Rewind; blasts evaluate purely from `age = clock - born`. */
@@ -555,8 +710,6 @@ function makeBlastAttrs(seed: number): { iA: Float32Array<ArrayBuffer>; iB: Floa
   }
   return { iA, iB }
 }
-
-const frac = (v: number) => v - Math.floor(v)
 
 export async function createBillows(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Billows> {
   const viewLayout = device.createBindGroupLayout({
@@ -699,7 +852,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   const tongueCpu = new Float32Array(new ArrayBuffer(MAX_TONGUES * TONGUE_INST_FLOATS * 4))
 
   const blasts: BlastEvent[] = []
-  const flameSites = new Map<number, FlameSite>()
+  const flameSites = new FlameSiteRegistry()
   const closeSites: FlameSite[] = []
   let blastSeq = 1
   let clock = 0
@@ -707,18 +860,8 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
   let lastTongueInstances = 0
   let lastActiveBlasts = 0
 
-  const siteKey = (x: number, y: number, z: number): number => {
-    const qx = Math.floor(x * 0.25) & 0x3ffff
-    const qy = Math.floor(y * 0.25) & 0xfff
-    const qz = Math.floor(z * 0.25) & 0x3ffff
-    return qx * 0x40000000 + qy * 0x40000 + qz
-  }
-
   const pruneFlames = () => {
-    for (const [k, s] of flameSites) {
-      const age = clock - s.seenAt
-      if (age > FLAME_TTL || age < -FLAME_TTL * 4) flameSites.delete(k)
-    }
+    flameSites.prune(clock)
   }
 
   const activeBlastCount = (): number => {
@@ -751,19 +894,13 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       blasts.push(ev)
     },
     addFlame(at, heat = 0.85, height = 14) {
-      const key = siteKey(at[0], at[1], at[2])
-      const existing = flameSites.get(key)
-      if (existing) {
-        existing.seenAt = clock
-        existing.heat = Math.max(existing.heat, heat)
-        return
-      }
-      if (flameSites.size >= MAX_FLAME_SITES) {
-        const firstKey = flameSites.keys().next().value
-        if (firstKey !== undefined) flameSites.delete(firstKey)
-      }
-      const sd = frac(Math.sin(at[0] * 12.9898 + at[1] * 78.233 + at[2] * 37.719) * 43758.5453) * 100
-      flameSites.set(key, { x: at[0], y: at[1], z: at[2], heat, height, seed: sd, seenAt: clock })
+      flameSites.addWorld(at, clock, heat, height)
+    },
+    setAttachedFlame(ownerId, at, heat = 0.85, height = 14) {
+      flameSites.setAttached(ownerId, at, clock, heat, height)
+    },
+    removeAttachedFlame(ownerId) {
+      flameSites.removeAttached(ownerId)
     },
     step(dt) {
       if (Number.isFinite(dt) && dt > 0) clock += dt
@@ -779,22 +916,14 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
       for (let i = blasts.length - 1; i >= 0; i--) {
         if (blasts[i].born > t) blasts.splice(i, 1)
       }
-      for (const [k, s] of flameSites) {
-        if (s.seenAt > t) flameSites.delete(k)
-      }
+      flameSites.pruneAfter(t)
       lastActiveBlasts = activeBlastCount()
       if (lastActiveBlasts === 0) lastBillowInstances = 0
       if (flameSites.size === 0) lastTongueInstances = 0
     },
     hasWork(eye) {
       if (activeBlastCount() > 0) return true
-      if (flameSites.size === 0) return false
-      const maxD2 = FLAME_MAX_DIST * FLAME_MAX_DIST
-      for (const s of flameSites.values()) {
-        const dx = s.x - eye[0], dz = s.z - eye[2]
-        if (dx * dx + dz * dz <= maxD2) return true
-      }
-      return false
+      return flameSites.hasClose(eye)
     },
     clear() {
       blasts.length = 0
@@ -865,11 +994,7 @@ export async function createBillows(device: GPUDevice, format: GPUTextureFormat,
         }
       }
       // 1b. Pack continuous looping buoyant smoke billows above deduplicated horizontal fire columns.
-      closeSites.length = 0
-      for (const s of flameSites.values()) {
-        const d = Math.hypot(s.x - view.eye[0], s.z - view.eye[2])
-        if (d <= FLAME_MAX_DIST) closeSites.push(s)
-      }
+      flameSites.collectClose(view.eye, closeSites)
       if (minBlastAge >= 2.2 && closeSites.length > 0 && bCount < MAX_BILLOW_INSTANCES) {
         // Keep only the lowest flame site per 1.4 m (14-cell) horizontal XZ column so burning walls never stack a vertical fire tower.
         const colMap = new Map<string, typeof closeSites[number]>()

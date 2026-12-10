@@ -167,7 +167,11 @@ function setWheels(s: DeformState, wheels: readonly CrashWheel[]) {
 export class VehicleDeformation {
   private readonly vehicles = new Map<number, DeformState>()
   get(id: number): DeformState | undefined { return this.vehicles.get(id) }
-  clearVehicle(id: number): void { this.vehicles.delete(id) }
+  clearVehicle(id: number): void {
+    const s = this.vehicles.get(id)
+    if (s) shown.delete(s)
+    this.vehicles.delete(id)
+  }
   repairVehicle(id: number): void {
     const s = this.vehicles.get(id)
     if (!s) return
@@ -202,6 +206,7 @@ export class VehicleDeformation {
     }
     for (let a = 0; a < 3; a++) s.fineSize[a] *= scale
     if (s.per) s.per *= scale
+    shown.delete(s)
     s.revision++
   }
   /** Allocates on the first accepted impact for an ID, and doubles the impact list past each 8, 16, 32 ... blows.
@@ -425,17 +430,21 @@ for (let h = 0; h < halfTable.length; h++) {
 /** The grid's trilinear `(dx, dy, dz, strain)` at a fine-cell point, as the shader's `crashAt` samples it (texel
  * centres at `(i + 0.5) * texel`, clamped to the edge), into `out`. */
 export function sampleCrashGrid(g: CrashGridShown, p: ArrayLike<number>, out: Float64Array | number[] = [0, 0, 0, 0]): Float64Array | number[] {
+  out[0] = out[1] = out[2] = out[3] = 0
   const [nx, ny, nz] = g.dims
+  if (!(nx > 0 && ny > 0 && nz > 0) || !(g.texel > 0) || !Number.isFinite(g.texel) || !finite3(p)) return out
   const qx = Math.min(Math.max(p[0] / g.texel - 0.5, 0), nx - 1), qy = Math.min(Math.max(p[1] / g.texel - 0.5, 0), ny - 1), qz = Math.min(Math.max(p[2] / g.texel - 0.5, 0), nz - 1)
   const x0 = Math.floor(qx), y0 = Math.floor(qy), z0 = Math.floor(qz)
   const x1 = Math.min(x0 + 1, nx - 1), y1 = Math.min(y0 + 1, ny - 1), z1 = Math.min(z0 + 1, nz - 1)
   const fx = qx - x0, fy = qy - y0, fz = qz - z0
-  out[0] = out[1] = out[2] = out[3] = 0
   for (let c = 0; c < 8; c++) {
     const w = (c & 1 ? fx : 1 - fx) * (c & 2 ? fy : 1 - fy) * (c & 4 ? fz : 1 - fz)
     if (w === 0) continue
     const k = (((c & 4 ? z1 : z0) * ny + (c & 2 ? y1 : y0)) * nx + (c & 1 ? x1 : x0)) * 4
-    for (let a = 0; a < 4; a++) out[a] += w * halfTable[g.grid[k + a]]
+    for (let a = 0; a < 4; a++) {
+      const v = halfTable[g.grid[k + a]]
+      if (Number.isFinite(v)) out[a] += w * v
+    }
   }
   return out
 }
@@ -498,7 +507,7 @@ export function crashPointCpu(state: DeformState | undefined, p: DeformVec3, n: 
   if (g) {
     crashCpuCounts.field++
     const d = sampleCrashGrid(g, p, scratch)
-    return { pos: [p[0] + d[0], p[1] + d[1], p[2] + d[2]], norm: [n[0], n[1], n[2]] }
+    if (finite3(d)) return { pos: [p[0] + d[0], p[1] + d[1], p[2] + d[2]], norm: [n[0], n[1], n[2]] }
   }
   return { pos: [p[0], p[1], p[2]], norm: [n[0], n[1], n[2]] }
 }
