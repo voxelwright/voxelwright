@@ -1260,9 +1260,11 @@ export function createCharacterRenderer(
    * that failed to load passes them on to the next roster skin that has not (#1097), so they are not left undrawn for good.
    */
   function skinFor(p: Person): string | undefined {
-    if (p.avatar && !failedResidentLoads.has(p.avatar)) return p.avatar
+    // A skin that is loaded is worn, whatever an earlier attempt to load it did.
+    const usable = (slug: string) => models.has(slug) || !failedResidentLoads.has(slug)
+    if (p.avatar && usable(p.avatar)) return p.avatar
     const own = sfAvatar(p)
-    if (own && !failedResidentLoads.has(own)) return own
+    if (own && usable(own)) return own
     if (!own && !p.avatar) return undefined
     // A roster skin already loaded first, so they are drawn now; else the first that may still load.
     for (const slug of residentRoster) if (models.has(slug)) return slug
