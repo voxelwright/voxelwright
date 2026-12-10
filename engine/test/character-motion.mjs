@@ -16,6 +16,7 @@ import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.
 import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../page/character-anim.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
+import { footGroundAt } from '../page/foot-ground.ts'
 
 const DIR = new URL('../sf/characters/', import.meta.url).pathname
 let passed = 0
@@ -218,6 +219,30 @@ check(() => {
     assert.equal(inst[`footOff${other}`], 0, `only footGround${given}: the other foot should stay at body height`)
   }
   ok('#1078 one explicit foot elevation with no sampler grounds that foot and leaves the other at body height')
+})
+check(() => {
+  // #1078: the map's heights know nothing of edits. One column: the map says feet at 10; `solid` is the world as it is.
+  const column = (solid) => ({
+    ground_at: () => 9,
+    feet_at: () => 10,
+    world_under: (_x, y, _z, depth) => {
+      for (let at = y; at > y - depth; at--) if (solid(at)) return at + 1
+      return -2147483648
+    },
+  })
+  const asBuilt = column((y) => y < 10)
+  const block = column((y) => y < 11)
+  const hole = column((y) => y < 8)
+  for (const [what, core, bodyY, want] of [
+    ['a step down to the road', asBuilt, 11, 10],
+    ['a step up onto the kerb', asBuilt, 9, 10],
+    ['a body between two heights', asBuilt, 10.25, 10],
+    ['level ground', asBuilt, 10, 10],
+    ['a block laid on the road', block, 11, 11],
+    ['standing in a dug hole', hole, 8, 8],
+    ['one foot over the edge of a hole', hole, 10, 10],
+  ]) assert.equal(footGroundAt(core, 0.5, 0.5, bodyY), want, `${what}: body at ${bodyY}`)
+  ok('#1078 foot ground follows a block laid or a hole dug under the shoe, and the map elsewhere')
 })
 check(() => {
   // #1078: walking across a longitudinal 1-voxel camber step and up/down a transverse 1-voxel terrace step.
