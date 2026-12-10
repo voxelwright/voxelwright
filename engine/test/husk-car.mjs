@@ -566,6 +566,56 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(pRoveHit.meshDrawn, false)
     assert.equal(pPatrolOk.meshDrawn, false)
     ok('husk-street non-GPU runtime test: phone >30 MB rejection + destroy, <=1 upload slice/frame, unified mesh damage + Early-Z split + carved routing + unload')
+
+    // 4. On a page, textures are decoded in the decode worker (#961): Chrome makes a resized ImageBitmap on the thread
+    // that asks, and a 2K map's mips held the page's thread ~400 ms over a three-car load. The page's own
+    // `createImageBitmap` is never called; a worker that fails hands its textures back to the page's thread, and the
+    // load still finishes.
+    const decodeRun = async (mode) => {
+      let onThread = 0, closed = 0
+      const asks = []
+      const prevDoc = globalThis.document, prevWorker = globalThis.Worker, prevCib = globalThis.createImageBitmap
+      globalThis.createImageBitmap = async (_src, opts) => { onThread++; return { width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} } }
+      globalThis.document = { createElement: () => ({ getContext: () => null }) }
+      globalThis.Worker = class {
+        constructor(url) { assert.match(String(url), /husk-decode\.ts$/, 'the worker is husk-decode.ts') }
+        postMessage(m, transfer) {
+          asks.push(m)
+          assert.ok(transfer?.[0] === m.bytes && m.bytes instanceof ArrayBuffer, 'the PNG bytes are a transferred copy, not the pack')
+          setTimeout(() => {
+            if (mode === 'die') { this.onerror?.({ preventDefault() {} }); return }
+            if (mode === 'reply-error') { this.onmessage?.({ data: { id: m.id, error: 'the worker could not decode it' } }); return }
+            for (let level = m.mips - 1; level >= 0; level--) this.onmessage?.({ data: { id: m.id, level, bitmap: { width: 16 >> level || 1, height: 16 >> level || 1, close() { closed++ } }, ...(level === 0 && m.refLum ? { refLum: 0.2 } : {}) } })
+            // Dying after the last mip but before `done`: the texture is whole and must not be decoded again.
+            if (mode === 'die-after') { this.onerror?.({ preventDefault() {} }); return }
+            this.onmessage?.({ data: { id: m.id, done: true } })
+          }, 0)
+        }
+        terminate() {}
+      }
+      try {
+        const d2 = makeFakeDevice()
+        const hs2 = createHuskStreet(d2, ['rove'], { variant: 'phone' })
+        await hs2.loadModel('rove', '/p1.phone.bin')
+        for (let f = 0; f < 200 && hs2.stats().uploadQueueBytes > 0; f++) { hs2.prepare(input); await new Promise((r) => setTimeout(r, 0)) }
+        await hs2.whenReady()
+        const queue = hs2.stats().uploadQueueBytes, decodes = hs2.stats().decodes
+        hs2.unload()
+        return { onThread, asks, decodes, queue, closed }
+      } finally {
+        globalThis.document = prevDoc; globalThis.Worker = prevWorker; globalThis.createImageBitmap = prevCib
+      }
+    }
+    const inWorker = await decodeRun('ok')
+    assert.equal(inWorker.onThread, 0, 'no createImageBitmap on the page\'s thread when the decode worker runs')
+    assert.ok(inWorker.asks.length >= 2 && inWorker.decodes?.worker === inWorker.asks.length && inWorker.decodes.thread === 0, `every texture went to the worker (${JSON.stringify(inWorker.decodes)})`)
+    const died = await decodeRun('die')
+    assert.ok(died.onThread > 0 && died.decodes?.fellBack > 0 && died.decodes.thread >= died.decodes.fellBack, `a failed worker hands its textures back to the page's thread and the load finishes (${JSON.stringify(died.decodes)})`)
+    const replyError = await decodeRun('reply-error')
+    assert.ok(replyError.queue === 0 && replyError.decodes?.fellBack === replyError.asks.length && replyError.decodes.thread === replyError.asks.length, `a texture the worker reports it could not decode is decoded once on the page's thread and the load finishes (${JSON.stringify(replyError.decodes)})`)
+    const diedAfter = await decodeRun('die-after')
+    assert.ok(diedAfter.decodes?.fellBack === 0 && diedAfter.decodes.worker === 1 && diedAfter.decodes.thread === 1 && diedAfter.queue === 0, `a worker that dies after a texture's last mip does not decode it again (only the next texture goes to the page's thread) and leaves no bytes queued (${JSON.stringify(diedAfter)})`)
+    ok('husk textures decode off the page\'s thread, with a page-thread fallback when the worker fails')
   } finally {
     Object.assign(globalThis, prevGlobals)
   }

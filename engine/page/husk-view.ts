@@ -10,7 +10,7 @@
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
 import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL } from './deform.ts'
-import { createHuskMaterialDefaults, estimateBitmapRefLuminance, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
+import { createHuskMaterialDefaults, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
@@ -18,6 +18,8 @@ import type { Piece } from './pieces.ts'
 import type { HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
+import type { HuskDecodeAsk, HuskDecodeReply } from './husk-decode.ts'
+import { decodeHuskMips } from './husk-mips.ts'
 
 export const VERTEX_FLOATS = 9
 const FINE = 0.25 // world cells per fine cell
@@ -488,6 +490,8 @@ interface TexJob {
   left: number
   error: string | null
   onRefLum?: (lum: number) => void
+  /** Its pack was let go: whatever is still decoded for it is closed, not queued. */
+  dropped?: boolean
 }
 interface LevelUpload { level: number; v: number; i: number; plan: ReturnType<typeof huskDrawPlan>; chunks: { buffer: GPUBuffer; at: number; data: Uint8Array }[]; assembled: boolean; geometryDone: boolean; jobs: TexJob[]; lowOnly: boolean; done: boolean; bytes: number }
 
@@ -609,22 +613,67 @@ export function createHuskGpu(device: GPUDevice) {
     return tex
   }
 
-  /** Decodes a texture's PNG and its mips (off the page's thread), smallest first, into its copy queue. */
-  async function decode(job: TexJob) {
-    job.state = 'decoding'
+  // The decode worker (husk-decode.ts), shared by every pack this GPU loads and made on the first texture. Chrome
+  // resizes an ImageBitmap on the thread that asks, so the eleven mips of a 2K map are made there, not here (#961).
+  // Where no worker can run (Node's checks) or it fails to start, a texture is decoded on this thread as before.
+  let decoder: Worker | null = null, decoderDown = typeof Worker === 'undefined' || typeof document === 'undefined', decodeAsks = 0
+  const decoding = new Map<number, TexJob>()
+  const decodes = { worker: 0, thread: 0, fellBack: 0 }
+  const live = new Set<TexJob>()
+  const closeQueue = (job: TexJob) => { for (const m of job.queue) m.bitmap.close(); job.queue.length = 0 }
+  const onDecoded = (m: HuskDecodeReply) => {
+    const job = decoding.get(m.id)
+    if (!job) { if ('bitmap' in m) m.bitmap.close(); return }
+    // A decode the worker could not do is tried once here; this thread's own failure is the texture's error.
+    if ('error' in m) { decoding.delete(m.id); retryHere(job); return }
+    if ('done' in m) { decoding.delete(m.id); job.state = 'copying'; return }
+    if (m.refLum !== undefined && job.onRefLum) { job.onRefLum(m.refLum); job.onRefLum = undefined }
+    job.queue.push({ level: m.level, bitmap: m.bitmap })
+    // The full size is the last mip: the job is the worker's no longer (a failure after it decodes nothing again).
+    if (m.level === 0) { decoding.delete(m.id); job.state = 'copying' }
+  }
+  function decodeWorker(): Worker | null {
+    if (decoder || decoderDown) return decoder
     try {
-      const full = await createImageBitmap(new Blob([job.bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-      for (let level = job.mips - 1; level >= 0; level--) {
-        const w = Math.max(1, full.width >> level), h = Math.max(1, full.height >> level)
-        const bitmap = level === 0 ? full : await createImageBitmap(full, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
-        if (job.onRefLum && (level === 0 || (w <= 32 && h <= 32 && Math.max(w, h) >= 16))) {
-          job.onRefLum(estimateBitmapRefLuminance(bitmap))
-          job.onRefLum = undefined
-        }
-        job.queue.push({ level, bitmap })
+      const w = new Worker(new URL('./husk-decode.ts', import.meta.url), { type: 'module' })
+      w.onmessage = (e: MessageEvent<HuskDecodeReply>) => onDecoded(e.data)
+      w.onerror = (ev) => {
+        ev.preventDefault?.()
+        // A worker that will not start or has died: what it held is decoded again here, and so is every later texture.
+        decoderDown = true; decoder = null; w.terminate()
+        const held = [...decoding.values()]
+        decoding.clear()
+        for (const job of held) retryHere(job)
       }
+      decoder = w
+    } catch { decoderDown = true }
+    return decoder
+  }
+  function retryHere(job: TexJob) { decodes.fellBack++; job.left = Math.round(job.w * job.h * 4 * 4 / 3); void decodeHere(job) }
+  /** Decodes on this thread: where no worker runs, or as the worker's fallback (levels already copied are copied again). */
+  async function decodeHere(job: TexJob) {
+    decodes.thread++
+    closeQueue(job)
+    try {
+      await decodeHuskMips(job.bytes.slice(), job.mips, job.onRefLum !== undefined, (level, bitmap, lum) => {
+        if (job.dropped) { bitmap.close(); return }
+        if (lum !== undefined && job.onRefLum) { job.onRefLum(lum); job.onRefLum = undefined }
+        job.queue.push({ level, bitmap })
+      })
       job.state = 'copying'
-    } catch (e) { job.error = e instanceof Error ? e.message : String(e) }
+    } catch (e) { closeQueue(job); job.error = e instanceof Error ? e.message : String(e) }
+  }
+  /** Decodes a texture's PNG and its mips off the page's thread, smallest first, into its copy queue. */
+  function decode(job: TexJob) {
+    job.state = 'decoding'
+    const w = decodeWorker()
+    if (!w) { void decodeHere(job); return }
+    decodes.worker++
+    const id = ++decodeAsks
+    decoding.set(id, job)
+    // A copy of the PNG's bytes goes (`job.bytes` is a view on the pack, which later levels' geometry still reads).
+    const bytes = job.bytes.slice().buffer
+    w.postMessage({ id, bytes, mips: job.mips, refLum: job.onRefLum !== undefined } satisfies HuskDecodeAsk, [bytes])
   }
   /**
    * A slice of a texture to the GPU: a mip level, or at most `HUSK_COPY_PIXELS` of its rows (a 2K mip is one
@@ -730,6 +779,8 @@ export function createHuskGpu(device: GPUDevice) {
     await device.queue.onSubmittedWorkDone()
     const error = await device.popErrorScope()
     if (error) throw new Error(`husk load: ${error.message}`)
+    // Only a pack that was made whole is held for `destroy`: a rejected one keeps none of its jobs (or its buffer).
+    for (const j of jobs.values()) live.add(j)
     const geometryBytes = plans.reduce((a, pl) => a + pl.vertices * (VERTEX_FLOATS + 9) * 4 + pl.indices * 4, 0)
     let failed: string | null = null
     let resolveReady: (() => void) | null = null, rejectReady: ((e: Error) => void) | null = null
@@ -766,7 +817,7 @@ export function createHuskGpu(device: GPUDevice) {
           if (j.error) { failed = `${j.label}: ${j.error}`; break }
           // Level 2 and below take the 512 px mips and go on; levels 0 and 1 wait for the whole chain.
           if (u.lowOnly ? j.low : j.full) continue
-          if (j.state === 'idle') void decode(j)
+          if (j.state === 'idle') decode(j)
           else if (j.queue.length) { copyOne(j); copied = true; break }
         }
         if (copied) { worked = true; break }
@@ -915,9 +966,19 @@ export function createHuskGpu(device: GPUDevice) {
     shadowCascadeCache = null
   }
 
-  const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
+  const destroy = (l: HuskLoaded) => {
+    // Its textures' decodes are let go too: queued mips closed, what the worker still sends for them closed as it comes.
+    for (const job of live) {
+      if (!l.textures.includes(job.tex)) continue
+      job.dropped = true; closeQueue(job); live.delete(job)
+      for (const [id, j] of decoding) if (j === job) decoding.delete(id)
+    }
+    l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy()
+  }
   return {
     sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy,
+    /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
+    decodeStats: () => ({ ...decodes }),
     defaultMatView: matDefaults.defaultMatView, dummyOccView,
     shadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
   }
