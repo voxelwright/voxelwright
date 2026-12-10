@@ -312,6 +312,8 @@ export interface Making {
   /** True when the vehicle is parked / engine off (running DRLs and tail lamps off); defaults to true for driveable vehicles until mounted unless explicitly false (workbench / AI traffic). */ parked?: boolean
   /** True when a patrol vehicle's emergency lightbar strobes are active; defaults to false until mounted or explicitly enabled. */ strobes?: boolean
   /** Where its record says its wheels are (`wheelProfile`, a body baked from a wheel manifest, #961): its arches are carved and its wheels drawn as said, not measured off its look. */ ownWheels?: WheelProfile
+  /** Rest-space box for a coarse-only HSK1 mesh car (`husk-street.ts`), skipping 2.5 cm fine voxel skins (#1141). */
+  coarseMesh?: { readonly size: [number, number, number]; readonly per: number; readonly low: [number, number, number] }
 }
 /**
  * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
@@ -482,8 +484,16 @@ export interface Living {
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
-  /** A living thing's body piece and the pieces of its look as drawn now (husk-car.ts, #961: a dev view hides them). */
-  pieces(thing: Thing): { body: Piece | undefined; worn: Piece[] }
+  /** A living thing's body piece, worn pieces, and unified mesh-damage state (husk-car.ts, #961, #1141). */
+  pieces(thing: Thing): {
+    body: Piece | undefined
+    worn: Piece[]
+    partMask?: number
+    shatteredGlass?: number
+    planes?: readonly HeroPlane[]
+    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number]; readonly revision: number; readonly pristine?: ArrayLike<number>; readonly pristineSize?: readonly [number, number, number] }
+    carved?: boolean
+  }
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
   /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), the vehicle's full 3D orientation quaternion (`frame`), and cabin-fit metadata for enclosed vehicles so the rider stays strictly inside the roof, floorpan, and doors. Null when nobody rides. */
   readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number } | null
@@ -1167,8 +1177,12 @@ export function living(o: {
     detail?: number
     /** True when this worn look is a coarse-only mesh car (zero 2.5 cm fine voxel skin, #1141). */
     coarseHero?: boolean
+    /** True when this coarse-only mesh car is drawn by `husk-street.ts` (HSK1) rather than `hero-mesh.ts` (HMS1). */
+    coarseHusk?: boolean
     /** Persisted carved/window-shattered coarse 10 cm grid for coarse mesh cars (survives late `loadHero` & chained carves). */
     coarseLive?: { kinds: Uint16Array; size: [number, number, number]; origin: [number, number, number] }
+    /** Monotonic revision counter bumped whenever `coarseLive` changes (used by `husk-street.ts` 3D occupancy cache). */
+    coarseLiveRev?: number
     /** Its kinds and glass as it was worn, which cars of one model share: what its panes are found from (#958). */
     pristine: { readonly kinds: Uint16Array; readonly size: readonly [number, number, number]; readonly glass: Int16Array }
   }
@@ -1680,19 +1694,20 @@ export function living(o: {
     }
   }
   /**
-   * Mounts a hero mesh vehicle using ONLY its 10 cm coarse `Body.cells` core (~26 KiB):
-   * zero 2.5 cm fine voxel decode, zero 1.25 cm cabin smoothing, zero `pieces.ts` voxel face buffers (#1141).
+   * Mounts a mesh vehicle (HMS1 `thing.hero` or HSK1 `thing.coarseMesh`) using ONLY its 10 cm coarse `Body.cells`
+   * core (~26 KiB): zero 2.5 cm fine voxel decode, zero 1.25 cm cabin smoothing, zero `pieces.ts` voxel face buffers (#1141).
    */
   const wearHero = (thing: Thing) => {
     const config = thing.hero
+    const coarseMesh = thing.coarseMesh
     const canClipCarved = Boolean(thing.durableDamage || pendingSelfClips.has(thing.id))
-    if (!config || !o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || (isCarved(thing) && !canClipCarved)) {
+    if ((!config && !coarseMesh) || !o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || (isCarved(thing) && !canClipCarved)) {
       if (!looks.has(thing)) pendingDents.delete(thing)
       return
     }
     const t0 = performance.now()
     const firstFine = thing.fine?.[0]
-    const restBox = config.restBox ?? (firstFine
+    const restBox = config?.restBox ?? coarseMesh ?? (firstFine
       ? { size: [...firstFine.size] as [number, number, number], per: firstFine.per, low: [...firstFine.low] as [number, number, number] }
       : { size: [thing.size[0] * 4, thing.size[1] * 4, thing.size[2] * 4] as [number, number, number], per: 4, low: [0, 0, 0] as [number, number, number] })
     const coarseKinds = Uint16Array.from(thing.cells)
@@ -1704,10 +1719,11 @@ export function living(o: {
     if ((thing.controls ?? 'drive') === 'drive') {
       piece.lamps = [0, 0, 0, thing.motor.front + 1]
       piece.parked = thing === riding ? false : (thing.parked ?? true)
-      piece.strobes = thing === riding ? (Boolean(config.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
+      piece.strobes = thing === riding ? (Boolean(config?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
     }
-    if (config.wheels && thing.motor.feet.length === config.wheels.feet.length) {
-      thing.wheelProfile = config.wheels
+    const wheels = config?.wheels ?? thing.ownWheels
+    if (wheels && thing.motor.feet.length === wheels.feet.length) {
+      thing.wheelProfile = wheels
     }
     const primaryOrig: OrigSkin = {
       coarseHero: true,
@@ -1723,7 +1739,7 @@ export function living(o: {
       front: (thing.motor.front & 3) as VehicleFront,
     }
     origSkins.set(thing.id, primaryOrig)
-    // Scale coarse glass coordinates into HMS1 rest units so impact cracks center accurately on windows.
+    // Scale coarse glass coordinates into rest units so impact cracks center accurately on windows.
     const rawGlass = glassOf(coarseKinds, coarseSize)
     const restGlass = new Int16Array(rawGlass.length)
     for (let g = 0; g < rawGlass.length; g += 3) {
@@ -1740,6 +1756,7 @@ export function living(o: {
       glass: restGlass,
       shatteredGlass: 0,
       coarseHero: true,
+      coarseHusk: !config,
       pristine: { kinds: coarseKinds, size: coarseSize, glass: restGlass },
     }])
     const worn = looks.get(thing)!
@@ -1755,7 +1772,7 @@ export function living(o: {
     pendingDents.delete(thing)
     const windows = queued ? replayDents(thing, queued) : 0
     if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
-    loadHero(thing, primaryOrig)
+    if (config) loadHero(thing, primaryOrig)
     arrivalsWorn.push({ kit: true, late: false, ms: +(performance.now() - t0).toFixed(2), at: t0, scans: 0, cells: coarseKinds.length, faces: 0, glass: restGlass.length / 3, dents: queued?.length ?? 0, windows })
     if (arrivalsWorn.length > 256) arrivalsWorn.shift()
     thing.fine = undefined
@@ -1812,6 +1829,7 @@ export function living(o: {
         }
         w.kinds = nextKinds
         w.coarseLive = { kinds: nextKinds, size: [mw, mh, md], origin: nextOrigin }
+        w.coarseLiveRev = (w.coarseLiveRev ?? 0) + 1
         if (plane) {
           w.heroPlanes ??= []
           w.heroPlanes.push(plane)
@@ -2539,6 +2557,7 @@ export function living(o: {
       const before = curKinds
       w.kinds = res.kinds
       w.coarseLive = { kinds: res.kinds, size: [...curSize], origin: [...curOrigin] }
+      w.coarseLiveRev = (w.coarseLiveRev ?? 0) + 1
       const rawGlass = glassOf(res.kinds, curSize)
       const restGlass = new Int16Array(rawGlass.length)
       for (let g = 0; g < rawGlass.length; g += 3) {
@@ -2722,9 +2741,10 @@ export function living(o: {
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
       // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails,
-      // except while the street is still holding and drawing the parked mesh (`thing.lookHeld`, #1141).
-      const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].piece.hero && !thing.lookHeld)
-      if (body) body.cell = coarseWaiting ? 1 : 0
+      // except while the street is still holding and drawing the parked mesh (`thing.lookHeld`) or while an
+      // HSK1 street mesh is actively hiding it (`coarseHusk`, #1141).
+      const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].coarseHusk && !worn[0].piece.hero && !thing.lookHeld)
+      if (body) body.cell = coarseWaiting ? 1 : (worn[0]?.coarseHusk ? 1 : 0)
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
@@ -3088,7 +3108,28 @@ export function living(o: {
     get cockpit() { return cabin.state },
     get wheelDrive() { return wheelDriveNow },
     touch,
-    pieces: (thing) => ({ body: o.piece(thing.id), worn: (looks.get(thing) ?? []).map((w) => w.piece) }),
+    pieces: (thing) => {
+      const list = looks.get(thing) ?? []
+      const w0 = list[0]
+      const isStructCarved = carvedBodies.has(thing.id)
+      const orig = isStructCarved ? origSkins.get(thing.id) : undefined
+      return {
+        body: o.piece(thing.id),
+        worn: list.map((w) => w.piece),
+        ...(w0?.heroPartMask !== undefined ? { partMask: w0.heroPartMask } : {}),
+        ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
+        ...(w0?.heroPlanes?.length ? { planes: w0.heroPlanes } : {}),
+        // Export coarseLive only for structural carves (not window-only shatters, which hide panes via v3 ranges on Early-Z solid).
+        ...(isStructCarved && w0?.coarseLive ? {
+          coarseLive: {
+            ...w0.coarseLive,
+            revision: w0.coarseLiveRev ?? (w0.piece.hero?.live?.revision ?? 1),
+            ...(orig ? { pristine: orig.kinds, pristineSize: orig.coarseSize } : {}),
+          },
+        } : {}),
+        ...(isStructCarved ? { carved: true } : {}),
+      }
+    },
     look: (thing) => ({ body: o.piece(thing.id)?.cell ?? null, parts: (looks.get(thing) ?? []).map((w) => { const p = w.piece; return { pos: [...p.pos] as [number, number, number], rot: [...p.rot] as [number, number, number, number], cell: p.cell, size: w.size, low: w.low, per: w.per, cracks: p.cracks ? p.cracks.map((c) => (c ? ([...c] as [number, number, number]) : null)) : null } }) }),
     get rider() {
       const at = riding && where(riding)
@@ -3350,7 +3391,7 @@ export function living(o: {
               return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface, ...(f.wheelProfile ? { wheelProfile: f.wheelProfile } : {}), ...(f.carvedFallback ? { carvedFallback: f.carvedFallback } : {}), ...(f.kit ? { kit: f.kit } : {}) }] : []
             })
             const parts = toWearParts(m.fine ?? [])
-            if (thing.hero && o.look) wearHero(thing)
+            if ((thing.hero || thing.coarseMesh) && o.look) wearHero(thing)
             else if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {

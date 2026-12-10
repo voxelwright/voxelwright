@@ -1,10 +1,12 @@
-// Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>` or `?huskCars=a,b,c` (plus a
-// config table ready for default SF rollout once look fixes land). The voxel record of each model keeps the physics,
-// collisions, seats, picks, wheels and shadow; its pieces are left out of the colour passes (`Piece.meshDrawn`) while
-// the car is intact and the pack's mesh is drawn at its pose (husk-street.ts). On impact/damage (`huskCarDamaged`),
-// the car hands off cleanly back to its voxel body so dents, glass cracks, charring, cut faces and flying debris show.
+// Generated cars drawn as their HSK1 meshes on the street (#961, #1141): `?huskCar=<name>` or `?huskCars=a,b,c` (plus a
+// config table ready for default SF rollout once look fixes land). The 10 cm coarse body record keeps the physics,
+// collisions, seats, picks and wheels; voxel pieces stay hidden (`Piece.meshDrawn = true`) across ALL states — intact,
+// crumpled, panel-detached, window-shattered, charred, cleaved, or carved — with zero voxel pop-back (#1141).
+// Intact and crumpled-only cars render through an Early-Z-preserving instanced pipeline (zero `discard`, zero 3D
+// occupancy fetches); only actively cleaved/carved cars bind the separate carved pipeline.
 // This file holds what a check can reach without a GPU: the switches, phone variant selection, pose maths, multi-model
-// LOD planner, damage handoff predicate, and the slot; the GPU pass is imported only when at least one model is active.
+// LOD planner, damage classification, range visibility merging, and the slot; the GPU pass is imported only when at
+// least one model is active.
 //
 // Frames. The pack (sf/husk-pack.mjs): fine cells of 2.5 cm, x forward, y up, z right, origin at the outside box's
 // middle on the lowest tyre bottom. The record (sf/bake-mesh.mjs --wheels, the same manifest): body cells of 10 cm
@@ -44,6 +46,27 @@ export interface HuskStreetModelConfig {
  */
 export const HUSK_STREET_MODELS: readonly HuskStreetModelConfig[] = Object.freeze([])
 
+/** Coarse 10 cm live occupancy crop for a non-planar carved HSK1 car (#1141). */
+export interface HuskCarCoarseLive {
+  readonly kinds: ArrayLike<number>
+  readonly size: readonly [number, number, number]
+  readonly origin: readonly [number, number, number]
+  readonly revision: number
+  /** Optional intact coarse baseline grid (`orig.kinds`, same `[w, h, d]` layout) for exact non-planar crater rim tagging. */
+  readonly pristine?: ArrayLike<number>
+  readonly pristineSize?: readonly [number, number, number]
+}
+
+/** One contiguous HSK1 v3 (part, pane) index range inside a draw (#1150, #1141). */
+export interface HuskPartRange {
+  readonly part: number
+  readonly pane: number
+  /** Window zone 0..3 (`front`, `rear`, `left`, `right`) for pane ranges, or -1 for non-glass ranges. */
+  readonly zone: number
+  readonly firstIndex: number
+  readonly indexCount: number
+}
+
 /** A street car of a husk model, as the frame draws it. */
 export interface HuskCarPose {
   /** Stable while the car lives (a living thing's id, or a sleeping car's negative street id): keys its last pose. */
@@ -55,21 +78,33 @@ export interface HuskCarPose {
   readonly off: V3
   /** The record's box (body cells). */
   readonly size: V3
-  /** The pieces that draw its voxel look, hidden while the intact mesh is drawn. */
+  /** The pieces that draw its voxel look, hidden while the mesh is drawn (all states, zero voxel pop-back, #1141). */
   readonly hide: readonly Piece[]
   /** Its voxel look's lamp state (pieces.ts `Piece.lamps`: brake, reverse, head, front axis), which the mesh's lamps show. */
   readonly lamps?: readonly [number, number, number, number]
   /** Optional per-instance paint colour & finish override (`CarRec.paint` / `CarRec.finish`; omitted/null keeps baked livery). */
   readonly paint?: HuskPaintOverride | null
+  /** 32-bit HERO_PART_ID visibility mask (`0xffffffff` = all panels intact; cleared bits skip detached breakaway panel ranges, #1141). */
+  readonly partMask?: number
+  /** 4-bit shattered window zone bitmask (bit 0 front, 1 rear, 2 left, 3 right; set bits skip shattered pane ranges, #1141). */
+  readonly shatteredGlass?: number
+  /** Analytic Cleave cut planes in rest fine coordinates (`ax + by + cz + d >= 0` kept, #1141). */
+  readonly planes?: readonly (readonly [number, number, number, number])[]
+  /** Coarse 10 cm live occupancy crop when non-planar carving is active (#1141). */
+  readonly coarseLive?: HuskCarCoarseLive
+  /** Explicit carved flag when structural carving/cleave is active even before a crop arrives. */
+  readonly carved?: boolean
 }
 
 /**
- * Minimal crash-damage handoff predicate (#961): returns true once any piece of the car carries active visual or
- * structural damage (dents, health loss, hood/corner damage, scuff, glass cracks, or charring). Damaged cars hand off
- * to their deformable voxel body (`Piece.meshDrawn = false`) so dents, shattered glass, cut faces and detonated debris
- * show cleanly; repaired cars return to their intact mesh once damage resets.
+ * Telemetry helper (#1141): returns true when any piece or mesh-damage channel on `car` carries active damage
+ * (dents, scuff, charring, glass cracks, detached panels, shattered panes, or cleave/carve).
+ * Unlike the removed `huskCarDamaged` fallback, damaged cars STAY on their poly mesh across all LODs.
  */
-export function huskCarDamaged(car: Pick<HuskCarPose, 'hide'>): boolean {
+export function huskCarHasDamage(car: Pick<HuskCarPose, 'hide' | 'partMask' | 'shatteredGlass' | 'planes' | 'carved'>): boolean {
+  if (car.carved || (car.planes && car.planes.length > 0)) return true
+  if (car.partMask !== undefined && (car.partMask >>> 0) !== 0xffffffff) return true
+  if (car.shatteredGlass !== undefined && car.shatteredGlass !== 0) return true
   const hide = car.hide
   for (let i = 0; i < hide.length; i++) {
     const p = hide[i]
@@ -92,6 +127,49 @@ export function huskCarDamaged(car: Pick<HuskCarPose, 'hide'>): boolean {
     }
   }
   return false
+}
+
+/**
+ * Returns true ONLY when `car` needs the carved/clipped fragment pipeline (analytic Cleave `planes` or non-planar
+ * coarse 10 cm `coarseLive` occupancy culling). Intact, crumpled, charred, glass-cracked, panel-detached, and
+ * window-shattered cars all return `false` and render through the Early-Z-preserving solid pipeline (#1141).
+ */
+export function huskCarNeedsCarved(car: Pick<HuskCarPose, 'planes' | 'coarseLive' | 'carved'>): boolean {
+  return Boolean(car.carved || car.coarseLive || (car.planes && car.planes.length > 0))
+}
+
+/** True when a car hides any breakaway panel or shattered window zone via v3 `(part, pane)` range skipping. */
+export function huskCarHasHiddenRanges(car: Pick<HuskCarPose, 'partMask' | 'shatteredGlass'>): boolean {
+  return (car.partMask !== undefined && (car.partMask >>> 0) !== 0xffffffff)
+    || (car.shatteredGlass !== undefined && car.shatteredGlass !== 0)
+}
+
+/**
+ * Coalesces contiguous visible index spans from HSK1 v3 `(part, pane)` ranges given `partMask` and `shatteredGlass`,
+ * skipping detached breakaway panels and shattered window zones with zero fragment `discard` (#1141).
+ */
+export function huskVisibleRanges(
+  ranges: readonly HuskPartRange[],
+  partMask: number,
+  shatteredGlass: number,
+  out: { firstIndex: number; indexCount: number }[] = [],
+): { firstIndex: number; indexCount: number }[] {
+  out.length = 0
+  const mask = partMask >>> 0
+  const glassBits = shatteredGlass >>> 0
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]
+    if (r.indexCount <= 0) continue
+    if (r.part >= 0 && r.part < 32 && ((mask >>> r.part) & 1) === 0) continue
+    if (r.pane >= 0 && r.zone >= 0 && r.zone < 4 && ((glassBits >>> r.zone) & 1) !== 0) continue
+    const prev = out.length > 0 ? out[out.length - 1] : null
+    if (prev && prev.firstIndex + prev.indexCount === r.firstIndex) {
+      prev.indexCount += r.indexCount
+    } else {
+      out.push({ firstIndex: r.firstIndex, indexCount: r.indexCount })
+    }
+  }
+  return out
 }
 
 /**
@@ -239,6 +317,8 @@ export interface HuskModelStats {
   culled: number
   byLevel: number[]
   draws: number
+  solidDraws: number
+  carvedDraws: number
   triangles: number
   uploadQueueBytes: number
   levelsReady: boolean[]
@@ -258,6 +338,8 @@ export interface HuskStreetStats {
   byLevel: number[]
   levels: number[][]
   draws: number
+  solidDraws: number
+  carvedDraws: number
   pipelines: number
   triangles: number
   velocity: boolean

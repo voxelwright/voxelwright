@@ -14,6 +14,7 @@ import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './ma
 import { NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
+import type { HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 
@@ -35,13 +36,16 @@ interface PartMeta {
   material?: string | null
   frame: boolean
   tint: number[] | null
+  ranges?: readonly [number, number, number, number][]
 }
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
 /** Each side's head and tail lamp centre (fine cells, left then right), from the mask map; null without one. */
 export interface HuskLamps { head: ([number, number, number] | null)[] | null; tail: ([number, number, number] | null)[] | null }
+/** HSK1 v3 panel/pane bindings (#1150): lists panes and their numeric window zones (`0..3`) plus the record's body grid. */
+export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: number | string; zoneName?: string }[] }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
-export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean }[] }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps; levels?: HuskLevelMeta[] }
+export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][] }[] }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
 /** From this level the cabin is gone, the flat normal map is bound and panes draw as opaque dark parts. */
 export const HUSK_FLAT_FROM = 2
 
@@ -191,6 +195,26 @@ fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec
   sum += u.sunColour.rgb * (sunRet * 0.35);
   return tint * sum * (reflMask * 4.5);
 }
+// Coarse 10 cm carved occupancy texture (y-z-x stored as [w, d, h]; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141).
+@group(0) @binding(9) var occTex: texture_3d<u32>;
+fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
+  if (carHasOcc(inst) < 0.5) { return 1u; }
+  // Texture dimensions are [w, d, h] (x, z, y) matching y-z-x upload layout.
+  let dim = vec3i(textureDimensions(occTex)).xzy;
+  let oo = carOccOrigin(inst);
+  let q = restPos * oo.w - oo.xyz;
+  let c0 = vec3i(floor(q));
+  if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
+    let v0 = textureLoad(occTex, c0.xzy, 0).r;
+    if (v0 != 0u) { return v0; }
+  }
+  let c1 = vec3i(floor(q - n * 0.25));
+  if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
+    let v1 = textureLoad(occTex, c1.xzy, 0).r;
+    if (v1 != 0u) { return v1; }
+  }
+  return 0u;
+}
 `
 
 /** What group 1 binds: march globals, sun maps, local lights, and optional envProbe cubemap and sky SH. */
@@ -203,16 +227,17 @@ export interface HuskWorld {
 }
 
 export const GLASS_WGSL = /* wgsl */ `
-// Glass (#961): a dark tint (the pane's 1x1 colour texture, alpha its cover) over Fresnel reflections of the same
+// Glass (#961, #1141): a dark tint (the pane's 1x1 colour texture, alpha its cover) over Fresnel reflections of the same
 // studio the paint's coat reflects. Premultiplied: what shows through is the cabin, at (1 - alpha).
-@fragment fn fs_glass(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  if (in.world.y < u.clipState.x) { discard; }
+fn shadeGlass(in: LitV, front: bool) -> vec4f {
   let n = normalize(in.worldNormal) * select(-1.0, 1.0, front);
   let v = normalize(u.eye.xyz - in.world);
   let nv = max(dot(n, v), 0.001);
   let fres = schlickF(nv, vec3f(0.04)).r;
   let r = reflect(-v, n);
-  let gloss = 0.05;
+  let dmg = carDamage(in.instIdx);
+  let crackAmt = select(0.0, deformGlass(dmg.z, max(in.wheelScuff.y, dmg.z), in.localPos * 0.25), dmg.z > 0.01);
+  let gloss = clamp(0.05 + crackAmt * 0.48, 0.05, 0.85);
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
   let l = u.sun.xyz;
   let nl = max(dot(n, l), 0.0) * litSunSeen(in.world, n);
@@ -232,11 +257,19 @@ export const GLASS_WGSL = /* wgsl */ `
   let sunSpec = schlickF(max(dot(v, h), 0.0), vec3f(0.04)) * ggxSpec(gloss, nv, nl, clamp(dot(n, h), 0.0, 1.0)) * nl * solar;
   let tubes = evalTubeGlass(in.world, n, -v, fres) * knobs.lighting0.w;
   let exposure = u.ambient.w * knobs.lighting0.x;
-  let tint = textureSample(albedoTex, albedoSampler, vec2f(0.5));
+  var tint = textureSample(albedoTex, albedoSampler, vec2f(0.5));
+  tint = vec4f(mix(tint.rgb, vec3f(0.84, 0.88, 0.92), crackAmt * 0.88), clamp(tint.a + crackAmt * 0.55, 0.0, 1.0));
   let a = clamp(tint.a + (1.0 - tint.a) * fres, 0.0, 1.0);
   let body = (tint.rgb * (amb + solar * nl / PI) + litLocal(in.world, n, -v, tint.rgb, gloss, 1.0)) * exposure;
   let refl = (sky * fres + tubes + sunSpec) * knobs.paint1.y * exposure;
   return vec4f(body * a + refl, a);
+}
+@fragment fn fs_glass_solid(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return shadeGlass(in, front);
+}
+@fragment fn fs_glass(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  if (litCarveStatus(in) == 0u) { discard; }
+  return shadeGlass(in, front);
 }`
 
 /**
@@ -257,16 +290,27 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
     vertices += p.vertexCount; indices += p.indexCount
     return r
   })
+  const paneZone = new Map<number, number>()
+  const zoneIndex: Record<string, number> = { front: 0, rear: 1, left: 2, right: 3 }
+  for (const pn of header.bindings?.panes ?? []) {
+    const z = typeof pn.zone === 'number' ? pn.zone : zoneIndex[pn.zone]
+    if (z !== undefined && z >= 0 && z < 4) paneZone.set(pn.id, z)
+  }
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
-  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; material: string | null; tint: number[] | null }[] = []
+  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; material: string | null; tint: number[] | null; ranges: HuskPartRange[] }[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}|${r.part.material ?? ''}` : `part:${r.part.name}`
+    const partRanges: HuskPartRange[] = r.part.ranges && r.part.ranges.length > 0
+      ? r.part.ranges.map(([part, pane, first, count]) => ({
+        part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1, firstIndex: r.firstIndex + first, indexCount: count,
+      }))
+      : [{ part: 0, pane: -1, zone: -1, firstIndex: r.firstIndex, indexCount: r.part.indexCount }]
     const last = draws[draws.length - 1]
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
-      last.indexCount += r.part.indexCount; last.parts.push(r.part.name)
+      last.indexCount += r.part.indexCount; last.parts.push(r.part.name); last.ranges.push(...partRanges)
     } else {
-      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint })
+      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint, ranges: partRanges })
     }
   }
   return { level, order, ranges, draws, vertices, indices }
@@ -309,7 +353,7 @@ export interface HuskView extends SourceDisplayPass {
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
 export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; material: GPUTextureView; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; ranges?: readonly HuskPartRange[]; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
 export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[] }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
 export interface HuskLoaded { vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number }
@@ -361,10 +405,12 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      // One record per car (world, last frame's world, lamps, paint, finish): the vertex stage picks its own by `instance_index`.
-      { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      // One record per car (world, last frame's world, lamps, paint, finish, damage, planes, deform): read by `instance_index`.
+      { binding: 7, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
       // Per-part PBR material map (R paintMask, G roughness, B metallic, A clearcoatWeight); 1x1 fallback when absent.
       { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      // Coarse 10 cm carved occupancy texture (1x1x1 dummy for intact/crumpled Early-Z draws; per-car crop only when carved, #1141).
+      { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '3d' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -417,22 +463,35 @@ export function createHuskGpu(device: GPUDevice) {
   }
   const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
   const pipelines = new Map<string, GPURenderPipeline>()
-  const pipelineFor = (kind: 'lit' | 'glass' | 'aux', fmt: GPUTextureFormat, vel: boolean) => {
+  const pipelineFor = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean) => {
     const key = `${kind}:${fmt}:${vel ? 1 : 0}`
     let p = pipelines.get(key)
     if (p) return p
     const blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
-    const targets: GPUColorTargetState[] = kind === 'aux' ? [{ format: VIS_NORMAL_FORMAT }]
-      : kind === 'glass' ? [{ format: fmt, blend }, ...(vel ? [{ format: VELOCITY_FORMAT, writeMask: 0 }] : [])]
+    const isAux = kind === 'aux' || kind === 'aux-carved'
+    const isGlass = kind === 'glass' || kind === 'glass-solid'
+    const isLit = kind === 'lit' || kind === 'lit-solid'
+    const targets: GPUColorTargetState[] = isAux ? [{ format: VIS_NORMAL_FORMAT }]
+      : isGlass ? [{ format: fmt, blend }, ...(vel ? [{ format: VELOCITY_FORMAT, writeMask: 0 }] : [])]
         : [{ format: fmt }, ...(vel ? [{ format: VELOCITY_FORMAT }] : [])]
+    const entryPoint = kind === 'aux' ? 'fs_aux'
+      : kind === 'aux-carved' ? 'fs_aux_carved'
+        : kind === 'glass-solid' ? 'fs_glass_solid'
+          : kind === 'glass' ? 'fs_glass'
+            : kind === 'lit-solid' ? (vel ? 'fs_lit_vel_solid' : 'fs_lit_solid')
+              : (vel ? 'fs_lit_vel' : 'fs_lit')
     p = device.createRenderPipeline({
       label: `husk-${key}`, layout, vertex, primitive,
-      fragment: { module, entryPoint: kind === 'aux' ? 'fs_aux' : kind === 'glass' ? 'fs_glass' : vel ? 'fs_lit_vel' : 'fs_lit', targets },
-      depthStencil: { format: DEPTH, depthWriteEnabled: kind === 'lit', depthCompare: kind === 'aux' ? 'less-equal' : 'less' },
+      fragment: { module, entryPoint, targets },
+      depthStencil: { format: DEPTH, depthWriteEnabled: isLit, depthCompare: isAux ? 'less-equal' : 'less' },
     })
     pipelines.set(key, p)
     return p
   }
+
+  const dummyOcc = device.createTexture({ label: 'husk-dummy-occ', size: [1, 1, 1], dimension: '3d', format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: dummyOcc }, new Uint8Array([1]), { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1])
+  const dummyOccView = dummyOcc.createView({ dimension: '3d' })
 
   const flat = device.createTexture({ label: 'husk-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: flat }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
@@ -539,7 +598,8 @@ export function createHuskGpu(device: GPUDevice) {
           if (d.material) job(d.material, 'material', 'rgba8unorm', set)
         }
         for (const j of jobs.values()) if (j.sets.has(set) && !lvJobs.includes(j)) lvJobs.push(j)
-        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, groups: [null, null], groupVersion: [-1, -1] })
+        const drawRanges = d.ranges.map((rng) => ({ ...rng, firstIndex: iBase + rng.firstIndex }))
+        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, ranges: drawRanges, groups: [null, null], groupVersion: [-1, -1] })
       }
       levels.push({ level: plan.level, triangles: plan.indices / 3, draws })
       uploads.push({ level: plan.level, v: vBase, i: iBase, plan, chunks: [], assembled: false, geometryDone: false, jobs: lvJobs, lowOnly: plan.level >= HUSK_FLAT_FROM, done: false, bytes: 0 })
@@ -643,7 +703,7 @@ export function createHuskGpu(device: GPUDevice) {
   }
 
   const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
-  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy, defaultMatView: matDefaults.defaultMatView }
+  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy, defaultMatView: matDefaults.defaultMatView, dummyOccView }
 }
 
 export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer): HuskView {
@@ -704,6 +764,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         { binding: 0, resource: { buffer: slot.uniform } }, { binding: 1, resource: d.set.colour }, { binding: 2, resource: sampler },
         { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: d.set.normal },
         { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } }, { binding: 8, resource: d.set.material },
+        { binding: 9, resource: gpu.dummyOccView },
       ] })
     }
     const v = input.view
@@ -759,7 +820,8 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       }
       drawWheels = wheels.prepare(input.target, v, input.temporal, input.main)
     }
-    active = { slot: si, lit: pipelineFor('lit', input.format, input.writeVelocity), glass: pipelineFor('glass', input.format, input.writeVelocity), wheels: drawWheels }
+    const clipped = input.clipBelowY > -1e8
+    active = { slot: si, lit: pipelineFor(clipped ? 'lit' : 'lit-solid', input.format, input.writeVelocity), glass: pipelineFor(clipped ? 'glass' : 'glass-solid', input.format, input.writeVelocity), wheels: drawWheels }
     return true
   }
 

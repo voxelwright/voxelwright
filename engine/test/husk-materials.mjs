@@ -244,6 +244,7 @@ try {
           { binding: 6, resource: maskTex.createView() },
           { binding: 7, resource: { buffer: carsBuf } },
           { binding: 8, resource: materialView },
+          { binding: 9, resource: gpu.dummyOccView },
         ],
       })
       const bg0 = makeBg0(albedoTex.createView(), matTex.createView())
