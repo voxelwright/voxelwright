@@ -223,8 +223,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
     const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
     let hero: VehicleHero | undefined
-    if (m.heroMesh) {
-      // Mesh cars keep only the 10 cm coarse `cells` core; skip decoding/baking 2.5 cm fine & 1.25 cm cabin voxel skins (#1141).
+    if (m.heroMesh && !far) {
+      // Local solo mesh cars keep only the 10 cm coarse `cells` core; skip decoding/baking 2.5 cm fine & 1.25 cm cabin voxel skins (#1141).
       let hv = deps.getHeroVehicleMod()
       if (!hv) {
         hv = await import('../hero-vehicle.ts')

@@ -343,10 +343,11 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const q = p.rot
       const cell = p.cell > 0 ? p.cell : 1 / Math.max(1, ch.per)
       const hx = (ch.size[0] * cell) * 0.5, hy = (ch.size[1] * cell) * 0.5, hz = (ch.size[2] * cell) * 0.5
-      // World-space OBB center = p.pos + rot * ((boxCenter - born.com) * cell).
-      const lx = (ch.size[0] * 0.5 - p.born.com[0]) * cell
-      const ly = (ch.size[1] * 0.5 - p.born.com[1]) * cell
-      const lz = (ch.size[2] * 0.5 - p.born.com[2]) * cell
+      // World-space OBB center = p.pos + rot * ((boxOff + boxCenter - born.com) * cell).
+      const ox = ch.boxOff?.[0] ?? 0, oy = ch.boxOff?.[1] ?? 0, oz = ch.boxOff?.[2] ?? 0
+      const lx = (ox + ch.size[0] * 0.5 - p.born.com[0]) * cell
+      const ly = (oy + ch.size[1] * 0.5 - p.born.com[1]) * cell
+      const lz = (oz + ch.size[2] * 0.5 - p.born.com[2]) * cell
       const [qx, qy, qz, qw] = q
       const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qz * qw), r02 = 2 * (qx * qz + qy * qw)
       const r10 = 2 * (qx * qy + qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qx * qw)
@@ -387,12 +388,12 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const st = !active && t.state ? t.state : null
       const stBrake = st && ((st.go < -0.1 && st.speed > 8) || (st.go > 0.1 && st.speed < -8)) ? Math.min(1, Math.abs(st.go)) : 0
       const deform = alive.damage(t)
-      const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0]) : undefined
+      const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox) : undefined
       out.push({
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
         front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? 0,
-        feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
+        feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length || t.hero), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })

@@ -115,10 +115,16 @@ interface DrawRange {
   readonly count: number
   readonly layer: number
   readonly subrole: number
-  /** True when the range carries double-sided faces (glass, cabin liner, or wheel-arch liners `flags & 4`). */
+  /** True when any triangle in the range carries double-sided faces (glass, cabin liner, or wheel-arch liners `flags & 4`). */
   readonly doubleSided?: boolean
+  /** True when every triangle in the range is double-sided (uniform hardware `cullMode: 'none'` is exact). */
+  readonly allDoubleSided?: boolean
+  /** True when any triangle carries the explicit wheel-arch liner double-sided flag (`flags & 4`). */
+  readonly hasLiner?: boolean
   /** True when any triangle in the range belongs to a front panel that crash deformation can open (`crashOpened`). */
   readonly hasCrashOpenable?: boolean
+  /** True when every triangle in the range belongs to a crash-openable front panel. */
+  readonly allCrashOpenable?: boolean
 }
 interface MeshData {
   readonly vertices: Uint8Array<ArrayBuffer>
@@ -168,23 +174,27 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
   for (let p = 32; p < vertexOffset; p += 16) {
     const [first, count, layer, subrole] = [word(p), word(p + 4), word(p + 8), word(p + 12)]
     if (first !== next || !count || count % 3 || count > indexCount - next || layer > 6 || subrole > MAX_HERO_SUBROLE) throw fail()
-    let doubleSided = layer === 1 || layer === 5
+    const layerDouble = layer === 1 || layer === 5
+    let doubleSided = layerDouble
+    let allDoubleSided = true
+    let hasLiner = false
     let hasCrashOpenable = false
+    let allCrashOpenable = layer !== 1
     for (let i = first; i < first + count; i += 3) {
       const [a, b, c] = [0, 1, 2].map(k => half(indexOffset + (i + k) * 2))
       if (a === b || b === c || c === a || [a, b, c].some(id =>
         id >= vertexCount || vertices[id * VERTEX_BYTES + 16] !== layer
         || vertices[id * VERTEX_BYTES + 18] !== subrole)) throw fail()
-      if (!doubleSided && ((vertices[a * VERTEX_BYTES + 17] | vertices[b * VERTEX_BYTES + 17] | vertices[c * VERTEX_BYTES + 17]) & 4) !== 0) {
-        doubleSided = true
-      }
-      if (!hasCrashOpenable && layer !== 1) {
+      const triLiner = ((vertices[a * VERTEX_BYTES + 17] | vertices[b * VERTEX_BYTES + 17] | vertices[c * VERTEX_BYTES + 17]) & 4) !== 0
+      if (triLiner) { hasLiner = true; doubleSided = true }
+      if (!layerDouble && !triLiner) allDoubleSided = false
+      if (layer !== 1) {
         const part = vertices[a * VERTEX_BYTES + 19]
-        if (part === HERO_PART_ID.HOOD || part === HERO_PART_ID.FRONT_BUMPER
+        const triOpen = part === HERO_PART_ID.HOOD || part === HERO_PART_ID.FRONT_BUMPER
             || part === HERO_PART_ID.FENDER_FL || part === HERO_PART_ID.FENDER_FR
-            || part === HERO_PART_ID.LAMPS_FRONT) {
-          hasCrashOpenable = true
-        }
+            || part === HERO_PART_ID.LAMPS_FRONT
+        if (triOpen) hasCrashOpenable = true
+        else allCrashOpenable = false
       }
       if (subrole) {
         const [ua, ub, uc] = [a, b, c].map(id => vertexOffset + id * VERTEX_BYTES + 12)
@@ -192,7 +202,7 @@ export function decodeMesh(buffer: ArrayBuffer): MeshData {
             === (half(uc) - half(ua)) * (half(ub + 2) - half(ua + 2))) throw fail()
       }
     }
-    ranges.push({ first, count, layer, subrole, doubleSided, hasCrashOpenable })
+    ranges.push({ first, count, layer, subrole, doubleSided, allDoubleSided, hasLiner, hasCrashOpenable, allCrashOpenable })
     next += count
   }
   if (next !== indexCount) throw fail()
@@ -347,8 +357,7 @@ export function heroCrashRigsFound(): number { return crashRigsFound }
  */
 const occupancyWrites = { whole: 0, box: 0, ahead: 0 }
 /**
- * Why each whole write was whole (#958): `cold` (no warm asked: a hero worn on a look already cut, or past
- * `WARM_LIVE_MAX`), `unwarmed` (its warm not yet filled), `cut` (its first revision not cut from the warmed kinds),
+ * Why each whole write was whole (#958): `cold` (allocated on demand on first carve),
  * `layout` (its crop moved or resized), `skipped` (a revision's box missed); and the most cells one wrote.
  */
 const wholeWhy = { cold: 0, unwarmed: 0, cut: 0, layout: 0, skipped: 0, mostCells: 0 }
@@ -1049,8 +1058,12 @@ async function prepareAssetPaced(
     if (extent(device, gridSize) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
     const { draws, rects } = resolveDrawCharts(mesh, charts)
     const backing = heroBaselineOccupancy(baseline)
+    // Mark only non-glass solid cells (`(kind & 15) !== 11`) for crater rim detection so shattering a window never paints soot around paint/trim (#1141).
     const solidMask = new Uint8Array(baseline.kinds.length)
-    for (let i = 0; i < baseline.kinds.length; i++) if (baseline.kinds[i] !== 0) solidMask[i] = 1
+    for (let i = 0; i < baseline.kinds.length; i++) {
+      const k = baseline.kinds[i]
+      if (k !== 0 && (k & 15) !== 11) solidMask[i] = 1
+    }
     return { mesh, draws, rects, backing, solidMask }
   })
   // The crash rig is found here, a slice of its own, not in the first crash's frame (#958: 3.8 ms there, cold).
@@ -1768,8 +1781,7 @@ fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
 fn charAt(p: vec3f) -> f32 {
   if ((obj.sizeMode.w & 2u) == 0u) { return 0.0; }
   let dim = vec3i(textureDimensions(heatGrid));
-  let scale = vec3f(dim) / max(obj.restSize.xyz, vec3f(1.0));
-  let q = clamp(p * scale - vec3f(0.5), vec3f(0.0), vec3f(dim - vec3i(1)));
+  let q = clamp(p * obj.liveDirtyHi.w - vec3f(0.5), vec3f(0.0), vec3f(dim - vec3i(1)));
   let i0 = vec3i(floor(q));
   let i1 = min(i0 + vec3i(1), dim - vec3i(1));
   let f = q - vec3f(i0);
@@ -3881,6 +3893,8 @@ interface SkinState {
   live?: {
     readonly grid: HeroCrop
     readonly revision: number
+    readonly scale: number
+    readonly planesKey: string
     readonly gpu: Held<GPUTexture>
     readonly view: GPUTextureView
     /** Conservative rest-space AABB of cells changed from intact baseline (`null` when cropped or full-car diff). */
@@ -4023,9 +4037,9 @@ function buildCarvedOccupancy(
   const ox = live.origin[0], oy = live.origin[1], oz = live.origin[2]
   const gox = asset.gridOrigin[0], goy = asset.gridOrigin[1], goz = asset.gridOrigin[2]
   const baseSolid = (lx: number, ly: number, lz: number): boolean => {
-    const gx = Math.floor((lx + ox) * gridFactor + gox)
-    const gy = Math.floor((ly + oy) * gridFactor + goy)
-    const gz = Math.floor((lz + oz) * gridFactor + goz)
+    const gx = Math.floor((lx + ox + 0.5) * gridFactor + gox)
+    const gy = Math.floor((ly + oy + 0.5) * gridFactor + goy)
+    const gz = Math.floor((lz + oz + 0.5) * gridFactor + goz)
     return gx >= 0 && gx < gw && gy >= 0 && gy < gh && gz >= 0 && gz < gd && backing[gy * gSlice + gz * gw + gx] !== 0
   }
   const planeClipped = (lx: number, ly: number, lz: number): boolean => {
@@ -4300,6 +4314,13 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colourVel', warmFormat, false, false, 0, true, true, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'],
         ['colour', warmFormat, false, false, 0, true, true, true, 'back'],
+        // Carved merged variants for damaged far LOD1 skins (#957, #1141).
+        ['colourVel', warmFormat, false, false, 0, false, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true],
+        ['colour', warmFormat, false, false, 0, false, true],
+        ['colourVel', warmFormat, false, false, 0, true, true],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
+        ['colour', warmFormat, false, false, 0, true, true],
         ['colourVel', warmFormat, false, false, 0, false],
         ['colourVel', warmFormat, false, false, 1, false],
         ['colourVel', warmFormat, false, false, 2, false],
@@ -4663,7 +4684,12 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             if (priorLive && priorLive.revision > live.revision) throw new Error('Stale hero occupancy revision')
             const sameLayout = priorLive && priorLive.grid.origin.every((n,i) => n === live.origin[i])
               && priorLive.grid.size.every((n,i) => n === live.size[i])
-            if (!sameLayout || priorLive.revision !== live.revision) {
+            const planesKey = allPlanes.length
+              ? allPlanes.map(p => `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)},${Math.round(p[2] * 1e4)},${Math.round(p[3] * 1e4)}`).join(';')
+              : ''
+            const sameScale = priorLive ? Math.abs(priorLive.scale - occScaleVal) < 1e-6 : false
+            const samePlanes = priorLive ? priorLive.planesKey === planesKey : false
+            if (!sameLayout || priorLive.revision !== live.revision || !sameScale || !samePlanes) {
               const validContents = live.kinds.length === extent(device,live.size)
               const dirty = live.dirty
               if (!validContents || (dirty && dirty.low.some((n,i) => !Number.isSafeInteger(n) || n < 0
@@ -4684,7 +4710,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
               ]
               const carvedBytes = buildCarvedOccupancy(live, asset, occScaleVal, allPlanes)
               if (sameLayout) {
-                const box = priorLive.revision+1 === live.revision ? dirty : undefined
+                const box = sameScale && samePlanes && priorLive.revision+1 === live.revision ? dirty : undefined
                 // Expand dirty upload by 1 cell so crater-rim tags (`2u`) on neighboring intact cells upload too.
                 const uploadBox = box
                   ? {
@@ -4707,7 +4733,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
                     Math.max(prevB[3], nextB[3]), Math.max(prevB[4], nextB[4]), Math.max(prevB[5], nextB[5]),
                   ] as const
                   : null
-                state.live = { grid: live, revision: live.revision, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
+                state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
               } else {
                 const texture = volume(device,live.size,'r8uint',carvedBytes,true)
                 occupancyWrites.whole++
@@ -4715,7 +4741,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
                 wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
                 priorLive?.gpu.release()
                 const dirtyBounds = !priorLive && fullUnchangedLayout && dirty && live.base !== undefined ? boxBounds(dirty) : null
-                state.live = { grid: live, revision: live.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
+                state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
               }
             }
           }
@@ -4810,21 +4836,23 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.
           words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
           const db = live ? state.live?.dirtyBounds ?? null : null
+          const heatInvScale = 1 / Math.max(1e-4, heat.scale)
           if (db) {
-            const pad = occScaleVal < 0.99 ? 8 : 6
+            // Pad by max encoded backing depth (3.75 baseline cells) + 1 occupancy cell margin.
+            const pad = Math.max(6, Math.ceil(4 * Math.max(asset.gridPer || 1, 1 / Math.max(occScaleVal, 0.25))))
             words[base+284] = db[0] - pad; words[base+285] = db[1] - pad; words[base+286] = db[2] - pad; words[base+287] = 1
-            words[base+288] = db[3] + pad; words[base+289] = db[4] + pad; words[base+290] = db[5] + pad; words[base+291] = 0
+            words[base+288] = db[3] + pad; words[base+289] = db[4] + pad; words[base+290] = db[5] + pad; words[base+291] = heatInvScale
           } else {
             words[base+284] = 0; words[base+285] = 0; words[base+286] = 0; words[base+287] = 0
-            words[base+288] = 0; words[base+289] = 0; words[base+290] = 0; words[base+291] = 0
+            words[base+288] = 0; words[base+289] = 0; words[base+290] = 0; words[base+291] = heatInvScale
           }
-          // #1141: restSize (xyz, 1/y), occOrigin (xyz, coarseFlag), occScale (xyz = occ/rest, w = rest/occ).
+          // #1141: restSize (xyz, 1/y), occOrigin (xyz, coarseFlag), occScale (xyz = occ/rest, w = baseline cell size in rest cells).
           words[base+292] = asset.size[0]; words[base+293] = asset.size[1]; words[base+294] = asset.size[2]; words[base+295] = 1 / Math.max(1, asset.size[1])
           words[base+296] = live ? live.origin[0] : 0
           words[base+297] = live ? live.origin[1] : 0
           words[base+298] = live ? live.origin[2] : 0
           words[base+299] = occScaleVal < 0.99 ? 1 : 0
-          words[base+300] = occScaleVal; words[base+301] = occScaleVal; words[base+302] = occScaleVal; words[base+303] = 1 / Math.max(1e-4, occScaleVal)
+          words[base+300] = occScaleVal; words[base+301] = occScaleVal; words[base+302] = occScaleVal; words[base+303] = asset.gridPer || 1
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 
@@ -4884,6 +4912,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         if (wholeSolid || wholeCarved) {
           for (const draw of draws) {
             if (!draw.opaqueGlass || (only && !only.has(draw.skin))) continue
+            // Solid merged draw uses hardware backface culling; fall back to per-range when ejected, crash-opened, or carrying exposed double-sided liners.
+            if (!draw.carved && (draw.ejected || draw.crashActive || draw.asset.draws.some(r => r.hasLiner))) continue
             const p = draw.carved ? wholeCarved : wholeSolid
             if (!p) continue
             const charts = vertexChartsOf(draw.asset)
@@ -4901,10 +4931,13 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             if (draw.carved) drawn.carvedCalls++; else drawn.solidCalls++
           }
         }
-        const solidBackPipe = kind !== 'probe' ? pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'back') : null
-        const solidNonePipe = kind !== 'probe' ? pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'none') : null
-        const solidFrontPipe = kind !== 'probe' && glass && side === 1 ? pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'front') : null
+        let solidBackPipe: GPURenderPipeline | null = null
+        let solidNonePipe: GPURenderPipeline | null = null
+        let solidFrontPipe: GPURenderPipeline | null = null
         let carvedPipe: GPURenderPipeline | null = null
+        const getSolidBackPipe = () => solidBackPipe ??= pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'back')
+        const getSolidNonePipe = () => solidNonePipe ??= pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'none')
+        const getSolidFrontPipe = () => solidFrontPipe ??= pipe(kind,format,mirrored,false,debug,sceneLight,0,detailOn,true,'front')
         const getCarvedPipe = () => carvedPipe ??= pipe(kind,format,mirrored,false,debug,sceneLight,side,detailOn,false,'none')
         for (const draw of draws) {
           if (only && !only.has(draw.skin)) continue
@@ -4922,13 +4955,23 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           for (const [k,range] of draw.asset.draws.entries()) {
             if ((range.layer === 1 && !draw.opaqueGlass) !== glass) continue
             let targetPipe: GPURenderPipeline
+            let rangeCarved = useCarved
             if (useCarved) {
               targetPipe = getCarvedPipe()
             } else if (glass) {
-              targetPipe = side === 1 ? solidFrontPipe! : side === 2 ? solidBackPipe! : solidNonePipe!
+              targetPipe = side === 1 ? getSolidFrontPipe() : side === 2 ? getSolidBackPipe() : getSolidNonePipe()
             } else {
-              const needNone = Boolean(range.doubleSided || draw.ejected || (draw.crashActive && range.hasCrashOpenable))
-              targetPipe = needNone ? solidNonePipe! : solidBackPipe!
+              const allDouble = Boolean(range.allDoubleSided || draw.ejected || (draw.crashActive && range.allCrashOpenable))
+              const anyDouble = Boolean(range.doubleSided || draw.ejected || (draw.crashActive && range.hasCrashOpenable))
+              if (allDouble) {
+                targetPipe = getSolidNonePipe()
+              } else if (!anyDouble) {
+                targetPipe = getSolidBackPipe()
+              } else {
+                // Mixed range (single-sided exterior + double-sided liner/crash-opened triangles): use per-fragment face test.
+                targetPipe = getCarvedPipe()
+                rangeCarved = true
+              }
             }
             bindPipe(targetPipe)
             if (!groupBound) {
@@ -4941,7 +4984,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             pass.setVertexBuffer(1,draw.asset.chart,k*16,16)
             pass.drawIndexed(range.count,1,range.first)
             drawn.calls++; drawn.triangles += range.count / 3
-            if (useCarved) drawn.carvedCalls++; else drawn.solidCalls++
+            if (rangeCarved) drawn.carvedCalls++; else drawn.solidCalls++
           }
         }
         if (!glass && draws.some(draw => draw.cap)) {

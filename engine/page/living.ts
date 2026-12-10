@@ -548,6 +548,8 @@ export interface Living {
     charred: number
     per: number
     size: [number, number, number]
+    /** Optional rest-cell box offset relative to `piece.pos` when `piece` stays anchored at the full rest origin (#1141). */
+    boxOff?: [number, number, number]
     texOffset: [number, number, number]
     piece: Piece
     hulkWheels?: { size: [number, number, number]; low: [number, number, number]; bornLow: [number, number, number]; motor: Motor; wheelProfile?: WheelProfile }
@@ -1148,6 +1150,8 @@ export function living(o: {
     detail?: number
     /** True when this worn look is a coarse-only mesh car (zero 2.5 cm fine voxel skin, #1141). */
     coarseHero?: boolean
+    /** Persisted carved/window-shattered coarse 10 cm grid for coarse mesh cars (survives late `loadHero` & chained carves). */
+    coarseLive?: { kinds: Uint16Array; size: [number, number, number]; origin: [number, number, number] }
     /** Its kinds and glass as it was worn, which cars of one model share: what its panes are found from (#958). */
     pristine: { readonly kinds: Uint16Array; readonly size: readonly [number, number, number]; readonly glass: Int16Array }
   }
@@ -1439,7 +1443,7 @@ export function living(o: {
           orig.wheelProfile = config.wheels
           thing.wheelProfile = config.wheels
         }
-        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false)
+        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false, worn.coarseLive)
         for (const [id, chunk] of chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
           const shift = fineShiftOf(orig, thing.id)
           const coarseLive = orig.coarseHero && chunk.cutKind <= 3
@@ -1591,6 +1595,7 @@ export function living(o: {
       primary.shatteredGlass = 0
       if (orig.coarseHero) {
         primary.kinds = orig.kinds
+        primary.coarseLive = undefined
         primary.glass = primary.pristine.glass
         primary.piece.texOffset = undefined
         primary.piece.detailSpan = undefined
@@ -1912,6 +1917,7 @@ export function living(o: {
    */
   const panes = new WeakMap<Int16Array, { steps: Generator<void, GlassPanes | null, void> | null; found: GlassPanes | null }>()
   function* paneSteps(thing: Thing, w: Worn): Generator<void, GlassPanes | null, void> {
+    if (w.coarseHero) return null
     const { kinds, size, glass } = w.pristine, orig = origSkins.get(thing.id)
     lookWork.panes++
     let outside: Uint8Array | undefined
@@ -1937,7 +1943,7 @@ export function living(o: {
     const until = performance.now() + PANE_BUDGET_MS
     const tend = (thing: Thing, worn: readonly Worn[]) => {
       for (const w of worn) {
-        if (!w.pristine.glass.length) continue
+        if (w.coarseHero || !w.pristine.glass.length) continue
         const job = paneJob(thing, w)
         while (job.steps) {
           if (performance.now() >= until) return false
@@ -1967,6 +1973,11 @@ export function living(o: {
       broke.length = 0
       applyDent(thing, q.at, q.normal, q.speed, q.push, q.pose, broke)
       for (const b of broke) {
+        if (b.w.coarseHero) {
+          breakWindow(thing, b)
+          windows++
+          continue
+        }
         const found = panesNow(thing, b.w)
         if (!found || found.front !== ((thing.motor.front & 3) as VehicleFront) || !found.size.every((n, a) => n === b.w.size[a])) continue
         let g = gathered.get(b.w)
@@ -2004,15 +2015,20 @@ export function living(o: {
   const breakWindow = (thing: Thing, { w, z, at, rot, speed }: Broke) => {
     const orig = origSkins.get(thing.id)
     if (w.coarseHero && orig) {
-      const res = stripWindowGlass(w.kinds, orig.coarseSize, 1, (thing.motor.front & 3) as VehicleFront, z, undefined)
+      const shift = fineShiftOf(orig, thing.id)
+      const curKinds = w.coarseLive?.kinds ?? w.kinds
+      const curSize = w.coarseLive?.size ?? orig.coarseSize
+      const curOrigin: [number, number, number] = w.coarseLive?.origin ?? [-shift[0], -shift[1], -shift[2]]
+      const res = stripWindowGlass(curKinds, curSize, 1, (thing.motor.front & 3) as VehicleFront, z, undefined)
       if (res.removedCount <= 0) return
       if (w.piece.cracks) w.piece.cracks[z] = null
-      const before = w.kinds
+      const before = curKinds
       w.kinds = res.kinds
-      const shift = fineShiftOf(orig, thing.id)
-      updateHeroOccupancy(w.piece, res.kinds, orig.coarseSize, res.dirty, before, 1 / w.per, [-shift[0], -shift[1], -shift[2]])
+      w.coarseLive = { kinds: res.kinds, size: [...curSize], origin: [...curOrigin] }
+      const dirty = !w.piece.hero?.live || w.piece.hero.live.kinds === before ? res.dirty : undefined
+      updateHeroOccupancy(w.piece, res.kinds, curSize, dirty, before, 1 / w.per, curOrigin)
       for (const [fx, fy, fz] of res.centroids) {
-        const offset = turned(rot, [fx - orig.low[0], fy - orig.low[1], fz - orig.low[2]])
+        const offset = turned(rot, [fx + curOrigin[0], fy + curOrigin[1], fz + curOrigin[2]])
         o.fx?.shatterGlass?.([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]], Math.min(1, speed / 95))
       }
       return
@@ -2062,7 +2078,7 @@ export function living(o: {
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
-      if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
+      if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending || thing.hero)) {
         const list = pendingDents.get(thing) ?? []
         const snap: Placed | undefined = pose ? { id: pose.id, pos: [pose.pos[0], pose.pos[1], pose.pos[2]], rot: [pose.rot[0], pose.rot[1], pose.rot[2], pose.rot[3]] } : (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
         if (list.length < PENDING_IMPACTS) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
@@ -2178,8 +2194,9 @@ export function living(o: {
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
-      // Its own cells are not drawn while it wears a look; broken, its pieces are drawn as they are.
-      if (body) body.cell = 0
+      // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails (#1141).
+      const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].piece.hero)
+      if (body) body.cell = coarseWaiting ? 1 : 0
       const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
@@ -2205,7 +2222,7 @@ export function living(o: {
         continue
       }
       chunk.seenOnce = true
-      body.cell = 0
+      body.cell = chunk.coarseHero && !chunk.piece.hero ? 1 : 0
       const v = turned(body.rot, [
         chunk.fineOriginInOrig[0] - chunk.off[0] - body.born.com[0],
         chunk.fineOriginInOrig[1] - chunk.off[1] - body.born.com[1],
@@ -2573,7 +2590,14 @@ export function living(o: {
         cutKind: c.cutKind,
         charred: c.charred,
         per: c.per,
-        size: [...c.size] as [number, number, number],
+        size: (c.coarseHero ? [c.size[0] * c.per, c.size[1] * c.per, c.size[2] * c.per] : [...c.size]) as [number, number, number],
+        ...(c.coarseHero ? {
+          boxOff: [
+            (c.off[0] - c.fineOriginInOrig[0]) * c.per,
+            (c.off[1] - c.fineOriginInOrig[1]) * c.per,
+            (c.off[2] - c.fineOriginInOrig[2]) * c.per,
+          ] as [number, number, number],
+        } : {}),
         texOffset: [...c.texOffset] as [number, number, number],
         piece: c.piece,
         ...(orig && ob ? {
@@ -2725,11 +2749,40 @@ export function living(o: {
               }
             } else if (clip.cutKind <= 3) {
               const coarseMask = unpackCoarseMask(clip.mask, clip.size)
+              const nextOrigin: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
+              // Preserve existing material kinds (e.g. glass) and any prior window shatters when applying the new coarse mask.
+              const prevKinds = w.coarseLive?.kinds ?? w.kinds
+              const prevSize = w.coarseLive?.size ?? orig.coarseSize
+              const prevOrigin: [number, number, number] = w.coarseLive?.origin ?? [-shift[0], -shift[1], -shift[2]]
+              const [mw, mh, md] = clip.size
+              const [pw, ph, pd] = prevSize
+              const dx = Math.round(nextOrigin[0] - prevOrigin[0])
+              const dy = Math.round(nextOrigin[1] - prevOrigin[1])
+              const dz = Math.round(nextOrigin[2] - prevOrigin[2])
+              const nextKinds = new Uint16Array(mw * mh * md)
+              for (let y = 0; y < mh; y++) {
+                const py = y + dy
+                for (let z = 0; z < md; z++) {
+                  const pz = z + dz
+                  const dstRow = (y * md + z) * mw
+                  for (let x = 0; x < mw; x++) {
+                    if (!coarseMask[dstRow + x]) continue
+                    const px = x + dx
+                    if (px >= 0 && px < pw && py >= 0 && py < ph && pz >= 0 && pz < pd) {
+                      nextKinds[dstRow + x] = prevKinds[(py * pd + pz) * pw + px]
+                    } else {
+                      nextKinds[dstRow + x] = 12
+                    }
+                  }
+                }
+              }
+              w.kinds = nextKinds
+              w.coarseLive = { kinds: nextKinds, size: [mw, mh, md], origin: nextOrigin }
               if (plane) {
                 (w.heroPlanes ??= []).push(plane)
                 if (w.piece.hero && !w.piece.hero.planes.includes(plane)) w.piece.hero.planes.push(plane)
               }
-              updateHeroOccupancy(w.piece, coarseMask, clip.size, undefined, undefined, 1 / orig.per, [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]])
+              updateHeroOccupancy(w.piece, nextKinds, clip.size, undefined, undefined, 1 / orig.per, nextOrigin)
             }
             continue
           }

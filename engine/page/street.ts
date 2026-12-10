@@ -135,7 +135,7 @@ type SignalledLine = Line & { lights: NonNullable<Line['lights']> }
 /** A piece of one directed service, starting `offset` cells from its route's origin. */
 interface TramLine extends SignalledLine { route: number; offset: number; admitted: Set<number> }
 interface Look { size: [number, number, number]; per: number; low: [number, number, number]; palette: number[]; runs: string; roles?: string[]; surface?: string }
-interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; /** Where a body baked from a wheel manifest has its wheels (#961). */ wheelProfile?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
+interface Model { heroMesh?: VehicleHero['descriptor']; heroCharts?: VehicleHero['charts']; mechanical?: unknown; heroWheels?: unknown; /** Where a body baked from a wheel manifest has its wheels (#961). */ wheelProfile?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLivery?: { variant?: string }; id: string; name: string; kind: string; serviceId?: string; domeOffset?: readonly [number, number, number]; size: [number, number, number]; body: { palette: number[]; runs: string; roles?: string[] }; motor?: Motor; controls?: Making['controls']; seats?: [number, number, number][]; eye?: [number, number, number]; looks: Look[]; variants: { name: string; body: number[]; looks: number[][] }[]; front: number; long: number; wide: number; /** Its detail atlas as the library has it (sf/detail.mjs), and what pieces.ts answers once it holds it (0 until then). */ detail?: { png: string }; detailId?: number }
 /** How a drawn car comes to life (`wake`): with its inside, the speed it is given, when it was struck, and what to do with it then. */
 interface Waking { inside: boolean; push?: [number, number, number]; asked?: number; then?: (t: Thing) => void }
 interface Car {
@@ -3863,6 +3863,12 @@ export function street(o: {
     const p = paint >= 0 ? m.variants[paint].looks[i] : m.looks[i].palette, roles = m.looks[i].roles
     return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
   }
+  const bodyPaletteOf = (m: Model, paint: number) => {
+    const p = paint >= 0 ? m.variants[paint].body : m.body.palette, roles = m.body.roles
+    return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
+  }
+  /** Hero mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine face generation (#1141). */
+  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh)
   const lookOf = (key: string) => { const [id, , i] = key.split('/'); return ready.get(id)?.looks[Number(i)] }
   const bornOf = (m: Model, paint: number, i: number, urgent = false): Born | null => {
     const key = `${m.id}/${paint}/${i}`, f = faces.get(key)
@@ -4574,6 +4580,7 @@ export function street(o: {
   /** Queues any unbuilt fine looks for `c` and returns whether all parts needed by `wake` are ready. */
   const wakeReady = (c: Car, inside: boolean): boolean => {
     if (!c.model.motor) return false
+    if (wakesCoarseHero(c.model)) return true
     const parts = wakeParts(c.model, inside)
     return parts.every(({ i }) => bornOf(c.model, c.paint, i, true) !== null)
   }
@@ -4626,7 +4633,8 @@ export function street(o: {
       if (m.heroMesh) {
         // Mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode/bake (#1141).
         try {
-          hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, paintOpt, body)
+          const paintBody = m.body.roles ? unrun(m.body.runs, m.size[0] * m.size[1] * m.size[2], bodyPaletteOf(m, c.paint)) : body
+          hero = vehicleHero(m, new URL(`${m.id}.json`, o.cars).href, paintOpt, paintBody)
           const primaryMeta = wakeParts(m, false)[0]?.l
           if (hero && primaryMeta) {
             hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
@@ -4648,14 +4656,12 @@ export function street(o: {
         fine = allSyncReady && parts.length
           ? buildFineParts(m, c.paint, parts, syncLooks as FineCells[], outside)
           : undefined
-        const outsideSync = extPartIdx >= 0 ? syncLooks[extPartIdx]?.cells : undefined
         finePending = !allSyncReady && parts.length
           ? Promise.all(parts.map(({ i }) => fineCells(m, c.paint, i))).then((looks) => {
               if (c.evicted) return []
               return buildFineParts(m, c.paint, parts, looks, outside)
             })
           : undefined
-        void outsideSync
       }
       const isParked = c.kind === 'parked' && !c.toDrive
       const thing = await o.alive.spawn({
@@ -4863,8 +4869,7 @@ export function street(o: {
     cells: (m, paint, i) => fineCells(m as Model, paint, i),
     body: (m, paint) => {
       const full = m as Model
-      const kinds = paint >= 0 ? full.variants[paint].body : full.body.palette
-      return unrun(full.body.runs, full.size[0] * full.size[1] * full.size[2], kinds)
+      return unrun(full.body.runs, full.size[0] * full.size[1] * full.size[2], bodyPaletteOf(full, paint))
     } }) : undefined
   /** Lets a living car go back to being drawn where it stands, if it was never moved and nobody is near it. */
   const sleep = (c: Car) => {
@@ -7815,7 +7820,7 @@ export function street(o: {
         return
       }
       // Pre-warm only the finest exterior look before impact so crash waking is instant without decoding 3.6M-cell interiors.
-      if (c.model.motor && dist < scan - 10) {
+      if (c.model.motor && !wakesCoarseHero(c.model) && dist < scan - 10) {
         const ext = lods(c.model)
         if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
       }
@@ -8950,8 +8955,10 @@ export function street(o: {
         releaseParkedSlot(c, true)
         c.crashed = simTime
         c.thrown = true
-        const ext = lods(c.model)
-        if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
+        if (!wakesCoarseHero(c.model)) {
+          const ext = lods(c.model)
+          if (ext.length) bornOf(c.model, c.paint, ext[ext.length - 1].i, true)
+        }
         const existing = pending.get(c)
         if (existing) {
           if (isHeavy) {

@@ -2433,6 +2433,59 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     assert.ok(occWrite.bytes.includes(2), 'live cells bordering non-planar carved hole carry crater rim value 2u')
     carvedFrame.discard()
 
+    // 3. Removing a glass cell (kind 11) never paints crater soot (2u) onto adjacent painted chassis cells.
+    const glassPacked = packHeroMesh({
+      vertices: Float32Array.of(
+        5, 4, 4, 0, 0, -1, 0, 0,
+        24, 4, 4, 0, 0, -1, 1, 0,
+        24, 16, 4, 0, 0, -1, 1, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const glassBuf = glassPacked.buffer.slice(glassPacked.byteOffset, glassPacked.byteOffset + glassPacked.byteLength)
+    const glassSha = createHash('sha256').update(new Uint8Array(glassBuf)).digest('hex')
+    const glassRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => glassBuf }), 'rgba16float')
+    const glassBaseline = coarseKinds.slice()
+    glassBaseline[(10 * 20 + 10) * 49 + 24] = 11 // MAT_GLASS
+    const glassSkin = await glassRenderer.loadSkin('coarse-glass-car', 1, {
+      descriptor: { version: 1, url: '/coarse-glass.hms', sha256: glassSha, byteLength: glassBuf.byteLength },
+      baseline: { size: coarseSize, kinds: glassBaseline, restSize, per: 4, origin: [0, 0, 0] },
+    })
+    const shattered = glassBaseline.slice()
+    shattered[(10 * 20 + 10) * 49 + 24] = 0
+    const glassFrame = glassRenderer.prepare(view, target, temporal, [{
+      skin: glassSkin, worldMat, live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+    }])
+    const glassOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
+    assert.ok(glassOccWrite && !glassOccWrite.bytes.includes(2), 'shattering a glass cell leaves zero 2u crater rim soot on neighboring cells')
+    glassFrame.discard()
+
+    // 3b. Adding a cut plane that passes through the carved hole invalidates cached rim tags even on the same revision.
+    const planeFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat,
+      live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+      planes: [[1, 0, 0, -25 * 4]],
+    }])
+    const planeOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
+    assert.ok(planeOccWrite && planeOccWrite !== occWrite, 'changing cut planes refreshes cached crater rim tags')
+    planeFrame.discard()
+
+    // 4. Ejected opaqueGlass skins skip the backface-culled merged solid pipeline so inner faces stay visible.
+    const ejectedSkin = await renderer.loadSkin('coarse-car-ejected', 1, {
+      descriptor: { version: 1, url: '/coarse.hms', sha256: sha, byteLength: buf.byteLength },
+      baseline: { size: coarseSize, kinds: coarseKinds, restSize, per: 4, origin: [0, 0, 0] },
+    })
+    const ejectedFrame = renderer.prepare(view, target, temporal, [{ skin: ejectedSkin, worldMat, opaqueGlass: true, ejected: true }])
+    ejectedFrame.recordOpaque(pass)
+    assert.equal(usedPipes.at(-1)?.cullMode, 'none', 'ejected opaqueGlass keeps cullMode none instead of backface-culled merged solid')
+    ejectedFrame.discard()
+    ejectedSkin.release()
+
+    glassSkin.release()
+    glassRenderer.destroy()
     renderer.destroy()
   } finally {
     Object.assign(globalThis, prevG)
