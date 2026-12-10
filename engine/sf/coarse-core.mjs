@@ -396,6 +396,7 @@ export function buildCoarseCoreRecordFromAssembled({
     maxBump: 0.85,
   }))
   const arch = HANDLING[handling] ?? HANDLING.saloon
+  const wheelId = typeof manifest?.wheel_id === 'string' && manifest.wheel_id.trim() ? manifest.wheel_id.trim() : undefined
   const motor = {
     front: 0,
     grip: arch.grip,
@@ -409,6 +410,7 @@ export function buildCoarseCoreRecordFromAssembled({
     jump: 0,
     tough: arch.tough,
     feet,
+    ...(wheelId ? { wheels: { wheelId } } : {}),
   }
 
   const isPaint = (k) => k === paintKind
