@@ -689,7 +689,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getSetDownGen: () => setDownGen, nextSetDownGen: () => ++setDownGen,
     getTelemetry: () => slots.telemetry, getEars: () => pipelines.ears,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    onPlayerCollision: (speed, at) => playerHealth.damage({ kind: 'collision', speed }, { x: at[0], z: at[2] }),
+    onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     getHeroVehicleMod: () => pipelines.heroVehicleMod, setHeroVehicleMod: (mod) => { pipelines.heroVehicleMod = mod },
     markGrassNeedsRefresh: () => { tier1.scene.grassNeedsRefresh = true }, put, change, mover,
   })

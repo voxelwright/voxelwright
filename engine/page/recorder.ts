@@ -534,6 +534,11 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
   }
   body = JSON.stringify(minimal)
   bytes = utf8Bytes(body)
+  // An envelope over the cap is refused whole, so the earlier crash goes before the rest does.
+  if (bytes > maxBytes && minimal.previousCrash) {
+    body = JSON.stringify({ ...minimal, previousCrash: undefined })
+    bytes = utf8Bytes(body)
+  }
   return { body, bytes, trimmed: true }
 }
 

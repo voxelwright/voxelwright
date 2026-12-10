@@ -1,5 +1,6 @@
 // Targeted landing and prompt regressions for the solo recovery path (#1089).
 import { deepEqual, equal, ok } from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../page/player-health.ts'
@@ -339,6 +340,16 @@ test('car-ride collisions are buffered and capped so normal crashes never instan
   equal(body.damage({ kind: 'collision', speed: 265, inVehicle: false }, at), true)
   equal(body.health, 0)
   equal(deaths.length, 1)
+})
+
+// A callback that drops the flag still type-checks, so read the wiring itself.
+test('every collision producer says whether the player was seated, and tier2 passes it on (#1280)', () => {
+  const source = (file) => readFileSync(new URL(`../page/${file}`, import.meta.url), 'utf8')
+  const calls = [...source('street.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
+  deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'false'])
+  const wired = [...source('main/tier2.ts').matchAll(/on(?:Player)?Collision: (.*)$/gm)].map((m) => m[1])
+  equal(wired.length, 2)
+  for (const line of wired) ok(line.includes("{ kind: 'collision', speed, inVehicle }"), line)
 })
 
 for (const [outcome, x, z, message, loading] of [
