@@ -748,34 +748,49 @@ struct StyleCWaterSurface {
   spark: f32,
 }
 
+// One sharp-crested directional wave of the Style C Bay spectrum (#1159). q is a CPU f64-wrapped anchor phase
+// lattice (p * f + wrap(anchor * f)) and ab an integer direction on it, so fract(ab . fract(q)) is exactly
+// continuous across 64-cell anchor rebases; k is the same wave vector in world xz (cycles per cell).
+// The wave is footprint-filtered against the anisotropic pixel footprint (side x depth) before any threshold, so
+// far and grazing water fades to its mean instead of aliasing. Returns (slope gradient xz, zero-mean crest, filter).
+fn styleCWave(q: vec2f, ab: vec2f, k: vec2f, slope: f32, sharp: f32, fwd: vec2f, pxSide: f32, pxDepth: f32) -> vec4f {
+  let kLen = length(k);
+  let kd = k / kLen;
+  let foot = length(vec2f(pxSide * dot(kd, vec2f(-fwd.y, fwd.x)), pxDepth * dot(kd, fwd)));
+  let filt = 1.0 - smoothstep(0.18, 0.55, foot * kLen);
+  let th = 6.2831853 * fract(ab.x * fract(q.x) + ab.y * fract(q.y));
+  let w = exp(sharp * (sin(th) - 1.0));
+  let mean = exp(-sharp) * (1.0 + sharp * sharp * 0.25 + sharp * sharp * sharp * sharp * 0.015625);
+  let grad = kd * (slope * cos(th) * w * filt);
+  return vec4f(grad, (w - mean) * filt, filt);
+}
+
 fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
-  // Style C (#1159): anisotropic horizontal wave ribbons (4:1 aspect using exact integer multiples of CPU
-  // f64-wrapped anchor phases so every ripple & crest highlight is seamless across 64-cell anchor hops).
-  let pxSpan = max(dist, 1.0) * g.pixel;
-  let distCalm = mix(0.28, 1.0, 1.0 - smoothstep(2600.0, 14000.0, dist));
-  let midF = (1.0 - smoothstep(10.0, 56.0, pxSpan)) * distCalm;
-  let fineF = 1.0 - smoothstep(1.2, 8.5, pxSpan);
-  let q0 = p.xz * 0.047 + shadeExtra.patDeep0.zw;
-  let q1 = p.xz * 0.11 + shadeExtra.patWater0.xy;
-  let q2 = p.xz * 0.37 + shadeExtra.patWater1.xy;
-  // Long horizontal ripple bands (stretched 4:1 along Z relative to X) with calm gaps between crests.
-  let bandA = noise2(vec2f(q1.x * 3.0 + q0.y, q1.y)) - 0.5;
-  let bandB = noise2(vec2f(q0.x * 4.0, q0.y + q1.x)) - 0.5;
-  let bandC = noise2(vec2f(q2.x * 2.0, q2.y)) - 0.5;
-  let bandD = noise2(vec2f(q1.x * 2.0, q1.y * 2.0 + q0.x)) - 0.5;
-  let gradXZ = vec2f(bandA * 0.55 + bandB * 0.45, bandA * 0.18 + bandB * 0.16) * (0.18 * midF)
-    + vec2f(bandC * 0.14 + bandD * 0.10, bandC * 0.06 + bandD * 0.05) * fineF;
-  // Apply the pixel-footprint filter before nonlinear ribbon thresholding so far water carries no subpixel aliasing.
-  let bandAF = bandA * midF;
-  let bandBF = bandB * midF;
-  let bandCF = bandC * fineF;
-  let bandDF = bandD * fineF;
-  let ribbonA = smoothstep(0.14, 0.46, bandAF * 0.65 + bandCF * 0.55);
-  let ribbonB = smoothstep(0.10, 0.44, bandBF * 0.60 + bandDF * 0.50);
+  // Style C (#1159): directional multi-wave sine-sum spectrum (8 cross-propagating sharp-crested components) replacing
+  // the 4:1 noise ribbons: short broken crests, separated glints, and zero subpixel noise on far or grazing water.
+  let toP = p - g.eye;
+  let fwd = normalize(toP.xz + vec2f(0.0001, 0.0));
+  let pxSide = max(dist, 1.0) * g.pixel;
+  let grazing = clamp(abs(toP.y) / max(dist, 1.0), 0.025, 1.0);
+  let pxDepth = pxSide / grazing;
+  let w1 = styleCWave(p.xz * 0.023 + shadeExtra.patDeep3.xy, vec2f(2.0, 1.0), vec2f(0.046, 0.023), 0.11, 1.4, fwd, pxSide, pxDepth);
+  let w2 = styleCWave(p.xz * 0.047 + shadeExtra.patDeep0.zw, vec2f(1.0, -1.0), vec2f(0.047, -0.047), 0.10, 1.7, fwd, pxSide, pxDepth);
+  let w3 = styleCWave(p.xz * 0.034 + shadeExtra.patDeep0.xy, vec2f(1.0, 2.0), vec2f(0.034, 0.068), 0.09, 1.7, fwd, pxSide, pxDepth);
+  let w4 = styleCWave(p.xz * 0.11 + shadeExtra.patWater0.xy, vec2f(1.0, 0.0), vec2f(0.11, 0.0), 0.085, 2.2, fwd, pxSide, pxDepth);
+  let w5 = styleCWave(p.xz * 0.13 + shadeExtra.patDeep2.xy, vec2f(0.0, 1.0), vec2f(0.0, 0.13), 0.075, 2.2, fwd, pxSide, pxDepth);
+  let w6 = styleCWave(p.zx * 0.11 + shadeExtra.patDeep1.zw, vec2f(1.0, -1.0), vec2f(-0.11, 0.11), 0.07, 2.4, fwd, pxSide, pxDepth);
+  let w7 = styleCWave(p.xz * 0.19 + shadeExtra.patDeep2.zw, vec2f(2.0, -1.0), vec2f(0.38, -0.19), 0.06, 2.6, fwd, pxSide, pxDepth);
+  let w8 = styleCWave(p.zx * 0.41 + shadeExtra.patWater1.zw, vec2f(1.0, 0.0), vec2f(0.0, 0.41), 0.05, 2.6, fwd, pxSide, pxDepth);
+  // Explicit distance contrast falloff: crests calm smoothly toward the far Bay and the bridge spans (C-02/DR-03).
+  let farCalm = 1.0 - 0.72 * smoothstep(900.0, 7000.0, dist);
+  let grad = (w1.xy + w2.xy + w3.xy + w4.xy + w5.xy + w6.xy + w7.xy + w8.xy) * farCalm;
+  let crestRaw = w1.z * 0.9 + w2.z * 0.9 + w3.z * 0.8 + w4.z * 0.7 + w5.z * 0.6 + w6.z * 0.55 + w7.z * 0.45 + w8.z * 0.4;
+  // Separated crisp glints where short crossing crests meet (filtered crests, so far water never thresholds noise).
+  let glintS = max(w7.z, 0.0) * max(w8.z, 0.0) + 0.6 * max(w4.z, 0.0) * max(w6.z, 0.0) + 0.4 * max(w5.z, 0.0) * max(w2.z, 0.0);
   var out: StyleCWaterSurface;
-  out.normal = normalize(baseN + vec3f(gradXZ.x, 0.0, gradXZ.y));
-  out.crest = clamp((bandAF * 0.62 + bandBF * 0.48) + (bandCF * 0.44 + bandDF * 0.28), -1.0, 1.0);
-  out.spark = max(ribbonA * (0.45 + 0.55 * fineF), ribbonB * 0.72 * max(midF, fineF));
+  out.normal = normalize(baseN + vec3f(-grad.x, 0.0, -grad.y));
+  out.crest = clamp(crestRaw * 0.85 * farCalm, -1.0, 1.0);
+  out.spark = smoothstep(0.16, 0.48, glintS);
   return out;
 }
 `

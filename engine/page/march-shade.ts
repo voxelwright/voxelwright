@@ -1519,6 +1519,21 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  // Style C (#1159): distant hillside terrain (>1.6 km, e.g. Angel Island at ~6 km) is shaded by broad world-space
+  // macro folds instead of coarse 6 m voxel faces and their sun-map self-shadow speckle (W-01). The fold field is
+  // low-frequency enough (~240 m) that the f32 world position (p + anchor) is exact to far below a pixel.
+  var farHillW = 0.0;
+  var hillFold = 0.5;
+  var hillFoldN = vec3f(0.0, 1.0, 0.0);
+  if (shadeExtra.skyReflect.z > 0.001 && hit.t > 16000.0 && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
+    farHillW = smoothstep(16000.0, 30000.0, hit.t) * shadeExtra.skyReflect.z;
+    let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
+    let fold0 = noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3;
+    let foldX = noise2(wq + vec2f(0.3, 0.0)) * 0.7 + noise2((wq + vec2f(0.3, 0.0)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
+    let foldZ = noise2(wq + vec2f(0.0, 0.3)) * 0.7 + noise2((wq + vec2f(0.0, 0.3)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
+    hillFold = smoothstep(0.30, 0.70, fold0);
+    hillFoldN = normalize(vec3f(-(foldX - fold0) * 2.2, 1.0, -(foldZ - fold0) * 2.2));
+  }
   if (stuff == 3u && shadeExtra.skyReflect.z > 0.001) {
     // Style C (#1159): smooth hillside lawn with stationary irregular sunlit olive patches (no per-cell stippling, matching C-03).
     let warmA = noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw);
@@ -1531,7 +1546,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var cleanGrass = mix(coolHill, warmOlive, clamp(warmG * 0.76 + patchG * 0.32 + 0.10, 0.0, 1.0)) * (0.94 + patchG * 0.12 + tuftG * 0.05);
     // Converge distant hillside grass (>800 m, e.g. Angel Island) into broad warm-olive sunlit folds and cooler olive shade (W-01).
     let farHillG = smoothstep(8000.0, 22000.0, hit.t);
-    let hillFoldG = smoothstep(0.28, 0.74, warmA);
+    let hillFoldG = mix(smoothstep(0.28, 0.74, warmA), hillFold, farHillW);
     let hillOliveG = mix(vec3f(0.042, 0.095, 0.022), vec3f(0.150, 0.215, 0.024), hillFoldG);
     cleanGrass = mix(cleanGrass, hillOliveG, farHillG * 0.94);
     albedo = mix(albedo, max(cleanGrass, vec3f(0.035, 0.072, 0.018)), shadeExtra.skyReflect.z);
@@ -1548,7 +1563,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var balanced = max(mix(olive, vec3f(leafLum), 0.16), vec3f(0.042, 0.082, 0.024));
     // Converge distant hillside canopy (>800 m) toward broad warm-olive sunlit folds and deeper shaded folds.
     let farHillL = smoothstep(8000.0, 22000.0, hit.t);
-    let hillFoldL = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw));
+    let hillFoldL = mix(smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw)), hillFold, farHillW);
     let hillOliveL = mix(vec3f(0.034, 0.078, 0.018), vec3f(0.125, 0.185, 0.022), hillFoldL);
     balanced = mix(balanced, hillOliveL, farHillL * 0.94);
     albedo = mix(albedo, balanced, shadeExtra.skyReflect.z);
@@ -1558,7 +1573,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   } else if ((stuff == 1u || stuff == 2u || stuff == 4u) && shadeExtra.skyReflect.z > 0.001 && hit.t > 14000.0) {
     // Distant bare/rock/soil hillside coarse faces (>1.4 km, e.g. Angel Island): blend stray flecks into broad olive hillside folds.
     let farHillE = smoothstep(14000.0, 24000.0, hit.t) * shadeExtra.skyReflect.z;
-    let hillFoldE = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw));
+    let hillFoldE = mix(smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw)), hillFold, farHillW);
     let hillOliveE = mix(vec3f(0.040, 0.088, 0.020), vec3f(0.140, 0.200, 0.024), hillFoldE);
     albedo = mix(albedo, hillOliveE, farHillE * 0.92);
     if (n.y < 0.88) {
@@ -1610,6 +1625,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     n = asph.n;
     asphRough = asph.rough;
   }` : ''}
+  if (farHillW > 0.0) { n = normalize(mix(n, hillFoldN, farHillW)); }
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
   if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0) {
@@ -1646,6 +1662,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let wireVis = sampleCatenaryWireShadow(select(p, at, bwSmooth), geomN);
       sunVis *= wireVis;
     }
+    // Style C (#1159): fade coarse-level sun-map self-occlusion on distant hillsides; the macro folds carry the shade.
+    sunVis = mix(sunVis, 1.0, farHillW);
     sunVisOut = sunVis;
     direct *= sunVis;
   }
@@ -1669,6 +1687,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     aoScalar = select(directOpen, bwAo, bwSmooth);
     ambientAo = vec3f(aoScalar);
     specAo = aoScalar;
+  }
+  if (farHillW > 0.0) {
+    // Screen-space AO at ~6 km reads coarse voxel steps as speckle; distant Style C hillsides keep only macro shade.
+    ambientAo = mix(ambientAo, vec3f(1.0), farHillW);
+    specAo = mix(specAo, 1.0, farHillW);
   }
   // Subtle GTAO-driven crevice grime on porous masonry/pavement joints (#601).
   var grimeRough = 0.0;
