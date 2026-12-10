@@ -682,8 +682,10 @@
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
     "engine/page/police.ts": "lines:outcomeOrigin|^private enterBusted",
-    "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps",
-    "engine/page/neighborhood.ts": "lines:pushOutFoot|crateColliders",
+    "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
+    "engine/page/main/street-kept.ts": "lines:me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car",
+    "engine/page/neighborhood.ts": "file",
+    "engine/page/neighborhood-props.ts": "lines:^const groceryCrates =|^const x0 = 0\\.06|^halfWidth: \\(g\\.c|^halfDepth: \\(g\\.c|^height: g\\.c\\(top\\)",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [
       "scripts.serve",
