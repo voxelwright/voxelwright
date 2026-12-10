@@ -12,7 +12,12 @@ import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
-import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
+import {
+  isCoffeeVenueCategory,
+  isRetailVenueCategory,
+  SF_SPECIALIST_SKINS,
+  sfRoleForInteriorNpc,
+} from './sf-resident-roster.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
 import {
@@ -475,13 +480,17 @@ html.choosing [data-panel="walkin-markers"] { display: none !important; }
 `
 
 export function isSupermarketCategory(cat: string): boolean {
-  return cat === 'supermarket' || cat === 'grocery' || cat === 'corner_store' || cat === 'market'
+  const c = (cat || '').trim().toLowerCase()
+  return c === 'supermarket' || c === 'grocery' || c === 'corner_store' || c === 'market'
+    || c === 'bodega' || c === 'convenience' || c === 'convenience_store' || c === 'mini_mart'
 }
 
 /** Synthesizes a distinct, non-cookie-cutter interior blueprint from real SF place metadata + brand theme. */
 export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint {
   const seed = hashStr(`${place.id}|${place.name}|${place.x.toFixed(1)},${place.z.toFixed(1)}`)
-  const cat = place.category || 'restaurant'
+  const cat = (place.category || 'restaurant').trim().toLowerCase()
+  const isCoffee = isCoffeeVenueCategory(cat)
+  const isRetail = isRetailVenueCategory(cat)
   const style = place.style ?? DEFAULT_STYLE
   const mirror = hash01(seed, 1) > 0.5
   const variant = Math.floor(hash01(seed, 2) * 3)
@@ -519,7 +528,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     accentKind = brand === 'target' || brand === 'safeway' ? k(PLASTER, hue(0, 5)) : k(WOOD, hue(9, 6))
     lightColor = brand === 'whole-foods' || brand === 'trader-joes' ? [1.0, 0.93, 0.80] : [0.94, 0.97, 1.0]
     lightIntensity = 1.75
-  } else if (cat === 'grocery' || cat === 'corner_store' || cat === 'market') {
+  } else if (cat === 'grocery' || cat === 'corner_store' || cat === 'market' || cat === 'bodega' || cat === 'convenience' || cat === 'convenience_store' || cat === 'mini_mart') {
     archetype = 'sf_corner_bodega'
     widthM = Math.max(9.2, Math.min(12.0, rawW))
     depthM = Math.max(10.5, Math.min(13.0, 11.2 + hash01(seed, 5) * 1.5))
@@ -552,7 +561,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     accentKind = k(PLASTER, hue(4, 3))
     lightColor = [1.0, 0.92, 0.78]
     lightIntensity = 1.65
-  } else if (cat === 'coffee' || cat === 'bakery') {
+  } else if (isCoffee || cat === 'bakery') {
     archetype = cat === 'bakery' ? 'sf_sourdough_bakery' : (variant === 0 ? 'third_wave_roastery' : 'cozy_espresso_lounge')
     floor = variant === 1 ? 'terrazzo' : 'wood'
     wallKind = variant === 0 ? k(PLASTER, hue(3, 0)) : k(PLASTER, hue(10, 1))
@@ -562,6 +571,16 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     accentKind = brand === 'starbucks' ? k(PLASTER, hue(10, 6)) : k(WOOD, hue(3, 3))
     lightColor = [1.0, 0.87, 0.68]
     lightIntensity = 1.48
+  } else if (isRetail) {
+    archetype = 'sf_retail_shop'
+    floor = 'wood'
+    wallKind = k(PLASTER, grey(1))
+    wainscotKind = k(WOOD, hue(2, 5))
+    floorKindA = k(WOOD, hue(3, 4))
+    floorKindB = k(WOOD, hue(2, 6))
+    accentKind = k(WOOD, hue(9, 6))
+    lightColor = [1.0, 0.94, 0.86]
+    lightIntensity = 1.55
   } else if (cat === 'ice_cream') {
     archetype = 'artisan_gelateria'
     floor = 'tile'
@@ -797,11 +816,12 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     // Leave a full walkable kitchen aisle behind the counter (deeper for the 1.9 m wood-fired pizza oven).
     const counterZ = cat === 'pizza' ? Math.max(5.8, depthM - 3.20) : Math.max(5.6, depthM - 2.60)
     const counterKind: ModuleKind =
-      cat === 'coffee' ? 'espresso_bar'
+      isCoffee ? 'espresso_bar'
       : cat === 'burger' ? 'counter_steel'
       : cat === 'pizza' ? 'counter_tile'
       : cat === 'bakery' ? 'bakery_case'
       : cat === 'ice_cream' ? 'ice_cream_case'
+      : isRetail ? 'counter_wood'
       : variant === 0 ? 'counter_wood' : 'counter_marble'
     const counterHalfX = counterKind === 'bakery_case' || counterKind === 'ice_cream_case' ? 1.10 : counterKind === 'espresso_bar' ? 1.20 : 1.30
     // Dedicated DoorSmash pickup rack beside the main counter (pulled inward so signage stays inside desktop/mobile frame).
@@ -817,8 +837,10 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     if (cat === 'pizza') {
       modules.push({ id: 'hero-oven', kind: 'pizza_oven', x: mx(Math.max(2.20, widthM * 0.31)), z: depthM - 1.05, yaw: 0 })
       modules.push({ id: 'wine-wall', kind: 'wine_rack', x: mx(widthM - 1.2), z: depthM - 0.55, yaw: 0 })
-    } else if (cat === 'coffee' || cat === 'bakery') {
-      modules.push({ id: 'back-case', kind: cat === 'coffee' ? 'bakery_case' : 'espresso_bar', x: mx(widthM * 0.72), z: depthM - 0.90, yaw: 0 })
+    } else if (isCoffee || cat === 'bakery') {
+      modules.push({ id: 'back-case', kind: isCoffee ? 'bakery_case' : 'espresso_bar', x: mx(widthM * 0.72), z: depthM - 0.90, yaw: 0 })
+      modules.push({ id: 'plant-1', kind: 'planter_indoor', x: mx(0.85), z: 1.35, yaw: 0 })
+    } else if (isRetail) {
       modules.push({ id: 'plant-1', kind: 'planter_indoor', x: mx(0.85), z: 1.35, yaw: 0 })
     } else {
       modules.push({ id: 'kitchen-pass', kind: 'kitchen_pass', x: mx(widthM * 0.46), z: depthM - 0.80, yaw: 0 })
@@ -876,7 +898,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     signs.push({
       id: 'menu-board',
       title: place.name.toUpperCase(),
-      subtitle: cat === 'pizza' ? 'WOOD-FIRED PIES · SLICES' : cat === 'burger' ? 'SMASHBURGERS · FRIES · SHAKES' : cat === 'coffee' ? 'ESPRESSO · POUR OVER · PASTRIES' : 'FRESH KITCHEN · ORDER HERE',
+      subtitle: cat === 'pizza' ? 'WOOD-FIRED PIES · SLICES' : cat === 'burger' ? 'SMASHBURGERS · FRIES · SHAKES' : isCoffee ? 'ESPRESSO · POUR OVER · PASTRIES' : isRetail ? 'LOCAL GOODS · CHECKOUT' : 'FRESH KITCHEN · ORDER HERE',
       category: cat,
       x: mx(widthM * 0.50),
       y: heightM - 0.56,
@@ -902,10 +924,11 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     })
 
     // NPC Workers behind the counter (yaw 0 faces -z toward customers at the entrance).
-    // Keep worker-cook clearly separated from worker-main (>= 1.25 m) while staying in the kitchen aisle clear of back-wall fixtures (#304, #431).
+    // Keep second worker clearly separated from worker-main (>= 1.25 m) while staying in the aisle clear of back-wall fixtures (#304, #431).
     const mainWorkerX = mx(counterXRaw)
     const mainWorkerZ = counterZ + 0.80
-    npcs.push({ id: 'worker-main', role: 'worker', x: mainWorkerX, z: mainWorkerZ, yaw: 0, seed: seed + 9, label: 'Staff', apronColor: style.bg })
+    const mainLabel = isCoffee ? 'Barista' : isRetail ? 'Clerk' : 'Staff'
+    npcs.push({ id: 'worker-main', role: 'worker', x: mainWorkerX, z: mainWorkerZ, yaw: 0, seed: seed + 9, label: mainLabel, apronColor: style.bg })
     if (widthM >= 8.2) {
       let cookXRaw = Math.max(1.35, Math.min(widthM - 1.35, widthM * 0.35))
       if (Math.abs(cookXRaw - counterXRaw) < 1.35) {
@@ -917,7 +940,9 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
       const cookX = mx(cookXRaw)
       const cookZ = Math.min(depthM - 1.05, counterZ + 0.86)
       if (Math.hypot(cookX - mainWorkerX, cookZ - mainWorkerZ) >= 1.10) {
-        npcs.push({ id: 'worker-cook', role: 'worker', x: cookX, z: cookZ, yaw: 0, seed: seed + 17, label: 'Chef', apronColor: '#f3f4f6' })
+        const secondId = isCoffee ? 'worker-barista-2' : isRetail ? 'worker-stock' : 'worker-cook'
+        const secondLabel = isCoffee ? 'Barista' : isRetail ? 'Clerk' : 'Chef'
+        npcs.push({ id: secondId, role: 'worker', x: cookX, z: cookZ, yaw: 0, seed: seed + 17, label: secondLabel, apronColor: '#f3f4f6' })
       }
     }
 
@@ -2025,17 +2050,14 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         glance: Math.sin(seconds * 0.7 + phase) * 0.35,
         // No name tags indoors (#255): a role is no name, the outfit says it, and a "Driver" tag stood over the pickup sign.
       }
+      const roleSpec = sfRoleForInteriorNpc(npc, currentBp.category, currentBp.archetype)
+      if (roleSpec.sfSpecialist) p.sfSpecialist = roleSpec.sfSpecialist
+      if (roleSpec.sfResident) p.sfResident = true
       if (npc.role === 'worker') {
-        const { category, archetype } = currentBp
-        p.sfSpecialist = npc.id === 'worker-cook' ? SF_SPECIALIST_SKINS.chef
-          : category === 'coffee' || category === 'cafe' || category === 'bakery' ? SF_SPECIALIST_SKINS.barista
-          : archetype === 'sf_corner_bodega' || npc.id === 'worker-cashier' || npc.id === 'worker-stock' ? SF_SPECIALIST_SKINS.clerk
-          : SF_SPECIALIST_SKINS.chef
         p.look = {
           wear: ['shirt #f4f4f0', `apron ${npc.apronColor ?? '#1f2937'}`, 'cap #111827'],
         }
       } else if (npc.role === 'delivery_driver') {
-        p.sfSpecialist = SF_SPECIALIST_SKINS.courier
         p.reading = 0.92
         p.look = {
           coat: '#1e293b',
@@ -2047,10 +2069,8 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
           ],
         }
       } else if (npc.role === 'patron_sit') {
-        p.sfResident = true
         p.move = { move: NAMED.sit, t: 5 }
       } else if (npc.role === 'shopper') {
-        p.sfResident = true
         p.reading = hash01(npc.seed, 3) > 0.5 ? 0.75 : 0
       }
       folkBuf.push(p)
