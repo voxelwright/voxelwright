@@ -68,7 +68,7 @@ export function stageRecoveryGround(worker: Worker, x: number, z: number, radius
 }
 
 /** Solo recovery owns the move from request through placement. Reset invalidates any outstanding tile/map work. */
-export function createRecovery(o: RecoveryOptions) {
+export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   const { core, controls, me, alive, pose } = o
   const scrim = document.createElement('div')
   scrim.id = 'recovery-fade'
@@ -93,7 +93,7 @@ export function createRecovery(o: RecoveryOptions) {
   let lastDry: Column | null = null, submerged = 0, retryDelay = 0
   let sampled = 0, embedded = false, stuck = false
   const jam = stuckDetector()
-  const loaded = (x: number, z: number, radius: number) => holds(o.inner(), x - radius, z - radius, x + radius, z + radius, 1)
+  const loaded = (x: number, z: number, radius: number) => tiles.holds(o.inner(), x - radius, z - radius, x + radius, z + radius, 1)
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
   const available = () => o.available() && !o.racing()
   const ready = () => available() && !o.outcomePending() && !active && (!me.on || !!me.feet)
@@ -171,7 +171,7 @@ export function createRecovery(o: RecoveryOptions) {
       const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + body.radius
       if (!loaded(x, z, r)) {
         // The landing probe only needs its search disc. Loading the full view while black delays the move unnecessarily.
-        await need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500)
+        await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500)
       }
       return current() ? findLanding(ground, center, nearest, body, BAY_ON) : null
     }

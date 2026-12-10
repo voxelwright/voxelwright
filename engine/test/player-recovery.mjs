@@ -117,10 +117,12 @@ for (const [outcome, x, z, message, loading] of [
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'map'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'terrain'],
+  ['busted', central.x, central.z, 'Released at Central Station.', 'page tiles'],
+  ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'page tiles'],
   ['wasted', hospitalX, hospitalZ, 'Recovered at Test Hospital.', 'blocked'],
 ]) test(`${outcome} ${loading === 'blocked' ? 'reselects a landing that became occupied while staging' : loading ? `waits for the ${loading} without blocking play` : 'waits for an active world and exits the car at the destination'}`, { timeout: 4000 }, async (t) => {
   const elements = recoveryDocument()
-  const lateMap = loading === 'map', lateGround = loading === 'terrain'
+  const lateMap = loading === 'map', lateGround = loading === 'terrain', lateTiles = loading === 'page tiles'
   let now = performance.now()
   t.mock.method(performance, 'now', () => now)
   const vehicle = { alive: true }
@@ -139,6 +141,20 @@ for (const [outcome, x, z, message, loading] of [
   let startGround, finishGround
   const groundStarted = new Promise((resolve) => { startGround = resolve })
   const groundLoad = new Promise((resolve) => { finishGround = resolve })
+  const tileSearches = []
+  let tilesLoaded = false
+  const tiles = lateTiles ? {
+    holds: () => tilesLoaded,
+    async need(_core, lowX, lowZ, highX, highZ, _cell, timeout) {
+      tileSearches.push([(lowX + highX - 1) / 2, (lowZ + highZ - 1) / 2, timeout])
+      if (tileSearches.length === 1) {
+        startGround()
+        return groundLoad
+      }
+      tilesLoaded = true
+      return true
+    },
+  } : undefined
   const staged = []
   let releasedFirst = false
   const controller = createRecovery({
@@ -167,7 +183,7 @@ for (const [outcome, x, z, message, loading] of [
       return () => {}
     },
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,
-  })
+  }, tiles)
   try {
     controller.release(outcome, { x: rideAt[0], z: rideAt[2] })
     controller.frame(0.02)
@@ -195,19 +211,26 @@ for (const [outcome, x, z, message, loading] of [
       controller.frame(0.02)
     }
     ok(elements.get('recovery-fade').classList.has('covered'))
-    if (lateGround) {
+    if (lateGround || lateTiles) {
       await groundStarted
       deepEqual(calls, [])
-      finishGround(null)
+      if (lateTiles) deepEqual(staged, [])
+      finishGround(lateTiles ? false : null)
       await setImmediate()
       equal(controller.canRecover(), true)
+      equal(controller.facilityPending, true)
       equal(elements.get('recovery-fade').classList.has('covered'), false)
       deepEqual(calls, [])
-      rideAt[0] += 10000
+      if (outcome === 'busted') {
+        const mission = place(37.762681, -122.421970)
+        rideAt[0] = mission.x
+        rideAt[2] = mission.z
+      } else rideAt[0] += 10000
       now += 2100
       controller.frame(0.02)
     }
     await arrived
+    if (lateTiles) deepEqual(tileSearches, [[x, z, 2500], [x, z, 2500]])
     const [lx, lz] = staged.at(-1)
     if (loading === 'blocked') {
       equal(staged.length, 2)
