@@ -7,11 +7,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { AUTO_STORES, BUY_NOTE, DWELL_S, STORE_CARS, SWING_MOST, ZONE, autoStore, buyCar, ownedCars, storeAt, storeEye, storeKind, storeRemade } from '../page/auto-stores.ts'
+import { AUTO_STORES, BUY_NOTE, DWELL_S, STORE_CARS, SWING_MOST, ZONE, autoStore, buyCar, onForecourt, ownedCars, storeAt, storeEye, storeKind, storeRemade } from '../page/auto-stores.ts'
 import { autoStoreHtml } from '../page/auto-store-ui.ts'
 import { autoStoresFeature, rigYaw } from '../page/features/auto-stores.ts'
 import { GARAGES, isMechanic } from '../page/garages.ts'
 import { headingOf } from '../page/homecoming.ts'
+import { createAtmosphere } from '../page/main/atmosphere.ts'
 import { STARTING_MONEY, createWallet } from '../page/money.ts'
 import { openSave } from '../page/save.ts'
 import { SHOWROOM_PRESET, showroomLight } from '../page/showroom-light.ts'
@@ -45,6 +46,12 @@ await check('a car at a store\'s kerb and a person at its door are at that store
     assert.equal(storeAt(pavement.x, pavement.z, false), null)
     assert.equal(storeAt(away.x, away.z, true), null)
     assert.equal(storeAt(by.x, by.z, true), null)
+  }
+})
+await check('street parking leaves each store\'s kerb clear for the showroom car, and no more than that', () => {
+  for (const s of AUTO_STORES) {
+    for (const along of [-12, -7, 0, 7, 12]) for (const metres of [3, 6, 9]) { const p = out(s, metres, along); assert.ok(onForecourt(p.x, p.z), `${s.id} ${metres} m out, ${along} m along`) }
+    for (const p of [out(s, 5, 20), out(s, 5, -20), out(s, 18), out(s, -6)]) assert.equal(onForecourt(p.x, p.z), false)
   }
 })
 await check('no store shares its forecourt with a garage', () => {
@@ -231,34 +238,37 @@ await check('a store stays shut with a reason, and shuts at once if one turns up
 
 /* ── The lights ── */
 
+/** The page's own sky (main/atmosphere.ts) over a march that only records what it is told: an afternoon with rain and fog. */
 function sky() {
-  const shown = { sun: [0.3, 0.8, 0.2], rawSun: [0.3, 0.8, 0.2], day: 1, low: 0 }
-  const s = {
-    hour: 14, shown, grade: [1, 0], lit: null, config: null, resets: 0,
-    setHour(h) { s.hour = h },
-    setSunAngles(_az, el) { shown.day = el < 0 ? 0 : 1 },
-    lightBy(sun, day) { shown.day = day; s.lit = [...sun] },
-  }
-  const march = { tubeLights: { setConfig: (c) => { s.config = c }, clear: () => { s.config = null } }, rain: 0.6, moon: null, invalidateEnvProbe: () => {} }
+  const seen = { config: null, probes: 0 }
+  const march = { light: () => {}, moon: null, rain: 0, tubeLights: { setConfig: (c) => { seen.config = c }, clear: () => { seen.config = null } }, invalidateEnvProbe: () => { seen.probes++ } }
+  const atmos = createAtmosphere({ march, core: {}, query: new URLSearchParams(), resetTaa: () => {}, stageWorkbench: false, local: null, bayOn: false })
+  atmos.setHour(14)
+  march.rain = 0.6
   const fog = { strength: 0.4 }
-  return { s, march, fog, light: showroomLight({ march, fog, sky: s, resetTaa: () => { s.resets++ } }) }
+  return { seen, march, atmos, fog, light: showroomLight({ march, fog, sky: atmos, resetTaa: () => {} }) }
 }
 await check('the showroom is lit by the Car Podium\'s Palm Split preset, and everything is put back after', () => {
   assert.equal(STUDIO_LIGHT_PRESETS.find((p) => p.id === SHOWROOM_PRESET)?.label, 'Palm Split')
-  const { s, march, fog, light } = sky()
+  const { seen, march, atmos, fog, light } = sky()
+  const before = { hour: atmos.hour, sun: [...atmos.shown.sun], day: atmos.shown.day, grade: [...atmos.grade], moon: march.moon }
   light.on([100, 5, 200], 30)
   const preset = buildPresetState(SHOWROOM_PRESET)
-  assert.equal(s.config.tubes.length, preset.tubes.length)
-  assert.equal(s.config.darkBackdrop, preset.darkBackdrop)
-  assert.deepEqual(s.config.stageCenter, [100, 5, 200])
-  assert.deepEqual([s.shown.day, march.rain, fog.strength], [0, 0, 0])
-  s.shown.day = 1 // The real sky moved on.
+  assert.equal(seen.config.tubes.length, preset.tubes.length)
+  assert.equal(seen.config.darkBackdrop, preset.darkBackdrop)
+  assert.deepEqual(seen.config.stageCenter, [100, 5, 200])
+  assert.deepEqual([atmos.shown.day, march.rain, fog.strength], [0, 0, 0])
+  const probes = seen.probes
+  for (let i = 0; i < 100; i++) light.keep()
+  assert.equal(seen.probes, probes, 'a still night is not made again every frame')
+  atmos.setHour(12) // Something moved the sky on.
   light.keep()
-  assert.equal(s.shown.day, 0)
+  assert.equal(atmos.shown.day, 0)
   light.on([100, 5, 200], 30) // A second car: what was there before the first is still what comes back.
   light.off()
-  assert.equal(s.config, null)
-  assert.deepEqual([s.hour, s.shown.day, march.rain, fog.strength, s.lit], [14, 1, 0.6, 0.4, [0.3, 0.8, 0.2]])
+  assert.equal(seen.config, null)
+  assert.deepEqual({ hour: atmos.hour, sun: [...atmos.shown.sun], day: atmos.shown.day, grade: [...atmos.grade], moon: march.moon }, before)
+  assert.deepEqual([march.rain, fog.strength], [0.6, 0.4])
   assert.equal(light.up, false)
 })
 await check('the eye stays on the street side of the car however far it is turned, and the lights face it', () => {

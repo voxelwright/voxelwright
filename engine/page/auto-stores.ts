@@ -133,6 +133,9 @@ export const storeAt = (x: number, z: number, driving: boolean): AutoStoreSite |
 /** Whether the player is still about a store's door: it does not open again until they have left this. */
 export const stillAbout = (x: number, z: number): boolean => AUTO_STORES.some((s) => inZone(s, x, z, ZONE.drive, 4))
 
+/** The kerb along a store's front (metres), where the showroom car is parked: street parking leaves it clear (street.ts `noParking`). */
+export const onForecourt = (x: number, z: number): boolean => AUTO_STORES.some((s) => inZone(s, x, z, { in: 1, out: 11, along: 13 }))
+
 /* ── The eye ──────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 /** How far round from straight across the street the eye can be turned (radians), and where it starts. */
