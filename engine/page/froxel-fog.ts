@@ -459,15 +459,15 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         ) * 1.15;
         let rx = (p0.x + warp.x) * 0.76 + (p0.z + warp.y) * 0.65;
         let rz = -(p0.x + warp.x) * 0.65 + (p0.z + warp.y) * 0.76;
-        let qb = vec3f(rx * 1.45, p0.y * 0.14, rz * 0.90) + vec3f(0.45, 0.0, 0.25);
+        let qb = vec3f(rx * 1.45, p0.y * 0.14, rz * 0.85);
         let nb = valueNoise3(qb) * 0.56
           + valueNoise3(qb * 2.2 + vec3f(7.1, 3.3, 1.9)) * 0.28
           + valueNoise3(qb * 4.5 + vec3f(13.7, 5.1, 9.3)) * 0.16;
         let ragged = nb + (wisp - 0.5) * 0.34;
-        let mask = smoothstep(0.56, 0.80, ragged);
+        let mask = smoothstep(0.54, 0.80, ragged);
         bankMod = mix(1.0, mask, breakup);
         // Uneven billowing crests: thin edges hug the water while dense bank cores swell organically upward.
-        topMod = mix(topMod, 140.0 + pow(mask, 1.05) * 1020.0 + (wisp - 0.5) * 320.0, breakup);
+        topMod = mix(topMod, 160.0 + pow(mask, 1.0) * 1050.0 + (wisp - 0.5) * 320.0, breakup);
       }
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
@@ -732,17 +732,35 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   // Cover the full bilinear footprint, including sub-froxel-width geometry.
   let lo = max(vec2i(floor((vec2f(gid.xy) - 0.5) * tile)), vec2i(0));
   let hi = min(vec2i(ceil((vec2f(gid.xy) + 1.5) * tile)), screen);
-  var dMin = 1e30;
-  var dMax = 0.0;
   let invScreen = 1.0 / max(vec2f(screen), vec2f(1.0));
-  for (var y = lo.y; y < hi.y; y++) {
-    for (var x = lo.x; x < hi.x; x++) {
-      let d = sceneSurface(vec2i(x,y), (vec2f(f32(x), f32(y)) + 0.5) * invScreen).x;
-      dMin = min(dMin, d);
-      dMax = max(dMax, d);
+  var silhouette = false;
+  if (compView.seaRay.w > 0.0) {
+    // Under long-range coastal banks, smooth grazing sea foreshortening spans >10% across a 14-row froxel tile without
+    // any real silhouette; detect actual per-pixel depth jumps (>10% between neighbours) so open water keeps smooth trilinear fog.
+    for (var y = lo.y; y < hi.y && !silhouette; y++) {
+      var prevD = -1.0;
+      for (var x = lo.x; x < hi.x; x++) {
+        let d = sceneSurface(vec2i(x, y), (vec2f(f32(x), f32(y)) + 0.5) * invScreen).x;
+        if (prevD > 0.0 && max(d, prevD) > min(d, prevD) * 1.12) { silhouette = true; break; }
+        if (y > lo.y) {
+          let upD = sceneSurface(vec2i(x, y - 1), (vec2f(f32(x), f32(y - 1)) + 0.5) * invScreen).x;
+          if (max(d, upD) > min(d, upD) * 1.12) { silhouette = true; break; }
+        }
+        prevD = d;
+      }
     }
+  } else {
+    var dMin = 1e30;
+    var dMax = 0.0;
+    for (var y = lo.y; y < hi.y; y++) {
+      for (var x = lo.x; x < hi.x; x++) {
+        let d = sceneSurface(vec2i(x, y), (vec2f(f32(x), f32(y)) + 0.5) * invScreen).x;
+        dMin = min(dMin, d);
+        dMax = max(dMax, d);
+      }
+    }
+    silhouette = dMax > dMin * 1.10;
   }
-  let silhouette = dMax > dMin * 1.10;
   if (silhouette) {
     for (var z = 0u; z < dims.z; z += 32u) {
       atomicOr(&discontinuityMask[maskIndex(gid.xy, z, dims)], 0xffffffffu);

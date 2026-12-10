@@ -2301,9 +2301,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           // Frequencies 1/64 and 4/64 are exact integer multiples per 64-cell anchor hop so ripples never jump on camera motion.
           if (shadeExtra.skyReflect.x > 0.0) {
             let swA = noise2(vec2f(p.x * 0.015625, p.z * 0.0625) + vec2f(g.time * 0.08, g.time * 0.22)) - 0.5;
-            let swB = noise2(vec2f(p.x * 0.03125 + 17.3, p.z * 0.125 + 9.1) - vec2f(g.time * 0.12, g.time * 0.16)) - 0.5;
-            let farBand = smoothstep(800.0, 2600.0, hit.t) * (1.0 - smoothstep(10000.0, 24000.0, hit.t));
-            waterPerturb += vec3f(swA * 0.05, 0.0, (swA * 0.65 + swB * 0.35) * 0.14) * farBand;
+            let swB = noise2(vec2f(p.x * 0.03125 + 17.3, p.z * 0.046875 + 9.1) - vec2f(g.time * 0.12, g.time * 0.16)) - 0.5;
+            let farBand = smoothstep(800.0, 2600.0, hit.t) * (1.0 - smoothstep(9000.0, 22000.0, hit.t));
+            waterPerturb += vec3f(swA * 0.03, 0.0, (swA * 0.55 + swB * 0.45) * 0.08) * farBand;
           }
           n = normalize(n + waterPerturb);
           effRough = 0.06;
