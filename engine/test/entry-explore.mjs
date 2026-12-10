@@ -371,3 +371,176 @@ test('explore.ts hint follows input.device (including pad) and back() uses live 
     dom.restore()
   }
 })
+
+test('entry.ts arrive() fallback to runMapDive when map cannot load fires ready/landed/here and reaches state === in (#1071)', async () => {
+  const dom = makeDom({ reducedMotion: true })
+  try {
+    const { createEntry } = await import('../page/entry.ts')
+    const { homecoming } = await import('../page/homecoming.ts')
+    let engaged = false
+    const pose = { x: 51646, y: 86, z: 66402, yaw: 2.1, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const { arrival, arrived } = homecoming({
+      place: null,
+      car: null,
+      realm: 'sf',
+      inside: () => true,
+      footing: () => 100,
+      spots: () => [],
+      sit() {},
+      phone() {},
+      moving: () => false,
+      watch: () => () => {},
+    })
+    const entry = createEntry({
+      board: { id: 'explore', at: [525375, 1180, 670497], facing: 1 },
+      boards: null,
+      first: {
+        get engaged() { return engaged },
+        engage() { engaged = true },
+        back() { engaged = false },
+      },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 45,
+      setFov() {},
+      me,
+      feet: () => 100,
+      near: async () => true,
+      hold: async () => {},
+      focus() {},
+      whole: () => true,
+      shot() {},
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: null,
+      // Simulate throttled link where map.bin cannot load (ensureMap fails -> falls back to runMapDive)
+      ensureMap: async () => false,
+      leaveFar() {},
+      ground: { within: () => true, feet: () => 100, kind: (_x, y) => (y < 100 ? 1 : 0) },
+      terrainAt: () => 100,
+      day: () => 1,
+    })
+
+    await entry.arrive(arrival)
+    assert.equal(arrived.landed, true, 'fallback runMapDive must fire arrival.landed (#1071)')
+    assert.equal(entry.state, 'in', 'entry must reach state === in after throttled map fallback (#1071)')
+    assert.equal(engaged, true)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('entry.ts arrive() with slow peripheral streaming still finds underfoot footing and lands (#1071)', async () => {
+  const dom = makeDom({ reducedMotion: true })
+  try {
+    const { createEntry } = await import('../page/entry.ts')
+    const { homecoming } = await import('../page/homecoming.ts')
+    let engaged = false
+    let activeShot = null
+    let holdCalls = 0
+    const pose = { x: 51646, y: 86, z: 66402, yaw: 2.1, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const { arrival, arrived } = homecoming({
+      place: null,
+      car: null,
+      realm: 'sf',
+      inside: () => true,
+      footing: () => 100,
+      spots: () => [],
+      sit() {},
+      phone() {},
+      moving: () => false,
+      watch: () => () => {},
+    })
+    const entry = createEntry({
+      board: { id: 'explore', at: [525375, 1180, 670497], facing: 1 },
+      boards: null,
+      first: {
+        get engaged() { return engaged },
+        engage() { engaged = true },
+        back() { engaged = false },
+      },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 45,
+      setFov() {},
+      me,
+      feet: () => 100,
+      // Peripheral warmSpot (`near` + first `hold`) stays slow/unresolved, while the close-up `streamTarget` (`hold` #2) completes!
+      near: () => new Promise(() => {}),
+      hold: () => (++holdCalls === 1 ? new Promise(() => {}) : Promise.resolve()),
+      focus() {},
+      whole: () => true,
+      shot(s) { activeShot = s },
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: { ready: true, data: null, setDive() {} },
+      ensureMap: async () => true,
+      leaveFar() {},
+      ground: { within: () => true, feet: () => 100, kind: (_x, y) => (y < 100 ? 1 : 0) },
+      terrainAt: () => 100,
+      day: () => 1,
+    })
+
+    // Drive `activeShot.after()` on a real interval while advancing through reduced-motion map drops
+    // (~0.15s hidden + 1.0s OPEN + 0.2s drop + 3.2s WAIT_MOST grace = ~4.6s, far below the 45s HOLD_MOST stall).
+    const arriveP = entry.arrive(arrival)
+    const start = performance.now()
+    while (!arrived.landed && performance.now() - start < 9000) {
+      activeShot?.after?.()
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    assert.equal(arrived.landed, true, 'arrival must land when underfoot ground is ready even if peripheral warm tiles lag (#1071)')
+    await arriveP
+    assert.equal(entry.state, 'in')
+    assert.equal(engaged, true)
+  } finally {
+    dom.restore()
+  }
+})
+
+test('sf-arrival.mjs closeSafely() detaches CDP, stops site, kills hung browser.close(), and runs back() cleanly (#1071)', async () => {
+  const { closeSafely } = await import('./sf-arrival.mjs')
+  const order = []
+  let killedSignal = null
+  const mockBrowser = {
+    close: () => new Promise(() => {}), // simulates hung Playwright browser.close() (#1071)
+    process: () => ({ kill(sig) { killedSignal = sig; order.push(`kill:${sig}`) } }),
+  }
+  const mockCtx = { close: async () => { order.push('ctx.close') } }
+  const mockCdp = { detach: async () => { order.push('cdp.detach') } }
+  const mockSite = {
+    closeAllConnections: () => { order.push('site.closeAllConnections') },
+    stop: async () => { order.push('site.stop') },
+  }
+  const t0 = performance.now()
+  const res = await closeSafely({
+    browser: mockBrowser,
+    contexts: [mockCtx],
+    cdpSessions: [mockCdp],
+    site: mockSite,
+    back: () => { order.push('back') },
+    timeoutMs: 40,
+  })
+  const elapsed = performance.now() - t0
+  assert.equal(res.browserClosed, false, 'hung browser.close() times out cleanly instead of hanging 300 s')
+  assert.equal(killedSignal, 'SIGKILL', 'hung browser process is terminated with SIGKILL')
+  assert.ok(elapsed < 1000, `closeSafely returned promptly (${elapsed.toFixed(0)} ms)`)
+  assert.ok(order.indexOf('cdp.detach') < order.indexOf('ctx.close'), 'CDP session detached before context close')
+  assert.ok(order.includes('site.closeAllConnections'))
+  assert.ok(order.includes('site.stop'))
+  assert.ok(order.includes('back'))
+})
