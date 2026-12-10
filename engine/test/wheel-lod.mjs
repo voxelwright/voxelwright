@@ -353,6 +353,7 @@ test('wheels() enables back-face culling, uses drawIndexed only, keeps det > 0 o
   assert.equal(indexedDraws.length, 3, '16 wheels across 3 LODs coalesce into 3 instanced drawIndexed calls')
   assert.equal(boundIndexBuffers.length, 3, 'each draw run binds its LOD index buffer')
   assert.deepEqual(indexedDraws.map((d) => d.instanceCount), [4, 4, 8])
+  assert.deepEqual(indexedDraws.map((d) => d.firstInstance), [0, 4, 8])
   assert.ok(indexedDraws[0].indexCount > indexedDraws[1].indexCount && indexedDraws[1].indexCount > indexedDraws[2].indexCount)
 
   // Non-history pass (e.g. half-res podium reflection with advanceHistory=false) must not clobber main-camera LOD hysteresis.
@@ -360,4 +361,29 @@ test('wheels() enables back-face culling, uses drawIndexed only, keeps det > 0 o
   assert.ok(pipelines.some((p) => p.fragment?.targets?.[0]?.format === 'rgba16float' && p.primitive?.cullMode === 'back'), 'rgba16float alpha pipeline also uses cullMode: back')
   r.prepare({ size: [1280, 720], format: 'rg11b10ufloat' }, view, undefined, true)
   assert.deepEqual([...r.lodCounts], [4, 4, 8], 'main-camera LOD selection unaffected by non-history pass')
+
+  // Wide off-axis car at camera depth 115, lateral 115 (Euclidean dist ~163 would pick LOD 2, camera-space depth picks LOD 1).
+  r.clear()
+  r.step(1 / 60, [makeVehicle(10, [115, 10, 115])], () => 0)
+  assert.equal(r.prepare({ size: [1280, 720], format: 'rg11b10ufloat' }, view), true)
+  assert.deepEqual([...r.lodCounts], [0, 4, 0], 'off-axis wheel uses camera-space depth and stays in LOD 1')
+  // Next frame at same LOD has valid history (hasPrev === 1).
+  r.prepare({ size: [1280, 720], format: 'rg11b10ufloat' }, view)
+  const steadyInst = getLastInst()
+  for (let i = 0; i < 4; i++) assert.equal(steadyInst[i * INST_FLOATS + 19], 1, 'steady LOD keeps temporal history valid')
+  // Moving the camera far back triggers LOD 1 -> LOD 2 and must reject TSR history (hasPrev === 0) on the transition frame.
+  const farView = { ...view, eye: [-400, 10, 0] }
+  r.prepare({ size: [1280, 720], format: 'rg11b10ufloat' }, farView)
+  assert.deepEqual([...r.lodCounts], [0, 0, 4], 'far camera transitions wheels to LOD 2')
+  const transInst = getLastInst()
+  for (let i = 0; i < 4; i++) assert.equal(transInst[i * INST_FLOATS + 19], 0, 'LOD transition frame rejects TSR history (hasPrev === 0)')
+  // Following frame at LOD 2 re-enables valid history.
+  r.prepare({ size: [1280, 720], format: 'rg11b10ufloat' }, farView)
+  const settledInst = getLastInst()
+  for (let i = 0; i < 4; i++) assert.equal(settledInst[i * INST_FLOATS + 19], 1, 'frame after LOD transition re-enables history')
+
+  // Empty frame resets lodCounts to [0, 0, 0] on early return.
+  r.step(1 / 60, [], () => 0)
+  assert.equal(r.prepare({ size: [1280, 720], format: 'rg11b10ufloat' }, view), false)
+  assert.deepEqual([...r.lodCounts], [0, 0, 0], 'empty prepare() clears stale lodCounts')
 })

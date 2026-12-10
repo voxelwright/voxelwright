@@ -273,7 +273,7 @@ fn evalFs(in: Out) -> vec4f {
   let charred = in.fx.x < -0.5;
   if (charred) {
     let ashSpeck = smoothstep(0.32, 0.74, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
-    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u;
+    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u || (in.fx.z < 0.01 && in.fx.w >= 0.85);
     let isRotor = kind == ${ROTOR}u;
     if (isRubber) {
       albedo = mix(vec3f(0.018, 0.018, 0.020), vec3f(0.032, 0.031, 0.032), ashSpeck * 0.32);
@@ -1763,8 +1763,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     },
     warm,
     prepare(to, view, temporal, advanceHistory = true) {
+      lodCounts[0] = 0; lodCounts[1] = 0; lodCounts[2] = 0
       if (!active.length || !pipeline || !pipelineVel || !wheelMod) {
         lastCount = 0
+        runCount = 0
         if (active.length) void warm()
         return false
       }
@@ -1783,7 +1785,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
       const projScale = to.size[1] / Math.max(1e-4, 2 * view.tanHalf)
       visible.length = 0
-      lodCounts[0] = 0; lodCounts[1] = 0; lodCounts[2] = 0
       for (let i = 0; i < active.length; i++) {
         const w = active[i]
         const dx = w.world[0] - ex, dy = w.world[1] - ey, dz = w.world[2] - ez
@@ -1798,10 +1799,14 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           if (advanceHistory) w.state.prevInit = false
           continue
         }
-        const dist = Math.sqrt(dist2)
-        const screenRadiusPx = (w.radius * projScale) / Math.max(dist, w.radius)
-        const lod = selectWheelLod(screenRadiusPx, advanceHistory ? w.state.lod : undefined)
-        if (advanceHistory) w.state.lod = lod
+        // Match the shader's perspective divide (camera-space depth), keeping LOD 0 when near the near plane (#1180).
+        const screenRadiusPx = (w.radius * projScale) / Math.max(depth, w.radius)
+        const prevLod = w.state.lod
+        const lod = selectWheelLod(screenRadiusPx, advanceHistory ? prevLod : undefined)
+        if (advanceHistory) {
+          if (w.state.prevInit && lod !== prevLod) w.state.prevInit = false
+          w.state.lod = lod
+        }
         w.chosen = w.lodSet.lods[lod]
         lodCounts[lod]++
         visible.push(w)
