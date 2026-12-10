@@ -47,10 +47,18 @@ const HARNESS = `<!doctype html>
     tools, tool: () => tool, pickTool: (i) => { tool = i }, reset: () => {}, watch: (fn) => watchers.add(fn),
   })
   const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
-  playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
+  const play = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
+  // How the player is: in a car (as built below), on foot, or on foot with a weapon out.
+  window.__be = (how) => {
+    for (const c of ['riding', 'driving']) document.documentElement.classList.toggle(c, how === 'driving')
+    play.setShooter(how === 'armed' ? { weaponName: 'AK47', active: true, spreadRad: 0.002, moveSpeed: 0, accurateThreshold: 15.5, accurate: true, recoilPitchDeg: 0, recoilYawDeg: 0, mag: 24, magSize: 30, reserve: 90 } : null)
+    for (const fn of watchers) fn(16)
+  }
   // The speed panel, the radio's card and the police marks, as the page puts them up.
   document.documentElement.classList.add('riding', 'driving')
   over.panel('drive-hud').innerHTML = '<div class="dh-top"><span class="dh-spd">42</span><span class="dh-gear">3</span></div>'
+  over.panel('wand-take').innerHTML = '<button type="button">Take the wand</button>'
+  over.panel('offers').innerHTML = '<button type="button">Sit down</button>'
   const radio = over.panel('radio-toast')
   radio.textContent = 'Now playing'
   radio.classList.add('show')
@@ -98,6 +106,17 @@ const measure = (page) => page.evaluate((selectors) => {
     checked: document.querySelector('input.acc-frame')?.checked ?? null,
   }
 }, CORNERS)
+// Anything the HUD shows that lies wholly outside the 16:9 band: a corner piece play-hud.ts's lists do not name.
+const stragglers = (page, edge) => page.evaluate((edge) => {
+  const out = []
+  for (const el of document.querySelectorAll('#over *, #realm *, #minimap, #where, #lobby-tag, #tools, #tools *')) {
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
+    const r = el.getBoundingClientRect()
+    if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue
+    if (r.right <= edge || r.left >= innerWidth - edge) out.push(`${el.id || el.dataset.panel || el.getAttribute('class') || el.tagName} ${Math.round(r.left)}..${Math.round(r.right)}`)
+  }
+  return out.slice(0, 6)
+}, edge)
 const frame = async (page, on) => {
   await page.evaluate((v) => { const el = document.querySelector('input.acc-frame'); el.checked = v; el.dispatchEvent(new Event('change')) }, on)
   await page.waitForTimeout(700)
@@ -134,6 +153,12 @@ try {
   check(Math.abs(gap(on) - gap(off) - edge) <= 2, `the minimap came in by the frame's edge (${Math.round(gap(on) - gap(off))} of ${edge} px)`)
   check(JSON.stringify(on.aim) === JSON.stringify(off.aim), 'the crosshair did not move')
   if (shots) await wide.page.screenshot({ path: join(shots, 'frame-on.png') })
+  for (const how of ['driving', 'on foot', 'armed']) {
+    await wide.page.evaluate((h) => window.__be(h), how)
+    await wide.page.waitForTimeout(500)
+    const left = await stragglers(wide.page, edge)
+    check(left.length === 0, `on, ${how}: nothing shown is left outside the band${left.length ? `: ${left.join('; ')}` : ''}`)
+  }
   await wide.page.reload()
   await wide.page.waitForFunction(() => window.__ready === true)
   await wide.page.waitForTimeout(700)
