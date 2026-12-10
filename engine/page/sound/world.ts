@@ -697,6 +697,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         // No ambience, no weather, no city: only what the visitor chose to play. (The eye is kept, so that walking in
         // is not read as the speed of a jump from wherever it last was.)
         last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
+        // What was over the ears goes too: left from a dive, it muffled the radio all through the first view.
+        voice.set(SET.under, 0)
+        voice.set(SET.muffle, 20000)
+        voice.set(SET.cover, 0)
         radio.frame(eye, yaw, dt, 0, scene.kind)
         tellWorldBus()
         voice.listen(eye, yaw)

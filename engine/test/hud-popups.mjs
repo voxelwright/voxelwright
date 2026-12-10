@@ -21,7 +21,7 @@ const styles = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) =>
 const HARNESS = `<!doctype html>
 <html data-hud><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>${styles}</style><style>body { background: #51606e; }</style></head>
-<body><canvas id="c" style="position:fixed;inset:0;width:100vw;height:100vh"></canvas><div id="hud" hidden></div><div id="tools" hidden></div>
+<body><canvas id="c" style="position:fixed;inset:0;width:100vw;height:100vh"></canvas><div id="hud" hidden></div><div id="tools" hidden></div><div id="where" style="position:fixed"><div>Columbus Avenue</div></div>
 <script type="module">
   import { input } from '/page/input.ts'
   import { hud } from '/page/hud.ts'
@@ -50,12 +50,15 @@ const HARNESS = `<!doctype html>
     const root = document.documentElement
     root.classList.toggle('riding', !!s.driving)
     root.classList.toggle('driving', !!s.driving)
+    root.classList.add('arrived')
     const panel = over.panel('stunts')
     if (s.stunt) {
       panel.dataset.state = 'active'
       panel.querySelector('.st-label').textContent = s.stunt
-      panel.querySelector('.st-score').textContent = '854'
-      panel.querySelector('.st-mult').textContent = '×1'
+      panel.querySelector('.st-score').textContent = s.score ?? '854'
+      const mult = panel.querySelector('.st-mult')
+      mult.hidden = false
+      mult.textContent = '×1'
       const chain = panel.querySelector('.st-chain')
       chain.hidden = false
       chain.textContent = 'Close Near Miss! · Near Miss'
@@ -77,7 +80,7 @@ const HARNESS = `<!doctype html>
 
 const STATES = [
   { name: 'driving, a near miss and a witness', driving: true, stunt: 'NEAR MISS', notices: ['Witness calling SFPD...'] },
-  { name: 'driving, a long stunt and a long notice', driving: true, stunt: 'CLOSE NEAR MISS!', notices: ['Applying graphics settings, please wait…'] },
+  { name: 'driving, a long stunt and a long notice', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'] },
   { name: 'driving, a phone message and a notice', driving: true, toast: true, notices: ['Locked to 30 fps for smoother play'] },
   { name: 'on foot, the session note beside a person', person: true, notices: ['The last session ended suddenly — a note is ready if you want to send it'] },
   { name: 'on foot, a phone message and a notice', toast: true, notices: ['Witness calling SFPD...'] },
@@ -114,20 +117,36 @@ try {
           if (b.width > 1 && b.height > 1) out.push({ name, left: b.left, top: b.top, right: b.right, bottom: b.bottom })
         }
         const d = document.querySelector('[data-panel="drive-hud"]'), b = d.getBoundingClientRect()
-        return { popups: out, speed: d.checkVisibility() && b.width > 1 ? { name: 'speed', left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null }
+        const s = document.querySelector('#where > div'), w = s.getBoundingClientRect()
+        // What of the stunt's one line of figures is cut off by its own panel.
+        const cut = []
+        const stunt = document.querySelector('[data-panel="stunts"]')
+        if (stunt?.checkVisibility({ visibilityProperty: true })) {
+          const p = stunt.getBoundingClientRect()
+          for (const sel of ['.st-label', '.st-score', '.st-mult']) {
+            const r = stunt.querySelector(sel).getBoundingClientRect()
+            if (r.left < p.left - 0.5 || r.right > p.right + 0.5) cut.push(`${sel} ${Math.round(r.left)}-${Math.round(r.right)} of ${Math.round(p.left)}-${Math.round(p.right)}`)
+          }
+        }
+        return {
+          popups: out, cut,
+          speed: d.checkVisibility() && b.width > 1 ? { name: 'speed', left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null,
+          street: s.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && w.width > 1 ? { name: 'street', left: w.left, top: w.top, right: w.right, bottom: w.bottom } : null,
+        }
       }, POPUPS)
       if (shots) await page.screenshot({ path: `${shots}/${screen.width}x${screen.height}-${state.name.replace(/[^a-z0-9]+/gi, '-')}.png` })
       const where = (p) => `${p.name}[${Math.round(p.left)},${Math.round(p.top)},${Math.round(p.right)},${Math.round(p.bottom)}]`
       const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1
       const middle = { left: screen.width / 4, right: (screen.width * 3) / 4, top: screen.height / 3, bottom: (screen.height * 2) / 3 }
-      const { popups, speed } = seen
+      const { popups, speed, street, cut } = seen
       const wanted = [state.notices && 'notice', state.stunt && 'stunt', state.toast && 'message', state.person && 'person'].filter(Boolean)
       check(wanted.every((n) => popups.some((p) => p.name === n)), `${state.name}: shown ${popups.map(where).join(' ')}`)
       const central = popups.filter((p) => meet(p, middle))
       check(central.length === 0, `${state.name}: nothing in the middle of the screen (${central.map(where).join(' ') || 'clear'})`)
-      const off = popups.filter((p) => p.left < 0 || p.top < screen.safe.top - 1 || p.right > screen.width || p.bottom > screen.height - screen.safe.bottom + 1)
+      const off = popups.filter((p) => p.left < screen.safe.left - 1 || p.top < screen.safe.top - 1 || p.right > screen.width - screen.safe.right + 1 || p.bottom > screen.height - screen.safe.bottom + 1)
       check(off.length === 0, `${state.name}: all inside the safe area (${off.map(where).join(' ') || 'inside'})`)
-      const all = speed ? [...popups, speed] : popups
+      if (state.stunt) check(cut.length === 0, `${state.name}: the stunt's name, score and multiplier are whole (${cut.join(', ') || 'whole'})`)
+      const all = [...popups, speed, street].filter(Boolean)
       const stacked = []
       for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (meet(all[i], all[j])) stacked.push(`${where(all[i])} on ${where(all[j])}`)
       check(stacked.length === 0, `${state.name}: no two share space (${stacked.join(', ') || 'clear'})`)

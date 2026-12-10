@@ -15,7 +15,7 @@
 // a car stopped beside someone (it waits for whoever stands in its lane) can be taken the same way.
 // Lengths are the world's finest cells (10 cm); time is seconds.
 import { actions } from './actions.ts'
-import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
+import { enterGap, offerEnter, type Footprint } from './hud-enter.ts'
 import { heroPaintFinish, parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
 import { huskStreet, type HuskCarPose } from './husk-car.ts'
@@ -7626,11 +7626,12 @@ export function street(o: {
     if (cue && cue !== best) dropCue()
     if (!best || cue) return
     const car = best, source = bestSource
+    const sit = (thing: Thing) => o.alive.mount(thing, { byPlayer: true })
     const takeIt = () => {
       if (source === 'parked') {
-        if (car.thing?.alive) o.alive.mount(car.thing)
-        else if (car.waking) car.then = (thing) => o.alive.mount(thing)
-        else pending.set(car, { inside: true, then: (thing) => o.alive.mount(thing) })
+        if (car.thing?.alive) sit(car.thing)
+        else if (car.waking) car.then = sit
+        else pending.set(car, { inside: true, then: sit })
         dropCue()
         return
       }
@@ -7642,12 +7643,12 @@ export function street(o: {
       car.depot = undefined
       car.rtStuck = undefined
       car.kind = 'parked'
-      pending.set(car, { inside: true, then: (thing) => o.alive.mount(thing) })
+      pending.set(car, { inside: true, then: sit })
       dropCue()
     }
     cue = car
     offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt })
-    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; enteredVehicle(); takeIt(); return true } })
+    beside = o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking on impact, horn reactions, and high-speed near-miss detection ──

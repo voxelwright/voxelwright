@@ -271,10 +271,21 @@
     [data-panel="stunts"] .st-score { font-size: 19px; }
     [data-panel="stunts"] .st-mult { min-width: 24px; height: 19px; font-size: 11px; }
     [data-panel="stunts"] .st-chain { font-size: 10px; }
+    /* A long name with a big score takes a second line, never cut off at the panel's ends. */
+    [data-panel="stunts"] .st-row { flex-wrap: wrap; row-gap: 3px; }
+  }
+  /* On its side the panel stays narrow enough to stand clear of the speed beside it. */
+  @media (pointer: coarse) and (orientation: landscape) {
+    [data-panel="stunts"] { max-width: min(210px, calc(100vw - 28px)); }
   }
   @media (pointer: coarse) and (orientation: portrait) {
     [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(232px, 62vw); padding: 5px 10px 7px; border-radius: 8px; }
     [data-panel="stunts"].pop { transform: scale(1.04); transform-origin: left center; }
+    [data-panel="stunts"] .st-row { justify-content: flex-start; column-gap: 6px; }
+    [data-panel="stunts"] .st-label { letter-spacing: 0.03em; }
+    /* The score and a phone message stand where the street's name does at the wheel: the name steps aside for them. */
+    html.driving:has([data-panel="phone-toast"].show) #where,
+    html.driving:has([data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #where { visibility: hidden; }
     [data-panel="stunts"] .st-chain { display: none; }
     html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 160px); }
     /* (A message from the phone has the column's top while it is up.) */

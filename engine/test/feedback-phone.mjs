@@ -32,7 +32,7 @@ const HARNESS = `<!doctype html>
   const { feedbackUi } = await import('/page/feedback.ts')
   const over = document.getElementById('over')
   const hud = { panel: (name) => { const d = document.createElement('div'); d.dataset.panel = name; over.append(d); return d }, notice: () => {}, line: { take: () => {} } }
-  const input = { push: () => () => {}, always: () => () => {} }
+  const input = window.__input = { push: () => () => {}, always: () => () => {} }
   const shot = document.createElement('canvas'); shot.width = 960; shot.height = 540
   const g = shot.getContext('2d'); g.fillStyle = '#357'; g.fillRect(0, 0, 960, 540)
   const trace = { sessionId: 's', keyframes: [{ pose: [52095, 30, 66340], mode: 'foot' }], anomalies: [] }
@@ -77,6 +77,7 @@ try {
       }
       const opacity = (sel) => Number(getComputedStyle(document.querySelector(sel)).opacity)
       return {
+        meta: seen('.fb-meta'), inert: ['#minimap', '[data-panel="drive-hud"]'].every((sel) => document.querySelector(sel).closest('[inert]') !== null), inertSelf: panel.closest('[inert]') !== null,
         panel: box(panel), minimap: opacity('#minimap'), drive: opacity('[data-panel="drive-hud"]'),
         title: seen('h2'), shot: seen('.fb-shot-wrap'), input: seen('input.fb-text'), send: seen('.fb-row .go'), cancel: seen('.fb-row button:not(.go):not([hidden])'),
         focused: document.activeElement?.tagName,
@@ -87,6 +88,8 @@ try {
     check(Math.abs(open.panel.width - screen.width) < 1 && Math.abs(open.panel.height - screen.height) < 1 && open.panel.top === 0, `it is the whole screen (${Math.round(open.panel.width)} x ${Math.round(open.panel.height)})`)
     check(open.minimap === 0 && open.drive === 0, `the minimap and the HUD are put away (opacity ${open.minimap}, ${open.drive})`)
     for (const part of ['title', 'shot', 'input', 'send', 'cancel']) check(open[part].ok, `${part} in sight (${open[part].ok ? 'clear' : open[part].why})`)
+    check(open.meta.ok && open.meta.box.height >= 12, `with no keyboard up, what will be sent can be read (${open.meta.ok ? `${Math.round(open.meta.box.height)} px of it` : open.meta.why})`)
+    check(open.inert && !open.inertSelf, 'the minimap and the HUD are out of reach of the Tab key, the report is not')
     check(open.shot.box?.height >= 90 && open.shot.box?.width >= 150, `the picture is big enough to point at (${Math.round(open.shot.box?.width)} x ${Math.round(open.shot.box?.height)})`)
     check(open.focused !== 'INPUT', `the keyboard is not raised before the line is tapped (focus on ${open.focused})`)
     if (shots) await page.screenshot({ path: `${shots}/${screen.width}x${screen.height}-open.png` })
@@ -104,8 +107,12 @@ try {
     }
     await page.evaluate((h) => window.__keyboard(h, 0), screen.height)
     await page.locator('[data-panel="feedback"] .fb-row button:not(.go):not([hidden])').tap()
-    const after = await page.evaluate(() => ({ open: window.__ui.isOpen, minimap: Number(getComputedStyle(document.querySelector('#minimap')).opacity), cls: document.documentElement.classList.contains('feedback-open') }))
-    check(!after.open && after.minimap === 1 && !after.cls, `closed, the minimap is back (opacity ${after.minimap})`)
+    const after = await page.evaluate(() => ({ open: window.__ui.isOpen, minimap: Number(getComputedStyle(document.querySelector('#minimap')).opacity), cls: document.documentElement.classList.contains('feedback-open'), inert: document.querySelectorAll('[inert]').length }))
+    check(!after.open && after.minimap === 1 && !after.cls && after.inert === 0, `closed, the minimap is back (opacity ${after.minimap}) and nothing is left inert (${after.inert})`)
+    // A tablet with a keyboard: F8 was the last thing used, so what is typed next goes into the line.
+    await page.evaluate(() => { window.__input.device = 'keys'; return window.__ui.open() })
+    const typed = await page.evaluate(() => document.activeElement?.tagName)
+    check(typed === 'INPUT', `opened from a keyboard, the line has the focus (focus on ${typed})`)
     await ctx.close()
   }
 } finally {

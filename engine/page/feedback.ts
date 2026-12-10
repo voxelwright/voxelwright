@@ -64,7 +64,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) { opacity: 0 !important
   [data-panel="feedback"] .fb-card > * { flex: none; }
   [data-panel="feedback"] .fb-card > .fb-shot-wrap { flex: 1 1 0; min-height: 0; aspect-ratio: auto; }
   [data-panel="feedback"] .fb-cats button, [data-panel="feedback"] .fb-row button, [data-panel="feedback"] input.fb-text { min-height: 44px; }
-  /* Less than half a screen (the keyboard is up): the details go. */
+  /* The keyboard is up and has left little: the details go, until it is put away. */
   [data-panel="feedback"].fb-mid .fb-meta { display: none; }
 }
 @media (pointer: coarse) and (orientation: landscape) {
@@ -74,7 +74,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) { opacity: 0 !important
   [data-panel="feedback"] .fb-cats { grid-area: cats; }
   [data-panel="feedback"] input.fb-text { grid-area: text; }
   [data-panel="feedback"] .fb-status { grid-area: status; }
-  [data-panel="feedback"] .fb-meta { grid-area: meta; min-height: 0; overflow: hidden; }
+  [data-panel="feedback"] .fb-meta { grid-area: meta; min-height: 0; overflow: auto; }
   [data-panel="feedback"] .fb-row { grid-area: row; }
 }
 /* A strip is all there is (a phone on its side with its keyboard up leaves under 100 px): the line and its two keys. */
@@ -87,9 +87,12 @@ html.feedback-open #over > :not([data-panel="feedback"]) { opacity: 0 !important
 }
 `
 
-/** CSS px of visible height under which the report is a strip (the line and its keys), and under which its details go. */
+/** CSS px of visible height under which the report is a strip (the line and its keys), and under which its details go
+ * while a keyboard is up: a phone on its side is under that with no keyboard, and what will be sent must be readable. */
 const SHORT_BELOW = 260
 const MID_BELOW = 520
+/** A keyboard is up when less than this much of the page's height can be seen. */
+const KEYBOARD_BELOW = 0.75
 
 /**
  * Maps a click inside an `object-fit: contain` image box to normalized `[u, v]` image coordinates (0..1) and
@@ -256,10 +259,20 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     panel.style.setProperty('--fb-top', `${Math.max(0, vv?.offsetTop ?? 0)}px`)
     panel.style.setProperty('--fb-height', `${h}px`)
     panel.classList.toggle('fb-short', h < SHORT_BELOW)
-    panel.classList.toggle('fb-mid', h < MID_BELOW)
+    panel.classList.toggle('fb-mid', h < MID_BELOW && h < innerHeight * KEYBOARD_BELOW)
+  }
+  // Everything beside the report is inert while it is open: unseen is not out of reach, and Tab went on to the minimap.
+  let stilled: HTMLElement[] = []
+  const still = () => {
+    for (let node: HTMLElement = panel; node.parentElement && node !== document.body; node = node.parentElement) {
+      for (const other of node.parentElement.children) {
+        if (other !== node && other instanceof HTMLElement && !other.inert) { other.inert = true; stilled.push(other) }
+      }
+    }
   }
   const show = () => {
     panel.hidden = false
+    still()
     document.documentElement.classList.add('feedback-open')
     hintEl.textContent = hintText()
     window.visualViewport?.addEventListener('resize', fit)
@@ -269,14 +282,20 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   }
   const unshow = () => {
     panel.hidden = true
+    for (const other of stilled) other.inert = false
+    stilled = []
     document.documentElement.classList.remove('feedback-open')
     window.visualViewport?.removeEventListener('resize', fit)
     window.visualViewport?.removeEventListener('scroll', fit)
     removeEventListener('resize', fit)
   }
   // By touch the keyboard comes when the line is tapped, not as the report opens: it would take half the screen before
-  // the picture was seen.
-  const focusIn = () => { if (touch?.matches) card.focus({ preventScroll: true }); else textIn.focus() }
+  // the picture was seen. The device used last decides (a tablet with keys that pressed F8 types at once).
+  const byTouch = () => {
+    const last = o.input.device
+    return last === 'keys' || last === 'mouse' ? false : last === 'touch' || !!touch?.matches
+  }
+  const focusIn = () => { if (byTouch()) card.focus({ preventScroll: true }); else textIn.focus() }
 
   const close = (opts?: { discardDraft?: boolean }) => {
     openToken++

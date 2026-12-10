@@ -483,7 +483,8 @@ export interface Living {
   /** A frame: what the keys ask of the thing ridden, the cue for one near, and where the eye is if it rides. True while it rides (the eye is then not the page's to move). */
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean }): void
+  /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */
@@ -1152,11 +1153,11 @@ export function living(o: {
   // says so on screen (the thumb key by touch, the line at a desk) is hud-enter.ts's.
   let beside: (() => void) | null = null
   const reach = (thing: Thing | null) => {
-    if (thing && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; enteredVehicle(); mount(near); return true } })
+    if (thing && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near, { byPlayer: true }); return true } })
     else if (!thing && beside) { beside(); beside = null }
     if (thing === reached) return
     reached = thing
-    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => { if (!riding && thing.alive) mount(thing) } })
+    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => { if (!riding && thing.alive) mount(thing, { byPlayer: true }) } })
   }
   const where: Living['where'] = (thing) => {
     const piece = o.piece(thing.id)
@@ -3110,12 +3111,14 @@ export function living(o: {
       if (riding?.ref && o.world) {
         const asked = riding
         void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
-          if ((said !== 'full' && said !== 'gone' && said !== 'down') || riding !== asked) return
+          const refused = said === 'full' || said === 'gone' || said === 'down'
+          if (!refused && opts?.byPlayer) enteredVehicle()
+          if (!refused || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
           o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
-      }
+      } else if (riding && opts?.byPlayer) enteredVehicle()
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) {
         leave?.(); leave = null
@@ -4132,7 +4135,10 @@ export function living(o: {
           let far: number | null
           if (body) {
             const alongX = thing.motor.front < 2
-            outline.x = at.at[0]; outline.y = at.at[1]; outline.z = at.at[2]; outline.fx = at.front[0]; outline.fz = at.front[2]
+            // About the box's middle, not `at.at`: that is the middle of mass, which can sit well off it. The height
+            // stays the mass's, which is what ENTER_DROP is measured from.
+            const middle = placeOf(thing, [thing.size[0] / 2, thing.size[1] / 2, thing.size[2] / 2]) ?? at.at
+            outline.x = middle[0]; outline.y = at.at[1]; outline.z = middle[2]; outline.fx = at.front[0]; outline.fz = at.front[2]
             outline.halfLong = thing.size[alongX ? 0 : 2] / 2; outline.halfWide = thing.size[alongX ? 2 : 0] / 2
             far = enterGap(body, lookX, lookZ, outline)
           } else {

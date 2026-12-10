@@ -1409,7 +1409,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       wrappedAliveListeners.set(deps.alive, listeners)
       const aliveObj = deps.alive as unknown as {
         place?: (thing: { id: number }, at: readonly [number, number, number], rot: readonly [number, number, number, number]) => void
-        mount?: (thing: { id: number } | null) => void
+        mount?: (thing: { id: number } | null, opts?: unknown) => void
       }
       if (typeof aliveObj.place === 'function') {
         const origPlace = aliveObj.place
@@ -1420,9 +1420,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
       if (typeof aliveObj.mount === 'function') {
         const origMount = aliveObj.mount
-        aliveObj.mount = function (thing) {
+        aliveObj.mount = function (thing, opts) {
           for (const fn of listeners!) fn({ thingId: thing?.id, target: null, reason: 'mount' })
-          return origMount.call(this, thing)
+          return origMount.call(this, thing, opts)
         }
       }
     }

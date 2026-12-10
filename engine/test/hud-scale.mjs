@@ -142,6 +142,14 @@ try {
   check(off.row === true, `its switch is offered on a screen wider than 16:9 (${off.row})`)
   check((off.boxes['#minimap']?.left ?? 999) < 80, `off, the minimap is at the screen's edge (${Math.round(off.boxes['#minimap']?.left ?? -1)} px in)`)
   if (shots) await wide.page.screenshot({ path: join(shots, 'frame-off.png') })
+  // The crosshair is only there on foot: at the wheel both measurements were of nothing, and agreed.
+  const aimOnFoot = async () => {
+    await wide.page.evaluate(() => window.__be('on foot'))
+    const { aim } = await measure(wide.page)
+    await wide.page.evaluate(() => window.__be('driving'))
+    return aim
+  }
+  const aimOff = await aimOnFoot()
   await frame(wide.page, true)
   const on = await measure(wide.page)
   const edge = (3440 - 1440 * 16 / 9) / 2
@@ -151,7 +159,8 @@ try {
   }
   const gap = (m) => m.boxes['#minimap'].left
   check(Math.abs(gap(on) - gap(off) - edge) <= 2, `the minimap came in by the frame's edge (${Math.round(gap(on) - gap(off))} of ${edge} px)`)
-  check(JSON.stringify(on.aim) === JSON.stringify(off.aim), 'the crosshair did not move')
+  const aimOn = await aimOnFoot()
+  check(!!aimOff && !!aimOn && JSON.stringify(aimOn) === JSON.stringify(aimOff), `on foot, the crosshair did not move (${JSON.stringify(aimOff)} then ${JSON.stringify(aimOn)})`)
   if (shots) await wide.page.screenshot({ path: join(shots, 'frame-on.png') })
   for (const how of ['driving', 'on foot', 'armed']) {
     await wide.page.evaluate((h) => window.__be(h), how)

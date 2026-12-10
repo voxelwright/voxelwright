@@ -31,11 +31,11 @@ const voice = {
     { get: (t, k) => (k in t ? t[k] : () => {}) }),
 }
 
-let entered = false
+let entered = false, under = false
 const GRASS = 3
 const ears = hearing(voice, {
   entered: () => entered,
-  ground: () => 0, top: () => GRASS, paving: () => 0, rain: () => 0.2, under: () => false,
+  ground: () => 0, top: () => GRASS, paving: () => 0, rain: () => 0.2, under: () => under,
   flames: () => new Float32Array(), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0,
 }, { music: false })
 const run = (seconds) => { for (let i = 0; i < seconds * 10; i++) ears.frame([0, 20, 0], 0, 0.1) }
@@ -54,6 +54,15 @@ check(loud() > 0 && sets.get(SET.rain) > 0, `once in, the surroundings are heard
 entered = false
 run(1)
 check(sets.get(SET.worldHush) === 1 && loud() === 0, `back on the first view, it is quiet again (hush ${sets.get(SET.worldHush)}, ${loud()} beds)`)
+
+// Left under water: the filter over the ears goes with the world, or the radio stays muffled on the first view.
+entered = true; under = true
+run(1)
+const dived = sets.get(SET.muffle)
+entered = false
+run(1)
+check(dived < 1000 && sets.get(SET.muffle) === 20000 && sets.get(SET.under) === 0 && sets.get(SET.cover) === 0, `back on the first view from under water, nothing muffles the radio (${dived} Hz, then ${sets.get(SET.muffle)} Hz)`)
+under = false
 
 const wiring = readFileSync(new URL('../page/main/pipelines.ts', import.meta.url), 'utf8')
 check(/entered:\s*\(\)\s*=>\s*loaderGone\s*&&\s*deps\.getFirst\(\)\?\.engaged !== false/.test(wiring), 'the page says it is in only once the loader has gone and the first view is left')

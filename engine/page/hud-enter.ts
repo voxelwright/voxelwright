@@ -52,7 +52,8 @@ const CSS = `
 body > .vw-enter-key { position: fixed; z-index: 6; right: calc(env(safe-area-inset-right, 0px) + 80px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); width: 56px; height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 12px; border: 0; background: #2f5fd0; color: #fff; font: 600 10px/1 system-ui, sans-serif; touch-action: none; }
 `
 
-const kept = () => {
+/** Whether the player has ever got into a vehicle. */
+export const hasEntered = () => {
   if (done) return true
   try { return save.prefs.getItem(KEPT) === '1' } catch { return false }
 }
@@ -69,7 +70,8 @@ export function placeEnterKey() {
   if (key && !key.hidden) show()
 }
 
-/** The player has got into a vehicle: the desk's line is not said again. */
+/** The player has got into a vehicle: the desk's line is not said again. living.ts says so once the seat is theirs,
+ * never on the press: a shared world can refuse it, and a car still waking may not arrive. */
 export function enteredVehicle() {
   if (done) return
   done = true
@@ -80,10 +82,7 @@ export function enteredVehicle() {
 const current = () => offers.get('beside') ?? offers.get('take') ?? null
 
 function press() {
-  const offer = current()
-  if (!offer) return
-  enteredVehicle()
-  offer.enter()
+  current()?.enter()
 }
 
 function show() {
@@ -122,7 +121,7 @@ function show() {
     key.setAttribute('aria-label', words)
     key.hidden = false
   } else if (key) key.hidden = true
-  if (offer && (!touch || pad) && !kept()) {
+  if (offer && (!touch || pad) && !hasEntered()) {
     if (!hint) {
       hint = document.createElement('p')
       hint.className = 'vw-enter-hint'
