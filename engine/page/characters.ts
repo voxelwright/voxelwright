@@ -1259,9 +1259,12 @@ export function createCharacterRenderer(
    * The skin a person wears by name: a remote player's own (`avatar`), else their resident or specialist by number. One
    * that failed to load passes them on to the next roster skin that has not (#1097), so they are not left undrawn for good.
    */
+  /** A skin that is loaded is worn, whatever an earlier attempt to load it did; one that failed and is not loaded is not. */
+  function usable(slug: string): boolean {
+    return models.has(slug) || !failedResidentLoads.has(slug)
+  }
+
   function skinFor(p: Person): string | undefined {
-    // A skin that is loaded is worn, whatever an earlier attempt to load it did.
-    const usable = (slug: string) => models.has(slug) || !failedResidentLoads.has(slug)
     if (p.avatar && usable(p.avatar)) return p.avatar
     const own = sfAvatar(p)
     if (own && usable(own)) return own
