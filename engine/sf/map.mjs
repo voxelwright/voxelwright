@@ -128,14 +128,14 @@ const PLACES = [
 ]
 
 const FREEWAY_BOULEVARDS = new Set([
-  'the embarcadero', 'embarcadero', 'van ness avenue', 'market street', 'geary boulevard',
+  'the embarcadero', 'embarcadero', 'van ness avenue', 'market street', 'market st', 'geary boulevard',
   'lombard street', 'marina boulevard', 'doyle drive', 'presidio parkway',
   'san francisco-oakland bay bridge', 'golden gate bridge', 'bay bridge', 'highway 101', 'i-80',
 ])
 
 const MAJOR_STREETS = new Set([
   'the embarcadero', 'embarcadero', 'van ness avenue', 'lombard street', 'broadway',
-  'columbus avenue', 'market street', 'geary boulevard', 'geary street', 'california street',
+  'columbus avenue', 'market street', 'market st', 'geary boulevard', 'geary street', 'california street',
   'bush street', 'pine street', 'bay street', 'beach street', 'jefferson street',
   'battery street', 'sansome street', 'montgomery street', 'kearny street', 'stockton street',
   'powell street', 'mason street', 'taylor street', 'jones street', 'hyde street',
@@ -589,7 +589,9 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
       const dirBit = a < b ? 1 : 2
       const wayId = Number(String(r.id).split('/')[0])
       const lanes = clamp(Number(r.lanes) || 1, 1, 4)
-      const nm = (r.name || '').trim()
+      let nm = (r.name || '').trim()
+      const rawLower = nm.toLowerCase()
+      if (rawLower === 'market st' || rawLower === 'market street') nm = 'Market Street'
       const lower = nm.toLowerCase()
       const isGrid = gridWays.has(wayId)
       const isFreeway = FREEWAY_BOULEVARDS.has(lower) || apartWays.has(wayId)
@@ -607,6 +609,47 @@ export function buildMap({ releaseDir, graphDir, tagsPath = join(HERE, 'street-t
         if (lanes > e.lanes) e.lanes = lanes
         if (e.nameIdx === 0xffff && nm) e.nameIdx = getNameIdx(nm)
         e.extra |= isApart
+      }
+    }
+  }
+
+  // If packs/graph predates `g.closed` (#580), downtown Market St (Van Ness 513017,688215 -> Sansome/Sutter 528198,672804)
+  // lacks connecting edges except cross-street nodes along that straight line: stitch it so Market St is unbroken (#930).
+  const mktNameIdx = getNameIdx('Market Street')
+  const mx0 = 513017, mz0 = 688215, mx1 = 528198, mz1 = 672804
+  const mdx = mx1 - mx0, mdz = mz1 - mz0, mLen2 = mdx * mdx + mdz * mdz, mLen = Math.sqrt(mLen2)
+  let mktDowntown = 0
+  for (const e of edgeMap.values()) {
+    if (e.nameIdx !== mktNameIdx) continue
+    const x = (nodeRaw[e.a * 2] + nodeRaw[e.b * 2]) * 0.5
+    if (x > 513500 && x < 528000) mktDowntown++
+  }
+  if (mktDowntown < 5 && x0 < mx0 && x0 + spanX > mx1 && z0 < mz1 && z0 + spanZ > mz0) {
+    const lineNodes = []
+    for (let u = 0; u < nodeRaw.length / 2; u++) {
+      const ux = nodeRaw[u * 2], uz = nodeRaw[u * 2 + 1]
+      const t = ((ux - mx0) * mdx + (uz - mz0) * mdz) / mLen2
+      if (t < -0.002 || t > 1.002) continue
+      const perp = Math.abs((ux - mx0) * mdz - (uz - mz0) * mdx) / mLen
+      if (perp <= 80) lineNodes.push({ u, t, perp, x: ux, z: uz })
+    }
+    lineNodes.sort((a, b) => a.t - b.t)
+    const chain = []
+    for (const n of lineNodes) {
+      const prev = chain[chain.length - 1]
+      if (!prev || Math.hypot(n.x - prev.x, n.z - prev.z) >= 150) chain.push(n)
+      else if (n.perp < prev.perp) chain[chain.length - 1] = n
+    }
+    for (let k = 0; k + 1 < chain.length; k++) {
+      const u = chain[k].u, v = chain[k + 1].u
+      if (u === v) continue
+      const lo = u < v ? u : v, hi = u < v ? v : u
+      const key = `${lo}_${hi}`
+      const ex = edgeMap.get(key)
+      if (!ex) {
+        edgeMap.set(key, { a: lo, b: hi, dirMask: 3, cls: 3, lanes: 4, nameIdx: mktNameIdx, extra: 0 })
+      } else {
+        ex.cls = 3; ex.lanes = Math.max(ex.lanes, 4); ex.nameIdx = mktNameIdx
       }
     }
   }

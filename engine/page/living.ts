@@ -68,7 +68,10 @@ export interface Motor { front: number; grip: number; power: number; top: number
  * of its middle, of the wheel's radius: a swept one is a blade, narrow at the hub), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
  * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
  */
-export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number
+export interface WheelLook {
+  /** Decoupled reusable WHL1 bespoke wheel asset ID (`page/wheel-pack.ts`, #1094); when present, overrides procedural spokes with the 3-LOD bespoke wheel pack. */
+  wheelId?: string
+  spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number
   /** The rim's finish, `[metallic, roughness]` of its spokes and lip: left out, polished alloy (`[0.78, 0.36]`); a painted or powder-coated wheel `[0, 0.5]`. */
   rimFinish?: [number, number]
   /** One baked hero rim centre (`bakeHeroRimCenter`, VERT_FLOATS = 15 per vertex, base64 little-endian f32) drawn on all four wheels in place of the procedural spokes. */
@@ -3800,6 +3803,8 @@ export function living(o: {
             texOffset: res.texOffset,
             maxDepth: 2,
             backingKind: 12 | (13 << 8),
+            // The car's outside air as its look keeps it (its kit's, or found ahead by `tendPanes`), not flooded again (#958).
+            origOutside: (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)),
           })
           res = { ...res, kinds: shell.kinds, surface: shell.surface }
         }

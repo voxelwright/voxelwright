@@ -964,9 +964,9 @@ struct VsOut {
     // ── Tests 8 & 9: Voxel Plane-ID Disocclusion, 1:1 Albedo Demodulation, Halo Safety & Reactive Mask ──
     const PILLAR_WGSL = /* wgsl */ `
 struct PillarU {
-  // mode: 0 = plane disocc, 1 = demod + sky boundary, 2 = reactive test
+  // mode: 0 = plane disocc, 1 = demod + sky boundary, 2 = reactive test, 3 = jittered 1:1 angled checker floor (#1129)
   params: vec4f, // x: mode, y: frame, z: velXpx, w: reactWeight
-  size: vec4f,   // xy: OUT_W, OUT_H
+  size: vec4f,   // xy: OUT_W, OUT_H; zw: pixel jitter [jx, jy]
 }
 @group(0) @binding(0) var<uniform> pu: PillarU;
 @group(0) @binding(1) var vis0Out: texture_storage_2d<rgba32uint, write>;
@@ -1062,7 +1062,7 @@ fn evalScene(px: vec2i) -> FragData {
       fd.face = 0u;
       fd.planeCoord = 0;
     }
-  } else {
+  } else if (mode == 2u) {
     // Test 9b: Fixed depth & plane ID (0 depth/plane disocclusion), 3x3 water-glint tile at 1:1 native
     // (diagonal corners stay 0.85 so 3x3 bounds span [0.15, 0.85], cardinal neighbors are 0.15 for zero spatial blur,
     // and tile centers drop 0.85 -> 0.15 at frame 8 so ONLY the reactive mask sheds stale glint history).
@@ -1081,6 +1081,25 @@ fn evalScene(px: vec2i) -> FragData {
       v = select(0.85, 0.15, frame >= 8.0);
     }
     fd.col = vec3f(v, v * 0.95, v * 0.9);
+  } else {
+    // Test 9c (#1129): Static angled checkered interior floor sampled at jittered pixel center (px + 0.5 + jitter)
+    // under 1:1 Ultra + TSR Native (depthHistory + vis0/vis1 + surfaceAux + Halton jitter).
+    let sp = vec2f(px) + 0.5 + pu.size.zw;
+    // Rotate by ~10 deg (matching angled street frontage) with 12-px checker tiles.
+    let c = 0.985;
+    let s = 0.172;
+    let u = (sp.x * c + sp.y * s) / 12.0;
+    let v = (-sp.x * s + sp.y * c) / 12.0;
+    let cx = i32(floor(u)) & 1;
+    let cy = i32(floor(v)) & 1;
+    let checker = select(0.36, 0.86, (cx ^ cy) == 0);
+    fd.albedo = vec3f(checker, checker * 0.99, checker * 0.97);
+    let irrad = vec3f(0.82, 0.80, 0.76);
+    fd.col = fd.albedo * irrad;
+    fd.z = 22.0;
+    fd.face = 3u;
+    fd.planeCoord = 42;
+    fd.vel = vec2f(0.0);
   }
   return fd;
 }
@@ -1157,8 +1176,8 @@ struct DvOut {
     })
     const pDvBind = device.createBindGroup({ layout: pDvBgl, entries: [{ binding: 0, resource: { buffer: pUbo } }] })
 
-    const encodePillarScene = (enc, mode, frame, velPx, reactWeight, rw = OUT_W, rh = OUT_H) => {
-      device.queue.writeBuffer(pUbo, 0, new Float32Array([mode, frame, velPx, reactWeight, rw, rh, 0, 0]))
+    const encodePillarScene = (enc, mode, frame, velPx, reactWeight, rw = OUT_W, rh = OUT_H, jitter = [0, 0]) => {
+      device.queue.writeBuffer(pUbo, 0, new Float32Array([mode, frame, velPx, reactWeight, rw, rh, jitter[0], jitter[1]]))
       const cp = enc.beginComputePass()
       cp.setPipeline(pCsPipe)
       cp.setBindGroup(0, pCsBind)
@@ -1375,6 +1394,56 @@ struct DvOut {
     taaReactYes.destroy()
     taaReactNo.destroy()
 
+    // Pure `usesNativeDemod` unit invariant (#1129): unjittered 1:1 TSR enables demodulation,
+    // while every Halton(2, 3) jitter phase (all 64 phases) and every upscaled/non-TSR mode disables it.
+    const demodBase = { depthHistory: true, hasSurfAux: true, hasVis: true, mode: 'tsr', renderW: OUT_W, renderH: OUT_H, outW: OUT_W, outH: OUT_H, jitter: [0, 0] }
+    const demodUnitOk =
+      taaMod.usesNativeDemod(demodBase) === true &&
+      taaMod.usesNativeDemod({ ...demodBase, disableDemod: true }) === false &&
+      taaMod.usesNativeDemod({ ...demodBase, renderW: OUT_W - 1 }) === false &&
+      taaMod.usesNativeDemod({ ...demodBase, mode: 'easu' }) === false &&
+      taaMod.usesNativeDemod({ ...demodBase, depthHistory: false }) === false &&
+      Array.from({ length: 64 }, (_, i) => taaMod.usesNativeDemod({ ...demodBase, jitter: taaMod.halton64Jitter(i) })).every((v) => v === false)
+
+    // Test 9c (#1129): Jittered 1:1 TSR Native (Ultra: depthHistory + vis0/vis1 + surfaceAux + Halton jitter + RCAS)
+    // on a static angled checkered floor must temporally anti-alias cleanly without frame-to-frame edge dithering.
+    const taaJitterChecker = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: true, prepared: true })
+    const checkerSnaps = []
+    for (let f = 0; f < 16; f++) {
+      const j = taaMod.upscaleJitter(f, OUT_W, OUT_W)
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 3, f, 0.0, 0.0, OUT_W, OUT_H, j)
+      taaJitterChecker.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: j, reset: f === 0, sharpness: 0.34,
+      })
+      device.queue.submit([enc.finish()])
+      if (f >= 12) checkerSnaps.push(await readRgba16f(taaJitterChecker.texture))
+    }
+    const jitterCheckerPath = taaJitterChecker.stats().path
+    let checkerMeanDiff = 0, checkerMaxDiff = 0, checkerEdgeMean = 0, checkerEdgeN = 0, checkerN = 0
+    for (let k = 0; k < checkerSnaps.length - 1; k++) {
+      const a = checkerSnaps[k], b = checkerSnaps[k + 1]
+      for (let y = 40; y < OUT_H - 40; y++) {
+        for (let x = 40; x < OUT_W - 40; x++) {
+          const i = (y * OUT_W + x) * 4
+          const d = (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3
+          checkerMeanDiff += d
+          if (d > checkerMaxDiff) checkerMaxDiff = d
+          checkerN++
+          const il = (y * OUT_W + (x - 1)) * 4, ir = (y * OUT_W + (x + 1)) * 4
+          const iu = ((y - 1) * OUT_W + x) * 4, id = ((y + 1) * OUT_W + x) * 4
+          const grad = Math.max(Math.abs(a[i] - a[il]), Math.abs(a[i] - a[ir]), Math.abs(a[i] - a[iu]), Math.abs(a[i] - a[id]))
+          if (grad > 0.08) { checkerEdgeMean += d; checkerEdgeN++ }
+        }
+      }
+    }
+    checkerMeanDiff /= Math.max(1, checkerN)
+    checkerEdgeMean /= Math.max(1, checkerEdgeN)
+    taaJitterChecker.destroy()
+
     pColorTex.destroy()
     pVis0Tex.destroy()
     pVis1Tex.destroy()
@@ -1585,7 +1654,7 @@ struct DvOut {
         phoneReallocs: phoneStats.reallocs,
       },
       test8: { planeYesErr, planeNoErr },
-      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr },
+      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
       test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
       test12: { qualMotion, nativeMotion },
@@ -1670,6 +1739,10 @@ struct DvOut {
   check(
     t9.demodBrickErr < t9.noDemodBrickErr && t9.maxSkyHaloErr < 0.005 && t9.reactYesErr < t9.reactNoErr * 0.65,
     `Test 9 (1:1 albedo demod + zero sky halo + reactive mask): brickErr ${t9.noDemodBrickErr.toFixed(4)} -> ${t9.demodBrickErr.toFixed(4)}, maxSkyHalo=${t9.maxSkyHaloErr.toFixed(5)}, reactErr ${t9.reactNoErr.toFixed(4)} -> ${t9.reactYesErr.toFixed(4)}`,
+  )
+  check(
+    t9.demodUnitOk && t9.checkerEdgeN > 10_000 && t9.checkerEdgeMean < 0.025 && t9.checkerMaxDiff < 0.12 && t9.jitterCheckerPath === 'prepared',
+    `Test 9c (#1129 jittered 1:1 TSR Native checker stability): demodUnit=${t9.demodUnitOk}, edgeN=${t9.checkerEdgeN}, edgeMean=${t9.checkerEdgeMean.toFixed(4)}, mean=${t9.checkerMeanDiff.toFixed(4)}, max=${t9.checkerMaxDiff.toFixed(4)}, path=${t9.jitterCheckerPath}`,
   )
   const t10 = report.test10
   check(

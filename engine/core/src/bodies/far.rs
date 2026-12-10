@@ -211,7 +211,8 @@ impl Bodies {
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
             #[cfg(test)]
             if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={clamped_top}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, keys.len()) }
-            self.far[k].found = Some(Found { blocks, loose, part, keys, next: 0, clamped_top });
+            let edits_gen_at = self.ground.edit_gen;
+            self.far[k].found = Some(Found { blocks, loose, part, keys, next: 0, clamped_top, edits_gen_at });
             self.prune_ground_mutations();
         }
         let found = self.far[k].found.as_mut().unwrap();
@@ -226,15 +227,53 @@ impl Bodies {
             most -= 1;
         }
         let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
+        // Reconcile any fills/regrows/edits applied while `Found` was gathering sectors over multiple steps so
+        // air-to-leaf fills or WOOD-to-LEAVES bridge edits inside `found.part` are reflected before `release_far`.
+        if self.ground.edit_gen != found.edits_gen_at {
+            let plo = found.part.low;
+            let [pnx, pny, pnz] = found.part.size;
+            let phi = [plo[0] + pnx as i32, plo[1] + pny as i32, plo[2] + pnz as i32];
+            let all_fills = found.edits_gen_at < self.ground.dropped_mutation_gen;
+            let mut boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+            if !all_fills {
+                for &(mgen, _, mlo, mhi) in &self.ground.recent_mutations {
+                    if mgen <= found.edits_gen_at {
+                        continue;
+                    }
+                    let lo = [mlo[0].max(plo[0]), mlo[1].max(plo[1]), mlo[2].max(plo[2])];
+                    let hi = [mhi[0].min(phi[0]), mhi[1].min(phi[1]), mhi[2].min(phi[2])];
+                    if lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] {
+                        boxes.push((lo, hi));
+                    }
+                }
+            } else {
+                boxes.push((plo, phi));
+            }
+            for (bx0, bx1) in boxes {
+                for wy in bx0[1]..bx1[1] {
+                    for wz in bx0[2]..bx1[2] {
+                        for wx in bx0[0]..bx1[0] {
+                            let i = found.part.at((wx - plo[0]) as usize, (wy - plo[1]) as usize, (wz - plo[2]) as usize);
+                            found.part.cells[i] = self.ground.kind(wx, wy, wz);
+                        }
+                    }
+                }
+            }
+        }
         // The gathering took several calls: a cell that has left the world since (another charge, a landing) is not taken twice.
         let ground = &mut self.ground;
-        let (pieces, dust, waves) = support::release_far_waves(
+        let (pieces, dust, waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
             &found.loose,
             true,
             found.clamped_top,
-            |c| ground.solid(c[0], c[1], c[2]),
+            |c, want_kind| {
+                if !ground.solid(c[0], c[1], c[2]) {
+                    return (false, None);
+                }
+                (true, want_kind.then(|| ground.kind(c[0], c[1], c[2])))
+            },
         );
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();

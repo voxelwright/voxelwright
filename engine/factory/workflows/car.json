@@ -72,7 +72,7 @@
       "id": "assemble", "label": "Assemble", "kind": "program", "tool": "node", "slot": "heavy", "assembler": true, "incremental": true,
       "about": "the car assembler (engine/sf/assemble, uncut route): paint, mask map for glass and lamps, arch wheels, 10 cm coarse core, the gates and the renders",
       "program": "engine/sf/assemble/run.mjs",
-      "deps": ["engine/sf/assemble", "engine/sf/oracle-diff.mjs", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
+      "deps": ["engine/sf/assemble", "engine/sf/oracle-diff.mjs", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/wheel-pack.ts", "engine/page/fine-core.ts", "engine/page/core.wasm"],
       "args": ["--body", "{fair.glb}", "--views", "{cut.views}", "--key-views", "{cut.key}", "--ref-views", "{cut.ref}", "--length-mm", "{input.lengthMm}",
         "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}"],
       "out": { "car": "out/car.glb", "manifest": "out/car.json", "core": "out/car-core.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "coregate": "out/gates/coregate.json", "gates": "out/gates", "pics": "out/work/pics" }
@@ -81,7 +81,7 @@
       "id": "pack", "label": "Game pack", "kind": "program", "tool": "node", "slot": "light",
       "about": "the HSK1 pack the game draws over the car's 10 cm coarse core (?husk=, #961, #1213)",
       "program": "engine/sf/husk-pack.mjs",
-      "deps": ["engine/sf/husk-read.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/chassis.mjs", "engine/page/hero-limits.mjs", "engine/sf/detail.mjs"],
+      "deps": ["engine/sf/husk-read.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/chassis.mjs", "engine/page/hero-limits.mjs", "engine/page/wheel-pack.ts", "engine/sf/detail.mjs"],
       "args": ["{assemble.car}", "{assemble.manifest}", "{dir}/car.bin", "--core", "{assemble.core}"],
       "out": { "pack": "car.bin" }
     }

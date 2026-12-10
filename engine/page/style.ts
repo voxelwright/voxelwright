@@ -59,6 +59,10 @@ export interface SkyControls {
   readonly fogBankWarm: number
   /** Volumetric cloud coverage over a low fog bank (the sky above the bank stays mostly clear; 0 = the fog's own overcast). Default `0`. */
   readonly fogBankCloudCover: number
+  /** 0..1: Style C Bay water (saturated turquoise-to-cobalt depth gradient, multi-scale swells, unwhitened sky reflection, and crisp wave-crest sparkle, #1159). Default `0`. */
+  readonly bayWaterStyle: number
+  /** 0..1: Style C clean saturated lawn variation without dry yellow-straw mottling (#1159). Default `0`. */
+  readonly foliageClean: number
 }
 
 /** Baseline defaults matching pre-#1042 behaviour identically. */
@@ -79,6 +83,8 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   fogBankReach: 0,
   fogBankWarm: 0,
   fogBankCloudCover: 0,
+  bayWaterStyle: 0,
+  foliageClean: 0,
 })
 
 /** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
@@ -99,6 +105,8 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   fogBankReach: 2200,
   fogBankWarm: 1,
   fogBankCloudCover: 0.26,
+  bayWaterStyle: 1,
+  foliageClean: 1,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
@@ -191,6 +199,8 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.fogBankReach = controls.fogBankReach
   out.fogBankWarm = controls.fogBankWarm
   out.fogBankCloudCover = controls.fogBankCloudCover
+  out.bayWaterStyle = controls.bayWaterStyle
+  out.foliageClean = controls.foliageClean
   return out
 }
 
@@ -253,6 +263,8 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     fogBankReach: Math.min(6000, finiteNonNeg(patch.fogBankReach, activeSkyControls.fogBankReach)),
     fogBankWarm: Math.min(1, finiteNonNeg(patch.fogBankWarm, activeSkyControls.fogBankWarm)),
     fogBankCloudCover: Math.min(1, finiteNonNeg(patch.fogBankCloudCover, activeSkyControls.fogBankCloudCover)),
+    bayWaterStyle: Math.min(1, finiteNonNeg(patch.bayWaterStyle, activeSkyControls.bayWaterStyle)),
+    foliageClean: Math.min(1, finiteNonNeg(patch.foliageClean, activeSkyControls.foliageClean)),
     rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
   })
   return activeSkyControls
