@@ -802,7 +802,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
       const menuPaused = isMenuPaused()
-      playClock.hold(menuPaused, now)
+      // Never on a server's line (`?shared`, `?realm=`, which `isMenuPaused` counts as alone): its world goes on, so others' clips and a knockdown's end must too.
+      playClock.hold(menuPaused && !ph?.getFar(), now)
       getEars()?.setPaused(menuPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
