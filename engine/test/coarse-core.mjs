@@ -11,6 +11,9 @@
 //        - wheels embedded in solid coarse core cells or off the ground plane
 //        - a coarse core misaligned with its visible exterior mesh
 //   4. `assemble/gate_uncut.py --coregate` folds `coarse_core` into `gate.json` and flips `PASS` on failure.
+//   5. The `skin_backing` row (#1148) passes skin over a solid core and fails skin with no core behind it the way the
+//      runtime looks (a hollow shell with a panel recessed inside its wall, and a core drifted one cell), cases
+//      `mesh_agreement` lets through.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -37,6 +40,7 @@ import {
   countSixConnected,
   gateAssembledCar,
   gateHeroCar,
+  SKIN_BACKING_BLOCKING,
 } from '../sf/core-gate.mjs'
 import { runCoreStage } from '../sf/assemble/core.mjs'
 import { runCoreGateStage } from '../sf/assemble/coregate.mjs'
@@ -483,6 +487,75 @@ test('core-gate rejects pre-#1141 fine skins, disconnected cores, embedded wheel
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+/** Packs `out` boxes into HMS1 bytes with each face's own outward normal (pushBox faces share no vertices). */
+function packBoxes(out) {
+  const nVerts = out.pos.length / 3
+  const normals = new Float32Array(nVerts * 3)
+  for (let t = 0; t < out.idx.length; t += 3) {
+    const [a, b, c] = [out.idx[t], out.idx[t + 1], out.idx[t + 2]]
+    const e1 = [0, 1, 2].map((k) => out.pos[b * 3 + k] - out.pos[a * 3 + k])
+    const e2 = [0, 1, 2].map((k) => out.pos[c * 3 + k] - out.pos[a * 3 + k])
+    const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
+    const l = Math.hypot(...n) || 1
+    for (const v of [a, b, c]) for (let k = 0; k < 3; k++) normals[v * 3 + k] = n[k] / l
+  }
+  const vertices = new Float32Array(nVerts * 8)
+  const tags = new Uint8Array(nVerts * 4)
+  for (let i = 0; i < nVerts; i++) {
+    vertices.set([out.pos[i * 3], out.pos[i * 3 + 1], out.pos[i * 3 + 2], normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2], 0.5, 0.5], i * 8)
+    tags[i * 4] = HERO_LAYER_BYTE.BODY_PAINT
+    tags[i * 4 + 3] = HERO_PART_ID.BODY
+  }
+  const indices = Uint16Array.from(out.idx)
+  return packHeroMesh({ vertices, indices, tags, ranges: Uint32Array.from([0, indices.length, HERO_LAYER_BYTE.BODY_PAINT, 0]), atlas: new Uint8Array(128 * 128 * 4) })
+}
+
+test('skin_backing fails skin the runtime finds no core behind, where mesh_agreement passes (#1148)', () => {
+  // A 40x10x16 coarse body (160x40x64 rest cells at per 4) inside a 42x12x18 grid with a one-cell margin.
+  const size = [42, 12, 18], [cw, ch, cd] = size
+  const inBody = (x, y, z) => x >= 1 && x <= 40 && y >= 1 && y <= 10 && z >= 1 && z <= 16
+  const solid = new Uint16Array(cw * ch * cd), shell = new Uint16Array(cw * ch * cd)
+  for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+    if (!inBody(x, y, z)) continue
+    const i = (y * cd + z) * cw + x
+    solid[i] = DEFAULT_PAINT_KIND
+    // The post-#1213 core is a hollow shell: walls two cells thick.
+    if (x <= 2 || x >= 39 || y <= 2 || y >= 9 || z <= 2 || z >= 15) shell[i] = DEFAULT_PAINT_KIND
+  }
+  const recordOf = (kinds, low = [0, 0, 0]) => {
+    const body = encodeCoarseRuns(kinds)
+    body.roles = coarseRolesOf(body.palette, (k) => k === DEFAULT_PAINT_KIND)
+    return { name: 'Backing', kind: 'car', size, body, looks: [], variants: [], heroRestBox: { size: [168, 48, 72], per: 4, low } }
+  }
+  // The skin runs half a rest cell inside the body's cells, as a voxelised core contains its own surface.
+  const box = { pos: [], idx: [], uvs: [] }
+  pushBox(box, 4.5, 163.5, 4.5, 43.5, 4.5, 67.5, 4)
+  const boxBytes = packBoxes(box)
+
+  // 1. Skin on a solid core: backed everywhere.
+  const ok = gateHeroCar({ record: recordOf(solid), hmsBytes: boxBytes })
+  assert.equal(ok.rows.skin_backing.pass, true, ok.rows.skin_backing.why)
+  assert.ok(ok.rows.skin_backing.unbackedShare < 0.001, ok.rows.skin_backing.why)
+  assert.equal(ok.rows.mesh_agreement.pass, true, ok.rows.mesh_agreement.why)
+
+  // 2. The 2026-12-09 case: the lower rear panel sits 2.5 cells in from the shell's outer face, just past its
+  //    two-cell wall, under an overhang that keeps the outline. The core agrees with the skin within a cell at p95,
+  //    but the runtime searches inward only, finds the hollow, and the panel would vanish the moment the car is cut.
+  const recessed = { pos: [], idx: [], uvs: [] }
+  pushBox(recessed, 14, 163.5, 4.5, 43.5, 4.5, 67.5, 4)
+  pushBox(recessed, 4.5, 14, 24.5, 43.5, 4.5, 67.5, 4)
+  const hollow = gateHeroCar({ record: recordOf(shell), hmsBytes: packBoxes(recessed) })
+  assert.equal(hollow.rows.mesh_agreement.pass, true, `mesh_agreement lets the recess through: ${hollow.rows.mesh_agreement.why}`)
+  assert.equal(hollow.rows.skin_backing.pass, false, hollow.rows.skin_backing.why)
+  assert.ok(hollow.rows.skin_backing.worstPatchCm2 >= 1000, hollow.rows.skin_backing.why)
+  assert.equal(hollow.rows.skin_backing.blocking, SKIN_BACKING_BLOCKING)
+  assert.equal(hollow.why.includes('skin_backing'), SKIN_BACKING_BLOCKING, 'a report-only row never fails the car')
+
+  // 3. Offset drift: the same skin over a core registered one cell off.
+  const drift = gateHeroCar({ record: recordOf(solid, [1, 0, 0]), hmsBytes: boxBytes })
+  assert.equal(drift.rows.skin_backing.pass, false, drift.rows.skin_backing.why)
 })
 
 test('gate_uncut.py folds --coregate into gate.json and fails PASS when coarse_core fails', () => {
