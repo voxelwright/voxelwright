@@ -69,7 +69,8 @@ export interface CrashWheel { readonly center: DeformVec3; readonly radius: numb
 export interface DeformState {
   /** Changes on impact, reframe, or repair so attached effects and GPU grids know when to rebuild. */
   revision: number
-  /** Incremented by `repairVehicle` so renderers rebuild immediately on the next hit instead of waiting 4 frames. */
+  /** Incremented by `repairVehicle` and `reframeVehicle`, after which an earlier grid no longer fits: renderers rebuild
+   * on the next draw instead of waiting 4 frames, and drop the earlier grid if the core refuses the rebuild. */
   repairEpoch?: number
   front: 0 | 1 | 2 | 3
   health: number
@@ -208,6 +209,7 @@ export class VehicleDeformation {
     if (s.per) s.per *= scale
     shown.delete(s)
     s.revision++
+    s.repairEpoch = (s.repairEpoch ?? 0) + 1
   }
   /** Allocates on the first accepted impact for an ID, and doubles the impact list past each 8, 16, 32 ... blows.
    * Invalid input is rejected without changing damage; gentle rubs (< 18 cells/s) create no state.

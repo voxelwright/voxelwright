@@ -144,7 +144,7 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   const first = resolveEngineVent(piece, f0.bonnet)
   const localRef = invTurned(initRot, [first.world[0] - f0.piecePos[0], first.world[1] - f0.piecePos[1], first.world[2] - f0.piecePos[2]])
 
-  let maxLocalDrift = 0, maxOutErr = 0, maxBonnetDist = 0
+  let maxLocalDrift = 0, maxOutErr = 0, maxBonnetDist = 0, missingOut = 0
   for (let step = 0; step < 120; step++) {
     const t = step / 60
     const yaw = t * Math.PI * 2 // 720° spin over 2 s
@@ -168,13 +168,14 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
     const out = resolveEngineOut(piece)
     const fwd = turned(rot, [1, 0, 0])
     const flat = Math.hypot(fwd[0], fwd[2])
-    if (flat > 1e-4 && out) {
-      maxOutErr = Math.max(maxOutErr, Math.hypot(out[0] - fwd[0] / flat, out[1], out[2] - fwd[2] / flat))
+    if (flat > 1e-4) {
+      if (out) maxOutErr = Math.max(maxOutErr, Math.hypot(out[0] - fwd[0] / flat, out[1], out[2] - fwd[2] / flat))
+      else missingOut++
     }
   }
   check(maxLocalDrift < 1e-3, `vent stays rigidly locked across 120 frames of driving/720° spin/slide/hill grade (max local drift=${maxLocalDrift.toFixed(6)} cells)`)
   check(maxBonnetDist < 10.0, `vent never separates from live bonnet across full maneuver (max dist=${maxBonnetDist.toFixed(2)} cells)`)
-  check(maxOutErr < 1e-5, `resolveEngineOut tracks horizontal nose direction accurately (max err=${maxOutErr.toFixed(6)})`)
+  check(missingOut === 0 && maxOutErr < 1e-5, `resolveEngineOut tracks horizontal nose direction accurately (max err=${maxOutErr.toFixed(6)}, missing on ${missingOut} frames)`)
 }
 
 // 3. Stale piece.pos, cell-scale changes, in-place size/com edits, drifted quaternions, and NaNs never detach fire.
@@ -245,8 +246,10 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   check(cpuPt.every(Number.isFinite) && cpuPt[0] < 95, `crashPointCpu returns finite crushed position`)
 
   // reframeVehicle invalidates stale shown crash grid
+  const epochBefore = state.repairEpoch ?? 0
   dents.reframeVehicle(21, 0.5, [-2, 0, -1])
   check(crashGridShown(state) === undefined, `reframeVehicle invalidates stale CrashGridShown`)
+  check(state.repairEpoch === epochBefore + 1, `reframeVehicle makes renderers drop their old-frame grid too (repairEpoch ${epochBefore} -> ${state.repairEpoch})`)
 
   // repairVehicle clears impacts, grid, and piece.opening
   showCrashGrid(state, makeSyntheticCrashBuild([24, 8, 11], 4, -4, 0, 0))
@@ -409,6 +412,12 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   reg.prune(clock + 0.25)
   check(reg.size === 0, `prune expires unrefreshed attached flame site after FLAME_TTL`)
 
+  // Attached sites filling the registry leave no room for a new world site
+  for (let i = 0; i < 512; i++) reg.setAttached(1000 + i, [516500 + i, 406, 664020], clock, 0.9, 10)
+  reg.addWorld([100, 10, 200], clock, 0.9, 12)
+  check(reg.size === 512 && reg.world.size === 0, `addWorld refuses a new site when attached sites fill the registry (size=${reg.size})`)
+  reg.clear()
+
   // World-bucketed addWorld updates position/heat/height in place on newer ticks and rejects NaN
   reg.addWorld([NaN, 10, 20], clock, 0.9, 12)
   check(reg.size === 0, `addWorld rejects non-finite coordinates`)
@@ -442,11 +451,14 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   const faces = Uint32Array.from(faceWords)
   const dents = new VehicleDeformation()
   const pos0 = [200, 10, 300], rot0 = [0, 0, 0, 1]
-  const state = dents.recordImpact(51, { pos: pos0, rot: rot0, cell: 1, born: { com: [0, 0, 0], size }, front: 0 }, [39, 7, 13], [1, 0, 0], 130, 14000, { min: [10, 4, 4], max: [26, 13, 16] })
+  // The hit is in world coordinates: the nose, 3 cells to one side of the bonnet's middle (local z = 13, bonnet z = 10).
+  const state = dents.recordImpact(51, { pos: pos0, rot: rot0, cell: 1, born: { com: [0, 0, 0], size }, front: 0 }, [239, 17, 313], [1, 0, 0], 130, 14000, { min: [10, 4, 4], max: [26, 13, 16] })
   const piece = { pos: pos0, rot: rot0, cell: 1, born: { faces, size, com: [0, 0, 0] }, deform: state, skin }
   const bonnet0 = [236, 17, 310]
   const v0 = resolveEngineVent(piece, bonnet0)
   check(Boolean(piece.opening?.root) && piece.opening.removed.size > 0, `voxel-skinned car creates torn crashOpening socket (removed=${piece.opening?.removed.size ?? 0})`)
+  const mouthZ = piece.opening?.face[2]
+  check(Math.abs(mouthZ - 13) < Math.abs(mouthZ - 10), `torn socket follows the struck side, not the bonnet's middle (face z=${mouthZ?.toFixed(2)}, struck 13, bonnet 10)`)
   const local0 = invTurned(rot0, [v0.world[0] - pos0[0], v0.world[1] - pos0[1], v0.world[2] - pos0[2]])
 
   // Turn 90° and translate 30 m down the street

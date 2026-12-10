@@ -555,8 +555,10 @@ export class FlameSiteRegistry {
       return
     }
     if (this.size >= MAX_FLAME_SITES) {
+      // Attached sites outrank world ones: with no world site to give up, the new one is refused.
       const firstKey = this.world.keys().next().value
-      if (firstKey !== undefined) this.world.delete(firstKey)
+      if (firstKey === undefined) return
+      this.world.delete(firstKey)
     }
     const sd = frac(Math.sin(at[0] * 12.9898 + at[1] * 78.233 + at[2] * 37.719) * 43758.5453) * 100
     this.world.set(key, { x: at[0], y: at[1], z: at[2], heat: safeHeat, height: safeHeight, seed: sd, seenAt: clock })

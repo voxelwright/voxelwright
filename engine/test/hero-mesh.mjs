@@ -1800,6 +1800,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
     // Verify repairLook restores partMask, planes, and skin via synchronous fork without re-calling loadSkin.
     const loadsBeforeRepair = loadCalls
     const forksBeforeRepair = forkCalls
+    heroPiece.opening = { face: [8, 2, 2], axis: 0, sign: 1, large: true, cabin: new Float64Array(6), removed: new Set(), walls: new Uint32Array(0) }
     alive.heard({ age: 0, words: new Int32Array(0), bodies: 1, burning: 0, flowing: false, released: false, ms: 0, tried: 0, repaired: thing.id }, emptyTold)
     assert.equal(loadCalls, loadsBeforeRepair, 'repairLook fast-paths already-loaded orig.hero without re-fetching')
     assert.equal(forkCalls, forksBeforeRepair + 2, 'repairLook synchronously forks fresh exterior + cockpit skins')
@@ -1808,6 +1809,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
     assert.equal(heroPiece.hero.live, undefined, 'repairLook clears carved coarse occupancy')
     assert.equal(heroPiece.hero.partMask, undefined, 'repairLook clears heroPartMask on the primary hero binding')
     assert.equal(heroPiece.hero.planes?.length ?? 0, 0, 'repairLook clears heroPlanes on the primary hero binding')
+    assert.equal(heroPiece.opening, undefined, 'repairLook clears the torn engine opening, so the next hit cuts a new one (#1296)')
     alive.forget()
   } finally {
     globalThis.document = prevDoc
