@@ -106,10 +106,15 @@ try {
         if (e.burst) {
           const rate = e.perf?.rate
           if (e.perf) e.perf.rate = 0
-          let sum = 0
-          for (let k = 0; k < 2; k++) { const a = await e.burst(6), b = await e.burst(30); sum += (b.ms * 30 - a.ms * 6) / 24 }
+          let sum = 0, drew = true
+          for (let k = 0; k < 2; k++) {
+            const a = await e.burst(6), b = await e.burst(30)
+            if (a.lost || b.lost || !(a.ms > 0.5) || !(b.ms > 0.5)) drew = false
+            sum += (b.ms * 30 - a.ms * 6) / 24
+          }
           if (e.perf && rate !== undefined) e.perf.rate = rate
-          burst = sum / 2
+          // (A burst whose frames drew nothing, under the governor's own scale for one, returns at once: no reading.)
+          burst = drew ? sum / 2 : null
         }
         return { gpuP50: median(fresh), gpuP95: p95(fresh), gpuFrames: fresh.length, burstMs: burst, intervalP50: median(gaps), intervalMean: gaps.reduce((a, b) => a + b, 0) / Math.max(1, gaps.length), scale: e.scale }
       }
