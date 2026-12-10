@@ -526,6 +526,9 @@ await (async () => {
     assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=1'), isWebdriver: true, isHidden: false, adapterHints: hints }), false)
     assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: true, adapterHints: hints }), true)
     assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=0'), isWebdriver: false, isHidden: false, adapterHints: hints }), true)
+    // Apple mobile WebKit is always `min`, so a probe there only compiles shaders nobody reads (#1272)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: true } }), true)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: false } }), false)
 
     const store = memStorage()
     let probeCalls = 0
@@ -569,6 +572,7 @@ await (async () => {
     assert.equal(boot2.qualityTier, 'ultra')
     // iPhone 17 Pro Max (iOS Safari/WebKit) boots directly into min (`mobile-webkit`) without stalling in med (#1272)
     const iphoneUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1'
+    let iphoneProbeCalls = 0
     const iphoneBoot = await resolveBootAutoDetect({
       gpu: fakeGpu(),
       adapterHints: { vendor: 'apple', architecture: '', description: '', canF16: true, hasCompute: true },
@@ -579,8 +583,15 @@ await (async () => {
       isWebdriver: false,
       isHidden: false,
       nowMs: () => 30_000,
-      probe: async () => ({ rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, rawMarchMpMs: 1.0, rawBwMpMs: 0.2, wallMs: 60, marchBatches: 3, bwBatches: 3 }),
+      probe: async () => { iphoneProbeCalls++; return { rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, rawMarchMpMs: 1.0, rawBwMpMs: 0.2, wallMs: 60, marchBatches: 3, bwBatches: 3 } },
     })
+    // The hints above carry no `isAppleMobileWebKit`: the user agent alone must skip the probe.
+    assert.equal(iphoneProbeCalls, 0, 'cold iPhone WebKit boot runs no GPU probe (#1272)')
+    assert.equal(iphoneBoot.probed, false)
+    assert.equal(iphoneBoot.rates.source, 'prior')
+    assert.equal(globalThis.__vwBoot.reason, 'mobile-webkit', '__vwBoot says why the tier was chosen (#1272)')
+    assert.equal(globalThis.__vwBoot.tier, 'min')
+    assert.equal(globalThis.__vwBoot.probed, false)
     assert.equal(iphoneBoot.memoryTier, 'constrained')
     assert.equal(iphoneBoot.budgetTier, 'phone')
     assert.equal(iphoneBoot.qualityTier, 'min', 'iPhone Safari/WebKit must boot at min to avoid post-load ~1 fps stall (#1272)')
