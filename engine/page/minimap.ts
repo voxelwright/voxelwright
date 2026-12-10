@@ -4,7 +4,7 @@
 // and interactive click-to-route GPS navigation.
 import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
-import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
+import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapTargetRoad, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
 import { hudZoom, isWorstData, WORST_DATA } from './hud-shell.ts'
 import {
@@ -3635,17 +3635,21 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           if (d < best) { best = d; hit = pp.place }
         }
         hoveredPlace = hit
-        wmStage.style.cursor = hit ? 'pointer' : ''
         if (hit) {
+          wmStage.style.cursor = 'pointer'
           hoveredText = entrySession ? hit.name : `${hit.name} · Click to route`
         } else {
           const g = unprojectToGround(buildWmCamera(), px, py, r.width, r.height)
           if (g && g[0] >= map.x0 && g[0] <= map.x0 + map.spanX && g[1] >= map.z0 && g[1] <= map.z0 + map.spanZ) {
-            const snap = snapToRoad(map, g[0], g[1], 90)
+            const snap = entrySession
+              ? snapToRoad(map, g[0], g[1], 90)
+              : (() => { const p = opts.player(); return snapTargetRoad(map, p.x, p.z, g[0], g[1], 90) })()
+            wmStage.style.cursor = snap || !entrySession ? 'pointer' : ''
             hoveredText = snap?.street
               ? (entrySession ? snap.street : `${snap.street} · Click to set waypoint`)
               : (entrySession ? '' : describeSpot(map, g[0], g[1]))
           } else {
+            wmStage.style.cursor = ''
             hoveredText = ''
           }
         }

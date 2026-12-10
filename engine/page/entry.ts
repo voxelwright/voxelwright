@@ -367,13 +367,6 @@ export function createEntry(o: EntryNeeds): EntryController {
       backBtn.addEventListener('click', () => void back())
       foot.prepend(backBtn)
     }
-    // The map to choose a place from, wherever the arrival put the player (#711).
-    let chooseBtn = foot?.querySelector<HTMLButtonElement>('button.choose') ?? null
-    if (foot && !chooseBtn) {
-      chooseBtn = Object.assign(document.createElement('button'), { className: 'vx-button choose', type: 'button', textContent: 'Choose a place', title: 'Open the map to choose a place (M)' })
-      chooseBtn.addEventListener('click', () => choose())
-      foot.prepend(chooseBtn)
-    }
     const up = ui.root.querySelector<HTMLButtonElement>('.act .up')
     const down = ui.root.querySelector<HTMLButtonElement>('.act .down')
     let walks = ui.root.querySelector<HTMLButtonElement>('.act .walks')
@@ -418,8 +411,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         if (down) down.hidden = afoot
       })
     }
-    if (!adoptKit(backBtn, chooseBtn, walks)) {
-      const wait = setInterval(() => { if (adoptKit(backBtn, chooseBtn, walks)) clearInterval(wait) }, 200)
+    if (!adoptKit(backBtn, walks)) {
+      const wait = setInterval(() => { if (adoptKit(backBtn, walks)) clearInterval(wait) }, 200)
     }
   }
 
