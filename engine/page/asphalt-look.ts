@@ -16,10 +16,13 @@
 // Style C (`?style=c`, #1082, the artbook's clean arcade asphalt): every road cell is the bake's one measured grey
 // (bay.rs `MEASURED_ASPHALT`, palette grey 9, linear 0.135), and `paint()` in march.ts lays about +-25% of per-cell
 // speckle, 1.6 m blotches and 2.5 cm white flecks over it, which read as a grey 10 cm checkerboard at street level.
-// Under Style C the bare asphalt's deviation from that grey is compressed to the power `styleSpeckle` and its mean
-// settled to `styleValue` of it (0.119 linear, inside worn asphalt's 0.12), so the road reads as one clean surface a
-// step darker than its pavement and the white and yellow paint on it keeps its full value (paint is far outside the
-// band `styleBandIn`..`styleBandOut` and is left alone). A wet road's bare asphalt darkens to `styleWetDark` (porous binder holding
+// Under Style C the bare asphalt's mean is settled to `styleValue` of that grey (0.119 linear, inside worn asphalt's
+// 0.12) and, where a cell spans a few pixels, its deviation from it is compressed to the power `styleSpeckle`, so the
+// road reads as one clean surface a step darker than its pavement. Lane paint at full strength is far outside the band
+// `styleBandIn`..`styleBandOut` and keeps its value. A pixel only partly painted (a line's antialiased edge, under
+// about 13% white or 25% yellow) falls inside the band: near the eye its excess over the road is compressed like
+// speckle (a tenth of white goes from +36% to +13%), which hardens a line's one-pixel fringe; far off (a cell under a
+// pixel) only the even value step runs, so a sub-pixel line keeps its contrast. A wet road's bare asphalt darkens to `styleWetDark` (porous binder holding
 // water), so the coloured lights its mirror path draws over it are not washed in a neutral grey. Roughness, normals
 // and the cracks are the same with the style on or off. The style is chosen when the shader is built (`asphStyleC`).
 
@@ -45,8 +48,16 @@ export const ASPHALT = {
   stylePivot: 0.1351,
   /** Style C: the bare road's mean, as a share of the measured grey (0.88 x 0.135 = 0.119, worn asphalt is 0.12). */
   styleValue: 0.88,
-  /** Style C: bare asphalt's deviation from the measured grey is raised to this power (+-25% speckle becomes +-11%). */
+  /** Style C: bare asphalt's deviation from the measured grey is raised to this power (+-25% speckle becomes +-10%). */
   styleSpeckle: 0.4,
+  /**
+   * Style C: the speckle step fades in from this many pixels a cell spans, fully over `styleSpeckleSpan` more. Where a
+   * cell is under a pixel the speckle is already averaged away, and a lane line thinner than a pixel arrives as a faint
+   * blend of paint (a tenth of white is +36% over the road) that the step would flatten like speckle, so far lines
+   * would fade. Below it only the even value step runs, which keeps paint's contrast over the road.
+   */
+  styleSpeckleFrom: 1.0,
+  styleSpeckleSpan: 2.0,
   /** Style C: |log2(luminance / grey)| up to `styleBandIn` is bare asphalt; from `styleBandOut` on (paint) untouched. */
   styleBandIn: 0.45,
   styleBandOut: 0.7,
@@ -59,18 +70,20 @@ const LUM = [0.2126, 0.7152, 0.0722] as const
 
 /**
  * CPU mirror of the Style C value step (WGSL `asphStyleScale`): what an up-facing asphalt pixel of linear luminance
- * `lum` is multiplied by, with `wetness` 0 dry to 1 soaked and `up` the normal's upward share (1 flat). 1 for paint.
+ * `lum` is multiplied by, with `wetness` 0 dry to 1 soaked, `up` the normal's upward share (1 flat) and `sharp` the
+ * pixels a cell spans (the speckle step needs a cell to be a few pixels across). 1 for paint.
  */
-export function asphaltStyleScale(lum: number, wetness = 0, up = 1): number {
+export function asphaltStyleScale(lum: number, wetness = 0, up = 1, sharp = 8): number {
   const l = Math.max(lum, 1e-4)
   const ratio = l / ASPHALT.stylePivot
   const lr = Math.log2(ratio)
   const bare = (1 - jsSmoothstep(ASPHALT.styleBandIn, ASPHALT.styleBandOut, Math.abs(lr))) * up
-  // Every asphalt soaks, darker than the grey or not: only paint (above the band) keeps its value wet.
-  const soaks = (1 - jsSmoothstep(ASPHALT.styleBandIn, ASPHALT.styleBandOut, lr)) * up
-  const settled = ASPHALT.styleValue * ratio ** ASPHALT.styleSpeckle / ratio
+  // Every asphalt settles and soaks, darker than the grey or not: only paint (above the band) keeps its value.
+  const asphalt = (1 - jsSmoothstep(ASPHALT.styleBandIn, ASPHALT.styleBandOut, lr)) * up
+  const speckleOn = Math.max(0, Math.min(1, (sharp - ASPHALT.styleSpeckleFrom) / ASPHALT.styleSpeckleSpan))
+  const toward = ratio ** ((ASPHALT.styleSpeckle - 1) * speckleOn)
   const wet = jsSmoothstep(0.05, 0.6, Math.max(0, Math.min(1, wetness)))
-  return (1 + (settled - 1) * bare) * (1 + (ASPHALT.styleWetDark - 1) * wet * soaks)
+  return (1 + (ASPHALT.styleValue - 1) * asphalt) * (1 + (toward - 1) * bare) * (1 + (ASPHALT.styleWetDark - 1) * wet * asphalt)
 }
 
 /** Linear luminance of an RGB triple, with the look's weights. */
@@ -206,16 +219,18 @@ fn asphSeam(along: i32, frAlong: f32, across: i32, frAcross: f32, segLo: f32, se
 }
 
 // Style C's value step (asphaltStyleScale's mirror): bare asphalt near the measured grey keeps its mean at styleValue of
-// it and its deviation to the power styleSpeckle, and darkens when wet; paint, far outside the band, is left alone.
-fn asphStyleScale(lumIn: f32, wetness: f32, up: f32) -> f32 {
+// it and, where a cell is a few pixels across, its deviation to the power styleSpeckle; it darkens when wet. Paint, far
+// outside the band, is left alone.
+fn asphStyleScale(lumIn: f32, wetness: f32, up: f32, sharp: f32) -> f32 {
   let ratio = max(lumIn, 1e-4) / ${f(ASPHALT.stylePivot)};
   let lr = log2(ratio);
   let bare = (1.0 - smoothstep(${f(ASPHALT.styleBandIn)}, ${f(ASPHALT.styleBandOut)}, abs(lr))) * up;
-  // Every asphalt soaks, darker than the grey or not: only paint (above the band) keeps its value wet.
-  let soaks = (1.0 - smoothstep(${f(ASPHALT.styleBandIn)}, ${f(ASPHALT.styleBandOut)}, lr)) * up;
-  let settled = ${f(ASPHALT.styleValue)} * pow(ratio, ${f(ASPHALT.styleSpeckle)}) / ratio;
+  // Every asphalt settles and soaks, darker than the grey or not: only paint (above the band) keeps its value.
+  let asphalt = (1.0 - smoothstep(${f(ASPHALT.styleBandIn)}, ${f(ASPHALT.styleBandOut)}, lr)) * up;
+  let speckleOn = clamp((sharp - ${f(ASPHALT.styleSpeckleFrom)}) / ${f(ASPHALT.styleSpeckleSpan)}, 0.0, 1.0);
+  let toward = pow(ratio, (${f(ASPHALT.styleSpeckle)} - 1.0) * speckleOn);
   let wet = smoothstep(0.05, 0.6, clamp(wetness, 0.0, 1.0));
-  return mix(1.0, settled, bare) * mix(1.0, ${f(ASPHALT.styleWetDark)}, wet * soaks);
+  return mix(1.0, ${f(ASPHALT.styleValue)}, asphalt) * mix(1.0, toward, bare) * mix(1.0, ${f(ASPHALT.styleWetDark)}, wet * asphalt);
 }
 
 fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, baseAlbedo: vec3f, baseRough: f32) -> AsphaltLook {
@@ -224,7 +239,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     let up = smoothstep(0.5, 0.8, n.y);
     let lumBase = dot(baseAlbedo, vec3f(0.2126, 0.7152, 0.0722));
     var base = baseAlbedo;
-    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, wetness, up); }
+    if (asphStyleC) { base = baseAlbedo * asphStyleScale(lumBase, wetness, up, sharp); }
     let qi = floor(q.xz);
     let c = (worldCell.xz + vec2i(qi)) & vec2i(${ASPHALT.wrap});
     let fr = q.xz - qi;

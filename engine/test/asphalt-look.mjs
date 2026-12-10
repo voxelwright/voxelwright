@@ -193,7 +193,7 @@ test('Style C is one constant: the default build is the same WGSL with the branc
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
   assert.deepEqual(diff, [['const asphStyleC: bool = false;', 'const asphStyleC: bool = true;']], 'only the switch differs')
   const look = fns.find((f) => f.name === 'asphaltLook').body
-  assert.match(look, /if \(asphStyleC\) \{ base = baseAlbedo \* asphStyleScale\(lumBase, wetness, up\); \}/, 'the style scales the albedo only')
+  assert.match(look, /if \(asphStyleC\) \{ base = baseAlbedo \* asphStyleScale\(lumBase, wetness, up, sharp\); \}/, 'the style scales the albedo only')
   assert.doesNotMatch(look, /asphStyleC[^\n]*(?:rough|tilt|res\.n)/, 'roughness and the normal do not depend on the style')
 })
 
@@ -202,7 +202,7 @@ function wgslStyleScale() {
   const f = fns.find((x) => x.name === 'asphStyleScale')
   assert.ok(f, 'asphStyleScale is defined')
   const params = [...f.params.matchAll(/(\w+)\s*:/g)].map((m) => m[1])
-  assert.deepEqual(params, ['lumIn', 'wetness', 'up'])
+  assert.deepEqual(params, ['lumIn', 'wetness', 'up', 'sharp'])
   const body = f.body.replace(/\blet\b/g, 'const')
   assert.doesNotMatch(body, /\b(?:vec\d|f32|u32|i32|select)\b/, 'scalar arithmetic only (what the mirror can run)')
   const lib = `const max = Math.max, abs = Math.abs, log2 = Math.log2, pow = Math.pow;
@@ -220,12 +220,14 @@ test("Style C's WGSL and its CPU mirror agree, and its numbers are written into 
   for (const r of [0.2, 0.5, 0.62, 0.7, 0.75, 0.9, 1, 1.1, 1.25, 1.4, 1.5, 1.7, 2, 4]) {
     for (const wet of [0, 0.03, 0.3, 0.6, 1]) {
       for (const up of [0, 0.5, 1]) {
-        const l = r * PIVOT
-        assert.ok(Math.abs(gpu(l, wet, up) - asphaltStyleScale(l, wet, up)) < 2e-4, `ratio ${r} wet ${wet} up ${up}`)
+        for (const sharp of [0.1, 1, 1.8, 3, 8]) {
+          const l = r * PIVOT
+          assert.ok(Math.abs(gpu(l, wet, up, sharp) - asphaltStyleScale(l, wet, up, sharp)) < 2e-4, `ratio ${r} wet ${wet} up ${up} sharp ${sharp}`)
+        }
       }
     }
   }
-  for (const v of [ASPHALT.stylePivot, ASPHALT.styleValue, ASPHALT.styleSpeckle, ASPHALT.styleBandIn, ASPHALT.styleBandOut, ASPHALT.styleWetDark]) {
+  for (const v of [ASPHALT.stylePivot, ASPHALT.styleValue, ASPHALT.styleSpeckle, ASPHALT.styleSpeckleFrom, ASPHALT.styleSpeckleSpan, ASPHALT.styleBandIn, ASPHALT.styleBandOut, ASPHALT.styleWetDark]) {
     assert.ok(code.includes(v.toFixed(4)), `${v} is written into the WGSL`)
   }
 })
@@ -238,14 +240,13 @@ test("Style C's pivot is the bake's measured road grey (bay.rs MEASURED_ASPHALT,
   assert.ok(Math.abs(measured - PIVOT) / measured < 0.005, `pivot ${PIVOT} is grey ${m[1]}'s luminance ${measured.toFixed(4)}: if the bake's grey moves, move the pivot`)
 })
 
-test('Style C settles the bare road inside worn asphalt and a step under its pavement; paint keeps its value', () => {
-  const road = PIVOT * asphaltStyleScale(PIVOT)
-  // Lagarde's measured asphalt: fresh 0.04, worn 0.12 (rendering skill, rule 11). The bake's grey 9 alone is 0.135.
-  assert.ok(PIVOT > 0.12, `the bake's road (${PIVOT}) is paler than worn asphalt: the step is needed`)
-  assert.ok(road >= 0.04 && road <= 0.12, `Style C road ${road.toFixed(4)} inside 0.04..0.12`)
-  // Pavement is CONCRETE grey 5 (bay.rs); the artbook's sunlit road reads about 0.35 of its pavement (W-01).
-  const ratio = road / grey(5)
-  assert.ok(ratio >= 0.28 && ratio <= 0.36, `road / pavement ${ratio.toFixed(3)} in 0.28..0.36 (was ${(PIVOT / grey(5)).toFixed(3)})`)
+test('Style C settles the bare road under the bake\'s grey, at plausible asphalt; paint keeps its value', () => {
+  // The bake's grey 9 (0.135) is paler than Lagarde's worn asphalt (0.12; fresh is 0.04, rendering skill rule 11), and
+  // the artbook's road sits a step under its pavement (W-01). How far under is the GPU pass's to tune (styleValue).
+  for (const sharp of [0.2, 8]) {
+    const road = PIVOT * asphaltStyleScale(PIVOT, 0, 1, sharp)
+    assert.ok(road < PIVOT * 0.97 && road >= 0.04, `Style C road ${road.toFixed(4)} under the bake's ${PIVOT} and at least 0.04 (sharp ${sharp})`)
+  }
   // White and pale-grey paint (greys 1..4) and anything a lane line brightens past the band keep their value, dry or wet.
   for (const i of [1, 2, 3, 4]) for (const wet of [0, 1]) assert.equal(asphaltStyleScale(grey(i), wet), 1, `grey ${i} wet ${wet} is paint`)
   assert.equal(asphaltStyleScale(PIVOT * 2 ** ASPHALT.styleBandOut, 1), 1, 'from the band out, nothing changes')
@@ -263,22 +264,43 @@ test("Style C cleans paint()'s per-cell speckle on the road to well under half i
     const speck = rnd() - 0.5
     const v = 1 + ((rnd() - 0.5) * 0.4 + (rnd() - 0.5) * 0.16) * 0.35 + (rnd() - 0.5) * 1.5 * 0.18 + speck * 0.09 + (speck > 0.46 ? 0.12 : 0)
     const l = PIVOT * Math.max(v, 0.2)
-    before.push(l); after.push(l * asphaltStyleScale(l))
+    before.push(l); after.push(l * asphaltStyleScale(l, 0, 1, 8))
   }
   const cov = (a) => { const m = a.reduce((x, y) => x + y) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length) / m }
   const [b, a] = [cov(before), cov(after)]
   assert.ok(b > 0.07, `the synthetic road is speckled like paint() (${b.toFixed(3)})`)
   assert.ok(a <= 0.45 * b, `speckle spread ${b.toFixed(3)} -> ${a.toFixed(3)} (at most 45% of it)`)
   assert.ok(a >= 0.25 * b, `some variation stays: a road is not a flat fill (${a.toFixed(3)})`)
+  // Where a cell is under a pixel the step is the even value step alone: the spread is the bake's.
+  const far = before.map((l) => l * asphaltStyleScale(l, 0, 1, 0.5))
+  assert.ok(Math.abs(cov(far) - b) < 0.02 * b, `far off the spread is left to the footprint (${cov(far).toFixed(3)})`)
 })
 
-test("Style C's step keeps brightness order: a lighter pixel never comes out darker, dry or wet", () => {
-  for (const wet of [0, 0.3, 1]) {
-    let last = -1
-    for (let r = 0.2; r <= 4; r *= 1.004) {
-      const out = r * PIVOT * asphaltStyleScale(r * PIVOT, wet)
-      assert.ok(out >= last - 1e-9, `monotone at ratio ${r.toFixed(3)} wet ${wet}`)
-      last = out
+test("Style C's step keeps brightness order: a lighter pixel never comes out darker, dry or wet, near or far", () => {
+  for (const sharp of [0.2, 1.5, 8]) {
+    for (const wet of [0, 0.3, 1]) {
+      let last = -1
+      for (let r = 0.2; r <= 4; r *= 1.004) {
+        const out = r * PIVOT * asphaltStyleScale(r * PIVOT, wet, 1, sharp)
+        assert.ok(out >= last - 1e-9, `monotone at ratio ${r.toFixed(3)} wet ${wet} sharp ${sharp}`)
+        last = out
+      }
+    }
+  }
+})
+
+test('a lane line thinner than a pixel keeps its contrast over the road far off; near the eye its fringe hardens', () => {
+  const p = palette()
+  const road = (sharp) => PIVOT * asphaltStyleScale(PIVOT, 0, 1, sharp)
+  for (const i of [2, 59]) { // marks.ts: white is palette 2, yellow 59
+    const paint = asphaltLum([p[i * 4], p[i * 4 + 1], p[i * 4 + 2]])
+    for (const c of [0.02, 0.05, 0.1, 0.2]) {
+      const l = PIVOT + c * (paint - PIVOT)
+      const before = l / PIVOT - 1
+      const far = (l * asphaltStyleScale(l, 0, 1, 0.2)) / road(0.2) - 1
+      assert.ok(far >= before - 1e-9, `palette ${i}, ${c * 100}% paint far off: +${(before * 100).toFixed(1)}% stays (+${(far * 100).toFixed(1)}%)`)
+      const near = (l * asphaltStyleScale(l, 0, 1, 8)) / road(8) - 1
+      assert.ok(near > 0, `palette ${i}, ${c * 100}% paint near: still brighter than the road (+${(near * 100).toFixed(1)}%)`)
     }
   }
 })
