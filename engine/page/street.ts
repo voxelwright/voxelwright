@@ -4289,7 +4289,7 @@ export function street(o: {
     }
     for (let ti = 0; ti < traffic.length; ti++) emitCarDriver(traffic[ti])
     for (const c of living) {
-      if (!c.driven || c.thrown || !c.thing?.alive || c.kind === 'traffic') continue
+      if (!c.driven || c.thrown || !c.thing?.alive) continue
       emitCarDriver(c)
     }
     shown.length = n

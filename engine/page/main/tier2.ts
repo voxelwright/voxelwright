@@ -210,11 +210,16 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
     const list = src(v, s)
     playFeat?.social?.observeLocal(list)
-    for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i]
+      if (p.inCar) folkSeen.delete(p.seed)
+      else folkSeen.set(p.seed, p)
+    }
     const r = pipelines.ragdolls
     const limpSize = combatSpells?.limp.size ?? 0
     if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) return list
     return list.map((p) => {
+      if (p.inCar) return p
       const ragdollPose = r.poseFor(p.seed)
       const shot = shotFolkSeeds.has(p.seed)
       const walked = walkBack.step(p, ragdollPose, s)

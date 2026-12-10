@@ -17,6 +17,8 @@ import { chooseClipForPerson, writeCharacterModelMatrix } from '../page/characte
 import { EACH, figure } from '../page/people.ts'
 import { SF_SPECIALIST_SKINS } from '../page/sf-resident-roster.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
+import { detectPedestrianGlitches } from '../page/recorder.ts'
+import { raycastFolkBones } from '../page/ragdoll-live.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -502,6 +504,40 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
         `player takeover removes traffic car's NPC driver cleanly (took=${took}, driverGone=${!civDriverAfterTake}, mounted=${mountedThing !== null})`,
       )
     }
+
+    // 2b. spawnRacer() followed by drive() (AI-driven living traffic car, e.g. intro police) keeps its seated driver.
+    const aiCop = st.spawnRacer({ at: [360, 100], heading: 0, road: '100/1/2', lane: 1, s: 260, model: 'patrol', emergency: 'police', speed: 120 })
+    const aiCopBodyPromise = aiCop ? st.drive(aiCop.id) : Promise.resolve(null)
+    for (let i = 0; i < 6; i++) {
+      simSec += 0.05
+      clockSec += 0.05
+      st.frame(0.05, view)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    const aiCopThing = await aiCopBodyPromise
+    if (aiCopThing) {
+      mockAlive.place(aiCopThing, [420, 44, 112], turnOfFront(0, 0, 0, 0))
+      st.frame(0.05, view)
+    }
+    const afterDriveFolk = st.folk(view, simSec)
+    const aiCopDriver = aiCop ? afterDriveFolk.find((p) => p.seed === trafficDriverSeed(aiCop.id)) : undefined
+    check(
+      Boolean(aiCop && aiCopThing && aiCopDriver && aiCopDriver.inCar && aiCopDriver.sfSpecialist === SF_SPECIALIST_SKINS.patrol && Math.hypot(aiCopDriver.at[0] - 420, aiCopDriver.at[2] - 112) < 25),
+      `spawnRacer() + drive() retains seated patrol driver on AI-driven living car (driverAt=${aiCopDriver?.at.map((n) => n.toFixed(1)).join(',')})`,
+    )
+
+    // 2c. Pedestrian diagnostics and bone raycasts skip inCar drivers even at high traffic speeds (> 140 cells/s).
+    const fastDriver0 = { seed: trafficDriverSeed(9001), at: [200, 40, 100], inCar: true }
+    const fastDriver1 = { seed: trafficDriverSeed(9001), at: [380, 40, 100], inCar: true }
+    const pedPrev = new Map()
+    const pedOverlap = new Map()
+    const glitch0 = detectPedestrianGlitches([fastDriver0], pedPrev, pedOverlap, 1000, groundAt, () => 6)
+    const glitch1 = detectPedestrianGlitches([fastDriver1], pedPrev, pedOverlap, 2000, groundAt, () => 6)
+    const boneHitInCar = raycastFolkBones([380, 50, 125], [0, 0, -1], 60, [{ seed: fastDriver1.seed, at: fastDriver1.at, yaw: 0, inCar: true }])
+    check(
+      glitch0.length === 0 && glitch1.length === 0 && boneHitInCar === null,
+      `recorder diagnostics & raycastFolkBones skip inCar traffic drivers (glitches=${glitch0.length + glitch1.length}, boneHit=${boneHitInCar !== null})`,
+    )
 
     // Despawn check 3: st.reset() clears all remaining drivers.
     st.reset()
