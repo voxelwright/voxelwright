@@ -10,7 +10,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { brotliDecompressSync } from 'node:zlib'
 import { chromium } from 'playwright'
+import { unpack } from '../page/pack.ts'
 import { arg, CHROME } from './kit.mjs'
 
 const url = arg('url', 'https://voxels.world/'), mbit = Number(arg('mbit', '25')), shots = arg('shots', join(homedir(), '.village', 'engine', 'deploy'))
@@ -40,6 +42,17 @@ page.on('framenavigated', (f) => { if (f === page.mainFrame() && /^https?:/.test
 // (engine/page/stored.ts reads those, #1113). Counted when the answer comes, so one the service worker gave from its
 // cache (it never left the device) is not.
 const storedCopy = (path) => /^\/(?:releases|bay)\/.*\.br$/.test(path)
+const releasePath = /^(?:\/sf)?\/releases\/([^/]+)\/(.+)$/
+/** Downloaded VXPK packs (count per `<pin>/packs/<name>.pack`), their indexed members, and any individually requested release members (#1112). */
+const packsSeen = new Map(), packedMembers = new Set(), individualMembers = new Set()
+const packIndexJobs = [], packIndexIndexed = new Set(), packIndexErrors = []
+const indexPackBytes = (pin, path, buf) => {
+  const isVxpk = buf.length >= 4 && buf[0] === 0x56 && buf[1] === 0x58 && buf[2] === 0x50 && buf[3] === 0x4b
+  const raw = isVxpk ? buf : path.endsWith('.br') ? brotliDecompressSync(buf) : buf
+  for (const member of unpack(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)).keys()) {
+    packedMembers.add(`${pin}/${member}`)
+  }
+}
 context.on('response', (res) => {
   const to = new URL(res.url())
   if (res.fromServiceWorker() || !hosts.has(to.host)) return
@@ -47,6 +60,28 @@ context.on('response', (res) => {
   // does not. A copy that carries it ran the Worker: runWorkerFirst's `!` rules did not hold on this host.
   if (storedCopy(to.pathname) && !/accept-encoding/i.test(res.headers().vary ?? '')) copies.push(Date.now())
   else if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push({ at: Date.now(), path: to.pathname })
+  if (!res.ok()) return
+  const relMatch = releasePath.exec(to.pathname)
+  if (!relMatch) return
+  const pin = relMatch[1], rel = relMatch[2].replace(/\.br$/, ''), key = `${pin}/${rel}`
+  if (rel.startsWith('packs/') && rel.endsWith('.pack')) {
+    packsSeen.set(key, (packsSeen.get(key) ?? 0) + 1)
+    if (!packIndexIndexed.has(key)) {
+      packIndexIndexed.add(key)
+      packIndexJobs.push(
+        res.body()
+          .catch(async () => {
+            const r = await fetch(res.url())
+            if (!r.ok) throw new Error(`HTTP ${r.status}`)
+            return Buffer.from(await r.arrayBuffer())
+          })
+          .then((buf) => indexPackBytes(pin, to.pathname, buf))
+          .catch((err) => { packIndexErrors.push(`${rel}: ${err?.message ?? err}`) }),
+      )
+    }
+  } else {
+    individualMembers.add(key)
+  }
 })
 const sent = (to) => {
   const kinds = {}
@@ -90,6 +125,17 @@ try {
   const inside = await page.waitForFunction(() => globalThis.engine.explore?.state === 'in' && globalThis.engine.me?.feet,
     null, { timeout: 60_000 }).then(() => true, () => false)
   check(inside, 'the default arrival puts the player on foot in the city')
+  await page.waitForTimeout(1500)
+  await Promise.all(packIndexJobs)
+  const duplicatePackMembers = [...individualMembers].filter((k) => packedMembers.has(k)).map((k) => k.split('/').slice(1).join('/'))
+  const refetchedPacks = [...packsSeen.entries()].filter(([, n]) => n > 1).map(([k, n]) => `${k.split('/').slice(1).join('/')} (x${n})`)
+  const refetchedSingletonPacks = [...packsSeen.entries()]
+    .filter(([k, n]) => n > 1 && /\/packs\/(?:cars|landing|life-meta)\.pack$/.test(k))
+    .map(([k, n]) => `${k.split('/').slice(1).join('/')} (x${n})`)
+  results.packs = { downloaded: packsSeen.size, members: packedMembers.size, duplicateMembers: duplicatePackMembers, refetchedPacks, refetchedSingletonPacks, indexErrors: packIndexErrors }
+  check(packIndexErrors.length === 0 && packsSeen.size > 0, `read VXPK indexes for ${packsSeen.size} downloaded packs (${packedMembers.size} members)${packIndexErrors.length ? `: ${packIndexErrors.slice(0, 3).join('; ')}` : ''}`)
+  check(duplicatePackMembers.length === 0, `${duplicatePackMembers.length} of ${packedMembers.size} downloaded pack members also requested individually${duplicatePackMembers.length ? `: ${duplicatePackMembers.slice(0, 5).join(', ')}${duplicatePackMembers.length > 5 ? ', …' : ''}` : ''}`)
+  check(refetchedSingletonPacks.length === 0, `singleton packs fetched at most once${refetchedSingletonPacks.length ? `: ${refetchedSingletonPacks.join(', ')}` : ''}`)
   await page.screenshot({ path: join(shots, 'explore.png') })
 
   // The credits, opened from Settings.
