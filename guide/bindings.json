@@ -985,7 +985,7 @@
     "engine/page/nav-data.ts": "lines:^export const MAP_MAGIC|ver !== 1 && ver !== 2",
     "engine/bay/earth.py": "lines:^LEVELS =",
     "scripts/world.mjs": "lines:^const home =|^step\\(",
-    "engine/sf/valet-podium.mjs": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =",
+    "engine/sf/valet-podium.mjs": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint",
     "engine/test/valet-portraits.mjs": "lines:^const \\[W, H\\] =|createImageBitmap|^const (dir|rolesDir) =|lit < 0.04|glassLuma > paintLuma",
     "engine/sf/valet-portraits.mjs": "lines:meshFleet"
   },
