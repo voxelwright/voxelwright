@@ -1952,7 +1952,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_GI: useGi && !isUnder && !readback ? 1 : 0,
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
-        USE_VOL_CLOUDS: !night && !isUnder && !readback && !fastShadeOn ? 1 : 0,
+        USE_VOL_CLOUDS: !isUnder && !readback && !fastShadeOn ? 1 : 0,
         AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
         FAST_SHADE: fastShadeOn ? 1 : 0,

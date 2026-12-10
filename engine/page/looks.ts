@@ -850,7 +850,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
 
   let srcLo = max(vec2f(0.0005), u.srcStep.zw * 0.5);
   let srcHi = max(srcLo, u.uvClamp);
-  let sprHi = max(vec2f(0.0005), u.spreadMax - vec2f(0.001));
+  // The bloom picture keeps its own lower bound: the scene's half texel is too far in when the source shrinks.
+  let sprLo = vec2f(0.0005);
+  let sprHi = max(sprLo, u.spreadMax - vec2f(0.001));
   let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
   let rawC = lookCleanRgb(sampleScene(picUv, srcLo, srcHi));
 
@@ -958,7 +960,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   }
 
   // Add linear HDR bloom (albedo-preserving bloom buffer when surfaceAux was supplied).
-  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, clamp(sampleUv * u.spreadMax, srcLo, sprHi), 0.0).rgb);
+  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, clamp(sampleUv * u.spreadMax, sprLo, sprHi), 0.0).rgb);
   let bloomScale = select(u.strength, u.strength * 0.45, mode == 4u);
   exposed += bloom * bloomScale;
 
@@ -1020,7 +1022,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
           (2.0 * lk.camF.w * max(forward, 0.01));
         let edge = min(uv, 1.0 - uv);
         let weight = smoothstep(0.0, 0.09, min(edge.x, edge.y)) * smoothstep(0.05, 0.3, forward);
-        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, srcLo, sprHi), 0.0).rgb;
+        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, sprLo, sprHi), 0.0).rgb;
         let sheen = 0.22 * (1.0 - smoothstep(0.0, 0.7, abs(ray.y)));
         outCol += sheen * (vec3f(0.16, 0.11, 0.30) + weight * light / (1.0 + light));
       }

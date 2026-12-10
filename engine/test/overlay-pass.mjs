@@ -165,6 +165,15 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
     'frame-overlays.ts merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182)',
   )
   check(
+    src.indexOf('smoke.prepare(') < src.indexOf('froxelFog.prepareApply('),
+    "smoke's solid flames write depth before froxel fog looks for depth edges (#1182)",
+  )
+  const looksSrc = readFileSync(new URL('../page/looks.ts', import.meta.url), 'utf8')
+  check(
+    !/textureSampleLevel\(spread,[^;]*\bsrcLo\b/.test(looksSrc),
+    "looks.ts clamps the bloom picture by its own lower bound, not the scene's half texel",
+  )
+  check(
     !/['"]march-vis-depth['"]/.test(marchSrc)
     && /visInput:\s*true/.test(marchSrc)
     && /vis1Tex:\s*texture_2d<f32>/.test(gtaoSrc)

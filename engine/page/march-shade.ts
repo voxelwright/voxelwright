@@ -2249,7 +2249,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
     if (USE_VOL_CLOUDS && shadeExtra.atmoInfo.y > 0.5) {
-      col = compositeVolumetricCloudsSky(col, at.xy / g.res, shadeExtra.skyInfo.z, rd.y);
+      col = compositeVolumetricCloudsSky(col, at.xy / g.res, shadeExtra.skyOvercast.z, rd.y);
     }
     ${probe ? `let ps = u32(probeSlot);
     let skyCol = max(col, vec3f(0.0));

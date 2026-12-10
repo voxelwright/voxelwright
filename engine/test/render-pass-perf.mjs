@@ -161,10 +161,13 @@ console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
   const look = {
     theme: 'comic',
     motionBlur: 0.6,
-    dof: { focusDist: 80, aperture: 2.8, maxBlurPx: 12, anamorphic: 1.4, bokehThreshold: 1.5, bokehGain: 1.0 },
+    dof: { enabled: true, focusDepth: 80, aperture: 2.8, anamorphicRatio: 1.4, bokehBoost: 1.6 },
     buffers: { depth: depthView, velocity: velView, vis0: vis0View, vis1: vis1View, surfaceAux: auxView, size: [1280, 720], allocSize: [1280, 720] },
   }
-  g(dev.makeEncoder(), src, swapView, 0.4, 5, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0.5)
+  const encLook = dev.makeEncoder()
+  g(encLook, src, swapView, 0.4, 5, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0.5)
+  const dofRan = [...encLook.renderPasses, ...encLook.computePasses].some((p) => /dof/i.test(p.label) || p.pipelines.some((q) => /dof/i.test(q.label)))
+  check(dofRan, `the look fixture records depth-of-field work (passes: ${[...encLook.renderPasses, ...encLook.computePasses].map((p) => p.label).join(', ')})`)
   dev.resetCounters()
   for (let i = 0; i < 4; i++) {
     const enc = dev.makeEncoder()

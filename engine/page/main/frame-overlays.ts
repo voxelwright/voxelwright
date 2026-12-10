@@ -1433,6 +1433,16 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         census.piecesVisible = drawPieces ? ps.visible : 0
         census.pieceFaces = drawPieces ? ps.faces : 0
       }
+      // Before the fog: smoke's solid flames write depth, and the fog's composite finds its depth edges in `prepareApply`.
+      let drawPuffs = false
+      if (smoke) {
+        smoke.billowsEnabled = billowsAsked && !off.has('billows')
+        // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
+        if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
+          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
+        }
+      }
+
       // Merge adjacent colour-only depth-reading passes (puffs, combat-tools, froxel-fog) into ONE render pass (#1182):
       // hoist `march.updateFroxelFog` + `froxelFog.prepareApply` compute work before opening the shared pass.
       let drawFroxel = false
@@ -1560,14 +1570,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         froxelFogRan = fogRefresh
       }
 
-      let drawPuffs = false
-      if (smoke) {
-        smoke.billowsEnabled = billowsAsked && !off.has('billows')
-        // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
-        if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
-          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
-        }
-      }
       const drawCombat = Boolean(combat && !off.has('combat') && combat.prepare(to, v, seconds))
       if (drawPuffs || drawCombat || drawFroxel) {
         postOverlayColorAttach[0].view = to.color

@@ -74,6 +74,11 @@ fn uvToDir(uv: vec2f, fwd: vec3f, right: vec3f, up: vec3f, tanHalf: f32, aspect:
 }
 
 @fragment fn fogFs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return fogColour(at);
+}
+
+// WGSL forbids calling an entry point, so what the variants share is a plain function.
+fn fogColour(at: vec4f) -> vec4f {
   if (!isSky(vec2i(at.xy))) { return vec4f(0.0); }
   let night = smoothstep(0.68, 0.12, g.day);
   // Fog halo swells in warmly as the drones lock into formation and softens while they are sweeping across the sky.
@@ -134,10 +139,14 @@ struct PortalDroneVelOut {
 }
 
 @fragment fn fogVelFs(@builtin(position) at: vec4f) -> DroneVelOut {
-  return DroneVelOut(fogFs(at), vec2f(0.0));
+  return DroneVelOut(fogColour(at), vec2f(0.0));
 }
 
 @fragment fn fogPortalFs(@builtin(position) at: vec4f) -> PortalDroneOut {
+  return fogCutout(at);
+}
+
+fn fogCutout(at: vec4f) -> PortalDroneOut {
   if (!isSky(vec2i(at.xy))) { discard; }
   let night = smoothstep(0.68, 0.12, g.day);
   let presence = smoothstep(0.35, 1.0, u.up) * night * (0.28 + 0.72 * u.settled);
@@ -156,7 +165,7 @@ struct PortalDroneVelOut {
 }
 
 @fragment fn fogPortalVelFs(@builtin(position) at: vec4f) -> PortalDroneVelOut {
-  let r = fogPortalFs(at);
+  let r = fogCutout(at);
   return PortalDroneVelOut(r.colour, r.mask, vec2f(0.0));
 }
 
@@ -284,6 +293,10 @@ struct PortalDroneVelOut {
 }
 
 @fragment fn dronePortalFs(in: DroneOut) -> PortalDroneOut {
+  return droneCutout(in);
+}
+
+fn droneCutout(in: DroneOut) -> PortalDroneOut {
   if (!isSky(vec2i(in.pos.xy))) { discard; }
   let d = length(in.local);
   if (d >= 1.0) { discard; }
@@ -298,7 +311,7 @@ struct PortalDroneVelOut {
 }
 
 @fragment fn dronePortalVelFs(in: DroneOut) -> PortalDroneVelOut {
-  let r = dronePortalFs(in);
+  let r = droneCutout(in);
   return PortalDroneVelOut(r.colour, r.mask, vec2f(2.0, 2.0));
 }
 `
