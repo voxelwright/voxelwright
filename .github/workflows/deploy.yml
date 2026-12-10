@@ -89,7 +89,7 @@ jobs:
         run: printf 'VOXELWRIGHT_EGG_MEDIA=%s\n' "$RUNNER_TEMP/egg-media" >> "$GITHUB_ENV"
 
       - name: fetch private game recordings
-        if: vars.SOUND_OVERLAY_TAG != ''
+        if: github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && vars.SOUND_OVERLAY_TAG != ''
         shell: bash
         env:
           SOUND_OVERLAY_TAG: ${{ vars.SOUND_OVERLAY_TAG }}

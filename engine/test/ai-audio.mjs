@@ -21,8 +21,8 @@ import { patch } from '../page/sound/patch.ts'
 import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
-import { saveAudioManifest } from '../sound/bank-write.mjs'
-import { findWorldHits, publishWorldBank } from '../sound/packs/build-world.mjs'
+import { publishAudioImports } from '../sound/bank-write.mjs'
+import { findWorldHits, publishWorldBank, scanWorldHits } from '../sound/packs/build-world.mjs'
 import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
@@ -316,12 +316,28 @@ try {
     check(race.fetched === 1 && race.processed === 0 && race.manifest.beds.rain.source === 'flow-music' &&
       race.manifest.radio.baydrive.source === 'flow-music' && importedRain.equals(readFileSync(join(raceDir, 'beds/rain.mp3'))),
     'an import during provider wait keeps both the replaced recording bytes and unrelated imported cues')
+    writeFileSync(join(raceDir, 'manifest.json'), '{ invalid JSON')
+    const recovered = await generateCatalog({ items: [BED_ITEMS[0]], outDir: raceDir, rawDir })
+    check(recovered.fetched === 0 && recovered.processed === 1 &&
+      JSON.parse(readFileSync(join(raceDir, 'manifest.json'), 'utf8')).beds.rain.file === 'beds/rain.mp3',
+    'generation can replace a corrupt manifest with a valid bank')
 
     // Flow Music export import matches filenames cleanly and merges into manifest.
     check(matchImportFile('baydrive.mp3')?.type === 'radio' && matchImportFile('music/town.wav')?.type === 'music' && matchImportFile('hit_brick_1.mp3')?.type === 'sfx', 'Flow Music file matcher recognizes music, radio, bed, and SFX naming conventions')
     writeFileSync(join(importDir, 'baydrive.mp3'), readFileSync(radioWav))
     const imp = importLocalAudio(importDir, packDir)
     check(imp.imported === 1 && imp.manifest.radio.baydrive?.source === 'flow-music', 'Flow Music --import processes exported tracks and merges into manifest.json')
+    const radioBefore = readFileSync(join(packDir, imp.manifest.radio.baydrive.file))
+    const bankBefore = readFileSync(join(packDir, 'manifest.json'))
+    writeFileSync(join(importDir, 'baydrive.mp3'), readFileSync(musicWav))
+    const importLock = join(packDir, '.manifest-write-lock')
+    mkdirSync(importLock)
+    let importRefused = false
+    try { importLocalAudio(importDir, packDir) }
+    catch (error) { importRefused = error.message.includes('Audio bank is being published') }
+    finally { rmSync(importLock, { recursive: true }) }
+    check(importRefused && radioBefore.equals(readFileSync(join(packDir, imp.manifest.radio.baydrive.file))) &&
+      bankBefore.equals(readFileSync(join(packDir, 'manifest.json'))), 'a contended import leaves the published audio and manifest unchanged')
     imp.manifest.radio.baydrive.tracks = [
       { ...imp.manifest.radio.baydrive, id: 'first' },
       { ...imp.manifest.music.town, id: 'second' },
@@ -373,6 +389,12 @@ try {
     const windows = findWorldHits(pcm, { count: 3, duration: 0.25, gap: 0.4 }).sort((a, b) => a - b)
     check(windows.length === 3 && windows.every((at, i) => Math.abs(at - [0.3, 1.3, 2.7][i]) < 0.05),
       'long take extractor finds three distinct, separated hits near their attack')
+    const longTake = join(work, 'long-transients.wav')
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i',
+      "aevalsrc='0.6*sin(2*PI*440*t)*(between(t,1,1.05)+between(t,201,201.05))':s=8000:d=203", longTake])
+    const longHits = (await scanWorldHits(longTake, { count: 2, duration: 0.2, gap: 0.4 })).sort((a, b) => a - b)
+    check(longHits.length === 2 && Math.abs(longHits[0] - 1) < 0.06 && Math.abs(longHits[1] - 201) < 0.06,
+      'the streaming scanner finds late hits after decoding more than 64 MiB of PCM')
     const sounds = []
     let material = 10, riding = false, under = false, hour = 12, afoot = true, ambience
     const env = environmentSound({
@@ -462,35 +484,20 @@ try {
     'rebuilt banks prune superseded takes and an overlay-only batch leaves the bundled manifest alone')
 
     const manifestFile = join(bundled, 'manifest.json')
-    const staleGenerator = JSON.parse(readFileSync(manifestFile, 'utf8'))
     const verifiedTake = 'sfx/test_0-f7601aebbb682a2c.mp3'
     const next = row([verifiedTake])
     next.entry.packTakes = ['74d674cd']
-    publishWorldBank(bundled, [next])
-    staleGenerator.sfx.generated = { files: ['sfx/generated.mp3'] }
-    saveAudioManifest(bundled, staleGenerator, { keepWorldRecordings: true, pruneSfx: [verifiedTake, 'sfx/test_0.mp3'] })
-    const mergedBank = JSON.parse(readFileSync(manifestFile, 'utf8'))
-    check(mergedBank.sfx.test.files[0] === verifiedTake && mergedBank.sfx.generated.files.length === 1 &&
-      existsSync(join(bundled, verifiedTake)) && !existsSync(join(bundled, 'sfx/test_0.mp3')),
-    'a generator publishing from an older snapshot keeps the newer recorded cue and its immutable clip')
+    publishWorldBank(bundled, [next, { ...row(['sfx/generated.mp3']), cue: 'generated' }])
 
     publishWorldBank(bundled, [{ cue: 'rain', kind: 'beds', entry: { file: 'beds/test_rain.mp3', packTakes: ['a4d142ac'] },
       clips: [{ rel: 'beds/test_rain.mp3', path: join(packDir, 'beds/rain.mp3') }] }])
     const imported = { version: 1, music: {}, radio: {}, beds: { rain: { file: 'beds/rain.mp3' } },
       sfx: { test: { files: ['sfx/test_1.mp3'] } } }
-    saveAudioManifest(bundled, imported, { mergeImports: true })
+    publishAudioImports(bundled, imported)
     const importedBank = JSON.parse(readFileSync(manifestFile, 'utf8'))
     check(importedBank.sfx.test.files.includes(verifiedTake) && importedBank.sfx.test.files.includes('sfx/test_1.mp3') &&
       importedBank.sfx.generated?.files.length === 1 && importedBank.beds.rain.file === 'beds/rain.mp3',
     'audio import preserves current variations and unrelated cues while replacing an explicitly imported bed')
-
-    writeFileSync(manifestFile, '{ invalid JSON')
-    let recovered = false
-    try {
-      saveAudioManifest(bundled, staleGenerator, { keepWorldRecordings: true })
-      recovered = JSON.parse(readFileSync(manifestFile, 'utf8')).sfx.generated?.files.length === 1
-    } catch {}
-    check(recovered, 'generation can replace a corrupt manifest with a valid bank')
 
     const partial = join(work, 'partial-overlay')
     const partialGame = join(work, 'partial-game')

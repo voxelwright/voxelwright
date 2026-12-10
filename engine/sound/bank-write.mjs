@@ -1,7 +1,7 @@
 // Shared manifest publication for the sample-bank builders. The lock covers the
 // last read through rename, so slow renders or provider calls stay outside it.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 export function withAudioBankWrite(root, publish) {
   mkdirSync(root, { recursive: true })
@@ -22,6 +22,15 @@ export function copyAudioBank(source, destination) {
     cpSync(source, destination, { recursive: true, filter: (path) => !basename(path).startsWith('.') })
   })
   return true
+}
+
+/** Installs known relative paths from a staging directory on the same volume. Caller holds the bank lock. */
+export function installAudioFiles(root, staged, files) {
+  for (const file of files) {
+    const target = join(root, file)
+    mkdirSync(dirname(target), { recursive: true })
+    renameSync(join(staged, file), target)
+  }
 }
 
 /** Caller holds the bank lock and has already published this manifest. */
@@ -69,20 +78,12 @@ function mergeAudioImports(live, imported) {
   }
 }
 
-export function saveAudioManifest(root, manifest, { keepWorldRecordings = false, mergeImports = false, pruneSfx = [] } = {}) {
+export function publishAudioImports(root, changes, { stage, files = [] } = {}) {
   return withAudioBankWrite(root, () => {
-    const live = (keepWorldRecordings || mergeImports) && readAudioManifest(root)
-    if (mergeImports) manifest = mergeAudioImports(live || {}, manifest)
-    if (keepWorldRecordings && live) {
-      for (const kind of ['beds', 'sfx']) {
-        for (const [cue, entry] of Object.entries(live[kind] ?? {})) {
-          if (entry.packTakes?.length) manifest[kind][cue] = entry
-        }
-      }
-    }
+    const manifest = mergeAudioImports(readAudioManifest(root) ?? {}, changes)
+    if (stage) installAudioFiles(root, stage, files)
     manifest.generatedAt = new Date().toISOString()
     replaceAudioManifest(root, manifest)
-    pruneAudioVariations(root, manifest, pruneSfx)
     return manifest
   })
 }

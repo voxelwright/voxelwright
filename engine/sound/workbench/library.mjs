@@ -1799,26 +1799,29 @@ export class AudioLibraryService {
     return this.listRadioStations().find((s) => s.id === stationId)
   }
 
+  _pruneRadioFiles(stations, candidates) {
+    const used = new Set(stations.flatMap((station) => station.tracks.map((track) => track.file)))
+    for (const file of candidates) {
+      if (file?.startsWith('radio/') && !used.has(file)) rmSync(join(this.outDir, file), { force: true })
+    }
+  }
+
   deleteRadioStation(stationId, { force = false, deleteFiles = false } = {}) {
-    const stations = this.resolveStations()
-    const idx = stations.findIndex((s) => s.id === stationId)
-    if (idx < 0) throw new Error(`Radio station not found: ${stationId}`)
-    const st = stations[idx]
-    if (st.builtin && !force) {
-      throw new Error(`"${st.name}" is a built-in station. Pass force: true to delete it, or remove/replace its tracks instead.`)
-    }
-    stations.splice(idx, 1)
-    if (deleteFiles) {
-      for (const tr of st.tracks) {
-        if (tr.file && tr.file.startsWith(`radio/${stationId}/`)) {
-          rmSync(join(this.outDir, tr.file), { force: true })
-        }
+    return withAudioBankWrite(this.outDir, () => {
+      const stations = this.resolveStations()
+      const idx = stations.findIndex((s) => s.id === stationId)
+      if (idx < 0) throw new Error(`Radio station not found: ${stationId}`)
+      const st = stations[idx]
+      if (st.builtin && !force) {
+        throw new Error(`"${st.name}" is a built-in station. Pass force: true to delete it, or remove/replace its tracks instead.`)
       }
-      rmSync(join(this.outDir, 'radio', stationId), { recursive: true, force: true })
-    }
-    this._persistStations(stations)
-    this.emit('radio-updated', { stationId, action: 'station-deleted' })
-    return { deleted: true, stationId }
+      stations.splice(idx, 1)
+      this._writeStations(stations)
+      if (deleteFiles) this._pruneRadioFiles(stations, st.tracks.map((track) => track.file)
+        .filter((file) => file?.startsWith(`radio/${stationId}/`)))
+      this.emit('radio-updated', { stationId, action: 'station-deleted' })
+      return { deleted: true, stationId }
+    })
   }
 
   /**
@@ -2017,27 +2020,24 @@ export class AudioLibraryService {
   }
 
   removeRadioTrack(stationId, trackId, { deleteFile = false } = {}) {
-    const stations = this.resolveStations()
-    const st = stations.find((s) => s.id === stationId)
-    if (!st) throw new Error(`Radio station not found: ${stationId}`)
-    const idx = st.tracks.findIndex((t) => t.id === trackId || t.itemId === trackId)
-    if (idx < 0) throw new Error(`Track "${trackId}" not found on station "${stationId}"`)
-    const [removed] = st.tracks.splice(idx, 1)
+    return withAudioBankWrite(this.outDir, () => {
+      const stations = this.resolveStations()
+      const st = stations.find((s) => s.id === stationId)
+      if (!st) throw new Error(`Radio station not found: ${stationId}`)
+      const idx = st.tracks.findIndex((t) => t.id === trackId || t.itemId === trackId)
+      if (idx < 0) throw new Error(`Track "${trackId}" not found on station "${stationId}"`)
+      const [removed] = st.tracks.splice(idx, 1)
 
-    if (deleteFile && removed.file) {
-      // Only delete file if no other station references it.
-      const usedElsewhere = stations.some((s) => s.tracks.some((t) => t.file === removed.file))
-      if (!usedElsewhere) rmSync(join(this.outDir, removed.file), { force: true })
-    }
-
-    this._persistStations(stations)
-    this.emit('radio-updated', { stationId, trackId: removed.id, action: 'track-removed' })
-    return {
-      removed: true,
-      stationId,
-      trackId: removed.id,
-      station: this.listRadioStations().find((s) => s.id === stationId),
-    }
+      this._writeStations(stations)
+      if (deleteFile) this._pruneRadioFiles(stations, [removed.file])
+      this.emit('radio-updated', { stationId, trackId: removed.id, action: 'track-removed' })
+      return {
+        removed: true,
+        stationId,
+        trackId: removed.id,
+        station: this.listRadioStations().find((s) => s.id === stationId),
+      }
+    })
   }
 
   reorderRadioTracks(stationId, trackIds) {

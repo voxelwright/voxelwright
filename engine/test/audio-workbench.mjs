@@ -190,6 +190,18 @@ try {
       'manifest.json stays backwards-compatible and carries stations[] + multi-track radio entries for in-car radio',
     )
 
+    mkdirSync(lock)
+    const refusedDeletes = [
+      () => lib.removeRadioTrack('mission_lofi', t2.trackId, { deleteFile: true }),
+      () => lib.deleteRadioStation('mission_lofi', { deleteFiles: true }),
+    ].map((remove) => {
+      try { remove(); return false }
+      catch (error) { return error.message.includes('Audio bank is being published') }
+    })
+    rmSync(lock, { recursive: true })
+    check(refusedDeletes.every(Boolean) && t3.station.tracks.every((track) => existsSync(join(outDir, track.file))),
+      'contended radio track and station deletions leave their audio readable')
+
     const removed = lib.removeRadioTrack('mission_lofi', t2.trackId, { deleteFile: true })
     check(removed.station.tracks.length === 2, 'removeRadioTrack removes track from station playlist')
 

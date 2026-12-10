@@ -234,7 +234,7 @@ Changing the workflow, the environment or the redirects changes what the public 
 
 [deploy.yml](https://github.com/voxelwright/voxelwright/blob/main/.github/workflows/deploy.yml) splits staging and production on `main`:
 
-The workflow reads `SOUND_OVERLAY_TAG` to fetch the pinned recording inputs from the existing private media repository. The realm build embeds those recordings inside the game. Production verifies the assembled bundle before publishing.
+The production workflow reads `SOUND_OVERLAY_TAG` to fetch the pinned recording inputs from the existing private media repository. The realm build embeds those recordings inside the game and production verifies the assembled bundle before publishing. CI staging builds use the bundled sounds in the checkout.
 
 To refresh the recording input, run `node engine/sound/packs/build-world.mjs --local` and verify it with `node engine/sound/packs/build-world.mjs --local --verify`. Archive the processed bank as `recorded-sound.tar` with `manifest.json` at the root and its clip paths unchanged. Upload it to a release in the private media repository. Use a tag starting with `sound-overlay-` followed by the first 16 hexadecimal characters of the archive's SHA-256 digest. Point the `SOUND_OVERLAY_TAG` repository variable at that release. `EGG_OVERLAY_REPO` names the private repository, and the production `EGG_OVERLAY_TOKEN` secret gives the workflow read access. Both settings are shared with the [egg media overlay](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md#private-egg-media).
 

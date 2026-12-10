@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE } from './extract.mjs'
+import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE, stereoPcmArgs } from './extract.mjs'
 import { replaceAudioManifest, withAudioBankWrite } from '../bank-write.mjs'
 import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR } from './inventory.mjs'
 import { overlayClip, overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.mjs'
@@ -49,16 +49,15 @@ function readEncoded(path) {
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4)
 }
 
-/** Distinct transients or swells in one take. The 20 ms energy rise locates sharp hits, energy locates pass-bys. */
-export function findWorldHits(pcm, { count, duration, lead = 0, gap = duration, swell = false }) {
-  const hopSec = 0.02
-  const rms = envelope(pcm, hopSec * 1000)
+const HIT_HOP_SECONDS = 0.02
+
+function pickWorldHits(rms, seconds, { count, duration, lead = 0, gap = duration, swell = false }) {
   const candidates = rms.map((v, i) => {
     const rise = Math.max(0, v - (rms[i - 1] ?? 0))
-    const at = i * hopSec
-    const start = Math.max(0, at - lead - hopSec)
+    const at = i * HIT_HOP_SECONDS
+    const start = Math.max(0, at - lead - HIT_HOP_SECONDS)
     return { at, start, score: swell ? v : rise * 2.2 + v * 0.2 }
-  }).filter(({ start, score }) => score > 0.001 && start + duration <= pcm.length / (2 * SAMPLE_RATE))
+  }).filter(({ start, score }) => score > 0.001 && start + duration <= seconds)
   candidates.sort((a, b) => b.score - a.score)
   const hits = []
   for (const hit of candidates) {
@@ -66,6 +65,43 @@ export function findWorldHits(pcm, { count, duration, lead = 0, gap = duration, 
     if (hits.length === count) break
   }
   return hits.map(({ start }) => start)
+}
+
+/** Distinct transients or swells in one take. */
+export function findWorldHits(pcm, recipe) {
+  return pickWorldHits(envelope(pcm, HIT_HOP_SECONDS * 1000), pcm.length / (2 * SAMPLE_RATE), recipe)
+}
+
+/** Keep one 20 ms block of decoded samples and the RMS envelope for the take. */
+export async function scanWorldHits(wav, recipe) {
+  const decoder = spawn('ffmpeg', stereoPcmArgs(wav), { stdio: ['ignore', 'pipe', 'inherit'] })
+  const completion = new Promise((done) => {
+    decoder.once('error', done)
+    decoder.once('close', (code, signal) => done(code === 0 ? null : new Error(`ffmpeg audio scan exited with ${signal ?? code}`)))
+  })
+  const block = Buffer.allocUnsafe(Math.round(HIT_HOP_SECONDS * SAMPLE_RATE) * 2 * 4)
+  const rms = []
+  let filled = 0, decoded = 0
+  const measure = () => {
+    let power = 0
+    for (let at = 0; at < filled; at += 4) power += block.readFloatLE(at) ** 2
+    rms.push(Math.sqrt(power / (filled / 4)))
+    filled = 0
+  }
+  for await (const chunk of decoder.stdout) {
+    decoded += chunk.length
+    for (let at = 0; at < chunk.length;) {
+      const length = Math.min(block.length - filled, chunk.length - at)
+      chunk.copy(block, filled, at, at + length)
+      filled += length
+      at += length
+      if (filled === block.length) measure()
+    }
+  }
+  const error = await completion
+  if (error) throw error
+  if (filled) measure()
+  return pickWorldHits(rms, decoded / (8 * SAMPLE_RATE), recipe)
 }
 
 function cutShot(pcm, recipe) {
@@ -144,7 +180,7 @@ function targetFor(cue, recipe) {
   return target
 }
 
-function render(row, work, downloads) {
+async function render(row, work, downloads) {
   const { cue, kind, recipe } = row
   const matches = entries.filter((e) => e.pack === recipe.take.pack && (recipe.take.crc
     ? e.crc === recipe.take.crc
@@ -159,7 +195,7 @@ function render(row, work, downloads) {
     const locator = source.pack === 'sonniss' ? { crc: source.crc, bytes: source.bytes } : source.entry
     extractZipEntry(join(downloads, source.archive), locator, wav)
     const windows = recipe.hits
-      ? findWorldHits(decodeStereoPcm(wav), { ...recipe, swell: cue === 'world_pass' })
+      ? await scanWorldHits(wav, { ...recipe, swell: cue === 'world_pass' })
       : [recipe.start ?? 0]
     for (const startSec of windows) {
       const pcm = decodeStereoPcm(wav, { startSec, readDurSec: recipe.duration + (kind === 'beds' ? 1.25 : 0.1) })
@@ -213,7 +249,7 @@ export function publishWorldBank(root, batch, { local = false } = {}) {
   })
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2)
   const local = args.includes('--local')
   const check = args.includes('--verify')
@@ -245,10 +281,11 @@ function main() {
   const work = mkdtempSync(join(tmpdir(), 'vw-world-audio-'))
   try {
     // All selected cuts must decode and pass verification before publishing anything.
-    const made = selected.map((row) => {
-      try { return render(row, work, downloads) }
+    const made = []
+    for (const row of selected) {
+      try { made.push(await render(row, work, downloads)) }
       catch (error) { throw new Error(`${row.key}: ${error.message}`, { cause: error }) }
-    })
+    }
     const nox = made.filter(({ recipe }) => recipe.take.pack === 'nox')
     publishWorldBank(DEFAULT_AI_OUT_DIR, nox)
     publishWorldBank(overlayDir, made.filter(({ recipe }) => recipe.take.pack === 'sonniss'), { local: true })
@@ -256,4 +293,4 @@ function main() {
   } finally { rmSync(work, { recursive: true, force: true }) }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()

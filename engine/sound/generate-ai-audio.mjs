@@ -13,11 +13,11 @@
 //   2. GEMINI_API_KEY or GOOGLE_API_KEY env var
 //   3. OS keyring service `village-gemini` (macOS Keychain, or Linux Secret Service via `secret-tool`)
 
-import { pruneAudioVariations, readAudioManifest, replaceAudioManifest, saveAudioManifest, withAudioBankWrite } from './bank-write.mjs'
+import { pruneAudioVariations, publishAudioImports, readAudioManifest, replaceAudioManifest, withAudioBankWrite } from './bank-write.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -524,10 +524,6 @@ export function loadManifest(outDir) {
   }
 }
 
-export function saveManifest(outDir, manifest, options) {
-  return saveAudioManifest(outDir, manifest, options)
-}
-
 function walkFiles(dir) {
   const out = []
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -546,54 +542,61 @@ export function importLocalAudio(importDir, outDir = DEFAULT_OUT, { sourceLabel 
   let imported = 0
   const skipped = []
 
-  for (const abs of files) {
-    const rel = relative(importDir, abs)
-    const match = matchImportFile(rel)
-    if (!match) {
-      if (AUDIO_EXTS.has(extname(abs).toLowerCase())) skipped.push(rel)
-      continue
+  mkdirSync(outDir, { recursive: true })
+  const stage = mkdtempSync(join(outDir, '.import-'))
+  const stagedFiles = new Set()
+  try {
+    for (const abs of files) {
+      const rel = relative(importDir, abs)
+      const match = matchImportFile(rel)
+      if (!match) {
+        if (AUDIO_EXTS.has(extname(abs).toLowerCase())) skipped.push(rel)
+        continue
+      }
+
+      if (match.type === 'music' || match.type === 'radio' || match.type === 'bed') {
+        const item = match.item
+        const relOut = `${item.id}.mp3`
+        const outPath = join(stage, relOut)
+        stagedFiles.add(relOut)
+        const duration = processLoopTrack(abs, outPath, {
+          lufs: item.lufs,
+          bitrate: item.bitrate,
+          trimSec: item.trimSec ?? 0,
+          crossfadeSec: item.crossfadeSec ?? 2.0,
+        })
+        const bucket = match.type === 'bed' ? 'beds' : match.type
+        changes[bucket][item.cue] = {
+          file: relOut,
+          duration: Number(duration.toFixed(2)),
+          ...(item.bpm ? { bpm: item.bpm } : {}),
+          loop: true,
+          source: sourceLabel,
+          sha256: sha256(readFileSync(outPath)).slice(0, 16),
+        }
+        imported++
+        console.log(`  imported ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
+      } else if (match.type === 'sfx') {
+        const relOut = `sfx/${match.cue}_${match.variationIndex}.mp3`
+        const outPath = join(stage, relOut)
+        stagedFiles.add(relOut)
+        const duration = sliceSfxWindow(abs, outPath, 0, match.slice.dur)
+        const prev = changes.sfx[match.cue]?.files ?? []
+        const filesSet = new Set(prev)
+        filesSet.add(relOut)
+        changes.sfx[match.cue] = {
+          files: [...filesSet].sort(),
+          duration: Number(duration.toFixed(3)),
+          source: sourceLabel,
+        }
+        imported++
+        console.log(`  imported sfx/${match.cue}[${match.variationIndex}] -> ${relOut} (${duration.toFixed(2)}s)`)
+      }
     }
 
-    if (match.type === 'music' || match.type === 'radio' || match.type === 'bed') {
-      const item = match.item
-      const relOut = `${item.id}.mp3`
-      const outPath = join(outDir, relOut)
-      const duration = processLoopTrack(abs, outPath, {
-        lufs: item.lufs,
-        bitrate: item.bitrate,
-        trimSec: item.trimSec ?? 0,
-        crossfadeSec: item.crossfadeSec ?? 2.0,
-      })
-      const bucket = match.type === 'bed' ? 'beds' : match.type
-      changes[bucket][item.cue] = {
-        file: relOut,
-        duration: Number(duration.toFixed(2)),
-        ...(item.bpm ? { bpm: item.bpm } : {}),
-        loop: true,
-        source: sourceLabel,
-        sha256: sha256(readFileSync(outPath)).slice(0, 16),
-      }
-      imported++
-      console.log(`  imported ${bucket}/${item.cue} -> ${relOut} (${duration.toFixed(1)}s)`)
-    } else if (match.type === 'sfx') {
-      const relOut = `sfx/${match.cue}_${match.variationIndex}.mp3`
-      const outPath = join(outDir, relOut)
-      const duration = sliceSfxWindow(abs, outPath, 0, match.slice.dur)
-      const prev = changes.sfx[match.cue]?.files ?? []
-      const filesSet = new Set(prev)
-      filesSet.add(relOut)
-      changes.sfx[match.cue] = {
-        files: [...filesSet].sort(),
-        duration: Number(duration.toFixed(3)),
-        source: sourceLabel,
-      }
-      imported++
-      console.log(`  imported sfx/${match.cue}[${match.variationIndex}] -> ${relOut} (${duration.toFixed(2)}s)`)
-    }
-  }
-
-  const manifest = saveManifest(outDir, changes, { mergeImports: true })
-  return { imported, skipped, manifest }
+    const manifest = publishAudioImports(outDir, changes, { stage, files: stagedFiles })
+    return { imported, skipped, manifest }
+  } finally { rmSync(stage, { recursive: true, force: true }) }
 }
 
 /** Runs generation for selected catalog items via Gemini API and/or fal.ai (with resumable raw cache) and writes processed MP3s + manifest. */
