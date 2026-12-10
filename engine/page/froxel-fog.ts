@@ -1035,6 +1035,10 @@ export interface FroxelFogApplyParams {
   strength?: number
   /** Open-sky composite weight `[0, 1]` for pixels with `z >= 0.999999` and no far geometry (default `1.0`). */
   skyWeight?: number
+  /** Optional current-frame camera view so carried frames (`fogHalfRate`) keep sea-plane sky ray depth aligned with `depth`. */
+  view?: View
+  /** Optional current-frame viewport aspect ratio paired with `view`. */
+  aspect?: number
   timestampWrites?: GPURenderPassTimestampWrites
 }
 
@@ -1351,6 +1355,7 @@ export async function createFroxelFog(
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
   const compViewF32 = new Float32Array(new ArrayBuffer(32))
+  let lastBankBreakup = 0, lastHeightBase = 0
   let lastSeaFwdY = 0, lastSeaRightY = 0, lastSeaUpY = 0, lastEyeAboveSea = 0
 
   const sampler = device.createSampler({
@@ -1509,7 +1514,7 @@ export async function createFroxelFog(
   let updateDepth: GPUTextureView | undefined
   let edgeBind: GPUBindGroup
   let edgeDepth: GPUTextureView | undefined
-  const fullViewport = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM })
+  const fullViewport = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM })
   let edgeViewport: GPUBuffer | undefined
   let edgeFar: GPUTextureView | undefined
   const detectEdges = (encoder: GPUCommandEncoder, depth: GPUTextureView, farView: GPUTextureView, viewport = compViewUniforms) => {
@@ -2024,6 +2029,8 @@ export async function createFroxelFog(
       const bankBreakup = Math.max(0, Math.min(1, params.bankBreakup ?? 0))
       injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = 0; injectF32[115] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
+      lastBankBreakup = bankBreakup
+      lastHeightBase = heightBase
       if (bankBreakup > 0 && ey > heightBase) {
         lastSeaFwdY = view.forward[1]
         lastSeaRightY = view.right[1] * view.tanHalf * aspect
@@ -2098,18 +2105,35 @@ export async function createFroxelFog(
       const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const hasFar = params.farDepth ? 1 : 0
       const skyWeight = Math.max(0, Math.min(1, params.skyWeight ?? 1))
+      let seaFwdY = lastSeaFwdY
+      let seaRightY = lastSeaRightY
+      let seaUpY = lastSeaUpY
+      let eyeAboveSea = lastEyeAboveSea
+      if (params.view) {
+        const av = params.view
+        const aey = av.eye[1]
+        if (lastBankBreakup > 0 && aey > lastHeightBase) {
+          const aAspect = params.aspect ?? prevAspect
+          seaFwdY = av.forward[1]
+          seaRightY = av.right[1] * av.tanHalf * aAspect
+          seaUpY = av.up[1] * av.tanHalf
+          eyeAboveSea = aey - lastHeightBase
+        } else {
+          seaFwdY = 0; seaRightY = 0; seaUpY = 0; eyeAboveSea = 0
+        }
+      }
       if (
         vw !== compViewF32[0] || vh !== compViewF32[1] || hasFar !== compViewF32[2] || skyWeight !== compViewF32[3]
-        || lastSeaFwdY !== compViewF32[4] || lastSeaRightY !== compViewF32[5] || lastSeaUpY !== compViewF32[6] || lastEyeAboveSea !== compViewF32[7]
+        || seaFwdY !== compViewF32[4] || seaRightY !== compViewF32[5] || seaUpY !== compViewF32[6] || eyeAboveSea !== compViewF32[7]
       ) {
         compViewF32[0] = vw
         compViewF32[1] = vh
         compViewF32[2] = hasFar
         compViewF32[3] = skyWeight
-        compViewF32[4] = lastSeaFwdY
-        compViewF32[5] = lastSeaRightY
-        compViewF32[6] = lastSeaUpY
-        compViewF32[7] = lastEyeAboveSea
+        compViewF32[4] = seaFwdY
+        compViewF32[5] = seaRightY
+        compViewF32[6] = seaUpY
+        compViewF32[7] = eyeAboveSea
         device.queue.writeBuffer(compViewUniforms, 0, compViewF32)
       }
       const farView = params.farDepth ?? dummyFarDepthView

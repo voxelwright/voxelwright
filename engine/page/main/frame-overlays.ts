@@ -213,6 +213,8 @@ interface MutableFroxelApplyParams {
   farDepth: GPUTextureView | null
   viewportSize: readonly [number, number]
   skyWeight: number
+  view?: View
+  aspect?: number
 }
 
 const FOUR_PI = 12.5663706
@@ -615,6 +617,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     farDepth: null,
     viewportSize: ZERO_V3 as unknown as readonly [number, number],
     skyWeight: 0,
+    view: undefined,
+    aspect: 1,
   }
 
   const resultScratch: OverlayDrawResult = {
@@ -1555,6 +1559,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelApplyParamsScratch.farDepth = farModel.depth
           froxelApplyParamsScratch.viewportSize = to.size
           froxelApplyParamsScratch.skyWeight = fogSkyWeight
+          froxelApplyParamsScratch.view = v
+          froxelApplyParamsScratch.aspect = aspect
           froxelFog.apply(encoder, froxelApplyParamsScratch as FroxelFogApplyParams)
         }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
