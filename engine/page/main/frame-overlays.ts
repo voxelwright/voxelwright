@@ -225,6 +225,7 @@ interface MutableHeroInstance {
   heatGain: HeroInstance['heatGain']
   partMask: HeroInstance['partMask']
   opaqueGlass: HeroInstance['opaqueGlass']
+  coarse: HeroInstance['coarse']
   cabin: HeroInstance['cabin']
   wrecked: HeroInstance['wrecked']
   strobes: HeroInstance['strobes']
@@ -397,6 +398,7 @@ function copyHeroInstanceOpaque(dst: MutableHeroInstance, src: HeroInstance): He
   dst.heatGain = src.heatGain
   dst.partMask = src.partMask
   dst.opaqueGlass = true
+  dst.coarse = src.coarse
   dst.cabin = src.cabin
   dst.wrecked = src.wrecked
   dst.strobes = src.strobes
@@ -781,6 +783,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         heatGain: src.heatGain,
         partMask: src.partMask,
         opaqueGlass: true,
+        coarse: src.coarse,
         cabin: src.cabin,
         wrecked: src.wrecked,
         strobes: src.strobes,

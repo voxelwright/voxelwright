@@ -331,9 +331,24 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
   assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 100 }).skin.id, 'full')
   // The coarse skin has no cabin behind its panes, so it draws them as opaque smoked glass (no see-through pop).
   assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 275 }).opaqueGlass, true, 'coarse skin: opaque glass')
-  assert.ok(!heroInstance(piece, [0, 0, 0], { cameraDistCells: 245 }).opaqueGlass, 'full skin: real glass')
-  assert.ok(!heroInstance(piece, [0, 0, 0]).opaqueGlass, 'no options: real glass')
+  assert.ok(!heroInstance(piece, [0, 0, 0], { cameraDistCells: 245 }).opaqueGlass, 'full skin with cockpit sub: real glass')
+  assert.ok(!heroInstance(piece, [0, 0, 0]).opaqueGlass, 'no options with cockpit sub: real glass')
   assert.equal(heroInstance(piece, [0, 0, 0], { cameraDistCells: 10, forceLod: 1 }).opaqueGlass, true, 'forced coarse skin: opaque glass')
+  // #1137: a closed intact hero with NO cockpit sub-mesh draws opaque smoked glass instead of a see-through void onto the road,
+  // while keeping `coarse: false` so two-tone livery still uses exact per-part masks; open/damaged states stay see-through.
+  const noCabin = { ...piece, hero: { ...piece.hero, subs: undefined, livery: { variant: 'patrol', equipmentParts: 0 }, liveryOn: true } }
+  const noCabinNear = heroInstance(noCabin, [0, 0, 0], { cameraDistCells: 100 })
+  assert.equal(noCabinNear.opaqueGlass, true, 'closed empty-cabin hero: opaque glass')
+  assert.equal(noCabinNear.coarse, false, 'full skin empty-cabin hero keeps coarse=false so livery uses per-part masks')
+  const noCabinFar = heroInstance(noCabin, [0, 0, 0], { cameraDistCells: 275 })
+  assert.equal(noCabinFar.opaqueGlass, true, 'coarse skin empty-cabin hero: opaque glass')
+  assert.equal(noCabinFar.coarse, true, 'coarse skin sets coarse=true for livery door box fallback')
+  assert.equal(heroInstance(noCabin, [0, 0, 0], { cameraDistCells: 100, insideCabin: true }).opaqueGlass, false, 'inside empty-cabin hero: see-through glass')
+  assert.equal(heroInstance({ ...noCabin, hero: { ...noCabin.hero, hulk: true } }, [0, 0, 0], { cameraDistCells: 100 }).opaqueGlass, false, 'wrecked empty-cabin hero: see-through glass')
+  assert.equal(heroInstance({ ...noCabin, charred: 0.4 }, [0, 0, 0], { cameraDistCells: 100 }).opaqueGlass, false, 'charred empty-cabin hero: see-through glass')
+  assert.equal(heroInstance({ ...noCabin, hero: { ...noCabin.hero, ejected: true } }, [0, 0, 0], { cameraDistCells: 100 }).opaqueGlass, false, 'ejected empty-cabin hero: see-through glass')
+  assert.equal(heroInstance({ ...noCabin, hero: { ...noCabin.hero, planes: [[1, 0, 0, -5]] } }, [0, 0, 0], { cameraDistCells: 100 }).opaqueGlass, false, 'cleaved empty-cabin hero: see-through glass')
+  assert.equal(heroInstance({ ...noCabin, hero: { ...noCabin.hero, partMask: (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.DOOR_FL)) >>> 0 } }, [0, 0, 0], { cameraDistCells: 100 }).opaqueGlass, false, 'door-off empty-cabin hero: see-through glass')
   // A burned hulk or a charred car is a wreck: its patrol strobes go dark with its running lamps.
   assert.equal(heroInstance(piece, [0, 0, 0]).wrecked, false, 'an intact car is no wreck')
   assert.equal(heroInstance({ ...piece, hero: { ...piece.hero, hulk: true } }, [0, 0, 0]).wrecked, true, 'a hulk is a wreck')

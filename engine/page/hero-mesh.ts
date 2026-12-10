@@ -15,7 +15,7 @@ import type { DynamicShadows } from './dynamic-shadows.ts'
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashCpuCounts, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, sampleCrashGrid, showCrashGrid, type CrashGridShown } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
-export const HERO_INSTANCE_BYTES = 1216
+export const HERO_INSTANCE_BYTES = 1248
 export const HERO_SHADOW_BYTES = 832
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
@@ -359,6 +359,94 @@ function crashRigOf(mesh: MeshData): Float32Array<ArrayBuffer> | null {
 }
 /** How many meshes' crash rigs have been found (for checks: they are found as a mesh is prepared, never in a frame). */
 export function heroCrashRigsFound(): number { return crashRigsFound }
+
+export interface HeroWindscreenFrit {
+  readonly yFoot: number
+  readonly yHeader: number
+  readonly halfWFoot: number
+  readonly halfWHeader: number
+  readonly alongMin: number
+  readonly alongMax: number
+  readonly rake: number
+}
+
+/**
+ * Measure a hero mesh's own windscreen perimeter (in rest cells) from its forward-facing GLASS vertices so the
+ * ceramic frit shader frames each car's actual windscreen instead of hardcoding one car's box (#1137).
+ * Returns null for sub-meshes, panes without a windscreen, or tiny synthetic test meshes (< 32 windscreen vertices).
+ */
+export function heroWindscreenFrit(
+  mesh: Pick<MeshData, 'vertices'>,
+  size: V3,
+  frontZ = false,
+  frontNegative = false,
+): HeroWindscreenFrit | null {
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const count = mesh.vertices.byteLength / VERTEX_BYTES
+  const alongAxis = frontZ ? 2 : 0
+  const acrossAxis = frontZ ? 0 : 2
+  const alongSize = Math.max(1, size[alongAxis])
+  const acrossSize = Math.max(1, size[acrossAxis])
+  const midAcross = acrossSize * 0.5
+  const frontSign = frontNegative ? -1 : 1
+  const all: { along: number; y: number; lat: number }[] = []
+  const center: { along: number; y: number }[] = []
+  for (let i = 0; i < count; i++) {
+    const o = i * VERTEX_BYTES
+    if (v.getUint8(o + 16) !== HERO_LAYER_ID.GLASS) continue
+    const n = readNormal(v, o)
+    const forwardN = n[alongAxis] * frontSign
+    if (forwardN <= 0.12 || n[1] <= 0.35 || Math.abs(n[acrossAxis]) >= 0.45) continue
+    const p: V3 = [readHalf(v.getUint16(o, true)), readHalf(v.getUint16(o + 2, true)), readHalf(v.getUint16(o + 4, true))]
+    const along = frontNegative ? alongSize - p[alongAxis] : p[alongAxis]
+    if (1 - along / alongSize >= 0.58) continue
+    const lat = Math.abs(p[acrossAxis] - midAcross)
+    all.push({ along, y: p[1], lat })
+    if (lat < acrossSize * 0.15) center.push({ along, y: p[1] })
+  }
+  if (center.length < 16 || all.length < 32) return null
+  const ys = center.map(p => p.y).sort((a, b) => a - b)
+  const xs = center.map(p => p.along).sort((a, b) => a - b)
+  const yFoot = ys[Math.floor(ys.length * 0.01)]
+  const yHeader = ys[Math.floor(ys.length * 0.99)]
+  if (yHeader - yFoot < 4) return null
+  const centerAlongMin = xs[Math.floor(xs.length * 0.01)]
+  const alongMax = xs[Math.floor(xs.length * 0.99)]
+  const lowBand: number[] = []
+  const highBand: number[] = []
+  const yLowCut = yFoot + (yHeader - yFoot) * 0.33
+  const yHighCut = yFoot + (yHeader - yFoot) * 0.67
+  for (let i = 0; i < all.length; i++) {
+    const p = all[i]
+    if (p.along < centerAlongMin - 3 || p.along > alongMax + 3 || p.y < yFoot - 2 || p.y > yHeader + 2) continue
+    if (p.y <= yLowCut) lowBand.push(p.lat)
+    if (p.y >= yHighCut) highBand.push(p.lat)
+  }
+  if (!lowBand.length || !highBand.length) return null
+  lowBand.sort((a, b) => a - b)
+  highBand.sort((a, b) => a - b)
+  const halfWFoot = lowBand[Math.floor(lowBand.length * 0.98)]
+  const halfWHeader = highBand[Math.floor(highBand.length * 0.98)]
+  // Include gently bowed upper windscreen corners (up to 5 cells behind the centreline header) without pulling in side glass.
+  let alongMin = centerAlongMin
+  for (let i = 0; i < all.length; i++) {
+    const p = all[i]
+    if (p.y >= yHighCut && p.y <= yHeader + 2 && p.lat <= halfWHeader + 1 && p.along >= centerAlongMin - 5 && p.along < alongMin) {
+      alongMin = p.along
+    }
+  }
+  const rake = Math.hypot(alongMax - centerAlongMin, yHeader - yFoot) / (yHeader - yFoot)
+  return { yFoot, yHeader, halfWFoot, halfWHeader, alongMin, alongMax, rake }
+}
+const windscreenFrits = new WeakMap<MeshData, (HeroWindscreenFrit | null | undefined)[]>()
+function windscreenFritOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean): HeroWindscreenFrit | null {
+  const key = (frontZ ? 2 : 0) | (frontNegative ? 1 : 0)
+  let table = windscreenFrits.get(mesh)
+  if (!table) { table = [undefined, undefined, undefined, undefined]; windscreenFrits.set(mesh, table) }
+  let frit = table[key]
+  if (frit === undefined) { frit = heroWindscreenFrit(mesh, size, frontZ, frontNegative); table[key] = frit }
+  return frit
+}
 /**
  * How each car's live occupancy texture was written (#958): `whole` (made and packed whole, or with no box), `box` (a
  * revision's box only) and `ahead` (a slab filled ahead by `warmLive`).
@@ -1208,10 +1296,11 @@ async function prepareAssetPaced(
     }
     return { mesh, draws, rects, backing, solidMask }
   })
-  // The crash rig is found here, a slice of its own, not in the first crash's frame (#958: 3.8 ms there, cold).
+  // The crash rig and windscreen frit bounds are found here, a slice of their own, not in the first frame (#958, #1137).
   await scheduleHeroSlice(() => {
     checkLive()
     crashRigOf(step1.mesh)
+    windscreenFritOf(step1.mesh, restSize, false, false)
   })
   const occluded = await scheduleHeroSlice(() => {
     checkLive()
@@ -1483,6 +1572,8 @@ const OPAQUE_GLASS = 1 << 7
 const WRECKED = 1 << 16
 /** Instance mode bit: patrol roof lightbar and bolt-on strobes are switched off (e.g. parked patrol car). */
 const STROBES_OFF = 1 << 17
+/** Instance mode bit: the drawn mesh is a coarse far skin (`HeroInstance.coarse`), which has one part and uses the livery door box. */
+const COARSE_SKIN = 1 << 18
 
 const hexU32 = (v: number) => `0x${(v >>> 0).toString(16).padStart(8, '0')}u`
 
@@ -1860,6 +1951,8 @@ struct Instance {
   liveDirtyLo: vec4f, liveDirtyHi: vec4f,
   // #1141: HMS1 rest-grid dimensions (xyz, w = 1/y), live occupancy origin (xyz, w = coarse flag), and scale (xyz = occ/rest, w = rest/occ).
   restSize: vec4f, occOrigin: vec4f, occScale: vec4f,
+  // #1137: per-mesh measured windscreen frit perimeter: (yFoot, yHeader, halfWFoot, halfWHeader) and (alongMin, alongMax, rake, 0).
+  windscreen0: vec4f, windscreen1: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -2294,7 +2387,7 @@ fn liveryBox(packed: u32, p: vec2f) -> bool {
  */
 fn liverySecondary(in: SurfaceVertex, mode: u32) -> bool {
   let part = in.tags.w;
-  let coarse = (mode & ${OPAQUE_GLASS}u) != 0u;
+  let coarse = (mode & ${COARSE_SKIN}u) != 0u;
   if (!coarse && part < 16u && ((obj.parts.y >> part) & 1u) != 0u) { return true; }
   if (coarse && abs(in.restNormal.z) > .45 && liveryBox(obj.parts.w, in.rest.xy)) { return true; }
   return in.restNormal.y > .55 && liveryBox(obj.parts.z, in.rest.xy);
@@ -2587,19 +2680,28 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let forwardN = select(axialN,-axialN,(mode & 8u) != 0u);
         m.dielectric = mix(.048,.072,smoothstep(.28,.5,forwardN));
         m.dispersion = mix(vec3f(1),m.dispersion,knobs.glass0.x);
-        // OEM ceramic frit: an opaque gloss-black band round the windscreen (about 10 cm along the glass at the cowl,
-        // 8 cm at the header, 6 cm down each A-pillar) fading out over a dot-matrix's worth inward, so the bonded edge
-        // never shows. Fractions of the Richter's rest box, measured from its baked pane: foot at .614 of the height,
-        // header .874, half-width .331 of the width up to .70 of the height and narrowing .36 cells per cell above,
-        // and 1.9 cells along the raked glass per cell of height. A pane outline from the bake would generalise it.
-        if (forwardN > .3 && towardRear < .45) {
+        // OEM ceramic frit: an opaque gloss-black band round each car's own measured windscreen perimeter
+        // (~10 cm along the glass at the cowl, 8 cm at the header, 6 cm down each A-pillar) fading smoothly
+        // inward over a dot-matrix band, with no hard normal threshold that can clip raked roofs (#1137).
+        if (obj.windscreen1.z > 0.0) {
           let wide = obj.state.w > .5;
-          let lateral = abs(select(in.rest.z - size.z*.5, in.rest.x - size.x*.5, wide));
-          let halfW = .331*select(size.z,size.x,wide) - max(0.0, in.rest.y - .70*size.y)*.36;
-          let edge = min(min((in.rest.y - .614*size.y)*1.9/4.0, (.874*size.y - in.rest.y)*1.9/3.2), (halfW - lateral)/2.4);
-          let frit = 1.0 - smoothstep(1.0, 1.6, edge);
-          m.dispersion = mix(m.dispersion, vec3f(.012), frit);
-          m.albedo = mix(m.albedo, vec3f(.012), frit);
+          let alongAxis = select(in.rest.x, in.rest.z, wide);
+          let along = select(alongAxis, select(size.x, size.z, wide) - alongAxis, (mode & 8u) != 0u);
+          let sideN = abs(select(in.restNormal.z, in.restNormal.x, wide));
+          let wsMask = smoothstep(.04, .14, forwardN) * smoothstep(.55, .35, sideN)
+            * smoothstep(obj.windscreen1.x - 2.0, obj.windscreen1.x + 1.0, along);
+          if (wsMask > 0.0) {
+            let lateral = abs(select(in.rest.z - size.z*.5, in.rest.x - size.x*.5, wide));
+            let yFoot = obj.windscreen0.x;
+            let yHeader = obj.windscreen0.y;
+            let tY = clamp((in.rest.y - yFoot) / max(yHeader - yFoot, 1.0), 0.0, 1.0);
+            let halfW = mix(obj.windscreen0.z, obj.windscreen0.w, tY);
+            let rake = obj.windscreen1.z;
+            let edge = min(min((in.rest.y - yFoot) * rake / 4.0, (yHeader - in.rest.y) * rake / 3.2), (halfW - lateral) / 2.4);
+            let frit = (1.0 - smoothstep(1.0, 1.6, edge)) * wsMask;
+            m.dispersion = mix(m.dispersion, vec3f(.012), frit);
+            m.albedo = mix(m.albedo, vec3f(.012), frit);
+          }
         }
       }
       if (obj.state.y > 0.0) {
@@ -4168,8 +4270,10 @@ export interface HeroInstance {
   readonly heatGain?: number
   /** Bit `p` shows triangles whose vertex byte 19 is part `p`. Defaults to every part. */
   readonly partMask?: number
-  /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (a coarse skin with no cabin). */
+  /** Draw GLASS in the opaque pass as dark smoked glass, never in `recordGlass` (coarse far skin, capped glass, or empty cabin). */
   readonly opaqueGlass?: boolean
+  /** Coarse far skin (`hero.lod1`), which merges exterior parts and uses the livery door box instead of per-part masks. */
+  readonly coarse?: boolean
   /** A cabin sub-mesh (`visibility: 'cabin'`), seen only through its parent's see-through glass (#1214). */
   readonly cabin?: boolean
   /** A burned hulk or charred car: its bolt-on strobes are dark, as its running lamps are. */
@@ -5401,6 +5505,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
             | (asset.mesh.hasAlbedoAtlas ? HAS_ALBEDO_ATLAS : 0)
             | (instance.opaqueGlass ? OPAQUE_GLASS : 0)
+            | (instance.coarse ? COARSE_SKIN : 0)
             | (instance.wrecked ? WRECKED : 0)
             | (instance.strobes === false ? STROBES_OFF : 0)
           const lsz = live?.size ?? empty
@@ -5435,6 +5540,14 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           words[base+298] = live ? live.origin[2] : 0
           words[base+299] = occScaleVal < 0.99 ? 1 : 0
           words[base+300] = occScaleVal; words[base+301] = occScaleVal; words[base+302] = occScaleVal; words[base+303] = asset.gridPer || 1
+          const ws = windscreenFritOf(asset.mesh, asset.size, Boolean(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2)), Boolean(instance.frontNegative))
+          if (ws) {
+            words[base+304] = ws.yFoot; words[base+305] = ws.yHeader; words[base+306] = ws.halfWFoot; words[base+307] = ws.halfWHeader
+            words[base+308] = ws.alongMin; words[base+309] = ws.alongMax; words[base+310] = ws.rake; words[base+311] = 0
+          } else {
+            words[base+304] = 0; words[base+305] = 0; words[base+306] = 0; words[base+307] = 0
+            words[base+308] = 0; words[base+309] = 0; words[base+310] = 0; words[base+311] = 0
+          }
           poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 

@@ -142,6 +142,39 @@ const lod1Mesh = (() => {
 })()
 const badPartMesh = Uint8Array.from(partMesh)
 badPartMesh[32 + 16 + 19] = 32
+// #1137 regression fixture: a Marconi-Polygon-style high shallow-raked windscreen (y 48.5..70.1 of 76 = 0.64..0.92,
+// forwardN = 0.33 > old 0.30 cliff) so the GPU shader must keep the upper interior clear above 0.874*H while applying
+// ceramic frit only along the car's own measured header/cowl/pillar perimeter.
+const polygonWsMesh = (() => {
+  const v = [], t = [], idx = []
+  const y0 = 48.5, y1 = 70.1, xFoot = 196.5, xHead = 130.5, hwFoot = 33.8, hwHead = 29.7
+  const nx = 0.33, ny = Math.sqrt(1 - nx * nx)
+  const [nySteps, nzSteps] = [10, 12]
+  for (let iy = 0; iy < nySteps; iy++) {
+    for (let iz = 0; iz < nzSteps; iz++) {
+      const base = v.length / 8
+      const pt = (u, w) => [xFoot + (xHead - xFoot) * w, y0 + (y1 - y0) * w, 48 + (u * 2 - 1) * (hwFoot + (hwHead - hwFoot) * w)]
+      const corners = [pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+        pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)]
+      for (let i = 0; i < 4; i++) {
+        v.push(...corners[i], nx, ny, 0, (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+        t.push(1, 0, 0, 11)
+      }
+      idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+    }
+  }
+  // Side glass pane (+Z side, normal mostly +Z) that must stay clear with zero windscreen frit on the GPU.
+  const sBase = v.length / 8
+  for (const [i, p] of [[135, 50, 84], [185, 50, 84], [185, 66, 80], [135, 66, 80]].entries()) {
+    v.push(...p, 0.02, 0.24, 0.97, (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+    t.push(1, 0, 0, 11)
+  }
+  idx.push(sBase, sBase + 1, sBase + 2, sBase, sBase + 2, sBase + 3)
+  return packHeroMesh({
+    vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, idx.length, 1, 0), indices: Uint16Array.from(idx), atlas,
+  })
+})()
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
 const realPath = process.argv.find(arg => arg.startsWith('--asset='))?.slice('--asset='.length)
 const realRecord = realPath ? JSON.parse(await readFile(realPath,'utf8')) : null
@@ -167,9 +200,10 @@ try {
   await page.route('**/hero-sub.hms',route => route.fulfill({ body: Buffer.from(subMesh) }))
   await page.route('**/hero-albedo.hms',route => route.fulfill({ body: Buffer.from(albedoMesh) }))
   await page.route('**/hero-lod1.hms',route => route.fulfill({ body: Buffer.from(lod1Mesh) }))
+  await page.route('**/hero-polygon-ws.hms',route => route.fulfill({ body: Buffer.from(polygonWsMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, albedoSrgb, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, polygonWsDesc, albedoSrgb, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
@@ -724,6 +758,56 @@ try {
         && smokedPane.probe[0].transmission.rgb.every(v=>v===0)
         && !guardThrows({}) && !guardThrows({ opaqueGlass:true }),
       paneEvidence)
+    // #1137 GPU regression: a high shallow-raked windscreen (Marconi Polygon: y up to 0.92*H, forwardN 0.33) must stay
+    // clear and transmissive in its upper interior above Richter's old 0.874*H cutoff while placing frit on its own header.
+    {
+      const { camera, viewProjection } = await import('/probe/gpu.ts')
+      const polySize = [228, 76, 96]
+      const polyCoarse = [57, 19, 24]
+      const polyKinds = new Uint16Array(polyCoarse[0] * polyCoarse[1] * polyCoarse[2]).fill(11)
+      const polySkin = await gpu.loadSkin('polygon-ws', 1, {
+        descriptor: polygonWsDesc,
+        baseline: { size: polyCoarse, kinds: polyKinds, restSize: polySize, per: 4 },
+      })
+      const eye = [225, 108, 120]
+      const cam = camera(eye, [158, 60, 56], 50)
+      const polyVP = viewProjection(cam, 128 / 96, 1, 500)
+      const projPx = ([x, y, z]) => {
+        const cx = polyVP[0]*x + polyVP[4]*y + polyVP[8]*z + polyVP[12]
+        const cy = polyVP[1]*x + polyVP[5]*y + polyVP[9]*z + polyVP[13]
+        const cw = polyVP[3]*x + polyVP[7]*y + polyVP[11]*z + polyVP[15]
+        return [Math.round((cx / cw * 0.5 + 0.5) * 128), Math.round((0.5 - cy / cw * 0.5) * 96)]
+      }
+      const polyView = { eye, vp: polyVP, mirrored: false }
+      const make = (label, format, usage) => device.createTexture({ label, size: [128, 96], format, usage })
+      const colTex = make('ws-col', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
+      const depTex = make('ws-dep', 'depth24plus', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
+      const scratchTex = make('ws-scratch', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
+      const depView = depTex.createView()
+      const pts = [projPx([141, 66.7, 48]), projPx([131.2, 69.9, 48]), projPx([160, 58, 82])]
+      const fr = gpu.prepare({ ...baseView, ...polyView }, { width: 128, height: 96, format: 'rgba16float' },
+        { ndcJitter: [0, 0], prevVP: polyVP, writeVelocity: false, main: true }, [pose(polySkin)], 'beauty')
+      const enc = device.createCommandEncoder()
+      let p = enc.beginRenderPass({ colorAttachments: [{ view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: bg }],
+        depthStencilAttachment: { view: depView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+      fr.recordOpaque(p); fr.recordGlass(p); p.end()
+      const sc = query.prepare(pts, [128, 96])
+      p = enc.beginRenderPass({ colorAttachments: [{ view: scratchTex.createView(), loadOp: 'clear', storeOp: 'store' }] })
+      fr.recordProbe(p, query, depView, sc); p.end()
+      query.copyForReadback(enc)
+      device.queue.submit([enc.finish()])
+      fr.submitted()
+      const [upperInterior, headerEdge, sidePane] = await query.readback(pts.length, [])
+      for (const t of [colTex, depTex, scratchTex]) t.destroy()
+      polySkin.release()
+      expect('high shallow-raked windscreen (y > 0.874*H, forwardN 0.33) stays clear inside, puts frit on its header, and leaves side glass clear (#1137)',
+        upperInterior.source === 'hero-glass' && upperInterior.transmission.rgb[0] > 0.45 && upperInterior.albedo[0] < 0.002
+          && headerEdge.source === 'hero-glass' && headerEdge.transmission.rgb[0] < 0.05 && headerEdge.albedo[0] > 0.008
+          && sidePane.source === 'hero-glass' && sidePane.transmission.rgb[0] > 0.45 && sidePane.albedo[0] < 0.002,
+        { pts, upperInterior: { source: upperInterior.source, albedo: upperInterior.albedo, trans: upperInterior.transmission },
+          headerEdge: { source: headerEdge.source, albedo: headerEdge.albedo, trans: headerEdge.transmission },
+          sidePane: { source: sidePane.source, albedo: sidePane.albedo, trans: sidePane.transmission } })
+    }
     // A second deposit goes into the field's one texture, and only its rows (#942): the new place chars, the first stays charred.
     repaired.heat.deposit([21.5,6.5,3.5],2,4)
     r = await draw([pose(repaired)],[door,beside])
@@ -983,7 +1067,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), polygonWsDesc: descriptor(polygonWsMesh,'/hero-polygon-ws.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)
