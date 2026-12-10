@@ -31,8 +31,8 @@ try {
       const s = bits & 0x8000 ? -1 : 1, e = (bits >>> 10) & 31, f = bits & 1023
       return e === 0 ? s * 2 ** -14 * (f / 1024) : s * 2 ** (e - 15) * (1 + f / 1024)
     }
-    let errors = 0
-    device.onuncapturederror = () => { errors++ }
+    let errors = 0, firstError = ''
+    device.onuncapturederror = (e) => { if (!errors++) firstError = e.error?.message ?? String(e) }
     try {
       const gpu = createNormalOctGpu(device)
       // Odd sizes, so a mip's last texel takes three parents; bumps up to about 50 degrees off the surface.
@@ -72,14 +72,18 @@ try {
         }
         return { w, h, uv: out }
       }
-      const worstAngle = (a, b) => {
-        let worst = 0
-        for (let i = 0; i < a.uv.length; i += 2) worst = Math.max(worst, angle(octDecode(a.uv[i], a.uv[i + 1]), octDecode(b.uv[i], b.uv[i + 1])))
-        return worst
+      /** A GPU level against the CPU's: the largest (u, v) difference after the CPU's values are rounded to half floats as the texture holds them, and the angle. */
+      const against = (gpuLevel, cpuLevel) => {
+        let uv = 0, deg = 0
+        for (let i = 0; i < gpuLevel.uv.length; i += 2) {
+          uv = Math.max(uv, Math.abs(gpuLevel.uv[i] - Math.f16round(cpuLevel.uv[i])), Math.abs(gpuLevel.uv[i + 1] - Math.f16round(cpuLevel.uv[i + 1])))
+          deg = Math.max(deg, angle(octDecode(gpuLevel.uv[i], gpuLevel.uv[i + 1]), octDecode(cpuLevel.uv[i], cpuLevel.uv[i + 1])))
+        }
+        return { uv, deg }
       }
 
       // 1. The section, in bands of 300 texels (four rows): mip 0 exact to a half float, the chain against the CPU's.
-      const texOct = gpu.texture('t-oct', W, H)
+      const texOct = gpu.texture('t-oct', W, H, GPUTextureUsage.COPY_SRC)
       const up = await gpu.begin(texOct, { kind: 'oct', bytes, width: W, height: H })
       let steps = 0
       while (up.step(300)) steps++
@@ -95,7 +99,7 @@ try {
       let prev = mip0
       for (let level = 1; level < texOct.mipLevelCount; level++) {
         const gpuLevel = await readMip(texOct, level)
-        mips.push({ level, w: gpuLevel.w, h: gpuLevel.h, worst: worstAngle(gpuLevel, cpuMip(prev)) })
+        mips.push({ level, w: gpuLevel.w, h: gpuLevel.h, ...against(gpuLevel, cpuMip(prev)) })
         prev = gpuLevel
       }
 
@@ -105,16 +109,17 @@ try {
       for (let t = 0; t < W * H; t++) { for (let k = 0; k < 3; k++) img.data[t * 4 + k] = Math.round((normals[t * 3 + k] * 0.5 + 0.5) * 255); img.data[t * 4 + 3] = 255 }
       ctx.putImageData(img, 0, 0)
       const pngBytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer())
-      const texPng = gpu.texture('t-png', W, H)
+      const texPng = gpu.texture('t-png', W, H, GPUTextureUsage.COPY_SRC)
       const upPng = await gpu.begin(texPng, { kind: 'png', bytes: pngBytes })
       while (upPng.step(1000));
       const png0 = await readMip(texPng, 0)
-      let pngOff = 0
+      const pngRef = { uv: new Float32Array(W * H * 2) }
       for (let t = 0; t < W * H; t++) {
-        const rgb = [0, 1, 2].map((k) => img.data[t * 4 + k] / 255 * 2 - 1)
-        pngOff = Math.max(pngOff, angle(octDecode(png0.uv[t * 2], png0.uv[t * 2 + 1]), rgb))
+        const e = octEncode(...[0, 1, 2].map((k) => img.data[t * 4 + k] / 255 * 2 - 1))
+        pngRef.uv[t * 2] = e[0]; pngRef.uv[t * 2 + 1] = e[1]
       }
-      const pngMip1 = worstAngle(await readMip(texPng, 1), cpuMip(png0))
+      const pngOff = against(png0, pngRef)
+      const pngMip1 = against(await readMip(texPng, 1), cpuMip(png0))
 
       // 3. Drawn: the lit shader's decode of the built texture, sampled (linear, mipmapped) at texel centres.
       const module = device.createShaderModule({ code: `${NORMAL_OCT_WGSL}
@@ -147,23 +152,27 @@ try {
         drawnOff = Math.max(drawnOff, angle([drawn[o], drawn[o + 1], drawn[o + 2]], octDecode(mip0.uv[t * 2], mip0.uv[t * 2 + 1])))
       }
       // The flat 1 x 1 texel (parts without a map) decodes to (0, 0, 1).
-      const flat = await readMip(gpu.flat('t-flat'), 0)
+      const flat = await readMip(gpu.flat('t-flat', GPUTextureUsage.COPY_SRC), 0)
       drawnFlat = octDecode(flat.uv[0], flat.uv[1])
       rb.destroy(); target.destroy(); texOct.destroy(); texPng.destroy()
       await device.queue.onSubmittedWorkDone()
-      return { steps, mip0Off, fieldOff, mips, pngOff, pngMip1, drawnOff, drawnFlat, errors }
+      return { steps, mip0Off, fieldOff, mips, pngOff, pngMip1, drawnOff, drawnFlat, errors, firstError }
     } finally {
       device.destroy()
     }
   })
 
-  check(r.errors === 0, `no WebGPU validation errors (${r.errors})`)
+  check(r.errors === 0, `no WebGPU validation errors (${r.errors}${r.errors ? `: ${r.firstError}` : ''})`)
   check(r.steps === 12, `the section went up in bands (${r.steps} steps for 45 rows of 4)`)
   check(r.mip0Off <= 2 ** -11, `mip 0 holds the stored values as half floats (off by ${r.mip0Off.toExponential(2)})`)
-  check(r.fieldOff < 0.06, `mip 0 decodes to the source field within 0.06 degrees (${r.fieldOff.toFixed(4)})`)
-  for (const m of r.mips) check(m.worst < 0.05, `mip ${m.level} (${m.w}x${m.h}) is its parents' unit vectors averaged (worst ${m.worst.toFixed(4)} degrees)`)
-  check(r.pngOff < 0.06, `a legacy 8-bit RGB PNG converts to the same encoding (worst ${r.pngOff.toFixed(4)} degrees off rgb * 2 - 1)`)
-  check(r.pngMip1 < 0.05, `its mip 1 too (worst ${r.pngMip1.toFixed(4)} degrees)`)
+  // 12 bits plus the half float's own rounding: about 0.04 + 0.04 degrees where the field tilts 50 degrees (|u| near 0.5),
+  // far less on gentle paint (test/husk-pack.mjs: 0.026 degrees on an 8-degree gradient).
+  check(r.fieldOff < 0.1, `mip 0 decodes to the source field within 0.1 degrees at up to 50 degrees of tilt (${r.fieldOff.toFixed(4)})`)
+  // One half-float step at |u| in [0.5, 1) is 2^-11: the GPU's f32 arithmetic may round the other way from the CPU's f64.
+  const STEP = 2 ** -11
+  for (const m of r.mips) check(m.uv <= STEP, `mip ${m.level} (${m.w}x${m.h}) is its parents' unit vectors averaged, renormalised and re-encoded (within ${(m.uv / STEP).toFixed(2)} of a half-float step, ${m.deg.toFixed(4)} degrees)`)
+  check(r.pngOff.uv <= STEP, `a legacy 8-bit RGB PNG converts to the same encoding: rgb * 2 - 1, normalised, octahedral (within ${(r.pngOff.uv / STEP).toFixed(2)} of a step, ${r.pngOff.deg.toFixed(4)} degrees)`)
+  check(r.pngMip1.uv <= STEP, `its mip 1 too (within ${(r.pngMip1.uv / STEP).toFixed(2)} of a step)`)
   check(r.drawnOff < 0.01, `drawn through nrmOctDecode, the texture gives the CPU's decode (worst ${r.drawnOff.toFixed(5)} degrees)`)
   check(Math.abs(r.drawnFlat[0]) < 1e-7 && Math.abs(r.drawnFlat[1]) < 1e-7 && Math.abs(r.drawnFlat[2] - 1) < 1e-7, `the flat texel decodes to (0, 0, 1) (${r.drawnFlat.map((v) => v.toFixed(6))})`)
 } catch (error) {
