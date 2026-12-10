@@ -46,6 +46,8 @@ export interface PoliceInit {
   onOfficerShot?(shot: OfficerShotEvent): void
   /** Police radio dispatch cue. */
   onRadioChatter?(at: readonly [number, number, number]): void
+  /** Returns true while an officer seed is ragdolled/incapacitated (#1178). */
+  isOfficerIncapacitated?(seed: number): boolean
   /** Continuous spatialized siren update (null silences). */
   onSiren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
   /** Release the player when the Busted hold finishes. */
@@ -226,6 +228,7 @@ export const policeFeature: PoliceFeature = {
       },
       setCruiserSiren: (id, on) => { init.street()?.setSiren(id, on) },
       removeCruiser: (id) => { init.street()?.remove(id) },
+      isOfficerIncapacitated: (seed) => init.isOfficerIncapacitated?.(seed) ?? false,
     }, init.body)
     if (init.mount) hud = createPoliceHud(init.mount)
   },

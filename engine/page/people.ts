@@ -1273,8 +1273,9 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       // Which way the thing is from this shoulder, in the chest's own frame: to the right, up, ahead. With nothing to aim at, straight ahead.
       let rightward = -side * 0.12, up = 0, ahead = 1
       if (aim) { const dx = aim[0] - ARM[9], dy = aim[1] - ARM[10], dz = aim[2] - ARM[11]; rightward = dx * CHEST[0] + dy * CHEST[1] + dz * CHEST[2]; up = dx * CHEST[3] + dy * CHEST[4] + dz * CHEST[5]; ahead = -(dx * CHEST[6] + dy * CHEST[7] + dz * CHEST[8]) }
-      round = Math.max(-1.5, Math.min(1.5, Math.atan2(rightward, Math.max(ahead, 0.01)))) * aims
-      lift += (Math.PI / 2 + Math.atan2(up, Math.hypot(rightward, ahead)) - lift) * aims
+      const safeAhead = Math.max(ahead, 0.35)
+      round = Math.max(-1.5, Math.min(1.5, Math.atan2(rightward, safeAhead))) * aims
+      lift += (Math.PI / 2 + Math.atan2(up, Math.hypot(rightward, Math.max(0, ahead))) - lift) * aims
       bend += (0.05 - bend) * aims; out *= 1 - aims
     }
     turn(ARM, round)
@@ -1366,6 +1367,80 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
     }
   }
   return n
+}
+
+/**
+ * Stabilizes an animated character's right-hand weapon attachment frame (`p.handR`) so firearms stay
+ * aligned toward `p.move?.aim` (or `p.yaw` forward) during strafing, clip crossfades, and `±π` yaw wraps
+ * without spinning or flipping backwards, while keeping valid recoil kick within a tight forward cone.
+ */
+export function stabilizeWeaponHandFrame(p: Person, h: Float64Array): boolean {
+  if (p.inCar || p.ragdollPose || (p.down ?? 0) > 0.25) return false
+  if (h.length < 12) return false
+  const rLenSq = h[0] * h[0] + h[1] * h[1] + h[2] * h[2]
+  if (!(rLenSq > 0.25)) return false
+  const tool = p.weaponAnim?.tool ?? null
+  if (weaponAnimFamilyOf(tool) === 'other') return false
+  const tr = p.weaponAnim?.transition
+  if (tr && tr.t < tr.duration) {
+    const frac = tr.t / Math.max(0.05, tr.duration)
+    if (tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') return false
+    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw' || tr.kind === 'pistolToRifle' || tr.kind === 'rifleToPistol') && frac < 0.65) {
+      return false
+    }
+  }
+
+  const yawFx = Math.sin(p.yaw), yawFz = -Math.cos(p.yaw)
+  const yawRx = Math.cos(p.yaw), yawRz = Math.sin(p.yaw)
+  let wx = yawFx, wy = 0, wz = yawFz
+  if (p.move?.aim) {
+    const dx = p.move.aim[0] - h[9], dy = p.move.aim[1] - h[10], dz = p.move.aim[2] - h[11]
+    const dLen = Math.hypot(dx, dy, dz)
+    if (dLen > 3) {
+      const ax = dx / dLen
+      const ay = Math.max(-0.85, Math.min(0.85, dy / dLen))
+      const az = dz / dLen
+      let hFwd = ax * yawFx + az * yawFz
+      const hRight = ax * yawRx + az * yawRz
+      if (hFwd < 0.25) hFwd = 0.25
+      const hHoriz = Math.hypot(hFwd, hRight) || 1
+      const horizScale = Math.sqrt(Math.max(0.01, 1 - ay * ay)) / hHoriz
+      wx = (yawFx * hFwd + yawRx * hRight) * horizScale
+      wy = ay
+      wz = (yawFz * hFwd + yawRz * hRight) * horizScale
+    }
+  }
+
+  // Raw barrel axis is -Y (-col1). Preserve bounded natural recoil/fire sway only when already near forward aim.
+  let fx = wx, fy = wy, fz = wz
+  const rawLen = Math.hypot(h[3], h[4], h[5])
+  if (rawLen > 1e-4) {
+    const rfx = -h[3] / rawLen, rfy = -h[4] / rawLen, rfz = -h[5] / rawLen
+    const d = rfx * wx + rfy * wy + rfz * wz
+    if (d > 0.72) {
+      let px = rfx - d * wx, py = rfy - d * wy, pz = rfz - d * wz
+      const pLen = Math.hypot(px, py, pz)
+      const maxSin = 0.14
+      const swayScale = (pLen > maxSin ? maxSin / pLen : 1) * 0.45
+      px *= swayScale; py *= swayScale; pz *= swayScale
+      const tx = wx + px, ty = wy + py, tz = wz + pz
+      const tLen = Math.hypot(tx, ty, tz) || 1
+      fx = tx / tLen; fy = ty / tLen; fz = tz / tLen
+    }
+  }
+
+  let rx = -fz, ry = 0, rz = fx // cross(fwd, [0, 1, 0]) = (fy*0 - fz*1, fz*0 - fx*0, fx*1 - fy*0) = (-fz, 0, fx)
+  let rl = Math.hypot(rx, ry, rz)
+  if (rl < 1e-4) { rx = yawRx; ry = 0; rz = yawRz; rl = Math.hypot(rx, ry, rz) || 1 }
+  rx /= rl; ry /= rl; rz /= rl
+  const ux = ry * fz - rz * fy
+  const uy = rz * fx - rx * fz
+  const uz = rx * fy - ry * fx
+
+  h[0] = rx;  h[1] = ry;  h[2] = rz
+  h[3] = -fx; h[4] = -fy; h[5] = -fz
+  h[6] = -ux; h[7] = -uy; h[8] = -uz
+  return true
 }
 
 /**
@@ -1690,6 +1765,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
           drawn.figures++
         } else {
+          if (p.handR) stabilizeWeaponHandFrame(p, p.handR)
           n = drawHandCarry(p, packed, n, anchor)
         }
         const boxAfter = n / EACH

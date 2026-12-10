@@ -1,0 +1,36 @@
+import type { RawShop } from './neighborhood.ts'
+
+export const DOOR_HALF_WIDTH_CELLS = 9
+
+export function storefrontId(shop: RawShop): string {
+  return `shop:${shop.n}:${shop.x.toFixed(1)},${shop.z.toFixed(1)}`
+}
+
+export interface Footprint {
+  x: number
+  z: number
+  cos: number
+  sin: number
+  halfWidth: number
+  halfDepth: number
+}
+
+/** True when two oriented rectangles touch or overlap. Coordinates and extents use metres. */
+export function footprintsMeet(a: Footprint, b: Footprint): boolean {
+  const dx = a.x - b.x, dz = a.z - b.z
+  const cos = Math.abs(a.cos * b.cos + a.sin * b.sin)
+  const sin = Math.abs(a.cos * b.sin - a.sin * b.cos)
+  return Math.abs(dx * a.cos - dz * a.sin) <= a.halfWidth + b.halfWidth * cos + b.halfDepth * sin
+    && Math.abs(dx * a.sin + dz * a.cos) <= a.halfDepth + b.halfWidth * sin + b.halfDepth * cos
+    && Math.abs(dx * b.cos - dz * b.sin) <= b.halfWidth + a.halfWidth * cos + a.halfDepth * sin
+    && Math.abs(dx * b.sin + dz * b.cos) <= b.halfDepth + a.halfWidth * sin + a.halfDepth * cos
+}
+
+export function entranceCorridor(x: number, z: number, nx: number, nz: number, reach: number, recess = 0): Footprint {
+  const length = Math.hypot(nx, nz)
+  const sin = nx / length, cos = nz / length
+  // Include the avatar radius alongside the 1.8 m doorway and a step inside the entrance.
+  const near = -0.4, far = Math.max(3.3, reach) + recess
+  const center = (near + far) / 2
+  return { x: x + center * sin, z: z + center * cos, cos, sin, halfWidth: DOOR_HALF_WIDTH_CELLS / 10 + 0.35, halfDepth: (far - near) / 2 }
+}

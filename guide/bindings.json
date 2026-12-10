@@ -596,6 +596,7 @@
   "guide/city-pipeline.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS|WITHIN_BOX) =|^def keep|if not os\\.path\\.exists\\(path\\)",
     "engine/bay/street_inputs.py": "lines:add_argument",
+    "engine/bay/street_detail.py": "lines:^def (_smooth_lower_mounds|street_mounds)\\(|max\\(old_step \\+ 0\\.5, 3\\.5\\)|corridor_px = grow\\(|^8,$|slope_px > 0\\.40|if not near_flat and not \\(has_canopy|paths\\(sq, network, stats\\)|street_mounds\\(sq, src, network, stats\\)|replace_missing=True",
     "engine/bay/full_run.py": "lines:add_argument|^def (build|verify|plan)\\(|^RADIUS =",
     "engine/bay/tiles.py": "lines:^level [0-9]",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
@@ -695,6 +696,7 @@
     "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
     "engine/page/main/street-kept.ts": "lines:me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car",
     "engine/page/neighborhood.ts": "file",
+    "engine/page/walkin-interiors.ts": "lines:^const frontOut = |^\\[lo, hi, 7, doorH \\+ 1,|^\\[d0, d1, 1, doorH \\+ 1,|^\\[d0 - 1, d1 \\+ 1, 0, 1,|^\\[d1, d1 \\+ 1,",
     "engine/page/neighborhood-props.ts": "lines:^const groceryCrates =|^const x0 = 0\\.06|^halfWidth: \\(g\\.c|^halfDepth: \\(g\\.c|^height: g\\.c\\(top\\)",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [
@@ -1291,6 +1293,18 @@
     "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
     "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
     "engine/sf/assemble/requirements.txt": "lines:xatlas"
+  },
+  ".agents/skills/character-animation/SKILL.md": {
+    "release/v1-vision.md": "lines:Real skeletal clips only",
+    "engine/page/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips)",
+    "engine/page/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === playerAvatarId|m\\.borrow(For|Keys)|borrowClips\\(",
+    "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
+    "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
+    "tools/animation-colab/generate_motion.mjs": "options"
+  },
+  "tools/animation-colab/README.md": {
+    "tools/animation-colab/generate_motion.mjs": "options",
+    "tools/animation-colab/hymotion_colab.py": "file"
   },
   "release/v1-vision.md": {
     "release/rubric.json": [

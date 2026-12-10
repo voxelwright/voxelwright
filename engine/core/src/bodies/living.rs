@@ -2994,9 +2994,13 @@ impl Bodies {
         b.rouse();
         b.vel = add(b.vel, speed.map(|v| v.clamp(-2000.0, 2000.0)));
         if let Some(live) = &mut b.live {
-            // Carried by it for a third of a second: legs that stopped it at once made a blow a twitch.
-            live.reel = 0.35;
-            if live.rides() && dot(speed, speed) >= 25.0 {
+            let speed_sq = dot(speed, speed);
+            // Carried by a real blow/vault (`|speed| >= 15` cells/s) for a third of a second; gentle contact
+            // separation nudges keep leg friction active so bumping a counter/car/NPC settles cleanly (#1132).
+            if speed_sq >= 225.0 {
+                live.reel = 0.35;
+            }
+            if live.rides() && speed_sq >= 25.0 {
                 live.impact_cool = live.impact_cool.max(0.35);
             }
         }
@@ -8684,6 +8688,26 @@ mod handling_307_tests {
             assert!(
                 the(&bodies, id).live.as_ref().unwrap().impact_cool >= 0.30,
                 "heavy kick must arm impact_cool"
+            );
+        }
+
+        // Part D (#1132): Gentle on-foot contact kicks (< 15 cells/s) must NOT arm `reel` (disabling leg
+        // braking), whereas heavy blows/vaults (>= 15 cells/s) still arm `reel = 0.35`.
+        {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let p = person(&mut bodies, [low[0] + 10, low[1] + 5, low[2] + 10], 45.0);
+            run(&mut bodies, 0.4, p, [0.0; 3]);
+            assert!(bodies.kick(p, [8.0, 0.0, 0.0]));
+            assert_eq!(
+                the(&bodies, p).live.as_ref().unwrap().reel,
+                0.0,
+                "gentle contact separation kick (< 15 cells/s) must not arm reel"
+            );
+            assert!(bodies.kick(p, [25.0, 0.0, 0.0]));
+            assert!(
+                the(&bodies, p).live.as_ref().unwrap().reel >= 0.30,
+                "heavy blow kick (>= 15 cells/s) must still arm reel"
             );
         }
     }

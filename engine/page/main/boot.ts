@@ -2,7 +2,7 @@
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
 import { openGpu, type Gpu } from '../../probe/gpu.ts'
 import { describe, environment, type Report } from '../../probe/tell.ts'
-import type { AdapterHints } from '../auto-detect.ts'
+import { isAppleMobileWebKit, type AdapterHints } from '../auto-detect.ts'
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
 import {
   BUDGET,
@@ -484,6 +484,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const adapterInfo = (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info
   const adapterFallback = (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
+  const appleMobileWebKit = isAppleMobileWebKit(navigator.userAgent ?? '', navigator.maxTouchPoints ?? 0, 'userAgentData' in navigator)
   const adapterHints: AdapterHints = {
     vendor: adapterInfo?.vendor,
     architecture: adapterInfo?.architecture,
@@ -492,6 +493,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     isFallbackAdapter: adapterFallback,
     hasCompute,
     canF16: gpu.canF16,
+    isAppleMobileWebKit: appleMobileWebKit,
     maxTextureDimension2D: gpu.adapter.limits.maxTextureDimension2D,
     maxBufferSize: gpu.adapter.limits.maxBufferSize,
     maxStorageBufferBindingSize: gpu.adapter.limits.maxStorageBufferBindingSize,
