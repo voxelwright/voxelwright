@@ -7,6 +7,7 @@ import type { EngineFrame, Feature } from '../feature-registry.ts'
 import { GARAGES } from '../garages.ts'
 import type { PostFx } from '../glow.ts'
 import type { Person } from '../people.ts'
+import { PLAYER_MAX_HEALTH, type PlayerHealth } from '../player-health.ts'
 import type { PhoneApp } from '../phone.ts'
 import {
   CELLS_PER_M,
@@ -37,6 +38,7 @@ export interface PoliceInit {
   hasLos(from: readonly [number, number, number], to: readonly [number, number, number]): boolean
   player(): PlayerContext
   suspended(): boolean
+  body: PlayerHealth
   recovering?(): boolean
   /** Count of nearby civilian witnesses (non-police pedestrians & traffic drivers) within `radiusCells`. */
   civiliansNear(at: readonly [number, number, number], radiusCells: number): number
@@ -46,8 +48,8 @@ export interface PoliceInit {
   onRadioChatter?(at: readonly [number, number, number]): void
   /** Continuous spatialized siren update (null silences). */
   onSiren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
-  /** Called when Busted or Wasted hold finishes to release/respawn the player cleanly. */
-  onRelease?(kind: 'busted' | 'wasted', from: OutcomeOrigin): void
+  /** Release the player when the Busted hold finishes. */
+  onRelease?(from: OutcomeOrigin): void
   /** Route GPS to a world point (metres). */
   routeTo?(xM: number, zM: number, name: string): Promise<boolean>
   notice?(text: string, ms?: number): void
@@ -57,6 +59,7 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   readonly stars: number
   readonly phase: PoliceSnapshot['phase']
   readonly health: number
+  onPlayerDeath(): void
   readonly active: boolean
   snapshot(): PoliceSnapshot
   /** Report a crime at `at` (cells). Automatically checks nearby police & civilian witnesses. */
@@ -81,7 +84,7 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   folk(): readonly Person[]
   /** Minimap overlay layer (cruisers, officers, vision cones, search ring). */
   mapLayer(ctx: RaceMapContext, map: RaceMapTransform): void
-  /** Apply damage flash / Busted / Wasted postFX wash. */
+  /** Apply damage flash / Busted postFX wash. */
   postFx(fx: PostFx): void
   /** Phone app handle for `phoneOs.registerApp`. */
   phoneApp(): PhoneApp
@@ -92,8 +95,8 @@ const EMPTY_SNAP: PoliceSnapshot = {
   stars: 0,
   heat: 0,
   seen: false,
-  health: 100,
-  maxHealth: 100,
+  health: PLAYER_MAX_HEALTH,
+  maxHealth: PLAYER_MAX_HEALTH,
   barProgress: 0,
   barKind: 'none',
   vehicleSwappedUnseen: false,
@@ -153,9 +156,7 @@ function handleEvents(): void {
       else if (e.reason === 'respray') o.notice?.('Resprayed — police lost your description!', 3200)
       else if (e.reason === 'fixer') o.notice?.('Fixer cleared your wanted level.', 3000)
     } else if (e.type === 'busted_release') {
-      o.onRelease?.('busted', e.from)
-    } else if (e.type === 'wasted_respawn') {
-      o.onRelease?.('wasted', e.from)
+      o.onRelease?.(e.from)
     }
   }
 }
@@ -164,8 +165,9 @@ export const policeFeature: PoliceFeature = {
   id: 'police',
   get stars() { return sys?.stars ?? 0 },
   get phase() { return sys?.phase ?? 'clear' },
-  get health() { return Math.round(sys?.health ?? 100) },
+  get health() { return Math.round(o?.body.health ?? PLAYER_MAX_HEALTH) },
   get active() { return Boolean(sys && (sys.stars > 0 || sys.phase !== 'clear')) },
+  onPlayerDeath() { sys?.onPlayerDeath(); o?.onSiren?.(null) },
 
   init(init: PoliceInit) {
     o = init
@@ -224,7 +226,7 @@ export const policeFeature: PoliceFeature = {
       },
       setCruiserSiren: (id, on) => { init.street()?.setSiren(id, on) },
       removeCruiser: (id) => { init.street()?.remove(id) },
-    })
+    }, init.body)
     if (init.mount) hud = createPoliceHud(init.mount)
   },
 
@@ -233,7 +235,7 @@ export const policeFeature: PoliceFeature = {
   },
 
   reportCrime(kind, at, opts) {
-    if (!sys || !o || o.suspended()) return false
+    if (!sys || !o || o.suspended() || o.recovering?.()) return false
     const st = o.street()
     let policeWitness = Boolean(opts?.policeWitness)
     if (!policeWitness && st) {
@@ -326,16 +328,12 @@ export const policeFeature: PoliceFeature = {
 
   postFx(fx) {
     if (!sys) return
-    if (sys.phase === 'wasted') {
-      fx.doom = Math.max(fx.doom, 0.85)
-      fx.doomTint = [0.65, 0.08, 0.08]
-      fx.doomKeep = 0.08
-    } else if (sys.phase === 'busted') {
+    if (sys.phase === 'busted') {
       fx.doom = Math.max(fx.doom, 0.78)
       fx.doomTint = [0.12, 0.24, 0.58]
       fx.doomKeep = 0.12
-    } else if (sys.hitFlash > 0.05) {
-      fx.doom = Math.max(fx.doom, sys.hitFlash * 0.28)
+    } else if (o && o.body.hitFlash > 0.05) {
+      fx.doom = Math.max(fx.doom, o.body.hitFlash * 0.28)
       fx.doomTint = [0.75, 0.08, 0.06]
       fx.doomKeep = 0.45
     }

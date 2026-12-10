@@ -2,12 +2,17 @@
 import { deepEqual, equal, ok } from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
+import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../page/player-health.ts'
+import { emptyFrame } from '../page/feature-registry.ts'
+import { derivePoliceHud } from '../page/police-ui.ts'
 import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
 
 // A small, resident Bay tile enables water detection without the streaming server.
 globalThis.location = new URL('http://localhost/?bay=1_1')
 const { ON, place } = await import('../page/bay.ts')
 const { createRecovery } = await import('../page/main/recovery.ts')
+const { policeFeature } = await import('../page/features/police.ts')
+const { jumpSpeedOf } = await import('../page/person.ts')
 const { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
 delete globalThis.location
 
@@ -106,12 +111,132 @@ function recoveryDocument() {
     createElement() {
       const classList = new Set()
       classList.remove = classList.delete
-      return { classList, append() {}, setAttribute() {}, addEventListener() {} }
+      return { classList, children: [], append(...children) { this.children.push(...children) }, setAttribute() {}, addEventListener() {} }
     },
-    body: { append(el) { elements.set(el.id, el) } },
+    body: { append(...children) { for (const el of children) elements.set(el.id, el) } },
   }
   return elements
 }
+
+for (const hit of [
+  { kind: 'police', amount: 7 },
+  { kind: 'fall', speed: 230 },
+  { kind: 'explosion', radius: 16, distance: 9 },
+  { kind: 'collision', speed: playerImpactSpeed([
+    { a: 7, b: 0, flags: 1, speed: 45 }, { a: 7, b: 3, flags: 3, speed: 280 },
+    { a: 2, b: 9, flags: 3, speed: 470 },
+  ], 7, 0) },
+  { kind: 'weapon', speed: 430 },
+  { kind: 'hazard', speed: 330 },
+]) test(`${hit.kind} death reaches the hospital nearest the fatal hit and returns control`, { timeout: 4000 }, async () => {
+  const elements = recoveryDocument()
+  let locked = false, relocations = 0, releaseControl
+  const recovered = new Promise((resolve) => { releaseControl = resolve })
+  const deaths = []
+  const health = new PlayerHealth((death) => { deaths.push(death); controller.onDeath(death) },
+    () => controller.busy || controller.facilityPending)
+  const police = policeFeature
+  const from = { x: hospitalX + 500, z: hospitalZ }
+  const pose = { x: from.x / 10, y: 3, z: from.z / 10, yaw: 0, pitch: 0 }
+  const player = { ...from, y: 11, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
+  const hospitals = [
+    { kind: 'hospital', name: 'Near Hospital', x: hospitalX / 10, z: hospitalZ / 10 },
+    { kind: 'hospital', name: 'Far Hospital', x: hospitalX / 10 + 140, z: hospitalZ / 10 },
+  ]
+  let walking = true, down = 3
+  const notices = []
+  const controller = createRecovery({
+    core: { ground_at: flat.ground, feet_at: flat.feet, world_kind: flat.kind },
+    inner: () => ({}),
+    controls: {
+      push(mode) {
+        equal(mode.neutralMovement, true)
+        equal(locked, false)
+        locked = true
+        return () => { locked = false }
+      },
+      always: () => () => {},
+    },
+    me: {
+      get on() { return walking },
+      get feet() { return walking ? { at: [pose.x * 10, 11, pose.z * 10], yaw: 0 } : null },
+      walk(on) { walking = on },
+      down(seconds) { down = seconds },
+    },
+    alive: { riding: null }, pose, home: from,
+    hud: { notice: (text) => notices.push(text) },
+    map: () => ({ places: hospitals }), ensureMap: async () => true,
+    available: () => true, racing: () => false, promptAllowed: () => true,
+    outcomePending: () => police.phase === 'busted',
+    occupied: () => false, prepare: async () => () => {},
+    jumpEye: (to) => Object.assign(pose, to),
+    onRelocate: () => { relocations++ },
+    onFacilityRecovered() { health.restore(); releaseControl() },
+    onPlayerDeath: () => police.onPlayerDeath(),
+  })
+  const frame = emptyFrame()
+  police.init({
+    body: health, street: () => null, groundAt: flat.ground, hasLos: () => false,
+    player: () => player, suspended: () => false, civiliansNear: () => 0,
+    recovering: () => controller.busy || controller.facilityPending,
+  })
+  try {
+    police.setWanted(3)
+    while (health.health > 0) ok(health.damage(hit, from))
+    deepEqual(deaths, [{ cause: hit.kind, from }])
+    equal(health.health, 0)
+    const banner = elements.get('recovery-wasted')
+    equal(banner.textContent, 'WASTED')
+    equal(banner.hidden, false)
+    equal(police.stars, 0)
+    equal(derivePoliceHud(police.snapshot()).showStars, false)
+    const atFarHospital = { x: hospitals[1].x * 10, z: hospitalZ }
+    equal(health.damage({ kind: 'explosion', radius: 50, distance: 0 }, atFarHospital), false)
+    pose.x = hospitals[1].x
+    for (let i = 0; i < 30; i++) police.onTick(0.1, frame)
+    controller.frame(0.02)
+    equal(locked, true)
+    equal(banner.hidden, false)
+    equal(health.damage({ kind: 'fall', speed: 500 }, atFarHospital), false)
+    await recovered
+    equal(locked, false)
+    equal(controller.busy, false)
+    equal(controller.facilityPending, false)
+    equal(health.health, PLAYER_MAX_HEALTH)
+    equal(walking, true)
+    equal(down, 0)
+    equal(relocations, 1)
+    equal(deaths.length, 1)
+    equal(pose.x, hospitals[0].x)
+    equal(pose.z, hospitals[0].z)
+    equal(banner.hidden, true)
+    equal(police.stars, 0)
+    equal(derivePoliceHud(police.snapshot()).showStars, false)
+    deepEqual(notices, ['Recovered at Near Hospital.'])
+  } finally {
+    police.destroy()
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('damage is ignored during living recovery, and ordinary movement stays harmless', () => {
+  let blocked = true
+  const body = new PlayerHealth(() => { throw new Error('unexpected death') }, () => blocked)
+  const at = { x: 0, z: 0 }
+  equal(body.damage({ kind: 'fall', speed: 230 }, at), false)
+  blocked = false
+  equal(body.damage({ kind: 'fall', speed: 40 }, at), false)
+  const jumpSpeed = jumpSpeedOf({ jump: 300 })
+  equal(body.damage({ kind: 'fall', speed: jumpSpeed + 2, jumpSpeed }, at), false)
+  equal(body.damage({ kind: 'explosion', radius: 16, distance: 51 }, at), false)
+  equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
+  const after = body.health
+  equal(body.damage({ kind: 'collision', speed: 140 }, at), false)
+  equal(body.health, after)
+  body.step(0.36)
+  equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
+})
 
 for (const [outcome, x, z, message, loading] of [
   ['busted', central.x, central.z, 'Released at Central Station.'],

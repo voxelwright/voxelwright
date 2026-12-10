@@ -32,6 +32,9 @@ export const ON_FOOT: Motor = { front: 0, grip: 1.5, power: 300, top: 45, steer:
  */
 export interface Can { pace: number; jump: number; climb: number; fly: number; fall: number; /** Which way is down for it, a way in the world's axes; null for the world's own. */ down: [number, number, number] | null; /** Whether it clings: its down turns to whatever face it walks onto. */ cling: boolean }
 export const AS_IT_IS: Can = { pace: 45, jump: 7.4, climb: 0, fly: 0, fall: 1, down: null, cling: false }
+/** The launch speed, in cells/s, for the body's current jump height and gravity. */
+export const jumpSpeedOf = ({ jump = AS_IT_IS.jump, fall = AS_IT_IS.fall }: Partial<Can>) =>
+  Math.sqrt(2 * 98 * Math.max(fall, 0.05) * jump)
 type Q = [number, number, number, number]
 /** A vector turned by a quaternion (x, y, z, w). */
 const turned = (q: readonly number[], v: readonly number[]): [number, number, number] => {
@@ -45,7 +48,7 @@ const turned = (q: readonly number[], v: readonly number[]): [number, number, nu
  */
 const motorOf = (can: Can, flying: boolean, canopy = false): Motor => {
   const top = canopy ? CANOPY.glide : flying ? can.fly : can.pace
-  return { ...ON_FOOT, top, power: 300 * Math.max(1, top / 45), jump: Math.sqrt(2 * 98 * Math.max(can.fall, 0.05) * can.jump), lift: canopy ? CANOPY.sink : can.fly }
+  return { ...ON_FOOT, top, power: 300 * Math.max(1, top / 45), jump: jumpSpeedOf(can), lift: canopy ? CANOPY.sink : can.fly }
 }
 /**
  * A canopy (#450): opened in the air (Space, off one's feet with room under them), it carries the body as the air

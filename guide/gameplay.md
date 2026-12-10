@@ -512,7 +512,7 @@ In solo San Francisco free roam (`engine/page/police.ts`, `engine/page/police-ui
 
 - **Non-omniscient crime detection & 5-star escalation**: committing a crime completely unseen and unheard triggers no wanted level. Crimes spotted by civilian bystanders open a short call-in window (`1.6 s`) before alerting dispatch; crimes witnessed directly by police escalate immediately. Gunfire near people, assaulting civilians, carjacking street vehicles, reckless crashes, explosions/cleaves, ramming or shooting police cruisers, and downing officers build heat from **1★** (1–2 patrol cruisers attempting an arrest) through **2★–3★** (armed SFPD officers disembarking with pistols and rifles, aggressive interceptor chases) up to **4★–5★** (up to 6 cruisers and 8 tactical SWAT officers).
 - **Vehicle chases & spatial sirens**: wanted levels lazily load the city junction graph (`street.macro.load()`) so Caliber Interceptor cruisers route around blocks to flank and intercept, flash red/blue strobes, project acoustic siren cones that make traffic yield, and play continuous spatialized wail/yelp sirens (`ears.policeSiren`). Cruisers and officers appear on the minimap with flashing red/blue chevrons, dots, and live vision cones (`drawPoliceMapLayer`), plus a dashed search perimeter while searching.
-- **Shootouts, health, Busted & Wasted**: when a pursuing cruiser closes in on a player on foot or in a slow car, uniformed SFPD or SWAT officers disembark, advance to combat range, and fire visible tracers with spatial gunfire audio only when they have an unobstructed line of sight (`traceWorldRay`). Officers can be shot, headshotted, blasted, or struck with full bone-level ragdoll physics. Taking fire damages player health (`0..100`, reduced by 60% inside a vehicle, regenerating automatically after `6 s` out of combat), shown continuously on a segmented Voxelmorphism hardware bar docked directly beneath the minimap while the 5-star wanted strip shows only the stars (top-right on desktop, beneath the health bar on mobile). At `0 HP`, **Wasted** clears your wanted level, restores your health, and sends you to the nearest hospital. Staying below `5 km/h` within `14 m` of an officer or cruiser that can see you for `3.5 s` triggers **Busted** and releases you at the nearest SFPD district station with your wanted level cleared.
+- **Shootouts & arrest.** Officers disembark when a pursuing cruiser closes in on you, move into range, and fire when they have a clear line of sight. A vehicle reduces damage from officer shots by 60%. Staying below 5 km/h within 14 m of an officer or cruiser that can see you for 3.5 seconds triggers **Busted**. You return at the nearest police district station with your wanted level cleared.
 - **Ways to clear wanted level**:
   1. **Outrun & break line of sight**: stay unseen through the `evading` and `searching` cooldown outside police vision cones (slipping inside a walk-in shop while unseen accelerates cooldown `2×`).
   2. **Garage respray (Pay'n'Spray)**: drive into any San Francisco garage (`engine/page/features/garages.ts`) and respray your car to wipe all wanted stars immediately.
@@ -521,13 +521,19 @@ In solo San Francisco free roam (`engine/page/police.ts`, `engine/page/police-ui
 
 `engine.police` exposes `snapshot()`, `setWanted(stars)`, `clear()`, `callFixer()`, and `surrender()` for inspection and testing, verified without a GPU by `engine/test/police.mjs`.
 
+## Health and recovery
+
+Your body has 100 health on foot and in a vehicle. The bar sits beneath the minimap in San Francisco free roam. Long falls, hard collisions, nearby explosions and officer fire all draw from the same health. Shared worlds also report hits from other players' cannon shots and thrown objects, along with projectiles and blasts from rules. Scripted pushes move you without taking health, and a jump powered by a rule is safe when you land at its starting height. Health starts regenerating six seconds after the last hit.
+
+At zero health, you return on foot with full health at a clear spot by the hospital nearest where you died. The fatal hit fixes that location even if the map or ground is still loading. Every death shows **Wasted** and clears all your wanted stars. Further hits cannot hurt you while recovery is pending or underway. Worlds without hospitals fall back to safe ground.
+
 ## Getting back to dry ground
 
 In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
 
 If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The keyboard shortcut defaults to Backslash when that key is available. The prompt shows your current shortcut, which you can change in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it. If no nearby spot fits, you stay where you are and see a notice.
 
-A pending hospital or police-station recovery waits until you leave Quick Race.
+Quick Race suspends health damage. A hospital or police-station recovery already pending waits until you leave the race.
 
 ## The intro chase's road
 

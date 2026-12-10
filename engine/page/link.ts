@@ -3,6 +3,7 @@
 // up as they would to the worker; what comes down is the world's stream, in the world's order:
 // echoes of what anyone asked, at the moment it was done, and the core's words for what came of
 // it. Nothing here is decided by the page.
+import type { DamageOrigin, PlayerDamage } from './player-health.ts'
 import type { Answer, Ask } from './mover.ts'
 import { readDirectorCommand, type DirectorCommand } from './connect.ts'
 import { readMiniGameRule, type MiniGameRule } from './realms.ts'
@@ -96,7 +97,10 @@ export interface Link {
   /** Which body a living thing is now (#245), by its thing's id; body 0 when it lives no more. Said as it changes and to each page as it joins. */
   onliving: ((living: { thing: string; body: number }) => void) | null
   /** A blow on this page's own person (#264, rules/blows.mjs): the speed it gives them (cells a second), or how long they are put on the ground (seconds). */
-  onblow: ((blow: { by: string; push?: [number, number, number]; down?: number }) => void) | null
+  onblow: ((blow: { by: string; push?: [number, number, number]; down?: number; hit?: {
+    damage: Exclude<PlayerDamage, { kind: 'police' }>
+    from: DamageOrigin
+  } }) => void) | null
   /** What people's bodies can do, by whom (their name in the world), and how fast the world goes and who is spared that (#264, rules/bodies.mjs). Said as it changes and to each page as it joins. */
   onbodies: ((bodies: { clock: { rate: number; spare: string[] }; can: Record<string, Partial<Record<'pace' | 'jump' | 'climb' | 'fly' | 'fall', number>> & { down?: [number, number, number]; cling?: boolean }>; /** By person: the look and the move a rule gave their figure (people.ts, moves.ts). */ figure?: Record<string, Limbs>; /** By person: the living thing a rule has seated them on (its record's id). */ seat?: Record<string, string> }) => void) | null
   /** What the world's rules offer people to do, all of it, whenever it changes (and as it stands, when this is set). */
