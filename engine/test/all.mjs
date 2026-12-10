@@ -131,6 +131,7 @@ let checks = [
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
   ['ui-gates', 'node', ['test/ui-gates.mjs'], false, here, { noCore: true }],
+  ['ambience-gate', 'node', ['test/ambience-gate.mjs'], false, here, { noCore: true }],
   ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['shooter-hud-sens', 'node', ['test/shooter-hud-sens.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
