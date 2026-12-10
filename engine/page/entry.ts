@@ -516,7 +516,15 @@ export function createEntry(o: EntryNeeds): EntryController {
   }
 
   // ── 3D Map-to-Reality Optical Dive (World Entry & Map Visit) ──
-  const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot, onShown?: () => void): Promise<void> => {
+  interface DiveArrivalHooks {
+    readonly shown?: () => void
+    readonly ready?: Arrival['ready']
+    readonly landed?: Arrival['landed']
+    readonly here?: Arrival['here']
+  }
+  const runMapDive = async (target: EntryTarget, fromMap?: MapCameraSnapshot, arrivalHooks?: DiveArrivalHooks | (() => void)): Promise<void> => {
+    const hooks: DiveArrivalHooks | undefined = typeof arrivalHooks === 'function' ? { shown: arrivalHooks } : arrivalHooks
+    const onShown = hooks?.shown
     // The trip is asked for: a Cleave under way is over now, not when the eye lands (#332). The mover's world goes
     // to the place at once (`warmSpot`), and a strike stepped on during the trip cut where it no longer is.
     o.jumped()
@@ -595,6 +603,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       o.focus(null)
       o.setFov(openFov())
       spawnAtSpot(spot)
+      hooks?.ready?.({ at: spot.at, yaw: spot.yaw })
+      hooks?.landed?.({ at: spot.at, yaw: spot.yaw }, false)
       times.loaded = times.settled = performance.now()
       state = 'in'
       setGoing(false)
@@ -602,6 +612,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       if (entering) o.first.engage()
       furnishRealm()
       showTitle(destName, entering ? 'San Francisco' : '')
+      hooks?.here?.()
       let fadeTimer: ReturnType<typeof setTimeout> | undefined
       await new Promise<void>((r) => {
         fadeTimer = setTimeout(r, 180)
@@ -692,6 +703,8 @@ export function createEntry(o: EntryNeeds): EntryController {
         for (const s of stops.splice(0)) s()
         // (Only ever called once there is footing: the skip and the swing wait for it.)
         spawnAtSpot(spot!)
+        hooks?.ready?.({ at: spot!.at, yaw: spot!.yaw })
+        hooks?.landed?.({ at: spot!.at, yaw: spot!.yaw }, false)
         o.setFov(openFov())
         if (!titleShown) { titleShown = true; showTitle(destName, entering ? 'San Francisco' : '') }
         times.settled = performance.now()
@@ -699,6 +712,7 @@ export function createEntry(o: EntryNeeds): EntryController {
         if (entering) o.first.engage()
         furnishRealm()
         cancelRun = null
+        hooks?.here?.()
         resolve()
       }
 
@@ -834,9 +848,21 @@ export function createEntry(o: EntryNeeds): EntryController {
     void streamP.then(() => { streamDone = true; times.loaded ||= performance.now() })
     // The arrival opens on the map: wait generously for `map.bin` on slow mobile connections while `#loading` stays up
     // (resolve early if `ensureMap()` itself reports fetch failure), falling back to the dive only if the map cannot load.
-    const mapOk = await Promise.race([o.ensureMap(), new Promise<false>((r) => setTimeout(() => r(false), 25_000))])
+    let mapTimer: ReturnType<typeof setTimeout> | undefined
+    const mapOk = await Promise.race([
+      o.ensureMap().finally(() => { if (mapTimer !== undefined) clearTimeout(mapTimer) }),
+      new Promise<false>((r) => { mapTimer = setTimeout(() => r(false), 25_000) }),
+    ])
     if (cancelled) return
-    if (!mapOk || !o.map?.ready) { cancelRun = null; return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }, undefined, a.shown) }
+    if (!mapOk || !o.map?.ready) {
+      cancelRun = null
+      return runMapDive({ x: g.x, z: g.z, name: g.name, yaw: g.yaw }, undefined, {
+        shown: a.shown,
+        ready: a.ready,
+        landed: a.landed,
+        here: a.here,
+      })
+    }
 
     // Where they will be: the goal itself where a saved place has footing, else the nearest clear street place; and
     // what they are doing near there (a seat, a shop's front), found as soon as the tiles are in, so that the last
@@ -844,20 +870,36 @@ export function createEntry(o: EntryNeeds): EntryController {
     let stood: Spot | null = null, spotted = false, placeName: string | null = null
     // The street where they will be is drawn up close before the map gives way to it (streamed with the eye's own
     // focus, on the ground there): what is not, comes in all at once as they arrive.
+    let holdAsked = false
+    let holdDone = false
     let nearDone = false
     const seek = footSeeker(g.x, g.z, g.yaw)
-    /** Where they will stand, once there is footing there; null until then (the drops wait for it). */
+    const probeSpot = (forceSeek: boolean): Spot | null => {
+      const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
+      if (f !== null) return { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN }
+      return forceSeek ? findStreetSpot(g.x, g.z, g.yaw) : seek()
+    }
+    /** Where they will stand, once verified fine footing is in; null until then (the drops wait for it). */
     const standing = (): Spot | null => {
       if (stood) return stood
-      const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
-      const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN } : seek()
+      const fineReady = holdDone || streamDone || nearDone
+      const st = probeSpot(fineReady)
       if (!st) return null
+      if (!holdAsked) {
+        holdAsked = true
+        // Track underfoot tile readiness separately from full peripheral `warm()` streaming (#1071): kick off the
+        // underfoot fine-tile `hold()` as soon as preliminary footing appears, but wait to cache `stood` (and call
+        // `a.spot`/`a.ready`) until fine ground arrives so coarse packs never bake in a stale elevation.
+        // A hold that failed is not ground that is ready: `streamDone` / `nearDone` can still say so for themselves.
+        void Promise.resolve(o.hold(st.at[0], st.at[2])).then((held) => { holdDone = held }, () => {})
+        void streamTarget(st.at[0] / M, st.at[2] / M, st.at[1] / M + 2).then((ok) => { if (ok) nearDone = true })
+      }
+      if (!fineReady) return null
       const sp = a.spot?.({ at: st.at, yaw: st.yaw }) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
       stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN } : st
       a.ready?.({ at: stood.at, yaw: stood.yaw })
-      void streamTarget(stood.at[0] / M, stood.at[2] / M, stood.at[1] / M + 2).then(() => { nearDone = true })
       return stood
     }
     const reduced = still.matches
@@ -908,14 +950,32 @@ export function createEntry(o: EntryNeeds): EntryController {
       // time starts once it is seen.
       let hidden = true
       /** Everything the player will need the moment they are down: ground to stand on, the street round it drawn, the squares built, the game loaded. */
-      const ready = () => !a.playable || (streamDone && !!standing() && nearDone && (a.settled?.() ?? true) && a.playable())
+      const ready = () => !a.playable || (!!standing() && (holdDone || streamDone || nearDone) && (a.settled?.() ?? true) && a.playable())
       let swingFrom: { at: V3; yaw: number; pitch: number; fov: number } | null = null
       /** Where the swoop's arc bends (homecoming.ts `swoopBend`): round what stands near the player (a trunk, a crown), not through it. */
       let bend: V3 | null = null, swoopEnd: V3 | null = null
       let spot: Spot | null = null
       const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
       // (Only called once there is footing: the last drop, the skip and the reduced path all wait for `standing()`.)
-      const settle = () => (spot ??= standing()!)
+      const settle = () => {
+        if (spot) return spot
+        const base = standing()!
+        // Re-validate live fine ground right before spawning so any post-ready tile refinement snaps cleanly (#1071).
+        if (!spotted) {
+          const liveY = footing(o.ground, base.at[0], base.at[2])
+          if (liveY !== null) {
+            base.at = [base.at[0], liveY, base.at[2]]
+          } else {
+            const refreshed = findStreetSpot(g.x, g.z, g.yaw)
+            if (refreshed) {
+              base.at = refreshed.at
+              base.yaw = refreshed.yaw
+              base.pitch = refreshed.pitch
+            }
+          }
+        }
+        return (spot = base)
+      }
       const finish = () => {
         if (cancelled) { resolve(); return }
         resolvePending = null
@@ -957,13 +1017,15 @@ export function createEntry(o: EntryNeeds): EntryController {
         began = performance.now()
       }
       // (Not while the loader is held over the map: a tap there lands no one before what they need is in.)
-      stops.push(skipping(times.went, false, () => { if (hidden) return; cutRequested = true; if (streamDone && standing()) { if (!swingFrom) down(); finish() } }))
+      stops.push(skipping(times.went, false, () => { if (hidden) return; cutRequested = true; if (standing()) { if (!swingFrom) down(); finish() } }))
       o.shot({
         after() {
           if (cancelled) return
           const now = performance.now(), t = (now - began) / 1000, dt = Math.min(0.1, (now - last) / 1000)
           last = now
-          if (streamDone) standing()
+          // Probe for real footing even while peripheral `warm` tiles are still streaming (#1071): `footSeeker`
+          // rate-limits checks to 5 Hz and `footing()` never accepts unloaded ground.
+          standing()
           if (seg === -1) {
             if (hidden) {
               show({ ...a.from, yaw: yawNow }, 1)
@@ -996,7 +1058,7 @@ export function createEntry(o: EntryNeeds): EntryController {
             // The last drop turns the map into the street: not before there is ground there to stand on (however long
             // that takes, the map held over it), nor before the street round it is drawn (at most WAIT_MOST more).
             const next = seg + 1
-            const footed = streamDone && !!standing()
+            const footed = !!standing()
             if (done && next === plan.length - 1 && (!footed || (!(nearDone && (a.settled?.() ?? true)) && waited < WAIT_MOST))) { if (footed) waited = Math.max(waited, t - d.s - d.hold); return }
             if (done && next < plan.length) { seg = next; began = now; a.drop?.(next); return }
             if (done && footed) {
