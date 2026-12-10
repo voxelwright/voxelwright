@@ -8,15 +8,16 @@
 //   - its lamps are not paint: in a coloured car, at most a quarter of the lamp pixels are the paint's hue. A white or
 //     silver car's lamps are not judged: lit strips and dark housings against white paint read like the old drawings'
 //     highlights and shadows, and no luma measure told the two sets apart.
-// `--dir <folder>` reads the portraits in another folder (an old set, to see this fail on it). Requires ImageMagick.
+// `--dir <folder>` reads the portraits in another folder (an old set, to see this fail on it). The portraits are decoded
+// as the Valet page decodes them, by Chromium (the checks' own, no GPU), so the check needs no image tools of its own.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from '../sf/detail.mjs'
 import { carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
+import { CHROME, launchChrome } from './kit.mjs'
 
 const [W, H] = [600, 273]
 const at = process.argv.indexOf('--dir')
@@ -45,11 +46,22 @@ export function roleMasks(img) {
   return masks
 }
 
-function decode(path) {
+/** A WebP's size and RGB bytes, decoded in `page` (a Chromium page). */
+async function decode(page, path) {
+  const { width, height, rgb } = await page.evaluate(async (b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
+    ctx.drawImage(bitmap, 0, 0)
+    const rgba = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data, out = new Uint8Array(bitmap.width * bitmap.height * 3)
+    for (let i = 0, o = 0; i < rgba.length; i += 4) { out[o++] = rgba[i]; out[o++] = rgba[i + 1]; out[o++] = rgba[i + 2] }
+    let text = ''
+    for (let i = 0; i < out.length; i += 0x8000) text += String.fromCharCode(...out.subarray(i, i + 0x8000))
+    return { width: bitmap.width, height: bitmap.height, rgb: btoa(text) }
+  }, readFileSync(path).toString('base64'))
   // The page shows it at this size: a portrait of another size is a fault, not something to scale.
-  const size = execFileSync('magick', ['identify', '-format', '%w %h', path], { encoding: 'utf8' }).trim()
-  assert.equal(size, `${W} ${H}`, `${path} is ${size}, not ${W} x ${H}`)
-  return { width: W, height: H, rgb: execFileSync('magick', [path, '-depth', '8', 'rgb:-'], { maxBuffer: 1 << 24 }) }
+  assert.deepEqual([width, height], [W, H], `${path} is ${width} x ${height}, not ${W} x ${H}`)
+  return { width, height, rgb: Buffer.from(rgb, 'base64') }
 }
 const HUE = { Red: 0, Green: 1, Blue: 2 }
 const luma = (p, i) => 0.2126 * p[i * 3] + 0.7152 * p[i * 3 + 1] + 0.0722 * p[i * 3 + 2]
@@ -89,22 +101,26 @@ export function portraitFaults(img, colour, masks) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const failed = []
-  for (const id of meshFleet) {
-    const role = readPng(readFileSync(join(rolesDir, `${id}.png`)))
-    assert.deepEqual([role.width, role.height], [W, H], `${id}: role frame is ${role.width} x ${role.height}`)
-    const masks = roleMasks(role)
-    // A frame with no lamps or glass would pass every portrait: the podium shows both on every car of the fleet.
-    assert.ok(masks.paint.length > 5000 && masks.glass.length > 300 && masks.lamp.length > 40,
-      `${id}: role frame has ${masks.paint.length} paint, ${masks.glass.length} glass, ${masks.lamp.length} lamp pixels`)
-    const seen = []
-    for (const colour of Object.keys(carColors)) {
-      const file = `${id}-${colour}.webp`
-      const { faults, measured } = portraitFaults(decode(join(dir, file)), colour, masks)
-      if (faults.length) failed.push(`${file}: ${faults.join('; ')}`)
-      seen.push(`${colour} ${Object.entries(measured).map(([k, v]) => `${k} ${v < 1 ? v.toFixed(2) : Math.round(v)}`).join(' ')}`)
+  const browser = await launchChrome({ ...CHROME, args: ['--disable-gpu'] })
+  try {
+    const page = await browser.newPage()
+    for (const id of meshFleet) {
+      const role = readPng(readFileSync(join(rolesDir, `${id}.png`)))
+      assert.deepEqual([role.width, role.height], [W, H], `${id}: role frame is ${role.width} x ${role.height}`)
+      const masks = roleMasks(role)
+      // A frame with no lamps or glass would pass every portrait: the podium shows both on every car of the fleet.
+      assert.ok(masks.paint.length > 5000 && masks.glass.length > 300 && masks.lamp.length > 40,
+        `${id}: role frame has ${masks.paint.length} paint, ${masks.glass.length} glass, ${masks.lamp.length} lamp pixels`)
+      const seen = []
+      for (const colour of Object.keys(carColors)) {
+        const file = `${id}-${colour}.webp`
+        const { faults, measured } = portraitFaults(await decode(page, join(dir, file)), colour, masks)
+        if (faults.length) failed.push(`${file}: ${faults.join('; ')}`)
+        seen.push(`${colour} ${Object.entries(measured).map(([k, v]) => `${k} ${v < 1 ? v.toFixed(2) : Math.round(v)}`).join(' ')}`)
+      }
+      console.log(`${id}: ${seen.join(' | ')}`)
     }
-    console.log(`${id}: ${seen.join(' | ')}`)
-  }
+  } finally { await browser.close() }
   if (failed.length) {
     console.error(failed.join('\n'))
     throw new Error(`${failed.length} of ${meshFleet.length * Object.keys(carColors).length} mesh-car portraits do not show their lamps and glass`)

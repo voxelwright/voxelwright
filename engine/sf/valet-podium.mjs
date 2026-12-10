@@ -9,9 +9,9 @@
 //   node engine/sf/valet-podium.mjs [--assets <dir>] [patrol suv ...]
 //
 // `--assets` is where the baked cars are (<id>.json and its sidecars; `workbench.mjs bake <glb> --id <id> --offline
-// --out-dir <dir>` makes one from HERO_VEHICLES[id].glb). Requires ImageMagick.
+// --out-dir <dir>` makes one from HERO_VEHICLES[id].glb). Requires ImageMagick (the check does not).
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from './detail.mjs'
@@ -72,14 +72,18 @@ function photograph(id, assets, tmp) {
   const rolePng = join(tmp, `${id}-role.png`)
   wb('shot', rolePng, ...view, '--debug', 'role')
   const crop = portraitCrop(readPng(readFileSync(rolePng)))
-  mkdirSync(rolesDir, { recursive: true })
-  cut(rolePng, crop, join(rolesDir, `${id}.png`), ['-filter', 'point'])
+  // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
+  const done = [[join(tmp, `${id}.png`), join(rolesDir, `${id}.png`)]]
+  cut(rolePng, crop, done[0][0], ['-filter', 'point'])
   for (const colour of Object.keys(carColors)) {
-    const png = join(tmp, `${id}-${colour}.png`)
+    const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
     wb('shot', png, ...view, '--light', 'nfs-white', '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
-    cut(png, crop, join(valetDir, `${id}-${colour}.webp`), ['-quality', '84'])
+    cut(png, crop, webp, ['-quality', '84'])
+    done.push([webp, join(valetDir, `${id}-${colour}.webp`)])
   }
   wb('shot', join(tmp, 'reset.png'), ...view, '--light', 'nfs-white')
+  mkdirSync(rolesDir, { recursive: true })
+  for (const [from, to] of done) copyFileSync(from, to)
   console.log(`${id}: ${Object.keys(carColors).length} portraits from crop ${JSON.stringify(crop)}`)
 }
 

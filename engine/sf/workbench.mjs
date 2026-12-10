@@ -1614,7 +1614,9 @@ async function cmdShot(opts = {}) {
   // A paint colour over the staged variant (#938), linear RGB 0..1: the tint a Valet car spawns with. Set after the
   // variant (staging a variant writes the tint), and put back on every other shot of a hero, like the pins above.
   const paint = parsePaint(opts.paint ?? flag('paint'))
-  if (paint || stagedStatus?.asset?.renderer === 'hero-mesh') {
+  // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
+  const renderer = paint ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
+  if (paint || renderer === 'hero-mesh') {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
   }
