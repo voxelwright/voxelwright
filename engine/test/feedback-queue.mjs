@@ -265,3 +265,34 @@ test('inbox.mjs accepts multipart/form-data + gzipped trace and 1-click pin+chip
   assert.equal(saved.feedback.message, 'This spot looks wrong')
   assert.equal(saved.keyframes.length, 1)
 })
+
+test('encodeFeedbackUpload retains critical/high anomalies ahead of medium repeats under the 20-item cap (#1282)', async () => {
+  const anomalies = [
+    { id: 'a-crash', kind: 'unclean_exit', severity: 'critical', summary: 'Unclean exit' },
+    { id: 'a-worker', kind: 'worker_lost', severity: 'critical', summary: 'Worker lost' },
+    { id: 'a-mem', kind: 'memory_pressure', severity: 'high', summary: 'Memory pressure' },
+    ...Array.from({ length: 30 }, (_, i) => ({
+      id: `a-stall-${i}`,
+      kind: 'frame_stall',
+      severity: 'medium',
+      summary: `Frame stall ${i}`,
+    })),
+  ]
+  const { record } = await encodeFeedbackUpload({
+    sessionId: 's-prio',
+    startedAt: 't0',
+    capturedAt: 't1',
+    reason: 'feedback',
+    kind: 'feedback',
+    meta: { localRealm: 'sf', bay: true },
+    feedback: { message: 'Severe stutter', category: 'bug' },
+    anomalies,
+  }, '/api/feedback')
+  const meta = JSON.parse(record.metaJson)
+  assert.equal(meta.anomalies.length, 20)
+  const ids = meta.anomalies.map((a) => a.id)
+  assert.equal(ids[0], 'a-crash')
+  assert.equal(ids[1], 'a-worker')
+  assert.equal(ids[2], 'a-mem')
+  assert.equal(ids[19], 'a-stall-29')
+})
