@@ -194,21 +194,32 @@ async function readPackedBytesForSignal(packUrl: string, member: string, signal?
   const pending = readPackedBytes(packUrl, member)
   if (!signal) return pending
   let onAbort: (() => void) | null = null
+  let settled = false
   try {
     return await new Promise<Uint8Array<ArrayBuffer> | null>((resolve, reject) => {
       onAbort = () => {
+        if (settled) return
+        settled = true
         void pending.then((bytes) => { if (bytes) releaseBuffer(bytes.buffer) }, () => {})
         reject(signal.reason ?? new DOMException('aborted', 'AbortError'))
       }
       signal.addEventListener('abort', onAbort, { once: true })
       pending.then((bytes) => {
+        if (settled) return
+        settled = true
+        if (onAbort) signal.removeEventListener('abort', onAbort)
         if (signal.aborted) {
           if (bytes) releaseBuffer(bytes.buffer)
           reject(signal.reason ?? new DOMException('aborted', 'AbortError'))
         } else {
           resolve(bytes)
         }
-      }, reject)
+      }, (err) => {
+        if (settled) return
+        settled = true
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+        reject(err)
+      })
     })
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort)
@@ -261,6 +272,10 @@ export function createPackFetch(
         }
         const member = `${prefix}${rel}`
         const bytes = await readPackedBytesForSignal(packUrl, member, signal)
+        if (signal?.aborted) {
+          if (bytes) releaseBuffer(bytes.buffer)
+          throw signal.reason ?? new DOMException('aborted', 'AbortError')
+        }
         if (bytes) {
           const response = new Response(bytes, {
             status: 200,

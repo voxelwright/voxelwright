@@ -100,7 +100,7 @@ await check('pack.ts carsPackFetch serves packed .hms/.png/.json without re-fetc
   }
 
   try {
-    // Tight 1 MiB byte budget: active pack with concurrent readers must not be evicted mid-read.
+    // Budget of 2 packs: first verify packed reads, abort isolation, and Valet reuse stay cached.
     setPackBudget(2, 1 << 20)
     const getCar = carsPackFetch(carsBase, packs, fallback)
 
@@ -124,6 +124,12 @@ await check('pack.ts carsPackFetch serves packed .hms/.png/.json without re-fetc
     assert.equal(jsonDoc?.id, 'patrol')
     assert.deepEqual(otherDoc, {})
 
+    // Late abort after cached read resolves must reject with AbortError, never return an empty 200 Response.
+    const lateAbort = new AbortController()
+    const lateReq = getCar(`${carsBase}a.hms`, { signal: lateAbort.signal })
+    lateAbort.abort(new DOMException('late-cancel', 'AbortError'))
+    await assert.rejects(lateReq, /late-cancel|AbortError/)
+
     // Second read of packed JSON through carsPackFetch reuses the cached pack with zero extra fetches.
     const valetRes = await getCar(`${carsBase}patrol.json`)
     assert.equal(valetRes.headers.get('content-type'), 'application/json')
@@ -145,6 +151,48 @@ await check('pack.ts carsPackFetch serves packed .hms/.png/.json without re-fetc
       `${carsBase}a.hms?v=2`,
       `${carsBase}a.hms`,
     ])
+  } finally {
+    globalThis.fetch = origFetch
+    setPackBudget(24, 128 << 20)
+  }
+})
+
+await check('pack.ts evictPacks keeps a pack with active readers in cache when another pack exceeds maxCachedPacks', async () => {
+  const carsBase = 'https://example.test/releases/active1/cars/'
+  const packs = { dir: 'packs/', cars: 'packs/cars.pack' }
+  const carsPackUrl = 'https://example.test/releases/active1/packs/cars.pack'
+  const otherPackUrl = 'https://example.test/releases/active1/packs/other.pack'
+  const carsPack = buildVxpk([['cars/a.hms', Buffer.from('active-reader-mesh')]])
+  const otherPack = buildVxpk([['life/index.json', Buffer.from('{"ok":true}')]])
+  const origFetch = globalThis.fetch
+  const fetched = []
+  let releaseCars
+  const carsGate = new Promise((r) => { releaseCars = r })
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    fetched.push(href)
+    if (href === carsPackUrl) {
+      await carsGate
+      return new Response(carsPack, { status: 200 })
+    }
+    if (href === otherPackUrl) return new Response(otherPack, { status: 200 })
+    return new Response(null, { status: 404 })
+  }
+  const fallback = async () => { throw new Error('unexpected fallback') }
+  try {
+    // Pack count cap of 1 forces evictPacks() as soon as otherPack enters while carsPack has readers > 0.
+    setPackBudget(1, 1 << 20)
+    const getCar = carsPackFetch(carsBase, packs, fallback)
+    const activeRead = getCar(`${carsBase}a.hms`)
+    const otherDoc = await readPackedJson(otherPackUrl, 'life/index.json')
+    assert.equal(otherDoc?.ok, true)
+    // cars.pack must still be cached (not evicted mid-read), so a second concurrent reader reuses the same fetch.
+    const secondRead = getCar(`${carsBase}a.hms`)
+    releaseCars()
+    const [r1, r2] = await Promise.all([activeRead, secondRead])
+    assert.equal(await r1.text(), 'active-reader-mesh')
+    assert.equal(await r2.text(), 'active-reader-mesh')
+    assert.equal(fetched.filter((u) => u === carsPackUrl).length, 1, 'active cars.pack was not evicted mid-read')
   } finally {
     globalThis.fetch = origFetch
     setPackBudget(24, 128 << 20)
