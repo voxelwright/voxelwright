@@ -1152,6 +1152,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         velocity,
         auxFrames,
         uploadQueueBytes: queueBytes,
+        decodes: gpu.decodeStats(),
         levelsReady,
         uploadError,
         gpuBytes: totalGpuBytes,

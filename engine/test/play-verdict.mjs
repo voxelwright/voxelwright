@@ -196,7 +196,7 @@ export const HUSK_LOAD_OVER_MS = 8
  *   `sliced` at most one slow (>= 2 ms) husk upload call (`writeBuffer`, `writeTexture`, `copyExternalImageToTexture`)
  *            lands in any single frame (sliced upload executes <= 1 slice per frame across all models).
  */
-export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, damaged = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
+export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, damaged = null, decodes = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
   const dmg = num(damaged) ?? num(load?.damaged) ?? 0
@@ -204,7 +204,7 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
     cars: num(cars), drawn: num(drawn), damaged: dmg,
     loadMs: null, loadFrames: 0, loadWorstMs: null, p95Ms: null,
     callWorstMs: null, callWorst: null, frameWorstMs: null, frameWorstCalls: 0,
-    gapRule: null, overMs,
+    gapRule: null, overMs, decodes: decodes && typeof decodes === 'object' ? { worker: num(decodes.worker) ?? 0, thread: num(decodes.thread) ?? 0, fellBack: num(decodes.fellBack) ?? 0 } : null,
   }
   if (typeof load?.error === 'string' && load.error) {
     fail('load', `husk pack load/upload failed: ${load.error}`)
@@ -285,7 +285,7 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
 
 export function sayHuskLoad(v) {
   const f = v.facts
-  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} (${f.gapRule ?? '-'}) · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars · longest husk upload call ${f.callWorstMs ?? '-'} ms${f.callWorst ? ` (${f.callWorst})` : ''} · worst frame burst ${f.frameWorstMs ?? '-'} ms (${f.frameWorstCalls} calls)`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
+  return [`husk load: ${v.ok ? 'ok' : 'FAILED'} · ${f.loadMs ?? '-'} ms over ${f.loadFrames} frames · worst ${f.loadWorstMs ?? '-'} ms against the run's p95 ${f.p95Ms ?? '-'} ms + ${f.overMs} (${f.gapRule ?? '-'}) · drawn ${f.drawn ?? '-'} of ${f.cars ?? '-'} cars · longest husk upload call ${f.callWorstMs ?? '-'} ms${f.callWorst ? ` (${f.callWorst})` : ''} · worst frame burst ${f.frameWorstMs ?? '-'} ms (${f.frameWorstCalls} calls)${f.decodes ? ` · textures decoded ${f.decodes.worker} in the worker, ${f.decodes.thread} on the page's thread${f.decodes.fellBack ? ` (${f.decodes.fellBack} after the worker failed)` : ''}` : ''}`, ...v.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
 }
 
 /** One line a failure, for a console. */
@@ -439,6 +439,12 @@ if (isMain) {
     const heldByCall = run(frames(30, 16.7), { calls: [{ call: 'queue.writeBuffer', ms: 24, at: 200 * 16.7 + 100, on: 'husk-vertex' }, { call: 'queue.writeBuffer', ms: 90, at: 200 * 16.7 + 150, on: 'trees' }] })
     check(heldByCall.failures.map((x) => x.rule).join() === 'thread', 'a 24 ms writeBuffer of the pack in a GPU-bound load fails `thread` (another resource\'s call is not the pack\'s)')
     check(run(frames(30, 16.7), { cars: 0, drawn: 0 }).failures.map((x) => x.rule).join() === 'evidence', 'no cars is no evidence')
+    // The pack's textures decoded on the page's thread (#961): Chrome makes a resized ImageBitmap on the thread that asks,
+    // so a 2K map's mips held it ~10 ms each. play-gate names such a call by the husk file on its stack.
+    const decodeHeld = run(frames(30, 16.7), { calls: [{ call: 'page.createImageBitmap', ms: 11.5, at: 200 * 16.7 + 100, on: 'husk-view' }] })
+    check(decodeHeld.failures.map((x) => x.rule).join() === 'thread', 'an 11.5 ms createImageBitmap from husk-view on the page\'s thread fails `thread`')
+    const decodeOff = run(frames(30, 16.7), { calls: [{ call: 'page.createImageBitmap', ms: 11.5, at: 200 * 16.7 + 100, on: '' }], decodes: { worker: 9, thread: 0, fellBack: 0 } })
+    check(decodeOff.ok && decodeOff.facts.decodes?.worker === 9, 'another page file\'s slow createImageBitmap is not the pack\'s, and the decode counts are kept')
     // Hardened detector c (#961): catches part-1 un-sliced uploads even on a GPU-bound iGPU where every single call is < 8 ms.
     const igpuGaps = [...frames(200, 133), ...frames(30, 133), ...frames(100, 133)]
     const igpuAt = at(igpuGaps, 0)
