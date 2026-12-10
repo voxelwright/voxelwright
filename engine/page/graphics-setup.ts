@@ -49,7 +49,7 @@ export interface GraphicsSetupWiring {
     readonly rate: number
     readonly mode: PerfMode
     setMode(mode: PerfMode): void
-    setRate(fps: number): void
+    setRate(fps: number, keepDriving?: boolean): void
     setLimit(fps: number): void
     setMotionBlur(strength: number, keep?: boolean): void
   }
@@ -188,7 +188,7 @@ export function createGraphicsSetup(
     lowerRate(fps) {
       if (setup === 'custom' || !(Number.isFinite(fps) && fps > 0)) return
       loweredRate = fps
-      pacing.setRate(fps)
+      pacing.setRate(fps, true)
     },
     choose(next, saving = true) {
       if (!parseSetup(next)) return

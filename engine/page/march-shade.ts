@@ -1132,7 +1132,8 @@ fn evalClusteredLocalLights(
     let att = (win * win) / (srcR * srcR + d2);
     let ndl = dot(n, L);
     if (ndl <= -0.04) { continue; }
-    let diff = pow(max(ndl, 0.0), 0.72);
+    var diff = max(ndl, 0.0);
+    if (!FAST_SHADE) { diff = pow(diff, 0.72); }
     var rad = l.colorType.rgb * (att * spot);
     if (USE_CLUSTER_GOBO) {
       rad *= sampleClusterGobo(l, clusterGobos[li], p);
@@ -1143,7 +1144,7 @@ fn evalClusteredLocalLights(
       rad *= vis;
     }
     sum += albedo * rad * diff;
-    if (quality >= 1u && ndl > 0.0) {
+    if (!FAST_SHADE && quality >= 1u && ndl > 0.0) {
       let hv = normalize(L - rd);
       let ndh = max(dot(n, hv), 0.0);
       let specBoost = select(1.0, 1.15, l.extra.w > 0.5);
@@ -1508,7 +1509,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
   var asphRough = -1.0;
-  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
     let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
     albedo = asph.albedo;

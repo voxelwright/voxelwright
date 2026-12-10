@@ -14,6 +14,7 @@ import {
   priorRatesFor,
   readAutoDetectCache,
   selectQualityTier,
+  shouldDefaultTo30Fps,
   TARGET_HEADROOM_SHARE,
   shouldReevalOnResize,
   writeAutoDetectCache,
@@ -228,6 +229,12 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
 
   const evaluate = (display: DisplayHints) =>
     selectQualityTier(rates, tierDisplay(display), deps.memoryTier, deps.adapterHints)
+  let detectedTier: AutoQualityTier = evaluate(deps.initialDisplay).tier
+  let defaultLock30: boolean = shouldDefaultTo30Fps(rates, tierDisplay(deps.initialDisplay), deps.memoryTier, detectedTier, deps.adapterHints)
+  const syncDetected = (display: DisplayHints, tier: AutoQualityTier) => {
+    detectedTier = tier
+    defaultLock30 = shouldDefaultTo30Fps(rates, tierDisplay(display), deps.memoryTier, tier, deps.adapterHints)
+  }
 
   return {
     get testing() { return inFlight !== null },
@@ -277,7 +284,9 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
           rates = priorRatesFor(deps.adapterHints, deps.memoryTier)
         }
 
-        const decision = evaluate(deps.getDisplay())
+        const displayNow = deps.getDisplay()
+        const decision = evaluate(displayNow)
+        syncDetected(displayNow, decision.tier)
         deps.applyAutoTier(decision.tier, 'manual-probe')
         deps.telemetry?.('auto_detect_probe', {
           tier: decision.tier,
@@ -298,8 +307,9 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
       const nextPixels = effectiveDisplayPixels(tierDisplay(display), 'high', deps.memoryTier)
       if (!shouldReevalOnResize(lastPixels, nextPixels)) return null
       lastPixels = nextPixels
-      if (!deps.isAutoDetected() || inFlight) return null
       const decision = evaluate(display)
+      syncDetected(display, decision.tier)
+      if (!deps.isAutoDetected() || inFlight) return null
       deps.applyAutoTier(decision.tier, 'resize')
       return decision.tier
     },
@@ -307,9 +317,10 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
     onRefreshKnown(refreshHz: number): AutoQualityTier | null {
       if (refreshEvaluated || !(refreshHz >= 30)) return null
       refreshEvaluated = true
-      if (!deps.isAutoDetected() || inFlight) return null
       const display = { ...deps.getDisplay(), refreshHz }
       const decision = evaluate(display)
+      syncDetected(display, decision.tier)
+      if (!deps.isAutoDetected() || inFlight) return null
       deps.applyAutoTier(decision.tier, 'refresh')
       return decision.tier
     },
@@ -317,9 +328,10 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
     tickSettler(sample: AutoSettlerSample): AutoQualityTier | null {
       if (inFlight || settlingApply) return null
       const wasLocked30 = settler.locked30
-      const next = settler.update(sample)
+      const next = settler.update(sample, detectedTier, defaultLock30)
+      const newlyLocked30 = !wasLocked30 && settler.locked30
       if (!next) {
-        if (!wasLocked30 && settler.locked30) {
+        if (newlyLocked30) {
           deps.applyLock30?.()
           deps.notify?.('Locked to 30 fps for smoother play')
           deps.telemetry?.('auto_rate_locked', {
@@ -344,7 +356,11 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
           })
           return
         }
-        deps.notify?.(`Adjusted graphics to ${TIER_LABEL[next]} for smoother play`)
+        deps.notify?.(
+          newlyLocked30
+            ? `Adjusted graphics to ${TIER_LABEL[next]} (30 fps) for smoother play`
+            : `Adjusted graphics to ${TIER_LABEL[next]} for smoother play`,
+        )
         deps.telemetry?.('auto_tier_settled', {
           from: sample.tier,
           to: next,
@@ -352,11 +368,22 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
           shed: sample.shed,
           lateShare: Math.round(sample.lateShare * 100) / 100,
           downshifts: settler.downshifts,
+          ...(newlyLocked30 ? { rate: 30 } : {}),
         })
       }
       let applied: void | Promise<ApplyTierOutcome | boolean | void>
       try {
         applied = deps.applyAutoTier(next, 'settler')
+        if (newlyLocked30) {
+          deps.applyLock30?.()
+          deps.telemetry?.('auto_rate_locked', {
+            tier: next,
+            rate: 30,
+            scale: Math.round(sample.scale * 100) / 100,
+            shed: sample.shed,
+            lateShare: Math.round(sample.lateShare * 100) / 100,
+          })
+        }
       } catch (err) {
         deps.notify?.(`Could not finish adjusting graphics to ${TIER_LABEL[next]}`)
         deps.telemetry?.('auto_tier_settle_failed', {

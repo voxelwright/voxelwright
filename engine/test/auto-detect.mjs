@@ -135,9 +135,9 @@ check('effectiveDisplayPixels clamps dpr to 2 and caps constrained iPad Pro G-bu
   // 13" iPad Pro 1376x1032 at dpr=2 (5.68 MP) capped to 2,073,600 px on constrained memory
   const ipadPx = effectiveDisplayPixels({ cssWidth: 1376, cssHeight: 1032, dpr: 2 }, 'med', 'constrained')
   assert.equal(ipadPx, CONSTRAINED_MAX_CANVAS_PIXELS)
-  // Min quality caps desktop 4K to 921,600 px (720p)
+  // Min quality caps desktop 4K to MIN_QUALITY_MAX_CANVAS_PIXELS (614,400 px / ~576p, #941)
   const min4k = effectiveDisplayPixels({ cssWidth: 3840, cssHeight: 2160, dpr: 1 }, 'min', 'standard')
-  assert.equal(min4k, 921_600)
+  assert.equal(min4k, 614_400)
 })
 
 check('targetFrameMs matches refreshesPerFrame on 60/120/144/165/75 Hz and XR', () => {
@@ -363,12 +363,49 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
     phoneGentle = sPhoneMild.update({ ...play, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5, shed: 0, lateShare: 0.40 })
   }
   assert.equal(phoneGentle, 'high', 'moderately late unclocked phone at ultra steps to high')
+
+  // Catastrophic overload rescue (#941): saved Ultra on an iGPU (>3x whole GPU budget) jumps directly to detectedTier
+  // (`min`) + immediate `locked30` in ~0.9 s without waiting for warmup or stepping through unplayable intermediate tiers.
+  const sCat = createAutoSettler()
+  let catNext = null
+  for (let i = 0; i < 12 && !catNext; i++) {
+    catNext = sCat.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 85, budgetMs: 16.67, canLock30: true,
+      detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(catNext, 'min', 'catastrophic whole-cost overload rescues straight to detectedTier (min)')
+  assert.equal(sCat.locked30, true, 'catastrophic rescue to min immediately engages locked30 when defaultLock30 is true')
+
+  // Unclocked phone swapchain burst ([16.7, 16.7, 166.7] ms -> ~66.7 ms avg = 15 fps) also rescues straight to min + lock30.
+  const sBurst = createAutoSettler()
+  let burstNext = null
+  const burstDts = [16.7, 16.7, 166.7]
+  for (let i = 0; i < 30 && !burstNext; i++) {
+    burstNext = sBurst.update({
+      ...play, dtMs: burstDts[i % 3], tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 7, lateShare: 0.40, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(burstNext, 'min', 'unclocked swapchain-burst slideshow rescues straight to detectedTier (min)')
+  assert.equal(sBurst.locked30, true)
+
+  // Mild overload on a fast GPU (22 ms vs 16.67 ms = 1.3x) does NOT trigger catastrophic rescue even with detectedTier='min'.
+  const sNotCat = createAutoSettler()
+  for (let i = 0; i < 20; i++) {
+    assert.equal(sNotCat.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 22, budgetMs: 16.67, canLock30: true,
+      detectedTier: 'min', defaultLock30: true,
+    }), null, '1.3x over-budget does not trigger catastrophic rescue before warmup')
+  }
 })
 
 check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min while keeping fast GPUs and XR at 60+', () => {
   const uw = { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }
   const uhd = priorRatesFor({ vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770' }, 'standard')
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'min'), true)
+  // Even on a warm/fast probe reading of Intel UHD 770, min still boots deterministically at 30 fps (#941).
+  assert.equal(shouldDefaultTo30Fps({ marchMpMs: 4.0, bwMpMs: 1.8, source: 'probe' }, uw, 'standard', 'min'), true)
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'med'), false, 'only applies when tier is min')
   assert.equal(shouldDefaultTo30Fps(uhd, { ...uw, xr: true }, 'standard', 'min'), false, 'never locks XR to 30')
   const fastApu = { marchMpMs: 1.15, bwMpMs: 0.65, source: 'probe' }

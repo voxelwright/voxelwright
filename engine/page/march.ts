@@ -1954,10 +1954,10 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Deferred Shade pipeline cache (Pass 2: no FAR_MODEL permutation needed!) ──
   const defaultSplitRefl = (mirrors: boolean) => mirrors && splitReflOn && hasCompute && !behind
   const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0)}`
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0)}`
   const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false) => {
     const sr = mirrors && useSplitRefl && !isUnder && !readback
-    const cg = useCluster && useClusterGobo && night && !isUnder && !readback
+    const cg = useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn
     const wc = useCaustics && !isUnder && !readback
     if (!foggy && !night && !isUnder && !occ && !readback && !useCluster && !useGi && !useRestir && !sr && !cg && !wc && targetFormat === format) return `${mirrors ? 'march' : 'march without mirrors'}${useGtao ? ' gtao' : ''}`
     return `march${mirrors ? '' : ' without mirrors'}${foggy ? ' in fog' : ''}${night ? ' night' : ''}${isUnder ? ' under' : ''}${occ ? ' occ' : ''}${useGtao ? ' gtao' : ''}${useCluster ? ' cluster' : ''}${cg ? ' gobo' : ''}${useGi ? ' gi' : ''}${useRestir ? ' restir' : ''}${sr ? ' split-refl' : ''}${wc ? ' caustics' : ''}${readback ? ' readback' : ''} (${targetFormat})`
@@ -1985,7 +1985,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         LOCAL_OCCLUDE: occ ? 1 : 0,
         USE_GTAO: useGtao && !isUnder && !readback ? 1 : 0,
         USE_CLUSTER_LIGHTS: useCluster && night && !isUnder && !readback ? 1 : 0,
-        USE_CLUSTER_GOBO: useCluster && useClusterGobo && night && !isUnder && !readback ? 1 : 0,
+        USE_CLUSTER_GOBO: useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1 : 0,
         USE_GI: useGi && !isUnder && !readback ? 1 : 0,
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
@@ -3392,7 +3392,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     f.set(sunMaps.s, 16)
     u[19] = flags | (under ? UNDER : 0)
     f.set(size, 20)
-    u[22] = fastShadeOn ? 192 : 384
+    u[22] = fastShadeOn ? 128 : 384
     f[23] = -anchor[1]
     f[24] = (2 * view.tanHalf) / size[1]
     f[25] = detail

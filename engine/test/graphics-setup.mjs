@@ -314,10 +314,11 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(pacing.rate, 60)
   assert.equal(savedUltra.choice.loweredRate, null)
 
-  // Session-only lowerRate(30) locks pacing to 30 without persisting or mutating the kept limit.
+  // Session-only lowerRate(30) locks pacing to 30 while keeping governor in `drive` role (never jumping scale up to Quality guard ceiling, #941).
   savedUltra.choice.lower('min')
   savedUltra.choice.lowerRate(30)
   assert.equal(pacing.rate, 30)
+  assert.equal(pacing.governor.role, 'drive', 'fallback locked 30 keeps governor in drive role')
   assert.equal(savedUltra.choice.loweredRate, 30)
   assert.equal(savedUltra.picture.kept, 0)
   assert.deepEqual(savedUltra.choice.kept(), { v: 4, setup: 'ultra', autoDetect: false })
@@ -336,8 +337,10 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(savedUltra.choice.loweredRate, null)
   assert.equal(pacing.rate, 60)
 
-  // Min tier emergency scale floor & far detail cutoff: respects each hardware budget (igpu/desktop 0.35, phone/tablet 0.5, xr 0.6).
+  // Min tier emergency scale floor & far detail cutoff: min/fastShade reaches 0.35 on igpu/desktop/phone/tablet (never XR), while non-min phone stays 0.5 (#941).
   assert.equal(QUALITY_SPECS.min.farDetail, 2.0)
+  assert.equal(QUALITY_SPECS.min.marchDetail, 2.25)
+  assert.equal(QUALITY_SPECS.min.maxCanvasPixels, 614_400)
   assert.equal(QUALITY_SPECS.med.farDetail, 0.75)
   assert.equal(BUDGETS.igpu.driveMinRenderScale, 0.35)
   setBudgetTier('igpu')
@@ -345,10 +348,13 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
   assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
   setBudgetTier('phone')
-  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, 0.5)
-  assert.equal(scaleRangeFor('tsr', 'min', true, true).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, true).min, 0.35)
+  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, 0.35)
+  assert.equal(scaleRangeFor('tsr', 'med', false, true).driveMin, 0.5)
+  assert.equal(scaleRangeFor('tsr', 'ultra', false, true).driveMin, 0.5)
   setBudgetTier('tablet')
-  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
+  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
   setBudgetTier('xr')
   assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.6)
   assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.6)

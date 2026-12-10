@@ -55,6 +55,8 @@ export const LEAN = {
    * count drops lights inconsistently across `16x9x24` frustum cells and creates square shadow/light seams on streets.
    */
   clusterLights: 48,
+  /** `fastShade` (`min`): 20 highest-importance lights (player beams, nearby police/traffic, closest street lamps, #941). */
+  fastShadeClusterLights: 20,
   perCluster: 64,
   froxelLights: 8,
   /** `giFarLean`: the medium and coarse cascades re-traced 4 times less often, 4 gather rays, 2 a-trous passes. */
@@ -69,12 +71,14 @@ export interface LightSteps {
   readonly lightsBudget: boolean
   readonly restirOff: boolean
   readonly giOff: boolean
+  /** Tighter local-light cap on `min` / `fastShade` for integrated GPUs (#941). */
+  readonly fastShade?: boolean
 }
 
 const made = new Map<number, LightBudget>()
 /** The budget the shed steps give (one object for each set of steps, so a frame allocates nothing). */
 export function lightBudgetFor(s: LightSteps): LightBudget {
-  const key = (s.lightsBudget ? 1 : 0) | (s.restirOff ? 2 : 0) | (s.giFarLean ? 4 : 0) | (s.giOff ? 8 : 0)
+  const key = (s.lightsBudget ? 1 : 0) | (s.restirOff ? 2 : 0) | (s.giFarLean ? 4 : 0) | (s.giOff ? 8 : 0) | (s.fastShade ? 16 : 0)
   let b = made.get(key)
   if (!b) made.set(key, b = key === 0 ? FULL_LIGHT_BUDGET : budgetOf(s))
   return b
@@ -83,9 +87,9 @@ export function lightBudgetFor(s: LightSteps): LightBudget {
 function budgetOf(s: LightSteps): LightBudget {
   const f = FULL_LIGHT_BUDGET
   return {
-    clusterLights: s.lightsBudget ? LEAN.clusterLights : f.clusterLights,
-    perCluster: s.lightsBudget ? LEAN.perCluster : f.perCluster,
-    froxelLights: s.lightsBudget ? LEAN.froxelLights : f.froxelLights,
+    clusterLights: s.fastShade ? LEAN.fastShadeClusterLights : s.lightsBudget ? LEAN.clusterLights : f.clusterLights,
+    perCluster: s.lightsBudget || s.fastShade ? LEAN.perCluster : f.perCluster,
+    froxelLights: s.lightsBudget || s.fastShade ? LEAN.froxelLights : f.froxelLights,
     restir: !s.restirOff,
     gi: !s.giOff,
     giFarStride: s.giFarLean ? LEAN.giFarStride : f.giFarStride,

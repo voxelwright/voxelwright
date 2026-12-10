@@ -497,6 +497,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let coldShadeSeen = 0
   let lastColdShadeDrawAt = 0
+  // On Apple WebKit, cold `march-shade` first-draws compile Metal pipelines synchronously on the GPU queue (up to ~4 s);
+  // on Vulkan/D3D12 `createRenderPipelineAsync` compiles off-thread, so only a brief settle window is needed (#941).
+  const coldShadeGuardMs = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent ?? '') ? 4000 : 400
   let frameErrored = false, lastFrameError = '', frameErrorNotes = 0, frameRan = 0
   /** Whether `burst` is drawing frames back to back: a frame it draws asks for no next one. */
   let bursting = false
@@ -807,7 +810,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         shot?.after(dt)
         // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
         // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
-        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
+        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < coldShadeGuardMs
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
         if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
@@ -1300,7 +1303,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
           // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
           // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)
-          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
+          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > coldShadeGuardMs),
         )
         settlerSample.tier = getActiveTier()
         settlerSample.driving = g.role === 'drive'

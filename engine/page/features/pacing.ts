@@ -60,8 +60,8 @@ export interface PacingInit {
 export interface PacingFeature extends Feature<'pacing', PacingInit>, EnginePerf {
   /** Frames a second drawing is locked at, 0 for every refresh. */
   readonly rate: number
-  /** Locks drawing at `fps` (0: every refresh) and re-applies the mode's blur. main.ts keeps it (`village.resolution`). */
-  setRate(fps: number): void
+  /** Locks drawing at `fps` (0: every refresh) and re-applies the mode's blur. Pass `keepDriving = true` for a fallback 30 fps lock so the governor stays in `drive` role instead of jumping scale up to Quality's ceiling (#941). */
+  setRate(fps: number, keepDriving?: boolean): void
   /** Quality locks near the tier's Quality rate (30); Performance near 60. */
   setMode(mode: PerfMode): void
   /** Custom's frame-rate limit: drawing is held to the whole fraction of the refresh at or under `fps` (0: every refresh). */
@@ -146,6 +146,8 @@ let tier: BudgetTier = 'desktop'
 let rate = 60
 /** How the lock rounds to whole refreshes: a preset's own (`LOCK_ROUNDING`) or a limit's, never over (`LIMIT_ROUNDING`). */
 let limited = false
+/** True when a lower rate (e.g. 30 fps fallback on `min`) keeps the governor actively driving scale instead of jumping up to Quality's guard ceiling (#941). */
+let keepDrivingRole = false
 let mode: PerfMode = 'performance'
 let profile: PerfProfile = perfProfile(tier, mode)
 const meter = createRefreshMeter()
@@ -198,7 +200,7 @@ const apply = () => {
   profile = perfProfile(tier, mode)
   pacer = limited ? createFramePacer(rate, LIMIT_ROUNDING, meter) : createFramePacer(rate, LOCK_ROUNDING[mode], meter, mode === 'performance' ? perfProfile(tier, 'quality').targetFps : 0)
   if (profile.simHz !== simHz) fixed = createFixedStep(profile.simHz)
-  governor.setRole(mode === 'quality' ? 'guard' : 'drive')
+  governor.setRole(mode === 'quality' && !keepDrivingRole ? 'guard' : 'drive')
   heldAtQuality = false
   applyBlur()
 }
@@ -227,6 +229,7 @@ export const pacingFeature: PacingFeature = {
     governor = createGovernor(init.scaleRange ?? DEFAULT_RANGE)
     rate = init.rate !== undefined && Number.isFinite(init.rate) && init.rate >= 0 ? init.rate : 60
     limited = false
+    keepDrivingRole = false
     try { blurStrength = parseBlur(store()?.getItem(BLUR_KEY)) } catch { blurStrength = 1 }
     profile = perfProfile(tier, modeOf(rate))
     fixed = createFixedStep(profile.simHz)
@@ -236,16 +239,18 @@ export const pacingFeature: PacingFeature = {
     calls = 0
     unwatch = watchDisplay(display, () => pacer.redetect())
   },
-  setRate(fps: number) {
-    if (!(Number.isFinite(fps) && fps >= 0) || (fps === rate && !limited)) return
+  setRate(fps: number, keepDriving = false) {
+    if (!(Number.isFinite(fps) && fps >= 0) || (fps === rate && !limited && keepDriving === keepDrivingRole)) return
     rate = fps
     limited = false
+    keepDrivingRole = keepDriving
     apply()
   },
   setLimit(fps: number) {
-    if (!(Number.isFinite(fps) && fps >= 0) || (fps === rate && limited)) return
+    if (!(Number.isFinite(fps) && fps >= 0) || (fps === rate && limited && !keepDrivingRole)) return
     rate = fps
     limited = true
+    keepDrivingRole = false
     apply()
   },
   setMode(next: PerfMode) {
