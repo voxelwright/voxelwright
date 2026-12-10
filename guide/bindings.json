@@ -723,7 +723,7 @@
     "engine/page/hero-vehicle.ts": "lines:^function heroHasStructuralCarve\\(|^export function heroSubMeshInstances\\(",
     "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function (selectWheelLod|buildWheelMeshIndexed|wheelCrashBend)|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\(",
     "engine/page/taa-config.ts": "lines:^const UNJITTERED_TOLERANCE_PX|^export function usesNativeDemod|^if \\(!opts\\.depthHistory|^if \\(opts\\.renderW|^return Math\\.abs\\(opts\\.jitter",
-    "engine/page/skin-clip.ts": "lines:^export function (stripPanelsFromSkin|growOutsideAir)\\(|growOutsideAir\\(curKinds|\\? new Uint8Array\\(outside\\) :|filterCarvedSurface\\(surface, size, carvedMask, \\{ low"
+    "engine/page/skin-clip.ts": "lines:^export function (stripPanelsFromSkin|growOutsideAir)\\(|outside\\[i - 1\\] \\|\\| outside\\[i \\+ 1\\] \\|\\| outside\\[i - w\\]|&& !kinds\\[j = i|^outside\\[i\\] = 1$|^q\\[tail\\+\\+\\] = i$|growOutsideAir\\(curKinds|\\? new Uint8Array\\(outside\\) :|filterCarvedSurface\\(surface, size, carvedMask, \\{ low"
   },
   "guide/engine-plugins.md": {
     "engine/rules/run.mjs": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
