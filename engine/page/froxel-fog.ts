@@ -451,12 +451,13 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       var bankMod = 1.0;
       let breakup = u.timing.y;
       if (breakup > 0.0) {
-        let qb = (u.counts.yzw + advectedRelPos * u.windScale.w) * vec3f(0.75, 0.14, 0.75);
-        let nb = valueNoise3(qb) * 0.52
-          + valueNoise3(qb * 2.15 + vec3f(7.1, 3.3, 1.9)) * 0.30
+        let qb = (u.counts.yzw + advectedRelPos * u.windScale.w) * vec3f(1.35, 0.16, 1.35);
+        let nb = valueNoise3(qb) * 0.50
+          + valueNoise3(qb * 2.15 + vec3f(7.1, 3.3, 1.9)) * 0.32
           + valueNoise3(qb * 4.4 + vec3f(13.7, 5.1, 9.3)) * 0.18;
-        let ragged = nb + (wisp - 0.5) * 0.22;
-        bankMod = mix(1.0, smoothstep(0.45, 0.68, ragged), breakup);
+        let ragged = nb + (wisp - 0.5) * 0.24;
+        let patchDens = mix(0.08 + 0.14 * wisp, 1.0, smoothstep(0.38, 0.72, ragged));
+        bankMod = mix(1.0, patchDens, breakup);
         topMod += (ragged - 0.45) * 780.0 * breakup;
       }
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
