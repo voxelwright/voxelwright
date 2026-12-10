@@ -1598,6 +1598,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             ws.prevInit = false
             continue
           }
+          // A wheel that comes back recomputes its bend: the grid may have arrived while it was off (#1147).
+          const reattached = ws.detached
           ws.detached = false
           const prof = v.profile?.feet[i]
 
@@ -1636,7 +1638,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           // Keyed on the grid on screen too: it lags the dents' revision while a rebuild waits, and replaces the dents
           // at the same revision when the renderer first builds it (#1147).
           const grid = hasDeform ? crashGridShown(v.deform) : undefined
-          const deformDirty = hasDeform ? (st.deformState !== v.deform || st.deformRev !== v.deform!.revision || st.deformGrid !== grid) : (st.deformRev !== -1)
+          const deformDirty = hasDeform ? (reattached || st.deformState !== v.deform || st.deformRev !== v.deform!.revision || st.deformGrid !== grid) : (st.deformRev !== -1)
           let bendX = 0, bendY = 0, bendZ = 0, camber = 0, toe = 0
           if (hasDeform && deformDirty) {
             const per = v.finePer!
