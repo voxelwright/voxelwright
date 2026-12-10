@@ -739,7 +739,7 @@ export async function importCharacterGlb({
 async function main() {
   const argv = process.argv.slice(2)
   const has = (flag) => argv.includes(flag)
-  const val = (flag, fallback) => {
+  const opt = (flag, fallback) => {
     const i = argv.indexOf(flag)
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
   }
@@ -787,7 +787,7 @@ async function main() {
   if (!existsSync(resolved)) throw new Error(`file not found: ${resolved}`)
 
   const parseCliNum = (flag, fallback) => {
-    const raw = val(flag, undefined)
+    const raw = opt(flag, undefined)
     if (raw === undefined) return fallback
     const n = Number(raw)
     if (!Number.isFinite(n)) throw new Error(`invalid numeric value for ${flag}: "${raw}"`)
@@ -795,8 +795,8 @@ async function main() {
   }
   const res = await importCharacterGlb({
     glbPath: resolved,
-    name: val('--name', undefined),
-    outDir: has('--ship') ? SHIPPED_CHARACTERS_DIR : resolve(val('--out-dir', LOCAL_CHARACTERS_DIR)),
+    name: opt('--name', undefined),
+    outDir: has('--ship') ? SHIPPED_CHARACTERS_DIR : resolve(opt('--out-dir', LOCAL_CHARACTERS_DIR)),
     targetTris: parseCliNum('--tris', 16000),
     heightM: parseCliNum('--height', 1.76),
     maxTexSize: parseCliNum('--tex', 1024),
