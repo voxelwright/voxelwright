@@ -16,6 +16,16 @@ export interface Footprint { radius: number; height: number; rise: number; wheel
 
 export const ON_FOOT_LANDING: Footprint = { radius: 4, height: 20, rise: 2 }
 
+// Thresholds are in cells (1 cell = 10 cm). Each is a bound the checks observe, not a physical law.
+/** A level (street, deck or tunnel floor) is the player's own when its floor is within 1.8 m: a car's ride height plus a ramp step, well under a storey. */
+export const LEVEL_BAND = 18
+/** Below the Bay's surface when a car's center is under 0.5 m, or a walker's feet are over 0.3 m under it. Wading a pier edge or a slipway stays above these. */
+export const WATERLINE = { car: 5, foot: -3 }
+/** Seabed deeper than 0.4 m, so a car sitting in a shallow puddle on the shore or a ford never counts as submerged. */
+export const SEABED_DEPTH = -4
+/** A jam is over once the player has moved more than 0.7 m from where it began: a car rocking against a wall stays under it, a driver backing out clears it. */
+export const JAM_TRAVEL = 7
+
 export function nearestPlace<T extends Column>(places: readonly T[], from: Column, eligible: (place: T) => boolean): T | null {
   let best: T | null = null, distance = Infinity
   for (const place of places) {
@@ -26,8 +36,9 @@ export function nearestPlace<T extends Column>(places: readonly T[], from: Colum
   return best
 }
 
-export function hospitalNear(places: readonly MapPlace[], from: Column): MapPlace | null {
-  return nearestPlace(places, { x: from.x / M, z: from.z / M }, (p) => p.kind === 'hospital')
+/** The nearest map place of one kind (a hospital after a death, a police station after an arrest). `from` is in cells. */
+export function facilityNear(places: readonly MapPlace[], kind: MapPlace['kind'], from: Column): MapPlace | null {
+  return nearestPlace(places, { x: from.x / M, z: from.z / M }, (p) => p.kind === kind)
 }
 
 /** Center of the nearest dry raster pixel. World collision still decides where the player can stand. */
@@ -53,11 +64,11 @@ export function landingAt(g: RecoveryGround, x: number, z: number, body: Footpri
   if (!g.loaded(x, z, radius)) return null
   // A destination belongs at street height unless an Unstuck request came from another level.
   // The actual ground query lets a car on a deck or in a tunnel stay there.
-  const feet = level === undefined ? g.feet : (cx: number, cz: number) => g.under?.(cx, level + 18, cz, 36) ?? NaN
+  const feet = level === undefined ? g.feet : (cx: number, cz: number) => g.under?.(cx, level + LEVEL_BAND, cz, 2 * LEVEL_BAND) ?? NaN
   const y = feet(x, z)
   if (!Number.isFinite(y) || (level === undefined
     ? (bay && y < 1) || y - g.ground(x, z) > 5
-    : Math.abs(y - level) > 18)) return null
+    : Math.abs(y - level) > LEVEL_BAND)) return null
   let floor = y
   for (let dx = -radius; dx <= radius; dx += radius) for (let dz = -radius; dz <= radius; dz += radius) {
     const f = feet(x + dx, z + dz)
@@ -112,7 +123,7 @@ export function stuckDetector() {
   return {
     reset,
     tick(dt: number, body: number, x: number, y: number, z: number, wantsMove: boolean, embedded: boolean) {
-      if (body !== previousBody || Math.hypot(x - startX, y - startY, z - startZ) > 7) reset()
+      if (body !== previousBody || Math.hypot(x - startX, y - startY, z - startZ) > JAM_TRAVEL) reset()
       previousBody = body
       if (!wantsMove && !embedded) {
         // Give the player time to take their fingers off the movement controls and use the prompt.

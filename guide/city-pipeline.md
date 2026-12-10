@@ -69,7 +69,7 @@ Two things in the realm come from the street graphs rather than the tiles:
 
 `build.mjs` also writes `<out>/bay/places.json` from `sf/places-raw.json.br` (extracted by `engine/bay/places_sources.py` from Overture Maps Places, OpenStreetMap plazas/benches/POIs including street-level urgent care clinics, DataSF Recreation & Parks `gtr9-ntp6`, and local building footprints) combined with two user-editable config files: `engine/sf/brands.json` (GTA-style parody names, sign palettes, and per-place overrides for trademarked big chains) and `engine/sf/plazas.json` (town-square and civic plaza archetypes and hero profiles such as Noe Valley Town Square). Editing either config and running `node engine/sf/build.mjs` or deploying automatically regenerates all storefront signs, plaza architecture, gathering crowds, and map POIs in `<out>/bay/map.bin`.
 
-`build.mjs` also writes `<out>/bay/map.bin` for the minimap and GPS from the release's tiles, the graphs, and the compiled neighborhood POIs (`sf/map.mjs`). The map marks curated landmarks and major parks with `featured: true` for default pins and shortcuts. Search uses the full place catalog.
+`build.mjs` also writes `<out>/bay/map.bin` for the minimap and GPS from the release's tiles, the graphs, and the compiled neighborhood POIs (`sf/map.mjs`). The map marks curated landmarks and major parks with `featured: true` for default pins and shortcuts. Search uses the full place catalog. The ten SFPD district stations ride in the same place list as `kind: 'police'` and are never featured or searched: solo recovery reads them to release an arrested player, the way it reads hospitals.
 
 ## Pins and what is committed
 

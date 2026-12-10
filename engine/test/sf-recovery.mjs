@@ -5,8 +5,8 @@ import { dirname, join, resolve } from 'node:path'
 import { place } from '../page/bay.ts'
 import { Route, START_M } from '../page/intro/chase.ts'
 import { parseMap } from '../page/nav-data.ts'
-import { findLanding, hospitalNear, nearestPlace, ON_FOOT_LANDING, shoreNear } from '../page/player-recovery.ts'
-import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
+import { facilityNear, findLanding, ON_FOOT_LANDING, shoreNear } from '../page/player-recovery.ts'
+import { POLICE_STATIONS } from '../sf/map.mjs'
 import { arg, here } from './kit.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
@@ -51,10 +51,14 @@ const ground = {
 const map = parseMap(Uint8Array.from(readFileSync(join(dist, 'bay/map.bin'))).buffer)
 assert.ok(map)
 const start = place(37.7987, -122.4097)
-const hospital = hospitalNear(map.places, start)
+const hospital = facilityNear(map.places, 'hospital', start)
 assert.ok(hospital)
-const station = nearestPlace(SF_POLICE_STATIONS.map(([name, lat, lon]) => ({ ...place(lat, lon), name })), start, () => true)
-assert.ok(station)
+// The stations travel in the map like any other place. A map built before they were added, or one that clipped some away, fails here.
+const stations = map.places.filter((p) => p.kind === 'police')
+assert.equal(stations.length, POLICE_STATIONS.length, `the built map holds ${stations.length} of ${POLICE_STATIONS.length} police stations; rebuild it with sf/build.mjs`)
+const nearest = facilityNear(map.places, 'police', start)
+assert.equal(nearest?.name, 'Central Station')
+const station = { x: nearest.x * 10, z: nearest.z * 10 }
 const water = place(37.8040, -122.3964)
 const coast = shoreNear(map, water)
 assert.ok(coast)
