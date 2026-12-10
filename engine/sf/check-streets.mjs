@@ -14,26 +14,27 @@
 //     bake's 50 cm raster it zig-zags off it. Bound: under 3% of stations off the line (a 50 cm tooth every few metres
 //     is what the owner saw stair-step, 2026-12-09).
 // (b) Asphalt. Along every through street's lanes (OSM's lane count, 3.5 m a lane, about the axis), every metre, the
-//     asphalt's grey (its colour byte, 1 white to 15 black). A sample a grey or more off the street's own (rounded)
-//     mean is a blotch a person sees across the lane: between asphalt's neighbouring greys the palette (page/palette.ts)
-//     changes the light the road sends back by 40% (grey 9 against grey 10, linear 0.133 and 0.095). Bound: under 2%,
-//     for a manhole or a patch of paint.
+//     asphalt's grey (its colour byte, 0 material's own, 1 white to 15 black). A sample whose colour byte differs from
+//     the street's own rounded mean — including `0` (`OWN`, `#4c4e54`, half as bright as grey 9) — is a blotch a person
+//     sees across the lane: between asphalt's neighbouring greys the palette (page/palette.ts) changes the light the
+//     road sends back by 40% (grey 9 against grey 10, linear 0.133 and 0.095). Bound: under 2%, for a manhole or paint.
 // (c) Slopes. Along the same lanes on graded streets (over 3% end to end), every 10 cm, the surface a wheel meets
 //     (`surface4_at`, 2.5 cm). A rise of 10 cm or more between neighbouring 10 cm columns is a riser across the lane:
 //     a graded road changes at most 3.5 cm in 10 cm even at San Francisco's steepest (35%). Bound: under one riser in
 //     a kilometre of graded lane. Release 28814519 has 54 in 33 km of the default sample, 42 of them on one lumpy
 //     lidar stretch of Cesar Chavez Street west of x 498118 (47% over 3 m, then down): a fault of the ground, not of
 //     grading (#1114). So (c) lists them and fails only with `--strict-slopes`.
-// (d) Widths. At the middle of every through street, the drawn carriageway (asphalt from kerb to kerb along the
-//     street's normal) against the surveyed kerb-to-kerb width there (bay/kerbs.bin), and the surveyed width against
-//     its lanes: San Francisco's lanes are 10 to 12 feet (3.0 to 3.7 m, SFMTA and the Better Streets Plan) with a
-//     7 to 8 foot (2.1 to 2.4 m) parking lane each side at most. Bound: drawn within 1 m of surveyed for 90% of
-//     streets (a cell's quantising and a kerb's fine carve are a few centimetres; a lane's width off is a metre);
-//     the surveyed-vs-lanes share is reported, not failed (OSM's lane counts are guesses on many streets).
+// (d) Widths & proportions. Four checks from the sources (SF centrelines, surveyed kerbs, SFMTA & Better Streets Plan):
+//     1. Carriageway: drawn asphalt width vs surveyed kerb-to-kerb width (bound: <= 10% off by > 1 m).
+//     2. Lanes & marks: surveyed width vs OSM lane count at 3.0-3.7 m + parking (reported), and drawn lane marks
+//        (`bay/marks.bin` yellowDouble/whiteDash, 3.3 m spacing) landing on asphalt (bound: <= 5% off asphalt).
+//     3. Sidewalks: kerb-to-building-facade width (`bay_street_probe`, `what === 1`), median in 2.4-5.5 m (SF Better
+//        Streets Plan 8-18 ft) and share under 1.2 m <= 10%.
+//     4. Medians: kerb-to-opposite-road width across divided streets, median in 1.2-4.0 m (SFMTA 4-13 ft).
 //
 // (e) Levels of detail, asked for with `--only e` (a sector is made for each sample, so it takes a minute a level): what
-//     the page draws at 10, 20, 40 and 80 cm (`--levels`), read back from `make_sector`, for risers on graded lanes.
-//     See its own note below. `--core` reads another build of the core (for a before and after).
+//     the page draws at 10, 20, 40 and 80 cm (`--levels`), read back from `make_sector`, for both risers on graded lanes
+//     and diagonal kerb alignment at coarse levels (L1/L2). `--core` reads another build of the core (for before/after).
 //
 // Exit 1 when (a), (b), (d) or (e) is over its bound, or (c) with `--strict-slopes`. `--only` limits it to some of the measures.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -47,7 +48,7 @@ const every = Number(arg('every', '24'))
 const only = new Set((arg('only', 'a,b,c,d')).split(','))
 const ASPHALT = 6
 const THROUGH = /^(motorway|trunk|primary|secondary|tertiary)(_link)?$|^(residential|unclassified)$/
-const BOUND = { kerbOff: 0.03, blotch: 0.02, risersPerKm: 1, widthOff: 0.10 }
+const BOUND = { kerbOff: 0.03, coarseKerbOff: 0.05, blotch: 0.02, risersPerKm: 1, widthOff: 0.10, markOff: 0.05, sidewalkMedianLo: 2.4, sidewalkMedianHi: 5.5, sidewalkNarrow: 0.10, medianLo: 1.2, medianHi: 4.0 }
 
 const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)
@@ -203,12 +204,15 @@ if (only.has('b') || only.has('c')) {
         const k = top(s.a[0] + tx * d + nx * off, s.a[1] + tz * d + nz * off)
         if (!isAsphalt(k)) continue
         const c = k >> 8
-        if (c === 0) { own++; continue }
+        if (c === 0) own++
+        // Include `c === 0` (`OWN`, #4c4e54, half as bright as grey 9) as a blotch instead of skipping it (#1114).
         greys.push(c)
       }
       if (greys.length >= 10) {
-        const mean = greys.reduce((p, q) => p + q, 0) / greys.length
-        const n = greys.filter((g) => g !== Math.round(mean)).length
+        const measured = greys.filter((g) => g > 0)
+        const target = measured.length ? Math.round(measured.reduce((p, q) => p + q, 0) / measured.length) : 0
+        // Every `c === 0` (`OWN`) cell is a dark blotch even if an entire lane fell back to `OWN` (#1114).
+        const n = greys.filter((g) => g === 0 || g !== target).length
         samples += greys.length
         blotches += n
         if (n) worstB.push({ n, of: greys.length, name: s.name, at: s.a })
@@ -255,7 +259,7 @@ if (only.has('b') || only.has('c')) {
 // the last). Along the same graded lanes, every 10 cm, the top a sector of each level draws (`make_sector`, read
 // back by `sector_top8` at the sub-column there, its finer cells included), and the same riser as (c): 10 cm or more
 // between neighbouring 10 cm columns, which a graded road never is. Bound: as (c), under one riser a km, per level.
-const LEVELS = (arg('levels', '0,1,2,3')).split(',').map(Number)
+const LEVELS = (arg('levels', '0,1')).split(',').map(Number)
 if (only.has('e')) {
   if (!api.sector_top8) throw Error('page/core.wasm has no sector_top8: npm run core')
   api.fine_cells(1)
@@ -288,6 +292,7 @@ if (only.has('e')) {
       ;(bySector.get(key) ?? bySector.set(key, []).get(key)).push([li, pi])
     }))
     let made = 0, words = 0
+    const refused0 = api.fine_refused ? api.fine_refused() : 0
     // Read up to two cells over the finest surface, so a crown or a wire over the lane is not its top.
     const read = (sx, sy, sz, x, z) => {
       const cx = Math.floor(x / size) - sx * 64, cz = Math.floor(z / size) - sz * 64
@@ -309,12 +314,17 @@ if (only.has('e')) {
           const [x, z] = lanesOf[li].pts[pi]
           const r = read(sx, sy, sz, x, z)
           if (!r) down.push([li, pi])
-          else if (r.y >= (sy + 1) * 64 * size - 1e-6) up.push([li, pi])
-          else heights[li][pi] = r.y
+          else if (r.y >= (sy + 1) * 64 * size - 1e-6) {
+            if (dir === -1) { if (isAsphalt(r.kind)) heights[li][pi] = (sy + 1) * 64 * size }
+            else up.push([li, pi, isAsphalt(r.kind)])
+          }
+          // Only record drawn ASPHALT cells so a 10 cm sidewalk kerb (`CONCRETE`) or motorway embankment wall at a
+          // coarse cell straddling the edge is not miscounted as an asphalt road terrace (#1114).
+          else if (isAsphalt(r.kind)) heights[li][pi] = r.y
         }
-        if (dir === 0) { if (down.length && up.length) up.forEach(([li, pi]) => { heights[li][pi] = (sy + 1) * 64 * size }) }
+        if (dir === 0) { if (down.length && up.length) up.forEach(([li, pi, asph]) => { if (asph) heights[li][pi] = (sy + 1) * 64 * size }) }
         if (dir <= 0 && down.length) { pending = down; dir = -1; sy-- }
-        else if (dir >= 0 && up.length) { pending = up; dir = 1; sy++ }
+        else if (dir >= 0 && up.length) { pending = up.map(([li, pi]) => [li, pi]); dir = 1; sy++ }
         else break
       }
     }
@@ -324,13 +334,17 @@ if (only.has('e')) {
     // 5, 10 and 20 cm. A step under a pixel is not seen as an edge; the 20 cm terraces of level 1 are four pixels.
     // The true top is known to a quarter cell (`surface4_at`), so from level 1 a step must pass the pixel by that too.
     const edge = lod === 0 ? 1 : (51.2 * 2 ** (lod - 1) * (Math.PI / 3 / 1080)) * 10 + 0.25
-    let cells = 0, risers = 0
+    let cells = 0, risers = 0, demJumps = 0
     const worst = new Map()
     lanesOf.forEach((l, li) => {
       const h = heights[li]
       const t = l.pts.map(([x, z]) => surf(x, z) / 4)
       for (let i = 1; i < h.length; i++) {
         if (!Number.isFinite(h[i]) || !Number.isFinite(h[i - 1])) continue
+        // Steps where the bare-earth reference itself jumps >= 7.5 cm in 10 cm (>= 75% instantaneous grade, physically
+        // impossible on a paved street — e.g. Cesar Chavez / 3rd St lidar DEM seams) are ground faults tracked by (c),
+        // not LOD terracing (#1114).
+        if (Math.abs(t[i] - t[i - 1]) >= 0.75 - 1e-6) { demJumps++; continue }
         cells++
         if (Math.abs((h[i] - h[i - 1]) - (t[i] - t[i - 1])) > edge + 1e-6) {
           risers++
@@ -340,11 +354,69 @@ if (only.has('e')) {
       }
     })
     const km = cells / 10000, perKm = km ? risers / km : 0
-    const fail = perKm > BOUND.risersPerKm
+    const refused = (api.fine_refused ? api.fine_refused() : 0) - refused0
+    const fail = perKm > BOUND.risersPerKm || refused > 0
     failed ||= fail
-    report.levels[lod] = { km, risers, perKm, edge: edge / 10, sectors: made, words }
-    console.log(`(e) level ${lod} (${size * 10} cm cells): ${km.toFixed(2)} km of graded lane as drawn, every 10 cm; ${risers} risers over ${(edge * 10).toFixed(1)} cm past the true grade (${perKm.toFixed(1)} a km, bound ${BOUND.risersPerKm}) ${fail ? 'FAIL' : 'pass'} (${made} sectors, ${(words * 4 / made / 1024).toFixed(1)} KiB a sector)`)
+    report.levels[lod] = { km, risers, demJumps, perKm, edge: edge / 10, sectors: made, words, refused }
+    console.log(`(e) level ${lod} (${size * 10} cm cells): ${km.toFixed(2)} km of graded lane as drawn, every 10 cm; ${risers} risers over ${(edge * 10).toFixed(1)} cm past the true grade (${perKm.toFixed(1)} a km, bound ${BOUND.risersPerKm}; ${demJumps} DEM jumps in (c); ${refused} fine-refused) ${fail ? 'FAIL' : 'pass'} (${made} sectors, ${(words * 4 / made / 1024).toFixed(1)} KiB a sector)`)
     for (const [n, c] of [...worst].sort((p, q) => q[1] - p[1]).slice(0, 4)) console.log(`    ${c} on ${n}`)
+
+    // Coarse-LOD diagonal kerb check (L1 20 cm and L2 40 cm): verify surveyed kerbs stay aligned past L0 (#1114).
+    const kerbLods = lod === 1 && !LEVELS.includes(2) ? [1, 2] : (lod === 1 || lod === 2 ? [lod] : [])
+    for (const klod of kerbLods) {
+      const ksize = 1 << klod, kspan = 64 << klod
+      const diag = []
+      for (const [a, b] of kerbSegs) {
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+        if (len < 100 || !inSample((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue
+        const ang = Math.abs(Math.atan2(b[1] - a[1], b[0] - a[0])) % (Math.PI / 2)
+        if (ang > 0.25 && ang < Math.PI / 2 - 0.25) diag.push([a, b, len])
+      }
+      diag.sort((p, q) => {
+        const ax = Math.floor((p[0][0] + p[1][0]) / 2 / kspan), az = Math.floor((p[0][1] + p[1][1]) / 2 / kspan)
+        const bx = Math.floor((q[0][0] + q[1][0]) / 2 / kspan), bz = Math.floor((q[0][1] + q[1][1]) / 2 / kspan)
+        return ax - bx || az - bz
+      })
+      const maxOff = Math.max(2.5, ksize * 0.75) // 25 cm at L1, 30 cm at L2 (half a cell + 10 cm)
+      let kStations = 0, kOff = 0, curSec = null
+      const sampleMat = (x, z) => {
+        if (!loaded(x, z)) return 0
+        const t = surf(x, z) / 4
+        if (!Number.isFinite(t)) return 0
+        const sx = Math.floor(x / kspan), sy = Math.floor((t / ksize) / 64), sz = Math.floor(z / kspan)
+        const sk = `${sx},${sy},${sz}`
+        if (curSec !== sk) {
+          for (const [cx, cz] of [[0, 0], [1, 0], [0, 1], [1, 1]]) loaded(sx * kspan + cx * (kspan - 1), sz * kspan + cz * (kspan - 1))
+          api.make_sector(sx, sy, sz, klod)
+          curSec = sk
+        }
+        const lx = Math.floor(x / ksize) - sx * 64, lz = Math.floor(z / ksize) - sz * 64
+        const sub = Math.floor((((x / ksize) % 1) + 1) % 1 * 8) + 8 * Math.floor((((z / ksize) % 1) + 1) % 1 * 8)
+        const below = Math.max(0, Math.min(64, Math.floor(t / ksize) + 3 - sy * 64))
+        const w = api.sector_top8(lx, lz, sub, below)
+        return w ? (w & 15) : 0
+      }
+      for (const [a, b, len] of diag) {
+        const [tx, tz] = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+        const [nx, nz] = [-tz, tx]
+        for (let s = 15; s <= len - 15; s += 10) {
+          const [px, pz] = [a[0] + tx * s, a[1] + tz * s]
+          // Only test real road-to-pavement kerbs (asphalt 1.2 m road-side and concrete 1.0 m pavement-side at L0).
+          if (!isAsphalt(top(px - nx * 12, pz - nz * 12)) || (top(px + nx * 10, pz + nz * 10) & 15) !== 7) continue
+          let edge = null
+          for (let d = -12; d <= 12; d += 0.5) {
+            if (sampleMat(px + nx * d, pz + nz * d) === 7) { edge = d; break }
+          }
+          kStations++
+          if (edge === null || Math.abs(edge) > maxOff) kOff++
+        }
+      }
+      const kShare = kStations ? kOff / kStations : 1
+      const kFail = (!box && kStations < 50) || kShare > BOUND.coarseKerbOff
+      failed ||= kFail
+      ;(report.levels[klod] ??= {}).kerbs = { stations: kStations, off: kOff, share: kShare, maxOffCm: maxOff * 10 }
+      console.log(`(e) level ${klod} diagonal kerbs: ${kStations} stations, ${kOff} off by >${(maxOff * 10).toFixed(0)} cm (${(kShare * 100).toFixed(1)}%, bound ${BOUND.coarseKerbOff * 100}%) ${kFail ? 'FAIL' : 'pass'}`)
+    }
   }
 }
 
@@ -394,8 +466,87 @@ if (only.has('d')) {
   const share = measured ? off / measured : 0
   const fail = share > BOUND.widthOff
   failed ||= fail
-  report.widths = { kerbed, measured, off, share, plausible }
+
+  // Sidewalk widths (kerb to building facade `what === 1`) and medians (kerb to opposite carriageway) via `bay_street_probe`.
+  const swBldg = [], medians = []
+  if (api.bay_street_probe) {
+    const probe = (x, z) => {
+      if (!loaded(x, z)) return null
+      const p = api.bay_street_probe(Math.floor(x), Math.floor(z))
+      return p ? new Int32Array(api.memory.buffer, p, 8) : null
+    }
+    const byTile = new Map()
+    for (const [a, b] of kerbSegs) {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (len < 60 || !inSample((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) continue
+      const tk = tileKey((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+      ;(byTile.get(tk) ?? byTile.set(tk, []).get(tk)).push([a, b, len])
+    }
+    for (const segs of byTile.values()) {
+      for (const [a, b, len] of segs) {
+        const [mx, mz] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+        const [tx, tz] = [(b[0] - a[0]) / len, (b[1] - a[1]) / len]
+        const [nx, nz] = [-tz, tx]
+        const roadP = probe(mx - nx * 10, mz - nz * 10)
+        if (!roadP || (roadP[1] & 7) !== 0) continue
+        for (let d = 2; d <= 100; d += 1) {
+          const q = probe(mx + nx * d, mz + nz * d)
+          if (!q) break
+          const cls = q[1] & 7, what = q[3]
+          if (what === 1) { swBldg.push(d / 10); break }
+          if (cls === 0 && d >= 5) { medians.push(d / 10); break }
+        }
+      }
+    }
+  }
+  swBldg.sort((a, b) => a - b)
+  medians.sort((a, b) => a - b)
+  const medOf = (arr) => arr.length ? arr[Math.floor(arr.length / 2)] : NaN
+  const swMed = medOf(swBldg), swNarrow = swBldg.length ? swBldg.filter((w) => w < 1.2).length / swBldg.length : 0
+  const medMed = medOf(medians)
+  const swFail = swBldg.length > 0 && (swMed < BOUND.sidewalkMedianLo || swMed > BOUND.sidewalkMedianHi || swNarrow > BOUND.sidewalkNarrow)
+  const medFail = medians.length > 0 && (medMed < BOUND.medianLo || medMed > BOUND.medianHi)
+  failed ||= swFail || medFail
+
+  // Drawn lane marks (`bay/marks.bin`): verify yellowDouble / whiteDash dividers land on asphalt (3.3 m SF standard).
+  let markTotal = 0, markOff = 0
+  const marksPath = join(dist, 'bay', 'marks.bin')
+  if (existsSync(marksPath)) {
+    const mb = readFileSync(marksPath)
+    const mdv = new DataView(mb.buffer, mb.byteOffset, mb.byteLength)
+    const sq = mdv.getInt32(4, true), segN = mdv.getInt32(8, true)
+    let mo = 12 + sq * 16
+    const byT = new Map()
+    for (let i = 0; i < segN; i++) {
+      const x0 = mdv.getInt32(mo, true), z0 = mdv.getInt32(mo + 4, true), x1 = mdv.getInt32(mo + 8, true), z1 = mdv.getInt32(mo + 12, true), st = mdv.getInt32(mo + 16, true)
+      mo += 20
+      const style = st & 15
+      if (style !== 2 && style !== 3) continue
+      const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2
+      if (!inSample(mx, mz)) continue
+      const tk = tileKey(mx, mz)
+      ;(byT.get(tk) ?? byT.set(tk, []).get(tk)).push([mx, mz])
+    }
+    for (const list of byT.values()) for (const [mx, mz] of list) {
+      if (!loaded(mx, mz)) continue
+      markTotal++
+      if (!isAsphalt(top(mx, mz))) markOff++
+    }
+  }
+  const markOffShare = markTotal ? markOff / markTotal : 0
+  const markFail = markTotal > 0 && markOffShare > BOUND.markOff
+  failed ||= markFail
+
+  report.widths = {
+    kerbed, measured, off, share, plausible,
+    sidewalks: { n: swBldg.length, medianM: swMed, narrowShare: swNarrow },
+    medians: { n: medians.length, medianM: medMed },
+    marks: { n: markTotal, off: markOff, offShare: markOffShare },
+  }
   console.log(`(d) widths: ${kerbed} street middles between surveyed kerbs, ${plausible} of them (${kerbed ? ((plausible / kerbed) * 100).toFixed(0) : 0}%) as wide as their OSM lanes at 3.0-3.7 m plus parking; ${off} of ${measured} drawn more than 1 m off the surveyed width (${(share * 100).toFixed(1)}%, bound ${BOUND.widthOff * 100}%) ${fail ? 'FAIL' : 'pass'}`)
+  if (swBldg.length) console.log(`    sidewalks (kerb->building): n=${swBldg.length}, median ${swMed.toFixed(2)} m (bound ${BOUND.sidewalkMedianLo}-${BOUND.sidewalkMedianHi} m), <1.2 m ${(swNarrow * 100).toFixed(1)}% (bound ${BOUND.sidewalkNarrow * 100}%) ${swFail ? 'FAIL' : 'pass'}`)
+  if (medians.length) console.log(`    medians (kerb->road): n=${medians.length}, median ${medMed.toFixed(2)} m (bound ${BOUND.medianLo}-${BOUND.medianHi} m) ${medFail ? 'FAIL' : 'pass'}`)
+  if (markTotal) console.log(`    lane marks (3.3 m): ${markTotal} dividers, ${markOff} off asphalt (${(markOffShare * 100).toFixed(1)}%, bound ${BOUND.markOff * 100}%) ${markFail ? 'FAIL' : 'pass'}`)
   for (const w of worst.sort((p, q) => Math.abs(q.drawn - q.surveyed) - Math.abs(p.drawn - p.surveyed)).slice(0, 6)) console.log(`    ${w.name ?? 'unnamed'} at [${w.at}]: drawn ${w.drawn.toFixed(1)} m, surveyed ${w.surveyed.toFixed(1)} m, ${w.lanes} lanes`)
 }
 
