@@ -7,6 +7,8 @@
 //   4. puffs.ts + combat-tools.ts + froxel-fog.ts record into a single shared colour-only render pass.
 //   5. far.ts configures Early-Z boundary depth prepass (writeMask:0, greater) + zero-discard equal colour pass + velocity MRT.
 //   6. march-shade.ts folds volumetric cloud sky compositing behind USE_VOL_CLOUDS with cached WeakMap bind groups.
+//   7. portal.ts writes (2.0, 2.0) no-history TAA velocity sentinel to @location(1) when sceneVelocity is bound,
+//      and frame-scene.ts / realms-making.ts wire sceneVelocity into portalDraw (#1181).
 //
 //   node engine/test/render-pass-perf.mjs
 import { readFileSync } from 'node:fs'
@@ -348,6 +350,103 @@ console.log('\n6. volumetric clouds fold & zero per-frame alloc guards (#1182)')
     && !/const data = new Float32Array\(\(2 \+ 2 \* LIT_LETTERS\) \* 4\)/.test(letterSrc)
     && !/const f = new Float32Array\(16 \+ 4 \* LIT_LETTERS\)/.test(letterSrc),
     'wheels.ts, water.ts, and letterlight.ts avoid per-frame typed-array and .set([...]) allocations',
+  )
+}
+
+// ── 7. portal.ts TAA velocity MRT & frame-scene.ts wiring (#1181) ──────────────────────────────────────────────
+console.log('\n7. portal.ts TAA velocity MRT & frame-scene.ts wiring (#1181)')
+{
+  const dev = createMockDevice()
+  const { portal } = await import('../page/portal.ts')
+  const prevRaf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 5)
+  try {
+    const fakeWorld = {
+      levels: [{ whole: { low: [0, 0, 0], high: [10, 10, 10] }, grid: [10, 10, 10] }],
+      stats: { made: 1, wanted: 0, stale: 0, poolUsed: 0 },
+      moved: [],
+      swap() {},
+      update() {},
+      nearlyWhole: () => true,
+      trade() {},
+      edit() {},
+      poolBuffer: { size: 0 },
+      topBuffer: { size: 0 },
+    }
+    const fakeMarch = { sun: { age() {}, undrawn: 0, trade() {} }, tend() {}, draw() {}, rebind() {}, rain: 0 }
+    const p = await portal({
+      gpu: { device: dev, format: 'bgra8unorm', sceneFormat: 'rgba16float', canF16: false },
+      far: { me: 'me', ready: async () => ({ look: {} }), held: () => [], release() {}, onheld: null },
+      realms: { here: 'home', selected: 'other', step: async () => ({}) },
+      world: fakeWorld,
+      march: fakeMarch,
+      make: () => fakeWorld,
+      marcher: async () => fakeMarch,
+      people: async () => ({ from: [], draw() {}, drawn: { people: 0 } }),
+      residents: () => () => [],
+      light() {},
+      pause() {},
+      pose: { x: 0, y: 2, z: 0, yaw: 0, pitch: 0 },
+      feet: () => null,
+      riding: () => 'behind',
+      kind: () => 0,
+      ground: () => 0,
+      began: { x: 0, y: 2, z: 0, yaw: 0, pitch: 0 },
+      notice() {},
+    })
+    const portalMod = dev.shaderModules.find((m) => m.label === 'portal')
+    const pipeBase = dev.renderPipelines.find((q) => q.label === 'portal')?.desc
+    const pipeVel = dev.renderPipelines.find((q) => q.label === 'portal-vel')?.desc
+    check(
+      Boolean(portalMod)
+      && /struct\s+PaneVelOut\s*\{[\s\S]*@location\(0\)[\s\S]*@location\(1\)\s+vel:\s*vec2f/.test(portalMod.__code)
+      && /@fragment\s+fn\s+fsVel\([\s\S]*vec2f\(2\.0,\s*2\.0\)/.test(portalMod.__code),
+      'portal.ts shader declares PaneVelOut and fsVel returning (2.0, 2.0) velocity sentinel to @location(1)',
+    )
+    check(
+      pipeBase?.layout !== 'auto'
+      && pipeBase?.layout === pipeVel?.layout
+      && pipeBase?.fragment?.targets?.length === 1
+      && pipeVel?.fragment?.entryPoint === 'fsVel'
+      && pipeVel?.fragment?.targets?.length === 2
+      && pipeVel?.fragment?.targets?.[1]?.format === 'rg16float',
+      'portal creates shared-layout single-target (portal) and 2-MRT rg16float (portal-vel) pipelines',
+    )
+
+    const g = { at: [0, 20, -40], yaw: 0, size: [30, 40], to: [0, 20, -40] }
+    await p.open('other', g, true)
+    const view = { eye: [0, 20, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.55 }
+    const colorView = dev.makeView('scene-color')
+    const depthView = dev.makeView('scene-depth')
+    const velView = dev.makeView('scene-velocity')
+    const to = { color: colorView, depth: depthView, size: [640, 360], allocSize: [640, 360] }
+
+    const encNoVel = dev.makeEncoder()
+    p.draw(encNoVel, to, view, 0, 1.0, undefined, null)
+    const passNoVel = encNoVel.renderPasses.find((rp) => rp.label === 'portal')
+    check(
+      passNoVel?.colors?.length === 1 && passNoVel?.pipelines?.[0]?.label === 'portal',
+      `portal.draw(..., null) uses 1-target pass + portal pipeline (colors=${passNoVel?.colors?.length}, pipe=${passNoVel?.pipelines?.[0]?.label})`,
+    )
+
+    const encVel = dev.makeEncoder()
+    p.draw(encVel, to, view, 0, 1.016, undefined, velView)
+    const passVel = encVel.renderPasses.find((rp) => rp.label === 'portal')
+    check(
+      passVel?.colors?.length === 2 && passVel?.colors?.[1]?.view === velView && passVel?.pipelines?.[0]?.label === 'portal-vel',
+      `portal.draw(..., sceneVelocity) binds velocity MRT + portal-vel pipeline (colors=${passVel?.colors?.length}, pipe=${passVel?.pipelines?.[0]?.label})`,
+    )
+  } finally {
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+  }
+
+  const sceneSrc = readFileSync(new URL('../page/main/frame-scene.ts', import.meta.url), 'utf8')
+  const realmsSrc = readFileSync(new URL('../page/main/realms-making.ts', import.meta.url), 'utf8')
+  check(
+    /portalDraw\?\.\(encoder,\s*to,\s*v,\s*seconds,\s*timed\s*\?\s*portalTimingScratch\s*:\s*undefined,\s*sceneVelocity\)/.test(sceneSrc)
+    && /gate\.draw\(encoder,\s*to,\s*v,\s*getFlags\(\),\s*time,\s*timing,\s*velocity\)/.test(realmsSrc),
+    'frame-scene.ts passes sceneVelocity to portalDraw and realms-making.ts forwards velocity into gate.draw',
   )
 }
 

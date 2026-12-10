@@ -132,7 +132,7 @@ export interface SceneRendererDeps {
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getShaderProbeGpu: () => ShaderProbeGpu | null
-  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites) => boolean) | null
+  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites, velocity?: GPUTextureView | null) => boolean) | null
   readonly getPillars: () => PillarsLoop | null
   readonly getPlayHooks: () => PlayHooks | null
 }
@@ -1177,8 +1177,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         march.probeShade(encoder, to, shaderProbeGpu.queryBuffer, shaderProbeGpu.worldTexView, out.activeProbe.scissor)
         shaderProbeGpu.copyWorldToOut(encoder)
       }
-      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined) === true
       const sceneVelocity = taaActive ? march.velocityView : null
+      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined, sceneVelocity) === true
       if (!march.under) {
         // Volumetric 3D clouds are now composited inline in march-shade.ts's sky-miss branch behind USE_VOL_CLOUDS (#1182);
         // farModel and portalDraw overwrite sky pixels cleanly on top.
@@ -1187,7 +1187,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, extView, seconds)
-      // Far model emits static camera-reprojected velocity directly; rubble and sky-eggs write their own (2, 2) markers (#1181).
+      // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       // Skipped on `min` (`fastShade`) to save 400K blade vertices + a full target load/store pass on integrated GPUs (#941).
