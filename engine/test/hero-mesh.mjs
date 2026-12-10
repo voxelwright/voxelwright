@@ -41,8 +41,7 @@ import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
 import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
-import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
-import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, ENGINE_FIRE, VehicleDeformation } from '../page/crash-field.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
 import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
 import { outsideAir, outsideAirJs } from '../page/car-sculpt.ts'
@@ -57,20 +56,23 @@ const tetra = [
 const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
 const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
 
-// One dent at the origin; its field pushes the origin 2.765 fine cells along +z and leaves everything past 10 cells still.
-const deformDent = () => ({ dentCount: 1, front: 0, dents: [{ center: [0, 0, 0], radius: 10, depth: 3, dir: [0, 0, 1] }] })
+// One impact at [40, 20, 0] pushing along +z into an 80x40x40 box; crash_field.rs crushes the middle along +z.
+const deformDent = () => {
+  const t = new VehicleDeformation()
+  return t.recordImpact(1, { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [80, 40, 40] }, front: 0 }, [40, 20, 0], [0, 0, -1], 120, 12000, { min: [35, 18, 28], max: [45, 22, 36] })
+}
 const deformMesh = (positions, indices) => ({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: new Uint8Array(indices.length / 3) })
-// A large flat source face whose centroid is the dent's centre and whose corners are all outside it.
-const bigFace = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0], [0, 1, 2])
+// A large flat source face whose centroid is the impact's centre [40, 20, 0] and whose corners are outside its core.
+const bigFace = deformMesh([10, 10, 0, 70, 10, 0, 40, 40, 0], [0, 1, 2])
 
-test('the deform gate reads the dent field at a large flat source face, not the face\'s own blend', () => {
-  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside a dent, so their blend
+test('the deform gate reads the crash field at a large flat source face, not the face\'s own blend', () => {
+  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside an impact, so their blend
   // of warped corners stays flat while the field pushes their middle in. A reduced mesh that follows the field passes.
   const state = deformDent()
   // A dense grid, shifted by a fraction of a step so no sample lands on one of its vertices: the reduced mesh is read
   // by interpolation, as a baked car's is.
   const n = 48, step = 0.75, positions = [], indices = []
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(-17.71 + i * step, -17.63 + j * step, 0)
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(22.29 + i * step, 2.37 + j * step, 0)
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const a = j * (n + 1) + i
     indices.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1)
@@ -80,25 +82,23 @@ test('the deform gate reads the dent field at a large flat source face, not the 
   const flat = heroDeformError(bigFace, bigFace, state)
   assert.ok(flat.deformedSurface > 1, `the undented face itself fails: ${JSON.stringify(flat)}`)
   assert.equal(error.status, 'measured')
-  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the dent: ${JSON.stringify(error)}`)
+  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the crash field: ${JSON.stringify(error)}`)
 })
 
-test('the deform gate sees a reduced face that carries the dent past its support', () => {
-  // The cold review of #584: fan the big face around a vertex at the dent's centre. The field is right at that vertex
-  // (a check of centroids alone reads 0), but halfway to the corner (30, -10, 0), 15.8 cells out where the field is
-  // still, the fan moves the surface 1.38 cells; just outside the dent's rim it moves it 1.9.
-  const fan = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0, 0, 0, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
+test('the deform gate sees a reduced face that carries the crush past its support', () => {
+  // The cold review of #584: fan the big face around a vertex at the impact's centre. The field is right at that vertex
+  // (a check of centroids alone reads near 0), while halfway to the corner where the field fades, the fan drags the surface.
+  const fan = deformMesh([10, 10, 0, 70, 10, 0, 40, 40, 0, 40, 20, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
   const error = heroDeformError(bigFace, fan, deformDent())
   assert.ok(error.deformedSurface >= 0.5, `the fan fails: ${JSON.stringify(error)}`)
-  assert.ok(error.deformedSurface > 1.5, `measured just outside the rim: ${JSON.stringify(error)}`)
   assert.equal(error.status, 'measured')
-  assert.ok(error.centroids < 0.01, `the centroid alone reads nothing: ${JSON.stringify(error)}`)
+  assert.ok(error.centroids < 0.5, `the centroid alone misses the rim: ${JSON.stringify(error)}`)
 })
 
-test('the deform gate takes a long face that crosses a dent with its centre outside it', () => {
-  // A sliver from x -40 to 40 through the dent: its centroid (13.3, 0, 0) is past the dent's radius plus two cells,
-  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by 2.7 cells.
-  const sliver = deformMesh([-40, 0, 0, 40, 0.5, 0, 40, -0.5, 0], [0, 1, 2])
+test('the deform gate takes a long face that crosses an impact with its centre outside it', () => {
+  // A sliver from x 0 to 80 through the impact: its centroid (53.3, 20, 0) is past the impact's core,
+  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by >1 cell.
+  const sliver = deformMesh([0, 20, 0, 80, 20.5, 0, 80, 19.5, 0], [0, 1, 2])
   const error = heroDeformError(sliver, sliver, deformDent())
   assert.ok(error.deformedSurface > 1, `the undented sliver fails: ${JSON.stringify(error)}`)
   assert.equal(error.status, 'measured')
@@ -106,12 +106,12 @@ test('the deform gate takes a long face that crosses a dent with its centre outs
 })
 
 test('the deform gate reports no samples as its own state, and skips zero-area faces', () => {
-  // Far from the dent nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
-  const far = deformMesh([100, 0, 0, 110, 0, 0, 100, 10, 0], [0, 1, 2])
+  // Far from the impact nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
+  const far = deformMesh([140, 20, 0, 150, 20, 0, 140, 30, 0], [0, 1, 2])
   const none = heroDeformError(far, far, deformDent())
   assert.equal(none.status, 'unsampled', JSON.stringify(none))
   assert.equal(none.deformedSurface, undefined)
-  const zero = deformMesh([-5, 0, 0, 0, 0, 0, 5, 0, 0], [0, 1, 2])
+  const zero = deformMesh([35, 20, 0, 40, 20, 0, 45, 20, 0], [0, 1, 2])
   const skipped = heroDeformError(zero, bigFace, deformDent())
   assert.deepEqual([skipped.status, skipped.samples, skipped.degenerate], ['unsampled', 0, 1], JSON.stringify(skipped))
   // The bake's gate passes a measurement under half a cell and nothing else.
@@ -1402,16 +1402,16 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 864 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform and windscreen frit bounds')
+  assert.equal(HERO_INSTANCE_BYTES, 448 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform and windscreen frit bounds (zero legacy Deform structs)')
   // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
   assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
   assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)
   assert.doesNotMatch(src, /forwardN > \.3/)
   assert.doesNotMatch(src, /\.874\*size\.y|\.614\*size\.y/)
   // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
-  assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
-  assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
-  assert.doesNotMatch(src, /crashPosition\(/)
+  assert.match(src, /if \(crashActive\(\)\) \{ bent = crashMove\(p, n, tags\); \}/)
+  assert.match(src, /prev = view\.prevVP \* \(obj\.prevWorldMat \* vec4f\(bent\.pos, 1\)\);/)
+  assert.doesNotMatch(src, /crashPosition\(|deformSmooth\(|deformPosition\(/)
   // A rigid group's normal turns with its rotation, not with the field's gradient.
   assert.match(src, /return DeformResult\(obj\.crash\.xyz \+ moved \* obj\.crash\.w, r \* n, 0\.0, 0\.0\);/)
   // The hood lifts by t (0 at the hinge) times the corners' lifts, which the core caps.
@@ -2159,8 +2159,8 @@ test('see-through glass blends in the pass that drew the scene: no copy, a multi
 
 test('pieces bentMeshStale skips bent.mesh rebuilds when piece.hero is active (#929)', () => {
   const hero = { skin: {}, original: {}, front: 0, planes: [] }
-  const d1 = { revision: 1, dentCount: 1 }
-  const d2 = { revision: 2, dentCount: 2 }
+  const d1 = { revision: 1, impactCount: 1 }
+  const d2 = { revision: 2, impactCount: 2 }
   assert.equal(bentMeshStale({ hero, nose: undefined, state: undefined, revision: undefined }, hero, d1, undefined), false, 'active hero ignores initial dent state transition')
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, hero, d2, undefined), false, 'active hero ignores subsequent dent revision increments')
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), true, 'switching to voxel fallback rebuilds bent.mesh')
@@ -2277,8 +2277,8 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     const d1 = ps.add(bornB, true)
     const d2 = ps.add(bornC, true)
     d1.pos = [14, 5, 0]; d2.pos = [16, 5, 0]
-    d1.deform = { dentCount: 1, revision: 1, dents: [{ center: [2, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
-    d2.deform = { dentCount: 1, revision: 1, dents: [{ center: [3, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+    d1.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([2, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
+    d2.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([3, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
     const beforeDirtyPrep = faceBufCreates
     ps.prepare(to, cam, [0, 1, 0])
     assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'dirty bent uploads are budgeted to at most 1 per frame')

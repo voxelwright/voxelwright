@@ -724,7 +724,7 @@ function heed(words) {
         changed = true
       }
       const g0 = d.glassCrack[0], g1 = d.glassCrack[1], g2 = d.glassCrack[2], g3 = d.glassCrack[3]
-      // Normalize glass height & zone in the exterior's rest frame so server glassCrack matches `deform.ts:307-309` (#1151).
+      // Normalize glass height & zone in the exterior's rest frame so server glassCrack matches `crash-field.ts` (#1151).
       const rb = a.controls.hero?.restBox
       const f0 = a.controls.fine?.[0]
       const extLow = rb ? rb.low : f0 ? f0.low : [0, 0, 0]

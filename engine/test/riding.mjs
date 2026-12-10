@@ -471,23 +471,23 @@ console.log('11. Repair reaches the mover and clears the paint on acknowledgemen
   const thing = await h.spawn(making, com, at)
   h.alive.hit(thing, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)
   const state = h.alive.damage(thing)
-  check(state?.dentCount === 1, 'the car starts with a dent')
-  const center = [...state.dents[0].center], fine = making.fine[0]
+  check(state?.impactCount === 1, 'the car starts with a crash impact')
+  const center = [state.impacts[0], state.impacts[1], state.impacts[2]], fine = making.fine[0]
   const crop = [3, 0, 1], born = h.pieces.get(thing.id).born
   h.alive.heard(said(), { ...told, born: [{ ...born, carved: true, low: born.low.map((v, a) => v + crop[a]) }] })
   const rebased = h.alive.damage(thing)
-  check(rebased?.dentCount === 1 &&
-    rebased.dents[0].center.every((v, a) => Math.abs(v - (center[a] / fine.per + fine.low[a] - crop[a])) < 1e-8),
-  'a BORN update for a cropped car retains its dent in the new grid')
+  check(rebased?.impactCount === 1 &&
+    [0, 1, 2].every((a) => Math.abs(rebased.impacts[a] - (center[a] / fine.per + fine.low[a] - crop[a])) < 1e-5),
+  'a BORN update for a cropped car retains its impact in the new grid')
   const worn = await h.spawn(making, com, at)
   h.alive.hit(worn, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)
   h.alive.mount(worn)
   const mounted = h.modes.findLast(mode => mode.name === 'mounted')
   check(mounted?.key('KeyR', { repeat: false }) && h.sent.some(ask => ask.repair === worn.id),
     'KeyR sends the solver the id of the car to repair')
-  check(h.alive.damage(worn)?.dentCount === 1, 'the look waits for the repair acknowledgement')
+  check(h.alive.damage(worn)?.impactCount === 1, 'the look waits for the repair acknowledgement')
   h.alive.heard({ ...said(), repaired: worn.id }, told)
-  check(h.alive.damage(worn)?.dentCount === 0, 'the repair acknowledgement clears the dent')
+  check(h.alive.damage(worn)?.impactCount === 0, 'the repair acknowledgement clears the impact')
 }
 
 if (failures.length) {

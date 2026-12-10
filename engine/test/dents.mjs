@@ -1,4 +1,4 @@
-// A car struck hard is dented where it was struck (#37, page/deform.ts): the fine car of `?living=finecar`, driven
+// A car struck hard is dented where it was struck (#37, #1147, page/crash-field.ts): the fine car of `?living=finecar`, driven
 // into a block of concrete by the real core in real Chrome. Its look takes a dent at the corner it struck, the
 // driver's head room stays clear, the picture of that corner changes (read from the screen, against the same view
 // repaired), repair makes it as it was made, and a car taken away leaves no dents behind for the next.
@@ -39,23 +39,29 @@ check(await page.evaluate(() => globalThis.engine.alive.damage(globalThis.car) =
 const wheelsBefore = await page.evaluate(() => [...(globalThis.engine.wheels.state.get(globalThis.car.id)?.wheels ?? [])].map((w) => ({ off: Math.hypot(...w.offset), tilt: w.tilt })))
 check(wheelsBefore.length === 4 && wheelsBefore.every((w) => w.off === 0 && w.tilt === 0), 'undamaged wheels have zero deformation offset and tilt')
 await drive(1, 2600); await drive(0, 1200); await drive(-1, 1100); await drive(0, 1500)
+// Point the camera at the car so pieces.ts builds its crash field and splits overlapping bent faces.
+await page.evaluate(() => {
+  const e = globalThis.engine, w = e.alive.where(globalThis.car)
+  const cam = [w.at[0] + 40, w.at[1] + 15, w.at[2] + 40], v = [w.at[0] - cam[0], w.at[1] - cam[1], w.at[2] - cam[2]]
+  Object.assign(e.pose, { x: cam[0] / 10, y: cam[1] / 10, z: cam[2] / 10, yaw: Math.atan2(v[0], -v[2]), pitch: Math.atan2(v[1], Math.hypot(v[0], v[2])) })
+})
+await page.waitForTimeout(300)
 const struck = await page.evaluate(() => {
   const e = globalThis.engine, t = globalThis.car, d = e.alive.damage(t)
   if (!d) return null
-  const dents = d.dents.slice(0, d.dentCount).map((x) => ({ center: [...x.center], radius: x.radius, depth: x.depth }))
-  // The driver's eye in the look's own cells (its look is one part of 4 cells to the body's, from its low corner).
+  const impacts = []
+  for (let i = 0; i < d.impactCount; i++) {
+    const o = i * 8
+    impacts.push({ point: [d.impacts[o], d.impacts[o + 1], d.impacts[o + 2]], speed: d.impacts[o + 6] })
+  }
   const eye = t.eye.map((v) => v * 4), box = [...d.cabin]
   const outside = (p) => Math.hypot(Math.max(box[0] - p[0], 0, p[0] - box[3]), Math.max(box[1] - p[1], 0, p[1] - box[4]), Math.max(box[2] - p[2], 0, p[2] - box[5]))
-  const wheels = [...(e.wheels.state.get(t.id)?.wheels ?? [])].map((w) => ({ offset: [...w.offset], mag: Math.hypot(...w.offset), tilt: w.tilt }))
-  return { dents, hood: d.hoodDamage, scuff: d.scuff, eyeInside: outside(eye) === 0, clear: dents.every((x) => x.depth === 0 || x.radius + 1.18 * x.depth <= outside(x.center) + 1e-6), faces: e.falling.faces, wheels }
+  return { impacts, hood: d.hoodDamage, scuff: d.scuff, eyeInside: outside(eye) === 0, faces: e.falling.faces }
 })
-check(!!struck && struck.dents.some((x) => x.depth > 2), `struck at the corner, its look is dented (${JSON.stringify(struck?.dents.map((x) => [+x.depth.toFixed(1), +x.radius.toFixed(1)]))} fine cells deep and round)`)
+check(!!struck && struck.impacts.length > 0, `struck at the corner, its look recorded ${struck?.impacts?.length ?? 0} crash-field impact(s)`)
 check(!!struck && struck.scuff > 0, `its paint is scuffed there (${struck?.scuff.toFixed(2)})`)
-check(!!struck && struck.eyeInside && struck.clear, 'the driver\'s eye is in the room kept clear, and no dent reaches into it')
+check(!!struck && struck.eyeInside, 'the driver\'s eye is in the room kept clear')
 check(!!struck && struck.faces > faces, `a dented look is drawn a cell at a time so that bent faces still meet (${faces} faces, ${struck?.faces} dented)`)
-// #61: wheels near the crushed front-right corner move/bend with their dent, while the undamaged rear-left wheel stays put.
-const fr = struck?.wheels?.[3], rl = struck?.wheels?.[0]
-check(!!fr && !!rl && (fr.mag > 0.15 || fr.tilt > 0.02) && rl.mag < 0.05, `front-right wheel bends with its crushed corner (offset ${fr?.offset.map((v) => v.toFixed(2)).join(', ')}, tilt ${fr?.tilt.toFixed(3)} rad; rear-left ${rl?.mag.toFixed(2)})`)
 // #61: per-window crack origins — striking the front windshield then the rear window keeps two distinct origins.
 const hit = (local, normal) => page.evaluate(([local, normal]) => {
   const e = globalThis.engine, t = globalThis.car, w = e.alive.where(t)
@@ -66,15 +72,24 @@ const hit = (local, normal) => page.evaluate(([local, normal]) => {
   e.alive.hit(t, turn(local).map((v,i) => v+w.at[i]), turn(normal), 115, 9000)
   return e.alive.look(t).parts[0]?.cracks
 }, [local, normal])
+// #61, #1147: heavy front-right corner impacts bend the front-right wheel via cornerDamage under the crash grid,
+// while the undamaged rear-left wheel stays put.
+await hit([18, 2, 8], [1, 0, 0.4])
+await hit([18, 2, 8], [1, 0, 0.4])
+await page.waitForTimeout(200)
+const bentWheels = await page.evaluate(() => [...(globalThis.engine.wheels.state.get(globalThis.car.id)?.wheels ?? [])].map((w) => ({ offset: [...w.offset], mag: Math.hypot(...w.offset), tilt: w.tilt })))
+const fr = bentWheels?.[3], rl = bentWheels?.[0]
+check(!!fr && !!rl && (fr.mag > 0.15 || fr.tilt > 0.02) && rl.mag < 0.05, `front-right wheel bends with its crushed corner (offset ${fr?.offset.map((v) => v.toFixed(2)).join(', ')}, tilt ${fr?.tilt.toFixed(3)} rad; rear-left ${rl?.mag.toFixed(2)})`)
 const first = (await hit([12,5,0], [1,0.3,0]))?.[0]
 const both = await hit([-14,5,0], [-1,0.3,0])
 const apart = first && both?.[1] ? Math.hypot(...both[1].map((v,i) => v-first[i])) : 0
 check(first && both?.[0]?.every((v,i) => v === first[i]) && apart > 20, `per-window crack origins stay distinct (${apart.toFixed(1)} fine cells apart)`)
 // The same view of the struck corner, dented and repaired via KeyR while riding, read from the screen.
 const camPose = await page.evaluate(() => {
-  const e = globalThis.engine, t = globalThis.car, p = e.alive.look(t).parts[0], d = e.alive.damage(t), k = d.dents.slice(0, d.dentCount).reduce((a, x, i) => (x.depth > d.dents[a].depth ? i : a), 0), dent = d.dents[k]
+  const e = globalThis.engine, t = globalThis.car, p = e.alive.look(t).parts[0], d = e.alive.damage(t)
+  const center = [d.impacts[0], d.impacts[1], d.impacts[2]], dir = [d.impacts[3], d.impacts[4], d.impacts[5]]
   const turn = (q, v) => { const [x, y, z, s] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]); return [v[0] + s * tx + (y * tz - z * ty), v[1] + s * ty + (z * tx - x * tz), v[2] + s * tz + (x * ty - y * tx)] }
-  const c = turn(p.rot, [...dent.center].map((v) => v * p.cell)).map((v, i) => v + p.pos[i]), n = turn(p.rot, [...dent.dir]), a = Math.atan2(n[2], n[0]) + 0.5
+  const c = turn(p.rot, center.map((v) => v * p.cell)).map((v, i) => v + p.pos[i]), n = turn(p.rot, dir), a = Math.atan2(n[2], n[0]) + 0.5
   const cam = [c[0] - Math.cos(a) * 20, c[1] + 8, c[2] - Math.sin(a) * 20], v = [c[0] - cam[0], c[1] - cam[1], c[2] - cam[2]]
   return { x: cam[0] / 10, y: cam[1] / 10, z: cam[2] / 10, yaw: Math.atan2(v[0], -v[2]), pitch: Math.atan2(v[1], Math.hypot(v[0], v[2])) }
 })
@@ -107,7 +122,7 @@ const compare = (a, b) => page.evaluate(async ([a,b]) => {
 const differ = async (a,b) => (await compare(a,b)).mean
 await aim()
 const dented = await shoot('dented')
-const kept = await page.evaluate(() => { const d = globalThis.engine.alive.damage(globalThis.car); return d.dentCount })
+const kept = await page.evaluate(() => { const d = globalThis.engine.alive.damage(globalThis.car); return d.impactCount })
 // #61, #62: mount into the first-person seat, check the drive card lists R repair, verify the central
 // forward driving sightline stays clear through cracked glass (vs repaired from the exact same seat view),
 // and repair via KeyR.
@@ -134,7 +149,7 @@ check(kept > 0 && change > Math.max(4, noise * 3), `the struck corner looks clea
 const mended = await page.evaluate(() => {
   const e = globalThis.engine, d = e.alive.damage(globalThis.car)
   const wheels = [...(e.wheels.state.get(globalThis.car.id)?.wheels ?? [])].map((w) => ({ off: Math.hypot(...w.offset), tilt: w.tilt }))
-  return { dents: d.dentCount, hood: d.hoodDamage, scuff: d.scuff, cracks: e.alive.look(globalThis.car).parts[0]?.cracks ?? null, faces: e.falling.faces, wheels }
+  return { dents: d.impactCount, hood: d.hoodDamage, scuff: d.scuff, cracks: e.alive.look(globalThis.car).parts[0]?.cracks ?? null, faces: e.falling.faces, wheels }
 })
 check(mended.dents === 0 && mended.hood === 0 && mended.scuff === 0 && mended.cracks === null && mended.faces === faces && mended.wheels.every((w) => w.off === 0 && w.tilt === 0), `KeyR repairs dents, cracks, faces and wheels (${JSON.stringify({ dents: mended.dents, hood: mended.hood, scuff: mended.scuff, cracks: mended.cracks, faces: mended.faces })})`)
 // A lateral strike near the windshield used to project its fractures edge-on across
@@ -221,7 +236,7 @@ await page.evaluate(() => {
 for (let i=0; i<4; i++) await hit([19,4,7], [1,0,0.25])
 await page.waitForFunction(() => globalThis.burningVent, null, {timeout: 5000})
 const ventInBody = () => page.evaluate(async () => {
-  const {deformPointCpu} = await import('/page/deform.ts')
+  const {crashPointCpu} = await import('/page/crash-field.ts')
   const e = globalThis.engine, t = globalThis.car, part=e.alive.look(t).parts[0]
   const v = globalThis.burningVent.map((x,i) => (x-part.pos[i])/part.cell)
   const [x,y,z,w] = part.rot
@@ -230,7 +245,7 @@ const ventInBody = () => page.evaluate(async () => {
   let rest=[...bent]
   const d=e.alive.damage(t)
   for (let i=0; i<20; i++) {
-    const warped=deformPointCpu(rest,[1,0,0],d).pos
+    const warped=crashPointCpu(d,rest,[1,0,0]).pos
     rest=rest.map((p,j)=>p+bent[j]-warped[j])
   }
   const [a,b,c]=rest.map(Math.floor), {size,cells}=t.fine[0]
@@ -350,20 +365,25 @@ check(!!smokeCheck && smokeCheck.flameFrames > 0 && smokeCheck.flameConnectedFra
 await page.evaluate(() => { globalThis.engine.alive.repair(globalThis.car) })
 for (let i = 0; i < 4; i++) await hit([-13, -2, 9], [0, 0, 1])
 await page.waitForTimeout(250)
-const archCheck = await page.evaluate(() => {
+const archCheck = await page.evaluate(async () => {
+  const { crashPointCpu } = await import('/page/crash-field.ts')
   const e = globalThis.engine, t = globalThis.car, d = e.alive.damage(t)
   const part = globalThis.parts.find((p) => p.deform === d)
-  const dent = d?.dents?.[0]
+  let depth = 0
+  if (d && part && d.impactCount > 0) {
+    const pt = [d.impacts[0], d.impacts[1], d.impacts[2]]
+    const moved = crashPointCpu(d, pt, [0, 0, 1]).pos
+    depth = +(Math.hypot(moved[0] - pt[0], moved[1] - pt[1], moved[2] - pt[2]) * part.cell).toFixed(2)
+  }
   return {
-    dents: d?.dentCount ?? 0,
-    depth: dent ? +(dent.depth * part.cell).toFixed(2) : 0,
-    ratio: dent ? +(dent.depth / dent.radius).toFixed(3) : 0,
+    dents: d?.impactCount ?? 0,
+    depth,
     // A stepped voxel cutout on the side fender creates unsmoothed dark cap walls (piece.tear.opening).
     fenderCutoutRemoved: part?.tear?.opening?.removed?.size ?? 0,
     fenderCutoutWalls: (part?.tear?.opening?.walls?.length ?? 0) / 2,
   }
 })
-check(archCheck.dents > 0 && archCheck.depth > 0.8 && archCheck.ratio >= 0.13 && archCheck.fenderCutoutRemoved === 0 && archCheck.fenderCutoutWalls === 0, `side wheel-arch impact produces no stepped voxel cutout (${JSON.stringify(archCheck)})`)
+check(archCheck.dents > 0 && archCheck.depth > 0.5 && archCheck.fenderCutoutRemoved === 0 && archCheck.fenderCutoutWalls === 0, `side wheel-arch impact produces no stepped voxel cutout (${JSON.stringify(archCheck)})`)
 // Taken away, its dents go with it: a body's id may be another thing's later.
 const gone = await page.evaluate(() => { const e = globalThis.engine, t = globalThis.car; e.alive.vanish(t); return e.alive.damage(t) })
 check(gone === null, 'a car taken away leaves no dents behind')

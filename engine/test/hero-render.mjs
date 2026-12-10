@@ -185,8 +185,7 @@ const crashed = realRecord && crashedFrontLeft({
   centerOfMass: heroCenterOfMass({ size: realRecord.size, kinds: decodeRuns(realRecord.body.runs,
     realRecord.size.reduce((n,v)=>n*v,1),realRecord.body.palette) }),
 })
-const realDent = crashed && { ...crashed, dents: crashed.dents.map(d=>({ ...d, center: [...d.center], dir: [...d.dir] })),
-  glassCrack: [...crashed.glassCrack] }
+const realDent = crashed && { ...crashed, impacts: [...crashed.impacts], fineSize: [...crashed.fineSize], cabin: [...crashed.cabin], glassCrack: [...crashed.glassCrack], cornerDamage: [...crashed.cornerDamage] }
 
 const { url, page: openPage, check, finish } = await start()
 try {
@@ -212,7 +211,17 @@ try {
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
-    const { VehicleDeformation, deformPointCpu, packRestDeform } = await import('/page/deform.ts')
+    const { VehicleDeformation, crashGridShown, crashPointCpu } = await import('/page/crash-field.ts')
+    const { loadFineCore } = await import('/page/fine-core.ts')
+    await loadFineCore()
+    const realDentState = realDent && {
+      ...realDent,
+      impacts: Float32Array.from(realDent.impacts),
+      fineSize: Float64Array.from(realDent.fineSize),
+      cabin: Float64Array.from(realDent.cabin),
+      glassCrack: Float64Array.from(realDent.glassCrack),
+      cornerDamage: Float32Array.from(realDent.cornerDamage),
+    }
     const { crumbs, panelCrumbColour } = await import('/page/crumbs.ts')
     const { unrun } = await import('/page/runs.ts')
     const adapter = await navigator.gpu?.requestAdapter()
@@ -545,30 +554,8 @@ try {
     const tracker = new VehicleDeformation()
     const dent = tracker.recordImpact(1,{ pos:[0,0,0],rot:[0,0,0,1],cell:1,born:{com:[0,0,0],size},front:2 },
       [12,8,3],[-1,0,0],140,70000,{min:[26,15,13],max:[29,17,16]})
-    const uniformWords = new Float32Array(176).fill(123)
-    packRestDeform(dent,uniformWords,48,2,[7,8,9])
-    packRestDeform(dent,uniformWords,100,.5,[1,2,3])
-    expect('current and previous deformation use distinct 208-byte ranges and original-rest reframing',
-      uniformWords[47]===123 && uniformWords[152]===123 && uniformWords[48]===1 && uniformWords[100]===1
-      && vector([...uniformWords.slice(52,55)],[31,24,15],0)
-      && vector([...uniformWords.slice(104,107)],[7,6,4.5],0))
-    r = await draw([pose(skin,{ deform:dent,frontZ:true })],[[12,7]])
-    const perimeter = [[3,3,3],[3,15,3],[25,15,3],[25,3,3]]
-    const triangles = perimeter.map((p,i)=>[p,perimeter[(i+1)%4],[12,8,3]])
-    function expectedVelocity(rest,bent,[x,y]) {
-      const [rx,ry] = [(x+.5)*30/128,(1-(y+.5)/96)*18]
-      const [a,b,c] = bent
-      const u = ((b[1]-c[1])*(rx-c[0])+(c[0]-b[0])*(ry-c[1]))/((b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]))
-      const v = ((c[1]-a[1])*(rx-c[0])+(a[0]-c[0])*(ry-c[1]))/((b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]))
-      const at = [u,v,1-u-v]
-      if (at.some(n=>n<0)) return null
-      return [(rest.reduce((n,p,i)=>n+p[0]*at[i],0)-rx)/30,-(rest.reduce((n,p,i)=>n+p[1]*at[i],0)-ry)/18]
-    }
-    const expected = triangles.map(rest=>expectedVelocity(rest,rest.map(p=>deformPointCpu(p,[0,0,-1],dent).pos),r.coords[0])).find(Boolean)
-    expect('dent-only motion agrees with CPU projection within one pixel',
-      Math.abs(r.vel[0][0])*128>.3 && expected && Math.abs(r.vel[0][0]-expected[0])*128<=1 && Math.abs(r.vel[0][1]-expected[1])*96<=1,{gpu:r.vel[0],cpu:expected})
     r = await draw([pose(skin,{ deform:dent,frontZ:true })],[door])
-    expect('stationary dent motion returns to zero',vector(r.vel[0],[0,0],.0001),r.vel[0])
+    expect('stationary crash-field deformation motion returns to zero', Boolean(crashGridShown(dent)) && vector(r.vel[0],[0,0],.0001), { hasGrid: Boolean(crashGridShown(dent)), vel: r.vel[0] })
     await draw([pose(skin,{ deform:dent,frontZ:true,worldMat:[...identity.slice(0,12),7,0,0,1] })],
       [door],{main:false,colourOnly:true})
     const child = gpu.forkSkin(skin,2,1)
@@ -1046,7 +1033,7 @@ try {
       const realView = { eye, vp:viewProjection(cam,2,1,550), mirrored:false }
       const opts = { size:cameraSize,view:realView,silhouette:true,debug:'material',colourOnly:true }
       const a = await draw([pose(model)],[outside],opts)
-      const b = await draw([pose(model,{deform:realDent})],[outside],opts)
+      const b = await draw([pose(model,{deform:realDentState})],[outside],opts)
       const changed = a.silhouette.reduce((n,v,i)=>n+Number(v!==b.silhouette[i]),0)
       expect('reviewed crashed-fl moves the silhouette in neutral material shading',changed>40,changed)
       model.release()

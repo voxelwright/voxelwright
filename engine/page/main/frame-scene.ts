@@ -592,7 +592,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     m[14] = p.pos[2] - (az * tx + bz * ty + cz * tz)
     m[15] = 1
     const intact = !hero.hulk && !hero.ejected && hero.planes.length === 0 && !hero.live
-      && !(p.deform?.dentCount)
+      && !(p.deform?.impactCount)
       && (hero.partMask === undefined || (hero.partMask >>> 0) === (HERO_ALL_PARTS >>> 0))
     slot.skin = intact && hero.lod1 ? hero.lod1 : hero.skin
     slot.deform = p.deform
