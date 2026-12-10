@@ -77,7 +77,7 @@ export const WEAPON_CARRY: Readonly<Record<WeaponToolName, readonly Extra[]>> = 
     box([0, -1.35, 0], [0.56, 0.35, 0.56], '#c8ced6', true),
     box([0, 1.22, 0], [0.5, 0.25, 0.5], '#9aa0a8', true),
   ],
-  // Six-Seven Pistol (5.7mm tactical sidearm): slim dark polymer frame, long matte-slate slide, extended 20-rd mag.
+  // 6.7 Pistol (5.7mm tactical sidearm): slim dark polymer frame, long matte-slate slide, extended 20-rd mag.
   sixSeven: [
     box([0, -1.5, -0.48], [0.38, 3.3, 0.48], '#2d333b', true),  // slim matte-slate slide
     box([0, -1.3, -0.16], [0.34, 2.9, 0.32], '#181b20', false), // polymer lower frame

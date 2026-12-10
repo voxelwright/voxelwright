@@ -1,10 +1,10 @@
-// Tactical weapon roster (Six-Seven Pistol, Deagle .50, Mac-10, AK47, AWP), 1:1 angular recoil control,
+// Tactical weapon roster (6.7 Pistol, Deagle .50, Mac-10, AK47, AWP), 1:1 angular recoil control,
 // inaccuracy & 34% counter-strafing threshold, reload/bolt/2-stage zoom state machines, voxel carry
 // silhouettes, and live core.wasm counter-strafe deceleration timing (#863).
 //
 //   node engine/test/weapon-roster-recoil.mjs
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import {
   ACCURATE_SPEED_RATIO,
   FIREARM_IDS,
@@ -64,7 +64,7 @@ function recorder() {
 console.log('1. Extensible WEAPONS registry & distinct voxel carry silhouettes')
 {
   const expected = [
-    ['sixSeven', 'Six-Seven Pistol', 20, 'semi', 400, 5],
+    ['sixSeven', '6.7 Pistol', 20, 'semi', 400, 5],
     ['deagle', 'Deagle .50', 7, 'semi', 267, 2],
     ['mac10', 'Mac-10', 30, 'auto', 800, 0],
     ['ak47', 'AK47', 30, 'auto', 600, 1],
@@ -115,8 +115,25 @@ console.log('1. Extensible WEAPONS registry & distinct voxel carry silhouettes')
     -WEAPON_MUZZLE.sixSeven[1] < -WEAPON_MUZZLE.deagle[1] &&
       -WEAPON_MUZZLE.mac10[1] < -WEAPON_MUZZLE.ak47[1] &&
       -WEAPON_MUZZLE.ak47[1] < -WEAPON_MUZZLE.awp[1],
-    'muzzle lengths scale monotonically (Six-Seven < Deagle < AK47 < AWP)',
+    'muzzle lengths scale monotonically (6.7 < Deagle < AK47 < AWP)',
   )
+  // The wheel's picture, the shared wedge, the shooter HUD and the tool table all find a weapon by its shown name, so a
+  // rename that misses one leaves the weapon half there (#1302).
+  const byName = ['radial.ts', 'play-hud.ts', 'hud-shell.ts', 'main/tools-api.ts']
+  const tables = byName.map((f) => readFileSync(new URL(`../page/${f}`, import.meta.url), 'utf8'))
+  for (const [id] of expected) {
+    const key = new RegExp(`(^|[\\s{[(:])'?${WEAPONS[id].name.replace(/[.]/g, '\\.')}'?\\s*[:,}]`, 'm')
+    const missing = byName.filter((_, i) => !key.test(tables[i]))
+    check(missing.length === 0, `${WEAPONS[id].name} is known by that name to the wheel and HUD${missing.length ? ` (not in ${missing.join(', ')})` : ''}`)
+  }
+  // The pistol's old name, spelled in two halves so this file does not hold it.
+  const old = new RegExp(['six', 'seven pistol'].join('[- ]'), 'i')
+  const stale = ['../page', '../core/src', '../test', '../../guide'].flatMap((dir) =>
+    readdirSync(new URL(`${dir}/`, import.meta.url), { recursive: true })
+      .filter((f) => /\.(ts|mjs|rs|md|json|html)$/.test(f))
+      .filter((f) => old.test(readFileSync(new URL(`${dir}/${f}`, import.meta.url), 'utf8')))
+      .map((f) => `${dir}/${f}`))
+  check(stale.length === 0, `the pistol is the 6.7 Pistol everywhere${stale.length ? ` (old name in ${stale.join(', ')})` : ''}`)
   check(firearmIdOf('rifle') === 'ak47' && getWeaponDef('rifle')?.id === 'ak47' && firearmIdOf('saber') === null, 'legacy rifle alias maps cleanly to ak47')
 
   // Verify registry extensibility with a runtime-added weapon definition.
@@ -256,12 +273,12 @@ console.log('3. Inaccuracy model: stationary, crouch, 34% counter-strafe thresho
     `AK47 severely penalized while running (${moving.spreadRad.toFixed(4)} rad) and airborne (${airborne.spreadRad.toFixed(4)} rad)`,
   )
 
-  // Moving accuracy comparison: Six-Seven & Mac-10 stay tight vs AK47 & AWP.
+  // Moving accuracy comparison: 6.7 Pistol & Mac-10 stay tight vs AK47 & AWP.
   const p57Move = computeWeaponInaccuracy(WEAPONS.sixSeven, { moveSpeed: WEAPONS.sixSeven.maxMoveSpeed, airborne: false, crouching: false, scoped: false, fireInaccuracyRad: 0 })
   const macMove = computeWeaponInaccuracy(WEAPONS.mac10, { moveSpeed: WEAPONS.mac10.maxMoveSpeed, airborne: false, crouching: false, scoped: false, fireInaccuracyRad: 0 })
   check(
     p57Move.movePenaltyRad < moving.movePenaltyRad * 0.25 && macMove.movePenaltyRad < moving.movePenaltyRad * 0.25,
-    `Six-Seven (${p57Move.movePenaltyRad.toFixed(4)}) and Mac-10 (${macMove.movePenaltyRad.toFixed(4)}) maintain tight run-and-gun moving accuracy vs AK47 (${moving.movePenaltyRad.toFixed(4)})`,
+    `6.7 Pistol (${p57Move.movePenaltyRad.toFixed(4)}) and Mac-10 (${macMove.movePenaltyRad.toFixed(4)}) maintain tight run-and-gun moving accuracy vs AK47 (${moving.movePenaltyRad.toFixed(4)})`,
   )
 }
 
@@ -346,7 +363,7 @@ console.log('5. Magazine, KeyR reload, dry-fire clicks, swap cancellation, and R
   check(tools.reload() === true && tools.telemetry().reloading === true && audio.calls.reload?.length === 1, 'reload() starts reload and plays reload audio')
   tools.update(0, eye, dir)
   check(tools.telemetry().reloadProgress === 0, 'paused frame (dt=0) does not advance reload timer')
-  // Cancel mid-reload by switching to Six-Seven and back.
+  // Cancel mid-reload by switching to the 6.7 Pistol and back.
   for (let f = 0; f < 60; f++) tools.update(1 / 60, eye, dir) // 1.0 s < 2.2 s
   tools.select('sixSeven')
   tools.select('deagle')

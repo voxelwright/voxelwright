@@ -801,7 +801,7 @@ pub enum Caliber {
     Heavy50Cal,
     Shrapnel,
     Rocket,
-    /// High-velocity light 5.7 mm armor-piercing pistol round (Six-Seven Pistol).
+    /// High-velocity light 5.7 mm armor-piercing pistol round (6.7 Pistol).
     Pistol57,
     /// Heavy .338 magnum sniper round with extreme penetration and kinetic knockdown (AWP).
     Sniper338,

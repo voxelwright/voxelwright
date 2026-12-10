@@ -26,7 +26,7 @@ try {
   // (each button is its key's number, then its name)
   const names = await page.evaluate(() => [...document.querySelectorAll('#tools button')].map((b) => b.textContent.replace(/^\d+/, '')))
   const expected = [
-    'Six-Seven Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP',
+    '6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP',
     'Lightsaber', 'Rocket', 'Charge', 'Big charge', 'Fireball', 'Cleave',
     'Tennis', 'Grapple', 'Torch',
   ]
