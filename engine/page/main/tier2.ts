@@ -194,7 +194,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
 
-  const policeOutcome = () => playFeat?.police?.phase === 'busted' || playFeat?.police?.phase === 'wasted'
+  const policeOutcome = () => playFeat?.police?.phase === 'busted'
   const recoveryBusy = () => Boolean(recovery?.busy || recovery?.facilityPending)
   const racingNow = () => alive.race.keep || (racingBoot?.racing?.state ?? 'idle') !== 'idle'
   const playerHealth = new PlayerHealth((death) => {
@@ -814,7 +814,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
         return release
       },
       jumpEye,
-      onPoliceDeath: (from) => playFeat?.police?.onPlayerDeath(from),
+      onPlayerDeath: () => playFeat?.police?.onPlayerDeath(),
       onFacilityRecovered: () => playerHealth.restore(),
       onRelocate() {
         jumped()

@@ -1,5 +1,5 @@
 // Free-roam Police & Wanted System: 5-star heat, non-omniscient witness/police detection, vehicle chases,
-// on-foot officer & SWAT shootouts, Busted/Wasted, and systemic ways to clear wanted level.
+// on-foot officer & SWAT shootouts, arrests, and systemic ways to clear wanted level.
 //
 // Units: world cells (10 cells = 1 m), speeds in cells/s (unless named `*Mps` or `*Kmh`), times in seconds
 // of world simulation time (`dt * worldRate`, capped at `MAX_DT`). Strictly erasable TypeScript with zero
@@ -21,7 +21,7 @@ export const POLICE_SEED_BASE = 900_000_000
 export const isPoliceSeed = (seed: number): boolean => seed >= POLICE_SEED_BASE && seed < POLICE_SEED_BASE + 100_000
 
 /** Police pursuit phases. Every phase has an explicit exit path and cleanup. */
-export type WantedPhase = 'clear' | 'wanted' | 'evading' | 'searching' | 'busted' | 'wasted'
+export type WantedPhase = 'clear' | 'wanted' | 'evading' | 'searching' | 'busted'
 
 /** Crime kinds reported from gameplay hooks (main.ts / street / combat). */
 export type CrimeKind =
@@ -69,7 +69,7 @@ export const DISEMBARK_CAR_SPEED = (22 / 3.6) * CELLS_PER_M
 export const BUST_SPEED_CELLS = (5 / 3.6) * CELLS_PER_M
 export const BUST_RADIUS_CELLS = 140
 export const BUST_SECONDS = 3.5
-/** Dramatic hold after Busted or Wasted before safe release/respawn (s). */
+/** Busted banner hold before release, in simulation seconds. */
 export const OUTCOME_HOLD_SECONDS = 2.8
 /** Vehicle armor: bullets hitting a player inside a car deal 40% damage. */
 export const VEHICLE_DAMAGE_MULT = 0.4
@@ -439,7 +439,7 @@ export class PoliceSystem {
    * - If 0 witnesses and no police nearby (except huge explosions in the city), ignores it!
    */
   reportCrime(report: CrimeReport): boolean {
-    if (this.phase === 'busted' || this.phase === 'wasted') return false
+    if (this.phase === 'busted') return false
 
     const [cx, cy, cz] = report.at
     const loud = report.kind === 'gunfire' || report.kind === 'explosion' || report.kind === 'assault_police' || report.kind === 'officer_down' || report.kind === 'cruiser_wrecked'
@@ -543,7 +543,7 @@ export class PoliceSystem {
   /** Way to clear #4: Calling the Fixer via the in-game phone (works at 1★–4★, with cooldown). */
   callFixer(): { ok: boolean; reason: string } {
     if (this.stars <= 0 || this.phase === 'clear') return { ok: false, reason: 'No active wanted level.' }
-    if (this.phase === 'busted' || this.phase === 'wasted') return { ok: false, reason: 'Too late to call.' }
+    if (this.phase === 'busted') return { ok: false, reason: 'Too late to call.' }
     if (this.stars > FIXER_MAX_STARS) return { ok: false, reason: 'Too hot at 5 stars — respray or evade!' }
     if (this.fixerTimer > 0) return { ok: false, reason: 'Fixer is already clearing your record...' }
     if (this.simTime < this.fixerCooldownUntil) {
@@ -557,14 +557,14 @@ export class PoliceSystem {
 
   /** Voluntarily surrender when wanted (triggers Busted immediately). */
   surrender(player: OutcomeOrigin): boolean {
-    if (this.stars <= 0 || this.phase === 'clear' || this.phase === 'busted' || this.phase === 'wasted') return false
-    this.enterOutcome('busted', player)
+    if (this.stars <= 0 || this.phase === 'clear' || this.phase === 'busted') return false
+    this.enterBusted(player)
     return true
   }
 
-  /** Only a lethal officer hit puts the pursuit into Wasted. Recovery owns the respawn. */
-  onPlayerDeath(from: OutcomeOrigin): void {
-    this.enterOutcome('wasted', from)
+  /** Death ends this pursuit, including its units and any queued witness calls. */
+  onPlayerDeath(): void {
+    this.clearWanted('wasted')
   }
 
   /** Fully reset police state (on world Reset, race start, or shared world switch). */
@@ -598,13 +598,12 @@ export class PoliceSystem {
     if (dt <= 0) return
     this.simTime += dt
 
-    // Resolve the police outcome hold. Wasted recovery is already queued by the death event.
-    if (this.phase === 'busted' || this.phase === 'wasted') {
+    // Release the player once the arrest banner has finished.
+    if (this.phase === 'busted') {
       this.outcomeTimer += dt
       if (this.outcomeTimer >= OUTCOME_HOLD_SECONDS) {
-        const was = this.phase
-        this.clearWanted(was)
-        if (was === 'busted') this.events.push({ type: 'busted_release', from: this.outcomeOrigin })
+        this.clearWanted('busted')
+        this.events.push({ type: 'busted_release', from: this.outcomeOrigin })
       }
       return
     }
@@ -770,7 +769,7 @@ export class PoliceSystem {
     if (anySeen && player.speed <= BUST_SPEED_CELLS && nearestSeeingCopDist <= BUST_RADIUS_CELLS) {
       this.bustTimer += dt
       if (this.bustTimer >= BUST_SECONDS) {
-        this.enterOutcome('busted', player)
+        this.enterBusted(player)
         return
       }
     } else {
@@ -881,7 +880,7 @@ export class PoliceSystem {
       barKind,
       vehicleSwappedUnseen: this.vehicleSwappedUnseen,
       layingLowIndoors: this.layingLowIndoors,
-      fixerReady: this.stars > 0 && this.stars <= FIXER_MAX_STARS && fixerCooldown <= 0 && this.fixerTimer <= 0 && this.phase !== 'busted' && this.phase !== 'wasted',
+      fixerReady: this.stars > 0 && this.stars <= FIXER_MAX_STARS && fixerCooldown <= 0 && this.fixerTimer <= 0 && this.phase !== 'busted',
       fixerCooldown: Math.ceil(fixerCooldown),
       fixerDialing: this.fixerTimer > 0,
       cruisers: activeCruisers,
@@ -990,10 +989,10 @@ export class PoliceSystem {
     this.events.push({ type: 'phase_changed', phase: next, prev })
   }
 
-  private enterOutcome(outcome: 'busted' | 'wasted', player: OutcomeOrigin): void {
-    if (this.phase === 'busted' || this.phase === 'wasted') return
+  private enterBusted(player: OutcomeOrigin): void {
+    if (this.phase === 'busted') return
     this.outcomeOrigin = { x: player.x, z: player.z }
-    this.setPhase(outcome)
+    this.setPhase('busted')
     this.outcomeTimer = 0
     this.bustTimer = 0
     this.fixerTimer = 0
@@ -1455,7 +1454,7 @@ export class PoliceSystem {
         o.fireCooldown -= dt
         if (o.fireCooldown <= 0) {
           this.fireOfficerShot(o, player, playerEye, distToPlayer)
-          if (this.phase === 'wasted') return
+          if (this.body.health === 0) return
         }
       }
     }

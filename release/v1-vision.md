@@ -151,7 +151,7 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
    - **Buy button hover note:** *"More ways to earn money coming soon — feel free to drive it off the lot, this one's on us."*
 
 ### Failure & Soft-Lock Recovery
-- **Death in combat:** Respawn at the nearest hospital (using existing SF hospital locations on the map).
+- **Death:** Every fatal outcome shows **Wasted**, clears all wanted stars, and respawns the player at the nearest hospital on the SF map.
 - **Driving / falling into the Bay:** Fade to black and quickly relocate the player to the nearest shore (no swimming in v1).
 - **Flipped car:** Flip controls work reliably and show the HUD prompt on how to flip.
 - **Stuck in geometry / models:** Automatic stuck detection shows a key prompt to recover; Pause/Menu also has an **"Unstuck"** button that moves the player (and current car if inside one) to the nearest flat ground.

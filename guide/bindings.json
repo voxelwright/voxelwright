@@ -676,7 +676,7 @@
     "engine/rules/blows.mjs": "lines:pageHit",
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
-    "engine/page/police.ts": "lines:outcomeOrigin|^private enterOutcome",
+    "engine/page/police.ts": "lines:outcomeOrigin|^private enterBusted",
     "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [

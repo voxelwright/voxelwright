@@ -59,7 +59,7 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   readonly stars: number
   readonly phase: PoliceSnapshot['phase']
   readonly health: number
-  onPlayerDeath(from: OutcomeOrigin): void
+  onPlayerDeath(): void
   readonly active: boolean
   snapshot(): PoliceSnapshot
   /** Report a crime at `at` (cells). Automatically checks nearby police & civilian witnesses. */
@@ -84,7 +84,7 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   folk(): readonly Person[]
   /** Minimap overlay layer (cruisers, officers, vision cones, search ring). */
   mapLayer(ctx: RaceMapContext, map: RaceMapTransform): void
-  /** Apply damage flash / Busted / Wasted postFX wash. */
+  /** Apply damage flash / Busted postFX wash. */
   postFx(fx: PostFx): void
   /** Phone app handle for `phoneOs.registerApp`. */
   phoneApp(): PhoneApp
@@ -167,7 +167,7 @@ export const policeFeature: PoliceFeature = {
   get phase() { return sys?.phase ?? 'clear' },
   get health() { return Math.round(o?.body.health ?? PLAYER_MAX_HEALTH) },
   get active() { return Boolean(sys && (sys.stars > 0 || sys.phase !== 'clear')) },
-  onPlayerDeath(from) { sys?.onPlayerDeath(from) },
+  onPlayerDeath() { sys?.onPlayerDeath(); o?.onSiren?.(null) },
 
   init(init: PoliceInit) {
     o = init
@@ -328,11 +328,7 @@ export const policeFeature: PoliceFeature = {
 
   postFx(fx) {
     if (!sys) return
-    if (sys.phase === 'wasted') {
-      fx.doom = Math.max(fx.doom, 0.85)
-      fx.doomTint = [0.65, 0.08, 0.08]
-      fx.doomKeep = 0.08
-    } else if (sys.phase === 'busted') {
+    if (sys.phase === 'busted') {
       fx.doom = Math.max(fx.doom, 0.78)
       fx.doomTint = [0.12, 0.24, 0.58]
       fx.doomKeep = 0.12
@@ -367,7 +363,7 @@ export const policeFeature: PoliceFeature = {
 
   onTick(dt: number, frame: EngineFrame) {
     if (!sys || !o) return
-    if (o.recovering?.() && sys.phase !== 'wasted') { o.onSiren?.(null); return }
+    if (o.recovering?.()) { o.onSiren?.(null); return }
     const simDt = dt * frame.worldRate
     clockSec += simDt
     if (o.suspended()) {

@@ -3,7 +3,6 @@ import { deepEqual, equal, ok } from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../page/player-health.ts'
-import { OUTCOME_HOLD_SECONDS } from '../page/police.ts'
 import { emptyFrame } from '../page/feature-registry.ts'
 import { derivePoliceHud } from '../page/police-ui.ts'
 import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
@@ -114,7 +113,7 @@ function recoveryDocument() {
       classList.remove = classList.delete
       return { classList, children: [], append(...children) { this.children.push(...children) }, setAttribute() {}, addEventListener() {} }
     },
-    body: { append(el) { elements.set(el.id, el) } },
+    body: { append(...children) { for (const el of children) elements.set(el.id, el) } },
   }
   return elements
 }
@@ -131,7 +130,6 @@ for (const hit of [
   { kind: 'hazard', speed: 330 },
 ]) test(`${hit.kind} death reaches the hospital nearest the fatal hit and returns control`, { timeout: 4000 }, async () => {
   const elements = recoveryDocument()
-  const policeDeath = hit.kind === 'police'
   let locked = false, relocations = 0, releaseControl
   const recovered = new Promise((resolve) => { releaseControl = resolve })
   const deaths = []
@@ -169,12 +167,12 @@ for (const hit of [
     hud: { notice: (text) => notices.push(text) },
     map: () => ({ places: hospitals }), ensureMap: async () => true,
     available: () => true, racing: () => false, promptAllowed: () => true,
-    outcomePending: () => police.phase === 'wasted',
+    outcomePending: () => police.phase === 'busted',
     occupied: () => false, prepare: async () => () => {},
     jumpEye: (to) => Object.assign(pose, to),
     onRelocate: () => { relocations++ },
     onFacilityRecovered() { health.restore(); releaseControl() },
-    onPoliceDeath: (at) => police.onPlayerDeath(at),
+    onPlayerDeath: () => police.onPlayerDeath(),
   })
   const frame = emptyFrame()
   police.init({
@@ -187,18 +185,18 @@ for (const hit of [
     while (health.health > 0) ok(health.damage(hit, from))
     deepEqual(deaths, [{ cause: hit.kind, from }])
     equal(health.health, 0)
-    equal(derivePoliceHud(police.snapshot()).banner, policeDeath ? 'wasted' : 'none')
+    const banner = elements.get('recovery-wasted')
+    equal(banner.textContent, 'WASTED')
+    equal(banner.hidden, false)
+    equal(police.stars, 0)
+    equal(derivePoliceHud(police.snapshot()).showStars, false)
     const atFarHospital = { x: hospitals[1].x * 10, z: hospitalZ }
     equal(health.damage({ kind: 'explosion', radius: 50, distance: 0 }, atFarHospital), false)
     pose.x = hospitals[1].x
-    if (policeDeath) {
-      controller.frame(0.02)
-      equal(locked, false)
-    }
-    for (let t = 0; t <= OUTCOME_HOLD_SECONDS; t += 0.1) police.onTick(0.1, frame)
+    for (let i = 0; i < 30; i++) police.onTick(0.1, frame)
     controller.frame(0.02)
     equal(locked, true)
-    equal(elements.get('recovery-fade').children[0].textContent, policeDeath ? '' : 'Recovering…')
+    equal(banner.hidden, false)
     equal(health.damage({ kind: 'fall', speed: 500 }, atFarHospital), false)
     await recovered
     equal(locked, false)
@@ -211,8 +209,9 @@ for (const hit of [
     equal(deaths.length, 1)
     equal(pose.x, hospitals[0].x)
     equal(pose.z, hospitals[0].z)
-    equal(police.stars, policeDeath ? 0 : 3)
-    equal(derivePoliceHud(police.snapshot()).showStars, !policeDeath)
+    equal(banner.hidden, true)
+    equal(police.stars, 0)
+    equal(derivePoliceHud(police.snapshot()).showStars, false)
     deepEqual(notices, ['Recovered at Near Hospital.'])
   } finally {
     police.destroy()

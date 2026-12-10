@@ -37,11 +37,12 @@ interface RecoveryOptions {
   jumpEye(to: Partial<Pose>): void
   onRelocate(): void
   onFacilityRecovered?(): void
-  onPoliceDeath?(from: Column): void
+  onPlayerDeath?(): void
 }
 
 const stations = SF_POLICE_STATIONS.map(([name, lat, lon]) => ({ ...place(lat, lon), name }))
 const drive = (thing: Thing | null): thing is Thing => !!thing?.alive && (thing.controls ?? 'drive') === 'drive'
+const WASTED_HOLD_MS = 2800
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 let nextLandingId = 0
 
@@ -76,10 +77,12 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   const { core, controls, me, alive, pose } = o
   const scrim = document.createElement('div')
   scrim.id = 'recovery-fade'
-  const banner = document.createElement('span')
-  banner.setAttribute('role', 'status')
-  scrim.append(banner)
-  document.body.append(scrim)
+  scrim.setAttribute('aria-hidden', 'true')
+  const wastedBanner = document.createElement('div')
+  wastedBanner.id = 'recovery-wasted'
+  wastedBanner.setAttribute('role', 'status')
+  wastedBanner.hidden = true
+  document.body.append(scrim, wastedBanner)
   const prompt = document.createElement('div')
   prompt.id = 'recovery-prompt'
   prompt.hidden = true
@@ -93,7 +96,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   document.body.append(prompt)
 
   let active: symbol | null = null, releaseInput: (() => void) | null = null
-  let pendingOutcome: { kind: FacilityOutcome; from: Column; neutral: boolean } | null = null
+  let pendingOutcome: { kind: FacilityOutcome; from: Column } | null = null
+  let wastedAt = 0
   let loadingMap = false, nextMapRequestAt = 0
   let facilityRetryAt = 0
   let lastDry: Column | null = null, submerged = 0, retryDelay = 0
@@ -112,7 +116,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     releaseInput?.()
     releaseInput = null
     scrim.classList.remove('covered')
-    banner.textContent = ''
+    wastedBanner.hidden = true
+    wastedBanner.textContent = ''
     prompt.hidden = true
     lastDry = null
     submerged = retryDelay = sampled = 0
@@ -120,7 +125,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     jam.reset()
   }
 
-  const recover = async (reason: RecoveryReason, origin?: Column, neutral = false): Promise<void> => {
+  const recover = async (reason: RecoveryReason, origin?: Column): Promise<void> => {
     if (!ready()) return
     const initialRide = alive.riding, seated = initialRide ? alive.where(initialRide) : null
     const feet = me.feet
@@ -172,7 +177,6 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     active = token
     prompt.hidden = true
     releaseInput = controls.push({ name: 'recovery', solid: true, every: true, neutralMovement: true, key: () => true, use: () => true, move: () => true })
-    banner.textContent = neutral ? 'Recovering…' : ''
     scrim.classList.add('covered')
     const current = () => active === token && available()
     const searchThere = async (center: Column, nearest = center) => {
@@ -185,7 +189,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     }
     const retryFacility = () => {
       if (reason !== 'busted' && reason !== 'wasted') return false
-      pendingOutcome = { kind: reason, from, neutral }
+      pendingOutcome = { kind: reason, from }
       facilityRetryAt = performance.now() + 2000
       return true
     }
@@ -207,7 +211,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       } else if (reason === 'wasted') {
         const map = o.map()
         if (!map && BAY_ON) {
-          pendingOutcome = { kind: reason, from, neutral }
+          pendingOutcome = { kind: reason, from }
           return null
         }
         const hospital = map && hospitalNear(map.places, from)
@@ -311,7 +315,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       const message = destination ? (reason === 'busted' ? `Released at ${destination}.` : `Recovered at ${destination}.`)
         : reason === 'shore' ? 'Back on dry ground.' : 'Moved to clear ground.'
       o.hud.notice(message, 3200)
-      await wait(neutral ? 900 : 130)
+      await wait(reason === 'wasted' ? Math.max(130, WASTED_HOLD_MS - (performance.now() - wastedAt)) : 130)
     } catch (error) {
       if (current()) {
         console.warn('Player recovery could not finish:', error)
@@ -325,7 +329,10 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         releaseInput?.()
         releaseInput = null
         scrim.classList.remove('covered')
-        banner.textContent = ''
+        if (moved && reason === 'wasted') {
+          wastedBanner.hidden = true
+          wastedBanner.textContent = ''
+        }
         if (moved && (reason === 'busted' || reason === 'wasted')) o.onFacilityRecovered?.()
         submerged = sampled = 0
         stuck = embedded = false
@@ -339,10 +346,16 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     void recover('unstuck')
     return true
   }
-  const release = (kind: FacilityOutcome, from: Column, neutral = false) => {
+  const release = (kind: FacilityOutcome, from: Column) => {
     if (active || pendingOutcome) return
-    pendingOutcome = { kind, from, neutral }
+    pendingOutcome = { kind, from }
     facilityRetryAt = 0
+    if (kind === 'wasted') {
+      wastedAt = performance.now()
+      wastedBanner.hidden = false
+      wastedBanner.textContent = 'WASTED'
+      o.onPlayerDeath?.()
+    }
     if (waitingForHospitalMap()) o.hud.notice('Finding the nearest hospital…', 3000)
   }
   touch.addEventListener('click', unstuck)
@@ -365,19 +378,17 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     get facilityPending() { return pendingOutcome !== null },
     canRecover,
     release,
-    onDeath({ cause, from }: PlayerDeath) {
-      const police = cause === 'police'
-      if (police) o.onPoliceDeath?.(from)
-      release('wasted', from, !police)
+    onDeath({ from }: PlayerDeath) {
+      release('wasted', from)
     },
     unstuck,
     reset,
     frame(dt: number) {
       if (dt > 0 && pendingOutcome && ready() && performance.now() >= facilityRetryAt) {
         if (!waitingForHospitalMap()) {
-          const { kind, from, neutral } = pendingOutcome
+          const { kind, from } = pendingOutcome
           pendingOutcome = null
-          void recover(kind, from, neutral)
+          void recover(kind, from)
           return
         }
         // Keep play available while the shared map loader retries. Fade only once it knows the destination.

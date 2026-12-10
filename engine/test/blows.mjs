@@ -142,8 +142,8 @@ try {
   check(/speed is 10 to 700/.test(how), 'a throw out of range is refused, and the rule is told why')
   const [fx, fy, fz] = await feet(ada)
   await ada.evaluate((at) => globalThis.engine.say('fatal blast ' + at.join(' ')), [fx, fy + 9, fz].map(Math.round))
-  await ada.waitForFunction(() => document.querySelector('#recovery-fade.covered')?.textContent === 'Recovering…', null, { timeout: 8000 })
-  check(await ada.evaluate(() => globalThis.engine.input.movementBlocked), 'a lethal rule blast shows neutral recovery and holds movement')
+  await ada.waitForFunction(() => !document.querySelector('#recovery-wasted')?.hidden && document.querySelector('#recovery-wasted')?.textContent === 'WASTED' && globalThis.engine.input.movementBlocked, null, { timeout: 8000 })
+  check(await ada.evaluate(() => globalThis.engine.input.movementBlocked), 'a lethal rule blast shows Wasted and holds movement')
   await ada.waitForFunction(() => !globalThis.engine.input.movementBlocked &&
     globalThis.engine.me.feet && document.querySelector('#notices')?.textContent.includes('Moved to clear ground.'), null, { timeout: 8000 })
   check(await ada.evaluate(() => !document.querySelector('#recovery-fade.covered')), 'the real shared page restores the player on foot and releases movement')
