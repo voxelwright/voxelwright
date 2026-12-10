@@ -192,12 +192,12 @@ def verdict(car, cover, ref_has_gaps, kept=None, runs=None, ref_car=None, edge_c
               for k, r in (runs or {}).items() if r > MAX_FLAT_RUN_MM]
     edges = {k: car[k].get('edge_mm_p90') for k in ('gap', 'crease') if car[k].get('edge_mm_p90') is not None}
     for k in ('gap', 'crease'):
-        ref_needs = (ref_car is not None and ref_car.get(k, {}).get('edge_mm_p90') is not None) or (k in cover)
+        ref_needs = (k in cover) if ref_car is None else ref_car.get(k, {}).get('edge_mm_p90') is not None
         if ref_needs and k not in edges:
             fails.append(f'the reference has {k} seams but the tested mesh gave no edge stray reading')
     ep = max(edges.values(), default=None)
     if ep is None:
-        if not any('edge stray reading' in f for f in fails): fails.append('no gap or crease edge stray reading')
+        if ref_car is None and not any('edge stray reading' in f for f in fails): fails.append('no gap or crease edge stray reading')
     else:
         for k, v in edges.items():
             rk = ref_car[k].get('edge_mm_p90') if ref_car and k in ref_car else None

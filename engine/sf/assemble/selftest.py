@@ -570,6 +570,10 @@ def seam_verdict(bad):
         _, fails = seamgate.verdict(car, cover, True, kept, ref_car=whole)
         if (not fails) != want: bad.append(f'seamgate verdict, {name}: {"PASS" if not fails else "FAIL"} {fails}, want {"PASS" if want else "FAIL"}')
         else: print(f'  ok   seamgate verdict, {name}: {"PASS" if not fails else "FAIL " + "; ".join(fails)}')
+    # Colour-only reference crease seam (ref edge_mm_p90 is None) must not fail an intact candidate against itself
+    _, fails_co = seamgate.verdict(missing_crease_edge, {'gap': 1.0, 'crease': 1.0}, True, {'gap': 0.9, 'crease': 0.95}, ref_car=missing_crease_edge)
+    if fails_co: bad.append(f'seamgate verdict, colour-only ref crease: FAIL {fails_co}, want PASS')
+    else: print('  ok   seamgate verdict, colour-only ref crease: PASS')
     # Dark-paint grille & gap check (#976): on a black car (lum ~0.06), a black honeycomb grille (dense normal-edge cells < 50 cm2)
     # must NOT be classified as paint creases, and a dark gap (lum 0.015 vs 0.064 paint) MUST be classified as a gap (old GAP_DARK=0.10 missed it).
     MM = 1.25; H, W = 320, 480; yy, xx = np.mgrid[0:H, 0:W]
