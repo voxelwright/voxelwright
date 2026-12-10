@@ -12,7 +12,7 @@ import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_B
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
 import { DYN_SHADOW_STRUCTS_WGSL } from './march-shade-wgsl.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
+import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashCpuCounts, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, sampleCrashGrid, showCrashGrid, type CrashGridShown } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
 export const HERO_INSTANCE_BYTES = 1216
@@ -1741,6 +1741,92 @@ fn crashMove(p: vec3f, n: vec3f, tags: vec4u) -> DeformResult {
   return bent;
 }
 `
+const smooth01 = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
+/**
+ * `crashMove`'s position (`HERO_CRASH_MOVE_WGSL` with `CRASH_POS_ONLY`, which the shadow passes draw) on the CPU, for
+ * picking (#1147): rest point `p` of a vertex tagged `layer`, `subrole` and `part`, moved by the grid on screen and its
+ * rig, where `origin` and `scale` place the field's fine cells in rest space (`deformOrigin`, `deformScale`). Keep the
+ * two in step: `test/crash-cpu.mjs` holds this against the grid's texels.
+ */
+export function heroCrashMovePos(g: CrashGridShown, p: V3, layer: number, subrole: number, part: number, origin: V3, scale: number): V3 {
+  const R = g.rig ?? CRASH_RIG_NONE, w = scale, texel = g.texel
+  const q: V3 = [(p[0] - origin[0]) / w, (p[1] - origin[1]) / w, (p[2] - origin[2]) / w]
+  const centre = (b: number): V3 => [R[b * 4 + 3], R[b * 4 + 7], R[b * 4 + 11]]
+  const rigMove = (group: number): V3 => {
+    const b = group * 4, c = centre(b), d = [q[0] - c[0], q[1] - c[1], q[2] - c[2]]
+    const at = (a: number) => origin[a] + (c[a] + R[(b + 3) * 4 + a] + R[b * 4 + a] * d[0] + R[(b + 1) * 4 + a] * d[1] + R[(b + 2) * 4 + a] * d[2]) * w
+    return [at(0), at(1), at(2)]
+  }
+  // rigGroup: the front bumper's chrome, trim and paint by kidney; the front headlamps by subrole.
+  let group = -1, weight = 0
+  const L = HERO_LAYER_ID
+  if (part === HERO_PART_ID.FRONT_BUMPER && (layer === L.CHROME_METAL || layer === L.TRIM_MATTE || layer === L.BODY_PAINT)) {
+    let bestD = 1e9
+    for (let k = 0; k < 2; k++) {
+      const b = k * 4
+      if (R[(b + 3) * 4 + 3] < 0.5) continue
+      const c = centre(b), h = 20 + k
+      const outside = Math.max(Math.abs(q[0] - c[0]) - R[h * 4], Math.abs(q[1] - c[1]) - R[h * 4 + 1], Math.abs(q[2] - c[2]) - R[h * 4 + 2])
+      const wk = layer === L.TRIM_MATTE ? 1 - smooth01(0.5 * texel, 1.5 * texel, outside) : layer === L.BODY_PAINT ? 1 - smooth01(0, 1.5 * texel, outside) : 1
+      if (wk <= 0) continue
+      const d = Math.hypot(q[0] - c[0], q[1] - c[1], q[2] - c[2])
+      if (d < bestD) { bestD = d; group = k; weight = wk }
+    }
+  } else if (part === HERO_PART_ID.LAMPS_FRONT && layer === L.LAMP && (subrole === HERO_SUBROLES.LAMP.FL || subrole === HERO_SUBROLES.LAMP.FR)) {
+    const k = subrole + 1
+    if (R[(k * 4 + 3) * 4 + 3] > 0.5) { group = k; weight = 1 }
+  }
+  let whole: V3 = p
+  if (group >= 0) {
+    whole = rigMove(group)
+    if (group < 1.5 && R[3 * 4 + 3] > 0.5 && R[7 * 4 + 3] > 0.5) {
+      const c0 = centre(0), c1 = centre(4), axis = [c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]]
+      const len = Math.hypot(axis[0], axis[1], axis[2]) || 1
+      const side = ((q[0] - 0.5 * (c0[0] + c1[0])) * axis[0] + (q[1] - 0.5 * (c0[1] + c1[1])) * axis[1] + (q[2] - 0.5 * (c0[2] + c1[2])) * axis[2]) / len
+      const s = smooth01(-texel, texel, side)
+      if (s > 0 && s < 1) { const m0 = rigMove(0), m1 = rigMove(1); whole = [m0[0] + (m1[0] - m0[0]) * s, m0[1] + (m1[1] - m0[1]) * s, m0[2] + (m1[2] - m0[2]) * s] }
+    }
+    if (weight >= 1) return whole
+  }
+  const here = sampleCrashGrid(g, q)
+  const bent: [number, number, number] = [p[0] + here[0] * w, p[1] + here[1] * w, p[2] + here[2] * w]
+  const seamZ = R[18 * 4 + 2], seamW = R[18 * 4 + 3]
+  const moved = Math.hypot(here[0], here[1], here[2])
+  const P = HERO_PART_ID
+  const isDoor = part >= P.DOOR_FL && part <= P.DOOR_RR, isFender = part === P.FENDER_FL || part === P.FENDER_FR
+  const isFrontEnd = part === P.FRONT_BUMPER || part === P.HOOD || part === P.LAMPS_FRONT || part === P.ENGINE_BAY
+  const isCabin = !isDoor && !isFender && !isFrontEnd && R[19 * 4 + 3] > 1.5
+  const code = Math.trunc(R[17 * 4 + 2] + 0.5), sgn = code & 1 ? -1 : 1
+  if ((isDoor || (isFender && R[19 * 4 + 3] > 0.5) || isCabin) && seamW > seamZ) {
+    let keep = smooth01(seamZ, seamW, moved)
+    if (!isDoor) {
+      const along = sgn * (code >= 2 ? q[2] : q[0]), feather = Math.max(R[19 * 4 + 1], 1)
+      let free = smooth01(0, 1, (along - R[19 * 4]) / feather)
+      if (isCabin) free = Math.max(free, smooth01(0, 1, (R[19 * 4 + 2] - along) / feather))
+      keep = keep + (1 - keep) * free
+    }
+    for (let a = 0; a < 3; a++) bent[a] = p[a] + (bent[a] - p[a]) * keep
+  } else if (part === P.FRONT_BUMPER) {
+    const back = Math.min(R[18 * 4 + 1], R[18 * 4] / Math.max(moved, 1e-4))
+    for (let a = 0; a < 3; a++) bent[a] -= (bent[a] - p[a]) * back
+    if (group >= 0) return [bent[0] + (whole[0] - bent[0]) * weight, bent[1] + (whole[1] - bent[1]) * weight, bent[2] + (whole[2] - bent[2]) * weight]
+  } else if (part === P.HOOD && R[17 * 4 + 3] > 0.5) {
+    const hood = 16 * 4, along = sgn * (code >= 2 ? q[2] : q[0]), lat = code >= 2 ? q[0] : q[2]
+    const span = Math.max(R[hood + 1] - R[hood], 1), wide = Math.max(R[17 * 4 + 1] - R[17 * 4], 1)
+    const t = Math.min(1, Math.max(0, (along - R[hood]) / span)), s = Math.min(1, Math.max(0, (lat - R[17 * 4]) / wide))
+    bent[1] += t * (R[hood + 2] + (R[hood + 3] - R[hood + 2]) * s) * w
+  }
+  return bent
+}
+/** Where picking finds a vertex at rest point `p` (rest space), as the renderer draws it: `heroCrashMovePos` on the grid
+ * on screen, else the six dents. */
+export function heroPickMove(deform: DeformState | undefined, p: V3, layer: number, subrole: number, part: number, origin: V3, scale: number): V3 {
+  const g = crashGridShown(deform)
+  if (g) { crashCpuCounts.field++; return heroCrashMovePos(g, p, layer, subrole, part, origin, scale) }
+  if (deform?.dentCount) crashCpuCounts.dents++
+  const warped = deformPointCpu(mul(add(p, origin, -1), 1 / scale), [0, 1, 0], deform).pos
+  return add(origin, warped, scale)
+}
 
 export const HERO_SHADER = /* wgsl */ `
 ${DEFORM_STRUCT}
@@ -3588,9 +3674,8 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
   const planes = normalizePlanes(instance.planes ?? [])
   const restOrigin = instance.deformOrigin ?? [0, 0, 0], scale = instance.deformScale ?? 1
   const m = instance.worldMat
-  const transform = (p: V3): V3 => {
-    const warped = deformPointCpu(mul(add(p, restOrigin, -1), 1 / scale), [0, 1, 0], instance.deform).pos
-    const [x, y, z] = add(restOrigin, warped, scale)
+  const transform = (p: V3, layer: number, subrole: number, part: number): V3 => {
+    const [x, y, z] = heroPickMove(instance.deform, p, layer, subrole, part, restOrigin, scale)
     return [m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14]]
   }
   const live = instance.live
@@ -3658,7 +3743,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     if (z < 0) [x,y] = [(1-Math.abs(y))*Math.sign(x || 1), (1-Math.abs(x))*Math.sign(y || 1)]
     const n = mul([x,y,z], 1/Math.hypot(x,y,z))
     const depth = backingDepthOf(p, n)
-    vertices.push({ p, q: transform(p), support: add(p, n, -depth), n,
+    vertices.push({ p, q: transform(p, bytes.getUint8(i+16), bytes.getUint8(i+18), bytes.getUint8(i+19)), support: add(p, n, -depth), n,
       uv: [bytes.getUint16(i+12, true)/65535, bytes.getUint16(i+14, true)/65535], flags: bytes.getUint8(i+17), part: bytes.getUint8(i+19) })
   }
   for (const range of mesh.ranges) for (let i = range.first; i < range.first + range.count; i += 3) {
@@ -3672,7 +3757,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), backWall, partMask)
     const cap = (i: number): Vertex => {
       const p: V3 = [caps[i], caps[i+1], caps[i+2]]
-      return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
+      return { p, q: transform(p, HERO_CUT_CORE, 0, 0), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
     }
     for (let i = 0; i < caps.length; i += 27) test(cap(i), cap(i+9), cap(i+18), HERO_CUT_CORE, 0, null)
   }
@@ -4477,11 +4562,12 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           view = texture.createView()
           entry?.gpu?.release()
         }
-        // `built.view` lives in the core's memory: upload before anything else calls the core.
+        // `built.view` lives in the core's memory: upload (and keep the CPU's copy) before anything else calls the core.
         device.queue.writeTexture({ texture: gpu!.value }, built.view, { bytesPerRow: built.dims[0]*8, rowsPerImage: built.dims[1] }, built.dims)
       } else {
         entry?.gpu?.release()
       }
+      showCrashGrid(state, built)
       entry = { revision: state.revision, settings: settingsRevision, gpu, view, dims, texel: built?.texel ?? 0, rig: built?.rig ?? null,
         rigAsked: !!rigIn, rigIn, used: crashFrame, built: mainFrame }
       crashGrids.set(state,entry)
@@ -4496,6 +4582,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       if (!all && crashFrame - entry.used < 600) continue
       entry.gpu?.release()
       crashGrids.delete(state)
+      hideCrashGrid(state)
     }
   }
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
