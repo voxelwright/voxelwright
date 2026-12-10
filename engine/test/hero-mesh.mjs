@@ -1983,6 +1983,26 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     assert.equal(bindGroupCreates - bgBeforeSteady, 0, 'steady-state hero prepare() allocates 0 new bind groups')
     assert.equal(viewCreates - viewsBeforeSteady, 0, 'steady-state hero prepare() allocates 0 new texture views')
 
+    // #1296: after a reframe the old grid is in the old coordinates. A car whose rebuild waits for the one-car budget is
+    // drawn in its rest pose, as the CPU reads it, never bent by the old grid.
+    const stride = Math.ceil(HERO_INSTANCE_BYTES / mockDevice.limits.minUniformBufferOffsetAlignment) * mockDevice.limits.minUniformBufferOffsetAlignment / 4
+    let crashFlags = []
+    mockDevice.queue.writeBuffer = (_buffer, _offset, data, _from, count) => {
+      if (count === stride * 2) crashFlags = [data[81], data[stride + 81]]
+    }
+    const frameFlags = () => {
+      renderer.prepare(view, target, temporal, [
+        { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+        { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+      ]).discard()
+      return crashFlags
+    }
+    assert.deepEqual(frameFlags(), [1, 1], 'both dented cars draw their crash grid before the reframe')
+    tracker.reframeVehicle(1, 1, [1, 0, 0])
+    tracker.reframeVehicle(2, 1, [1, 0, 0])
+    assert.deepEqual(frameFlags(), [0, 1], 'the far car, its rebuild deferred, draws rest pose; the near car has its new grid')
+    assert.deepEqual(frameFlags(), [1, 1], 'the far car draws its new grid the next frame')
+
     renderer.destroy()
   } finally {
     globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage
