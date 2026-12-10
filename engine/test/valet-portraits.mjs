@@ -48,9 +48,11 @@ export function roleMasks(img) {
 
 /** A WebP's size and RGB bytes, decoded in `page` (a Chromium page). */
 async function decode(page, path) {
-  const { width, height, rgb } = await page.evaluate(async (b64) => {
+  const { width, height, rgb } = await page.evaluate(async ([b64, W, H]) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+    // The size is checked before any canvas is made: a wrong one is reported, not drawn.
+    if (bitmap.width !== W || bitmap.height !== H) return { width: bitmap.width, height: bitmap.height, rgb: '' }
     const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
     ctx.drawImage(bitmap, 0, 0)
     const rgba = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data, out = new Uint8Array(bitmap.width * bitmap.height * 3)
@@ -58,7 +60,7 @@ async function decode(page, path) {
     let text = ''
     for (let i = 0; i < out.length; i += 0x8000) text += String.fromCharCode(...out.subarray(i, i + 0x8000))
     return { width: bitmap.width, height: bitmap.height, rgb: btoa(text) }
-  }, readFileSync(path).toString('base64'))
+  }, [readFileSync(path).toString('base64'), W, H])
   // The page shows it at this size: a portrait of another size is a fault, not something to scale.
   assert.deepEqual([width, height], [W, H], `${path} is ${width} x ${height}, not ${W} x ${H}`)
   return { width, height, rgb: Buffer.from(rgb, 'base64') }
