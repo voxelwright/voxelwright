@@ -7,7 +7,7 @@ export interface MapPlace {
   /** World metres (x east, z south). */
   x: number
   z: number
-  kind: 'landmark' | 'hood' | 'park' | 'hospital' | 'shop'
+  kind: 'landmark' | 'hood' | 'park' | 'hospital' | 'police' | 'shop'
   /** A landmark or major park shown in the default map view. */
   featured: boolean
 }

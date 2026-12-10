@@ -671,6 +671,7 @@
     "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",
     "engine/page/main/recovery.ts": "file",
+    "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|'police', false",
     "engine/page/player-recovery.ts": "file",
     "engine/page/player-health.ts": "file",
     "engine/rules/blows.mjs": "lines:pageHit",
@@ -737,6 +738,7 @@
   "guide/gameplay.md": {
     "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
     "engine/page/main/recovery.ts": "file",
+    "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|'police', false",
     "engine/page/player-recovery.ts": "file",
     "engine/page/player-health.ts": "file",
     "engine/rules/blows.mjs": "lines:pageHit",

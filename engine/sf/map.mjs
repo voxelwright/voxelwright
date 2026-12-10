@@ -28,8 +28,28 @@ function place(lat, lon) {
   return [Math.round(E * 10), Math.round((4_250_000 - N) * 10)]
 }
 
+/**
+ * District station entrances from the SFPD station finder and its public city facilities layer.
+ * https://www.sanfranciscopolice.org/your-sfpd/sfpd-stations/station-finder
+ * They ride in the map as kind 'police' so an arrest finds its destination the way a death finds a hospital.
+ * They are never featured, so neither the map pins nor the search list them.
+ */
+export const POLICE_STATIONS = [
+  ['Bayview Station', 37.729642, -122.398087],
+  ['Central Station', 37.798645, -122.409863],
+  ['Ingleside Station', 37.724770, -122.446251],
+  ['Mission Station', 37.762681, -122.421970],
+  ['Northern Station', 37.780161, -122.432390],
+  ['Park Station', 37.767824, -122.455226],
+  ['Richmond Station', 37.780001, -122.464461],
+  ['Southern Station', 37.772450, -122.389052],
+  ['Taraval Station', 37.743734, -122.481461],
+  ['Tenderloin Station', 37.783646, -122.412907],
+]
+
 /** Curated San Francisco neighborhoods, parks & iconic landmarks (auto-clipped to release bounds). */
 const PLACES = [
+  ...POLICE_STATIONS.map(([name, lat, lon]) => [name, lat, lon, 'police', false]),
   // Parks & scenic overlooks
   ['Ina Coolbrith Park', 37.79828, -122.41335, 'park'],
   ['Washington Square', 37.80072, -122.41008, 'park'],
