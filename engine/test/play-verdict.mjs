@@ -187,7 +187,7 @@ export const HUSK_LOAD_OVER_MS = 8
  * judged from the window's gaps (ms) and the time each ended (`gapAt`, the page's clock) beside the load's stamps
  * (`load.startedAt`, `load.readyAt`: fetch began and every loaded model's last level was on the GPU) and what the
  * street pass said at the end. Four rules:
- *   `drawn`  every intact car of the model(s) is the mesh (`drawn === cars - damaged`) once loaded;
+ *   `drawn`  every car of the model (intact AND damaged — zero voxel pop-back, #961, #1141) is drawn as its mesh (`drawn === cars`) once loaded;
  *   `load`   no frame overlapping `[startedAt, readyAt)` ran more than `HUSK_LOAD_OVER_MS` over the 95th percentile
  *            of the frames outside it (skipped only when the GPU holds every frame past 2.5 refreshes);
  *   `thread` neither any single husk upload call nor the sum of husk calls inside one frame exceeded `overMs` (catches
@@ -278,9 +278,8 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
     fail('sliced', `${worstUploads.uploadCalls} slow husk upload calls ran in a single frame (${worstUploads.names.join(', ')}): un-sliced upload (budget is at most 1 slice per frame)`)
   }
 
-  const expectedDrawn = num(cars) !== null ? Math.max(0, num(cars) - dmg) : null
   if (!(num(cars) > 0)) fail('evidence', 'no car of the model stood in the street: nothing was drawn to judge')
-  else if (num(drawn) !== expectedDrawn) fail('drawn', `${drawn} of ${expectedDrawn} intact cars of the model are the mesh once loaded`)
+  else if (num(drawn) !== num(cars)) fail('drawn', `${drawn} of ${cars} cars of the model${dmg > 0 ? ` (${dmg} damaged)` : ''} are the mesh once loaded (damaged cars must stay on the mesh, never swap to voxels)`)
   return { ok: failures.length === 0, failures, facts }
 }
 
@@ -482,10 +481,11 @@ if (isMain) {
     const trailAt = at(trailGaps, 0)
     const trailingStall = judgeHuskLoad({ gaps: trailGaps, gapAt: trailAt, load: { startedAt: trailAt[199], readyAt: trailAt[200] + 10 }, cars: 60, drawn: 60 })
     check(!trailingStall.ok && trailingStall.failures.map((x) => x.rule).join(',') === 'load', 'a frame stalled past readyAt is included in the load window and fails `load`')
-    // Damaged cars handed off to voxels do not falsely fail `drawn` (whether passed directly or via `load.damaged`).
-    check(run(frames(30, 16.7), { cars: 60, drawn: 58, damaged: 2 }).ok, 'damaged cars handed off to their voxel body do not fail `drawn`')
-    const viaLoadDamaged = judgeHuskLoad({ gaps: [...frames(200, 16.7), ...frames(30, 16.7), ...frames(200, 16.7)], gapAt: at([...frames(200, 16.7), ...frames(30, 16.7), ...frames(200, 16.7)], 0), load: { startedAt: 200 * 16.7, readyAt: 230 * 16.7, damaged: 3 }, cars: 60, drawn: 57 })
-    check(viaLoadDamaged.ok && viaLoadDamaged.facts.damaged === 3, 'damaged count forwarded on `load.damaged` reaches `judgeHuskLoad`')
+    // Unified mesh damage (#961, #1141): damaged cars MUST stay on the mesh (`drawn === cars`), never swap back to voxels.
+    check(run(frames(30, 16.7), { cars: 60, drawn: 60, damaged: 2 }).ok, 'damaged cars staying on their poly mesh pass `drawn`')
+    check(run(frames(30, 16.7), { cars: 60, drawn: 58, damaged: 2 }).failures.map((x) => x.rule).join(',') === 'drawn', 'damaged cars falling back to voxels fail `drawn`')
+    const viaLoadDamaged = judgeHuskLoad({ gaps: [...frames(200, 16.7), ...frames(30, 16.7), ...frames(200, 16.7)], gapAt: at([...frames(200, 16.7), ...frames(30, 16.7), ...frames(200, 16.7)], 0), load: { startedAt: 200 * 16.7, readyAt: 230 * 16.7, damaged: 3 }, cars: 60, drawn: 60 })
+    check(viaLoadDamaged.ok && viaLoadDamaged.facts.damaged === 3, 'damaged count forwarded on `load.damaged` reaches `judgeHuskLoad` while all cars stay on mesh')
     const uploadErr = judgeHuskLoad({ gaps: frames(300, 16.7), gapAt: at(frames(300, 16.7), 0), load: { startedAt: 3000, readyAt: null, error: 'rove: GPU validation failed' }, cars: 60, drawn: 0 })
     check(!uploadErr.ok && /rove: GPU validation failed/.test(uploadErr.failures[0]?.message ?? ''), 'upload error on `load.error` is surfaced directly instead of generic timeout')
   }

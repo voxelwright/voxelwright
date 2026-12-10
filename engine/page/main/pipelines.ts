@@ -52,6 +52,7 @@ import type { Wheels } from '../wheels.ts'
 import { SIDE, type World } from '../world.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
 import { fetchStored } from '../stored.ts'
+import { carsPackFetch } from '../pack.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -773,6 +774,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { restirOpening = null }))
   }
 
+  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const loadHeroRenderer = (): Promise<HeroRenderer> =>
     (heroLoading ??= Promise.all([import('../hero-mesh.ts'), import('../hero-vehicle.ts')])
       .then(([hm, hv]) => {
@@ -780,8 +782,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
-        // A release's cars (`.hms`, LODs, masks) come from their stored Brotli copies, like its tiles (#1113).
-        return hm.createHeroRenderer(device, fetchStored, gpu.sceneFormat)
+        // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
+        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
       .then((renderer) => (ctrl.heroRenderer = renderer)))
 

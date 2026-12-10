@@ -632,6 +632,9 @@
     "deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
     "engine/sf/build.mjs": "lines:pointer\\.manifest",
     "engine/page/stored.ts": "lines:GIVE_UP|let decoder|decoder = 'none'|\\.br`",
+    "engine/page/pack.ts": "lines:^export function (carsPackUrlFor|createPackFetch|carsPackFetch)|evictedPacks\\.has\\(packUrl\\)",
+    "engine/test/sf-live.mjs": "lines:duplicatePackMembers|refetchedSingletonPacks",
+    "engine/test/sf.mjs": "lines:packedDupes|missingPacks",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
     ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.mjs",
     "deploy/zahynailo-realm-rule-a.json": [

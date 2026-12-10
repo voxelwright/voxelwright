@@ -23,6 +23,8 @@ import {
 import { DROP_SOUND, homecoming } from '../homecoming.ts'
 import { loading } from '../loading.ts'
 import { LOCAL, MASTER, RULES } from '../local.ts'
+import { carsPackFetch } from '../pack.ts'
+import { fetchStored } from '../stored.ts'
 import { save, type CarKind } from '../save.ts'
 import { SIDE, type World } from '../world.ts'
 import type { Heavens } from '../almanac.ts'
@@ -1315,6 +1317,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     look: () => ({ hour: getHour(), rain: march.rain, ...realmLook }),
   })
 
+  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const carSummon = createCarSummon({
     land: core,
     alive,
@@ -1326,10 +1329,10 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
     loadFleetCar: async (id, paint, matte) => {
-      // A mesh car (#584) comes from the release's cars folder, beside its mesh files; the page's copy is its voxel look.
+      // A mesh car (#584) comes from the release's cars folder (via cars.pack when packed, #1112), beside its mesh files; the page's copy is its voxel look.
       const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
       const url = releaseCars ? new URL(`${id}.json`, releaseCars) : new URL(`../valet/${id}.json`, import.meta.url)
-      const response = await fetch(url)
+      const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
       return decodeKept(url.href, await response.json() as Kept, paint, matte)
     },

@@ -698,21 +698,25 @@ export interface HeroSubMeshLod {
   readonly slicedOrWreck: boolean
 }
 
-/** Default distance (world cells) inside which a cabin assembly shows through closed windows. */
-export const HERO_CABIN_SUB_DIST = 90
+/**
+ * Default distance (world cells) inside which a cabin assembly shows through closed windows: the whole near skin's
+ * reach, since its glass is see-through until the coarse far skin takes over with opaque panes (#1214). At 9 m the
+ * seats vanished while the car was still plainly see-through, leaving the driver floating in an empty shell.
+ */
+export const HERO_CABIN_SUB_DIST = HERO_LOD1_DIST
 
 /** Pure LOD rule for one mounted sub-mesh. */
 export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visibility' | 'maxDistCells'>, lod: HeroSubMeshLod): boolean {
   switch (sub.visibility ?? 'always') {
     case 'engineBay': return lod.hoodOpen || lod.slicedOrWreck
-    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
+    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.slicedOrWreck || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
     case 'always':
     case 'wheel': return lod.cameraDistCells <= (sub.maxDistCells ?? Infinity)
   }
 }
 
 const HOOD_BIT = 1 << HERO_PART_ID.HOOD
-const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
+export const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
 
 function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
   const out = new Array<number>(16)
@@ -752,7 +756,8 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   for (const { sub, skin } of hero.subs) {
     if (!computeHeroSubMeshVisible(sub, lod)) continue
     out.push({ ...parent, skin, live: undefined, partMask: HERO_ALL_PARTS,
-      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat })
+      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
+      cabin: sub.visibility === 'cabin' })
   }
   return out
 }

@@ -19,7 +19,7 @@ import type {
   HeroTemporal,
   HeroView,
 } from '../hero-mesh.ts'
-import type { HeroPosed } from '../hero-vehicle.ts'
+import { DOOR_BITS, type HeroPosed } from '../hero-vehicle.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { MIRRORS, MOON_DIRECT_SHARE, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
 import type { Neighborhood } from '../neighborhood.ts'
@@ -195,6 +195,8 @@ interface HeroEntry {
   instance: HeroInstance
   depth: number
   dist: number
+  /** The exterior a sub-mesh rides (its instance as first acquired), or null for an exterior. */
+  parent: HeroInstance | null
 }
 
 interface HeroPrepResult {
@@ -223,6 +225,7 @@ interface MutableHeroInstance {
   heatGain: HeroInstance['heatGain']
   partMask: HeroInstance['partMask']
   opaqueGlass: HeroInstance['opaqueGlass']
+  cabin: HeroInstance['cabin']
   wrecked: HeroInstance['wrecked']
   strobes: HeroInstance['strobes']
   livery: HeroInstance['livery']
@@ -394,6 +397,7 @@ function copyHeroInstanceOpaque(dst: MutableHeroInstance, src: HeroInstance): He
   dst.heatGain = src.heatGain
   dst.partMask = src.partMask
   dst.opaqueGlass = true
+  dst.cabin = src.cabin
   dst.wrecked = src.wrecked
   dst.strobes = src.strobes
   dst.livery = src.livery
@@ -481,6 +485,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const heroPiecesScratch: Piece[] = []
   const heroPosedScratch: HeroPosed[] = []
   const heroGlassSkinSet = new Set<object>()
+  /** Exteriors this frame drew with opaque glass over `HERO_GLASS_MAX`: their cabins are hidden behind it. */
+  const heroOpaqueParents = new Set<HeroInstance>()
+  /** Exteriors whose cabin shows past the glass anyway: ridden, a door off, cleaved or wrecked (#1214). */
+  const heroOpenCabins = new Set<HeroInstance>()
   const heroEntryPool: HeroEntry[] = []
   const heroEntriesScratch: HeroEntry[] = []
   const heroGlassyScratch: HeroEntry[] = []
@@ -733,16 +741,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     deferredFroxelSkyWeight: null,
   }
 
-  const acquireEntry = (instance: HeroInstance, depth: number, dist: number): HeroEntry => {
+  const acquireEntry = (instance: HeroInstance, depth: number, dist: number, parent: HeroInstance | null = null): HeroEntry => {
     const idx = heroEntriesScratch.length
     let entry = heroEntryPool[idx]
     if (!entry) {
-      entry = { instance, depth, dist }
+      entry = { instance, depth, dist, parent }
       heroEntryPool[idx] = entry
     } else {
       entry.instance = instance
       entry.depth = depth
       entry.dist = dist
+      entry.parent = parent
     }
     heroEntriesScratch.push(entry)
     return entry
@@ -772,6 +781,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         heatGain: src.heatGain,
         partMask: src.partMask,
         opaqueGlass: true,
+        cabin: src.cabin,
         wrecked: src.wrecked,
         strobes: src.strobes,
         livery: src.livery,
@@ -910,12 +920,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   let froxelFogRan = false
       let deferredFroxelSkyWeight: number | null = null
 
+      const huskActive = huskStreet() as HuskStreet | null
+      const huskOwns = huskActive && !off.has('husk') && !podiumActive ? huskActive : null
       heroPiecesScratch.length = 0
       const fallingList = falling ? falling.list() : null
       if (heroRenderer && fallingList && !off.has('pieces') && !off.has('hero') && !indoors) {
         for (let i = 0; i < fallingList.length; i++) {
           const p = fallingList[i]
-          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
+          if (p.hero && p.cell > 0 && !huskOwns?.ownsPiece?.(p)) heroPiecesScratch.push(p)
         }
       }
       const heroPieces = heroPiecesScratch
@@ -948,7 +960,6 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // anchor the city envProbe to the player's ridden car or the nearest mesh-drawn car piece with 20% distance
       // hysteresis (0.64 on d^2) so equidistant cars never flicker the rolling cubemap origin. When no mesh car
       // is active, leave probePos undefined so envProbe incurs zero idle tracing cost (#961).
-      const huskActive = huskStreet() as HuskStreet | null
       if (probePos === undefined && huskActive && huskActive.hasVisible && !indoors && !podiumActive && !off.has('husk')) {
         const ridden = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : undefined
         let bestPiece: Piece | undefined
@@ -1039,6 +1050,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const riddenAt = ph?.alive.inside && ph.alive.riding !== null ? ph.alive.where(ph.alive.riding)?.at : undefined
         if (!reflected) { heroLodCount0 = 0; heroLodCount1 = 0 }
         heroEntriesScratch.length = 0
+        heroOpenCabins.clear()
+        heroOpaqueParents.clear()
         for (let i = 0; i < heroPosed.length; i++) {
           const p = heroPosed[i]
           const bs = p.born.size
@@ -1058,9 +1071,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           if (!instance) continue
           if (!reflected) { if (p.hero && instance.skin === p.hero.lod1) heroLodCount1++; else heroLodCount0++ }
           acquireEntry(instance, depth, cameraDistCells)
+          if (insideCabin || instance.wrecked || (instance.planes?.length ?? 0) > 0
+              || ((instance.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS) heroOpenCabins.add(instance)
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
           const subs = heroSubMeshInstances(p, heroOriginScratch, { eye: camera.eye, cameraDistCells, insideCabin })
-          for (let j = 0; j < subs.length; j++) acquireEntry(subs[j], depth, cameraDistCells)
+          for (let j = 0; j < subs.length; j++) acquireEntry(subs[j], depth, cameraDistCells, instance)
         }
         if (!heroEntriesScratch.length) return undefined
         heroEntriesScratch.sort(compareDepthDesc)
@@ -1086,9 +1101,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             for (let i = 0; i < heroEntriesScratch.length; i++) {
               const inst = heroEntriesScratch[i].instance
               if (!inst.opaqueGlass && inst.skin.hasGlass !== false && !heroGlassSkinSet.has(inst.skin as unknown as object)) {
+                if (!heroOpenCabins.has(inst)) heroOpaqueParents.add(inst)
                 heroEntriesScratch[i].instance = acquireOpaqueInstance(overrideIdx++, inst)
               }
             }
+            // A cabin behind glass now drawn opaque cannot be seen (#1214): drop it rather than draw it hidden, unless
+            // the car is open (a door off, cleaved, wrecked or ridden) and it shows through the gap.
+            let kept = 0
+            for (let i = 0; i < heroEntriesScratch.length; i++) {
+              const entry = heroEntriesScratch[i]
+              if (entry.parent && entry.instance.cabin && heroOpaqueParents.has(entry.parent)) continue
+              heroEntriesScratch[kept++] = entry
+            }
+            heroEntriesScratch.length = kept
           }
         }
         heroFlatInstancesScratch.length = 0

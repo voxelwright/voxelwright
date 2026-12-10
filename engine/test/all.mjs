@@ -201,6 +201,7 @@ let checks = [
   ['crash-glass', 'node', ['test/crash-glass.mjs'], false],
   ['look-arrival', 'node', ['test/look-arrival.mjs'], false],
   ['crash-burst', 'node', ['test/crash-burst.mjs'], false],
+  ['crash-cpu', 'node', ['test/crash-cpu.mjs'], false],
   ['car-destruction', 'node', ['test/car-destruction.mjs'], false],
   ['vehicle-damage-snapshot', 'node', ['test/vehicle-damage-snapshot.mjs'], false],
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
