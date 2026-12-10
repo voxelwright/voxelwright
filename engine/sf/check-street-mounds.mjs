@@ -5,7 +5,8 @@
 // It reads a built San Francisco folder through this checkout's core (`npm run core`), as sf/check-streets.mjs does,
 // over a fixed citywide sample of level-0 tiles: every `--every`th tile (sorted by key; `--every 1` is the whole city,
 // about 15 minutes), or every tile in `--box`. Each tile is read every 50 cm where the core draws it
-// (`bay_street_probe`): the drawn class after the surveyed kerbs, the ground's top, and what stands there.
+// (`bay_street_probe`), with 10 m of its neighbours round it so a mound across a seam is read whole: the drawn class
+// after the surveyed kerbs, the ground's top, and what stands there. A mound is counted in the tile holding its peak.
 //
 // The street's surface is fitted from the street itself: the opening of the drawn ground over road and pavement
 // samples drawn in asphalt or concrete (no building, no flight of steps, no bank drawn as grass) with a 6.5 m square. A plane or a steady grade is its own opening; a lump
@@ -82,7 +83,9 @@ for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', 
 // A tile and its eight neighbours held, so the kerbs and crowns at a tile's edge are the page's.
 const held = new Map()
 const hold = (key) => {
-  if (held.has(key) || !level0.tiles[key]) return
+  if (!level0.tiles[key]) return
+  const had = held.get(key)
+  if (had) { held.delete(key); held.set(key, had); return } // a hit is the newest again, so this tile's nine stay
   if (held.size >= 30) { const [oldest, o] = held.entries().next().value; api.bay_drop(...o); held.delete(oldest) }
   const bytes = readFileSync(join(release, level0.tiles[key].path))
   const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
@@ -90,7 +93,10 @@ const hold = (key) => {
   held.set(key, [h[6], h[7], h[4]])
 }
 
-const W = size / S, N = W * W
+// A tile is read with a margin of 10 m past each edge (its neighbours are held), so a mound across a seam is one
+// mound, fitted with the street on both sides; it is counted in the tile that holds its peak, so once.
+const MARGIN = 20
+const T = size / S, W = T + 2 * MARGIN, N = W * W
 const g = new Int16Array(N), street = new Uint8Array(N), raw = new Int16Array(N), sort = new Uint8Array(N), stem = new Uint8Array(N)
 const tmp = new Int16Array(N), opened = new Int16Array(N), seen = new Uint8Array(N)
 const NONE_LO = -32768, NONE_HI = 32767
@@ -118,7 +124,7 @@ let streetM2 = 0
 for (const key of keys) {
   const [ti, tj] = key.split('_').map(Number)
   for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) hold(`${ti + di}_${tj + dj}`)
-  const [x0, z0] = [ti * size, tj * size]
+  const [x0, z0] = [ti * size - MARGIN * S, tj * size - MARGIN * S]
   for (let b = 0; b < W; b++) for (let a = 0; a < W; a++) {
     const k = b * W + a
     const at = api.bay_street_probe(x0 + a * S, z0 + b * S) // before the view: the call may grow memory
@@ -126,7 +132,8 @@ for (const key of keys) {
     const s = p[1] & 7
     g[k] = p[2]; raw[k] = p[0]; sort[k] = s; stem[k] = p[6]
     street[k] = p[0] >= 0 && (s === ROAD || s === PAVEMENT) && !(p[1] & 16) && p[3] !== 1 && PAVED.has(p[7] & 15) ? 1 : 0
-    streetM2 += street[k] * (S / 10) ** 2
+    const inside = a >= MARGIN && b >= MARGIN && a < MARGIN + T && b < MARGIN + T
+    if (inside) streetM2 += street[k] * (S / 10) ** 2
   }
   pass(g, tmp, true, true); pass(tmp, opened, false, true); pass(opened, tmp, true, false); pass(tmp, opened, false, false)
   const lump = (k) => street[k] && opened[k] !== NONE_LO && opened[k] !== NONE_HI && g[k] - opened[k] >= HIGH
@@ -178,6 +185,8 @@ for (const key of keys) {
     }
     const area = above * (S / 10) ** 2
     if (area < AREA) continue
+    const [pa, pb] = [at % W, Math.floor(at / W)]
+    if (pa < MARGIN || pb < MARGIN || pa >= MARGIN + T || pb >= MARGIN + T) continue // its peak is a neighbour's
     const [x, z] = [x0 + (at % W) * S, z0 + Math.floor(at / W) * S]
     const bridge = api.bay_bridge_y(x, z, 0) > g[at] || api.bay_bridge_y(x, z, 1) > g[at]
     const m1 = {
