@@ -355,6 +355,7 @@ let checks = [
   ['ped-yield-car', 'node', ['test/ped-yield-car.mjs'], false],
   ['npc-avoid-physics', 'node', ['test/npc-avoid-physics.mjs'], false],
   ['traffic-ai', 'node', ['test/traffic-ai.mjs'], false],
+  ['traffic-drivers', 'node', ['test/traffic-drivers.mjs'], false],
   ['traffic-dead-end', 'node', ['test/traffic-dead-end.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
   ['racing-ai', 'node', ['test/racing-ai.mjs'], false],

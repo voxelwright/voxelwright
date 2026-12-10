@@ -39,7 +39,8 @@ import type { Person } from './people.ts'
 import type { Me } from './person.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
-import { isWornLook } from './living.ts'
+import { fitCabin, isWornLook } from './living.ts'
+import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { KIT_REACH, KITS_KEPT, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -285,6 +286,103 @@ export function pickCivilianPaint(
     if (civilian.length > 0) return civilian[Math.min(civilian.length - 1, Math.floor(variantRoll() * civilian.length))]
   }
   return !m.variants.length || defaultRoll() < 0.3 ? -1 : Math.floor(variantRoll() * m.variants.length)
+}
+
+export interface TrafficDriverCabin {
+  readonly seat: readonly [number, number, number]
+  readonly localYaw: number
+  readonly cabinHeight: number
+  readonly cabinHalfW: number
+  readonly enclosed: boolean
+}
+
+export interface TrafficDriverModel {
+  readonly kind: string
+  readonly size: readonly [number, number, number]
+  readonly body?: { readonly palette: readonly number[]; readonly runs: string }
+  readonly motor?: { readonly front?: number }
+  readonly front?: number
+  readonly long?: number
+  readonly wide?: number
+  readonly seats?: readonly (readonly [number, number, number])[]
+  readonly eye?: readonly [number, number, number]
+  readonly looks?: readonly { readonly size: readonly [number, number, number]; readonly per: number; readonly low: readonly [number, number, number]; readonly palette: readonly number[]; readonly runs: string }[]
+}
+
+const DRIVER_FRONTS = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] as const
+
+/** Deterministic non-zero 32-bit driver seed for a street vehicle id (`#1278`). */
+export function trafficDriverSeed(carId: number): number {
+  return (mix(carId, 0x44525652) >>> 0) || 1
+}
+
+/**
+ * Computes a vehicle model's local driver-seat coordinates (10 cm body cells from `[0, 0, 0]`),
+ * vehicle-local character yaw (matching `people.ts`/`character-anim.ts` `localYaw`), and interior
+ * cabin dimensions for `inCar` seating. Returns `null` for autonomous driverless robotaxis
+ * and rail/cable vehicles.
+ */
+export function trafficDriverCabin(m: TrafficDriverModel): TrafficDriverCabin | null {
+  if (m.kind === 'robotaxi' || m.kind === 'cable' || m.kind === 'tram') return null
+  const front = m.motor?.front ?? m.front ?? 0
+  const f = DRIVER_FRONTS[front] ?? DRIVER_FRONTS[0]
+  const r = [-f[2], 0, f[0]]
+  const [sx, sy, sz] = m.size
+  const long = m.long ?? (front < 2 ? sx : sz)
+  const wide = m.wide ?? (front < 2 ? sz : sx)
+
+  let seats = m.seats
+  let eye = m.eye
+  if (!seats?.length) {
+    if (m.kind === 'bus' || m.kind === 'trolley') {
+      const along = Math.max(0, long * 0.5 - 10.5)
+      const leftOff = Math.min(wide * 0.25, 6.5)
+      const px = sx * 0.5 + f[0] * along - r[0] * leftOff
+      const pz = sz * 0.5 + f[2] * along - r[2] * leftOff
+      seats = [[px, 4.65, pz]]
+      eye = eye ?? [px - f[0] * 0.5, 14.5, pz - f[2] * 0.5]
+    } else {
+      const along = long * 0.04
+      const leftOff = Math.min(wide * 0.2, 3.8)
+      const px = sx * 0.5 + f[0] * along - r[0] * leftOff
+      const pz = sz * 0.5 + f[2] * along - r[2] * leftOff
+      const seatY = Math.max(1.5, sy * 0.2)
+      seats = [[px, seatY, pz]]
+      eye = eye ?? [px - f[0] * 0.5, Math.max(seatY + 6.5, sy * 0.72), pz - f[2] * 0.5]
+    }
+  }
+
+  let ext: NonNullable<TrafficDriverModel['looks']>[number] | undefined
+  if (m.looks?.length) {
+    for (let i = 0; i < m.looks.length; i++) {
+      const l = m.looks[i]
+      if (Math.abs(l.low[0]) >= 0.5 || Math.abs(l.low[2]) >= 0.5) continue
+      if (Math.abs(l.size[0] / l.per - sx) >= 2.5 || Math.abs(l.size[2] / l.per - sz) >= 2.5) continue
+      if (!ext || l.per > ext.per) ext = l
+    }
+  }
+
+  const parts: { kinds: Uint16Array; size: readonly number[]; per: number; low: readonly number[] }[] = []
+  try {
+    if (ext?.runs) {
+      const n = ext.size[0] * ext.size[1] * ext.size[2]
+      parts.push({ kinds: unrun(ext.runs, n, ext.palette), size: ext.size, per: ext.per, low: ext.low })
+    } else if (m.body?.runs) {
+      const n = sx * sy * sz
+      parts.push({ kinds: unrun(m.body.runs, n, m.body.palette), size: m.size, per: 1, low: [0, 0, 0] })
+    }
+  } catch {
+    parts.length = 0
+  }
+
+  const cab = fitCabin(m.size, front, seats, eye, parts)
+  return {
+    seat: cab.seat,
+    localYaw: Math.atan2(f[0], -f[2]),
+    cabinHeight: +Math.max(8, cab.ceilY - cab.floorY).toFixed(2),
+    cabinHalfW: cab.halfW,
+    enclosed: cab.enclosed,
+  }
 }
 
 /** Leading colour word on a base car name ("grey saloon", "blue saloon", "grey SUV"). */
@@ -2427,6 +2525,16 @@ export function street(o: {
   let activeBlockedSig = ''
   let lastCrowdShout = -99, crowdShoutsStat = 0, rtFilmersStat = 0, rtYellersStat = 0, stuckHonksStat = 0, lastStuckHorn = -99, lastPedHorn = -99
   let peopleMs = 0
+  const DRIVE_MOVE = { move: NAMED_MOVES.drive, t: 10 } as const
+  const driverCabins = new WeakMap<Model, TrafficDriverCabin | null>()
+  const driverCabinOf = (m: Model): TrafficDriverCabin | null => {
+    let cab = driverCabins.get(m)
+    if (cab === undefined) {
+      cab = trafficDriverCabin(m)
+      driverCabins.set(m, cab)
+    }
+    return cab
+  }
   const folk = (view: View, seconds: number = hasFolkStep ? lastSeconds : simTime): readonly Person[] => {
     if (!on) { shown.length = 0; return shown }
     begin()
@@ -4027,6 +4135,12 @@ export function street(o: {
       const at = (p.at as [number, number, number])
       at[0] = x; at[1] = y; at[2] = z
       p.yaw = yaw; p.seed = seed
+      p.sfResident = true
+      p.sfSpecialist = undefined
+      p.inCar = undefined
+      p.cabinHeight = undefined
+      p.cabinHalfW = undefined
+      p.frame = undefined
       p.stride = ev.stride
       let walkingVal = frozen || pr.shockDown > 0.3 ? 0 : rtReact ? (actualSpeed > 2.0 ? 0.65 : 0) : ev.walking
       let paceVal = ev.speed
@@ -4118,6 +4232,65 @@ export function street(o: {
       if (ev.crossing || ev.kind === 1 || (divergedOffRoute && inLane(x, z, 3))) crossing.push([x, at[1], z])
       else if (lod === 1 && !p.down) nearPeds.push([x, z])
       n++
+    }
+    const emitCarDriver = (c: Car) => {
+      if (c.model.kind === 'robotaxi' || c.hasGround === false) return
+      if (c.thing && c.thing === o.alive.riding) return
+      const cab = driverCabinOf(c.model)
+      if (!cab) return
+      let wx = c.x, wy = c.y, wz = c.z
+      let q: readonly [number, number, number, number]
+      const w = !c.landing && c.thing?.alive ? o.alive.where(c.thing) : null
+      if (w) {
+        if (Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > REACH) return
+        const com = w.com ?? [c.model.size[0] * 0.5, c.model.size[1] / 3, c.model.size[2] * 0.5]
+        q = w.rot
+        const off = rotate(q, [cab.seat[0] - com[0], cab.seat[1] - com[1], cab.seat[2] - com[2]])
+        wx = w.at[0] + off[0]; wy = w.at[1] + off[1]; wz = w.at[2] + off[2]
+      } else {
+        if (Math.hypot(c.x - eye[0], c.z - eye[2]) > REACH) return
+        q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
+        const off = rotate(q, [cab.seat[0] - c.model.size[0] * 0.5, cab.seat[1], cab.seat[2] - c.model.size[2] * 0.5])
+        wx = c.x + off[0]; wy = c.y + off[1]; wz = c.z + off[2]
+      }
+      const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0, sfResident: true }) as { -readonly [K in keyof Person]: Person[K] }
+      const at = p.at as [number, number, number]
+      at[0] = wx; at[1] = wy; at[2] = wz
+      p.yaw = cab.localYaw
+      const fr = (p.frame as [number, number, number, number] | undefined) ?? [0, 0, 0, 1]
+      fr[0] = q[0]; fr[1] = q[1]; fr[2] = q[2]; fr[3] = q[3]
+      p.frame = fr
+      p.seed = trafficDriverSeed(c.id)
+      p.sfResident = true
+      p.sfSpecialist = c.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined
+      p.inCar = true
+      p.cabinHeight = cab.cabinHeight
+      p.cabinHalfW = cab.cabinHalfW
+      p.move = DRIVE_MOVE
+      p.time = seconds
+      p.stride = 0
+      p.walking = 0
+      p.running = 0
+      p.pace = 0
+      p.reading = 0
+      p.filming = 0
+      p.robotaxiId = undefined
+      p.name = undefined
+      p.says = undefined
+      p.umbrella = false
+      p.flinch = 0
+      p.down = 0
+      p.glance = 0
+      const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
+      qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
+      qp.lod = undefined; qp.archetype = 'driver'; qp.activity = 'driving'; qp.phase = undefined
+      qp.panicRole = undefined; qp.sheltered = undefined
+      n++
+    }
+    for (let ti = 0; ti < traffic.length; ti++) emitCarDriver(traffic[ti])
+    for (const c of living) {
+      if (!c.driven || c.thrown || !c.thing?.alive || c.kind === 'traffic') continue
+      emitCarDriver(c)
     }
     shown.length = n
     rtFilmersStat = filmersNow
@@ -8914,7 +9087,7 @@ export function street(o: {
             let film = 0, yell = 0, filmN = 0, yellN = 0
             for (const p of shown) {
               const q = p as { crossing?: boolean; lod?: number }
-              if (p.down || p.flinch || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
+              if (p.inCar || p.down || p.flinch || q.crossing || (q.lod ?? 1) > 2 || Math.abs(p.at[1] - y) >= 40) continue
               const dist = Math.hypot(p.at[0] - x, p.at[2] - z)
               if (dist >= 155) continue
               const w = (1 - dist / 155) * (dist < 95 ? 1.8 : 0.85)
