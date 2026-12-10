@@ -8,14 +8,17 @@
 //                                    [--levels full,300k,150k,60k] [--scale 1] [--seconds 6] [--json file] [--headed]
 //                                    [--wait 600] [--workbench-dir dir]   (else VW_WORKBENCH_DIR, else <tmpdir>/vw-workbench)
 //
-// Each level is its own page, so no reading mixes two levels. In it the car is timed drawn and then left out
-// (`engine.off` `hero`, which is what gates the source view), at a render scale pinned for both (`--scale`, 1 by
-// default; `--scale free` leaves the governor its own), and the difference is what the car costs:
+// Each level is its own page, so no reading mixes two levels. In it the frame is timed with the level shown and then
+// with `engine.off` `hero` (which is what gates the source view), at a render scale pinned for both (`--scale`, 1 by
+// default; `--scale free` leaves the governor its own). Hero off is not an empty podium: the stage then draws the
+// engine's own baked voxel car (its cells, seats and wheels), so the difference (`vs voxel`) is what the level costs
+// beside the car it stands in for, and below zero where it is the cheaper of the two. Each reading is one of:
 //   - `gpu`: the frame's passes added up by the GPU's own clock (gpu-frame-cost.ts, #941), median and p95 of the
 //     frames stamped after the state was set. Only where passes run in order (AMD, NVIDIA, Intel; never Apple).
 //   - `burst`: a frame's time drawn back to back with no refresh waited for (`engine.burst`), the long burst less
 //     the short one, so it is not snapped to the refresh. Every GPU, Apple's included; it includes the page's thread.
-//   - `interval`: the time between frames (rAF), as a player sees it, snapped to the refresh.
+//   - `interval`: the time between animation frames (rAF), snapped to the refresh. It is the page's cadence, not frames
+//     drawn: where the pacer lets refreshes go by undrawn it reads short beside the GPU's time.
 // The window, the canvas's own size, the render scale and the adapter are said beside every number.
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -129,16 +132,16 @@ try {
     const d = (k) => (got.shown[k] != null && got.without[k] != null ? r1(got.shown[k] - got.without[k]) : null)
     const row = {
       level, canvas: got.canvas, scale: got.shown.scale, governorScale: r1(got.governorScale * 100) / 100, status: got.status,
-      gpu: { car: d('gpuP50'), with: got.shown.gpuP50 && r1(got.shown.gpuP50), withP95: got.shown.gpuP95 && r1(got.shown.gpuP95), without: got.without.gpuP50 && r1(got.without.gpuP50), frames: [got.shown.gpuFrames, got.without.gpuFrames] },
-      burst: { car: d('burstMs'), with: got.shown.burstMs && r1(got.shown.burstMs), without: got.without.burstMs && r1(got.without.burstMs) },
+      gpu: { vsVoxel: d('gpuP50'), with: got.shown.gpuP50 && r1(got.shown.gpuP50), withP95: got.shown.gpuP95 && r1(got.shown.gpuP95), without: got.without.gpuP50 && r1(got.without.gpuP50), frames: [got.shown.gpuFrames, got.without.gpuFrames] },
+      burst: { vsVoxel: d('burstMs'), with: got.shown.burstMs && r1(got.shown.burstMs), without: got.without.burstMs && r1(got.without.burstMs) },
       interval: { with: r1(got.shown.intervalP50), withMean: r1(got.shown.intervalMean), without: r1(got.without.intervalP50) },
       errors,
     }
     rows.push(row)
     console.log(`  ${level.padEnd(5)} canvas ${row.canvas?.join('x')} at scale ${row.scale} (governor chose ${row.governorScale})` +
-      ` · gpu p50 ${row.gpu.with} ms (p95 ${row.gpu.withP95}), without the car ${row.gpu.without}, car ${row.gpu.car} [${row.gpu.frames.join('/')} frames]` +
-      ` · burst ${row.burst.with}, without ${row.burst.without}, car ${row.burst.car}` +
-      ` · interval p50 ${row.interval.with} (mean ${row.interval.withMean}), without ${row.interval.without}` +
+      ` · gpu p50 ${row.gpu.with} ms (p95 ${row.gpu.withP95}), voxel car ${row.gpu.without}, vs voxel ${row.gpu.vsVoxel} [${row.gpu.frames.join('/')} frames]` +
+      ` · burst ${row.burst.with}, voxel car ${row.burst.without}, vs voxel ${row.burst.vsVoxel}` +
+      ` · interval p50 ${row.interval.with} (mean ${row.interval.withMean}), voxel car ${row.interval.without}` +
       (errors.length ? ` · page errors: ${errors.join(' | ')}` : ''))
     if (errors.length) code = 1
     await context.close()
