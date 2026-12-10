@@ -1091,6 +1091,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       j.furnitureReady = stageFurniture(j, Number.isFinite(cellBudget))
       if (Number.isFinite(cellBudget)) return null
     }
+    // The world can let a retained shell go while the furniture is staged: lay the kept one, or build it again.
+    if (!j.edit && needsShell(j.place.id)) {
+      j.edit = shells.get(j.place.id) ?? null
+      if (!j.edit) {
+        j.build = startWalkInShell(j.bp, j.fit)
+        return Number.isFinite(cellBudget) ? null : pump(cellBudget, keep)
+      }
+    }
     if (!evictFor(keep, false)) {
       cancelJob()
       return null

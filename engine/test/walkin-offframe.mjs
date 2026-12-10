@@ -169,5 +169,21 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   check(walkin.isWalkInReady(shops[1].id) && livePieces.size > 0 && [...livePieces].every(p => p.cell > 0), 'the active pickup still opens its complete room for a driver')
 }
 
+// 5. The world lets a retained shell go while its furniture is still staged: the room must not open without it.
+{
+  retained = true
+  const onFoot = { y: 40.2, yaw: 0, onFoot: true, driving: false }
+  const away = out(shops[1], 3)
+  for (let f = 0; f < 60; f++) await tick({ ...onFoot, x: away.x + along[0] * 60, z: away.z + along[1] * 60 })
+  const at = { ...onFoot, ...out(shops[1], 3) }
+  const lays = laid.length, added = piecesAdded
+  for (let f = 0; f < 45 && piecesAdded === added; f++) await tick(at)
+  const staging = piecesAdded > added && !walkin.isWalkInReady(shops[1].id) && laid.length === lays
+  retained = false
+  for (let f = 0; f < 90 && !walkin.isWalkInReady(shops[1].id); f++) await tick(at)
+  check(staging && walkin.isWalkInReady(shops[1].id) && laid.length > lays,
+    `a shell let go during furniture staging is laid again before the room opens (staging ${staging}, ${laid.length - lays} laid)`)
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')
