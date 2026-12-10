@@ -90,6 +90,14 @@ publish() (
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
     grep -qi '^content-encoding: br' "headers.$worker.txt"
     grep -qi "^content-length: $(stat -c%s "$folder$manifest.br")"$'\r'"\?$" "headers.$worker.txt"
+    # The stored `.br` copy must come from static assets, never the Worker (#1113): plain bytes, exact `.br` length,
+    # no Content-Encoding, and no Worker Vary: Accept-Encoding.
+    status=$(get "$manifest.br")
+    echo "$origin$manifest.br $status"
+    test "$status" = 200
+    ! grep -qi '^content-encoding:' "headers.$worker.txt"
+    ! grep -qi '^vary:.*accept-encoding' "headers.$worker.txt"
+    grep -qi "^content-length: $(stat -c%s "$folder$manifest.br")"$'\r'"\?$" "headers.$worker.txt"
     # Does this Worker have its feedback database? Without the FEEDBACK_DB binding it answers 503 and the page keeps
     # every bug report offline (#1187). With it, an empty report is refused (400), or rate-limited (429) if this runner
     # sent too many; neither writes anything.

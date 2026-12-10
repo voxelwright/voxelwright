@@ -112,9 +112,16 @@ test('every answer carries the security headers: Brotli, plain, 404 and 406', as
 test('the bay\'s files are kept a day and refreshed in the background for a week, Brotli or plain', async () => {
   const BAY = 'public, max-age=86400, stale-while-revalidate=604800'
   assert.equal((await get('/bay/map.bin', 'br')).headers.get('cache-control'), BAY)
-  assert.equal((await get('/bay/marks.bin', 'br')).headers.get('cache-control'), BAY)
-  assert.equal((await get('/bay/marks.bin', 'gzip')).headers.get('cache-control'), BAY)
+  const marksBr = await get('/bay/marks.bin', 'br')
+  assert.equal(marksBr.headers.get('cache-control'), BAY)
+  assert.equal(marksBr.headers.get('vary'), 'Accept-Encoding')
+  const marksGzip = await get('/bay/marks.bin', 'gzip')
+  assert.equal(marksGzip.headers.get('cache-control'), BAY)
+  assert.equal(marksGzip.headers.get('vary'), 'Accept-Encoding')
   assert.notEqual((await get('/bay/none.bin', 'gzip')).headers.get('cache-control'), BAY)
+  // A `.br` copy that reaches the Worker (misconfigured runWorkerFirst) carries Vary: Accept-Encoding so live gates catch it (#1113).
+  assert.equal((await get('/bay/map.bin.br', 'br')).headers.get('vary'), 'Accept-Encoding')
+  assert.equal((await get('/releases/p/t.bay.br', 'br')).headers.get('vary'), 'Accept-Encoding')
 })
 
 test('a path that starts with // asks the assets for the same origin, never another host', async () => {

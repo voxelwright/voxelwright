@@ -201,7 +201,10 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
         answer.headers.set('Cache-Control', RELEASE_CACHE)
         answer.headers.set('Vary', 'Accept-Encoding')
       }
-      if (bay && (plain.status === 200 || plain.status === 304)) answer.headers.set('Cache-Control', BAY_CACHE)
+      if (bay && (plain.status === 200 || plain.status === 304)) {
+        answer.headers.set('Cache-Control', BAY_CACHE)
+        answer.headers.set('Vary', 'Accept-Encoding')
+      }
       return answer
   }
   return {
