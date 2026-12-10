@@ -31,6 +31,7 @@ thread_local! {
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
     static BRIDGES: RefCell<Bridges> = RefCell::new(Bridges::default());
+    static BRIDGES_LOADED: Cell<bool> = const { Cell::new(false) };
     static SECTOR_COLS: RefCell<SectorColCache> = RefCell::new(SectorColCache::default());
     static SOLID_CACHE: RefCell<Box<[SolidEntry; 2048]>> = RefCell::new(Box::new([SolidEntry::EMPTY; 2048]));
     static FOOTING_CACHE: RefCell<Box<[FootingEntry; 1024]>> = RefCell::new(Box::new([FootingEntry::EMPTY; 1024]));
@@ -629,6 +630,7 @@ pub fn bridges() -> i32 {
     };
     let n = parsed.span_count() as i32;
     BRIDGES.with_borrow_mut(|held| *held = parsed);
+    BRIDGES_LOADED.set(true);
     bump_gen();
     n
 }
@@ -1113,6 +1115,7 @@ pub fn clear() {
     PACKS.with_borrow_mut(|p| p.clear());
     KERBS.with_borrow_mut(|k| *k = Kerbs::default());
     BRIDGES.with_borrow_mut(|b| *b = Bridges::default());
+    BRIDGES_LOADED.set(false);
     ON.set(false);
     bump_gen();
 }
@@ -1750,6 +1753,12 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     }
     let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
     clean_ground(&mut p);
+    // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
+    // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
+    // fine tile loading or risking unguarded bridge abutments.
+    if BRIDGES_LOADED.get() {
+        level_street_mounds(&mut p);
+    }
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
     if p.tstep > 0 {
@@ -2652,6 +2661,581 @@ fn clean_ground(p: &mut Pack) {
         x_lo = nx_lo.saturating_sub(R).max(1);
         x_hi = (nx_hi + R).min(gw - 2);
     }
+    });
+}
+
+#[derive(Default)]
+struct MoundScratch {
+    flags: Vec<u8>,
+    src: Vec<i16>,
+    core: Vec<u8>,
+    seen: Vec<u8>,
+    in_comp: Vec<u8>,
+    u_buf: Vec<f32>,
+    queue: Vec<usize>,
+    comp: Vec<usize>,
+    ring: Vec<usize>,
+}
+
+thread_local! {
+    static MOUND_SCRATCH: RefCell<MoundScratch> = RefCell::new(MoundScratch::default());
+}
+
+/// Safe, bounded load-time stopgap for compact lidar mounds left on streets and sidewalks in existing `BAY1` packs (#1115).
+///
+/// Unlike an unconstrained plane fit or hard skirt cutoff, every accepted mound is lowered solely by discrete harmonic
+/// (Laplacian) interpolation from its surrounding lower street boundary (`ground[c] = min(ground[c], round(u[c]))`).
+/// By the discrete maximum principle, `u[c]` is strictly bounded between the minimum and maximum of its open street
+/// boundary, making it mathematically impossible to dig potholes or overshoot into cliffs.
+///
+/// Safety gates ensure split-level hillside roads (`196_286`, `212_296`), convex hill crests (`216_283`, `206_290`),
+/// one-sided banks (`192_274`, `212_272`), surveyed `STEPS`, buildings, and waterfronts are preserved untouched:
+///   - Compact footprint (`<= 64 m²`), never crossing water or `STEPS`.
+///   - Opposite-side lower street enclosure along at least one axis + steep drop (`>= 40%/m`), rejecting smooth crests
+///     and one-sided retaining walls.
+///   - Skirt expanded smoothly down to 0 cm residual before solving the harmonic PDE so no hard rim step remains.
+fn level_street_mounds(p: &mut Pack) {
+    let gw = p.gw as usize;
+    if p.gstep != 10 || p.tstep != 5 || gw < 16 || p.tw < 16 || p.ground.len() != gw * gw {
+        return;
+    }
+    let gwi = gw as i32;
+    let gn = gw * gw;
+    const FLAG_STREET: u8 = 1;
+    const FLAG_LEAFY_SW: u8 = 2;
+    const FLAG_BLDG: u8 = 4;
+    const FLAG_GUARD: u8 = 8; // water, shallow shore, or surveyed STEPS
+    const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+    const R_SCAN: i32 = 8;
+    const MAX_COMP_CELLS: usize = 96;
+
+    MOUND_SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        let MoundScratch { flags, src, core, seen, in_comp, u_buf, queue, comp, ring } = &mut *s;
+        if flags.len() < gn { flags.resize(gn, 0); }
+        if src.len() < gn { src.resize(gn, 0); }
+        if core.len() < gn { core.resize(gn, 0); }
+        if seen.len() < gn { seen.resize(gn, 0); }
+        if in_comp.len() < gn { in_comp.resize(gn, 0); }
+        if u_buf.len() < gn { u_buf.resize(gn, 0.0); }
+        let flags = &mut flags[..gn];
+        let src = &mut src[..gn];
+        let core = &mut core[..gn];
+        let seen = &mut seen[..gn];
+        let in_comp = &mut in_comp[..gn];
+        let u_buf = &mut u_buf[..gn];
+        src.copy_from_slice(&p.ground);
+        flags.fill(0);
+        core.fill(0);
+        seen.fill(0);
+        in_comp.fill(0);
+
+        let tw = p.tw;
+        let twu = tw as usize;
+        let ti0 = (p.gx0 - p.tx0).div_euclid(p.tstep);
+        let tj0 = (p.gz0 - p.tz0).div_euclid(p.tstep);
+        for gj in 0..gwi {
+            let tj = tj0 + gj * 2;
+            let row = gj as usize * gw;
+            if tj < 0 || tj >= tw {
+                continue;
+            }
+            let trow = tj as usize * twu;
+            for gi in 0..gwi {
+                let ti = ti0 + gi * 2;
+                if ti < 0 || ti >= tw {
+                    continue;
+                }
+                let k = row + gi as usize;
+                let tk = trow + ti as usize;
+                let c = p.class[tk];
+                let gv = src[k];
+                let top_v = p.top[tk];
+                let sort = c & 7;
+                if sort == WATER_HERE || gv <= 5 || (sort == PAVEMENT && c & STEPS != 0) {
+                    flags[k] = FLAG_GUARD;
+                } else if c & BUILT != 0 || (top_v != NONE && top_v as i32 > gv as i32 + 18 && c & CANOPY == 0) {
+                    flags[k] = FLAG_BLDG;
+                } else if matches!(sort, ROAD | PAVEMENT) {
+                    flags[k] = FLAG_STREET;
+                } else if sort == GRASS_HERE && c & CANOPY != 0 {
+                    flags[k] = FLAG_LEAFY_SW;
+                }
+            }
+        }
+        // Protect surveyed elevated bridges and their 12 m approach abutments (e.g. Williams Ave 212_296).
+        let (bsegs, bpiers) = BRIDGES.with_borrow(|b| {
+            b.for_box(p.gx0 - 120, p.gz0 - 120, p.gx0 + (gwi - 1) * 10 + 120, p.gz0 + (gwi - 1) * 10 + 120)
+        });
+        if !bsegs.is_empty() {
+            queue.clear();
+            for gj in 0..gwi {
+                let wz = (p.gz0 + gj * 10) as f32;
+                let row = gj as usize * gw;
+                for gi in 0..gwi {
+                    let wx = (p.gx0 + gi * 10) as f32;
+                    let cb = bridges::eval_slice(&bsegs, &bpiers, wx, wz, 1);
+                    if cb.has_deck() {
+                        let k = row + gi as usize;
+                        flags[k] = FLAG_GUARD;
+                        queue.push(k);
+                    }
+                }
+            }
+            // Dilate bridge guard by 12 m (12 samples) so grounded abutments stay untouched.
+            for &bk in queue.iter() {
+                let bi = (bk % gw) as i32;
+                let bj = (bk / gw) as i32;
+                let j_lo = (bj - 12).max(0);
+                let j_hi = (bj + 12).min(gwi - 1);
+                let i_lo = (bi - 12).max(0);
+                let i_hi = (bi + 12).min(gwi - 1);
+                for nj in j_lo..=j_hi {
+                    let nrow = nj as usize * gw;
+                    let dj = nj - bj;
+                    for ni in i_lo..=i_hi {
+                        let di = ni - bi;
+                        if di * di + dj * dj <= 144 {
+                            flags[nrow + ni as usize] = FLAG_GUARD;
+                        }
+                    }
+                }
+            }
+        }
+        // Keep FLAG_LEAFY_SW only within 2 m of FLAG_STREET (sidewalk tree crowns baked into DEM, not park interiors).
+        for gj in 0..gwi {
+            let row = gj as usize * gw;
+            for gi in 0..gwi {
+                let k = row + gi as usize;
+                if flags[k] != FLAG_LEAFY_SW {
+                    continue;
+                }
+                let mut near_street = false;
+                'search: for dj in -2..=2i32 {
+                    let nj = gj + dj;
+                    if nj < 0 || nj >= gwi { continue; }
+                    let nrow = nj as usize * gw;
+                    for di in -2..=2i32 {
+                        let ni = gi + di;
+                        if ni >= 0 && ni < gwi && flags[nrow + ni as usize] == FLAG_STREET {
+                            near_street = true;
+                            break 'search;
+                        }
+                    }
+                }
+                if !near_street {
+                    flags[k] = 0;
+                }
+            }
+        }
+
+        // Step 1: Identify mound core cells enclosed by lower street anchors along opposite directions with steep drops.
+        for gj in 2..gwi - 2 {
+            let row = gj as usize * gw;
+            for gi in 2..gwi - 2 {
+                let k = row + gi as usize;
+                let fl = flags[k];
+                if fl != FLAG_STREET && fl != FLAG_LEAFY_SW {
+                    continue;
+                }
+                let cur = src[k] as i32;
+                let mut chords = [0i32; 4];
+                let mut bn = 0usize;
+                let mut steep_dirs = 0usize;
+                let mut two_sided_steep = false;
+                let mut bldg_blocked = 0usize;
+                for &(dx, dy) in &AXES {
+                    let diag = dx != 0 && dy != 0;
+                    let steep_thresh = if diag { 5 } else { 4 };
+                    let scan = |sx: i32, sy: i32| -> (Option<(i32, i32)>, bool, bool) {
+                        let mut best_h = i32::MAX;
+                        let mut best_d = 1i32;
+                        let mut prev = cur;
+                        let mut prev_street = false;
+                        let mut had_steep = false;
+                        let mut hit_bldg = false;
+                        for d in 1..=R_SCAN {
+                            let nx = gi + sx * d;
+                            let ny = gj + sy * d;
+                            if nx < 0 || nx >= gwi || ny < 0 || ny >= gwi {
+                                break;
+                            }
+                            let nk = ny as usize * gw + nx as usize;
+                            let nf = flags[nk];
+                            let nv = src[nk] as i32;
+                            if nf == FLAG_GUARD {
+                                return (None, false, false);
+                            }
+                            if nf == FLAG_BLDG {
+                                hit_bldg = true;
+                                // A single lower sidewalk sample right before a building wall whose ground is at or
+                                // below that sidewalk (e.g. 48th Ave) is a valid street anchor, not a 1-cell pothole.
+                                if prev_street && d >= 2 && nv <= prev + 1 && prev < best_h {
+                                    best_h = prev;
+                                    best_d = d - 1;
+                                }
+                                break;
+                            }
+                            if nf == 0 {
+                                // Stop at off-street terrain (both rising banks and downhill cliffs) so rays stay on street.
+                                break;
+                            }
+                            if nv > cur + 1 {
+                                // Uphill slope (e.g. convex hill shoulder): stop scanning this direction.
+                                break;
+                            }
+                            let drop = prev - nv;
+                            if drop >= steep_thresh {
+                                had_steep = true;
+                            }
+                            // Require two consecutive lower FLAG_STREET samples (anchored at their max) so a single-cell
+                            // lidar pothole next to normal asphalt (e.g. 186_292) can never anchor a false mound cut.
+                            if nf == FLAG_STREET && prev_street && d >= 2 {
+                                let sustained = prev.max(nv);
+                                if sustained < best_h {
+                                    best_h = sustained;
+                                    best_d = d;
+                                }
+                            }
+                            prev = nv;
+                            prev_street = nf == FLAG_STREET;
+                        }
+                        // Require >= 30 cm prominence on each enclosing side so convex hill knees (187_265, 206_290)
+                        // that only sit 0-20 cm above the flat side are never flagged.
+                        let anchor = (best_h <= cur - 3).then_some((best_h, best_d));
+                        (anchor, had_steep, hit_bldg)
+                    };
+                    let (a_pos, steep_pos, bldg_pos) = scan(dx, dy);
+                    let (a_neg, steep_neg, bldg_neg) = scan(-dx, -dy);
+                    if steep_pos { steep_dirs += 1; }
+                    if steep_neg { steep_dirs += 1; }
+                    if bldg_pos || bldg_neg { bldg_blocked += 1; }
+                    if let (Some((ph, pd)), Some((nh, nd))) = (a_pos, a_neg) {
+                        let interp = (ph * nd + nh * pd) / (pd + nd);
+                        if cur - interp >= 3 {
+                            chords[bn] = interp;
+                            bn += 1;
+                            if steep_pos && steep_neg {
+                                two_sided_steep = true;
+                            }
+                        }
+                    }
+                }
+                if steep_dirs < 1 {
+                    continue;
+                }
+                if bn >= 2 || (bn == 1 && bldg_blocked >= 1 && steep_dirs >= 2) {
+                    chords[..bn].sort_unstable();
+                    let est = chords[bn / 2];
+                    if cur - est >= 3 {
+                        let prom = (cur - est).min(127) as u8;
+                        core[k] = prom | if two_sided_steep { 128 } else { 0 };
+                    }
+                }
+            }
+        }
+
+        // Step 2: Connected components + smooth skirt expansion + strict safety gates + discrete harmonic solve.
+        let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        for gj0 in 2..gwi - 2 {
+            for gi0 in 2..gwi - 2 {
+                let k0 = gj0 as usize * gw + gi0 as usize;
+                if core[k0] == 0 || seen[k0] != 0 {
+                    continue;
+                }
+                comp.clear();
+                queue.clear();
+                seen[k0] = 1;
+                queue.push(k0);
+                while let Some(c) = queue.pop() {
+                    comp.push(c);
+                    let ci = (c % gw) as i32;
+                    let cj = (c / gw) as i32;
+                    for &(dx, dy) in &dirs {
+                        let (ni, nj) = (ci + dx, cj + dy);
+                        if ni < 1 || ni >= gwi - 1 || nj < 1 || nj >= gwi - 1 { continue; }
+                        let nk = nj as usize * gw + ni as usize;
+                        if core[nk] != 0 && seen[nk] == 0 {
+                            seen[nk] = 1;
+                            queue.push(nk);
+                        }
+                    }
+                }
+                if comp.len() > MAX_COMP_CELLS {
+                    continue;
+                }
+                for &c in comp.iter() {
+                    in_comp[c] = 1;
+                }
+
+                // Expand strictly descending skirt up to 2 rings down to 0 cm residual so no hard rim step remains.
+                let mut oversized = false;
+                for _ in 0..2 {
+                    ring.clear();
+                    for &c in comp.iter() {
+                        let ci = (c % gw) as i32;
+                        let cj = (c / gw) as i32;
+                        let gc = src[c] as i32;
+                        for &(dx, dy) in &dirs {
+                            let (ni, nj) = (ci + dx, cj + dy);
+                            if ni < 1 || ni >= gwi - 1 || nj < 1 || nj >= gwi - 1 { continue; }
+                            let nk = nj as usize * gw + ni as usize;
+                            if in_comp[nk] != 0 { continue; }
+                            let nf = flags[nk];
+                            if nf != FLAG_STREET && nf != FLAG_LEAFY_SW { continue; }
+                            let gn_val = src[nk] as i32;
+                            if gn_val >= gc { continue; }
+                            let (mut out_sum, mut out_n) = (0i32, 0i32);
+                            for &(ox, oy) in &dirs {
+                                let (oi, oj) = (ni + ox, nj + oy);
+                                if oi < 0 || oi >= gwi || oj < 0 || oj >= gwi { continue; }
+                                let ok = oj as usize * gw + oi as usize;
+                                if in_comp[ok] == 0
+                                    && (flags[ok] == FLAG_STREET
+                                        || (flags[ok] == FLAG_BLDG && (src[ok] as i32) <= gn_val - 2))
+                                {
+                                    out_sum += src[ok] as i32;
+                                    out_n += 1;
+                                }
+                            }
+                            if out_n > 0 && gn_val * out_n >= out_sum + out_n {
+                                ring.push(nk);
+                            }
+                        }
+                    }
+                    if ring.is_empty() {
+                        break;
+                    }
+                    ring.sort_unstable();
+                    ring.dedup();
+                    if comp.len() + ring.len() > MAX_COMP_CELLS + 24 {
+                        oversized = true;
+                        break;
+                    }
+                    for &nk in ring.iter() {
+                        in_comp[nk] = 1;
+                        comp.push(nk);
+                    }
+                }
+
+                // Pick the mound peak by maximum local prominence (core[c] & 127), not raw elevation, so on a steep
+                // SF hill street (e.g. 48th Ave at 30%) we evaluate enclosure at the actual lump instead of its
+                // uphill tail. Require at least one cell with two-sided steep drops so one-sided hill knees
+                // (e.g. 187_265) are never shaved.
+                let mut peak_prom = 0u8;
+                let mut has_two_sided_steep = false;
+                let mut peak_h = src[k0] as i32;
+                let mut peak_i = gi0;
+                let mut peak_j = gj0;
+                for &c in comp.iter() {
+                    if core[c] & 128 != 0 {
+                        has_two_sided_steep = true;
+                    }
+                    let pr = core[c] & 127;
+                    let h = src[c] as i32;
+                    if pr > peak_prom || (pr == peak_prom && h > peak_h) {
+                        peak_prom = pr;
+                        peak_h = h;
+                        peak_i = (c % gw) as i32;
+                        peak_j = (c / gw) as i32;
+                    }
+                }
+                let mut b_total = 0usize;
+                let mut b_street = 0usize;
+                let mut b_bldg = 0usize;
+                let mut b_bank_high = 0usize;
+                let mut touches_guard = false;
+                let (mut low_min_x, mut low_max_x) = (i32::MAX, i32::MIN);
+                let (mut low_min_z, mut low_max_z) = (i32::MAX, i32::MIN);
+                let (mut b_min_x, mut b_max_x) = (i32::MAX, i32::MIN);
+                let (mut b_min_z, mut b_max_z) = (i32::MAX, i32::MIN);
+                let mut b_min_street = i32::MAX;
+                let mut b_max_street = i32::MIN;
+                for &c in comp.iter() {
+                    let ci = (c % gw) as i32;
+                    let cj = (c / gw) as i32;
+                    let hc = src[c] as i32;
+                    for &(dx, dy) in &dirs {
+                        let (ni, nj) = (ci + dx, cj + dy);
+                        if ni < 0 || ni >= gwi || nj < 0 || nj >= gwi {
+                            touches_guard = true;
+                            continue;
+                        }
+                        let nk = nj as usize * gw + ni as usize;
+                        if in_comp[nk] != 0 { continue; }
+                        b_total += 1;
+                        let nf = flags[nk];
+                        let nv = src[nk] as i32;
+                        if nf == FLAG_GUARD {
+                            touches_guard = true;
+                        } else if nf == FLAG_STREET {
+                            b_street += 1;
+                            b_min_street = b_min_street.min(nv);
+                            b_max_street = b_max_street.max(nv);
+                            b_min_x = b_min_x.min(ni);
+                            b_max_x = b_max_x.max(ni);
+                            b_min_z = b_min_z.min(nj);
+                            b_max_z = b_max_z.max(nj);
+                            // Reject components bordering a plunging embankment / retaining wall (>= 140%/m step
+                            // between two untouched FLAG_STREET cells, e.g. 216_283 highway ramp).
+                            for &(ox, oy) in &dirs {
+                                let (oi, oj) = (ni + ox, nj + oy);
+                                if oi < 0 || oi >= gwi || oj < 0 || oj >= gwi { continue; }
+                                let ok = oj as usize * gw + oi as usize;
+                                if in_comp[ok] == 0 && flags[ok] == FLAG_STREET && (src[ok] as i32 - nv).abs() >= 14 {
+                                    touches_guard = true;
+                                }
+                            }
+                            if nv <= peak_h - 3 {
+                                low_min_x = low_min_x.min(ni);
+                                low_max_x = low_max_x.max(ni);
+                                low_min_z = low_min_z.min(nj);
+                                low_max_z = low_max_z.max(nj);
+                            }
+                        } else if nf == FLAG_BLDG {
+                            b_bldg += 1;
+                            if nv <= peak_h - 4 {
+                                low_min_x = low_min_x.min(ni);
+                                low_max_x = low_max_x.max(ni);
+                                low_min_z = low_min_z.min(nj);
+                                low_max_z = low_max_z.max(nj);
+                            }
+                        } else if nf != FLAG_LEAFY_SW && nv >= hc {
+                            b_bank_high += 1;
+                        }
+                    }
+                }
+
+                // San Francisco's steepest paved street is 31.5%: if the surrounding FLAG_STREET boundary spans
+                // > 35%/m + 60 cm, this component bridges a split-level retaining wall or cliff (e.g. 202_253, 213_293).
+                let b_span = (b_max_x - b_min_x).max(b_max_z - b_min_z).max(1);
+                let boundary_is_street_grade = b_min_street < i32::MAX
+                    && (b_max_street - b_min_street) * 2 <= b_span * 7 + 12;
+                let b_non_bldg = b_total.saturating_sub(b_bldg);
+                let enclosed_opposite = (low_min_x < peak_i && low_max_x > peak_i)
+                    || (low_min_z < peak_j && low_max_z > peak_j);
+                let safe = !oversized
+                    && !touches_guard
+                    && has_two_sided_steep
+                    && b_total >= 4
+                    && b_street >= 3
+                    && boundary_is_street_grade
+                    && b_non_bldg > 0
+                    && b_street * 100 >= b_non_bldg * 80
+                    && b_bank_high * 100 <= b_total * 10
+                    && enclosed_opposite;
+
+                if safe {
+                    // Dirichlet ONLY on FLAG_STREET boundary cells; Neumann on FLAG_BLDG and off-street terrain
+                    // (flags == 0) so a downhill hillside drop beside a road can never drag the road into a pothole.
+                    for &c in comp.iter() {
+                        u_buf[c] = src[c] as f32;
+                        let ci = (c % gw) as i32;
+                        let cj = (c / gw) as i32;
+                        for &(dx, dy) in &dirs {
+                            let nk = (cj + dy) as usize * gw + (ci + dx) as usize;
+                            if in_comp[nk] == 0 && flags[nk] == FLAG_STREET {
+                                u_buf[nk] = src[nk] as f32;
+                            }
+                        }
+                    }
+                    // 64 Gauss-Seidel iterations of discrete Laplace equation with a Lipschitz non-cliff obstacle
+                    // against both untouched FLAG_STREET boundaries and interior neighbors so steep SF slopes
+                    // (e.g. 48th Ave at 30%) feather smoothly without interior or boundary rim steps.
+                    for _ in 0..64 {
+                        for &c in comp.iter() {
+                            let ci = (c % gw) as i32;
+                            let cj = (c / gw) as i32;
+                            let hc = src[c] as i32;
+                            let (mut sum, mut w_sum) = (0.0f32, 0.0f32);
+                            let mut floor = b_min_street as f32;
+                            for &(dx, dy) in &dirs {
+                                let nk = (cj + dy) as usize * gw + (ci + dx) as usize;
+                                if in_comp[nk] == 0 && flags[nk] != FLAG_STREET {
+                                    continue; // Neumann on buildings & off-street slopes
+                                }
+                                let old_step = (src[nk] as i32 - hc).max(0);
+                                let max_step = (old_step + 1).max(3) as f32;
+                                floor = floor.max(u_buf[nk] - max_step);
+                                sum += u_buf[nk];
+                                w_sum += 1.0;
+                            }
+                            if w_sum > 0.0 {
+                                u_buf[c] = (sum / w_sum).max(floor).min(hc as f32);
+                            }
+                        }
+                    }
+                    // Pre-commit non-regression guard: abort if no cell dropped meaningfully or if any boundary
+                    // step to an untouched adjacent FLAG_STREET cell would become a new >= 40% cliff/pothole
+                    // (allowing 30% -> 40% on natural steep SF slopes, while blocking flat-road steps and dips).
+                    let mut max_drop = 0i32;
+                    for &c in comp.iter() {
+                        let hc = src[c] as i32;
+                        let new_c = (u_buf[c].round() as i32).max(b_min_street).min(hc);
+                        max_drop = max_drop.max(hc - new_c);
+                    }
+                    let mut skip_repair = max_drop < 3;
+                    if !skip_repair {
+                        'check_cliff: for &c in comp.iter() {
+                            let hc = src[c] as i32;
+                            let new_c = (u_buf[c].round() as i32).max(b_min_street).min(hc);
+                            let ci = (c % gw) as i32;
+                            let cj = (c / gw) as i32;
+                            for &(dx, dy) in &dirs {
+                                let nk = (cj + dy) as usize * gw + (ci + dx) as usize;
+                                if in_comp[nk] == 0 && flags[nk] != FLAG_STREET {
+                                    continue;
+                                }
+                                let nb_old = src[nk] as i32;
+                                let nb_new = if in_comp[nk] != 0 {
+                                    (u_buf[nk].round() as i32).max(b_min_street).min(nb_old)
+                                } else {
+                                    nb_old
+                                };
+                                let old_step = nb_old - hc;
+                                let new_step = nb_new - new_c;
+                                if new_step >= 4 && new_step >= old_step + 2 {
+                                    skip_repair = true;
+                                    break 'check_cliff;
+                                }
+                            }
+                        }
+                    }
+                    if !skip_repair {
+                        for &c in comp.iter() {
+                            let solved = (u_buf[c].round() as i32).max(b_min_street).min(src[c] as i32);
+                            let new_g = solved.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                            if new_g < p.ground[c] {
+                                let lowered = p.ground[c] as i32 - new_g as i32;
+                                p.ground[c] = new_g;
+                                if lowered >= 2 && flags[c] == FLAG_LEAFY_SW {
+                                    let ci = (c % gw) as i32;
+                                    let cj = (c / gw) as i32;
+                                    let tj_base = tj0 + cj * 2;
+                                    let ti_base = ti0 + ci * 2;
+                                    for dj in 0..2 {
+                                        let tj = tj_base + dj;
+                                        if tj < 0 || tj >= tw { continue; }
+                                        for di in 0..2 {
+                                            let ti = ti_base + di;
+                                            if ti < 0 || ti >= tw { continue; }
+                                            let tk = tj as usize * twu + ti as usize;
+                                            if p.class[tk] & 7 == GRASS_HERE {
+                                                p.class[tk] = (p.class[tk] & 248) | PAVEMENT;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for &c in comp.iter() {
+                    in_comp[c] = 0;
+                }
+            }
+        }
     });
 }
 
@@ -14364,6 +14948,273 @@ mod tests {
         assert!(p.ground[(11 * gw + 11) as usize] >= 96, "road sinkhole must heal (got {})", p.ground[(11 * gw + 11) as usize]);
         assert!(p.ground[(5 * gw + 20) as usize] >= 98, "narrow sidewalk trench must heal (got {})", p.ground[(5 * gw + 20) as usize]);
         assert_eq!(p.ground[(30 * gw + 20) as usize], 40, "open linear road underpass must stay open");
+    }
+
+    #[test]
+    fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_terrain() {
+        let make_pack = |gw: i32, base: i16| -> Pack {
+            let tw = gw * 2;
+            Pack {
+                gstep: 10, gw, gx0: 0, gz0: 0,
+                ground: vec![base; (gw * gw) as usize],
+                tstep: 5, tw, tx0: 0, tz0: 0,
+                top: vec![NONE; (tw * tw) as usize],
+                class: vec![ROAD; (tw * tw) as usize],
+                tint: vec![grey(9); (tw * tw) as usize],
+                under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
+                verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
+                near: PatchIndex::default(), stems: PatchIndex::default(),
+                fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+                skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            }
+        };
+
+        // 1. Modelled on 172_276 (48th Ave): 1.5 m isolated lump on a 3% sloped road -> smoothly flattened, zero potholes, zero rim step.
+        let mut p1 = make_pack(40, 200);
+        for gj in 0..40 {
+            for gi in 0..40 {
+                p1.ground[(gj * 40 + gi) as usize] = 200 + (gi / 3) as i16;
+            }
+        }
+        let expected_peak = p1.ground[(20 * 40 + 20) as usize];
+        for gj in 17..=23i32 {
+            for gi in 17..=23i32 {
+                let r2 = ((gi - 20) as f32 / 2.2).powi(2) + ((gj - 20) as f32 / 2.0).powi(2);
+                p1.ground[(gj * 40 + gi) as usize] += (15.0 * (-r2).exp()).round() as i16;
+            }
+        }
+        let before1 = p1.ground.clone();
+        level_street_mounds(&mut p1);
+        let peak_after = p1.ground[(20 * 40 + 20) as usize];
+        assert!(peak_after <= expected_peak + 2, "172_276 road lump should flatten (got {peak_after}, expected ~{expected_peak})");
+        assert!(peak_after >= expected_peak - 1, "harmonic solver must not dig a pothole (got {peak_after}, expected ~{expected_peak})");
+        assert!(p1.ground.iter().zip(before1.iter()).all(|(&a, &b)| a <= b), "must never raise ground");
+        // No rim crater: check every cell in the mound box has adjacent 1 m step <= 3 cells.
+        for gj in 16..=24usize {
+            for gi in 16..=24usize {
+                let v = p1.ground[gj * 40 + gi] as i32;
+                let vx = p1.ground[gj * 40 + gi + 1] as i32;
+                let vz = p1.ground[(gj + 1) * 40 + gi] as i32;
+                assert!((v - vx).abs() <= 3 && (v - vz).abs() <= 3, "no hard rim step at ({gi},{gj})");
+            }
+        }
+
+        // 2. Modelled on 174_272 (sharp 6 m wedge next to sloped road): bounded by harmonic minimum principle (no 2 m pothole).
+        let mut p2 = make_pack(40, 910);
+        for gj in 18..=22i32 {
+            for gi in 19..=21i32 {
+                p2.ground[(gj * 40 + gi) as usize] = 970;
+            }
+        }
+        level_street_mounds(&mut p2);
+        assert!(p2.ground[(20 * 40 + 20) as usize] <= 914, "174_272 sharp road wedge should flatten (got {})", p2.ground[(20 * 40 + 20) as usize]);
+        assert!(p2.ground.iter().all(|&v| v >= 910), "maximum principle: zero cells below surrounding 910 road");
+
+        // 3. Modelled on 196_286 / 212_296 (split-level parallel hillside roads with 6 m retaining wall): 100% untouched.
+        let mut p3 = make_pack(40, 300);
+        for gj in 0..40 {
+            for gi in 0..40 {
+                p3.ground[(gj * 40 + gi) as usize] = if gi < 18 { 360 } else if gi < 21 { 360 - (gi - 17) as i16 * 15 } else { 300 };
+            }
+        }
+        let before3 = p3.ground.clone();
+        level_street_mounds(&mut p3);
+        assert_eq!(p3.ground, before3, "split-level hillside roads and retaining wall must stay untouched");
+
+        // 4. Modelled on 216_283 (smooth convex hill crest): 100% untouched.
+        let mut p4 = make_pack(40, 200);
+        for gj in 0..40 {
+            for gi in 0..40 {
+                let u = (gi as f32 - 20.0) / 10.0;
+                p4.ground[(gj * 40 + gi) as usize] = 200 + (40.0 / (1.0 + u * u)).round() as i16;
+            }
+        }
+        let before4 = p4.ground.clone();
+        level_street_mounds(&mut p4);
+        assert_eq!(p4.ground, before4, "convex hill crest must stay untouched");
+
+        // 5. Surveyed STEPS and one-sided hillside banks: 100% untouched; leafy sidewalk tree lump flattened & restored to PAVEMENT.
+        let mut p5 = make_pack(40, 200);
+        p5.class.fill(PAVEMENT);
+        // Surveyed STEPS spike at (10, 10)
+        for gj in 8..=12usize {
+            for gi in 8..=12usize {
+                p5.ground[gj * 40 + gi] = 218;
+                for dj in 0..2 { for di in 0..2 { p5.class[(gj * 2 + dj) * 80 + (gi * 2 + di)] = PAVEMENT | STEPS; } }
+            }
+        }
+        // Leafy sidewalk lump at (26, 26)
+        for gj in 25..=27usize {
+            for gi in 25..=27usize {
+                p5.ground[gj * 40 + gi] = 214;
+                for dj in 0..2 { for di in 0..2 { p5.class[(gj * 2 + dj) * 80 + (gi * 2 + di)] = GRASS_HERE | CANOPY; } }
+            }
+        }
+        level_street_mounds(&mut p5);
+        assert_eq!(p5.ground[10 * 40 + 10], 218, "surveyed STEPS must stay untouched");
+        assert!(p5.ground[26 * 40 + 26] <= 202, "leafy sidewalk mound must flatten (got {})", p5.ground[26 * 40 + 26]);
+        assert_eq!(p5.class[52 * 80 + 52] & 7, PAVEMENT, "flattened leafy sidewalk mound restores PAVEMENT class");
+
+        // 6. Modelled on 186_292: normal asphalt (810) between isolated 1-cell lidar potholes (805-806) must stay untouched.
+        let mut p6 = make_pack(40, 811);
+        p6.ground[20 * 40 + 20] = 810;
+        p6.ground[19 * 40 + 21] = 805;
+        p6.ground[20 * 40 + 19] = 806;
+        p6.ground[20 * 40 + 21] = 806;
+        p6.ground[21 * 40 + 20] = 806;
+        let before6 = p6.ground.clone();
+        level_street_mounds(&mut p6);
+        assert_eq!(p6.ground, before6, "1-cell potholes must never anchor a cut on normal asphalt");
+
+        // 7. Modelled on 187_265: one-sided convex hilltop corner (steep 35% climb on W, flat plateau on E/S) must stay untouched.
+        let mut p7 = make_pack(40, 431);
+        for gj in 0..40i32 {
+            for gi in 0..40i32 {
+                let d = (gi - 20) + (gj - 20) / 2;
+                let h = if d < 0 { 433 + d * 3 } else if d == 0 { 434 } else { 431 };
+                p7.ground[(gj * 40 + gi) as usize] = h as i16;
+            }
+        }
+        let before7 = p7.ground.clone();
+        level_street_mounds(&mut p7);
+        assert_eq!(p7.ground, before7, "one-sided convex hilltop corner must stay untouched");
+
+        // 8. Modelled on 216_283: elevated ramp embankment with >= 200%/m paved side slopes must stay untouched.
+        let mut p8 = make_pack(40, 140);
+        for gj in 0..40i32 {
+            for gi in 0..40i32 {
+                let dx = (gi - 20).abs();
+                let h = if dx <= 3 { 225 - dx * 2 } else if dx <= 6 { 219 - (dx - 3) * 24 } else { 140 };
+                p8.ground[(gj * 40 + gi) as usize] = h as i16;
+            }
+        }
+        let before8 = p8.ground.clone();
+        level_street_mounds(&mut p8);
+        assert_eq!(p8.ground, before8, "elevated ramp embankment must stay untouched");
+
+        // 9. Modelled on 172_275 (48th Ave): 1.4 m lump on a 30% SF hill street flush against a building wall 1 m east.
+        let mut p9 = make_pack(40, 200);
+        for gj in 0..40i32 {
+            for gi in 0..40i32 {
+                let base = 280 - gj * 3;
+                p9.ground[(gj * 40 + gi) as usize] = base as i16;
+                if gi >= 23 {
+                    for dj in 0..2 {
+                        for di in 0..2 {
+                            let tk = ((gj * 2 + dj) * 80 + (gi * 2 + di)) as usize;
+                            p9.class[tk] = PAVEMENT;
+                            p9.top[tk] = (base + 60) as i16; // house wall / roof
+                        }
+                    }
+                } else if gi == 22 {
+                    for dj in 0..2 {
+                        for di in 0..2 {
+                            p9.class[((gj * 2 + dj) * 80 + (gi * 2 + di)) as usize] = PAVEMENT;
+                        }
+                    }
+                }
+            }
+        }
+        let expected9 = p9.ground[20 * 40 + 20];
+        for gj in 17..=23i32 {
+            for gi in 18..=22i32 {
+                let r2 = ((gi - 20) as f32 / 1.8).powi(2) + ((gj - 20) as f32 / 2.2).powi(2);
+                p9.ground[(gj * 40 + gi) as usize] += (14.0 * (-r2).exp()).round() as i16;
+            }
+        }
+        level_street_mounds(&mut p9);
+        assert!(
+            p9.ground[20 * 40 + 20] <= expected9 + 4,
+            "30% hill street lump against building wall must flatten (got {}, expected ~{expected9})",
+            p9.ground[20 * 40 + 20],
+        );
+        assert!(
+            p9.ground[20 * 40 + 20] >= expected9 - 1,
+            "30% hill street lump repair must not dig a pothole (got {}, expected ~{expected9})",
+            p9.ground[20 * 40 + 20],
+        );
+    }
+
+    #[test]
+    fn level_street_mounds_cook_and_raw_respect_bridge_guard() {
+        let (gw, tw, gstep, tstep) = (65i32, 128i32, 10i32, 5i32);
+        let mut ground = vec![200i16; (gw * gw) as usize];
+        // Two identical compact 1.4 m Gaussian road mounds:
+        // (20, 20) sits 5 m from a surveyed bridge deck end (x=80..150, z=200 -> guarded abutment);
+        // (50, 50) sits > 30 m away (unguarded control mound).
+        for &(cx, cz) in &[(20i32, 20i32), (50i32, 50i32)] {
+            for gj in (cz - 3)..=(cz + 3) {
+                for gi in (cx - 3)..=(cx + 3) {
+                    let r2 = ((gi - cx) as f32 / 2.0).powi(2) + ((gj - cz) as f32 / 2.0).powi(2);
+                    ground[(gj * gw + gi) as usize] += (14.0 * (-r2).exp()).round() as i16;
+                }
+            }
+        }
+        let mut raw = Vec::new();
+        for w in [MAGIC_BAY1 as i32, 0, 0, 640, gstep, gw, 0, 0, tstep, tw, 0, 0, 0, 0, 0, 0] {
+            raw.extend_from_slice(&w.to_le_bytes());
+        }
+        for g in &ground {
+            raw.extend_from_slice(&g.to_le_bytes());
+        }
+        for _ in 0..(tw * tw) {
+            raw.extend_from_slice(&NONE.to_le_bytes());
+        }
+        raw.extend(vec![ROAD; (tw * tw) as usize]);
+        raw.extend(vec![8u8; (tw * tw) as usize]);
+
+        // Install a 1-span bridge deck along x=[80..150], z=200 at y=280.
+        let mut br = Vec::new();
+        let flags: u16 = bridges::FLAG_MOTORWAY | (3 << 6) | (3 << 9);
+        for w in [0x4744_5242i32, 1, 1, 2, 0] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&flags.to_le_bytes());
+        br.push(14);
+        br.push(0);
+        br.extend_from_slice(&2u16.to_le_bytes());
+        br.extend_from_slice(&0u16.to_le_bytes());
+        for w in [80i32, 200, 1120] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&[40u8, 40, 0, 0]);
+        for w in [70i16, 0, 0] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&[40u8, 40, 0, 0]);
+
+        clear();
+        // 0. Missing or invalid bridge survey must disable load-time repair cleanly (both cooked and raw paths)
+        // so fine tiles still load without risking unguarded bridge abutments (#1115).
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), room(raw.len()), raw.len()) };
+        let cooked_no_br_len = cook(false);
+        assert!(cooked_no_br_len > 0);
+        let cooked_no_br = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_no_br_len as usize).to_vec() };
+        let p_cooked_no_br = read(&cooked_no_br).expect("cooked BAYC read without bridges");
+        assert_eq!(p_cooked_no_br.ground[(20 * gw + 20) as usize], 214, "cooked path without bridges must skip repair");
+        assert_eq!(p_cooked_no_br.ground[(50 * gw + 50) as usize], 214, "cooked path without bridges must skip repair");
+        let p_raw_no_br = read_bay1(&raw, false).expect("raw BAY1 read without bridges");
+        assert_eq!(p_raw_no_br.ground[(20 * gw + 20) as usize], 214, "raw path without bridges must skip repair");
+        assert_eq!(p_raw_no_br.ground[(50 * gw + 50) as usize], 214, "raw path without bridges must skip repair");
+
+        let truncated = &br[..8];
+        unsafe { std::ptr::copy_nonoverlapping(truncated.as_ptr(), room(truncated.len()), truncated.len()) };
+        assert_eq!(bridges(), -1, "truncated bridge survey must fail cleanly");
+        let p_raw_bad_br = read_bay1(&raw, false).expect("raw BAY1 read after invalid bridges");
+        assert_eq!(p_raw_bad_br.ground[(50 * gw + 50) as usize], 214, "invalid bridges must leave repair disabled");
+
+        unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
+        assert_eq!(bridges(), 1);
+
+        // 1. Cooked BAYC path (mirrors bay-cook.ts once bridges.bin is installed).
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), room(raw.len()), raw.len()) };
+        let cooked_len = cook(false);
+        assert!(cooked_len > 0);
+        let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_len as usize).to_vec() };
+        let p_cooked = read(&cooked).expect("cooked BAYC read");
+        assert_eq!(p_cooked.ground[(20 * gw + 20) as usize], 214, "cooked path must preserve bridge-approach mound");
+        assert!(p_cooked.ground[(50 * gw + 50) as usize] <= 202, "cooked path must flatten unguarded control mound (got {})", p_cooked.ground[(50 * gw + 50) as usize]);
+
+        // 2. Raw BAY1 fallback path (mirrors bay.ts once surveyReady completes).
+        let p_raw = read_bay1(&raw, false).expect("raw BAY1 read");
+        assert_eq!(p_raw.ground[(20 * gw + 20) as usize], 214, "raw fallback must preserve bridge-approach mound");
+        assert!(p_raw.ground[(50 * gw + 50) as usize] <= 202, "raw fallback must flatten unguarded control mound (got {})", p_raw.ground[(50 * gw + 50) as usize]);
+
+        clear();
     }
 
     #[test]

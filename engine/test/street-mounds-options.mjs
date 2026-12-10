@@ -16,6 +16,9 @@ for (const [args, says] of [
   [['--every', '0'], /--every takes a whole number/],
   [['--every', 'nope'], /--every takes a whole number/],
   [['--list', '-1'], /--list takes a whole number/],
+  [['--baseline'], /--baseline takes a value/],
+  [['--baseline', '--strict'], /--baseline takes a value/],
+  [['--no-regressions'], /--no-regressions requires --baseline/],
 ]) {
   test(`refuses ${args.join(' ')}`, () => {
     const r = run(...args)
@@ -25,7 +28,7 @@ for (const [args, says] of [
 }
 
 test('reads good options as far as the release', () => {
-  const r = run('--box', '1,2,30,40', '--every', '3', '--list', '0')
+  const r = run('--box', '1,2,30,40', '--every', '3', '--list', '0', '--no-regressions', '--baseline', '/tmp/missing-base.json')
   assert.notEqual(r.status, 0)
   assert.match(r.stderr, /nonexistent-street-mounds-dist/)
 })

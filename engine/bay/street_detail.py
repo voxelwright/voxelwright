@@ -782,6 +782,712 @@ def streets(sq, network, stats):
     sq.cls[stripes] |= 32
 
 
+def _solve_pentadiagonal(d0, d1, d2, rhs):
+    """Solve symmetric positive-definite pentadiagonal linear system in O(n) via LDL^T."""
+    n = len(d0)
+    l1 = np.zeros(n, dtype=np.float64)
+    l2 = np.zeros(n, dtype=np.float64)
+    inv_d = np.zeros(n, dtype=np.float64)
+    for i in range(n):
+        di = float(d0[i])
+        if i >= 1:
+            di -= l1[i - 1] * l1[i - 1] / inv_d[i - 1]
+        if i >= 2:
+            di -= l2[i - 2] * l2[i - 2] / inv_d[i - 2]
+        inv_d[i] = 1.0 / max(di, 1e-9)
+        if i + 1 < n:
+            s1 = float(d1[i])
+            if i >= 1:
+                s1 -= l1[i - 1] * l2[i - 1] / inv_d[i - 1]
+            l1[i] = s1 * inv_d[i]
+        if i + 2 < n:
+            l2[i] = float(d2[i]) * inv_d[i]
+    x = rhs.astype(np.float64, copy=True)
+    for i in range(n):
+        if i >= 1:
+            x[i] -= l1[i - 1] * x[i - 1]
+        if i >= 2:
+            x[i] -= l2[i - 2] * x[i - 2]
+    x *= inv_d
+    for i in range(n - 1, -1, -1):
+        if i + 1 < n:
+            x[i] -= l1[i] * x[i + 1]
+        if i + 2 < n:
+            x[i] -= l2[i] * x[i + 2]
+    return x
+
+
+def _fit_asymmetric_profile(raw_y, valid, lam=8.0, break_mask=None):
+    """Fit a smooth 1D longitudinal street profile via asymmetric IRLS smoothing spline.
+
+    Follows convex hill crests and relaxes curvature at surveyed junction nodes (`break_mask`) while
+    passing cleanly beneath localised upward mounds and resisting downward potholes.
+    """
+    n = len(raw_y)
+    if n < 3 or int(np.count_nonzero(valid)) < 2:
+        return raw_y.astype(np.float64, copy=True)
+    idx = np.nonzero(valid)[0]
+    y = np.interp(np.arange(n, dtype=np.float64), idx.astype(np.float64), raw_y[idx].astype(np.float64))
+    w = valid.astype(np.float64)
+    for it in range(8):
+        cur_lam = lam * 8.0 if it < 3 else lam
+        d0 = w + 1e-6
+        d1 = np.zeros(n, dtype=np.float64)
+        d2 = np.zeros(n, dtype=np.float64)
+        rhs = w * raw_y + 1e-6 * y
+        for k in range(1, n - 1):
+            lk = cur_lam * 0.005 if (break_mask is not None and break_mask[k]) else cur_lam
+            d0[k - 1] += lk
+            d0[k] += 4.0 * lk
+            d0[k + 1] += lk
+            d1[k - 1] -= 2.0 * lk
+            d1[k] -= 2.0 * lk
+            d2[k - 1] += lk
+        eps1 = 0.05
+        d0[:-1] += eps1
+        d0[1:] += eps1
+        d1[:-1] -= eps1
+        y = _solve_pentadiagonal(d0, d1, d2, rhs)
+        r = raw_y - y
+        w = np.where(
+            ~valid,
+            0.0,
+            np.where(
+                r > 1.2,
+                0.04 / np.maximum(r / 1.2, 1.0) ** 2,
+                np.where(r < -2.5, 0.25 / np.maximum(np.abs(r) / 2.5, 1.0), 1.0),
+            ),
+        )
+    return y
+
+
+def _chain_ground_roads(network):
+    """Deduplicate ground OSM roads (`roads` + `closed`, skipping bridges and tunnels) into smooth 1D chains."""
+    dedup = {}
+    for r in list(network.get("roads", ())) + list(network.get("closed", ())):
+        if r.get("bridge") not in (None, "no") or r.get("tunnel") not in (None, "no"):
+            continue
+        way = str(r["id"]).split("/")[0]
+        n0, n1 = r["nodes"][0], r["nodes"][1]
+        if n0 <= n1:
+            key, nodes, line = (way, n0, n1), (n0, n1), (r["line"][0], r["line"][1])
+        else:
+            key, nodes, line = (way, n1, n0), (n1, n0), (r["line"][1], r["line"][0])
+        if key in dedup:
+            if r["id"] not in dedup[key]["seen"]:
+                dedup[key]["lanes"] += r.get("lanes", 1)
+                dedup[key]["seen"].add(r["id"])
+        else:
+            dedup[key] = {
+                "way": way,
+                "nodes": nodes,
+                "a": tuple(map(float, line[0])),
+                "b": tuple(map(float, line[1])),
+                "lanes": r.get("lanes", 1),
+                "seen": {r["id"]},
+            }
+    segs = list(dedup.values())
+    by_node = defaultdict(list)
+    for idx, s in enumerate(segs):
+        by_node[s["nodes"][0]].append(idx)
+        by_node[s["nodes"][1]].append(idx)
+
+    def seg_vec(s, from_node):
+        p0, p1 = (s["a"], s["b"]) if s["nodes"][0] == from_node else (s["b"], s["a"])
+        dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+        length = math.hypot(dx, dz) or 1.0
+        return dx / length, dz / length
+
+    used = [False] * len(segs)
+    chains = []
+    for i, s in enumerate(segs):
+        if used[i]:
+            continue
+        used[i] = True
+        pts = [s["a"], s["b"]]
+        node_ids = [s["nodes"][0], s["nodes"][1]]
+        fx, fz = seg_vec(s, s["nodes"][0])
+        half_sum, count = half_width(s["lanes"]) + 5.0, 1
+
+        def extend(end_node, vx, vz, prepend):
+            nonlocal half_sum, count
+            cur = end_node
+            while True:
+                best_idx, best_score = -1, 0.707
+                for idx in by_node[cur]:
+                    if used[idx]:
+                        continue
+                    cand = segs[idx]
+                    ux, uz = seg_vec(cand, cur)
+                    dot = vx * ux + vz * uz
+                    bonus = 0.05 if cand["way"] == s["way"] else 0.0
+                    if dot > best_score - bonus:
+                        best_score = dot + bonus
+                        best_idx = idx
+                if best_idx < 0:
+                    break
+                used[best_idx] = True
+                cand = segs[best_idx]
+                forward = cand["nodes"][0] == cur
+                next_pt = cand["b"] if forward else cand["a"]
+                next_node = cand["nodes"][1] if forward else cand["nodes"][0]
+                ux, uz = seg_vec(cand, cur)
+                if prepend:
+                    pts.insert(0, next_pt)
+                    node_ids.insert(0, next_node)
+                else:
+                    pts.append(next_pt)
+                    node_ids.append(next_node)
+                half_sum += half_width(cand["lanes"]) + 5.0
+                count += 1
+                cur, vx, vz = next_node, ux, uz
+
+        extend(s["nodes"][1], fx, fz, False)
+        extend(s["nodes"][0], -fx, -fz, True)
+        arr = np.asarray(pts, dtype=np.float64)
+        run = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(arr, axis=0).T))])
+        if run[-1] < 10.0:
+            continue
+        junctions = [float(run[k]) for k, nid in enumerate(node_ids) if len(by_node[nid]) >= 3]
+        chains.append((arr, run, junctions, half_sum / count))
+    return chains
+
+
+def _raster_kerb_wall(network, h):
+    """Rasterise surveyed kerb polylines on the half-metre grid so parallel split-level roads never bleed."""
+    tw = h[9]
+    img = Image.new("1", (tw, tw), 0)
+    draw = ImageDraw.Draw(img)
+    for k in network.get("kerbs", ()):
+        pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in k.get("line", ())]
+        if len(pts) >= 2:
+            draw.line(pts, fill=1, width=2)
+    return np.asarray(img, dtype=bool)
+
+
+def _kerb_wall_crosses(wall, ax, az, bx, bz, h):
+    tw = wall.shape[0]
+    fx0, fz0 = (ax - h[10]) / 5.0, (az - h[11]) / 5.0
+    fx1, fz1 = (bx - h[10]) / 5.0, (bz - h[11]) / 5.0
+    steps = int(math.ceil(math.hypot(fx1 - fx0, fz1 - fz0)))
+    if steps < 2:
+        return False
+    for s in range(1, steps):
+        t = s / steps
+        px = int(round(fx0 + (fx1 - fx0) * t))
+        pz = int(round(fz0 + (fz1 - fz0) * t))
+        if 0 <= px < tw and 0 <= pz < tw and wall[pz, px]:
+            return True
+    return False
+
+
+def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, skirt=0.5, max_cells=160, min_steep=3.0):
+    """Smoothly lower connected upward bumps exceeding `trigger` cells above `surf` with C1 feathering down to `skirt`.
+
+    Never raises ground, never leaves a hard cutoff rim step, leaves shared square-seam edges (0 and gw-1) untouched,
+    caps component area at `max_cells` and requires a steep side (`>= min_steep` cells/m) so smooth convex crests are
+    preserved, and skips one-sided banks climbing continuously into higher open off-street terrain (`open_higher_mask`).
+    """
+    from collections import deque
+
+    gh, gw = g.shape
+    excess = np.where(eligible & np.isfinite(surf), g - surf, 0.0)
+    above = excess > skirt
+    # Leave shared square-seam border samples (0 and gw-1) untouched so neighbouring squares stay continuous.
+    above[0, :] = False
+    above[-1, :] = False
+    above[:, 0] = False
+    above[:, -1] = False
+    vis = np.zeros((gh, gw), dtype=bool)
+    out = g.copy()
+    flattened = np.zeros((gh, gw), dtype=bool)
+    ys, xs = np.nonzero(above & (excess >= trigger))
+    for j0, i0 in zip(ys.tolist(), xs.tolist()):
+        if vis[j0, i0]:
+            continue
+        q = deque([(j0, i0)])
+        vis[j0, i0] = True
+        comp = []
+        while q:
+            j, i = q.popleft()
+            comp.append((j, i))
+            for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nj, ni = j + dj, i + di
+                if 1 <= nj < gh - 1 and 1 <= ni < gw - 1 and above[nj, ni] and not vis[nj, ni]:
+                    vis[nj, ni] = True
+                    q.append((nj, ni))
+        if len(comp) > max_cells:
+            continue
+        in_comp = set(comp)
+        perim_total = 0
+        perim_bank_high = 0
+        perim_low = 0
+        max_side_drop = 0.0
+        min_bound = float("inf")
+        for j, i in comp:
+            gc = g[j, i]
+            for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nj, ni = j + dj, i + di
+                if not (0 <= nj < gh and 0 <= ni < gw):
+                    continue
+                if eligible[nj, ni]:
+                    max_side_drop = max(max_side_drop, float(gc - g[nj, ni]))
+                if (nj, ni) in in_comp:
+                    continue
+                perim_total += 1
+                if eligible[nj, ni]:
+                    min_bound = min(min_bound, float(g[nj, ni]))
+                    if g[nj, ni] <= gc - 1.0:
+                        perim_low += 1
+                elif open_higher_mask[nj, ni] and g[nj, ni] >= gc - 2.0:
+                    perim_bank_high += 1
+        if perim_low < 2 or max_side_drop < min_steep or not math.isfinite(min_bound):
+            continue
+        if perim_total > 0 and (perim_bank_high / perim_total) > 0.35:
+            continue
+        for j, i in comp:
+            ex = excess[j, i]
+            t = max(0.0, min(1.0, (ex - skirt) / max(trigger - skirt, 1e-6)))
+            alpha = t * t * (3.0 - 2.0 * t)
+            # Maximum/minimum principle floor, capped at original height so ground is never raised.
+            new_y = min(float(g[j, i]), max(min_bound, g[j, i] - alpha * ex))
+            out[j, i] = new_y
+        # Discrete no-local-pit guard: no lowered cell may sit below all four of its neighbours (prevents seam dips).
+        for _ in range(4):
+            for j, i in comp:
+                nb_min = min(
+                    out[j + dj, i + di]
+                    for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                    if 0 <= j + dj < gh and 0 <= i + di < gw
+                )
+                if out[j, i] < nb_min:
+                    out[j, i] = min(g[j, i], nb_min)
+        for j, i in comp:
+            if g[j, i] - out[j, i] >= 2.0:
+                flattened[j, i] = True
+    return out, flattened
+
+
+def street_mounds(sq, src, network, stats):
+    """Flatten lidar mounds on surveyed carriageways and sidewalks, and reclassify steep off-corridor bank paving (#1115).
+
+    1. Carriageways: fits a 1D asymmetric smoothing spline along every ground OSM road chain (skipping bridges/tunnels,
+       relaxing curvature at degree >= 3 intersections, clamping cross-slope <= 18% between surveyed kerbs) and smoothly
+       lowers carriageway DEM bumps > 25 cm above that surface — never raising ground and never cutting a rim step.
+    2. Sidewalks: within the 3.0 m surveyed sidewalk strip behind kerbs (excluding STEPS, including leafy GRASS mounds
+       where NAIP NIR saw tree leaves), caps upward bumps against the smooth kerb-to-frontage grade and restores
+       flattened leafy sidewalk samples to PAVEMENT.
+    3. Bank overlaps: steep (> 35%) un-walked off-corridor PAVEMENT climbing into higher off-street terrain is
+       reclassified to GRASS/ROCK instead of cutting retaining cliffs.
+    """
+    h = sq.h
+    gh, gw = sq.ground.shape
+    tw = h[9]
+    if gh < 3 or gw < 3 or tw < 4:
+        return
+    g = sq.ground.astype(np.float64)
+    cls_g = sq.cls[::2, ::2]
+    top_g = sq.top[::2, ::2]
+    # Align 1 m ground grid (gh x gw) with 0.5 m class grid (tw x tw)
+    ch, cw = min(gh, cls_g.shape[0]), min(gw, cls_g.shape[1])
+    sort_g = np.full((gh, gw), 6, dtype=np.uint8)
+    raw_g = np.full((gh, gw), 6, dtype=np.uint8)
+    bldg_g = np.zeros((gh, gw), dtype=bool)
+    sort_g[:ch, :cw] = cls_g[:ch, :cw] & 7
+    raw_g[:ch, :cw] = cls_g[:ch, :cw]
+    bldg_g[:ch, :cw] = (top_g[:ch, :cw] > sq.ground[:ch, :cw] + 18) & ((cls_g[:ch, :cw] & 8) == 0)
+    # Exclude surveyed building footprints directly when available
+    if getattr(sq, "rows", None):
+        bldg_px = np.zeros((tw, tw), dtype=bool)
+        for row in sq.rows:
+            part = sq.window(sq.polygon(row))
+            if part:
+                w_sl, m_arr = part
+                bldg_px[w_sl] |= m_arr
+        bldg_g[:ch, :cw] |= bldg_px[::2, ::2][:ch, :cw]
+    steps_g = (sort_g == 1) & ((raw_g & STEPS) != 0)
+    water_g = (sort_g == 5) | (sq.ground <= -20)
+    open_ground_g = ~bldg_g & ~water_g & ~steps_g
+
+    kerb_wall = _raster_kerb_wall(network, h)
+    # Also exclude samples within 12 m of OSM bridge segments (roads, closed carriageways, and pedestrian bridges,
+    # with rounded 12 m endpoint caps) so bridge abutments stay untouched.
+    bridge_img = Image.new("1", (tw, tw), 0)
+    bdraw = ImageDraw.Draw(bridge_img)
+    for r in list(network.get("roads", ())) + list(network.get("closed", ())) + list(network.get("pavements", ())):
+        if r.get("bridge") not in (None, "no"):
+            pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in r["line"]]
+            if len(pts) >= 2:
+                bdraw.line(pts, fill=1, width=48)  # 12 m radius on 0.5 m pixels
+                for px, pz in pts:
+                    bdraw.ellipse((px - 24, pz - 24, px + 24, pz + 24), fill=1)
+    near_bridge_g = np.zeros((gh, gw), dtype=bool)
+    near_bridge_g[:ch, :cw] = np.asarray(bridge_img, dtype=bool)[::2, ::2][:ch, :cw]
+
+    # ── 1. Carriageways: 1D longitudinal profile along every ground OSM road chain.
+    road_surf = np.full((gh, gw), np.nan, dtype=np.float64)
+    road_dist = np.full((gh, gw), 1e9, dtype=np.float64)
+    road_corridor_px = Image.new("1", (tw, tw), 0)
+    rc_draw = ImageDraw.Draw(road_corridor_px)
+    max_cross = 0.18
+    station = 10.0  # 1 m in 10 cm cells
+
+    for pts, run, junctions, half_w in _chain_ground_roads(network):
+        rc_draw.line([((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in pts], fill=1, width=max(2, round(2 * (half_w + 15.0) / 5.0)))
+        total = float(run[-1])
+        t_vals = np.arange(0.0, total + 1e-6, station)
+        if len(t_vals) < 2:
+            continue
+        sx = np.interp(t_vals, run, pts[:, 0])
+        sz = np.interp(t_vals, run, pts[:, 1])
+        in_sq = (sx >= h[6] - 50) & (sx <= h[6] + (gw - 1) * h[4] + 50) & (sz >= h[7] - 50) & (sz <= h[7] + (gh - 1) * h[4] + 50)
+        if not in_sq.any():
+            continue
+        m = len(t_vals)
+        raw_y = np.zeros(m, dtype=np.float64)
+        valid = np.zeros(m, dtype=bool)
+        cross_raw = np.zeros(m, dtype=np.float64)
+        cross_valid = np.zeros(m, dtype=bool)
+        break_mask = np.zeros(m, dtype=bool)
+        for jrun in junctions:
+            ji = int(round(jrun / station))
+            break_mask[max(0, ji - 2) : min(m, ji + 3)] = True
+
+        # Tangents & normals per station
+        tx = np.gradient(sx)
+        tz = np.gradient(sz)
+        tl = np.maximum(np.hypot(tx, tz), 1e-6)
+        nx_arr, nz_arr = -tz / tl, tx / tl
+
+        for j in range(m):
+            if not in_sq[j]:
+                continue
+            px, pz, nx, nz = float(sx[j]), float(sz[j]), float(nx_arr[j]), float(nz_arr[j])
+            samples = []
+            ci0 = int(round((px - h[6]) / h[4]))
+            cj0 = int(round((pz - h[7]) / h[4]))
+            center_g = float(g[cj0, ci0]) if (0 <= ci0 < gw and 0 <= cj0 < gh and sort_g[cj0, ci0] == 0 and open_ground_g[cj0, ci0]) else None
+            for sign in (-1.0, 1.0):
+                prev_g = center_g
+                u = 0.0 if sign < 0 else 10.0
+                while u <= half_w:
+                    su = sign * u
+                    wx, wz = px + nx * su, pz + nz * su
+                    if u > 0 and _kerb_wall_crosses(kerb_wall, px, pz, wx, wz, h):
+                        break
+                    gi = int(round((wx - h[6]) / h[4]))
+                    gj = int(round((wz - h[7]) / h[4]))
+                    if not (0 <= gi < gw and 0 <= gj < gh):
+                        u += 10.0
+                        continue
+                    if sort_g[gj, gi] != 0 or not open_ground_g[gj, gi]:
+                        break
+                    gv = float(g[gj, gi])
+                    if prev_g is not None and u > 20.0 and abs(gv - prev_g) > 6.0:
+                        break
+                    prev_g = gv
+                    samples.append((su, gv))
+                    u += 10.0
+            if len(samples) < 2:
+                continue
+            slopes = [
+                (samples[q][1] - samples[p][1]) / (samples[q][0] - samples[p][0])
+                for p in range(len(samples))
+                for q in range(p + 1, len(samples))
+                if abs(samples[q][0] - samples[p][0]) >= 20.0
+            ]
+            cs = 0.0
+            if len(slopes) >= 2:
+                cs = float(np.clip(np.median(slopes), -max_cross, max_cross))
+                cross_raw[j] = cs
+                cross_valid[j] = True
+            raw_y[j] = float(np.median([yv - cs * u_val for u_val, yv in samples]))
+            valid[j] = True
+
+        if int(np.count_nonzero(valid)) < 2:
+            continue
+        fit_y = _fit_asymmetric_profile(raw_y, valid, lam=8.0, break_mask=break_mask)
+        fit_c = np.zeros(m, dtype=np.float64)
+        for j in range(m):
+            win = cross_raw[max(0, j - 12) : min(m, j + 13)][cross_valid[max(0, j - 12) : min(m, j + 13)]]
+            if len(win):
+                fit_c[j] = float(np.median(win))
+
+        proj_reach = half_w + 15.0
+        for k_seg in range(len(pts) - 1):
+            ax, az = float(pts[k_seg, 0]), float(pts[k_seg, 1])
+            bx, bz = float(pts[k_seg + 1, 0]), float(pts[k_seg + 1, 1])
+            seg_len = math.hypot(bx - ax, bz - az)
+            if seg_len < 1e-4:
+                continue
+            dx, dz = bx - ax, bz - az
+            nx, nz = -dz / seg_len, dx / seg_len
+            i0 = max(0, int(math.floor((min(ax, bx) - proj_reach - h[6]) / h[4])))
+            i1 = min(gw - 1, int(math.ceil((max(ax, bx) + proj_reach - h[6]) / h[4])))
+            j0 = max(0, int(math.floor((min(az, bz) - proj_reach - h[7]) / h[4])))
+            j1 = min(gh - 1, int(math.ceil((max(az, bz) + proj_reach - h[7]) / h[4])))
+            if i0 > i1 or j0 > j1:
+                continue
+            for gj in range(j0, j1 + 1):
+                wz = h[7] + gj * h[4]
+                for gi in range(i0, i1 + 1):
+                    if sort_g[gj, gi] != 0 or not open_ground_g[gj, gi] or near_bridge_g[gj, gi]:
+                        continue
+                    wx = h[6] + gi * h[4]
+                    f = max(0.0, min(1.0, ((wx - ax) * dx + (wz - az) * dz) / (seg_len * seg_len)))
+                    cx, cz = ax + dx * f, az + dz * f
+                    dist = math.hypot(wx - cx, wz - cz)
+                    if dist > proj_reach or dist >= road_dist[gj, gi]:
+                        continue
+                    if dist > 5.0 and _kerb_wall_crosses(kerb_wall, cx, cz, wx, wz, h):
+                        continue
+                    st = float(run[k_seg]) + f * seg_len
+                    u_lat = (wx - cx) * nx + (wz - cz) * nz
+                    y_hat = float(np.interp(st, t_vals, fit_y) + np.interp(st, t_vals, fit_c) * u_lat)
+                    road_dist[gj, gi] = dist
+                    road_surf[gj, gi] = y_hat
+
+    road_elig = (sort_g == 0) & open_ground_g & ~near_bridge_g & np.isfinite(road_surf)
+    open_non_bldg = ~bldg_g & ~water_g
+    g_after_road, road_flat = _smooth_lower_mounds(g, road_surf, road_elig, open_non_bldg & ~road_elig, trigger=2.5, skirt=0.5)
+    stats["roadMoundSamplesFlattened"] = int(road_flat.sum())
+
+    # ── 2. Sidewalks: cap upward bumps inside the 3.0 m surveyed sidewalk strip behind kerbs (including leafy GRASS).
+    sw_surf = np.full((gh, gw), np.nan, dtype=np.float64)
+    sw_dist = np.full((gh, gw), 1e9, dtype=np.float64)
+    sw_strip_px = Image.new("1", (tw, tw), 0)
+    sw_draw = ImageDraw.Draw(sw_strip_px)
+    sw_max_reach = 30.0  # 3.0 m behind kerb
+
+    for k_rec in network.get("kerbs", ()):
+        line = k_rec.get("line", ())
+        if len(line) < 2:
+            continue
+        sw_draw.line([((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in line], fill=1, width=13)
+        pts = np.asarray(line, dtype=np.float64)
+        run = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+        total = float(run[-1])
+        if total < 15.0:
+            continue
+        t_vals = np.arange(0.0, total + 1e-6, station)
+        if len(t_vals) < 2:
+            continue
+        sx = np.interp(t_vals, run, pts[:, 0])
+        sz = np.interp(t_vals, run, pts[:, 1])
+        in_sq = (sx >= h[6] - 30) & (sx <= h[6] + (gw - 1) * h[4] + 30) & (sz >= h[7] - 30) & (sz <= h[7] + (gh - 1) * h[4] + 30)
+        if not in_sq.any():
+            continue
+        tx = np.gradient(sx)
+        tz = np.gradient(sz)
+        tl = np.maximum(np.hypot(tx, tz), 1e-6)
+        nx_arr, nz_arr = -tz / tl, tx / tl
+        # Orient kerb normal toward the non-road (sidewalk) side using the square's own ROAD mask.
+        left_road, right_road = 0, 0
+        for j in range(0, len(t_vals), max(1, len(t_vals) // 16)):
+            for side_sign, counter in ((1.0, 0), (-1.0, 1)):
+                gi = int(round((sx[j] + nx_arr[j] * side_sign * 10.0 - h[6]) / h[4]))
+                gj = int(round((sz[j] + nz_arr[j] * side_sign * 10.0 - h[7]) / h[4]))
+                if 0 <= gi < gw and 0 <= gj < gh and sort_g[gj, gi] == 0:
+                    if counter == 0:
+                        left_road += 1
+                    else:
+                        right_road += 1
+        if left_road > right_road:
+            nx_arr, nz_arr = -nx_arr, -nz_arr
+
+        m = len(t_vals)
+        raw_y = np.zeros(m, dtype=np.float64)
+        valid = np.zeros(m, dtype=bool)
+        for j in range(m):
+            if not in_sq[j]:
+                continue
+            vals = []
+            for d in (5.0, 10.0, 15.0, 20.0):
+                gi = int(round((sx[j] + nx_arr[j] * d - h[6]) / h[4]))
+                gj = int(round((sz[j] + nz_arr[j] * d - h[7]) / h[4]))
+                if 0 <= gi < gw and 0 <= gj < gh and open_ground_g[gj, gi] and sort_g[gj, gi] in (1, 2):
+                    vals.append(float(g_after_road[gj, gi]))
+            if not vals:
+                gi = int(round((sx[j] - nx_arr[j] * 10.0 - h[6]) / h[4]))
+                gj = int(round((sz[j] - nz_arr[j] * 10.0 - h[7]) / h[4]))
+                if 0 <= gi < gw and 0 <= gj < gh and open_ground_g[gj, gi] and sort_g[gj, gi] == 0:
+                    vals.append(float(g_after_road[gj, gi]) + 1.5)
+            if vals:
+                raw_y[j] = float(np.percentile(vals, 30))
+                valid[j] = True
+        if int(np.count_nonzero(valid)) < 2:
+            continue
+        fit_y = _fit_asymmetric_profile(raw_y, valid, lam=8.0)
+
+        for k_seg in range(len(pts) - 1):
+            ax, az = float(pts[k_seg, 0]), float(pts[k_seg, 1])
+            bx, bz = float(pts[k_seg + 1, 0]), float(pts[k_seg + 1, 1])
+            seg_len = math.hypot(bx - ax, bz - az)
+            if seg_len < 1e-4:
+                continue
+            dx, dz = bx - ax, bz - az
+            nx, nz = -dz / seg_len, dx / seg_len
+            if left_road > right_road:
+                nx, nz = -nx, -nz
+            i0 = max(0, int(math.floor((min(ax, bx) - sw_max_reach - h[6]) / h[4])))
+            i1 = min(gw - 1, int(math.ceil((max(ax, bx) + sw_max_reach - h[6]) / h[4])))
+            j0 = max(0, int(math.floor((min(az, bz) - sw_max_reach - h[7]) / h[4])))
+            j1 = min(gh - 1, int(math.ceil((max(az, bz) + sw_max_reach - h[7]) / h[4])))
+            for gj in range(j0, j1 + 1):
+                wz = h[7] + gj * h[4]
+                for gi in range(i0, i1 + 1):
+                    if not open_ground_g[gj, gi] or near_bridge_g[gj, gi] or sort_g[gj, gi] not in (1, 2):
+                        continue
+                    wx = h[6] + gi * h[4]
+                    f = ((wx - ax) * dx + (wz - az) * dz) / (seg_len * seg_len)
+                    if f < -0.05 or f > 1.05:
+                        continue
+                    fc = max(0.0, min(1.0, f))
+                    rx, rz = wx - (ax + dx * fc), wz - (az + dz * fc)
+                    signed = rx * nx + rz * nz
+                    if signed < -1.0 or signed > sw_max_reach:
+                        continue
+                    dist = math.hypot(rx, rz)
+                    if dist >= sw_dist[gj, gi]:
+                        continue
+                    st = float(run[k_seg]) + fc * seg_len
+                    # Allow realistic 15% sidewalk frontage slope (up to 45 cm over 3 m) without flagging ramps.
+                    sw_dist[gj, gi] = dist
+                    sw_surf[gj, gi] = float(np.interp(st, t_vals, fit_y)) + 0.12 * max(0.0, signed - 10.0)
+
+    # ── 2b. Mapped OSM sidewalks without a surveyed kerb: fill `sw_surf` only where no kerb fit applies.
+    kerb_covered = np.isfinite(sw_surf)
+    osm_sw_half = 18.0  # 1.8 m half-width along surveyed OSM sidewalk centrelines
+    osm_sw_dist = np.full((gh, gw), 1e9, dtype=np.float64)
+    for edge in network.get("pavements", ()):
+        if edge.get("kind") not in ("sidewalk", "pedestrian"):
+            continue
+        if edge.get("bridge") not in (None, "no") or edge.get("tunnel") not in (None, "no"):
+            continue
+        pts = np.asarray(edge.get("line", ()), dtype=np.float64)
+        if len(pts) < 2:
+            continue
+        diffs = np.diff(pts, axis=0)
+        lens = np.hypot(diffs[:, 0], diffs[:, 1])
+        keep_seg = lens > 1e-4
+        if not keep_seg.any():
+            continue
+        run = np.concatenate(([0.0], np.cumsum(lens)))
+        total = float(run[-1])
+        if total < 15.0:
+            continue
+        t_vals = np.arange(0.0, total + 1e-6, station)
+        m = len(t_vals)
+        if m < 2:
+            continue
+        raw_y = np.zeros(m, dtype=np.float64)
+        valid = np.zeros(m, dtype=bool)
+        for j, s in enumerate(t_vals):
+            idx = int(np.searchsorted(run, s, side="right")) - 1
+            idx = max(0, min(len(pts) - 2, idx))
+            seg_len = float(lens[idx])
+            if seg_len < 1e-4:
+                continue
+            f = max(0.0, min(1.0, (s - run[idx]) / seg_len))
+            px = pts[idx, 0] + diffs[idx, 0] * f
+            pz = pts[idx, 1] + diffs[idx, 1] * f
+            nx, nz = -diffs[idx, 1] / seg_len, diffs[idx, 0] / seg_len
+            vals = []
+            for d in (-10.0, -5.0, 0.0, 5.0, 10.0):
+                gi = int(round((px + nx * d - h[6]) / h[4]))
+                gj = int(round((pz + nz * d - h[7]) / h[4]))
+                if 0 <= gi < gw and 0 <= gj < gh and open_ground_g[gj, gi] and not near_bridge_g[gj, gi]:
+                    if sort_g[gj, gi] == 1 or (sort_g[gj, gi] == 2 and (raw_g[gj, gi] & 8)):
+                        vals.append(float(g_after_road[gj, gi]))
+            if not vals:
+                continue
+            raw_y[j] = float(np.quantile(vals, 0.30))
+            valid[j] = True
+        if int(valid.sum()) < 2:
+            continue
+        fit_y = _fit_asymmetric_profile(raw_y, valid, lam=8.0)
+        for k_seg in range(len(pts) - 1):
+            seg_len = float(lens[k_seg])
+            if seg_len < 1e-4:
+                continue
+            ax, az = float(pts[k_seg, 0]), float(pts[k_seg, 1])
+            dx, dz = float(diffs[k_seg, 0]), float(diffs[k_seg, 1])
+            gi_lo = max(0, int(math.floor((min(ax, ax + dx) - osm_sw_half - h[6]) / h[4])))
+            gi_hi = min(gw - 1, int(math.ceil((max(ax, ax + dx) + osm_sw_half - h[6]) / h[4])))
+            gj_lo = max(0, int(math.floor((min(az, az + dz) - osm_sw_half - h[7]) / h[4])))
+            gj_hi = min(gh - 1, int(math.ceil((max(az, az + dz) + osm_sw_half - h[7]) / h[4])))
+            for gj in range(gj_lo, gj_hi + 1):
+                wz = h[7] + gj * h[4]
+                for gi in range(gi_lo, gi_hi + 1):
+                    if kerb_covered[gj, gi] or not open_ground_g[gj, gi] or near_bridge_g[gj, gi]:
+                        continue
+                    if not (sort_g[gj, gi] == 1 or sort_g[gj, gi] == 2):
+                        continue
+                    wx = h[6] + gi * h[4]
+                    f = ((wx - ax) * dx + (wz - az) * dz) / (seg_len * seg_len)
+                    if f < -0.05 or f > 1.05:
+                        continue
+                    fc = max(0.0, min(1.0, f))
+                    dist = math.hypot(wx - (ax + dx * fc), wz - (az + dz * fc))
+                    if dist > osm_sw_half or dist >= osm_sw_dist[gj, gi]:
+                        continue
+                    st = float(run[k_seg]) + fc * seg_len
+                    osm_sw_dist[gj, gi] = dist
+                    sw_dist[gj, gi] = min(sw_dist[gj, gi], dist)
+                    sw_surf[gj, gi] = float(np.interp(st, t_vals, fit_y))
+
+    sw_elig = open_ground_g & ~near_bridge_g & np.isfinite(sw_surf) & ((sort_g == 1) | ((sort_g == 2) & (((raw_g & 8) != 0) | (sw_dist <= 25.0))))
+    g_final, sw_flat = _smooth_lower_mounds(g_after_road, sw_surf, sw_elig, open_non_bldg & ~sw_elig & ~road_elig, trigger=2.5, skirt=0.5)
+    stats["sidewalkMoundSamplesFlattened"] = int(sw_flat.sum())
+
+    flattened = road_flat | sw_flat
+    sq.flattened_mounds = flattened
+    sq.flattened_delta = np.maximum(0.0, g - g_final)
+    if flattened.any():
+        sq.ground[:] = np.rint(g_final).astype(np.int16)
+        sq.g2 = np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
+        # Leafy sidewalk mounds (GRASS under tree NIR) flattened on the surveyed sidewalk strip become PAVEMENT again.
+        sw_flat_px = np.repeat(np.repeat(sw_flat[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+        restore_sw = sw_flat_px & ((sq.cls & 7) == 2)
+        sq.cls[restore_sw] = (sq.cls[restore_sw] & 248) | 1
+        stats["leafySidewalkMoundsRestored"] = int(restore_sw.sum())
+
+    # ── 3. Bank overlaps (lots == 0 climbing hillsides): reclassify steep un-walked off-corridor PAVEMENT to GRASS/ROCK.
+    walked_px = Image.new("1", (tw, tw), 0)
+    wdraw = ImageDraw.Draw(walked_px)
+    for edge in network.get("pavements", ()):
+        if edge.get("kind") in ("sidewalk", "pedestrian", "steps", "footway", "path", "cycleway"):
+            pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in edge.get("line", ())]
+            if len(pts) >= 2:
+                wdraw.line(pts, fill=1, width=7)
+    paper_px = getattr(sq, "alongside", np.zeros((tw, tw), dtype=bool))
+    corridor_px = np.asarray(road_corridor_px, dtype=bool) | np.asarray(sw_strip_px, dtype=bool) | np.asarray(walked_px, dtype=bool) | paper_px
+    gy_s, gx_s = np.gradient(sq.ground.astype(np.float32) / 10.0)
+    slope_1m = np.hypot(gx_s, gy_s)
+    slope_px = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
+    # Off-corridor un-walked PAVEMENT (not STEPS, not ROAD, not under a building) climbing > 35% into a hillside bank.
+    open_px = (sq.top == -32768) | ((sq.cls & 8) != 0)
+    off_pave = ((sq.cls & 7) == 1) & ((sq.cls & STEPS) == 0) & open_px & ~corridor_px & (slope_px > 0.35)
+    if off_pave.any():
+        # Reclassify to GRASS (2) where aerial NAIP NIR is leafy or beside grass, else ROCK (7) for bare steep bluffs.
+        leafy_bank = grow((sq.cls & 7) == 2, 4) | ((sq.cls & 8) != 0)
+        if src is not None and "naip.png" in src.namelist() and "naip-nir.png" in src.namelist():
+            with src.open("naip.png") as f:
+                red = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
+            with src.open("naip-nir.png") as f:
+                nir = np.asarray(Image.open(f).convert("RGB"))[:, :, 0].astype(np.float32)
+            m_off = (red.shape[0] - tw) // 2
+            red, nir = red[m_off : m_off + tw, m_off : m_off + tw], nir[m_off : m_off + tw, m_off : m_off + tw]
+            leafy_bank |= ((nir - red) / (nir + red + 1.0)) > 0.08
+        to_grass = off_pave & leafy_bank
+        to_rock = off_pave & ~leafy_bank
+        sq.cls[to_grass] = (sq.cls[to_grass] & 248) | 2
+        sq.cls[to_rock] = (sq.cls[to_rock] & 248) | 7
+        stats["bankPavingReclassified"] = int(off_pave.sum())
+    else:
+        stats["bankPavingReclassified"] = 0
+
+
 def inland_water(sq, detail, stats):
     """Stamp retained OSM inland water polygons (park ponds, lagoons, fountains) onto the surface class grid
     so elevated water bodies are rendered as reflective WATER rather than concrete YARD (#60)."""
@@ -826,18 +1532,21 @@ TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy f
 TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
 
 
-def trees(sq, src, detail, stats):
-    """Tag baked trunks with DataSF street-tree and OSM `leaf_type=palm` species flags."""
-    if not sq.trunks:
-        return
+def trees(sq, src, detail, stats, *, replace_missing=False):
+    """Tag baked trunks with DataSF street-tree and OSM `leaf_type=palm` species flags, and when
+    `replace_missing=True` (or after `street_mounds` flattens a sidewalk/street lump), insert procedural
+    trunks (+ broadleaf canopy domes) for DataSF trees lacking a matching lidar trunk within 3.5 m (#1115)."""
     bins = defaultdict(list)
+    datasf_trees = []
     if "trees.geojson" in src.namelist():
         for feature in json.loads(src.read("trees.geojson")).get("features", ()):
             p = feature.get("properties") or {}
             if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
                 continue
             x, z = cells(float(p["longitude"]), float(p["latitude"]))
-            bins[x // 40, z // 40].append((x, z, palm_kind(p.get("species")), 0))
+            pk = palm_kind(p.get("species"))
+            bins[x // 40, z // 40].append((x, z, pk, 0))
+            datasf_trees.append((x, z, pk))
     for entry in detail.get("osmTrees", ()):
         if len(entry) < 4:
             continue
@@ -847,6 +1556,7 @@ def trees(sq, src, detail, stats):
     if not bins:
         return
     mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN
+    palm_count, broad_count = 0, 0
     for tr in sq.trunks:
         tx, tz = tr[0], tr[1]
         bx, bz = tx // 40, tz // 40
@@ -871,10 +1581,118 @@ def trees(sq, src, detail, stats):
                 flags |= TRUNK_PALM
                 if pk == "fan":
                     flags |= TRUNK_PALM_FAN
-                stats["palmTrunks"] += 1
+                palm_count += 1
             else:
-                stats["broadleafTrunks"] += 1
+                broad_count += 1
         tr[3] = flags
+
+    if replace_missing and datasf_trees and all(hasattr(sq, a) for a in ("h", "ground", "cls", "top")):
+        h = sq.h
+        tw = h[9]
+        gh, gw = sq.ground.shape
+        g2 = getattr(sq, "g2", np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1))
+        trunk_bins = defaultdict(list)
+        for tr in sq.trunks:
+            trunk_bins[tr[0] // 40, tr[1] // 40].append((tr[0], tr[1]))
+        bldg_px = (sq.top > g2 + 18) & ((sq.cls & 8) == 0)
+        if getattr(sq, "rows", None):
+            for row in sq.rows:
+                part = sq.window(sq.polygon(row))
+                if part:
+                    w_sl, m_arr = part
+                    bldg_px[w_sl] |= m_arr
+        flat_g = getattr(sq, "flattened_mounds", None)
+        flat_delta = getattr(sq, "flattened_delta", None)
+        inserted = 0
+        for x, z, pk in datasf_trees:
+            # Stay within the square's own interior so neighbouring squares never duplicate a border tree.
+            if not (h[1] <= x < h[1] + h[3] and h[2] <= z < h[2] + h[3]):
+                continue
+            bx, bz = x // 40, z // 40
+            if any(
+                math.hypot(x - tx, z - tz) <= 35
+                for dx in (-1, 0, 1)
+                for dz in (-1, 0, 1)
+                for tx, tz in trunk_bins.get((bx + dx, bz + dz), ())
+            ):
+                continue
+            # Use containing-pixel floor division to match Pack::cell in engine/core/src/bay.rs.
+            pi0 = int((x - h[10]) // 5)
+            pj0 = int((z - h[11]) // 5)
+            if not (0 <= pi0 < tw and 0 <= pj0 < tw):
+                continue
+            # Never plant inside a building, water, or steps; if the survey coordinate lands on ROAD at the kerb edge,
+            # nudge up to 2.5 m onto the nearest open sidewalk/grass pixel so bay.rs keeps the trunk.
+            tx, tz, pi, pj = x, z, pi0, pj0
+            if bldg_px[pj, pi] or (sq.cls[pj, pi] & 7) == 5 or ((sq.cls[pj, pi] & 7) == 1 and (sq.cls[pj, pi] & STEPS) != 0):
+                continue
+            if (sq.cls[pj, pi] & 7) == 0:
+                best = None
+                for dj in range(-5, 6):
+                    for di in range(-5, 6):
+                        ni, nj = pi0 + di, pj0 + dj
+                        if not (0 <= ni < tw and 0 <= nj < tw):
+                            continue
+                        if bldg_px[nj, ni]:
+                            continue
+                        s = sq.cls[nj, ni] & 7
+                        if s not in (1, 2) or (s == 1 and (sq.cls[nj, ni] & STEPS) != 0):
+                            continue
+                        d2 = di * di + dj * dj
+                        if d2 <= 25 and (best is None or d2 < best[0]):
+                            best = (d2, ni, nj)
+                if best is None:
+                    continue
+                _, pi, pj = best
+                tx, tz = h[10] + pi * 5 + 2, h[11] + pj * 5 + 2
+            gi = int(round((tx - h[6]) / h[4]))
+            gj = int(round((tz - h[7]) / h[4]))
+            if not (0 <= gi < gw and 0 <= gj < gh) or sq.ground[gj, gi] <= -20:
+                continue
+            # Require the site to be on open sidewalk/grass (not a private yard), or within 4 m of a flattened mound.
+            s_here = sq.cls[pj, pi] & 7
+            near_flat = False
+            mound_boost = 0.0
+            if flat_g is not None:
+                sub = flat_g[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)]
+                near_flat = bool(sub.any())
+                if near_flat and flat_delta is not None:
+                    mound_boost = float(flat_delta[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)].max())
+            if not near_flat and s_here not in (1, 2):
+                continue
+            g_cell = int(sq.ground[gj, gi])
+            if pk is not None:
+                tall = 95  # 9.5 m street palm
+                trunk_r, crown_r = 2, 18
+                flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PALM | (TRUNK_PALM_FAN if pk == "fan" else 0)
+                palm_count += 1
+            else:
+                tall = int(round(max(48.0, min(85.0, 56.0 + mound_boost * 0.5))))
+                trunk_r, crown_r = 1, 22
+                flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN
+                broad_count += 1
+            # Stamp a clean rounded canopy dome on open half-metre pixels so core bay.rs retains both replacement
+            # broadleaf crowns and replacement palms through `clean_canopy`.
+            r_px = crown_r // 5
+            for dj in range(-r_px, r_px + 1):
+                for di in range(-r_px, r_px + 1):
+                    ni, nj = pi + di, pj + dj
+                    if not (0 <= ni < tw and 0 <= nj < tw) or bldg_px[nj, ni]:
+                        continue
+                    r_cells = math.hypot(di * 5.0, dj * 5.0)
+                    if r_cells > crown_r:
+                        continue
+                    dome = int(round(g_cell + tall * math.sqrt(max(0.0, 1.0 - (r_cells / (crown_r + 4.0)) ** 2))))
+                    if dome > g_cell + 28:
+                        sq.cls[nj, ni] |= 8
+                        if sq.top[nj, ni] < dome:
+                            sq.top[nj, ni] = dome
+            sq.trunks.append([int(tx), int(tz), int(g_cell + tall), int(flags)])
+            trunk_bins[tx // 40, tz // 40].append((tx, tz))
+            inserted += 1
+        stats["replacedMoundTrees"] = inserted
+    stats["palmTrunks"] = palm_count
+    stats["broadleafTrunks"] = broad_count
 
 
 def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
@@ -895,6 +1713,8 @@ def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
             network = json.loads(graph.read_text())
             carriageway(sq, src, network, stats)
             streets(sq, network, stats)
+            street_mounds(sq, src, network, stats)
+            trees(sq, src, detail, stats, replace_missing=True)
             paths(sq, network, stats)
         if stage >= 5:
             survey = None

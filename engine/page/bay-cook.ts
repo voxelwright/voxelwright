@@ -6,6 +6,7 @@ import { releaseBuffer, wasmView } from './wasm.ts'
 interface CookCore {
   memory: WebAssembly.Memory
   bay_room(bytes: number): number
+  bay_bridges?(): number
   bay_cook(stripWires: number): number
   bay_cooked(): number
   bay_style?(on: number): void
@@ -13,7 +14,8 @@ interface CookCore {
 
 /** `style`: the page's Style C flag (#1057): the cook reads walls by it, so a cooked pack carries its walls. */
 type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean; style?: boolean }
-type CookMsg = { wasm: WebAssembly.Module | null } | CookAsk
+type CookBridges = { bridges: ArrayBuffer | null }
+type CookMsg = { wasm: WebAssembly.Module | null } | CookBridges | CookAsk
 
 const worker = self as unknown as Worker
 const sharedWasm = new URLSearchParams(globalThis.location?.search ?? '').get('wasm') === '1'
@@ -83,11 +85,34 @@ async function handle(ask: CookAsk): Promise<void> {
   }
 }
 
+async function installBridges(buf: ArrayBuffer | null): Promise<void> {
+  if (!buf || buf.byteLength === 0) return
+  try {
+    const core = await getCore()
+    if (!core.bay_bridges) return
+    const bytes = new Uint8Array(buf)
+    const at = core.bay_room(bytes.length)
+    wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
+    if (core.bay_bridges() < 0) {
+      console.error('bridge survey invalid in cook worker; load-time street mound repair disabled')
+    }
+  } catch (err) {
+    console.error(`bridge survey install failed in cook worker: ${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    releaseBuffer(buf)
+  }
+}
+
 self.onmessage = (e: MessageEvent<CookMsg>) => {
   const data = e.data
   if (!data) return
   if ('wasm' in data) {
     deliverWasm(data.wasm ?? null)
+    return
+  }
+  if ('bridges' in data) {
+    const next = queue.then(() => installBridges(data.bridges))
+    queue = next.catch(() => {})
     return
   }
   const next = queue.then(() => handle(data))
