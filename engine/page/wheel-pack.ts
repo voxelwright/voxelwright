@@ -184,6 +184,9 @@ export function decodeWheelPack(raw: ArrayBuffer | Uint8Array): DecodedWheelPack
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + headLen))) as WheelPackHeader
   if (header.version !== WHEEL_PACK_VERSION) throw new Error(`unsupported WHL1 version ${header.version}`)
   assertValidWheelId(header.id)
+  if (typeof header.rimShare !== 'number' || !Number.isFinite(header.rimShare) || header.rimShare <= 0.25 || header.rimShare >= 0.92) {
+    throw new Error(`WHL1 ${header.id}: invalid rimShare ${String(header.rimShare)}`)
+  }
   if (!Array.isArray(header.levels) || header.levels.length !== WHEEL_LOD_COUNT) {
     throw new Error(`WHL1 ${header.id}: expected ${WHEEL_LOD_COUNT} LODs`)
   }

@@ -188,19 +188,19 @@
     {
       "name": "wheelpack", "routes": ["twomesh"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
       "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{work}/views", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
-      "inputs": ["{work}/views/left.png"],
+      "inputs": ["{work}/views/left.png", "{work}/views/right.png"],
       "outputs": ["{out}/wheel.json"]
     },
     {
       "name": "wheelpack", "routes": ["uncut"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
       "when": "refViews",
       "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{refViews}", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
-      "inputs": ["{refViews}/left.png"],
+      "inputs": ["{refViews}"],
       "outputs": ["{out}/wheel.json"]
     },
     {
       "name": "manifest", "routes": ["twomesh"], "tool": "python", "program": "manifest.py",
-      "args": ["{work}", "{out}", "{work}/stages.json", "gate"],
+      "args": ["{work}", "{out}", "{work}/stages.json", "gate", "wheel={out}/wheel.json"],
       "inputs": ["{work}/reduce.json", "{work}/panes.json", "{work}/wheels.json", "{work}/split.json", "{work}/skinfix.json", "{out}/gate.json", "{work}/stages.json", "{out}/wheel.json"],
       "outputs": ["{out}/car.json"]
     },
@@ -208,7 +208,7 @@
       "name": "manifest", "routes": ["uncut"], "tool": "python", "program": "manifest.py",
       "args": ["{work}", "{out}", "{work}/stages.json", "uncut"],
       "inputs": ["{work}/reduce.json", "{work}/wheels.json", "{work}/stages.json"],
-      "optional": [{ "when": "refViews", "args": [], "inputs": ["{out}/wheel.json"] }],
+      "optional": [{ "when": "refViews", "args": ["wheel={out}/wheel.json"], "inputs": ["{out}/wheel.json"] }],
       "outputs": ["{out}/car.json"]
     },
     {

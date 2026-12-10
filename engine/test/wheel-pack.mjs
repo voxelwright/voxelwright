@@ -114,6 +114,19 @@ test('WHL1 binary container roundtrips 3 indexed LODs and rejects corrupt buffer
   assert.throws(() => decodeWheelPack(badMagic), /WHL1/)
   // Truncated buffer must throw
   assert.throws(() => decodeWheelPack(bytes.subarray(0, 64)), /truncated|too short|out of bounds/)
+  // Missing or out-of-range rimShare must throw at decode boundary
+  const badRim = encodeWheelPack({
+    id: 'test_wheel_02',
+    source: 'procedural',
+    rimShare: Number.NaN,
+    tread: 'rib',
+    shoulder: 0.35,
+    lettering: true,
+    caliper: [0.65, 0.08, 0.06],
+    cap: [0.08, 0.09, 0.11],
+    finish: { color: [0.62, 0.64, 0.68], metallic: 0.88, roughness: 0.20, clearcoat: 0.80 },
+  }, lods)
+  assert.throws(() => decodeWheelPack(badRim), /rimShare/)
 })
 
 test('every shipped wheel pack in engine/page/wheels/*.bin passes full geometry, winding, LOD, and brand hygiene audit', () => {

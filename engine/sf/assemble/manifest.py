@@ -13,9 +13,9 @@ for p in pan['panes']: nodes[p['name']] = {'tris': None, 'colour_px': None, 'mat
 m = {'car_length_mm': float(os.environ['CAR_MM']), 'route': 'uncut' if UNCUT else 'twomesh', 'skinfix': skin, 'nodes': nodes, 'split': spl, 'panes': pan['panes'],
      'lamp_caps': {'done': [], 'not_done': spl['socket_candidates_over_2000_faces'], 'note': 'out of scope here (another job builds the caps); sockets stay open; listed are cabin-class pieces split off the main cabin'},
      'wheels': whl, 'seconds_per_stage': st}
-wp_path = f'{out}/wheel.json'
-if os.path.exists(wp_path):
-    wp = json.load(open(wp_path))
+wheel_arg = next((a[6:] for a in sys.argv[4:] if a.startswith('wheel=')), None)
+if wheel_arg and os.path.exists(wheel_arg):
+    wp = json.load(open(wheel_arg))
     if wp.get('ok', True) and isinstance(wp.get('id'), str) and wp['id'] and os.path.exists(f'{out}/wheel.bin'):
         m['wheel_id'] = wp['id']
         m['wheel_pack'] = {
