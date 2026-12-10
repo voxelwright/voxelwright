@@ -435,8 +435,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     let yBase = u.heightFog.y;
     let yTop = u.heightFog.z + oro.x;
     let noiseAmt = u.albedoNoise.w;
-    // Skip 3D FBM completely for sky froxels strictly above the maximum wavy ceiling.
-    if (y < yTop + noiseAmt * 140.0 + 40.0) {
+    // Skip 3D FBM completely for sky froxels strictly above the maximum wavy ceiling (plus Style C billow headroom when active).
+    if (y < yTop + noiseAmt * 140.0 + 40.0 + u.timing.y * 850.0) {
       let invFalloff = u.heightFog.w;
       var wisp = 0.5;
       if (noiseAmt > 0.001) {
@@ -451,13 +451,23 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       var bankMod = 1.0;
       let breakup = u.timing.y;
       if (breakup > 0.0) {
-        let qb = (u.counts.yzw + advectedRelPos * u.windScale.w) * vec3f(0.85, 0.14, 0.85);
-        let nb = valueNoise3(qb) * 0.52
-          + valueNoise3(qb * 2.15 + vec3f(7.1, 3.3, 1.9)) * 0.30
-          + valueNoise3(qb * 4.4 + vec3f(13.7, 5.1, 9.3)) * 0.18;
-        let ragged = nb + (wisp - 0.5) * 0.28;
-        bankMod = mix(1.0, smoothstep(0.51, 0.72, ragged), breakup);
-        topMod += (ragged - 0.50) * 1100.0 * breakup;
+        let p0 = u.counts.yzw + advectedRelPos * u.windScale.w;
+        // Domain-warped coastal drift tongues: alternating billowing fog banks and clear water openings across near, mid, and far bay.
+        let warp = vec2f(
+          valueNoise3(p0 * vec3f(0.65, 0.12, 0.65) + vec3f(3.7, 0.0, 11.3)) - 0.5,
+          valueNoise3(p0 * vec3f(0.65, 0.12, 0.65) + vec3f(19.1, 0.0, 5.9)) - 0.5,
+        ) * 1.15;
+        let rx = (p0.x + warp.x) * 0.76 + (p0.z + warp.y) * 0.65;
+        let rz = -(p0.x + warp.x) * 0.65 + (p0.z + warp.y) * 0.76;
+        let qb = vec3f(rx * 1.65, p0.y * 0.14, rz * 0.55);
+        let nb = valueNoise3(qb) * 0.56
+          + valueNoise3(qb * 2.2 + vec3f(7.1, 3.3, 1.9)) * 0.28
+          + valueNoise3(qb * 4.5 + vec3f(13.7, 5.1, 9.3)) * 0.16;
+        let ragged = nb + (wisp - 0.5) * 0.30;
+        let mask = smoothstep(0.45, 0.76, ragged);
+        bankMod = mix(1.0, mask, breakup);
+        // Uneven billowing crests: thin edges hug the water while dense bank cores swell organically upward.
+        topMod = mix(topMod, 180.0 + pow(mask, 1.15) * 920.0 + (wisp - 0.5) * 280.0, breakup);
       }
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);

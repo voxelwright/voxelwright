@@ -551,14 +551,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let dawnExtra = clamp((whiten - 0.5) * 2.0, 0.0, 1.0);
     if (dawnExtra > 0.0) {
       let y0 = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
-      let cyanSky = vec3f(y0 * 1.28) * vec3f(0.22, 0.94, 1.64);
+      // Pale, luminous cyan upper sky matching C-03 (brighter and paler than noon cobalt).
+      let cyanSky = vec3f(max(y0, 0.03) * 2.15) * vec3f(0.55, 1.02, 1.32);
       lum = mix(lum, cyanSky, 0.90 * dawnExtra * smoothstep(0.10, 0.42, sinLat));
     }
-    let toSunDawn = pow(0.5 + 0.5 * cos(az), 1.6);
-    let bandExp = mix(6.0, mix(4.2, 1.9, toSunDawn), dawnExtra);
+    let toSunDawn = pow(0.5 + 0.5 * cos(az), 1.5);
+    let bandExp = mix(6.0, mix(3.6, 1.65, toSunDawn), dawnExtra);
     let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), bandExp);
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
-    let dawnGlow = mix(vec3f(1.24, 0.96, 0.84), vec3f(1.56, 1.08, 0.56), toSunDawn) * (1.06 + 0.24 * toSunDawn);
+    let dawnGlow = mix(vec3f(1.20, 1.00, 0.86), vec3f(1.48, 1.12, 0.66), toSunDawn) * (1.28 + 0.34 * toSunDawn);
     let bandTarget = vec3f(mean) * mix(vec3f(1.0), dawnGlow, dawnExtra);
     lum = mix(lum, bandTarget, clamp(whiten * band, 0.0, 1.0));
   }
