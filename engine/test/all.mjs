@@ -149,6 +149,7 @@ let checks = [
   ['player-recovery', 'node', ['--test', 'test/player-recovery.mjs'], false, here, { noCore: true }],
   ['police-hud', 'node', ['test/police-hud.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['feedback-phone', 'node', ['test/feedback-phone.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['touch-multitouch', 'node', ['test/touch-multitouch.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['drive-cam', 'node', ['test/drive-cam.mjs'], false],

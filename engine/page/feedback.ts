@@ -51,7 +51,45 @@ const STYLE = /* css */ `
 [data-panel="feedback"] .fb-row button.go { background: #2154e4; color: #fff; }
 [data-panel="feedback"] .fb-row button:disabled { opacity: 0.5; cursor: default; }
 [data-panel="feedback"] .fb-status { margin: 0; font-size: 12.5px; color: #f6b26b; }
+[data-panel="feedback"] .fb-card:focus { outline: none; }
+/* Nothing of the game's own is over the report (#1274: the minimap lay on its title). Opacity, not visibility: a child
+   can say it is visible under a hidden parent. */
+html.feedback-open body > :not(#over, canvas, script, style),
+html.feedback-open #over > :not([data-panel="feedback"]) { opacity: 0 !important; pointer-events: none !important; }
+/* By touch the report is the whole screen, as much of it as can be seen: --fb-top and --fb-height follow the visual
+   viewport, which is what a phone's keyboard leaves (the page's own height does not change under it). */
+@media (pointer: coarse) {
+  [data-panel="feedback"] { inset: auto; left: 0; right: 0; top: var(--fb-top, 0px); height: var(--fb-height, 100dvh); display: block; padding: 0; background: #121822; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  [data-panel="feedback"] .fb-card { width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0; box-shadow: none; background: #121822; display: flex; flex-direction: column; gap: 8px; padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
+  [data-panel="feedback"] .fb-card > * { flex: none; }
+  [data-panel="feedback"] .fb-card > .fb-shot-wrap { flex: 1 1 0; min-height: 0; aspect-ratio: auto; }
+  [data-panel="feedback"] .fb-cats button, [data-panel="feedback"] .fb-row button, [data-panel="feedback"] input.fb-text { min-height: 44px; }
+  /* Less than half a screen (the keyboard is up): the details go. */
+  [data-panel="feedback"].fb-mid .fb-meta { display: none; }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  [data-panel="feedback"] .fb-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto auto auto minmax(0, 1fr) auto; grid-template-areas: "head head" "shot cats" "shot text" "shot status" "shot meta" "shot row"; column-gap: 12px; }
+  [data-panel="feedback"] .fb-head { grid-area: head; }
+  [data-panel="feedback"] .fb-card > .fb-shot-wrap { grid-area: shot; min-height: 0; }
+  [data-panel="feedback"] .fb-cats { grid-area: cats; }
+  [data-panel="feedback"] input.fb-text { grid-area: text; }
+  [data-panel="feedback"] .fb-status { grid-area: status; }
+  [data-panel="feedback"] .fb-meta { grid-area: meta; min-height: 0; overflow: hidden; }
+  [data-panel="feedback"] .fb-row { grid-area: row; }
+}
+/* A strip is all there is (a phone on its side with its keyboard up leaves under 100 px): the line and its two keys. */
+@media (pointer: coarse) {
+  [data-panel="feedback"].fb-short .fb-card { display: flex; flex-direction: row; flex-wrap: wrap; align-content: center; align-items: center; gap: 4px 8px; padding-block: 4px; overflow: hidden; }
+  [data-panel="feedback"].fb-short :is(.fb-head, .fb-shot-wrap, .fb-cats, .fb-meta) { display: none; }
+  [data-panel="feedback"].fb-short .fb-card > input.fb-text { flex: 1 1 0; width: auto; min-width: 0; }
+  [data-panel="feedback"].fb-short .fb-card > .fb-status { flex: 1 0 100%; order: -1; font-size: 11.5px; line-height: 1.2; }
+  [data-panel="feedback"].fb-short .fb-row { flex-wrap: nowrap; }
+}
 `
+
+/** CSS px of visible height under which the report is a strip (the line and its keys), and under which its details go. */
+const SHORT_BELOW = 260
+const MID_BELOW = 520
 
 /**
  * Maps a click inside an `object-fit: contain` image box to normalized `[u, v]` image coordinates (0..1) and
@@ -107,13 +145,18 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     return e
   }
 
+  const touch = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null
+  const POINT_AT = () => `${touch?.matches ? 'Tap' : 'Click'} image to point at a spot`
+  const hintText = () => `${touch?.matches ? '' : `${actions.glyph('feedback', 'keyboard')} · `}canvas + last 30 s captured`
+
   const card = el('div', 'fb-card')
+  card.tabIndex = -1
   card.setAttribute('role', 'dialog')
   card.setAttribute('aria-modal', 'true')
   card.setAttribute('aria-label', 'Report an issue')
 
   const head = el('div', 'fb-head')
-  const hintEl = el('span', 'fb-hint', `${actions.glyph('feedback', 'keyboard')} · canvas + last 30 s captured`)
+  const hintEl = el('span', 'fb-hint', hintText())
   head.append(el('h2', '', 'Report what looks off'), hintEl)
 
   const shotWrap = el('div', 'fb-shot-wrap')
@@ -121,7 +164,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   shotImg.alt = 'Frozen game frame'
   const pinDot = el('span', 'fb-pin')
   pinDot.hidden = true
-  const shotCap = el('span', 'fb-shot-cap', 'Click image to point at a spot')
+  const shotCap = el('span', 'fb-shot-cap', POINT_AT())
   const quickSendBtn = el('button', 'fb-quick-send', 'Send pin')
   quickSendBtn.type = 'button'
   quickSendBtn.hidden = true
@@ -206,6 +249,35 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     textIn.value = ''
   }
 
+  /** Fits the report to what can be seen of the page now: a phone's keyboard takes the bottom of the visual viewport. */
+  const fit = () => {
+    const vv = window.visualViewport
+    const h = vv?.height || innerHeight
+    panel.style.setProperty('--fb-top', `${Math.max(0, vv?.offsetTop ?? 0)}px`)
+    panel.style.setProperty('--fb-height', `${h}px`)
+    panel.classList.toggle('fb-short', h < SHORT_BELOW)
+    panel.classList.toggle('fb-mid', h < MID_BELOW)
+  }
+  const show = () => {
+    panel.hidden = false
+    document.documentElement.classList.add('feedback-open')
+    hintEl.textContent = hintText()
+    window.visualViewport?.addEventListener('resize', fit)
+    window.visualViewport?.addEventListener('scroll', fit)
+    addEventListener('resize', fit)
+    fit()
+  }
+  const unshow = () => {
+    panel.hidden = true
+    document.documentElement.classList.remove('feedback-open')
+    window.visualViewport?.removeEventListener('resize', fit)
+    window.visualViewport?.removeEventListener('scroll', fit)
+    removeEventListener('resize', fit)
+  }
+  // By touch the keyboard comes when the line is tapped, not as the report opens: it would take half the screen before
+  // the picture was seen.
+  const focusIn = () => { if (touch?.matches) card.focus({ preventScroll: true }); else textIn.focus() }
+
   const close = (opts?: { discardDraft?: boolean }) => {
     openToken++
     pendingCapture = null
@@ -217,7 +289,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     if (document.activeElement instanceof HTMLElement && panel.contains(document.activeElement)) {
       document.activeElement.blur()
     }
-    panel.hidden = true
+    unshow()
     leave?.()
     leave = null
     frozen = null
@@ -289,7 +361,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     pin = null
     pinDot.hidden = true
     quickSendBtn.hidden = true
-    shotCap.textContent = 'Click image to point at a spot'
+    shotCap.textContent = POINT_AT()
     if (frozen.screenshot) {
       shotImg.src = frozen.screenshot
       shotImg.hidden = false
@@ -300,7 +372,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }
     leave?.()
     leave = o.input.push({ name: 'feedback', solid: true, text: true })
-    panel.hidden = false
+    show()
     statusLine.hidden = true
     dlBtn.hidden = true
     if (prefill) {
@@ -313,7 +385,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     syncCatButtons()
     updateMeta()
     if (offlineReason) showDownloadFallback(payload, offlineReason)
-    textIn.focus()
+    focusIn()
   }
 
   const open = (prefill = ''): Promise<void> => {
@@ -341,7 +413,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
 
     leave?.()
     leave = o.input.push({ name: 'feedback', solid: true, text: true })
-    panel.hidden = false
+    show()
     statusLine.hidden = true
     dlBtn.hidden = true
     if (prefill) {
@@ -353,7 +425,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }
     syncCatButtons()
     updateMeta()
-    textIn.focus()
+    focusIn()
 
     pendingCapture = Promise.all([
       o.recorder.captureCanvas(960),
@@ -366,7 +438,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
         shotImg.src = shot
         shotImg.hidden = false
         shotWrap.hidden = false
-        if (!pin) shotCap.textContent = 'Click image to point at a spot'
+        if (!pin) shotCap.textContent = POINT_AT()
       } else {
         shotImg.hidden = true
         shotWrap.hidden = true
@@ -460,7 +532,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   let boundFeedbackCode = ''
   let unbindFeedbackKey: (() => void) | null = null
   const syncFeedbackKey = () => {
-    hintEl.textContent = `${actions.glyph('feedback', 'keyboard')} · canvas + last 30 s captured`
+    hintEl.textContent = hintText()
     const next = actions.codeOf('feedback')
     if (next === boundFeedbackCode) return
     unbindFeedbackKey?.()
