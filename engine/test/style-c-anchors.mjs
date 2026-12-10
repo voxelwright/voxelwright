@@ -779,12 +779,18 @@ async function runCli() {
         }), settleFrames)
         vlog(cam.name, `settle done (${settledCount}/${settleFrames} frames), reading state & capturing screenshot...`)
 
-        // Global illumination's pass compiles in the background, so a quick run could take its frame before it was on, and
-        // that frame reads much brighter at night than what a player sees (#1117). Wait for it where the preset draws it.
+        // Global illumination's pass compiles in the background, and a busy GPU can drop it again mid-run, so a frame could be
+        // taken without it; at night that reads much brighter than what a player sees (#1117). Where the preset draws it,
+        // pin the scale again (which restores any shed quality step), wait for it and settle, up to three times.
         if (['high', 'ultra'].includes(prefs)) {
-          const gi = await page.waitForFunction(() => globalThis.engine?.gi?.active === true, null, { timeout: 180_000, polling: 500 }).then(() => true, () => false)
-          if (!gi) console.log(`  warn: ${cam.name}: global illumination not active after 180 s; the frame records giActive: false`)
-          else await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
+          let gi = false
+          for (let tries = 0; tries < 3 && !gi; tries++) {
+            await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)
+            await page.waitForFunction(() => globalThis.engine?.gi?.active === true, null, { timeout: 90_000, polling: 500 }).catch(() => null)
+            await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
+            gi = await page.evaluate(() => globalThis.engine?.gi?.active === true)
+          }
+          if (!gi) console.log(`  warn: ${cam.name}: global illumination not active after 3 tries; the frame records giActive: false`)
         }
 
         // Read actual live render scale / camera / sun map state before capture.
