@@ -20,7 +20,11 @@ const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight
 const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
-const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5
+const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5, PLAIN_RUBBER = 6
+/** Caliper angular span in radians around the wheel hub (upper rear arc on right-side wheels). */
+const CALIPER_A_RAD = 2.34, CALIPER_B_RAD = 3.16
+/** Clockwise rotation in radians (`cA + cB - pi`) mirroring static left-side caliper vertices back to upper rear. */
+const LEFT_CALIPER_SHIFT_RAD = CALIPER_A_RAD + CALIPER_B_RAD - Math.PI
 
 /** The wheels' shader (exported for wgsl-dawn-check and the #948 wiring check). */
 export const WHEELS_WGSL = /* wgsl */ `
@@ -81,7 +85,8 @@ const TAU = 6.2831853;
   @location(11) prevAyPad: vec4f,
   @location(12) prevAzPad: vec4f,
 ) -> Out {
-  let spinAngle = axisYRoll.w * props.x;
+  // Radians: spinning parts roll by axisYRoll.w; static left-side calipers rotate by CALIPER_A_RAD + CALIPER_B_RAD - pi.
+  let spinAngle = axisYRoll.w * props.x + prevAxPad.w * (1.0 - props.x) * ${LEFT_CALIPER_SHIFT_RAD.toFixed(7)};
   let cr = cos(spinAngle);
   let sr = sin(spinAngle);
   let rx = pos.x * cr + pos.y * sr;
@@ -273,7 +278,7 @@ fn evalFs(in: Out) -> vec4f {
   let charred = in.fx.x < -0.5;
   if (charred) {
     let ashSpeck = smoothstep(0.32, 0.74, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
-    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u;
+    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u || kind == ${PLAIN_RUBBER}u;
     let isRotor = kind == ${ROTOR}u;
     if (isRubber) {
       albedo = mix(vec3f(0.018, 0.018, 0.020), vec3f(0.032, 0.031, 0.032), ashSpeck * 0.32);
@@ -450,6 +455,8 @@ export interface Wheels {
   cool(id: number): void
   /** Number of wheel instances drawn on the last draw call. */
   readonly count: number
+  /** Per-LOD visible wheel instance counts (`[lod0, lod1, lod2]`) from the last `prepare()`. */
+  readonly lodCounts: readonly [number, number, number]
   /** Per-vehicle runtime wheel states for checks and debugging. */
   readonly state: ReadonlyMap<number, { steer: number; wheels: readonly WheelDebug[] }>
   warm?(): Promise<void>
@@ -467,41 +474,144 @@ const turned = (q: readonly number[], v: readonly number[]): [number, number, nu
   ]
 }
 
-// ── Procedural 3D Wheel Mesh ────────────────────────────────────────────────
+// ── Procedural 3D Wheel Mesh (3-tier Indexed LODs, CCW Outward Winding) ─────
+
+/** Wheel detail level: 0 close-up (48 segs, full detail), 1 mid (16 segs), 2 far (8 segs). */
+export type WheelLod = 0 | 1 | 2
+
+/** Radial segment counts for each wheel LOD tier (#1180). */
+export const WHEEL_LOD_SEGS: readonly [number, number, number] = [48, 16, 8]
+
+/**
+ * Projected screen-radius thresholds (in render-target pixels) with hysteresis bands (#1180).
+ * - LOD 0 -> 1 below 26 px: 16-seg radial sagitta error = 26 * (1 - cos(pi/16)) = 0.50 px (< 1 px).
+ * - LOD 1 -> 2 below 10 px: 8-seg radial sagitta error = 10 * (1 - cos(pi/8)) = 0.76 px (< 1 px).
+ */
+export const WHEEL_LOD_THRESHOLDS = {
+  lod0OutPx: 26,
+  lod0InPx: 30,
+  lod1OutPx: 10,
+  lod1InPx: 12,
+} as const
+
+/** Indexed wheel geometry contract shared by procedural wheels and future bespoke wheel packs (#1180, #1094). */
+export interface WheelIndexedMesh {
+  readonly vertices: Float32Array<ArrayBuffer>
+  readonly indices: Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>
+  readonly indexFormat: GPUIndexFormat
+  readonly vertexCount: number
+  readonly indexCount: number
+  readonly lod: WheelLod
+}
+
+/**
+ * Selects the wheel LOD tier from projected screen radius (render-target pixels), applying hysteresis when the
+ * wheel's previous LOD is known so instances near a threshold never flicker (#1180).
+ */
+export function selectWheelLod(screenRadiusPx: number, prevLod?: WheelLod): WheelLod {
+  if (prevLod === undefined) {
+    if (screenRadiusPx >= (WHEEL_LOD_THRESHOLDS.lod0OutPx + WHEEL_LOD_THRESHOLDS.lod0InPx) * 0.5) return 0
+    if (screenRadiusPx >= (WHEEL_LOD_THRESHOLDS.lod1OutPx + WHEEL_LOD_THRESHOLDS.lod1InPx) * 0.5) return 1
+    return 2
+  }
+  if (prevLod === 0) {
+    if (screenRadiusPx < WHEEL_LOD_THRESHOLDS.lod1OutPx) return 2
+    if (screenRadiusPx < WHEEL_LOD_THRESHOLDS.lod0OutPx) return 1
+    return 0
+  }
+  if (prevLod === 1) {
+    if (screenRadiusPx >= WHEEL_LOD_THRESHOLDS.lod0InPx) return 0
+    if (screenRadiusPx < WHEEL_LOD_THRESHOLDS.lod1OutPx) return 2
+    return 1
+  }
+  if (screenRadiusPx >= WHEEL_LOD_THRESHOLDS.lod0InPx) return 0
+  if (screenRadiusPx >= WHEEL_LOD_THRESHOLDS.lod1InPx) return 1
+  return 2
+}
 
 type V3 = [number, number, number]
 type Meta = readonly [number, number, number, number]
 /** A point of a profile turned round the axle: radius and axle position on the unit wheel, its colour, and its place along a sidewall. */
 interface Ring { r: number; z: number; col: V3; along?: number }
 
-interface MeshBuilder {
-  /** A triangle with a normal at each corner (in the unit wheel's space: the vertex shader scales them to the world). */
+interface IndexedMeshBuilder {
+  /** Emits one vertex (in the unit wheel's space) and returns its 0-based index. */
+  vert(p: V3, n: V3, col: V3, meta: Meta, kind: number, along?: number): number
+  /** Appends one CCW outward-facing triangle by vertex indices. */
+  triIdx(a: number, b: number, c: number): void
+  /** Appends two CCW outward-facing triangles (a, b, c) and (a, c, d) by vertex indices. */
+  quadIdx(a: number, b: number, c: number, d: number): void
+  /** Appends one unindexed triangle (flat-shaded or standalone face). */
   tri(a: V3, na: V3, b: V3, nb: V3, c: V3, nc: V3, col: readonly [V3, V3, V3], meta: Meta, kind: number, along?: readonly [number, number, number]): void
+  /** Appends one quad sharing its 4 corner vertices across both triangles. */
   quad(a: V3, na: V3, b: V3, nb: V3, c: V3, nc: V3, d: V3, nd: V3, col: readonly [V3, V3, V3, V3], meta: Meta, kind: number, along?: readonly [number, number, number, number]): void
-  build(): Float32Array<ArrayBuffer>
+  /** Appends a flat triangle-soup vertex array (`VERT_FLOATS` per vertex), welding exact matching vertices. */
+  appendSoup(soup: Float32Array): void
+  build(lod: WheelLod): WheelIndexedMesh
 }
 
-function makeMeshBuilder(): MeshBuilder {
+function makeIndexedMeshBuilder(): IndexedMeshBuilder {
   const verts: number[] = []
-  const push = (p: V3, n: V3, col: V3, meta: Meta, kind: number, along: number) => {
+  const idx: number[] = []
+  let vertCount = 0
+  const vert: IndexedMeshBuilder['vert'] = (p, n, col, meta, kind, along = 0) => {
     verts.push(p[0], p[1], p[2], n[0], n[1], n[2], col[0], col[1], col[2], meta[0], meta[1], meta[2], meta[3], kind, along)
+    return vertCount++
   }
-  const tri: MeshBuilder['tri'] = (a, na, b, nb, c, nc, col, meta, kind, along = [0, 0, 0]) => {
-    push(a, na, col[0], meta, kind, along[0])
-    push(b, nb, col[1], meta, kind, along[1])
-    push(c, nc, col[2], meta, kind, along[2])
+  const triIdx: IndexedMeshBuilder['triIdx'] = (a, b, c) => { idx.push(a, b, c) }
+  const quadIdx: IndexedMeshBuilder['quadIdx'] = (a, b, c, d) => { idx.push(a, b, c, a, c, d) }
+  const tri: IndexedMeshBuilder['tri'] = (a, na, b, nb, c, nc, col, meta, kind, along = [0, 0, 0]) => {
+    const i0 = vert(a, na, col[0], meta, kind, along[0])
+    const i1 = vert(b, nb, col[1], meta, kind, along[1])
+    const i2 = vert(c, nc, col[2], meta, kind, along[2])
+    idx.push(i0, i1, i2)
   }
-  const quad: MeshBuilder['quad'] = (a, na, b, nb, c, nc, d, nd, col, meta, kind, along = [0, 0, 0, 0]) => {
-    tri(a, na, b, nb, c, nc, [col[0], col[1], col[2]], meta, kind, [along[0], along[1], along[2]])
-    tri(a, na, c, nc, d, nd, [col[0], col[2], col[3]], meta, kind, [along[0], along[2], along[3]])
+  const quad: IndexedMeshBuilder['quad'] = (a, na, b, nb, c, nc, d, nd, col, meta, kind, along = [0, 0, 0, 0]) => {
+    const i0 = vert(a, na, col[0], meta, kind, along[0])
+    const i1 = vert(b, nb, col[1], meta, kind, along[1])
+    const i2 = vert(c, nc, col[2], meta, kind, along[2])
+    const i3 = vert(d, nd, col[3], meta, kind, along[3])
+    idx.push(i0, i1, i2, i0, i2, i3)
+  }
+  const appendSoup: IndexedMeshBuilder['appendSoup'] = (soup) => {
+    const count = soup.length / VERT_FLOATS
+    const bits = new Uint32Array(soup.buffer, soup.byteOffset, soup.length)
+    const dedup = new Map<string, number>()
+    for (let v = 0; v < count; v++) {
+      const o = v * VERT_FLOATS
+      const key = `${bits[o]}:${bits[o + 1]}:${bits[o + 2]}:${bits[o + 3]}:${bits[o + 4]}:${bits[o + 5]}:${bits[o + 6]}:${bits[o + 7]}:${bits[o + 8]}:${bits[o + 9]}:${bits[o + 10]}:${bits[o + 11]}:${bits[o + 12]}:${bits[o + 13]}:${bits[o + 14]}`
+      let vi = dedup.get(key)
+      if (vi === undefined) {
+        vi = vertCount++
+        dedup.set(key, vi)
+        for (let k = 0; k < VERT_FLOATS; k++) verts.push(soup[o + k])
+      }
+      idx.push(vi)
+    }
   }
   return {
+    vert,
+    triIdx,
+    quadIdx,
     tri,
     quad,
-    build() {
-      const out = new Float32Array(new ArrayBuffer(verts.length * 4))
-      out.set(verts)
-      return out
+    appendSoup,
+    build(lod) {
+      const vertices = new Float32Array(new ArrayBuffer(verts.length * 4))
+      vertices.set(verts)
+      const use32 = vertCount > 65535
+      const indices = use32
+        ? new Uint32Array(new ArrayBuffer(idx.length * 4))
+        : new Uint16Array(new ArrayBuffer(idx.length * 2))
+      indices.set(idx)
+      return {
+        vertices,
+        indices,
+        indexFormat: use32 ? 'uint32' : 'uint16',
+        vertexCount: vertCount,
+        indexCount: idx.length,
+        lod,
+      }
     },
   }
 }
@@ -512,29 +622,69 @@ const sub = (a: readonly number[], b: readonly number[]): V3 => [a[0] - b[0], a[
 const smooth = (e0: number, e1: number, x: number) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
 
 /**
- * Turns a profile round the axle from angle `a0` to `a1` in `segs` steps, smooth all the way round and along the
- * profile. The profile runs so that its normal, the tangent (dr, dz) turned to (dz, -dr), faces out of the solid.
+ * Turns a profile round the axle from angle `a0` to `a1` in `segs` steps, sharing vertices across rings and segments.
+ * The profile runs so that its normal `(dz, -dr)` faces out of the solid, and triangles are wound CCW outward for
+ * hardware back-face culling (`cullMode: 'back'`).
  */
-function lathe(m: MeshBuilder, prof: readonly Ring[], segs: number, meta: Meta, kind: number, a0 = 0, a1 = Math.PI * 2) {
+function lathe(m: IndexedMeshBuilder, prof: readonly Ring[], segs: number, meta: Meta, kind: number, a0 = 0, a1 = Math.PI * 2) {
   const normals = prof.map((_, i) => {
     const a = prof[Math.max(0, i - 1)], b = prof[Math.min(prof.length - 1, i + 1)]
     const dr = b.r - a.r, dz = b.z - a.z, l = Math.hypot(dr, dz) || 1
     return [dz / l, -dr / l] as const
   })
+  const closed = Math.abs(Math.abs(a1 - a0) - Math.PI * 2) < 1e-5
+  const cols = closed ? segs : segs + 1
+  const rows = prof.length
+  const grid = new Int32Array(cols * rows)
+  const poleIdx = new Int32Array(rows).fill(-1)
+  for (let k = 0; k < rows; k++) {
+    const P = prof[k]
+    if (P.r < 1e-6) {
+      const [, nz] = normals[k]
+      poleIdx[k] = m.vert([0, 0, P.z], [0, 0, nz < 0 ? -1 : 1], P.col, meta, kind, P.along ?? 0)
+    }
+  }
+  for (let s = 0; s < cols; s++) {
+    const t = a0 + ((a1 - a0) * s) / segs
+    const c = Math.cos(t), sn = Math.sin(t)
+    for (let k = 0; k < rows; k++) {
+      if (poleIdx[k] >= 0) {
+        grid[s * rows + k] = poleIdx[k]
+        continue
+      }
+      const P = prof[k]
+      const [nr, nz] = normals[k]
+      grid[s * rows + k] = m.vert(
+        [P.r * c, P.r * sn, P.z],
+        [nr * c, nr * sn, nz],
+        P.col,
+        meta,
+        kind,
+        P.along ?? 0,
+      )
+    }
+  }
+  const reverse = a1 < a0
   for (let s = 0; s < segs; s++) {
-    const t0 = a0 + ((a1 - a0) * s) / segs, t1 = a0 + ((a1 - a0) * (s + 1)) / segs
-    const c0 = Math.cos(t0), s0 = Math.sin(t0), c1 = Math.cos(t1), s1 = Math.sin(t1)
-    for (let k = 0; k + 1 < prof.length; k++) {
+    const sNext = closed ? (s + 1) % segs : s + 1
+    for (let k = 0; k + 1 < rows; k++) {
       const A = prof[k], B = prof[k + 1]
       if (Math.hypot(A.r - B.r, A.z - B.z) < 1e-6) continue
-      const [ar, az] = normals[k], [br, bz] = normals[k + 1]
-      m.quad(
-        [A.r * c0, A.r * s0, A.z], [ar * c0, ar * s0, az],
-        [B.r * c0, B.r * s0, B.z], [br * c0, br * s0, bz],
-        [B.r * c1, B.r * s1, B.z], [br * c1, br * s1, bz],
-        [A.r * c1, A.r * s1, A.z], [ar * c1, ar * s1, az],
-        [A.col, B.col, B.col, A.col], meta, kind, [A.along ?? 0, B.along ?? 0, B.along ?? 0, A.along ?? 0],
-      )
+      const a0i = grid[s * rows + k]
+      const b0i = grid[s * rows + k + 1]
+      const b1i = grid[sNext * rows + k + 1]
+      const a1i = grid[sNext * rows + k]
+      if (A.r < 1e-6) {
+        if (reverse) m.triIdx(a0i, b0i, b1i)
+        else m.triIdx(a0i, b1i, b0i)
+      } else if (B.r < 1e-6) {
+        if (reverse) m.triIdx(a0i, b0i, a1i)
+        else m.triIdx(a0i, a1i, b0i)
+      } else if (reverse) {
+        m.quadIdx(a0i, b0i, b1i, a1i)
+      } else {
+        m.quadIdx(a0i, a1i, b1i, b0i)
+      }
     }
   }
 }
@@ -543,10 +693,23 @@ function lathe(m: MeshBuilder, prof: readonly Ring[], segs: number, meta: Meta, 
  * One spoke, shaped rather than boxed: a rounded crown over two flat flanks, swept from the hub (t = 0) to the rim
  * (t = 1) along `at(t)` = [radius, angle], `half(t)` wide either side and `face(t)` out along the axle.
  */
-function spoke(m: MeshBuilder, at: (t: number) => readonly [number, number], half: (t: number) => number, face: (t: number) => number, deep: (t: number) => number, col: V3, meta: Meta, tilt = 0) {
-  const L = 6
+function spoke(
+  m: IndexedMeshBuilder,
+  at: (t: number) => readonly [number, number],
+  half: (t: number) => number,
+  face: (t: number) => number,
+  deep: (t: number) => number,
+  col: V3,
+  meta: Meta,
+  tilt = 0,
+  detail: 'full' | 'mid' = 'full',
+  lengthSteps?: number,
+) {
+  const L = lengthSteps ?? (detail === 'full' ? 6 : 2)
   // Across the spoke: [lateral (in halves), down from the crown (unit z)].
-  const cs = [[-1, 0.03], [-0.62, 0.0045], [0, 0], [0.62, 0.0045], [1, 0.03]] as const
+  const cs: readonly (readonly [number, number])[] = detail === 'full'
+    ? [[-1, 0.03], [-0.62, 0.0045], [0, 0], [0.62, 0.0045], [1, 0.03]]
+    : [[-1, 0.025], [0, 0], [1, 0.025]]
   const grid: V3[][] = []
   const sides: { lat: V3; back: V3[] }[] = []
   for (let i = 0; i <= L; i++) {
@@ -558,25 +721,44 @@ function spoke(m: MeshBuilder, at: (t: number) => readonly [number, number], hal
     const cx = r * Math.cos(a), cy = r * Math.sin(a), w = half(t), z = face(t)
     // A tilted spoke (a turbine's blade) falls away towards its trailing edge, so its two halves catch the light apart.
     grid.push(cs.map(([u, dz]) => [cx + lat[0] * u * w, cy + lat[1] * u * w, z - dz - tilt * (1 - u)] as V3))
-    sides.push({ lat, back: [[cx - lat[0] * w, cy - lat[1] * w, z - deep(t) - 2 * tilt], [cx + lat[0] * w, cy + lat[1] * w, z - deep(t)]] })
+    if (detail === 'full') {
+      sides.push({ lat, back: [[cx - lat[0] * w, cy - lat[1] * w, z - deep(t) - 2 * tilt], [cx + lat[0] * w, cy + lat[1] * w, z - deep(t)]] })
+    }
   }
   // Normals on the crown from the grid's two tangents, turned to face out of the wheel (+z).
-  const nrm = grid.map((row, i) => row.map((_, j) => {
-    const tu = sub(grid[Math.min(L, i + 1)][j], grid[Math.max(0, i - 1)][j])
-    const tv = sub(row[Math.min(row.length - 1, j + 1)], row[Math.max(0, j - 1)])
-    const n = norm(cross(tu, tv))
-    return n[2] < 0 ? [-n[0], -n[1], -n[2]] as V3 : n
-  }))
-  const c4 = [col, col, col, col] as const
+  const crownIds: number[][] = []
+  for (let i = 0; i <= L; i++) {
+    const rowIds: number[] = []
+    const row = grid[i]
+    for (let j = 0; j < cs.length; j++) {
+      const tu = sub(grid[Math.min(L, i + 1)][j], grid[Math.max(0, i - 1)][j])
+      const tv = sub(row[Math.min(row.length - 1, j + 1)], row[Math.max(0, j - 1)])
+      const n0 = norm(cross(tu, tv))
+      const n: V3 = n0[2] < 0 ? [-n0[0], -n0[1], -n0[2]] : n0
+      rowIds.push(m.vert(row[j], n, col, meta, MACHINED))
+    }
+    crownIds.push(rowIds)
+  }
   for (let i = 0; i < L; i++) {
     for (let j = 0; j + 1 < cs.length; j++) {
-      m.quad(grid[i][j], nrm[i][j], grid[i + 1][j], nrm[i + 1][j], grid[i + 1][j + 1], nrm[i + 1][j + 1], grid[i][j + 1], nrm[i][j + 1], c4, meta, MACHINED)
+      m.quadIdx(crownIds[i][j], crownIds[i + 1][j], crownIds[i + 1][j + 1], crownIds[i][j + 1])
     }
-    // Flanks, flat, falling back from the crown's edges.
+  }
+  if (detail === 'full') {
+    // Flanks, flat, falling back from the crown's edges, wound CCW outward on both sides.
     const dark: V3 = [col[0] * 0.7, col[1] * 0.7, col[2] * 0.7]
     for (const [j, b, sign] of [[0, 0, -1], [cs.length - 1, 1, 1]] as const) {
-      const n0: V3 = [sides[i].lat[0] * sign, sides[i].lat[1] * sign, 0], n1: V3 = [sides[i + 1].lat[0] * sign, sides[i + 1].lat[1] * sign, 0]
-      m.quad(grid[i][j], n0, grid[i + 1][j], n1, sides[i + 1].back[b], n1, sides[i].back[b], n0, [col, col, dark, dark], meta, PLAIN)
+      const frontIds: number[] = []
+      const backIds: number[] = []
+      for (let i = 0; i <= L; i++) {
+        const n: V3 = [sides[i].lat[0] * sign, sides[i].lat[1] * sign, 0]
+        frontIds.push(m.vert(grid[i][j], n, col, meta, PLAIN))
+        backIds.push(m.vert(sides[i].back[b], n, dark, meta, PLAIN))
+      }
+      for (let i = 0; i < L; i++) {
+        if (sign > 0) m.quadIdx(frontIds[i], frontIds[i + 1], backIds[i + 1], backIds[i])
+        else m.quadIdx(frontIds[i], backIds[i], backIds[i + 1], frontIds[i + 1])
+      }
     }
   }
 }
@@ -612,11 +794,12 @@ export function axleLook(look: WheelLook | undefined, foot: { steers?: boolean }
 }
 const rearLooks = new WeakMap<WheelLook, WheelLook>()
 
-export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
-  const m = makeMeshBuilder()
+export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): WheelIndexedMesh {
+  const m = makeIndexedMeshBuilder()
   const TAU = Math.PI * 2
   const lin = (c: readonly number[]): V3 => [c[0] ** 2.2, c[1] ** 2.2, c[2] ** 2.2]
   const scale = (c: V3, k: number): V3 => [c[0] * k, c[1] * k, c[2] * k]
+  const mix3 = (a: V3, b: V3, t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 
   // Linear colours: matte rubber a little lighter than the arch liner behind it, the alloy the look's own.
   const RUBBER_TREAD: V3 = [0.010, 0.0105, 0.011]
@@ -651,12 +834,36 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   // How much of the wheel the rim is (0.64 a tall tyre; 0.72 a low one): the bead seat's radius. A car's wheel spec
   // derives it from its tyre size (page/wheel-spec.ts `rimShare`), with its tyre kind's tread, shoulder and lettering.
   const R = look.size ?? 0.64
-  const SEG = 48
+  const SEG = WHEEL_LOD_SEGS[lod]
   const crown = TYRE_CROWN, h = crown - R
   // The crown's `along` tells the shader its tread (0 ribs, 1 blocks, 2 a slick's plain rubber); a sidewall without
   // lettering runs its `along` past 1, beyond the moulded rings and the lettering band.
   const treadAlong = look.tread === 'block' ? 1 : look.tread === 'slick' ? 2 : 0
   const letterOff = look.lettering === false ? 2 : 0
+  const hubcap = look.hubcap === true || look.shape === 'steelie'
+
+  // Far LOD (8 segments): closed rubber tyre shell + blended outer alloy disc + closed inner back cap.
+  // Drops sidewall lettering, tread grooves, lug nuts, caliper, rotor, dust-shield rings, and spokes.
+  if (lod === 2) {
+    lathe(m, [
+      { r: R, z: -0.45, col: RUBBER_SIDE },
+      { r: crown, z: -0.35, col: RUBBER_TREAD },
+      { r: crown, z: 0.35, col: RUBBER_TREAD },
+      { r: R, z: 0.45, col: RUBBER_SIDE },
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
+    const rimAvg = mix3(BARREL, ALLOY, hubcap ? 0.92 : 0.55)
+    lathe(m, [
+      { r: R + LIP_OVER_SEAT, z: 0.455, col: LIP },
+      { r: R * 0.86, z: 0.44, col: rimAvg },
+      { r: 0.14 * R, z: 0.43, col: CAP },
+      { r: 0, z: 0.435, col: CAP },
+    ], SEG, M_ALLOY, PLAIN)
+    lathe(m, [
+      { r: 0, z: -0.45, col: BACK },
+      { r: R, z: -0.45, col: BACK },
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
+    return m.build(lod)
+  }
 
   // 1. Tyre, inner bead to outer bead: inner sidewall, inner shoulder, crown, outer shoulder, outer sidewall.
   // A round shoulder (an all-terrain's) runs further round onto the crown and down the wall than a square one.
@@ -667,85 +874,143 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   })
   const top = crown - sh
   const wall = (f: number) => 0.47 + 0.014 * Math.sin(Math.PI * Math.min(1, f * 1.25)) - 0.045 * smooth(0.7, 1, f)
-  const outerWall: Ring[] = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => ({ r: top - (top - (R + 0.006)) * f, z: wall(f), col: RUBBER_SIDE, along: 1 - f + letterOff }))
-  lathe(m, [
-    { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
-    { r: R + (top - R) * 0.5, z: -0.482, col: RUBBER_SIDE },
-    { r: top, z: -0.47, col: RUBBER_SIDE },
-  ], SEG, M_RUBBER, PLAIN)
-  lathe(m, ellipse(Math.PI / 2, 0, -1, 2), SEG, M_RUBBER, PLAIN)
-  lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: 0, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong }], SEG, M_TREAD, TREAD)
-  lathe(m, ellipse(0, Math.PI / 2, 1, 3), SEG, M_RUBBER, SIDEWALL)
-  lathe(m, outerWall, SEG, M_RUBBER, SIDEWALL)
+  if (lod === 0) {
+    const outerWall: Ring[] = [0, 0.25, 0.5, 0.75, 0.9, 1].map((f) => ({ r: top - (top - (R + 0.006)) * f, z: wall(f), col: RUBBER_SIDE, along: 1 - f + letterOff }))
+    lathe(m, [
+      { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
+      { r: R + (top - R) * 0.5, z: -0.482, col: RUBBER_SIDE },
+      { r: top, z: -0.47, col: RUBBER_SIDE },
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
+    lathe(m, ellipse(Math.PI / 2, 0, -1, 2), SEG, M_RUBBER, PLAIN_RUBBER)
+    lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: 0, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong }], SEG, M_TREAD, TREAD)
+    lathe(m, ellipse(0, Math.PI / 2, 1, 3), SEG, M_RUBBER, SIDEWALL)
+    lathe(m, outerWall, SEG, M_RUBBER, SIDEWALL)
+  } else {
+    // Mid LOD (16 segments): compact rubber profile, drops sidewall lettering shader path while keeping explicit rubber tag.
+    lathe(m, [
+      { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
+      { r: top, z: -0.47, col: RUBBER_SIDE },
+      { r: crown, z: -flat, col: RUBBER_SIDE },
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
+    lathe(m, [
+      { r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong },
+      { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong },
+    ], SEG, M_TREAD, TREAD)
+    lathe(m, [
+      { r: crown, z: flat, col: RUBBER_SIDE },
+      ...ellipse(0, Math.PI / 2, 1, 2).slice(1),
+      { r: top - (top - (R + 0.006)) * 0.5, z: wall(0.5), col: RUBBER_SIDE },
+      { r: R + 0.006, z: wall(1), col: RUBBER_SIDE },
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
+  }
 
   // 2. Rim: the lip over the bead, its machined face, and the barrel going in to a dark back.
-  lathe(m, [
-    { r: R + 0.013, z: 0.428, col: LIP },
-    { r: R + LIP_OVER_SEAT, z: 0.452, col: LIP },
-    { r: R + 0.004, z: 0.47, col: LIP },
-    { r: R - 0.022, z: 0.474, col: LIP },
-    { r: R - 0.042, z: 0.464, col: LIP },
-  ], SEG, M_LIP, MACHINED)
-  lathe(m, [
-    { r: R - 0.042, z: 0.464, col: LIP },
-    { r: R - 0.054, z: 0.44, col: BARREL },
-    { r: R - 0.065, z: -0.3, col: scale(BARREL, 0.3) },
-  ], SEG, M_BARREL, PLAIN)
-  // Inward-facing (-z) dark matte brake dust shield + inner rim flange (prevents flat beige specular disc on exposed wheels).
-  lathe(m, [
-    { r: 0.22 * R, z: -0.3, col: DUST_SHIELD },
-    { r: R - 0.065, z: -0.3, col: DUST_SHIELD },
-    { r: R + 0.006, z: -0.425, col: BACK },
-  ], 24, M_DUST, PLAIN)
+  if (lod === 0) {
+    lathe(m, [
+      { r: R + 0.013, z: 0.428, col: LIP },
+      { r: R + LIP_OVER_SEAT, z: 0.452, col: LIP },
+      { r: R + 0.004, z: 0.47, col: LIP },
+      { r: R - 0.022, z: 0.474, col: LIP },
+      { r: R - 0.042, z: 0.464, col: LIP },
+    ], SEG, M_LIP, MACHINED)
+    lathe(m, [
+      { r: R - 0.042, z: 0.464, col: LIP },
+      { r: R - 0.054, z: 0.44, col: BARREL },
+      { r: R - 0.065, z: -0.3, col: scale(BARREL, 0.3) },
+    ], SEG, M_BARREL, PLAIN)
+    // Inward-facing (-z) dark matte brake dust shield + inner rim flange (overlapped past R+0.006/cos(pi/24) so the
+    // stationary 24-seg shield seals the spinning 48-seg inner bead seam at every angle), plus outward (+z) backing plate
+    // so hardware back-face culling never opens see-through gaps between the rotor and barrel (#1180).
+    lathe(m, [
+      { r: 0.22 * R, z: -0.3, col: DUST_SHIELD },
+      { r: R - 0.065, z: -0.3, col: DUST_SHIELD },
+      { r: R + 0.018, z: -0.425, col: BACK },
+    ], 24, M_DUST, PLAIN)
+    lathe(m, [
+      { r: R - 0.065, z: -0.299, col: DUST_SHIELD },
+      { r: 0, z: -0.299, col: DUST_SHIELD },
+    ], 24, M_DUST, PLAIN)
+  } else {
+    // Mid LOD: compact rim lip + barrel + closed dual-facing back disc (drops multi-ring dust shield).
+    lathe(m, [
+      { r: R + 0.013, z: 0.428, col: LIP },
+      { r: R + LIP_OVER_SEAT, z: 0.462, col: LIP },
+      { r: R - 0.042, z: 0.464, col: LIP },
+    ], SEG, M_LIP, MACHINED)
+    lathe(m, [
+      { r: R - 0.042, z: 0.464, col: BARREL },
+      { r: R - 0.065, z: -0.3, col: scale(BARREL, 0.3) },
+    ], SEG, M_BARREL, PLAIN)
+    lathe(m, [
+      { r: 0, z: -0.38, col: BACK },
+      { r: R + 0.024, z: -0.425, col: BACK },
+    ], SEG, M_DUST, PLAIN)
+    lathe(m, [
+      { r: R - 0.065, z: -0.299, col: DUST_SHIELD },
+      { r: 0, z: -0.299, col: DUST_SHIELD },
+    ], SEG, M_DUST, PLAIN)
+  }
 
   // 3. Brake disc behind the spokes, inner rotor face, central spindle/CV axle stub & hub hat.
   const disc = 0.8 * R
-  lathe(m, [
-    { r: disc, z: -0.02, col: scale(DISC, 0.75), along: 0.25 },
-    { r: disc, z: 0.19, col: DISC, along: 0.25 },
-    { r: 0.73 * R, z: 0.19, col: DISC, along: 1.0 },
-    { r: 0.50 * R, z: 0.19, col: DISC, along: 1.0 },
-    { r: 0.42 * R, z: 0.19, col: DISC, along: 0.2 },
-  ], 40, M_ROTOR, ROTOR)
-  lathe(m, [
-    { r: 0.42 * R, z: -0.02, col: DISC, along: 0.2 },
-    { r: 0.50 * R, z: -0.02, col: DISC, along: 1.0 },
-    { r: 0.73 * R, z: -0.02, col: DISC, along: 1.0 },
-    { r: disc, z: -0.02, col: DISC, along: 0.25 },
-  ], 40, M_ROTOR, ROTOR)
-  lathe(m, [{ r: 0.42 * R, z: 0.19, col: HAT }, { r: 0.38 * R, z: 0.25, col: HAT }, { r: 0.2 * R, z: 0.25, col: HAT }], 24, M_HAT, PLAIN)
-  lathe(m, [
-    { r: 0, z: -0.42, col: HAT },
-    { r: 0.15 * R, z: -0.42, col: HAT },
-    { r: 0.22 * R, z: -0.30, col: HAT },
-  ], 20, M_HAT, PLAIN)
+  if (lod === 0) {
+    lathe(m, [
+      { r: disc, z: -0.02, col: scale(DISC, 0.75), along: 0.25 },
+      { r: disc, z: 0.19, col: DISC, along: 0.25 },
+      { r: 0.73 * R, z: 0.19, col: DISC, along: 1.0 },
+      { r: 0.50 * R, z: 0.19, col: DISC, along: 1.0 },
+      { r: 0.42 * R, z: 0.19, col: DISC, along: 0.2 },
+    ], 40, M_ROTOR, ROTOR)
+    lathe(m, [
+      { r: 0.42 * R, z: -0.02, col: DISC, along: 0.2 },
+      { r: 0.50 * R, z: -0.02, col: DISC, along: 1.0 },
+      { r: 0.73 * R, z: -0.02, col: DISC, along: 1.0 },
+      { r: disc, z: -0.02, col: DISC, along: 0.25 },
+    ], 40, M_ROTOR, ROTOR)
+    lathe(m, [{ r: 0.42 * R, z: 0.19, col: HAT }, { r: 0.38 * R, z: 0.25, col: HAT }, { r: 0.2 * R, z: 0.25, col: HAT }], 24, M_HAT, PLAIN)
+    lathe(m, [
+      { r: 0, z: -0.42, col: HAT },
+      { r: 0.15 * R, z: -0.42, col: HAT },
+      { r: 0.22 * R, z: -0.30, col: HAT },
+    ], 20, M_HAT, PLAIN)
+  } else {
+    // Mid LOD: outer rotor ring keeps brake-disc silhouette and thermal glow while dropping inner face/hat/spindle.
+    lathe(m, [
+      { r: disc, z: 0.19, col: DISC, along: 0.9 },
+      { r: 0.42 * R, z: 0.19, col: DISC, along: 0.9 },
+    ], 12, M_ROTOR, ROTOR)
+  }
 
-  // 4. Sculpted multi-piston brake caliper astride the disc's upper rear edge (chamfered metallic housing, does not spin).
-  const cA = 2.34, cB = 3.16
-  const caliper: Ring[] = [
-    { r: 0.59 * R, z: -0.04, col: scale(CALIPER, 0.34) },
-    { r: 0.59 * R, z: 0.25, col: scale(CALIPER, 0.68) },
-    { r: 0.615 * R, z: 0.305, col: scale(CALIPER, 0.92) },
-    { r: 0.67 * R, z: 0.312, col: scale(CALIPER, 1.12) },
-    { r: 0.72 * R, z: 0.295, col: scale(CALIPER, 0.62) },
-    { r: 0.76 * R, z: 0.312, col: scale(CALIPER, 1.12) },
-    { r: 0.825 * R, z: 0.305, col: scale(CALIPER, 0.88) },
-    { r: 0.855 * R, z: 0.255, col: scale(CALIPER, 0.62) },
-    { r: 0.855 * R, z: -0.04, col: scale(CALIPER, 0.34) },
-  ].reverse()
-  lathe(m, caliper, 14, M_CALIPER, PLAIN, cA, cB)
-  const calEnd = scale(CALIPER, 0.72)
-  for (const [ang, sign] of [[cA, -1], [cB, 1]] as const) {
-    const n: V3 = [-Math.sin(ang) * sign, Math.cos(ang) * sign, 0]
-    const at = (k: Ring): V3 => [k.r * Math.cos(ang), k.r * Math.sin(ang), k.z]
-    for (let k = 1; k + 1 < caliper.length; k++) m.tri(at(caliper[0]), n, at(caliper[k]), n, at(caliper[k + 1]), n, [calEnd, calEnd, calEnd], M_CALIPER, PLAIN)
+  // 4. Sculpted multi-piston brake caliper astride the disc's upper rear edge (LOD 0 only; dropped on mid/far LODs).
+  if (lod === 0) {
+    const cA = CALIPER_A_RAD, cB = CALIPER_B_RAD
+    const caliper: Ring[] = [
+      { r: 0.59 * R, z: -0.04, col: scale(CALIPER, 0.34) },
+      { r: 0.59 * R, z: 0.25, col: scale(CALIPER, 0.68) },
+      { r: 0.615 * R, z: 0.305, col: scale(CALIPER, 0.92) },
+      { r: 0.67 * R, z: 0.312, col: scale(CALIPER, 1.12) },
+      { r: 0.72 * R, z: 0.295, col: scale(CALIPER, 0.62) },
+      { r: 0.76 * R, z: 0.312, col: scale(CALIPER, 1.12) },
+      { r: 0.825 * R, z: 0.305, col: scale(CALIPER, 0.88) },
+      { r: 0.855 * R, z: 0.255, col: scale(CALIPER, 0.62) },
+      { r: 0.855 * R, z: -0.04, col: scale(CALIPER, 0.34) },
+    ].reverse()
+    lathe(m, caliper, 14, M_CALIPER, PLAIN, cA, cB)
+    const calEnd = scale(CALIPER, 0.72)
+    for (const [ang, sign] of [[cA, -1], [cB, 1]] as const) {
+      const n: V3 = [-Math.sin(ang) * sign, Math.cos(ang) * sign, 0]
+      const capIds = caliper.map((k) => m.vert([k.r * Math.cos(ang), k.r * Math.sin(ang), k.z], n, calEnd, M_CALIPER, PLAIN))
+      for (let k = 1; k + 1 < caliper.length; k++) {
+        if (sign < 0) m.triIdx(capIds[0], capIds[k], capIds[k + 1])
+        else m.triIdx(capIds[0], capIds[k + 1], capIds[k])
+      }
+    }
   }
 
   // 5. Spokes, dished out towards the lip, wider at the rim than at the hub; a paired look is a V of two arms.
-  // A baked hero rim centre replaces only these procedural spokes; tyre, lip, barrel, rotor and caliper stay.
-  const rimCentre = look.rimMesh ? decodeRimMesh(look.rimMesh) : undefined
+  // A baked hero rim centre replaces only these procedural spokes on LOD 0; mid LOD falls back to lightweight procedural spokes.
+  const rimCentre = lod === 0 && look.rimMesh ? decodeRimMesh(look.rimMesh) : undefined
   // A steel wheel's spokes are under its hubcap.
-  const hubcap = look.hubcap === true || look.shape === 'steelie'
   const SPOKES = hubcap ? 0 : look.spokes ?? 5
   const r0 = 0.2 * R, r1 = R - 0.03
   // How far the hub sits in from the lip: a deep dish's spokes rise from well inside it.
@@ -755,6 +1020,7 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
   const bend = look.swept ?? 0
   // A mesh's arms part wide enough that a neighbour's nearly meets them.
   const part = look.shape === 'mesh' ? Math.PI / SPOKES * 0.82 : 0.24
+  const spokeDetail = lod === 0 ? 'full' : 'mid'
   for (let s = 0; s < (rimCentre ? 0 : SPOKES); s++) {
     const ang = (s / SPOKES) * TAU
     if (look.paired) {
@@ -768,61 +1034,95 @@ export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> 
           return [Math.hypot(x, y), Math.atan2(y, x)] as const
         }
         const thin = look.shape === 'mesh' ? 0.6 : 1
-        spoke(m, at, (t) => (0.048 + 0.014 * t) * thin, (t) => face(t) - drop, deep, ALLOY, M_ALLOY)
+        spoke(m, at, (t) => (0.048 + 0.014 * t) * thin, (t) => face(t) - drop, deep, ALLOY, M_ALLOY, 0, spokeDetail, lod === 0 ? 6 : 2)
       }
     } else {
       const wide = look.wide ?? Math.min(0.06, 0.3 / SPOKES)
       const half = bend ? (t: number) => wide * (0.4 + 0.6 * t) : (t: number) => wide * (0.72 + 0.28 * t)
-      spoke(m, (t) => [r0 + (r1 - r0) * t, ang + bend * t * t], half, face, deep, ALLOY, M_ALLOY, bend ? 0.03 : 0)
+      spoke(m, (t) => [r0 + (r1 - r0) * t, ang + bend * t * t], half, face, deep, ALLOY, M_ALLOY, bend ? 0.03 : 0, spokeDetail, lod === 0 ? 6 : bend ? 2 : 1)
     }
   }
 
   // A hubcap: a pressed disc over the steel wheel, domed to its middle, with a ring of vents near its edge.
   if (hubcap && !rimCentre) {
-    lathe(m, [
-      { r: R - 0.035, z: 0.40, col: scale(ALLOY, 0.7) },
-      { r: R - 0.06, z: 0.43, col: ALLOY },
-      { r: 0.62 * R, z: 0.436, col: scale(ALLOY, 0.85) },
-      { r: 0.55 * R, z: 0.425, col: scale(ALLOY, 0.6) },
-      { r: 0.45 * R, z: 0.44, col: ALLOY },
-      { r: 0.13 * R, z: 0.452, col: ALLOY },
-    ], SEG, M_ALLOY, MACHINED)
-  }
-
-  // 6. Hub: its face over the spokes' roots, the cap, and five lug nuts between the spokes.
-  // A paired look's hub is small, so the forks of its Vs show. A baked rim centre sculpts its own hub face and
-  // recessed bolts, so only the roundel cap is laid over it.
-  const hub = (look.paired ? 0.25 : 0.31) * R, capR = 0.12 * R
-  if (!rimCentre) lathe(m, [
-    { r: hub, z: 0.392, col: ALLOY },
-    { r: hub - 0.012, z: 0.424, col: ALLOY },
-    { r: capR + 0.008, z: 0.43, col: scale(ALLOY, 0.8) },
-    { r: capR + 0.002, z: 0.432, col: scale(ALLOY, 0.5) },
-  ], 24, M_ALLOY, MACHINED)
-  lathe(m, [
-    { r: capR, z: 0.433, col: LIP, along: capR },
-    { r: capR * 0.94, z: 0.447, col: CAP, along: capR },
-    { r: capR * 0.5, z: 0.454, col: CAP, along: capR },
-    { r: 0, z: 0.456, col: CAP, along: capR },
-  ], 24, M_CAP, CAP_KIND)
-  const lugR = (look.paired ? 0.19 : 0.235) * R, nut = look.paired ? 0.026 : 0.03
-  for (let k = 0; k < (rimCentre || hubcap ? 0 : 5); k++) {
-    const a = (k / 5) * TAU + Math.PI / SPOKES
-    const cx = lugR * Math.cos(a), cy = lugR * Math.sin(a)
-    const corner = (j: number, z: number): V3 => [cx + nut * Math.cos((j / 6) * TAU), cy + nut * Math.sin((j / 6) * TAU), z]
-    const up: V3 = [0, 0, 1]
-    for (let j = 0; j < 6; j++) {
-      const n0: V3 = [Math.cos(((j + 0.5) / 6) * TAU), Math.sin(((j + 0.5) / 6) * TAU), 0]
-      m.quad(corner(j, 0.42), n0, corner(j + 1, 0.42), n0, corner(j + 1, 0.445), n0, corner(j, 0.445), n0, [LUG, LUG, LUG, LUG], M_LIP, PLAIN)
-      m.tri([cx, cy, 0.449], up, corner(j, 0.445), norm([n0[0], n0[1], 2]), corner(j + 1, 0.445), norm([n0[0], n0[1], 2]), [LUG, LUG, LUG], M_LIP, PLAIN)
+    if (lod === 0) {
+      lathe(m, [
+        { r: R - 0.035, z: 0.40, col: scale(ALLOY, 0.7) },
+        { r: R - 0.06, z: 0.43, col: ALLOY },
+        { r: 0.62 * R, z: 0.436, col: scale(ALLOY, 0.85) },
+        { r: 0.55 * R, z: 0.425, col: scale(ALLOY, 0.6) },
+        { r: 0.45 * R, z: 0.44, col: ALLOY },
+        { r: 0.12 * R, z: 0.452, col: ALLOY },
+      ], SEG, M_ALLOY, MACHINED)
+    } else {
+      lathe(m, [
+        { r: R - 0.035, z: 0.40, col: scale(ALLOY, 0.75) },
+        { r: 0.6 * R, z: 0.435, col: ALLOY },
+        { r: 0.12 * R, z: 0.452, col: ALLOY },
+      ], SEG, M_ALLOY, PLAIN)
     }
   }
 
-  const built = m.build()
-  if (!rimCentre) return built
-  const out = new Float32Array(new ArrayBuffer((built.length + rimCentre.length) * 4))
-  out.set(built)
-  out.set(rimCentre, built.length)
+  // 6. Hub: its face over the spokes' roots, the cap, and five lug nuts between the spokes (lug nuts on LOD 0 only).
+  // A paired look's hub is small, so the forks of its Vs show. A baked rim centre sculpts its own hub face and
+  // recessed bolts, so only the roundel cap is laid over it.
+  const hub = (look.paired ? 0.25 : 0.31) * R, capR = 0.12 * R
+  if (lod === 0) {
+    if (!rimCentre) lathe(m, [
+      { r: hub, z: 0.392, col: ALLOY },
+      { r: hub - 0.012, z: 0.424, col: ALLOY },
+      { r: capR + 0.008, z: 0.43, col: scale(ALLOY, 0.8) },
+      { r: capR + 0.002, z: 0.432, col: scale(ALLOY, 0.5) },
+    ], 24, M_ALLOY, MACHINED)
+    lathe(m, [
+      { r: capR, z: 0.433, col: LIP, along: capR },
+      { r: capR * 0.94, z: 0.447, col: CAP, along: capR },
+      { r: capR * 0.5, z: 0.454, col: CAP, along: capR },
+      { r: 0, z: 0.456, col: CAP, along: capR },
+    ], 24, M_CAP, CAP_KIND)
+    const lugR = (look.paired ? 0.19 : 0.235) * R, nut = look.paired ? 0.026 : 0.03
+    for (let k = 0; k < (rimCentre || hubcap ? 0 : 5); k++) {
+      const a = (k / 5) * TAU + Math.PI / SPOKES
+      const cx = lugR * Math.cos(a), cy = lugR * Math.sin(a)
+      const corner = (j: number, z: number): V3 => [cx + nut * Math.cos((j / 6) * TAU), cy + nut * Math.sin((j / 6) * TAU), z]
+      const up: V3 = [0, 0, 1]
+      const topCenter = m.vert([cx, cy, 0.449], up, LUG, M_LIP, PLAIN)
+      const topRing: number[] = []
+      for (let j = 0; j < 6; j++) {
+        const ca = (j / 6) * TAU
+        topRing.push(m.vert(corner(j, 0.445), norm([Math.cos(ca), Math.sin(ca), 2]), LUG, M_LIP, PLAIN))
+      }
+      for (let j = 0; j < 6; j++) {
+        const n0: V3 = [Math.cos(((j + 0.5) / 6) * TAU), Math.sin(((j + 0.5) / 6) * TAU), 0]
+        m.quad(corner(j, 0.42), n0, corner(j + 1, 0.42), n0, corner(j + 1, 0.445), n0, corner(j, 0.445), n0, [LUG, LUG, LUG, LUG], M_LIP, PLAIN)
+        m.triIdx(topCenter, topRing[j], topRing[(j + 1) % 6])
+      }
+    }
+    if (rimCentre) m.appendSoup(rimCentre)
+  } else {
+    lathe(m, [
+      { r: hub, z: 0.41, col: ALLOY },
+      { r: capR, z: 0.442, col: CAP },
+      { r: 0, z: 0.456, col: CAP },
+    ], 12, M_CAP, PLAIN)
+  }
+
+  return m.build(lod)
+}
+
+/**
+ * Expands the LOD 0 indexed wheel mesh into a flat triangle-soup vertex array (`VERT_FLOATS` floats per vertex).
+ * Kept for existing geometry/material inspection gates (`wheel-spec`, `brake-heat`, `hero-modules`, `sf/gates/tyres`).
+ */
+export function buildWheelMesh(look: WheelLook = {}): Float32Array<ArrayBuffer> {
+  const indexed = buildWheelMeshIndexed(look, 0)
+  const { vertices, indices, indexCount } = indexed
+  const out = new Float32Array(new ArrayBuffer(indexCount * VERT_FLOATS * 4))
+  for (let i = 0; i < indexCount; i++) {
+    const src = indices[i] * VERT_FLOATS
+    const dst = i * VERT_FLOATS
+    for (let k = 0; k < VERT_FLOATS; k++) out[dst + k] = vertices[src + k]
+  }
   return out
 }
 
@@ -877,6 +1177,7 @@ interface VehicleState {
     tilt: number
     detached: boolean
     init: boolean
+    lod: WheelLod
     prevWorld: [number, number, number]
     prevAx: [number, number, number]
     prevAy: [number, number, number]
@@ -884,6 +1185,20 @@ interface VehicleState {
     prevInit: boolean
   }[]
   lastSeen: number
+}
+
+interface WheelGpuMesh {
+  readonly vbuf: GPUBuffer
+  readonly ibuf: GPUBuffer
+  readonly indexFormat: GPUIndexFormat
+  readonly indexCount: number
+  readonly vertexCount: number
+  readonly order: number
+  readonly lod: WheelLod
+}
+
+interface WheelLodSet {
+  readonly lods: readonly [WheelGpuMesh, WheelGpuMesh, WheelGpuMesh]
 }
 
 interface ActiveWheel {
@@ -895,7 +1210,10 @@ interface ActiveWheel {
   az: [number, number, number]
   roll: number
   heat: number
-  mesh: { buf: GPUBuffer; count: number; order: number }
+  /** 1 for left-side wheels (where ax is negated to keep det=+1), rotating static calipers back to upper rear (#1180). */
+  leftSide: number
+  lodSet: WheelLodSet
+  chosen: WheelGpuMesh
   state: VehicleState['wheels'][number]
 }
 
@@ -903,8 +1221,8 @@ interface ActiveWheel {
 export interface WheelsWorld { globals: GPUBuffer; sunMap: GPUTextureView }
 
 export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean; world?: () => WheelsWorld }): Promise<Wheels> {
-  // One mesh a look of wheel (the stock one, and each vehicle's own that it asks for), made the first time it is seen.
-  const meshes = new Map<string, { buf: GPUBuffer; count: number; order: number }>()
+  // One 3-tier indexed LOD set per look of wheel (stock + each vehicle's own), built and uploaded on first sight.
+  const meshes = new Map<string, WheelLodSet>()
   // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
   const rimKeys = new WeakMap<object, number>()
   let rimCount = 0
@@ -917,21 +1235,42 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     if (rim === undefined) rimKeys.set(rimMesh, rim = ++rimCount)
     return `${JSON.stringify(rest)}#rim${rim}`
   }
-  const meshOf = (look?: WheelLook) => {
-    const key = keyOf(look)
-    let m = meshes.get(key)
-    if (!m) {
-      const mesh = buildWheelMesh(look)
-      const buf = device.createBuffer({ size: mesh.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(buf, 0, mesh)
-      m = { buf, count: mesh.length / VERT_FLOATS, order: meshes.size }
-      meshes.set(key, m)
+  const uploadLod = (mesh: WheelIndexedMesh, order: number): WheelGpuMesh => {
+    const vbuf = device.createBuffer({ label: `wheels-vbuf-l${mesh.lod}`, size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(vbuf, 0, mesh.vertices)
+    const idxBytes = (mesh.indices.byteLength + 3) & ~3
+    const ibuf = device.createBuffer({ label: `wheels-ibuf-l${mesh.lod}`, size: idxBytes, usage: (GPUBufferUsage.INDEX ?? 0x0010) | GPUBufferUsage.COPY_DST })
+    if (mesh.indices.byteLength === idxBytes) {
+      device.queue.writeBuffer(ibuf, 0, mesh.indices)
+    } else {
+      const padded = new Uint16Array(new ArrayBuffer(idxBytes))
+      padded.set(mesh.indices as Uint16Array)
+      device.queue.writeBuffer(ibuf, 0, padded)
     }
-    return m
+    return { vbuf, ibuf, indexFormat: mesh.indexFormat, indexCount: mesh.indexCount, vertexCount: mesh.vertexCount, order, lod: mesh.lod }
   }
-  if (!options?.defer) meshOf()
-  /** The wheels drawn last, a run of instances for each mesh. */
-  const runs: { mesh: { buf: GPUBuffer; count: number; order: number }; first: number; count: number }[] = []
+  const meshSetOf = (look?: WheelLook): WheelLodSet => {
+    const key = keyOf(look)
+    let set = meshes.get(key)
+    if (!set) {
+      const baseOrder = meshes.size * 3
+      set = {
+        lods: [
+          uploadLod(buildWheelMeshIndexed(look, 0), baseOrder + 0),
+          uploadLod(buildWheelMeshIndexed(look, 1), baseOrder + 1),
+          uploadLod(buildWheelMeshIndexed(look, 2), baseOrder + 2),
+        ],
+      }
+      meshes.set(key, set)
+    }
+    return set
+  }
+  if (!options?.defer) meshSetOf()
+  /** Reusable pool of per-(look, lod) instanced draw runs (zero per-frame heap allocations). */
+  const runs: { mesh: WheelGpuMesh; first: number; count: number }[] = []
+  let runCount = 0
+  const visible: ActiveWheel[] = []
+  const lodCounts: [number, number, number] = [0, 0, 0]
 
   const bindLayout = device.createBindGroupLayout({
     entries: [
@@ -996,7 +1335,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     layout: pipelineLayout,
     vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
     fragment: { module: mod, entryPoint: 'fs', targets: [{ format: targetFormat }] },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
     depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
   })
   let wheelMod: GPUShaderModule | null = null
@@ -1016,7 +1355,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           layout: pipelineLayout,
           vertex: vertexState,
           fragment: { module: mod, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'back' },
           depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
         }),
       ])
@@ -1067,6 +1406,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
   const self: Wheels = {
     get count() { return lastCount },
+    get lodCounts() { return lodCounts },
     get state() { return debugView },
     light(from, isDay, direct = 1) {
       sun = [from[0], from[1], from[2]]
@@ -1079,6 +1419,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       debugView.clear()
       clearVehicleSteer()
       active.length = 0
+      visible.length = 0
+      runCount = 0
+      lodCounts[0] = 0; lodCounts[1] = 0; lodCounts[2] = 0
       lastCount = 0
     },
     cool(id) {
@@ -1105,7 +1448,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             deformRev: -1,
             wheels: v.feet.map(() => ({
               roll: 0, susp: 0, heat: 0, steer: 0, offset: [0, 0, 0] as [number, number, number],
-              camber: 0, toe: 0, tilt: 0, detached: false, init: false,
+              camber: 0, toe: 0, tilt: 0, detached: false, init: false, lod: 0 as WheelLod,
               prevWorld: [0, 0, 0] as [number, number, number],
               prevAx: [1, 0, 0] as [number, number, number],
               prevAy: [0, 1, 0] as [number, number, number],
@@ -1366,10 +1709,12 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const wheelSteer = (foot.steers ? targetSteer : 0) + toe + wreckToe
           ws.steer = wheelSteer
           const cs = Math.cos(wheelSteer), sn = Math.sin(wheelSteer)
+          // Multiplying ax by sideSign keeps det([ax, ay, az]) = +1 on both left and right sides so hardware
+          // back-face culling (frontFace: 'ccw', cullMode: 'back') never turns left-side wheels inside-out (#1180).
           const ax: [number, number, number] = [
-            (bodyFwd[0] * cs + bodyRight[0] * sn) * axScale,
-            (bodyFwd[1] * cs + bodyRight[1] * sn) * axScale,
-            (bodyFwd[2] * cs + bodyRight[2] * sn) * axScale,
+            (bodyFwd[0] * cs + bodyRight[0] * sn) * axScale * sideSign,
+            (bodyFwd[1] * cs + bodyRight[1] * sn) * axScale * sideSign,
+            (bodyFwd[2] * cs + bodyRight[2] * sn) * axScale * sideSign,
           ]
           const srX = bodyRight[0] * cs - bodyFwd[0] * sn
           const srY = bodyRight[1] * cs - bodyFwd[1] * sn
@@ -1388,6 +1733,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             az0[2] * cc + bodyUp[2] * sc,
           ]
           const dropOff = 0
+          const lodSet = meshSetOf(axleLook(v.look, foot))
 
           active.push({
             world: [
@@ -1400,9 +1746,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             ax,
             ay,
             az,
-            roll: ws.roll,
+            roll: sideSign < 0 ? -ws.roll : ws.roll,
             heat: isWrecked ? -1.0 : ws.heat,
-            mesh: meshOf(axleLook(v.look, foot)),
+            leftSide: sideSign < 0 ? 1 : 0,
+            lodSet,
+            chosen: lodSet.lods[0],
             state: ws,
           })
         }
@@ -1421,8 +1769,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     },
     warm,
     prepare(to, view, temporal, advanceHistory = true) {
+      lodCounts[0] = 0; lodCounts[1] = 0; lodCounts[2] = 0
       if (!active.length || !pipeline || !pipelineVel || !wheelMod) {
         lastCount = 0
+        runCount = 0
         if (active.length) void warm()
         return false
       }
@@ -1439,10 +1789,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const ay0 = Math.floor(ey / 64) * 64
       const az0 = Math.floor(ez / 64) * 64
 
-      let n = 0
-      runs.length = 0
-      // Grouped by mesh, so each look of wheel is one draw (in place, and only when more than one look is about).
-      if (meshes.size > 1) active.sort((a, b) => a.mesh.order - b.mesh.order)
+      const projScale = to.size[1] / Math.max(1e-4, 2 * view.tanHalf)
+      visible.length = 0
       for (let i = 0; i < active.length; i++) {
         const w = active[i]
         const dx = w.world[0] - ex, dy = w.world[1] - ey, dz = w.world[2] - ez
@@ -1457,7 +1805,28 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           if (advanceHistory) w.state.prevInit = false
           continue
         }
+        // Match the shader's perspective divide (camera-space depth), keeping LOD 0 when near the near plane (#1180).
+        const screenRadiusPx = (w.radius * projScale) / Math.max(depth, w.radius)
+        const prevLod = w.state.lod
+        const lod = selectWheelLod(screenRadiusPx, advanceHistory ? prevLod : undefined)
+        if (advanceHistory) {
+          if (w.state.prevInit && lod !== prevLod) w.state.prevInit = false
+          w.state.lod = lod
+        }
+        w.chosen = w.lodSet.lods[lod]
+        lodCounts[lod]++
+        visible.push(w)
+      }
 
+      const n = visible.length
+      lastCount = n
+      runCount = 0
+      if (!n) return false
+
+      // Group visible wheels by (look, lod) so each shared LOD mesh issues one instanced drawIndexed call (#1180).
+      if (n > 1) visible.sort((a, b) => a.chosen.order - b.chosen.order)
+      for (let i = 0; i < n; i++) {
+        const w = visible[i]
         const ws = w.state
         const pdx = w.world[0] - ws.prevWorld[0], pdy = w.world[1] - ws.prevWorld[1], pdz = w.world[2] - ws.prevWorld[2]
         const objValid = ws.prevInit && (pdx * pdx + pdy * pdy + pdz * pdz) <= 200 * 200
@@ -1466,7 +1835,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const pay = objValid ? ws.prevAy : w.ay
         const paz = objValid ? ws.prevAz : w.az
 
-        const o = n * INST_FLOATS
+        const o = i * INST_FLOATS
         instData[o + 0] = w.world[0] - ax0
         instData[o + 1] = w.world[1] - ay0
         instData[o + 2] = w.world[2] - az0
@@ -1490,7 +1859,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         instData[o + 20] = pax[0]
         instData[o + 21] = pax[1]
         instData[o + 22] = pax[2]
-        instData[o + 23] = 0
+        instData[o + 23] = w.leftSide
         instData[o + 24] = pay[0]
         instData[o + 25] = pay[1]
         instData[o + 26] = pay[2]
@@ -1499,10 +1868,21 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         instData[o + 29] = paz[1]
         instData[o + 30] = paz[2]
         instData[o + 31] = 0
-        const last = runs[runs.length - 1]
-        if (last && last.mesh === w.mesh) last.count++
-        else runs.push({ mesh: w.mesh, first: n, count: 1 })
-        n++
+        const last = runCount > 0 ? runs[runCount - 1] : undefined
+        if (last && last.mesh === w.chosen) {
+          last.count++
+        } else {
+          let entry = runs[runCount]
+          if (!entry) {
+            entry = { mesh: w.chosen, first: i, count: 1 }
+            runs.push(entry)
+          } else {
+            entry.mesh = w.chosen
+            entry.first = i
+            entry.count = 1
+          }
+          runCount++
+        }
         if (advanceHistory) {
           ws.prevWorld[0] = w.world[0]; ws.prevWorld[1] = w.world[1]; ws.prevWorld[2] = w.world[2]
           ws.prevAx[0] = w.ax[0]; ws.prevAx[1] = w.ax[1]; ws.prevAx[2] = w.ax[2]
@@ -1511,9 +1891,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           ws.prevInit = true
         }
       }
-
-      lastCount = n
-      if (!n) return false
 
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
@@ -1550,9 +1927,11 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       pass.setBindGroup(0, bind)
       pass.setBindGroup(1, worldGroup())
       pass.setVertexBuffer(1, instBuf)
-      for (const r of runs) {
-        pass.setVertexBuffer(0, r.mesh.buf)
-        pass.draw(r.mesh.count, r.count, 0, r.first)
+      for (let i = 0; i < runCount; i++) {
+        const r = runs[i]
+        pass.setVertexBuffer(0, r.mesh.vbuf)
+        pass.setIndexBuffer(r.mesh.ibuf, r.mesh.indexFormat)
+        pass.drawIndexed(r.mesh.indexCount, r.count, 0, 0, r.first)
       }
     },
     draw(encoder, to, view, sharedPass) {
