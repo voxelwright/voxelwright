@@ -240,6 +240,9 @@
   ".agents/skills/streaming-music/SKILL.md": {
     "engine/page/sound/radio-providers.ts": "lines:^export (const|function|interface) (CURATED_PLAYLISTS|ENABLED_STREAMING_PROVIDERS|SPOTIFY_SCOPES|createYouTubeProvider|createSpotifyProvider|createAppleMusicProvider|MusicProvider)"
   },
+  ".agents/skills/surface-screenshots/SKILL.md": {
+    ".agents/skills/surface-screenshots/scripts/capture-pack.mjs": "lines:^async function (runGameFlow|runGarageBay|runLanding|runStudioFlow)|^function buildGallery"
+  },
   ".agents/skills/technology-grounding/SKILL.md": {
     "AGENTS.md": "lines:^- When work enters|^Adding a vendor"
   },
