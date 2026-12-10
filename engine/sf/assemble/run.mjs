@@ -21,16 +21,17 @@
 import { spawnSync } from 'node:child_process'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { assertValidWheelId, isValidWheelId } from '../../page/wheel-pack.ts'
 
 export const HERE = dirname(fileURLToPath(import.meta.url))
 export const LIST = join(HERE, 'nodes.json')
 export const loadList = (path = LIST) => JSON.parse(readFileSync(path, 'utf8'))
 
 const camel = (flag) => flag.replace(/-(\w)/g, (_, c) => c.toUpperCase())
-const DERIVED = ['work', 'gates', 'here']
+const DERIVED = ['work', 'gates', 'here', 'wheelId']
 export const ROUTES = ['uncut', 'twomesh']
 /** The nodes a route runs, in order: a node with no `routes` runs on both. */
 export const routeNodes = (list, route) => (list.nodes ?? []).filter((n) => !n.routes || n.routes.includes(route))
@@ -166,7 +167,8 @@ const OPTIONS = {
   'sheet-mesh-views': { type: 'string', description: 'optional: the views the glassless mesh was made from' },
   'key-views': { type: 'string', description: 'the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node, required on the uncut route' },
   'key-mesh-views': { type: 'string', description: 'with --key-views: the views the body was made from (uncut: --views when not given)' },
-  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png is read; no stage reads it): turns on the lampshape node, the tail-lamp shape row of the gate' },
+  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node and bespoke wheelpack generator' },
+  'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
@@ -201,7 +203,10 @@ function main() {
   const reduce = o.reduce ?? 'fast'
   const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
   if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
-  const vals = { out, work, gates, here: HERE, lengthMm, reduce, route }
+  const rawWheelId = o['wheel-id'] ?? process.env.VW_WHEEL_ID ?? basename(out)
+  const rawSlug = String(rawWheelId).toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 64)
+  const wheelId = o['wheel-id'] ? assertValidWheelId(rawSlug) : (isValidWheelId(rawSlug) && rawSlug !== 'out' ? rawSlug : 'custom_wheel')
+  const vals = { out, work, gates, here: HERE, lengthMm, reduce, route, wheelId }
   for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views', 'key-views', 'key-mesh-views', 'ref-views']) {
     if (!o[k]) continue
     const p = resolve(o[k])

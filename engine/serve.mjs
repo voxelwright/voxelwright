@@ -67,7 +67,7 @@ const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) 
  * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
  */
 const OPEN = ['probe', 'page', 'kit']
-const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.hms': 'application/octet-stream', '.chr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
+const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.bin': 'application/octet-stream', '.hms': 'application/octet-stream', '.chr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20

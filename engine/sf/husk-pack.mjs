@@ -51,6 +51,7 @@ import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
 import { decodeHuskPack, HUSK_MAGIC, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
+import { assertValidWheelId } from '../page/wheel-pack.ts'
 
 export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
 /** Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). */
@@ -234,7 +235,9 @@ function downsamplePng(pngBytes, maxSize, mode) {
 }
 
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
-export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, bodySize = null } = {}) {
+export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+  const rawWheelId = wheelId ?? (typeof manifest?.wheel_id === 'string' && manifest.wheel_id ? manifest.wheel_id : null)
+  const resolvedWheelId = rawWheelId ? assertValidWheelId(rawWheelId) : null
   const spec = HUSK_VARIANTS[variant]
   if (!spec) throw new Error(`unknown husk variant "${variant}" (expected desktop or phone)`)
   const capTex = maxTextureSize ?? spec.maxTextureSize
@@ -310,6 +313,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
     lengthMm: frame.lengthMm, mmPerUnit: frame.mmPerUnit, groundMm: frame.groundMm, turned: frame.sx < 0,
     parts: metas, wheels: huskWheels(manifest, frame),
+    ...(resolvedWheelId ? { wheelId: resolvedWheelId } : {}),
     lamps: lampCentres(lampSums), levels, bindings,
   }
   const container = writeContainer(HUSK_MAGIC, header, sections)
@@ -376,10 +380,10 @@ function lampCentres(sums) {
   return { head: pair(sums.head), tail: pair(sums.tail) }
 }
 
-export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null } = {}) {
+export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize })
+  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize, wheelId })
   const gpu = huskGpuBytes(bytes)
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
@@ -390,11 +394,12 @@ export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'deskt
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2)
-  let variant = 'desktop', bodySize = null, corePath = null
+  let variant = 'desktop', bodySize = null, corePath = null, wheelId = null
   const pos = []
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--phone') variant = 'phone'
     else if (args[i] === '--core' && args[i + 1]) { corePath = args[++i] }
+    else if (args[i] === '--wheel-id' && args[i + 1]) { wheelId = args[++i] }
     else if (args[i] === '--body-size') {
       bodySize = String(args[++i] ?? '').split(/[x,]/).map(Number)
       if (bodySize.length !== 3 || !bodySize.every((n) => Number.isInteger(n) && n > 0)) { console.error('--body-size wants the record\'s size in 10 cm cells, as 47x18x24'); process.exit(2) }
@@ -417,7 +422,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(2)
   }
   const t0 = performance.now()
-  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant, bodySize })
+  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
   const buf = readFileSync(outPath).buffer
   const { header, levels } = decodeHuskPack(buf)
   const gpu = huskGpuBytes(buf)
