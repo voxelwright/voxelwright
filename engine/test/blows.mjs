@@ -2,7 +2,7 @@
 // throws a ball at whoever asks, and says aloud what was struck by what. A person at a page is struck by a thrown
 // ball and thrown by it, the rule hears whom, by what, from whom and how fast; an actor is struck too and only its
 // own rule hears; a rule pushes someone and puts them on the ground; a car driven into someone is a blow by a thing;
-// what is out of range is refused. The rule counts the blows itself: the engine has no word for health.
+// what is out of range is refused. A lethal push recovers the struck page's body and returns movement.
 //
 //   node test/blows.mjs [--out dir]
 import { spawnSync } from 'node:child_process'
@@ -43,6 +43,7 @@ on('said', (world, e) => {
   if (/throw at me/.test(e.text)) world.throw({from: 'pitcher', at: e.by, speed: 250, size: 2, material: 'wood'})
   if (/throw at the post/.test(e.text)) world.throw({from: 'pitcher', at: 'post', speed: 250, size: 2, material: 'wood'})
   if (/push me/.test(e.text)) world.push(e.by, {to: [0, 0.4, 1], speed: 90})
+  if (/fatal hazard/.test(e.text)) world.push(e.by, {to: [0, 0, 1], speed: 350})
   if (/down/.test(e.text)) world.down(e.by, {for: 2.5})
   if (/lob/.test(e.text)) world.throw({from: 'pitcher', to: [1, 0.35, 0], speed: 110, material: 'steel', tag: 'lob'})
   const where = /burn (-?[0-9]+) (-?[0-9]+) (-?[0-9]+)/.exec(e.text)
@@ -138,6 +139,12 @@ try {
   await ada.waitForTimeout(1200)
   const how = JSON.stringify((await (await fetch(`${server.url}/world/rules`)).json()).find((r) => r.id === 'pitcher'))
   check(/speed is 10 to 700/.test(how), 'a throw out of range is refused, and the rule is told why')
+  await ada.evaluate(() => globalThis.engine.say('fatal hazard'))
+  await ada.waitForFunction(() => document.querySelector('#recovery-fade.covered')?.textContent === 'Recovering…', null, { timeout: 8000 })
+  check(await ada.evaluate(() => globalThis.engine.input.movementBlocked), 'a lethal rule push shows neutral recovery and holds movement')
+  await ada.waitForFunction(() => !globalThis.engine.input.movementBlocked &&
+    globalThis.engine.me.feet && document.querySelector('#notices')?.textContent.includes('Moved to clear ground.'), null, { timeout: 8000 })
+  check(await ada.evaluate(() => !document.querySelector('#recovery-fade.covered')), 'the real shared page restores the player on foot and releases movement')
 } catch (e) {
   failures.push(String(e.stack ?? e))
 }

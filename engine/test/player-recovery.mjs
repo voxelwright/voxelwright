@@ -3,7 +3,8 @@ import { deepEqual, equal, ok } from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../page/player-health.ts'
-import { PoliceSystem, OUTCOME_HOLD_SECONDS } from '../page/police.ts'
+import { OUTCOME_HOLD_SECONDS } from '../page/police.ts'
+import { emptyFrame } from '../page/feature-registry.ts'
 import { derivePoliceHud } from '../page/police-ui.ts'
 import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
 
@@ -11,6 +12,7 @@ import { SF_POLICE_STATIONS } from '../page/sf-police-stations.ts'
 globalThis.location = new URL('http://localhost/?bay=1_1')
 const { ON, place } = await import('../page/bay.ts')
 const { createRecovery } = await import('../page/main/recovery.ts')
+const { policeFeature } = await import('../page/features/police.ts')
 const { findLanding, hospitalNear, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
 delete globalThis.location
 
@@ -134,7 +136,7 @@ for (const hit of [
   const deaths = []
   const health = new PlayerHealth((death) => { deaths.push(death); controller.onDeath(death) },
     () => controller.busy || controller.facilityPending)
-  const police = new PoliceSystem({ groundAt: flat.ground }, health)
+  const police = policeFeature
   const from = { x: hospitalX + 500, z: hospitalZ }
   const pose = { x: from.x / 10, y: 3, z: from.z / 10, yaw: 0, pitch: 0 }
   const player = { ...from, y: 11, yaw: 0, speed: 0, driving: false, vehicleKey: null, indoors: false }
@@ -173,8 +175,14 @@ for (const hit of [
     onFacilityRecovered() { health.restore(); releaseControl() },
     onPoliceDeath: (at) => police.onPlayerDeath(at),
   })
+  const frame = emptyFrame()
+  police.init({
+    body: health, street: () => null, groundAt: flat.ground, hasLos: () => false,
+    player: () => player, suspended: () => false, civiliansNear: () => 0,
+    recovering: () => controller.busy || controller.facilityPending,
+  })
   try {
-    police.setWantedLevel(3)
+    police.setWanted(3)
     while (health.health > 0) ok(health.damage(hit, from))
     deepEqual(deaths, [{ cause: hit.kind, from }])
     equal(health.health, 0)
@@ -185,8 +193,8 @@ for (const hit of [
     if (policeDeath) {
       controller.frame(0.02)
       equal(locked, false)
-      for (let t = 0; t <= OUTCOME_HOLD_SECONDS; t += 0.1) police.step(0.1, player)
     }
+    for (let t = 0; t <= OUTCOME_HOLD_SECONDS; t += 0.1) police.onTick(0.1, frame)
     controller.frame(0.02)
     equal(locked, true)
     equal(elements.get('recovery-fade').children[0].textContent, policeDeath ? '' : 'Recovering…')
@@ -206,6 +214,7 @@ for (const hit of [
     equal(derivePoliceHud(police.snapshot()).showStars, !policeDeath)
     deepEqual(notices, ['Recovered at Near Hospital.'])
   } finally {
+    police.destroy()
     controller.reset()
     delete globalThis.document
   }

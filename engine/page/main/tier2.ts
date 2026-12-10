@@ -441,6 +441,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   const { lookFaces, smoothing, facePool, askSmoother, prebakeLook, smoothen } = smoother
 
+  // Living subscribes to shared records as it starts. Realms feeds the same registry once it starts.
+  const made = things()
+
   // 5. Living entities, stunts, shade ellipses, car wheel telemetry.
   livingWiring = createLivingWiring({
     query, core, mover, far, controls, over, pose, march,
@@ -451,7 +454,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setDriveLens: (fovAdd, rollAdd, energy, driftBlur) => camera.setDriveLens(fovAdd, rollAdd, energy, driftBlur),
     setPlayerSiren: (info) => { playerSiren = info }, openRadioPicker: (tab) => pipelines.openRadioPicker(tab),
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
-    getMade: () => realmsMaking.made, getStreetLife: () => streetKept?.streetLife ?? null,
+    getMade: () => made, getStreetLife: () => streetKept?.streetLife ?? null,
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
     living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
@@ -536,9 +539,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setBodies: (b) => { slots.bodies = b }, setBurning: (b) => { moverBridge.burning = b },
     setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { slots.flames = f },
     setAdopted: (a) => { moverBridge.adopted = a },
-    later, asker, things, making, gather, kept, realms,
+    later, asker, made, making, gather, kept, realms,
   })
-  const { gaze, makesHere, makingSeam, wishes, made, wish, gathering, ghost, began, realm, beginRealm, connecting, ignite } = realmsMaking
+  const { gaze, makesHere, makingSeam, wishes, wish, gathering, ghost, began, realm, beginRealm, connecting, ignite } = realmsMaking
 
   let portalToggle: (() => void) | null = null
 

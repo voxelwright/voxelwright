@@ -34,7 +34,7 @@ import type { Pose, Realms, realms as realmsFn } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
 import type { Rewind } from '../rewind.ts'
-import type { Things, things as thingsFn } from '../things.ts'
+import type { Things } from '../things.ts'
 import type { Tracks } from '../tracks.ts'
 import type { Wheel } from '../wheel.ts'
 import type { Wheels } from '../wheels.ts'
@@ -127,7 +127,7 @@ export interface RealmsMakingDeps {
   readonly setAdopted: (adopted: boolean) => void
   readonly later: typeof laterFn
   readonly asker: typeof askerFn
-  readonly things: typeof thingsFn
+  readonly made: Things
   readonly making: typeof makingFn
   readonly gather: typeof gatherFn
   readonly kept: typeof keptFn
@@ -139,7 +139,6 @@ export interface RealmsMakingController {
   readonly makesHere: boolean
   readonly makingSeam: { model: Model | null }
   readonly wishes: Asker
-  readonly made: Things
   readonly wish: Making
   readonly gathering: Gather
   readonly ghost: Kept
@@ -161,7 +160,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     getResetInProgress, getMoverAge, getTelemetry, getShadow, getLying, clearLying,
     clearPutting, getCleave, getRewind, getRubble, getGrass, setGrassNeedsRefresh,
     setLastBlast, getHeard, setHeard, incrementWaiting, setWaiting, setBodies, setBurning,
-    setRunning, setFlames, setAdopted, later, asker, things, making, gather, kept, realms,
+    setRunning, setFlames, setAdopted, later, asker, made, making, gather, kept, realms,
   } = deps
 
   // What a rule says this person's body can do, and how fast the world goes (rules/bodies.mjs): the world's clock is
@@ -193,8 +192,6 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
       // As the page lays its own: finer cells only where every box of the world they reach takes them (`taken`).
       lay: (edit, at) => { if (getResetInProgress()) return false; getTelemetry()?.noteUnreplayableEdit('lay'); if (edit.words[0] < 3) { make(edit, at); return true } put(); if (!taken(edit)) return false; incrementWaiting(); mover.postMessage({ edit: edit.words, after: getHeard(), release: at } satisfies Ask); return true },
     }))) : asker(gaze, () => others?.name ?? 'someone')
-  /** The things made in this world, as the world tells of them (things.ts). Without a shared world there are none. */
-  const made = things()
   /** What becomes of a wish: asked, and shown at its place as it goes (making.ts). */
   /** How one steps into a realm that was just made: a portal to it, once there is one (set below); until then the page is opened there. */
   let enterRealm = (id: string) => { const to = new URLSearchParams(location.search); to.set('realm', id); to.delete('shared'); location.assign(`${location.pathname}?${to}`) }
@@ -304,7 +301,6 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     makesHere,
     makingSeam,
     wishes,
-    made,
     wish,
     gathering,
     ghost,
