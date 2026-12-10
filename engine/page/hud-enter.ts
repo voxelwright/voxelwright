@@ -87,7 +87,8 @@ function press() {
 }
 
 function show() {
-  if (typeof document === 'undefined' || !document.body) return
+  // The offer is kept either way; it is drawn only in a browser (Node checks run living.ts over a stand-in document).
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined' || typeof matchMedia === 'undefined' || !document.body) return
   if (!watching) {
     watching = true
     const style = document.createElement('style')
