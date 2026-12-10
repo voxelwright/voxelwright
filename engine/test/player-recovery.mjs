@@ -52,6 +52,9 @@ test('a one-cell wall, and a corridor narrower than the body, do not count as op
   // Walls at |x| >= 3 from 1.5 m ahead leave a 5-cell gap, which the 8-cell footprint cannot pass.
   const gap = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : Math.abs(x) >= 3 && z <= -15 ? 7 : 0 }
   ok(clearAhead(gap, land, 0, ON_FOOT_LANDING, false) < CLEAR_AHEAD)
+  // A post two cells off the middle, inside the route but outside the landing footprint's edge rays.
+  const post = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : x === 2 && z === -22 && y >= 12 && y <= 30 ? 7 : 0 }
+  equal(clearAhead(post, land, 0, ON_FOOT_LANDING, false), 21)
   // A corridor as wide as the body stays open.
   const wide = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : Math.abs(x) >= 6 && z <= -15 ? 7 : 0 }
   equal(clearAhead(wide, land, 0, ON_FOOT_LANDING, false), CLEAR_AHEAD)

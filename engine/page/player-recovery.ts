@@ -131,19 +131,24 @@ const HEADINGS = 16
 const SCORE_REACH = 4
 /** One cell, so a wall or a drop a single cell thick cannot fall between two samples. */
 const RAY_STEP = 1
+/** Rays across the body are this far apart, in cells. An obstacle under 20 cm wide can pass between two. */
+const LATERAL_STEP = 2
 
 /**
  * How far, in cells and up to `limit`, a body at `land` can go along `yaw` before something stops it: a wall,
  * a step taller than `rise`, water, a drop, or ground that has not loaded. Yaw follows the camera: 0 faces -z.
- * Three rays, the middle one and one at each edge of the body (a car's half-width is under 1.2 m whatever its footprint radius), so a gap narrower than the body does not count as open.
+ * Rays every two cells across the body, out to its edge (a car's half-width is under 1.2 m whatever its footprint radius), so a gap narrower than the body does not count as open.
  */
 export function clearAhead(g: RecoveryGround, land: Landing, yaw: number, body: Footprint, bay: boolean, limit = CLEAR_AHEAD): number {
   const dx = Math.sin(yaw), dz = -Math.cos(yaw)
   const side = Math.min(body.radius, 12)
+  // A ray every two cells across the body, so a post between the middle and the edge is seen too.
+  const laterals = [0]
+  for (let l = LATERAL_STEP; l < side + LATERAL_STEP; l += LATERAL_STEP) laterals.push(-Math.min(l, side), Math.min(l, side))
   // Every cell of the body's height above what it may step over, up to a person's head, so a slab between two probes cannot slip through.
   const top = Math.min(body.height, 20) - 1
   let nearest = limit
-  for (const lateral of [0, -side, side]) {
+  for (const lateral of laterals) {
     let previous = land.y
     for (let d = RAY_STEP; d <= nearest; d += RAY_STEP) {
       const x = Math.round(land.x + dx * d - dz * lateral), z = Math.round(land.z + dz * d + dx * lateral)
