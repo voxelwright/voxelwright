@@ -244,9 +244,9 @@ test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules an
   assert.equal(computeHeroSubMeshVisible(bay, { ...lod, cameraDistCells: 1 }), false, 'distance never opens the bay')
   assert.equal(computeHeroSubMeshVisible(bay, { ...lod, hoodOpen: true }), true)
   assert.equal(computeHeroSubMeshVisible(bay, { ...lod, slicedOrWreck: true }), true)
-  assert.equal(computeHeroSubMeshVisible(cabin, lod), false)
-  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: 90 }), true)
-  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: 91 }), false)
+  assert.equal(computeHeroSubMeshVisible(cabin, lod), true, 'a cabin shows through see-through glass (#1214)')
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: HERO_LOD1_DIST }), true)
+  assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, cameraDistCells: HERO_LOD1_DIST + 1 }), false)
   assert.equal(computeHeroSubMeshVisible({ ...cabin, maxDistCells: 120 }, { ...lod, cameraDistCells: 110 }), true)
   assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, insideCabin: true }), true)
   assert.equal(computeHeroSubMeshVisible(cabin, { ...lod, doorsOpen: true }), true)
@@ -267,19 +267,20 @@ test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules an
     hero: { skin: skin('body'), subs, original: {}, front: 0, planes, tint: [1, 0, 0, 1], partMask: HERO_ALL_PARTS },
   }
   const at = (eye, more = {}) => heroSubMeshInstances(piece, [0, 0, 0], { eye, ...more })
-  assert.deepEqual(at([100, 10, 300]).map((i) => i.skin.id), [], 'far away, closed: nothing')
+  assert.deepEqual(at([100, 10, 400]).map((i) => i.skin.id), [], 'far away, closed: nothing')
   const near = at([100, 10, 120])
   assert.deepEqual(near.map((i) => i.skin.id), ['dash'])
+  assert.equal(near[0].cabin, true, 'a cabin sub is marked, so the frame drops it behind opaque glass (#1214)')
   assert.equal(near[0].planes, planes)
   assert.equal(near[0].partMask, HERO_ALL_PARTS)
   assert.deepEqual(near[0].paintTint, [1, 0, 0, 1])
   assert.equal(near[0].worldMat[12], 100)
   planes.push([1, 0, 0, -3])
-  assert.deepEqual(at([100, 10, 300]).map((i) => i.skin.id), ['engine'], 'a cleave opens the bay')
-  assert.deepEqual(at([100, 10, 300])[0].planes, [[1, 0, 0, -3]], 'cleave planes follow the parent')
+  assert.deepEqual(at([100, 10, 400]).map((i) => i.skin.id), ['dash', 'engine'], 'a cleave opens the bay and the cabin')
+  assert.deepEqual(at([100, 10, 400])[0].planes, [[1, 0, 0, -3]], 'cleave planes follow the parent')
   planes.length = 0
   piece.hero.partMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.HOOD)) >>> 0
-  const open = at([100, 10, 300])
+  const open = at([100, 10, 400])
   assert.deepEqual(open.map((i) => i.skin.id), ['engine'], 'a detached hood opens the bay')
   assert.equal(open[0].worldMat[12], 100 + 5 * 0.25, 'parentWorld · transform')
   piece.hero.ejected = true
@@ -1529,4 +1530,119 @@ test('lamp spill allowances need a reason and apply to their own view only (#584
   assert.equal(lampSpillLimit(trace, 'front'), LAMP_SPILL_MAX)
   assert.equal(lampSpillLimit({}, 'top'), LAMP_SPILL_MAX)
   assert.throws(() => lampSpillLimit({ lampSpill: { top: { max: 560 } } }, 'top'), /needs a max and a why/)
+})
+
+test('a hero without a cockpit pack gets a fitted cabin, and the through-glass gate fails an empty one (#1214)', async () => {
+  const { buildHeroInterior } = await import('../sf/hero-interior.mjs')
+  const { cabinFill, cabinFillHolds, placed } = await import('../sf/gates/cabin-fill.mjs')
+  const { decodeHms } = await import('../sf/gates/hms-read.mjs')
+  const { GLASS, PLASTER } = await import('../sf/cabin-kinds.mjs')
+  // A box car in fine cells (2.5 cm): a lower body 4.2 m long to 0.9 m up, a glasshouse over its middle to 1.3 m with
+  // a windscreen, side windows and a rear window, one cell of skin all round.
+  const [W, H, D] = [176, 56, 76], kinds = new Uint16Array(W * H * D)
+  const lower = (x, y, z) => x >= 4 && x < 172 && y >= 8 && y < 36 && z >= 4 && z < 72
+  const upper = (x, y, z) => x >= 50 && x < 131 && y >= 8 && y < 53 && z >= 4 && z < 72
+  const solid = (x, y, z) => lower(x, y, z) || upper(x, y, z)
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+    if (!solid(x, y, z)) continue
+    const edge = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([a, b, c]) => !solid(x + a, y + b, z + c))
+    if (!edge) continue
+    const pane = y >= 37 && y < 51 && ((x >= 54 && x < 127 && (z === 4 || z === 71)) || ((x === 50 || x === 130) && z > 7 && z < 68))
+    kinds[x + W * (z + D * y)] = pane ? GLASS : PLASTER | (14 << 8)
+  }
+  // The exterior as the gate reads a bake: each skin cell's open faces as two triangles, panes as glass (layer 1).
+  const positions = [], indices = [], triLayer = []
+  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) {
+    const k = kinds[x + W * (z + D * y)]
+    if (!k) continue
+    for (const [a, b, c] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const nx = x + a, ny = y + b, nz = z + c
+      if (nx >= 0 && ny >= 0 && nz >= 0 && nx < W && ny < H && nz < D && kinds[nx + W * (nz + D * ny)]) continue
+      const ax = [a, b, c].findIndex((v) => v !== 0), [u, v] = [0, 1, 2].filter((i) => i !== ax), o = [x, y, z]
+      if ([a, b, c][ax] > 0) o[ax] += 1
+      const corner = (du, dv) => { const p = [...o]; p[u] += du; p[v] += dv; return p }
+      const base = positions.length / 3
+      positions.push(...corner(0, 0), ...corner(1, 0), ...corner(1, 1), ...corner(0, 1))
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      triLayer.push(...((k & 15) === GLASS ? [1, 1] : [0, 0]))
+    }
+  }
+  const exterior = { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), triLayer: Uint8Array.from(triLayer), triangles: triLayer.length }
+
+  // Eye 1.15 m up, 2.6 m along on the low side; the seats under it and beside it, and one behind, as records keep them.
+  const eye = [26, 11.5, 7.5], seats = [[26, 7.5, 7.5], [26, 7.5, 11.5], [19.5, 7.5, 9.5]]
+  const empty = cabinFill(exterior, [], { eye, seats })
+  assert.equal(cabinFillHolds(empty).ok, false, `an empty shell fails: ${JSON.stringify(empty)}`)
+  assert.equal(empty.share, 0)
+
+  const built = buildHeroInterior('saloon', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
+  assert.ok(built && built.sub.slot === 'cockpit' && built.sub.visibility === 'cabin', 'a cockpit sub drawn with the cabin')
+  assert.equal(built.stats.layout, 'bench')
+  assert.ok(built.stats.triangles > 1000 && built.stats.triangles < 6000, `triangles ${built.stats.triangles}`)
+  const cabin = decodeHms(built.sub.bytes)
+  assert.ok(cabin.part.every((p) => p === HERO_PART_ID.COCKPIT), 'every vertex is the cockpit part')
+  assert.ok(cabin.flags.every((f) => f === (HERO_FLAG_DOUBLE_SIDED | HERO_FLAG_ALBEDO_ATLAS)), 'double-sided, coloured from its atlas')
+  // Nothing pokes out: every cabin vertex lies in the box's cabin air, inside the skin.
+  for (let v = 0; v < cabin.positions.length / 3; v++) {
+    const [x, y, z] = [0, 1, 2].map((a) => cabin.positions[v * 3 + a])
+    assert.ok(x > 5 && x < 171 && y > 9 && y < 52 && z > 5 && z < 71, `vertex ${v} at ${x},${y},${z} is outside the cabin`)
+    assert.ok(!(y > 36.5 && (x < 51 || x > 130)), `vertex ${v} at ${x},${y},${z} is over the hood or the boot`)
+  }
+  const full = cabinFill(exterior, [cabin], { eye, seats })
+  assert.equal(cabinFillHolds(full).ok, true, `a fitted cabin passes: ${JSON.stringify(full)}`)
+  // The same cabin with its seats taken out (atlas cells 0-2: seat, bolster, base) lines the shell but fails the seats.
+  const keep = []
+  for (let t = 0; t < cabin.triangles; t++) {
+    const a = cabin.indices[t * 3], slot = Math.floor(cabin.uvs[a * 2 + 1] * 8) * 8 + Math.floor(cabin.uvs[a * 2] * 8)
+    if (slot > 2) keep.push(cabin.indices[t * 3], cabin.indices[t * 3 + 1], cabin.indices[t * 3 + 2])
+  }
+  const seatless = cabinFill(exterior, [{ ...cabin, indices: Uint16Array.from(keep), triangles: keep.length / 3 }], { eye, seats })
+  assert.ok(seatless.share >= 0.8, `without seats the shell still reads lined: ${JSON.stringify(seatless)}`)
+  assert.equal(cabinFillHolds(seatless).ok, false, `but no seats fail: ${JSON.stringify(seatless)}`)
+  // Every seat is judged on its own: the front seats kept and the rear bench's seat taken out (seat cells behind
+  // 23 body cells) fails, though the lines at all three seats together still meet a seat over half the time.
+  assert.ok(full.seatsEach.length === 3 && full.seatsEach.every((e) => e.share >= 0.5), `every seat is met: ${JSON.stringify(full.seatsEach)}`)
+  const frontOnly = []
+  for (let t = 0; t < cabin.triangles; t++) {
+    const a = cabin.indices[t * 3], slot = Math.floor(cabin.uvs[a * 2 + 1] * 8) * 8 + Math.floor(cabin.uvs[a * 2] * 8)
+    if (slot > 2 || cabin.positions[a * 3] > 23 * 4) frontOnly.push(cabin.indices[t * 3], cabin.indices[t * 3 + 1], cabin.indices[t * 3 + 2])
+  }
+  const rearless = cabinFill(exterior, [{ ...cabin, indices: Uint16Array.from(frontOnly), triangles: frontOnly.length / 3 }], { eye, seats })
+  const pooled = rearless.seatsEach.reduce((n, e) => n + e.seen, 0) / rearless.seatLines
+  assert.ok(pooled >= 0.5 && rearless.seats < 0.5, `the rear seat fails alone (pooled ${pooled}): ${JSON.stringify(rearless.seatsEach)}`)
+  assert.equal(cabinFillHolds(rearless).ok, false)
+  // The measure is the glass's area, not its triangles: every pane triangle split in four reads the same.
+  const pos = [...exterior.positions], idx = [], lay = []
+  for (let t = 0; t < exterior.triangles; t++) {
+    const [a, b, c] = [0, 1, 2].map((k) => exterior.indices[t * 3 + k])
+    if (exterior.triLayer[t] !== 1) { idx.push(a, b, c); lay.push(exterior.triLayer[t]); continue }
+    const mid = (u, v) => { pos.push(...[0, 1, 2].map((k) => (pos[u * 3 + k] + pos[v * 3 + k]) / 2)); return pos.length / 3 - 1 }
+    const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a)
+    idx.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca); lay.push(1, 1, 1, 1)
+  }
+  const finer = cabinFill({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx), triLayer: Uint8Array.from(lay), triangles: lay.length }, [cabin], { eye, seats })
+  assert.ok(Math.abs(finer.share - full.share) < 0.01 && Math.abs(finer.worst - full.worst) < 0.02 && Math.abs(finer.area - full.area) < 0.02 * full.area,
+    `finer glass, same measure: ${finer.share}/${finer.worst}/${finer.area} against ${full.share}/${full.worst}/${full.area}`)
+  // A cockpit the page draws 10 m away (its sub-mesh transform) is measured there: the car reads empty.
+  const away = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 400, 0, 0, 1]
+  assert.equal(cabinFillHolds(cabinFill(exterior, [placed(cabin, away)], { eye, seats })).ok, false, 'a cockpit moved out of the car fails')
+  assert.equal(placed(cabin, undefined), cabin, 'no transform, the mesh as baked')
+  const halved = placed(cabin, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2])
+  assert.equal(halved.positions[0], cabin.positions[0] / 2, 'the homogeneous w divides')
+  assert.throws(() => placed(cabin, [-1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1]), /w = -1/, 'a vertex at w <= 0 has no place')
+  const t0 = performance.now()
+  cabinFill(exterior, [placed(cabin, [100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1])], { eye, seats })
+  const took = performance.now() - t0
+  assert.ok(took < 5000, 'a cockpit scaled 100x is skipped where it leaves the grid')
+  // One huge triangle crossing the grid is clipped to it: it marks the cells it crosses there, and only those.
+  const { rasterize } = await import('../sf/gates/cabin-fill.mjs')
+  const small = { W: 40, H: 40, D: 40, lo: [0, 0, 0], cells: new Uint8Array(40 ** 3) }
+  const t1 = performance.now()
+  rasterize(small, { positions: Float32Array.from([-4000, 20.5, -4000, 4000, 20.5, -4000, 0, 20.5, 8000]), indices: [0, 1, 2], triangles: 1 }, () => 1)
+  assert.ok(performance.now() - t1 < 1000, 'a huge crossing triangle samples only its part in the grid')
+  assert.equal(small.cells.reduce((n, v) => n + v, 0), 40 * 40, 'it fills the one layer it crosses, whole')
+  const fallback = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
+  assert.ok(fallback && fallback.sub.slot === 'cockpit', 'unknown id falls back to the saloon cabin look')
+  const none = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats, look: null })
+  assert.equal(none === null, true, 'no cabin look, no cabin')
 })
