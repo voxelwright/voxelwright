@@ -35,6 +35,7 @@ import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from './
 import type { View } from './march.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Person } from './people.ts'
+import type { Me } from './person.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { isWornLook } from './living.ts'
@@ -1610,6 +1611,8 @@ export function street(o: {
   /** People who stay put where they are (their feet, cells): neighborhood.ts café patrons and gathering crowds. Walkers
    * go round them and never stop inside them (#255); they are nobody walkers turn to look at. */
   settled?: () => readonly { readonly at: readonly [number, number, number] }[]
+  /** Separation from solid storefront props for pedestrians, in world cells. */
+  pushOutProps?: NonNullable<Me['footPushOut']>
   /** Where this page's own person stands on foot, or null: what is near is near them. */
   feet: () => readonly [number, number, number] | null
   pieces: Pieces
@@ -2204,6 +2207,7 @@ export function street(o: {
   const CROWD_PREF_VX = 5, CROWD_PREF_VZ = 6
   const CROWD_RADIUS = 7, CROWD_MAX_SPEED = 8, CROWD_FLAGS = 9
   const PED_RVO_RADIUS = 3.05
+  const propPush: [number, number, number] = [0, 0, 0]
   /** How near a walker comes to someone settled (feet to feet, cells): two walkers' own spacing. */
   const SETTLED_APART = PED_RVO_RADIUS * 2
   const NOBODY_SETTLED: readonly { readonly at: readonly [number, number, number] }[] = []
@@ -2535,7 +2539,8 @@ export function street(o: {
           tz = b[2] + uz * SETTLED_APART
         }
       }
-      return [tx, tz]
+      const prop = o.pushOutProps?.(tx, py, tz, PED_RVO_RADIUS, propPush)
+      return prop ? [tx + prop[0], tz + prop[2]] : [tx, tz]
     }
 
     const timeOf = watching.size

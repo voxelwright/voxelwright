@@ -9,6 +9,7 @@ import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit } from './neighborhood-props.ts'
 import type { Person } from './people.ts'
+import type { Me } from './person.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Shock } from './residents.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
@@ -165,6 +166,8 @@ export interface Neighborhood {
   folk(view: View, seconds: number): readonly Person[]
   /** The people the last `folk` call gave, who stay where they are: street.ts walkers keep clear of them (#255). */
   settled(): readonly Person[]
+  /** Horizontal separation from streamed produce stands, in world cells. */
+  pushOutFoot: NonNullable<Me['footPushOut']>
   /** Query loaded storefronts & plazas near (xM, zM) in world metres (for inspection & tests). */
   near(xM: number, zM: number, radiusM?: number): {
     shops: { name: string; category: string; brandId: string | null; parody: boolean; distM: number; x: number; z: number }[]
@@ -269,6 +272,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const plazaGrid = new Map<string, RawPlaza[]>()
   const activeShops = new Map<string, BuiltShop>()
   const activePlazas = new Map<string, BuiltPlaza>()
+  const crateColliders = new Map<Piece, PropKit['groceryCrates']['solid'] & { cos: number; sin: number }>()
   let activeSignSpecs: SignSpec[] = []
   let activePeopleCount = 0
 
@@ -576,6 +580,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           const piece = spawnProp(asset, px, pz, faceYaw)
           if (piece) {
             pieces.push(piece)
+            if (propType === 'grocery') {
+              crateColliders.set(piece, { ...kkit.groceryCrates.solid, cos: Math.cos(faceYaw), sin: Math.sin(faceYaw) })
+            }
             // Occasional shopper browsing the florist stand / book cart / produce crates
             const bx = px + s.nx * 0.85
             const bz = pz + s.nz * 0.85
@@ -1034,7 +1041,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   const destroyShop = (b: BuiltShop) => {
-    for (const p of b.pieces) p.destroy()
+    for (const p of b.pieces) {
+      crateColliders.delete(p)
+      p.destroy()
+    }
   }
   const destroyPlaza = (b: BuiltPlaza) => {
     for (const p of b.pieces) p.destroy()
@@ -1288,6 +1298,39 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   return {
     settled: () => folkList,
+    pushOutFoot(x, y, z, radius, out) {
+      let px = x, pz = z
+      for (const [piece, { halfWidth, halfDepth, height, cos, sin }] of crateColliders) {
+        const [cx, cy, cz] = piece.pos
+        if (y >= cy + height || y + 17 <= cy) continue
+        const dx = px - cx, dz = pz - cz
+        if (Math.max(Math.abs(dx), Math.abs(dz)) >= halfWidth + halfDepth + radius) continue
+
+        // In the render piece's local frame, find the nearest point of its footprint.
+        const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
+        const ex = lx - Math.max(-halfWidth, Math.min(halfWidth, lx))
+        const ez = lz - Math.max(-halfDepth, Math.min(halfDepth, lz))
+        const distance = Math.hypot(ex, ez)
+        if (distance >= radius) continue
+        let sx: number, sz: number
+        if (distance > 0) {
+          const push = radius / distance - 1
+          sx = ex * push
+          sz = ez * push
+        } else {
+          const toSide = halfWidth - Math.abs(lx), toEnd = halfDepth - Math.abs(lz)
+          sx = toSide < toEnd ? (toSide + radius) * (lx < 0 ? -1 : 1) : 0
+          sz = toSide < toEnd ? 0 : (toEnd + radius) * (lz < 0 ? -1 : 1)
+        }
+        px += sx * cos + sz * sin
+        pz += sz * cos - sx * sin
+      }
+      if (px === x && pz === z) return null
+      out[0] = px - x
+      out[1] = 0
+      out[2] = pz - z
+      return out
+    },
     get enabled() { return enabled },
     set enabled(on: boolean) {
       if (enabled === on) return

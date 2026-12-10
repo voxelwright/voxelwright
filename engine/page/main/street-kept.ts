@@ -200,6 +200,16 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
+  const propPush: [number, number, number] = [0, 0, 0]
+  me.footPushOut = (x, y, z, radius, out) => {
+    const car = streetLife?.pushOutFoot(x, y, z, radius, out)
+    const prop = neighborhood?.pushOutFoot(x + (car?.[0] ?? 0), y, z + (car?.[2] ?? 0), radius, propPush)
+    if (!prop) return car ?? null
+    out[0] = (car?.[0] ?? 0) + prop[0]
+    out[1] = 0
+    out[2] = (car?.[2] ?? 0) + prop[2]
+    return out
+  }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
 
   // ── A realm run alone (#450, local.ts) ─────────────────────────────────
@@ -385,6 +395,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
         noParking: garagesWanted ? (x, z) => isBeforeGarageDoor(x / M, z / M) : undefined,
         fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
+        pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
         facePool,
         heroRenderer: loadHeroRenderer,
