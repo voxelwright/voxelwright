@@ -512,14 +512,16 @@ def seam_fair(bad):
 def seam_floor(bad):
     # The floor seamgate (#951) can read on a perfectly smooth gap: an analytic panel, no mesh, no renderer. The gap is a circular arc of
     # radius 1.5 m crossing the panel at 30 deg to the texel grid. Its profile is the Rove's, measured on uncut11's body-faired.glb in the
-    # side view: walls tilting to 55 deg at 1.8 mm either side of the centre line, and a dark line about 5.5 mm wide at half depth (sigma 2.3 mm).
+    # side view: a dark line about 5.5 mm wide at half depth (sigma 2.3 mm), and walls tilting to 40 deg at 1.8 mm either side of the centre
+# line, which gives seamgate.swing's turn across a median of 39 deg against the Rove's 35 (quartiles 20 to 56; only a third of its gaps are
+# a symmetric V, the rest lean one way more like a step).
     # It is shaded at 1.25 mm a pixel from exact normals (the gate's own floor: its 3 mm seam band, 20 mm direction tensor and quadratic
     # detrend), and from the same gap baked into an 8-bit normal and colour map read as zebra.shade reads them. Seams are found on the exact
     # render, as --ref does. The last row bakes a wider, shallower groove (what a texel can carry) against the narrow reference. A lower bound only: no UV chart seams, no mesh facets, and texels that are locally coarser than the mean.
     os.environ.setdefault('CAR_MM', '4600'); import seamgate, zebra
     MM, R, A, W_MM, H_MM = 1.25, 1500.0, np.radians(30), 700.0, 450.0
     cx, cy = W_MM / 2 - R * np.sin(A), H_MM / 2 + R * np.cos(A)
-    def gap(px, py, wall=1.83, tilt=55):
+    def gap(px, py, wall=1.83, tilt=40):
         dx, dy = px - cx, py - cy; r = np.hypot(dx, dy); d = r - R; u = d / wall
         th = np.radians(tilt) * u * np.exp(0.5 - 0.5 * u * u)
         lum = 0.82 * (1 - 0.75 * np.exp(-0.5 * (d / 2.3) ** 2))
@@ -537,7 +539,7 @@ def seam_floor(bad):
              ('8-bit map, 1.83 mm texels, bilinear (twice the density)', baked(1.83), True),
              ('8-bit map, 3.65 mm texels, bilinear (today\'s 2048 px map)', baked(3.65), False),
              ('8-bit map, 3.65 mm texels, nearest texel', baked(3.65, False), False),
-             ('the groove redrawn wider (walls 3.65 mm out, 40 deg) on today\'s map', baked(3.65, wall=3.65, tilt=40), True))
+             ('the groove redrawn wider (walls 3.65 mm out, 30 deg) on today\'s map', baked(3.65, wall=3.65, tilt=30), True))
     for name, v, want in cases:
         wob, stray = seamgate.measure(v, sm); car = seamgate.summarise([dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=MM)])
         ts = seamgate.swing(v, sm); k2 = [k for k in range(2) if (sm['kind'] == k).any()]
