@@ -134,6 +134,7 @@ let checks = [
   ['ambience-gate', 'node', ['test/ambience-gate.mjs'], false, here, { noCore: true }],
   ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-ui', 'node', ['test/hud-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['map-card', 'node', ['test/map-card.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['shooter-hud-sens', 'node', ['test/shooter-hud-sens.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['graphics-preset-ui', 'node', ['test/graphics-preset-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['radio-ui', 'node', ['test/radio-ui.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
