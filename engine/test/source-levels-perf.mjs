@@ -35,11 +35,13 @@ const TIERS = ['min', 'med', 'high', 'ultra']
 const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'ultra')
 const levels = arg('levels', LEVELS.join(',')).split(',').filter(Boolean)
 const scaleArg = arg('scale', '1'), pinScale = scaleArg === 'free' ? null : Number(scaleArg)
-const seconds = Number(arg('seconds', '6'))
+const seconds = Number(arg('seconds', '6')), waitS = Number(arg('wait', '600'))
 if (!PROFILES[profileName]) { console.error(`--profile is one of ${Object.keys(PROFILES).join(', ')}`); process.exit(1) }
 if (prefs !== 'auto' && !TIERS.includes(prefs)) { console.error(`--prefs is auto or one of ${TIERS.join(', ')}`); process.exit(1) }
 if (levels.some((l) => !LEVELS.includes(l))) { console.error(`--levels are of ${LEVELS.join(', ')}`); process.exit(1) }
 if (pinScale !== null && !(pinScale > 0 && pinScale <= 1)) { console.error('--scale is a number in (0, 1] or free'); process.exit(1) }
+if (!(seconds > 0 && seconds <= 60)) { console.error('--seconds is a number in (0, 60]'); process.exit(1) }
+if (!(waitS >= 0)) { console.error('--wait is a number of seconds, 0 or more'); process.exit(1) }
 
 // The copies are on this machine or not at all: say which, and skip rather than fail where they are not.
 const { heroVehicle } = await import('../sf/hero-vehicles.mjs')
@@ -56,15 +58,15 @@ if (!existsSync(join(workbenchDir, 'rove.json'))) { console.log(`source-levels-p
 
 const giveBack = await turn()
 // Every turn on the GPU, so no other check draws beside this one; after `--wait` seconds it runs anyway, void if anyone held a turn.
-const giveQuiet = await quiet({ within: Number(arg('wait', '600')) * 1000 })
-const server = await serve('/dev/null', ['--workbench', '--workbench-dir', workbenchDir])
-// (As a player's browser: with `webdriver` set the page skips its GPU probe and takes a tier no player gets.)
-const browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled'] })
+const giveQuiet = await quiet({ within: waitS * 1000 })
 const peersAtStart = holders().filter((h) => h.pid !== process.pid).length
 const r1 = (x) => Math.round(x * 10) / 10
 const rows = []
-let device = null, code = 0
+let device = null, code = 0, server = null, browser = null
 try {
+  server = await serve('/dev/null', ['--workbench', '--workbench-dir', workbenchDir])
+  // (As a player's browser: with `webdriver` set the page skips its GPU probe and takes a tier no player gets.)
+  browser = await launchChrome({ ...CHROME, headless: !has('headed'), args: [...CHROME.args, '--disable-blink-features=AutomationControlled'] })
   for (const level of levels) {
     const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
     const page = await context.newPage()
@@ -111,8 +113,9 @@ try {
           if (e.perf) e.perf.rate = 0
           let sum = 0, drew = true
           for (let k = 0; k < 2; k++) {
-            const a = await e.burst(6), b = await e.burst(30)
-            if (a.lost || b.lost || !(a.ms > 0.5) || !(b.ms > 0.5)) drew = false
+            // (A burst divides its time by the frames asked for: one the pacer let go by undrawn in part reads short.)
+            const f0 = e.frames, a = await e.burst(6), f1 = e.frames, b = await e.burst(30), f2 = e.frames
+            if (a.lost || b.lost || !(a.ms > 0.5) || !(b.ms > 0.5) || f1 - f0 < 6 || f2 - f1 < 30) drew = false
             sum += (b.ms * 30 - a.ms * 6) / 24
           }
           if (e.perf && rate !== undefined) e.perf.rate = rate
@@ -129,9 +132,10 @@ try {
     }, { pinScale, seconds })
     if (prefs !== 'auto' && got.preset !== prefs) throw new Error(`the page runs ${got.preset}, not the ${prefs} it was given`)
     device ??= { adapter: got.adapter, window: got.window, canvas: got.canvas, preset: got.preset, governorScale: got.governorScale, cost: got.cost && { on: got.cost.on, off: got.cost.off, missed: got.cost.missed, overlapped: got.cost.overlapped } }
-    const d = (k) => (got.shown[k] != null && got.without[k] != null ? r1(got.shown[k] - got.without[k]) : null)
+    // (Readings at two scales are not one comparison: no difference is given for them.)
+    const d = (k) => (got.shown[k] != null && got.without[k] != null && got.shown.scale === got.without.scale ? r1(got.shown[k] - got.without[k]) : null)
     const row = {
-      level, canvas: got.canvas, scale: got.shown.scale, governorScale: r1(got.governorScale * 100) / 100, status: got.status,
+      level, canvas: got.canvas, scale: got.shown.scale, voxelScale: got.without.scale, governorScale: r1(got.governorScale * 100) / 100, status: got.status,
       gpu: { vsVoxel: d('gpuP50'), with: got.shown.gpuP50 && r1(got.shown.gpuP50), withP95: got.shown.gpuP95 && r1(got.shown.gpuP95), without: got.without.gpuP50 && r1(got.without.gpuP50), frames: [got.shown.gpuFrames, got.without.gpuFrames] },
       burst: { vsVoxel: d('burstMs'), with: got.shown.burstMs && r1(got.shown.burstMs), without: got.without.burstMs && r1(got.without.burstMs) },
       interval: { with: r1(got.shown.intervalP50), withMean: r1(got.shown.intervalMean), without: r1(got.without.intervalP50) },
@@ -139,6 +143,7 @@ try {
     }
     rows.push(row)
     console.log(`  ${level.padEnd(5)} canvas ${row.canvas?.join('x')} at scale ${row.scale} (governor chose ${row.governorScale})` +
+      `${row.voxelScale !== row.scale ? ` (voxel car at scale ${row.voxelScale})` : ''}` +
       ` · gpu p50 ${row.gpu.with} ms (p95 ${row.gpu.withP95}), voxel car ${row.gpu.without}, vs voxel ${row.gpu.vsVoxel} [${row.gpu.frames.join('/')} frames]` +
       ` · burst ${row.burst.with}, voxel car ${row.burst.without}, vs voxel ${row.burst.vsVoxel}` +
       ` · interval p50 ${row.interval.with} (mean ${row.interval.withMean}), voxel car ${row.interval.without}` +
@@ -150,8 +155,8 @@ try {
   console.error(`FAILED: ${err instanceof Error ? err.stack : err}`)
   code = 3
 } finally {
-  await browser.close().catch(() => {})
-  server.stop()
+  await browser?.close().catch(() => {})
+  server?.stop()
   giveQuiet?.()
   giveBack?.()
 }
