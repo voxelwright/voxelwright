@@ -1,9 +1,9 @@
 ---
 title: Sound
-description: How the engine makes every sound as it plays, from small data patches and a synthesiser on the audio thread, and how the sound is judged with nobody listening.
+description: How the engine plays recorded samples and synthesized sounds, and how it checks the mix.
 ---
 
-Nothing the engine plays is a recording. Every sound is computed sample by sample while it plays, by one synthesiser that runs in an AudioWorklet. What to play is described by a **patch**: a small JSON object that says what is struck, plucked, blown or rubbed and what the thing is. A model can write one, a rule can send one, and the world's own materials are written the same way.
+The engine mixes recorded and generated samples with sounds made live by an AudioWorklet synthesizer. Feet, impacts, weather, cars and music use samples when available. The synthesizer plays instruments, custom sounds from rules, and fallback effects. A **patch** is a small JSON object that describes what is struck, plucked, blown or rubbed.
 
 The code lives in [engine/page/sound/](https://github.com/voxelwright/voxelwright/tree/main/engine/page/sound). The judge that scores how it sounds lives in [engine/ears/](https://github.com/voxelwright/voxelwright/tree/main/engine/ears).
 
@@ -19,23 +19,26 @@ flowchart LR
   C --> S[sound.ts: where, how loud, how late]
   S -- "notes, 12 numbers each" --> D[dsp.ts: the synthesiser, audio thread]
   W -- "bed levels (SET)" --> D
-  D --> O[speakers]
+  S --> A[ai.ts sampled sounds]
+  A --> L[shared master ceiling]
+  D --> L
+  L --> O[speakers]
 ```
 
-The main thread decides **what** and **where**. The audio thread decides **how it sounds**. They talk only through messages: a compiled patch under a number, a batch of notes, and levels to ease towards.
+The main thread chooses sounds, positions them and starts samples. For synthesized sounds it sends compiled patches, batches of notes and bed levels to the AudioWorklet.
 
 <Note>
 These hold everywhere in the sound code:
 
 - **A patch is data, never code.** `patch()` reads it as a stranger's: anything that is not exactly the form is refused with a reason, and every number has a range.
-- **The ceiling is in the synthesiser, after everything.** No patch, level or bug can make output louder than `CEILING` (-1 dBFS). A sample that is not a number silences and resets the synthesiser.
+- **The master output caps the combined mix at −1 dBFS.** The synthesizer also limits its own output and resets if a sample is non-finite.
 - **Nothing is allocated on the audio thread after the constructor.** Voices come from fixed pools; a full pool gives up its quietest voice.
 - **The sample rate is the device's.** Nothing may assume 48 kHz.
 </Note>
 
 ## How it starts
 
-`sound()` in [sound.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sound.ts) makes one `AudioContext` with `latencyHint: 'interactive'`, loads `dsp.ts` as the worklet module and connects one `AudioWorkletNode` named `village-voice` straight to the output.
+`sound()` in [sound.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sound.ts) makes one `AudioContext` with `latencyHint: 'interactive'`, loads `dsp.ts` as the worklet module and connects the `village-voice` worklet and the Web Audio samples to the shared master ceiling.
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
@@ -44,6 +47,14 @@ These hold everywhere in the sound code:
 - The picture never waits for sound. [pipelines.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main/pipelines.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
+
+## Recorded world sound
+
+Footsteps and landings follow the player’s body and the material it touches. The landing uses descent from the physics updates, so it can play even if the display skips the last part of the fall. Once a canopy carries the player, landing volume follows the glide. Rain, wind, surf and fire use field recordings. Birds by day and insects at night follow green spaces. Moving water becomes audible near the base of falls, and entering or leaving water plays a splash. Hard landings can trigger a grunt, and a resident who laughs can play a short recorded laugh.
+
+The game build carries Sonniss recordings for city ambience by day and night, passing vehicles, thunder, concrete and steel impacts, and broken glass. The new environment effects stay quiet while their recordings load. Synthesized cues remain gaps in the launch sound audit.
+
+The bundled game carries processed Nox Sound recordings. The public San Francisco build also carries Sonniss city ambience, passing cars, thunder and material impacts. Passing cars and thunder play from samples and stay quiet in synth mode. See the [pack build and licence notes](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 
 ## A patch
 
@@ -355,8 +366,8 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
   - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
   - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum (`waymo_avas`) plus lifelike stuck-in-traffic cues (`world_waymo_stuck_chime`, `world_waymo_hazard_tick`, `world_waymo_lidar_scan`, `world_waymo_brake_sigh`, `world_waymo_support_beep`, `world_waymo_reverse`, and `world_waymo_yield`).
   - **Police & emergency sirens (CC0)**: spatialized `police_wail` and `police_yelp` siren loops (falling back to the `policeSiren` synth voice under `?audio=synth`), plus Audio Studio-editable `police_hilo`, `police_piercer`, `police_wail_alt`, `police_yelp_alt` beds and `police_airhorn` / `police_manual_blip` one-shots from Freesound pack `3714` (`guitarguy1985`, CC0).
-- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget. Decoded PCM `AudioBuffer`s are split into two bounded LRU pools: streaming tracks/beds (`BUDGET.audioCacheBytes`: 16 MiB on phones, 48 MiB on tablets, 192 MiB on desktop) and a dedicated short-SFX pool (`sfxCache`: 4 MiB on phones, 12 MiB on tablets, 32 MiB on desktop). Stream eviction always drops idle tracks/beds oldest-first and never evicts the newly admitted buffer or any currently playing bed or track (temporarily exceeding the cap instead of silencing audio), while short one-shot SFX never share eviction pressure with music/beds/radio and never thrash; on a cold SFX miss, `playSfx` starts lazy decoding in the background and returns `false` so `sound.ts` plays the AudioWorklet synth fallback immediately (never silent on slow decodes and never double-played late). Phones also skip eager bed warmup and multi-variation SFX pre-decoding, lazy-loading each bed/clip on demand, and preload the next radio station track only when its decoded PCM fits alongside playing audio.
-- **Automatic fallback**: Playable instruments (`instrument.ts`), custom realm-rule patches (`plugins/sound`, `kept/`), custom realm-rule musical modes (`world.music({ mode })`), and any cue absent from `manifest.json` fall back transparently to `dsp.ts`.
+- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget. Decoded PCM `AudioBuffer`s are split into two bounded LRU pools: streaming tracks/beds (`BUDGET.audioCacheBytes`: 16 MiB on phones, 48 MiB on tablets, 192 MiB on desktop) and a dedicated short-SFX pool (`sfxCache`: 4 MiB on phones, 12 MiB on tablets, 32 MiB on desktop). Stream eviction always drops idle tracks/beds oldest-first and never evicts the newly admitted buffer or any currently playing bed or track (temporarily exceeding the cap instead of silencing audio), while short one-shot SFX never share eviction pressure with music/beds/radio and never thrash; on a cold SFX miss, `playSfx` starts decoding in the background. The recorded-world one-shots stay quiet while their samples load. Older gameplay paths can still use synthesized effects. Phones also skip eager bed warmup and multi-variation SFX pre-decoding, lazy-loading each bed/clip on demand, and preload the next radio station track only when its decoded PCM fits alongside playing audio.
+- **Live synthesis**: `dsp.ts` plays instruments, custom realm-rule patches and modes, and legacy built-in effects when their samples are unavailable. New environmental cues use samples only.
 - **Generating or importing assets**:
   ```sh
   # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.50 for all 16 seamless beds + 101 bespoke SFX)

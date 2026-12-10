@@ -528,6 +528,9 @@
   "engine/sound/packs/README.md": {
     "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
     "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
+    "engine/sound/packs/build-world.mjs": "file",
+    "engine/sound/packs/game-bank.mjs": "file",
+    "engine/sound/bank-write.mjs": "file",
     "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
   },
   "engine/studio/README.md": {
@@ -640,6 +643,7 @@
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
+    "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =",
@@ -954,6 +958,7 @@
     "site/generator/kit.mjs": "lines:^export const PARTS"
   },
   "guide/sound.md": {
+    "engine/page/sound/environment.ts": "file",
     "engine/page/sound/patch.ts": "lines:^export const (HOWS|ROLES|MODES_MOST)|^(bar|plate|bell|skin|string|tube|pipe|hollow|lump|cup): \\[|^for \\(const \\[key, lo, hi\\]|^if \\(!Array\\.isArray\\(m\\) \\|\\||^if \\(!Number\\.isInteger\\(p\\.count\\)|^if \\(!num\\(a\\.from|^how: How;|^pieces\\?: \\{|^air\\?: \\{",
     "engine/page/sound/surface.ts": "types:Part,Surface",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET|BUS)|^const (MV|LEAST)|^registerProcessor|^(glide|place|release)\\(id",

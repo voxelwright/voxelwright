@@ -442,6 +442,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => slots.isResetInProgress(), wakeBodies: () => { if (!far) wake() },
     getAlive: () => alive, getTelemetry: () => slots.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
+    onFoot: (event) => pipelines.ears?.environment.feet(event),
     setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, stream, read, rehireDelay,
   })
   const { others, remoteActors, me, arrival, settle } = personShadow

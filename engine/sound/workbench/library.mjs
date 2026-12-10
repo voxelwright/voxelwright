@@ -19,6 +19,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -48,8 +49,8 @@ import {
   processLoopTrack,
   resolveApiKey,
   resolveFalKey,
-  saveManifest,
 } from '../generate-ai-audio.mjs'
+import { pruneAudioVariations, replaceAudioManifest, withAudioBankWrite } from '../bank-write.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const soundDir = dirname(here)
@@ -743,10 +744,6 @@ export class AudioLibraryService {
     return { ...base, ...(stations ? { stations } : {}) }
   }
 
-  saveFullManifest(manifest) {
-    saveManifest(this.outDir, manifest)
-  }
-
   // ── Staging / Drafts (`~/.village/engine/sound/workbench-staging/`) ───────
 
   _draftsIndexPath() {
@@ -908,7 +905,12 @@ export class AudioLibraryService {
   }
 
   /** Syncs stations list into both `catalog.json` and `manifest.json` cleanly. */
-  _persistStations(stations, manifest = this.loadFullManifest(), store = this.loadCatalogStore()) {
+  _persistStations(stations) {
+    return withAudioBankWrite(this.outDir, () => this._writeStations(stations))
+  }
+
+  _writeStations(stations) {
+    const store = this.loadCatalogStore()
     const cleanStationsForStore = stations.map((s) => ({
       id: s.id,
       name: s.name,
@@ -930,11 +932,8 @@ export class AudioLibraryService {
       })),
     }))
 
-    store.stations = cleanStationsForStore
-    this.saveCatalogStore(store)
-
     // Keep manifest.stations AND backwards-compatible manifest.radio[stationId] in sync.
-    manifest.stations = cleanStationsForStore.map((s) => ({
+    const manifestStations = cleanStationsForStore.map((s) => ({
       id: s.id,
       name: s.name,
       freq: s.freq,
@@ -946,7 +945,7 @@ export class AudioLibraryService {
     }))
 
     const nextRadio = {}
-    for (const s of manifest.stations) {
+    for (const s of manifestStations) {
       if (!s.tracks.length) continue
       const first = s.tracks[0]
       nextRadio[s.id] = {
@@ -959,8 +958,12 @@ export class AudioLibraryService {
         tracks: s.tracks,
       }
     }
+    const manifest = this.loadFullManifest()
+    manifest.stations = manifestStations
     manifest.radio = nextRadio
-    this.saveFullManifest(manifest)
+    replaceAudioManifest(this.outDir, manifest)
+    store.stations = cleanStationsForStore
+    this.saveCatalogStore(store)
     return { manifest, store }
   }
 
@@ -1258,7 +1261,7 @@ export class AudioLibraryService {
 
   // ── Draft Creation Helpers ────────────────────────────────────────────────
 
-  _createDraftRecord({ targetId, action, config, stagedFiles, duration, variationIndex = null, estimatedCostUsd = 0, stationId = null, trackId = null, trackTitle = null, trackArtist = null }) {
+  _createDraftRecord({ targetId, action, config, stagedFiles, duration, variationIndex = null, previousVariation, estimatedCostUsd = 0, stationId = null, trackId = null, trackTitle = null, trackArtist = null }) {
     const draftId = `dr_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`
     const draft = {
       draftId,
@@ -1266,6 +1269,7 @@ export class AudioLibraryService {
       action,
       createdAt: new Date().toISOString(),
       variationIndex,
+      previousVariation,
       stationId,
       trackId,
       trackTitle,
@@ -1400,6 +1404,7 @@ export class AudioLibraryService {
       stagedFiles,
       duration: totalDur / stagedFiles.length,
       variationIndex,
+      previousVariation: variationIndex === null ? undefined : item.files[variationIndex] ?? null,
       estimatedCostUsd: estimateItemCostUsd({ ...cfg, variations: slotCount }),
       stationId: item.stationId ?? null,
       trackId: item.trackId ?? null,
@@ -1476,6 +1481,7 @@ export class AudioLibraryService {
         stagedFiles: [procRel],
         duration: dur,
         variationIndex,
+        previousVariation: variationIndex === null ? undefined : item.files[variationIndex] ?? null,
         estimatedCostUsd: 0,
         stationId: item.stationId ?? null,
         trackId: item.trackId ?? null,
@@ -1551,6 +1557,7 @@ export class AudioLibraryService {
         stagedFiles: [procRel],
         duration: dur,
         variationIndex,
+        previousVariation: variationIndex === null ? undefined : item.files[variationIndex] ?? null,
         estimatedCostUsd: 0,
         stationId: item.stationId ?? null,
         trackId: item.trackId ?? null,
@@ -1586,20 +1593,24 @@ export class AudioLibraryService {
       throw new Error(`Target item no longer exists: ${draft.targetId}`)
     }
 
-    const manifest = this.loadFullManifest()
-    const store = this.loadCatalogStore()
-
-    if (item && item.kind === 'sfx') {
+    if (item && item.kind === 'sfx') withAudioBankWrite(this.outDir, () => {
+      const manifest = this.loadFullManifest()
       const prevFiles = manifest.sfx[item.cue]?.files ?? []
       let finalFiles = [...prevFiles]
 
       if (draft.variationIndex !== null && draft.variationIndex !== undefined) {
-        const relOut = `sfx/${item.cue}_${draft.variationIndex}.mp3`
+        const index = draft.variationIndex
+        if (draft.previousVariation !== undefined && draft.previousVariation !== (prevFiles[index] ?? null)) {
+          throw new Error('This variation changed after the draft was made. Preview the current cue and make a new draft.')
+        }
+        const retained = new Set(prevFiles.filter((_, slot) => slot !== index))
+        let slot = index
+        let relOut = `sfx/${item.cue}_${slot}.mp3`
+        while (retained.has(relOut)) relOut = `sfx/${item.cue}_${++slot}.mp3`
         const dst = join(this.outDir, relOut)
         mkdirSync(dirname(dst), { recursive: true })
         copyFileSync(join(this.stagingDir, draft.files[0]), dst)
-        if (!finalFiles.includes(relOut)) finalFiles.push(relOut)
-        finalFiles.sort()
+        finalFiles.splice(index, 1, relOut)
       } else {
         finalFiles = []
         for (let i = 0; i < draft.files.length; i++) {
@@ -1609,9 +1620,6 @@ export class AudioLibraryService {
           copyFileSync(join(this.stagingDir, draft.files[i]), dst)
           finalFiles.push(relOut)
         }
-        for (const oldRel of prevFiles) {
-          if (!finalFiles.includes(oldRel)) rmSync(join(this.outDir, oldRel), { force: true })
-        }
       }
 
       const avgDur = finalFiles.reduce((acc, f) => acc + probeDuration(join(this.outDir, f)), 0) / Math.max(1, finalFiles.length)
@@ -1620,8 +1628,11 @@ export class AudioLibraryService {
         duration: Number(avgDur.toFixed(3)),
         source: draft.config.model || draft.config.provider || 'custom',
       }
-      this.saveFullManifest(manifest)
-    } else if (item && (item.kind === 'bed' || item.kind === 'music')) {
+      replaceAudioManifest(this.outDir, manifest)
+      pruneAudioVariations(this.outDir, manifest, prevFiles)
+    })
+    else if (item && (item.kind === 'bed' || item.kind === 'music')) withAudioBankWrite(this.outDir, () => {
+      const manifest = this.loadFullManifest()
       const relOut = `${item.id}.mp3`
       const dst = join(this.outDir, relOut)
       mkdirSync(dirname(dst), { recursive: true })
@@ -1636,8 +1647,9 @@ export class AudioLibraryService {
         source: draft.config.model || draft.config.provider || 'custom',
         sha256: sha256(readFileSync(dst)).slice(0, 16),
       }
-      this.saveFullManifest(manifest)
-    } else if (draft.stationId && draft.trackId) {
+      replaceAudioManifest(this.outDir, manifest)
+    })
+    else if (draft.stationId && draft.trackId) withAudioBankWrite(this.outDir, () => {
       const stations = this.resolveStations()
       const st = stations.find((s) => s.id === draft.stationId)
       if (!st) throw new Error(`Radio station not found: ${draft.stationId}`)
@@ -1671,8 +1683,8 @@ export class AudioLibraryService {
         }
         st.tracks.push(tr)
       }
-      this._persistStations(stations, manifest, store)
-    }
+      this._writeStations(stations)
+    })
 
     // Persist updated config/provenance into catalog.json.
     const latestStore = this.loadCatalogStore()
@@ -1799,26 +1811,35 @@ export class AudioLibraryService {
     return this.listRadioStations().find((s) => s.id === stationId)
   }
 
+  _pruneRadioFiles(stations, candidates) {
+    const used = new Set(stations.flatMap((station) => station.tracks.map((track) => track.file)))
+    for (const file of candidates) {
+      if (file?.startsWith('radio/') && !used.has(file)) rmSync(join(this.outDir, file), { force: true })
+    }
+  }
+
   deleteRadioStation(stationId, { force = false, deleteFiles = false } = {}) {
-    const stations = this.resolveStations()
-    const idx = stations.findIndex((s) => s.id === stationId)
-    if (idx < 0) throw new Error(`Radio station not found: ${stationId}`)
-    const st = stations[idx]
-    if (st.builtin && !force) {
-      throw new Error(`"${st.name}" is a built-in station. Pass force: true to delete it, or remove/replace its tracks instead.`)
-    }
-    stations.splice(idx, 1)
-    if (deleteFiles) {
-      for (const tr of st.tracks) {
-        if (tr.file && tr.file.startsWith(`radio/${stationId}/`)) {
-          rmSync(join(this.outDir, tr.file), { force: true })
-        }
+    return withAudioBankWrite(this.outDir, () => {
+      const stations = this.resolveStations()
+      const idx = stations.findIndex((s) => s.id === stationId)
+      if (idx < 0) throw new Error(`Radio station not found: ${stationId}`)
+      const st = stations[idx]
+      if (st.builtin && !force) {
+        throw new Error(`"${st.name}" is a built-in station. Pass force: true to delete it, or remove/replace its tracks instead.`)
       }
-      rmSync(join(this.outDir, 'radio', stationId), { recursive: true, force: true })
-    }
-    this._persistStations(stations)
-    this.emit('radio-updated', { stationId, action: 'station-deleted' })
-    return { deleted: true, stationId }
+      stations.splice(idx, 1)
+      this._writeStations(stations)
+      const prefix = `radio/${stationId}`
+      const directory = join(this.outDir, prefix)
+      if (deleteFiles && existsSync(directory)) {
+        const files = readdirSync(directory, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.endsWith('.mp3'))
+          .map((entry) => `${prefix}/${entry.name}`)
+        this._pruneRadioFiles(stations, files)
+      }
+      this.emit('radio-updated', { stationId, action: 'station-deleted' })
+      return { deleted: true, stationId }
+    })
   }
 
   /**
@@ -2017,27 +2038,24 @@ export class AudioLibraryService {
   }
 
   removeRadioTrack(stationId, trackId, { deleteFile = false } = {}) {
-    const stations = this.resolveStations()
-    const st = stations.find((s) => s.id === stationId)
-    if (!st) throw new Error(`Radio station not found: ${stationId}`)
-    const idx = st.tracks.findIndex((t) => t.id === trackId || t.itemId === trackId)
-    if (idx < 0) throw new Error(`Track "${trackId}" not found on station "${stationId}"`)
-    const [removed] = st.tracks.splice(idx, 1)
+    return withAudioBankWrite(this.outDir, () => {
+      const stations = this.resolveStations()
+      const st = stations.find((s) => s.id === stationId)
+      if (!st) throw new Error(`Radio station not found: ${stationId}`)
+      const idx = st.tracks.findIndex((t) => t.id === trackId || t.itemId === trackId)
+      if (idx < 0) throw new Error(`Track "${trackId}" not found on station "${stationId}"`)
+      const [removed] = st.tracks.splice(idx, 1)
 
-    if (deleteFile && removed.file) {
-      // Only delete file if no other station references it.
-      const usedElsewhere = stations.some((s) => s.tracks.some((t) => t.file === removed.file))
-      if (!usedElsewhere) rmSync(join(this.outDir, removed.file), { force: true })
-    }
-
-    this._persistStations(stations)
-    this.emit('radio-updated', { stationId, trackId: removed.id, action: 'track-removed' })
-    return {
-      removed: true,
-      stationId,
-      trackId: removed.id,
-      station: this.listRadioStations().find((s) => s.id === stationId),
-    }
+      this._writeStations(stations)
+      if (deleteFile) this._pruneRadioFiles(stations, [removed.file])
+      this.emit('radio-updated', { stationId, trackId: removed.id, action: 'track-removed' })
+      return {
+        removed: true,
+        stationId,
+        trackId: removed.id,
+        station: this.listRadioStations().find((s) => s.id === stationId),
+      }
+    })
   }
 
   reorderRadioTracks(stationId, trackIds) {

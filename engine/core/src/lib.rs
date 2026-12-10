@@ -1504,6 +1504,12 @@ pub extern "C" fn bodies_last_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
 }
 
+/// Number of rigid-body substeps actually taken by the latest advance.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_steps() -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().filter(|b| b.last_dt > 0.0).map_or(0, |b| b.steps))
+}
+
 /// Sets alight what can burn within `radius` cells of a point. Returns how many cells caught.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_ignite(x: i32, y: i32, z: i32, radius: i32) -> usize {
@@ -5654,6 +5660,19 @@ mod tests {
         let street_samples = tile3.iter().filter(|&&h| h < (wgy + 60) as f32).count();
         assert!(wall_samples > 100 && street_samples > 100, "tile near buildings must distinguish walls ({wall_samples}) from streets ({street_samples})");
 
+        world_forget();
+    }
+
+    #[test]
+    fn mover_reports_executed_rigid_body_substeps() {
+        world_forget();
+        let _ = living_figure(700, ground_at(700, 4070) + 30, 4070, 4, 14, 3);
+        let _ = bodies_advance(bodies::STEP * 0.5);
+        assert_eq!(bodies_last_steps(), 0);
+        let _ = bodies_advance(bodies::STEP * 1.75);
+        assert_eq!(bodies_last_steps(), 2);
+        let _ = bodies_flush();
+        assert_eq!(bodies_last_steps(), 0);
         world_forget();
     }
 

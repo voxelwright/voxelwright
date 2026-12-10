@@ -48,6 +48,8 @@ export interface Play {
   travels?: boolean
   /** Force AudioWorklet synthesis instead of AI SFX sample playback (e.g. to match a held synth patch). */
   synth?: boolean
+  /** Play a sample or leave this event quiet while it loads. */
+  sampleOnly?: boolean
 }
 export interface Told { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number; ms: number; worst: number; blocks: number; frame: number; /** The names of the held tones that sound now. */ named?: number[] }
 
@@ -268,6 +270,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const v = k < 3 ? g[k + 1] : c[k - 2]
       if (Math.abs(v - seen[k]) > (k < 3 ? 0.002 : 4) || (v === (k < 3 ? 1 : OPEN_HZ) && seen[k] !== v)) {
         seen[k] = v; sets.push(duckTargets[k], v)
+        if (k === 2) ai.ambienceGain(v)
         // The sample layer is dulled by the same cutoffs: the music bus for the radio, the city's own beds for the ambience.
         if (k === 4) ai.lowpass('radio', v); else if (k === 5) ai.lowpass('ambience', v)
       }
@@ -329,7 +332,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
     // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
-    if (name === 0 && !how.synth) {
+    if (name === 0 && (!how.synth || how.sampleOnly)) {
       const cue = cueOf(patch)
       const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1
       const dull = tier < 0 ? OPEN_HZ : racing.cutoff[tier]
@@ -348,6 +351,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
         spent += (performance.now() - t0 - spent) * 0.05
         return true
       }
+      if (how.sampleOnly || ((cue === 'hit_concrete' || cue === 'hit_steel' || cue === 'break_glass') && ai.hasCue(cue))) return false
     }
     const when = whenSec * context.sampleRate
     notes.push(when, id(patch), how.pitch ?? 0, how.size ?? 1, how.force ?? 0.7, how.dur ?? 0, gain * Math.sqrt(0.5 * (1 - pan)) * 1.25, gain * Math.sqrt(0.5 * (1 + pan)) * 1.25, lp, send, how.bus ?? BUS.world, name)

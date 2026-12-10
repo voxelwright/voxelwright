@@ -201,7 +201,9 @@ npm --prefix deploy run ship
     `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix site run build` and `node deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
-    `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
+    The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
+
+    For a manual world deploy, run `node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai` before uploading. After it passes, use `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
   </Step>
   <Step title="Check what is live">
     For voxelwright.world: `/current.json` names the pinned release, `/bay/map.bin` answers, `/weather` answers, then `engine/test/sf-live.mjs` runs. For zahynailo.dev: `/` and `/blog/` answer `200`.
@@ -231,6 +233,10 @@ Changing the workflow, the environment or the redirects changes what the public 
 ## In CI
 
 [deploy.yml](https://github.com/voxelwright/voxelwright/blob/main/.github/workflows/deploy.yml) splits staging and production on `main`:
+
+The production workflow reads `SOUND_OVERLAY_TAG` to fetch the pinned recording inputs from the existing private media repository. The realm build embeds those recordings inside the game and production verifies the assembled bundle before publishing. CI staging builds use the bundled sounds in the checkout.
+
+To refresh the recording input, run `node engine/sound/packs/build-world.mjs --local` and verify it with `node engine/sound/packs/build-world.mjs --local --verify`. The processed bank is in `engine/.recorded-sound/`. Archive its manifest and clips as `recorded-sound.tar` with `manifest.json` at the root and its clip paths unchanged. Upload it to a release in the private media repository. Use a tag starting with `sound-overlay-` followed by the first 16 hexadecimal characters of the archive's SHA-256 digest. Point the `SOUND_OVERLAY_TAG` repository variable at that release. `EGG_OVERLAY_REPO` names the private repository, and the production `EGG_OVERLAY_TOKEN` secret gives the workflow read access. Both settings are shared with the [egg media overlay](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md#private-egg-media).
 
 - **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
 - **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).

@@ -229,6 +229,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
       weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
       district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      onLaugh: (at) => deps.getEars()?.environment.laugh([at[0], at[1] + 15, at[2]]),
       canTalk: () => Boolean(far && over.line.onsubmit),
       openTalk: () => { if (far && over.line.onsubmit) over.line.show() },
     })
