@@ -8,6 +8,9 @@
 // flying and in a car, with and without a stale `flying` class, and runs the recorder's own overlap test
 // (`auditHudLayout`) over what is shown. Each shown key must be 44 px or more and inside the safe area.
 //
+// Beside a vehicle there is one key more, the steering wheel that gets in (#1277, hud-enter.ts): it is placed with the
+// rest on foot, flying and with a weapon, and a press of it gets in once.
+//
 //   node test/hud-thumb-keys.mjs
 import { chromium } from 'playwright'
 import { auditHudLayout } from '../page/recorder.ts'
@@ -29,6 +32,9 @@ const HARNESS = `<!doctype html>
   import { input } from '/page/input.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
+  import { offerEnter } from '/page/hud-enter.ts'
+  window.__got = 0
+  window.__beside = (on) => offerEnter('beside', on ? { verb: 'drive', name: 'Toro Furia', enter: () => { window.__got++ } } : null)
   const controls = input(document.getElementById('c'), { phone: true })
   const watchers = new Set()
   const tools = ['Hammer', 'Charge', 'Rifle', 'Laser']
@@ -59,6 +65,11 @@ const STATES = [
   { name: 'as built, before the first tick', down: null, flying: false, riding: false, shooter: false },
   { name: 'weapon on foot', down: false, flying: false, riding: false, shooter: true },
   { name: 'weapon flying', down: true, flying: true, riding: false, shooter: true },
+  { name: 'beside a car', down: false, flying: false, riding: false, shooter: false, beside: true },
+  { name: 'beside a car, flying', down: true, flying: true, riding: false, shooter: false, beside: true },
+  { name: 'beside a car, weapon', down: false, flying: false, riding: false, shooter: true, beside: true },
+  { name: 'beside a car, weapon flying', down: true, flying: true, riding: false, shooter: true, beside: true },
+  { name: 'walked away again', down: false, flying: false, riding: false, shooter: false },
   { name: 'in a car', down: false, flying: false, riding: true, shooter: false },
 ]
 const SCREENS = [
@@ -66,7 +77,7 @@ const SCREENS = [
   { name: '390 x 844', width: 390, height: 844, safe: { top: 47, right: 0, bottom: 34, left: 0 } },
   { name: '844 x 390 on its side', width: 844, height: 390, safe: { top: 0, right: 47, bottom: 21, left: 47 } },
 ]
-const SELECTOR = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)'
+const SELECTOR = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
 
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
@@ -88,6 +99,7 @@ try {
         const down = document.querySelector('#realm .act .down')
         html.classList.toggle('flying', state.flying)
         html.classList.toggle('riding', state.riding)
+        window.__beside(Boolean(state.beside))
         window.__hud.setShooter(state.shooter ? {
           weaponName: 'AK47',
           active: true,
@@ -129,13 +141,23 @@ try {
         const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.up', '.walks', '.toolkey'] : ['.use', '.up', '.walks', '.toolkey']
         check(expect.every((n) => names.includes(n)), `${state.name}: expected thumb keys shown (${names.join(' ')})`)
         if (state.down === true) check(names.includes('.down'), `${state.name}: Down is shown where the body is off its feet`)
+        check(names.includes('.drive') === Boolean(state.beside), `${state.name}: the steering-wheel key is ${state.beside ? 'shown' : 'not there'}`)
+      }
+      if (state.name === 'beside a car') {
+        const drive = keys.find((k) => k.name === '.drive')
+        check(!!drive && drive.left > screen.width / 2 && drive.top > screen.height / 2, `the steering wheel is in the bottom right (${drive ? `${Math.round(drive.left)},${Math.round(drive.top)}` : 'not shown'})`)
+        const said = await page.evaluate(() => ({ label: document.querySelector('#realm .act .drive')?.getAttribute('aria-label'), icon: !!document.querySelector('#realm .act .drive svg'), hint: !!document.querySelector('.vw-enter-hint:not([hidden])') }))
+        check(said.icon && said.label === 'Drive the Toro Furia' && !said.hint, `it is a wheel named for the car, and by touch no hint line is shown (${JSON.stringify(said)})`)
+        if (drive) await page.touchscreen.tap((drive.left + drive.right) / 2, (drive.top + drive.bottom) / 2)
+        const got = await page.evaluate(() => window.__got)
+        check(got === 1, `a tap on it gets in, once (${got})`)
       }
     }
     await ctx.close()
   }
 } finally {
   await browser.close()
-  await server.close?.()
+  server.stop()
 }
 check(errors.length === 0, `no page errors (${errors.join(' | ') || 'none'})`)
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }
