@@ -128,6 +128,7 @@ try {
         drawn: s.drawnInstances,
         giProbed: s.giProbed ?? 0,
         giActive: Boolean(e.gi?.active),
+        charError: s.lastError ?? null,
         dynActive: Boolean(d?.active),
         preset: e.graphics?.preset,
       }
@@ -136,6 +137,10 @@ try {
     const luma = Object.fromEntries(['skinnedChest', 'skinnedLegs', 'voxelChest', 'wall', 'ground'].map((k) => [k, +boxLuma(img, spots[k]).toFixed(4)]))
     results.push({ light: L.name, ...spots, luma })
     console.log(`  ${L.name}: skinned ${spots.drawn} (${spots.giProbed} GI-lit, world GI ${spots.giActive ? 'on' : 'off'}), dynamic shadows ${spots.dynActive ? 'on' : 'off'}, preset ${spots.preset}, luminance ${JSON.stringify(luma)}`)
+    // A probe pass that failed to build leaves the bodies on the old ambient with only `lastError` to say so.
+    if (spots.giActive && !extra.includes('charGi=0')) {
+      check(spots.giProbed > 0, `${L.name}: the world's GI ran and ${spots.giProbed} bodies were lit by it${spots.charError ? ` (character error: ${spots.charError})` : ''}`)
+    }
     // Wherever the world's GI runs, whatever the characters do with it (main and `?charGi=0` fail here).
     if ((L.name === 'lamp' || L.name === 'neon') && spots.giActive) {
       const street = Math.max(luma.wall, luma.ground)
