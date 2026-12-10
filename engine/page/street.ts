@@ -3872,8 +3872,8 @@ export function street(o: {
     const p = paint >= 0 ? m.variants[paint].body : m.body.palette, roles = m.body.roles
     return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
   }
-  /** Hero mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine face generation (#1141). */
-  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh)
+  /** Hero and HSK1 mesh cars wake directly on their 10 cm coarse body core with zero 2.5 cm fine face generation (#1141). */
+  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh || huskStreet()?.names.includes(m.id))
   const lookOf = (key: string) => { const [id, , i] = key.split('/'); return ready.get(id)?.looks[Number(i)] }
   const bornOf = (m: Model, paint: number, i: number, urgent = false): Born | null => {
     const key = `${m.id}/${paint}/${i}`, f = faces.get(key)
@@ -4633,6 +4633,7 @@ export function street(o: {
       const low: [number, number, number] = [Math.round(c.x - m.size[0] / 2), Math.round(c.y) + SKY, Math.round(c.z - m.size[2] / 2)]
       const paintOpt = c.paint >= 0 ? { variant: m.variants[c.paint].name } : undefined
       let hero: VehicleHero | undefined
+      let coarseMesh: Making['coarseMesh']
       let fine: Fine[] | undefined
       let finePending: Promise<Fine[]> | undefined
       if (m.heroMesh) {
@@ -4645,8 +4646,14 @@ export function street(o: {
             hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
           }
         } catch (error) { console.warn(`${m.id}: ${String(error)}`) }
+      } else if (wakesCoarseHero(m)) {
+        // HSK1 mesh cars also wake directly on their 10 cm coarse body core with zero 2.5 cm fine voxel decode (#1141).
+        const primaryMeta = wakeParts(m, false)[0]?.l
+        coarseMesh = primaryMeta
+          ? { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+          : { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4], per: 4, low: [0, 0, 0] }
       }
-      if (!hero) {
+      if (!hero && !coarseMesh) {
         const parts = wakeParts(m, o2.inside)
         // Kick off urgent off-thread face generation immediately without blocking the physics spawn.
         for (let k = 0; k < parts.length; k++) bornOf(m, c.paint, parts[k].i, true)
@@ -4670,7 +4677,7 @@ export function street(o: {
       }
       const isParked = c.kind === 'parked' && !c.toDrive
       const thing = await o.alive.spawn({
-        hero, name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
+        hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
         cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive',
         seats: m.seats, eye: m.eye,
         ...(fine ? { fine } : {}),
@@ -4836,7 +4843,7 @@ export function street(o: {
     const at = kitsEye ? [eye[0] + (eye[0] - kitsEye[0]) * lead, eye[1], eye[2] + (eye[2] - kitsEye[2]) * lead] : eye
     kitsEye = [eye[0], eye[1], eye[2]]
     kitsLookedAt = now
-    const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor && !c.model.heroMesh)
+    const cars = [...parked.values(), ...traffic].filter((c) => !c.thing && !c.evicted && c.model.motor && !wakesCoarseHero(c.model))
     const keyOf = (m: Model, paint: number, i: number) => `${m.id}/${paint}/${i}`
     const partsOf = (c: Car) => wakeParts(c.model, false).map(({ i }) => keyOf(c.model, c.paint, i))
     // First the looks the city sends into a chase on demand (its police liveries): those cars are put on the road and
@@ -8044,11 +8051,18 @@ export function street(o: {
       for (const c of living) {
         const t = c.thing
         if (c.model.id !== id || !t?.alive) continue
-        const { body, worn } = o.alive.pieces(t)
+        const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
         if (!body) continue
         const b = body.born
-        out.push({ key: t.id, pos: body.pos, rot: body.rot, size: c.model.size, hide: worn, lamps: body.lamps,
-          off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]] })
+        // Hide both worn fine pieces (if any) and the coarse 10 cm body piece while HSK1 mesh draws (#1141).
+        const hide = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
+        out.push({ key: t.id, pos: body.pos, rot: body.rot, size: c.model.size, hide, lamps: body.lamps,
+          off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
+          ...(partMask !== undefined ? { partMask } : {}),
+          ...(shatteredGlass ? { shatteredGlass } : {}),
+          ...(planes?.length ? { planes } : {}),
+          ...(coarseLive ? { coarseLive } : {}),
+          ...(carved ? { carved } : {}) })
       }
       for (const c of drawn) {
         const p = c.piece

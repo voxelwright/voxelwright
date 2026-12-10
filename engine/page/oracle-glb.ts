@@ -11,6 +11,7 @@ import { heroInstance, heroSubMeshInstances } from './hero-vehicle.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Piece } from './pieces.ts'
 import { VEHICLE_LAMP_GLOW_WGSL } from './lights.ts'
+import { DEFORM_SMOOTH_WGSL, DEFORM_STRUCT, DEFORM_WGSL } from './deform.ts'
 import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL } from './husk-materials.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
@@ -160,33 +161,66 @@ fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, roug
   return LitEnvResult(amb, hemiRefl, hemiRefl, 1.0, 1.0);
 }
 fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec3f { return vec3f(0.0); }
+fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 { return 1u; }
 `
 
 /**
- * Where the lit shader reads a car's pose, lamps, and per-instance paint override (#961). The source view draws one
- * car from the uniform; the street's mesh cars draw every car of a model and level in one call, each reading its own
- * record from a storage buffer by `instance_index` (group 0, binding 7: world, last frame's world, lamps, paint, finish).
+ * Where the lit shader reads a car's pose, lamps, per-instance paint override, and mesh-damage state (#961, #1141).
+ * The source view draws one car from the uniform; the street's mesh cars draw every car of a model and level in one
+ * call, each reading its own record from a storage buffer by `instance_index` (group 0, binding 7).
  */
 export const LIT_ONE_CAR_WGSL = /* wgsl */ `
 fn carWorld(i: u32) -> mat4x4f { return u.world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return u.prevWorld; }
 fn carLamps(i: u32) -> vec2f { return u.material.zw; }
 fn carRefLum(i: u32) -> f32 { return 0.0; }
+fn carHasOcc(i: u32) -> f32 { return 0.0; }
 fn carPaint(i: u32) -> vec4f { return vec4f(0.0); }
 fn carFinish(i: u32) -> vec4f { return vec4f(0.0); }
+fn carDamage(i: u32) -> vec4f { return vec4f(0.0); }
+fn carBoxOffset(i: u32) -> vec4f { return vec4f(0.0); }
+fn carPlane(i: u32, k: i32) -> vec4f { return vec4f(0.0); }
+fn carOccOrigin(i: u32) -> vec4f { return vec4f(0.0, 0.0, 0.0, 0.25); }
+fn carHasDeform(i: u32) -> bool { return false; }
+fn carDeform(i: u32) -> Deform {
+  return Deform(vec4f(0.0), array<vec4f, 6>(), array<vec4f, 6>());
+}
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
-struct CarRec { world: mat4x4f, prevWorld: mat4x4f, lamps: vec4f, paint: vec4f, finish: vec4f }
+struct CarRec {
+  world: mat4x4f,
+  prevWorld: mat4x4f,
+  lamps: vec4f,
+  paint: vec4f,
+  finish: vec4f,
+  damage: vec4f,
+  boxOffset: vec4f,
+  planes: array<vec4f, 4>,
+  occOrigin: vec4f,
+  deform: Deform,
+}
 @group(0) @binding(7) var<storage, read> cars: array<CarRec>;
 fn carWorld(i: u32) -> mat4x4f { return cars[i].world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return cars[i].prevWorld; }
 fn carLamps(i: u32) -> vec2f { return cars[i].lamps.xy; }
 fn carRefLum(i: u32) -> f32 { return cars[i].lamps.z; }
+fn carHasOcc(i: u32) -> f32 { return cars[i].lamps.w; }
 fn carPaint(i: u32) -> vec4f { return cars[i].paint; }
 fn carFinish(i: u32) -> vec4f { return cars[i].finish; }
+fn carDamage(i: u32) -> vec4f { return cars[i].damage; }
+fn carBoxOffset(i: u32) -> vec4f { return cars[i].boxOffset; }
+fn carPlane(i: u32, k: i32) -> vec4f { return cars[i].planes[k]; }
+fn carOccOrigin(i: u32) -> vec4f { return cars[i].occOrigin; }
+fn carHasDeform(i: u32) -> bool { return cars[i].deform.status.x > 0.5; }
+fn carDeform(i: u32) -> Deform { return cars[i].deform; }
 `
-/** Floats in one car's record (`CarRec`): two matrices, lamps, per-instance paint tint, and finish override. */
-export const CAR_REC_WORDS = 44
+/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, and 52-float Deform (#1141). */
+export const CAR_REC_WORDS = 124
+export const CAR_REC_DAMAGE_OFFSET = 44
+export const CAR_REC_BOX_OFFSET = 48
+export const CAR_REC_PLANES_OFFSET = 52
+export const CAR_REC_OCC_OFFSET = 68
+export const CAR_REC_DEFORM_OFFSET = 72
 
 export const litWgsl = (instanced: boolean) => /* wgsl */ `
 const PI = 3.14159265;
@@ -196,6 +230,9 @@ ${TUBE_LIGHTS_EVAL_WGSL}
 ${WORKBENCH_KNOBS_STRUCT}
 ${VEHICLE_LAMP_GLOW_WGSL}
 ${HUSK_PBR_WGSL}
+${DEFORM_STRUCT}
+${DEFORM_WGSL}
+${DEFORM_SMOOTH_WGSL}
 
 struct LitU {
   vp: mat4x4f,
@@ -229,7 +266,8 @@ struct LitV {
   @location(2) uv: vec2f,
   @location(3) current: vec4f,
   @location(4) previous: vec4f,
-  @location(5) wheel: f32,
+  // x: wheel/cabin kind (0 paint, 1 wheel, 2 cabin), y: deform scuff (0..1), z: deform crease (0..1).
+  @location(5) wheelScuff: vec3f,
   @location(6) worldT: vec3f,
   @location(7) worldB: vec3f,
   @location(8) worldN: vec3f,
@@ -240,23 +278,38 @@ struct LitV {
   // Per-instance paint tint (rgb linear colour, a weight; a=0 preserves baked livery) and finish override.
   @location(11) @interpolate(flat) paintTint: vec4f,
   @location(12) @interpolate(flat) paintFinish: vec4f,
-  // Pack's mean baked paint luminance (0 -> default 0.35), preserving baked AO/gradients on recolour.
-  @location(13) @interpolate(flat) paintRefLum: f32,
+  // Instance index (for carRefLum, carDamage, carPlane, carOccOrigin) — keeps inter-stage count <= 15 (< 16 limit).
+  @location(13) @interpolate(flat) instIdx: u32,
+  // Rest fine-cell coordinates (0..size*4): drives Cleave planes, coarse 10 cm occupancy, and damage noise.
+  @location(14) restPos: vec3f,
 }
 
 fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: vec3f, fn_: vec3f) -> LitV {
+  let boxOff = carBoxOffset(inst);
+  let restP = p + boxOff.xyz;
+  var pOut = p;
+  var nOut = n;
+  var scuff = 0.0;
+  var crease = 0.0;
+  if (carHasDeform(inst)) {
+    let bent = deformSmooth(restP, n, carDeform(inst), boxOff.w > 0.5);
+    pOut = bent.pos - boxOff.xyz;
+    nOut = bent.norm;
+    scuff = bent.scuff;
+    crease = bent.crease;
+  }
   let m = carWorld(inst);
-  let world = m * vec4f(p, 1.0);
+  let world = m * vec4f(pOut, 1.0);
   let cur = u.vp * world;
   var prev = vec4f(0.0);
   if (u.eye.w > 0.5) {
-    prev = u.prevVP * (carPrevWorld(inst) * vec4f(p, 1.0));
+    prev = u.prevVP * (carPrevWorld(inst) * vec4f(pOut, 1.0));
   }
   let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
   // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
-  return LitV(clip, world.xyz, (m * vec4f(n, 0.0)).xyz, uv, cur, prev, wheel,
+  return LitV(clip, world.xyz, (m * vec4f(nOut, 0.0)).xyz, uv, cur, prev, vec3f(wheel, scuff, crease),
     (m * vec4f(t, 0.0)).xyz, (m * vec4f(b, 0.0)).xyz, (m * vec4f(fn_, 0.0)).xyz, carLamps(inst),
-    p, carPaint(inst), carFinish(inst), carRefLum(inst));
+    pOut, carPaint(inst), carFinish(inst), inst, restP);
 }
 
 @vertex fn vs(
@@ -321,24 +374,26 @@ fn litLampGlow(mask: vec4f, lamps: vec2f) -> vec3f {
 // painted panels, wheels, cabin, and masked glass identically.
 fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
   let smooth_ = max(mask.r, max(max(mask.g, mask.b), mask.a));
-  let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
-  let isCabin = in.wheel > 1.5;
+  let wheel = in.wheelScuff.x;
+  let isWheel = wheel > 0.5 && wheel < 1.5;
+  let isCabin = wheel > 1.5;
   let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
   let rawAlbedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
-  let tinted = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint, in.paintRefLum);
+  let tinted = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint, carRefLum(in.instIdx));
   return mix(tinted, MASK_GLASS_TINT, mask.r);
 }
 
-fn litShade(in: LitV, front: bool) -> vec3f {
+fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   let mask = litMask(in.uv);
   let mat = litMaterial(in.uv);
   let localFw = length(fwidth(in.localPos));
   let smooth_ = max(mask.r, max(max(mask.g, mask.b), mask.a));
   // The vertex's ninth float: 1 an ORC1 wheel; 2 a multi-part pack's cabin (#961: its own colour, rougher, no coat).
-  let isWheel = in.wheel > 0.5 && in.wheel < 1.5;
-  let isCabin = in.wheel > 1.5;
+  let wheel = in.wheelScuff.x;
+  let isWheel = wheel > 0.5 && wheel < 1.5;
+  let isCabin = wheel > 1.5;
   let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
-  let baseCol0 = litBaseAlbedo(in, mask, mat);
+  var baseCol0 = litBaseAlbedo(in, mask, mat);
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
   let tn = (textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0) * vec3f(1.0, u.material.y, 1.0);
@@ -366,11 +421,45 @@ fn litShade(in: LitV, front: bool) -> vec3f {
   let rawCoat = select(mat.a, in.paintFinish.z, finishOn);
   let flakeGain = select(0.0, clamp(in.paintFinish.w - 1.0, 0.0, 1.0), finishOn);
 
-  let rough = mix(select(select(clamp(rawRough * knobs.paint0.x + knobs.paint0.y, HUSK_MIN_ROUGH, 0.98), 0.92, isWheel), 0.62, isCabin), 0.05, smooth_);
-  let metal = select(clamp(rawMetal * knobs.paint1.x, 0.0, 1.0) * (1.0 - smooth_), 0.0, isWheel || isCabin);
-  let coat = mix(select(clamp(rawCoat * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin), 1.0, smooth_);
+  var rough = mix(select(select(clamp(rawRough * knobs.paint0.x + knobs.paint0.y, HUSK_MIN_ROUGH, 0.98), 0.92, isWheel), 0.62, isCabin), 0.05, smooth_);
+  var metal = select(clamp(rawMetal * knobs.paint1.x, 0.0, 1.0) * (1.0 - smooth_), 0.0, isWheel || isCabin);
+  var coat = mix(select(clamp(rawCoat * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin), 1.0, smooth_);
   let coatR = mix(clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), HUSK_MIN_ROUGH, 0.98), HUSK_MIN_ROUGH, smooth_);
   let dielectricCoat = vec3f(0.04);
+
+  // Unified HSK1 crash damage shading (#1141): scuff/crease primer & bare steel, glass cracks, charring, and carved rim.
+  let dmg = carDamage(in.instIdx);
+  let scuffAmt = max(in.wheelScuff.y, dmg.y * 0.35);
+  let creaseAmt = in.wheelScuff.z;
+  if ((scuffAmt > 0.02 || creaseAmt > 0.02) && paintMask > 0.1) {
+    let dp = deformPaint(baseCol0, scuffAmt, creaseAmt, in.restPos * 0.12);
+    baseCol0 = mix(baseCol0, dp.albedo, paintMask);
+    rough = clamp(rough + dp.roughBoost * paintMask, HUSK_MIN_ROUGH, 0.98);
+    coat *= mix(1.0, dp.clearcoatKeep, paintMask);
+  }
+  if (mask.r > 0.5 && dmg.z > 0.01) {
+    let crack = deformGlass(dmg.z, max(scuffAmt, dmg.z), in.localPos * 0.25);
+    baseCol0 = mix(baseCol0, vec3f(0.78, 0.82, 0.86), crack * 0.85);
+    rough = clamp(rough + crack * 0.52, HUSK_MIN_ROUGH, 0.92);
+    coat *= (1.0 - crack * 0.75);
+  }
+  if (dmg.x > 0.01) {
+    let sootN = deformNoise(in.restPos * 0.18);
+    let sootCol = mix(vec3f(0.028, 0.030, 0.034), vec3f(0.095, 0.098, 0.105), sootN);
+    baseCol0 = mix(baseCol0, sootCol, dmg.x);
+    rough = mix(rough, 0.86, dmg.x);
+    metal = mix(metal, 0.18, dmg.x);
+    coat *= (1.0 - dmg.x);
+  }
+  if (rimCarved && mask.r < 0.5) {
+    let torn = smoothstep(0.22, 0.78, deformNoise(in.restPos * 0.85));
+    let soot = mix(vec3f(0.055, 0.057, 0.062), vec3f(0.16, 0.17, 0.185), torn);
+    let w = 0.72 + 0.20 * torn;
+    baseCol0 = mix(baseCol0, soot, w);
+    rough = mix(rough, 0.78, w);
+    metal = mix(metal, mix(0.22, 0.62, torn), w);
+    coat *= (1.0 - w);
+  }
 
   // Calibrated automotive metallic view-angle flop + true metallic Fresnel F0 = mix(0.04, baseCol, metal).
   let baseCol = huskMetallicFlop(baseCol0, nv, metal, paintMask, flakeGain);
@@ -450,17 +539,45 @@ fn litMotion(in: LitV) -> vec2f {
 
 struct LitVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 
+fn litCarveStatus(in: LitV) -> u32 {
+  if (in.world.y < u.clipState.x) { return 0u; }
+  let pc = i32(carDamage(in.instIdx).w + 0.5);
+  for (var k = 0; k < pc; k++) {
+    if (dot(carPlane(in.instIdx, k), vec4f(in.restPos, 1.0)) < -0.0001) { return 0u; }
+  }
+  return litOccStatus(in.restPos, normalize(in.worldNormal), in.instIdx);
+}
+
+// #1141: Early-Z-preserving entry points for intact & crumpled HSK1 cars (zero discard, zero 3D occupancy fetch).
+@fragment fn fs_lit_solid(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  return vec4f(litShade(in, front, false), 1.0);
+}
+
+@fragment fn fs_lit_vel_solid(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
+  return LitVelOut(vec4f(litShade(in, front, false), 1.0), litMotion(in));
+}
+
+// Carved/cleaved/reflected entry points with clip plane, analytic Cleave planes, and coarse 10 cm occupancy culling.
 @fragment fn fs_lit(in: LitV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  if (in.world.y < u.clipState.x) { discard; }
-  return vec4f(litShade(in, front), 1.0);
+  let status = litCarveStatus(in);
+  if (status == 0u) { discard; }
+  return vec4f(litShade(in, front, status == 2u), 1.0);
 }
 
 @fragment fn fs_lit_vel(in: LitV, @builtin(front_facing) front: bool) -> LitVelOut {
-  if (in.world.y < u.clipState.x) { discard; }
-  return LitVelOut(vec4f(litShade(in, front), 1.0), litMotion(in));
+  let status = litCarveStatus(in);
+  if (status == 0u) { discard; }
+  return LitVelOut(vec4f(litShade(in, front, status == 2u), 1.0), litMotion(in));
 }
 
 @fragment fn fs_aux(in: LitV) -> @location(0) vec4f {
+  let albedo = litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv));
+  return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
+}
+
+@fragment fn fs_aux_carved(in: LitV) -> @location(0) vec4f {
+  let status = litCarveStatus(in);
+  if (status == 0u) { discard; }
   let albedo = litBaseAlbedo(in, litMask(in.uv), litMaterial(in.uv));
   return vec4f(clamp(albedo, vec3f(0.25), vec3f(1.0)), 0.0);
 }

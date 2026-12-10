@@ -1,23 +1,29 @@
-// Generated cars' HSK1 meshes drawn on the street in place of their voxel records (#961), imported by tier2.ts only
+// Generated cars' HSK1 meshes drawn on the street in place of their voxel records (#961, #1141), imported by tier2.ts only
 // when `?huskCar=<name>`, `?huskCars=a,b,c`, or `HUSK_STREET_MODELS` enables one or more models (husk-car.ts holds the
-// switches, phone variant rules, pose maths, global LOD planner, damage handoff predicate, and the slot).
+// switches, phone variant rules, pose maths, global LOD planner, damage classification, range visibility, and the slot).
 //
-// Multi-model instancing & sliced upload budget:
+// Multi-model instancing, unified mesh damage, Early-Z split & sliced upload budget (#1141):
 // - All loaded models share one `createHuskGpu(device)`, one per-frame view/sun uniform, and one world bind group.
-// - Each frame `collectAll` gathers each model's street cars, hands any damaged car (`huskCarDamaged`) back to its
-//   deformable voxel body (`Piece.meshDrawn = false`), plans LODs across all intact cars with one global L0 limit
-//   (2 on desktop, 0 on phone), and hides the intact cars' voxel looks (`Piece.meshDrawn = true`).
-// - `prepare` advances AT MOST ONE GPU upload slice per frame across all loaded models (coarsest levels first, round-
-//   robin across models needing that level), then packs one instance storage buffer per model in level order.
-// - `record` / `recordGlass` / `recordAux` bind pipeline + world once and issue one `drawIndexed` per model, level, and
-//   texture set with all cars of that model/level as its instances.
-import { CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput } from './oracle-glb.ts'
+// - Each frame `collectAll` gathers EVERY street car of each loaded model (intact AND damaged — zero `huskCarDamaged`
+//   voxel pop-back), plans LODs across all cars with one global L0 limit (2 desktop, 0 phone), and hides their voxel
+//   looks (`Piece.meshDrawn = true`).
+// - Intact and crumpled-only cars render through Early-Z-preserving solid pipelines (`fs_lit_solid`, `fs_lit_vel_solid`,
+//   `fs_glass_solid`, `fs_aux` — zero `discard`, zero 3D occupancy fetches). Detached breakaway panels and shattered
+//   window panes skip their HSK1 v3 `(part, pane)` ranges cleanly without leaving the Early-Z solid pipeline.
+// - Only actively cleaved or non-planar carved cars bind the separate carved pipeline (`fs_lit`, `fs_lit_vel`,
+//   `fs_glass`, `fs_aux_carved`) with analytic Cleave planes and optional coarse 10 cm `r8uint` occupancy.
+import {
+  CAR_REC_BOX_OFFSET, CAR_REC_DAMAGE_OFFSET, CAR_REC_DEFORM_OFFSET, CAR_REC_OCC_OFFSET, CAR_REC_PLANES_OFFSET,
+  CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput,
+} from './oracle-glb.ts'
+import { packRestDeform, type DeformState } from './deform.ts'
 import { writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
-import { createHuskGpu, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
+import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import {
-  HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES, huskCarDamaged, huskLampAt, huskModelMatrix, planHuskLevelsMulti,
-  type HuskCamera, type HuskCarPose, type HuskModelStats, type HuskPlanGroup, type HuskPlanned,
+  HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES, huskCarHasDamage, huskCarHasHiddenRanges, huskCarNeedsCarved,
+  huskLampAt, huskModelMatrix, huskVisibleRanges, planHuskLevelsMulti,
+  type HuskCamera, type HuskCarCoarseLive, type HuskCarPose, type HuskModelStats, type HuskPlanGroup, type HuskPlanned,
   type HuskStreetPass, type HuskStreetStats, type HuskVariant,
 } from './husk-car.ts'
 import type { VehicleLampAt } from './lights.ts'
@@ -63,6 +69,23 @@ export interface HuskStreet extends HuskStreetPass {
 
 interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; seen: number }
 
+interface SpecialDraw {
+  readonly level: number
+  readonly instance: number
+  readonly partMask: number
+  readonly shatteredGlass: number
+  readonly occView: GPUTextureView | null
+}
+
+interface OccEntry {
+  readonly texture: GPUTexture
+  readonly view: GPUTextureView
+  readonly size: readonly [number, number, number]
+  revision: number
+  seen: number
+  readonly groups: Map<HuskTextureSet, { group: GPUBindGroup; version: number }>
+}
+
 interface ModelSlot {
   readonly name: string
   slice: HuskSlices | null
@@ -71,21 +94,27 @@ interface ModelSlot {
   url: string | null
   packVariant: HuskVariant
   gpuBytes: number
-  readonly intact: HuskCarPose[]
+  readonly activeCars: HuskCarPose[]
   readonly planned: HuskPlanned[]
   readonly shown: HuskPlanned[]
   readonly levelOf: Map<number, number>
   readonly byLevel: number[]
+  readonly batchedByLevel: number[]
   readonly firstOf: number[]
   readonly countOf: number[]
   readonly cursor: number[]
+  readonly solidRangeDraws: SpecialDraw[]
+  readonly carvedDrawsList: SpecialDraw[]
   carsSeen: number
   carsMeshed: number
   carsDamaged: number
   drawsNow: number
+  solidDrawsNow: number
+  carvedDrawsNow: number
   trianglesNow: number
   queueBytes: number
   readonly last: Map<number, Last>
+  readonly occ: Map<number, OccEntry>
   cars: GPUBuffer | null
   carCap: number
   recs: Float32Array
@@ -128,7 +157,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const byName = new Map<string, ModelSlot>()
 
   const makeSlot = (modelName: string): ModelSlot => {
-    const intact: HuskCarPose[] = []
+    const activeCars: HuskCarPose[] = []
     const planned: HuskPlanned[] = []
     const levelOf = new Map<number, number>()
     const slot: ModelSlot = {
@@ -139,26 +168,32 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       url: null,
       packVariant: variant,
       gpuBytes: 0,
-      intact,
+      activeCars,
       planned,
       shown: [],
       levelOf,
       byLevel: new Array<number>(HUSK_LEVEL_COUNT).fill(0),
+      batchedByLevel: new Array<number>(HUSK_LEVEL_COUNT).fill(0),
       firstOf: new Array<number>(HUSK_LEVEL_COUNT).fill(0),
       countOf: new Array<number>(HUSK_LEVEL_COUNT).fill(0),
       cursor: new Array<number>(HUSK_LEVEL_COUNT).fill(0),
+      solidRangeDraws: [],
+      carvedDrawsList: [],
       carsSeen: 0,
       carsMeshed: 0,
       carsDamaged: 0,
       drawsNow: 0,
+      solidDrawsNow: 0,
+      carvedDrawsNow: 0,
       trianglesNow: 0,
       queueBytes: 0,
       last: new Map<number, Last>(),
+      occ: new Map<number, OccEntry>(),
       cars: null,
       carCap: 0,
       recs: new Float32Array(0),
       groups: new Map(),
-      planGroup: { cars: intact, lengthCells: 44, last: levelOf, out: planned },
+      planGroup: { cars: activeCars, lengthCells: 44, last: levelOf, out: planned },
     }
     models.push(slot)
     byName.set(modelName, slot)
@@ -171,13 +206,20 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const poseScratch: HuskCarPose[] = []
   const activePlanGroups: HuskPlanGroup[] = []
   const paintOverrides = new Map<number, HuskPaintOverride>()
+  const rangeScratch: { firstIndex: number; indexCount: number }[] = []
   let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0
   let frameNo = 0
   let velocity = false, auxFrames = 0
-  let drawsNow = 0, trianglesNow = 0, queueBytes = 0
+  let drawsNow = 0, solidDrawsNow = 0, carvedDrawsNow = 0, trianglesNow = 0, queueBytes = 0
   let uploadCursor = 0
   let unloaded = false
-  let active: { lit: GPURenderPipeline; glass: GPURenderPipeline; world: GPUBindGroup } | null = null
+  let active: {
+    litSolid: GPURenderPipeline
+    litCarved: GPURenderPipeline
+    glassSolid: GPURenderPipeline
+    glassCarved: GPURenderPipeline
+    world: GPUBindGroup
+  } | null = null
   let drawInput: HuskStreetInput | null = null
 
   const words = new Float32Array(LIT_WORDS)
@@ -187,16 +229,60 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const uniform = device.createBuffer({ label: 'husk-street-u', size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   let tube: GPUBuffer | null = null, knobs: GPUBuffer | null = null
 
-  const groupFor = (m: ModelSlot, set: HuskTextureSet, input: HuskStreetInput) => {
-    const g = m.groups.get(set)
+  const groupFor = (m: ModelSlot, set: HuskTextureSet, input: HuskStreetInput, occView: GPUTextureView | null = null, occEntry?: OccEntry) => {
+    const cache = occEntry ? occEntry.groups : m.groups
+    const g = cache.get(set)
     if (g && g.version === set.version) return g.group
     const group = device.createBindGroup({ label: `husk-street-bg-${m.name}`, layout: gpu.bindLayout, entries: [
       { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: set.colour }, { binding: 2, resource: gpu.sampler },
       { binding: 3, resource: { buffer: input.tubeLights } }, { binding: 4, resource: { buffer: input.knobs } }, { binding: 5, resource: set.normal },
       { binding: 6, resource: set.mask }, { binding: 7, resource: { buffer: m.cars! } }, { binding: 8, resource: set.material },
+      { binding: 9, resource: occView ?? gpu.dummyOccView },
     ] })
-    m.groups.set(set, { group, version: set.version })
+    cache.set(set, { group, version: set.version })
     return group
+  }
+
+  /** Uploads or reuses a per-car coarse 10 cm `r8uint` occupancy texture ONLY when non-planar carving is active (#1141). */
+  const occEntryFor = (m: ModelSlot, carKey: number, live: HuskCarCoarseLive): OccEntry => {
+    const [w, h, d] = live.size
+    let entry = m.occ.get(carKey)
+    const sameDims = entry && entry.size[0] === w && entry.size[1] === h && entry.size[2] === d
+    if (!entry || !sameDims) {
+      if (entry) entry.texture.destroy()
+      const texture = device.createTexture({
+        label: `husk-occ-${m.name}-${carKey}`,
+        size: [w, h, d],
+        dimension: '3d',
+        format: 'r8uint',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      entry = { texture, view: texture.createView({ dimension: '3d' }), size: [w, h, d], revision: -1, seen: frameNo, groups: new Map() }
+      m.occ.set(carKey, entry)
+    }
+    entry.seen = frameNo
+    if (entry.revision !== live.revision) {
+      const bytes = new Uint8Array(w * h * d)
+      const kinds = live.kinds
+      for (let i = 0; i < bytes.length; i++) bytes[i] = (kinds[i] & 15) !== 0 ? 1 : 0
+      // Tag live boundary cells bordering an interior empty hole as 2u for torn-metal crater rims.
+      const wh = w * d
+      for (let y = 0; y < h; y++) {
+        for (let z = 0; z < d; z++) {
+          for (let x = 0; x < w; x++) {
+            const idx = y * wh + z * w + x
+            if (bytes[idx] !== 1) continue
+            const hole = (x > 0 && bytes[idx - 1] === 0) || (x + 1 < w && bytes[idx + 1] === 0)
+              || (z > 0 && bytes[idx - w] === 0) || (z + 1 < d && bytes[idx + w] === 0)
+              || (y > 0 && bytes[idx - wh] === 0) || (y + 1 < h && bytes[idx + wh] === 0)
+            if (hole) bytes[idx] = 2
+          }
+        }
+      }
+      device.queue.writeTexture({ texture: entry.texture }, bytes, { bytesPerRow: w, rowsPerImage: d }, [w, h, d])
+      entry.revision = live.revision
+    }
+    return entry
   }
 
   /** The best level on the GPU at or below (coarser than) the one asked for; -1 while none is. */
@@ -242,20 +328,23 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
       m.shown.length = 0
-      m.intact.length = 0
+      m.activeCars.length = 0
       m.byLevel.fill(0)
+      m.batchedByLevel.fill(0)
+      m.solidRangeDraws.length = 0
+      m.carvedDrawsList.length = 0
       m.carsSeen = 0; m.carsMeshed = 0; m.carsDamaged = 0
       if (!m.loaded) continue
       const list = carsOf(m.name, poseScratch)
       m.carsSeen = list.length
       carsSeen += list.length
-      // Crash-damage handoff (#961): damaged cars stay on their deformable voxel body; intact cars take the mesh.
+      // Unified mesh damage (#1141): damaged cars NEVER pop back to voxel `pieces.ts` — all cars stay on their HSK1 mesh across all LODs.
       for (let i = 0; i < list.length; i++) {
         const car = list[i]
-        if (huskCarDamaged(car)) { m.carsDamaged++; carsDamaged++; continue }
-        m.intact.push(car)
+        if (huskCarHasDamage(car)) { m.carsDamaged++; carsDamaged++ }
+        m.activeCars.push(car)
       }
-      if (!m.intact.length) continue
+      if (!m.activeCars.length) continue
       ;(m.planGroup as { lengthCells: number }).lengthCells = m.loaded.header.lengthMm / 100
       activePlanGroups.push(m.planGroup)
     }
@@ -265,9 +354,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
-      if (!m.loaded || !m.intact.length) continue
-      // Every intact car of the model is the mesh (its voxel look hidden) as soon as any level is on the GPU, at the
-      // best level that is, so none flickers back to voxels as it crosses the frustum, and a loading level is never a hole.
+      if (!m.loaded || !m.activeCars.length) continue
+      // Every car of the model (intact or damaged) draws as its mesh (`Piece.meshDrawn = true`) as soon as any level is
+      // on the GPU, at the best ready level, so none ever pops back to voxels (#1141).
       for (let i = 0; i < m.planned.length; i++) {
         const p = m.planned[i]
         const level = readyFrom(m, p.level)
@@ -319,11 +408,17 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     const globalsChanged = tube !== input.tubeLights || knobs !== input.knobs
     if (globalsChanged) { tube = input.tubeLights; knobs = input.knobs }
 
-    drawsNow = 0; trianglesNow = 0
+    drawsNow = 0; solidDrawsNow = 0; carvedDrawsNow = 0; trianglesNow = 0
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
-      m.drawsNow = 0; m.trianglesNow = 0
-      if (globalsChanged) m.groups.clear()
+      m.drawsNow = 0; m.solidDrawsNow = 0; m.carvedDrawsNow = 0; m.trianglesNow = 0
+      m.solidRangeDraws.length = 0
+      m.carvedDrawsList.length = 0
+      m.batchedByLevel.fill(0)
+      if (globalsChanged) {
+        m.groups.clear()
+        for (const e of m.occ.values()) e.groups.clear()
+      }
       if (!m.loaded || !m.shown.length) continue
       if (m.shown.length > m.carCap || !m.cars) {
         m.cars?.destroy()
@@ -331,13 +426,23 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         m.cars = device.createBuffer({ label: `husk-street-cars-${m.name}`, size: m.carCap * CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         m.recs = new Float32Array(m.carCap * CAR_REC_WORDS)
         m.groups.clear()
+        for (const e of m.occ.values()) e.groups.clear()
       }
-      // Cars in level order so each level's cars are the instances of one draw: firstInstance = where its run starts.
-      let at = 0
-      for (let l = 0; l < HUSK_LEVEL_COUNT; l++) { m.firstOf[l] = at; m.cursor[l] = at; m.countOf[l] = m.byLevel[l]; at += m.byLevel[l] }
+      // Count batched intact/crumpled cars per level first so they form contiguous runs for 1-call instanced draws.
       for (let i = 0; i < m.shown.length; i++) {
-        const p = m.shown[i], car = p.car
-        const o = m.cursor[p.level]++ * CAR_REC_WORDS
+        const p = m.shown[i]
+        if (!huskCarNeedsCarved(p.car) && !huskCarHasHiddenRanges(p.car)) m.batchedByLevel[p.level]++
+      }
+      let at = 0
+      for (let l = 0; l < HUSK_LEVEL_COUNT; l++) {
+        m.firstOf[l] = at
+        m.cursor[l] = at
+        m.countOf[l] = m.batchedByLevel[l]
+        at += m.batchedByLevel[l]
+      }
+      let specialCursor = at
+      const writeRec = (slotIdx: number, car: HuskCarPose, hasOcc: boolean) => {
+        const o = slotIdx * CAR_REC_WORDS
         huskModelMatrix(world, car, origin)
         // Last frame's pose, absolute, rebased on this frame's origin; a car first seen (or after a cut) has no motion.
         const was = m.last.get(car.key)
@@ -348,23 +453,104 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           was.rot[0] = car.rot[0]; was.rot[1] = car.rot[1]; was.rot[2] = car.rot[2]; was.rot[3] = car.rot[3]
           was.off[0] = car.off[0]; was.off[1] = car.off[1]; was.off[2] = car.off[2]; was.size = car.size; was.seen = frameNo
         } else m.last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, seen: frameNo })
-        m.recs.set(world, o); m.recs.set(prevWorld, o + 16)
+        const recs = m.recs, loaded = m.loaded!
+        recs.set(world, o); recs.set(prevWorld, o + 16)
         // Its lamps as the street drives its voxel look's (#961): the mask map's head lamps and tail lamps glow with them.
-        m.recs[o + 32] = car.lamps ? Math.max(0, car.lamps[2]) : 0
-        m.recs[o + 33] = car.lamps ? Math.max(0, car.lamps[0]) : 0
-        m.recs[o + 34] = 0; m.recs[o + 35] = 0
-        writeCarPaintRec(m.recs, o, paintOverrides.get(car.key) ?? car.paint ?? null, m.loaded.paintRefLum)
+        recs[o + 32] = car.lamps ? Math.max(0, car.lamps[2]) : 0
+        recs[o + 33] = car.lamps ? Math.max(0, car.lamps[0]) : 0
+        recs[o + 34] = 0; recs[o + 35] = hasOcc ? 1 : 0
+        writeCarPaintRec(recs, o, paintOverrides.get(car.key) ?? car.paint ?? null, loaded.paintRefLum)
+        // Extract unified damage state (deform, scuff, glass cracks, charring, planes, coarse occupancy origin) (#1141).
+        let deform: DeformState | undefined
+        let charred = 0, scuff = 0, glassCrack = 0
+        for (let h = 0; h < car.hide.length; h++) {
+          const piece = car.hide[h]
+          if (!deform && piece.deform && piece.deform.dentCount > 0) deform = piece.deform
+          if (piece.deform) {
+            scuff = Math.max(scuff, piece.deform.scuff)
+            const gc = piece.deform.glassCrack
+            if (gc) for (let g = 0; g < gc.length; g++) if (gc[g] > glassCrack) glassCrack = gc[g]
+          }
+          if (piece.charred && piece.charred > charred) charred = piece.charred
+        }
+        const planes = car.planes
+        const planeCount = planes ? Math.min(4, planes.length) : 0
+        recs[o + CAR_REC_DAMAGE_OFFSET] = charred
+        recs[o + CAR_REC_DAMAGE_OFFSET + 1] = scuff
+        recs[o + CAR_REC_DAMAGE_OFFSET + 2] = glassCrack
+        recs[o + CAR_REC_DAMAGE_OFFSET + 3] = planeCount
+        recs[o + CAR_REC_BOX_OFFSET] = car.size[0] * 2
+        recs[o + CAR_REC_BOX_OFFSET + 1] = 0
+        recs[o + CAR_REC_BOX_OFFSET + 2] = car.size[2] * 2
+        recs[o + CAR_REC_BOX_OFFSET + 3] = deform && deform.front >= 2 ? 1 : 0
+        for (let k = 0; k < 4; k++) {
+          const po = o + CAR_REC_PLANES_OFFSET + k * 4
+          if (planes && k < planeCount) {
+            const pl = planes[k]
+            const len = Math.hypot(pl[0], pl[1], pl[2]) || 1
+            recs[po] = pl[0] / len; recs[po + 1] = pl[1] / len; recs[po + 2] = pl[2] / len; recs[po + 3] = pl[3] / len
+          } else {
+            recs[po] = 0; recs[po + 1] = 0; recs[po + 2] = 0; recs[po + 3] = 0
+          }
+        }
+        const occOrigin = car.coarseLive?.origin
+        recs[o + CAR_REC_OCC_OFFSET] = occOrigin ? occOrigin[0] : 0
+        recs[o + CAR_REC_OCC_OFFSET + 1] = occOrigin ? occOrigin[1] : 0
+        recs[o + CAR_REC_OCC_OFFSET + 2] = occOrigin ? occOrigin[2] : 0
+        recs[o + CAR_REC_OCC_OFFSET + 3] = 0.25
+        packRestDeform(deform, recs, o + CAR_REC_DEFORM_OFFSET)
+      }
+      for (let i = 0; i < m.shown.length; i++) {
+        const p = m.shown[i], car = p.car
+        const needsCarved = huskCarNeedsCarved(car)
+        const hasHidden = huskCarHasHiddenRanges(car)
+        if (!needsCarved && !hasHidden) {
+          const slotIdx = m.cursor[p.level]++
+          writeRec(slotIdx, car, false)
+        } else {
+          const slotIdx = specialCursor++
+          const occEntry = needsCarved && car.coarseLive ? occEntryFor(m, car.key, car.coarseLive) : null
+          writeRec(slotIdx, car, occEntry !== null)
+          const item: SpecialDraw = {
+            level: p.level,
+            instance: slotIdx,
+            partMask: (car.partMask ?? 0xffffffff) >>> 0,
+            shatteredGlass: (car.shatteredGlass ?? 0) >>> 0,
+            occView: occEntry?.view ?? null,
+          }
+          if (needsCarved) m.carvedDrawsList.push(item)
+          else m.solidRangeDraws.push(item)
+        }
       }
       device.queue.writeBuffer(m.cars, 0, m.recs.buffer, 0, m.shown.length * CAR_REC_WORDS * 4)
       if (m.last.size > 2 * m.carsSeen + 8) for (const [k, l] of m.last) if (l.seen < frameNo - 2) m.last.delete(k)
+      for (const [k, e] of m.occ) if (e.seen < frameNo - 2) { e.texture.destroy(); m.occ.delete(k) }
       for (let li = 0; li < m.loaded.levels.length; li++) {
         const L = m.loaded.levels[li]
         const n = m.countOf[L.level]
-        if (!n) continue
+        if (n) {
+          m.drawsNow += L.draws.length
+          m.solidDrawsNow += L.draws.length
+          m.trianglesNow += L.triangles * n
+        }
+      }
+      for (let si = 0; si < m.solidRangeDraws.length; si++) {
+        const L = m.loaded.levels.find((x) => x.level === m.solidRangeDraws[si].level)
+        if (!L) continue
         m.drawsNow += L.draws.length
-        m.trianglesNow += L.triangles * n
+        m.solidDrawsNow += L.draws.length
+        m.trianglesNow += L.triangles
+      }
+      for (let ci = 0; ci < m.carvedDrawsList.length; ci++) {
+        const L = m.loaded.levels.find((x) => x.level === m.carvedDrawsList[ci].level)
+        if (!L) continue
+        m.drawsNow += L.draws.length
+        m.carvedDrawsNow += L.draws.length
+        m.trianglesNow += L.triangles
       }
       drawsNow += m.drawsNow
+      solidDrawsNow += m.solidDrawsNow
+      carvedDrawsNow += m.carvedDrawsNow
       trianglesNow += m.trianglesNow
     }
     words.set(vp, 0); words.set(prevVp, 32)
@@ -375,30 +561,78 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     words[88] = 1; words[89] = 1
     device.queue.writeBuffer(uniform, 0, words)
     velocity = input.writeVelocity
-    active = { lit: gpu.pipelineFor('lit', input.format, input.writeVelocity), glass: gpu.pipelineFor('glass', input.format, input.writeVelocity), world: gpu.worldGroup(input.world) }
+    active = {
+      litSolid: gpu.pipelineFor('lit-solid', input.format, input.writeVelocity),
+      litCarved: gpu.pipelineFor('lit', input.format, input.writeVelocity),
+      glassSolid: gpu.pipelineFor('glass-solid', input.format, input.writeVelocity),
+      glassCarved: gpu.pipelineFor('glass', input.format, input.writeVelocity),
+      world: gpu.worldGroup(input.world),
+    }
     drawInput = input
     return true
   }
 
-  /** One drawIndexed per model, level, and texture set, with all that model/level's cars as its instances. */
-  function draw(pass: GPURenderPassEncoder, glass: boolean) {
+  /** Draws one special (range-skipped or carved) car using v3 `(part, pane)` ranges when present. */
+  function drawSpecial(pass: GPURenderPassEncoder, m: ModelSlot, item: SpecialDraw, d: HuskDraw) {
+    const occEntry = item.occView ? [...m.occ.values()].find((e) => e.view === item.occView) : undefined
+    pass.setBindGroup(0, groupFor(m, d.set, drawInput!, item.occView, occEntry))
+    if (d.ranges && d.ranges.length > 0 && (item.partMask !== 0xffffffff || item.shatteredGlass !== 0)) {
+      const spans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch)
+      for (let s = 0; s < spans.length; s++) {
+        pass.drawIndexed(spans[s].indexCount, 1, spans[s].firstIndex, 0, item.instance)
+      }
+    } else {
+      pass.drawIndexed(d.indexCount, 1, d.firstIndex, 0, item.instance)
+    }
+  }
+
+  /** One drawIndexed per model, level, and texture set for Early-Z solid cars, plus separate carved/cleaved pass (#1141). */
+  function draw(pass: GPURenderPassEncoder, glass: boolean, solidPipe: GPURenderPipeline, carvedPipe: GPURenderPipeline) {
     if (!active || !drawInput) return
     pass.setBindGroup(1, active.world)
+    let bound: GPURenderPipeline | null = null
+    const usePipe = (p: GPURenderPipeline) => { if (bound !== p) { pass.setPipeline(p); bound = p } }
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
       if (!m.loaded || !m.shown.length) continue
       pass.setVertexBuffer(0, m.loaded.vertex)
       pass.setVertexBuffer(1, m.loaded.frame)
       pass.setIndexBuffer(m.loaded.index, 'uint32')
+      // 1. Early-Z solid instanced batch (intact & crumpled cars with zero discard).
       for (let li = 0; li < m.loaded.levels.length; li++) {
         const L = m.loaded.levels[li]
         const n = m.countOf[L.level]
         if (!n) continue
+        usePipe(solidPipe)
         for (let di = 0; di < L.draws.length; di++) {
           const d = L.draws[di]
           if (d.glass !== glass) continue
           pass.setBindGroup(0, groupFor(m, d.set, drawInput))
           pass.drawIndexed(d.indexCount, n, d.firstIndex, 0, m.firstOf[L.level])
+        }
+      }
+      // 2. Early-Z solid per-range draws (detached breakaway panels & shattered windows, still zero discard).
+      for (let si = 0; si < m.solidRangeDraws.length; si++) {
+        const item = m.solidRangeDraws[si]
+        const L = m.loaded.levels.find((x) => x.level === item.level)
+        if (!L) continue
+        usePipe(solidPipe)
+        for (let di = 0; di < L.draws.length; di++) {
+          const d = L.draws[di]
+          if (d.glass !== glass) continue
+          drawSpecial(pass, m, item, d)
+        }
+      }
+      // 3. Carved/cleaved draws (analytic Cleave planes + optional coarse 10 cm occupancy).
+      for (let ci = 0; ci < m.carvedDrawsList.length; ci++) {
+        const item = m.carvedDrawsList[ci]
+        const L = m.loaded.levels.find((x) => x.level === item.level)
+        if (!L) continue
+        usePipe(carvedPipe)
+        for (let di = 0; di < L.draws.length; di++) {
+          const d = L.draws[di]
+          if (d.glass !== glass) continue
+          drawSpecial(pass, m, item, d)
         }
       }
     }
@@ -424,10 +658,14 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     const slot = byName.get(modelName) ?? makeSlot(modelName)
     if (slot.loaded) gpu.destroy(slot.loaded)
     slot.shown.length = 0
-    slot.intact.length = 0
+    slot.activeCars.length = 0
     slot.planned.length = 0
+    slot.solidRangeDraws.length = 0
+    slot.carvedDrawsList.length = 0
     slot.levelOf.clear()
     slot.last.clear()
+    for (const e of slot.occ.values()) e.texture.destroy()
+    slot.occ.clear()
     slot.slice = next
     slot.loaded = next.loaded
     slot.lampAt = huskLampAt(next.loaded.header.lamps)
@@ -457,10 +695,14 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     active = null
     for (const m of models) {
       m.shown.length = 0
-      m.intact.length = 0
+      m.activeCars.length = 0
       m.planned.length = 0
+      m.solidRangeDraws.length = 0
+      m.carvedDrawsList.length = 0
       m.levelOf.clear()
       m.last.clear()
+      for (const e of m.occ.values()) e.texture.destroy()
+      m.occ.clear()
       if (m.loaded) gpu.destroy(m.loaded)
       m.loaded = null
       m.slice = null
@@ -493,12 +735,15 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     whenReady: () => Promise.all(models.map((m) => m.slice?.whenReady() ?? Promise.resolve())).then(() => undefined),
     whenModelReady: (modelName) => byName.get(modelName)?.slice?.whenReady() ?? Promise.resolve(),
     async warm(format) {
-      const steps: readonly [kind: 'lit' | 'glass' | 'aux', fmt: GPUTextureFormat, vel: boolean][] = [
-        ['lit', format, true],
+      const steps: readonly [kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean][] = [
+        ['lit-solid', format, true],
         ['aux', VIS_NORMAL_FORMAT, false],
-        ['lit', format, false],
+        ['lit-solid', format, false],
+        ['glass-solid', format, true],
+        ['glass-solid', format, false],
+        ['lit', format, true],
         ['glass', format, true],
-        ['glass', format, false],
+        ['aux-carved', VIS_NORMAL_FORMAT, false],
       ]
       for (let i = 0; i < steps.length; i++) {
         if (unloaded) return
@@ -512,19 +757,16 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     prepare,
     record(pass) {
       if (!active) return
-      pass.setPipeline(active.lit)
-      draw(pass, false)
+      draw(pass, false, active.litSolid, active.litCarved)
     },
     recordGlass(pass) {
       if (!active || !models.some((m) => m.shown.length > 0 && m.loaded?.levels.some((l) => l.draws.some((d) => d.glass)))) return
-      pass.setPipeline(active.glass)
-      draw(pass, true)
+      draw(pass, true, active.glassSolid, active.glassCarved)
     },
     recordAux(pass) {
       if (!active) return
       auxFrames++
-      pass.setPipeline(gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false))
-      draw(pass, false)
+      draw(pass, false, gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false), gpu.pipelineFor('aux-carved', VIS_NORMAL_FORMAT, false))
     },
     stats(): HuskStreetStats {
       const loadedModels = models.filter((m) => m.loaded !== null)
@@ -545,6 +787,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           culled: m.carsMeshed - m.shown.length,
           byLevel: [...m.byLevel],
           draws: m.drawsNow,
+          solidDraws: m.solidDrawsNow,
+          carvedDraws: m.carvedDrawsNow,
           triangles: m.trianglesNow,
           uploadQueueBytes: m.queueBytes,
           levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => m.slice?.ready(l) ?? false),
@@ -567,6 +811,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         byLevel: [...byLevel],
         levels,
         draws: drawsNow,
+        solidDraws: solidDrawsNow,
+        carvedDraws: carvedDrawsNow,
         pipelines: gpu.pipelines.size,
         triangles: trianglesNow,
         velocity,
