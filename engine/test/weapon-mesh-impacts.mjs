@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createCombatTools, PRIM_FLOATS, TOOLS } from '../page/combat-tools.ts'
-import { packWeaponFrame } from '../page/people.ts'
+import { packWeaponFrame, people as peoplePass } from '../page/people.ts'
 import { BONE } from '../page/ragdoll-bridge.ts'
 import { resolveShotImpact } from '../page/ragdoll-live.ts'
 import { intersectRayObb, MAT, traceFirearmImpact } from '../page/ray-hit.ts'
@@ -210,6 +210,42 @@ async function shoot(worldKind, people, streetRaycast, from = eye, holder = hand
   assert.equal(tools.viewWeapon(eye, aim, 0), null)
   tools.destroy()
   check('first-person hilt mesh stays on the saber emitter during the swing and the racket has its own mesh')
+}
+
+{
+  // A device that rejects only the held-weapon pipelines: the people pass must still draw, and still ask who is there
+  // (that is where the page learns whom a shot can hit).
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { COPY_DST: 8, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 }
+  const device = {
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createBindGroupLayout: () => ({}),
+    createPipelineLayout: () => ({}),
+    createRenderPipelineAsync: async ({ label }) => {
+      if (label.startsWith('held weapon')) throw new Error('rejected for the check')
+      return { label }
+    },
+    createSampler: () => ({}),
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createBuffer: () => ({ destroy() {} }),
+    createBindGroup: () => ({}),
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {}, copyExternalImageToTexture() {} },
+  }
+  const logged = []
+  const error = console.error
+  console.error = (...args) => logged.push(args.join(' '))
+  let asked = 0
+  try {
+    const pass = await peoplePass(device, 'rgba16float', { sun: { s: [0, 1, 0] } }, { painter: { paint: () => new Promise(() => {}) } })
+    pass.from.push(() => { asked++; return [] })
+    pass.prepare({ size: [64, 64] }, { eye, forward: aim, right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }, 1)
+  } finally {
+    console.error = error
+  }
+  assert.equal(asked, 1, 'the people sources are still asked')
+  assert.ok(logged.some((line) => line.includes('weapon pipeline failed')), 'the failure is reported')
+  check('a rejected weapon pipeline leaves people drawn and shootable')
 }
 
 console.log(`weapon-mesh-impacts: ${passed} checks passed`)

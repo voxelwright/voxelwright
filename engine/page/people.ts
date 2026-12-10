@@ -1660,7 +1660,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   let signedVel: GPURenderPipeline | null = null
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
-    if (bodies && bodiesVel && weapons && weaponsVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
+    if (bodies && bodiesVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
+    // Held weapons are the one part people can do without: a device that rejects their pipelines still draws everyone.
+    const weaponPipeline = (desc: GPURenderPipelineDescriptor) => device.createRenderPipelineAsync(desc).catch((e) => { console.error('weapon pipeline failed; people draw without held weapons', e); return null })
     return (warming ??= Promise.all([
       shader(device, 'people', CODE).then((module) => {
         const bodyVertex: GPUVertexState = { module, entryPoint: 'vs', buffers: bodyBuffers }
@@ -1681,14 +1683,14 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
           }),
-          device.createRenderPipelineAsync({
+          weaponPipeline({
             label: 'held weapon meshes', layout,
             vertex: weaponVertex,
             fragment: { module, entryPoint: 'weaponFs', targets: [{ format }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
           }),
-          device.createRenderPipelineAsync({
+          weaponPipeline({
             label: 'held weapon meshes-vel', layout,
             vertex: weaponVertex,
             fragment: { module, entryPoint: 'weaponFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
@@ -1805,7 +1807,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     get hasSkinned() { return preparedSkinned },
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
       drawnWeapons.length = 0
-      if (!self.from.length || !bodies || !bodiesVel || !weapons || !weaponsVel || !shadows || !shadowsVel || !signed || !signedVel) {
+      if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
         preparedSkinned = false
         if (self.from.length) void warm()
@@ -1996,7 +1998,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     },
     record(pass) {
       if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed && !drawnWeapons.length) || !preparedPanes) return
-      if (!bodies || !bodiesVel || !weapons || !weaponsVel || !shadows || !shadowsVel || !signed || !signedVel) return
+      if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
       if (preparedLies || preparedBoxes || drawnWeapons.length) {
         pass.setBindGroup(0, view0)
         pass.setBindGroup(1, litFor(preparedPanes))
@@ -2011,8 +2013,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           pass.setVertexBuffer(1, boxPersonBuf)
           pass.draw(36, preparedBoxes)
         }
-        if (drawnWeapons.length) {
-          pass.setPipeline(preparedWriteVel ? weaponsVel : weapons)
+        const weaponPass = preparedWriteVel ? weaponsVel : weapons
+        if (drawnWeapons.length && weaponPass) {
+          pass.setPipeline(weaponPass)
           pass.setVertexBuffer(1, weaponInstanceBuffer)
           for (let i = 0; i < drawnWeapons.length; i++) {
             const mesh = drawnWeapons[i]
