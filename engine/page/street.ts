@@ -54,7 +54,7 @@ import { lent, type SharedLent } from './lent.ts'
 import { BUDGET, DEVICE, shareCore, streamCentre, TIER, WASM_SHARED_QUERY } from './bay.ts'
 import { LOCAL } from './local.ts'
 import { fetchStored } from './stored.ts'
-import { PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
+import { carsPackUrlFor, PACKS_ENABLED, readPackedJson, squarePackName } from './pack.ts'
 import { buildLidarDomeBorns, buildRobotaxiModel, buildStationBorns, ROBOTAXI_SERVICES, type RobotaxiModel, type RobotaxiService, type StationBorns } from './robotaxi.ts'
 import {
   blockedSetKey,
@@ -3639,7 +3639,7 @@ export function street(o: {
   }
   const serviceOf = (c: Car): RobotaxiService => serviceById.get(c.model.serviceId ?? '') ?? ROBOTAXI_SERVICES[0]
   const lidarBorn = (svc: RobotaxiService, stuck: boolean) => buildLidarDomeBorns(svc)[stuck ? 'stuck' : 'normal']
-  const carsPackUrl = lifePacks?.cars ? new URL(lifePacks.cars, new URL('../', o.cars)).href : null
+  const carsPackUrl = carsPackUrlFor(o.cars, lifePacks)
   const carsJson = async <T>(relPath: string): Promise<T | null> => {
     if (carsPackUrl) {
       const packed = await readPackedJson<T>(carsPackUrl, `cars/${relPath}`)
