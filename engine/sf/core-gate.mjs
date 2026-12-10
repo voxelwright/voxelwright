@@ -667,7 +667,8 @@ export function gateHeroCar(bakeDirOrOpts, idArg, limitsArg = CORE_GATE_LIMITS) 
       sidecarWhy = `missing HMS1 sidecar ${hmsPath}`
     } else {
       try {
-        hms = decodeHms(new Uint8Array(readFileSync(hmsPath)))
+        hmsBytes = new Uint8Array(readFileSync(hmsPath))
+        hms = decodeHms(hmsBytes)
       } catch (e) {
         sidecarWhy = `HMS1 decode failed (${hmsPath}): ${e?.message ?? e}`
       }
@@ -707,8 +708,7 @@ export function gateHeroCar(bakeDirOrOpts, idArg, limitsArg = CORE_GATE_LIMITS) 
     ?? { size: [record.size[0] * 4, record.size[1] * 4, record.size[2] * 4], per: 4, low: [0, 0, 0] }
   const meshPts = exteriorPointsFromHms(hms, restBox)
   const wheels = wheelsInCoarseCoords(record)
-  const hmsPayload = hmsBytes ?? readFileSync(join(bakeDir, record.heroMesh.url))
-  return evaluateCoarseCoreGate({ record, meshPts, wheels, limits, skin: { hmsBytes: hmsPayload, restBox } })
+  return evaluateCoarseCoreGate({ record, meshPts, wheels, limits, skin: { hmsBytes, restBox } })
 }
 
 /** Gates an assembled / Car Factory car (`car-core.json` + either `car.glb` & `car.json` or `car.bin`). */

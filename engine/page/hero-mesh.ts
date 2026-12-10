@@ -837,8 +837,19 @@ export function heroSkinBacking(
     const key = `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`
     root[i] = weld.get(key) ?? (weld.set(key, i), i)
   }
-  const parent = new Map<number, number>()
-  const find = (a: number): number => { let r = a; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(a, r); return r }
+  // Union-find over welded corners with path halving and union by size, so a long unbacked strip stays near-linear.
+  const parent = new Int32Array(vCount).map((_, i) => i), rank = new Uint32Array(vCount).fill(1)
+  const find = (a: number): number => {
+    while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a] }
+    return a
+  }
+  const union = (a: number, b: number) => {
+    let ra = find(a), rb = find(b)
+    if (ra === rb) return
+    if (rank[ra] < rank[rb]) [ra, rb] = [rb, ra]
+    parent[rb] = ra
+    rank[ra] += rank[rb]
+  }
   const missTris: { t: number; area: number; a: number }[] = []
   let triangles = 0, area = 0, unbackedArea = 0
   for (const range of mesh.ranges) {
@@ -856,9 +867,7 @@ export function heroSkinBacking(
       if (!bad) continue
       unbackedArea += triArea * bad / 4
       missTris.push({ t, area: triArea * bad / 4, a })
-      const ra = root[a], rb = root[b], rc = root[c]
-      for (const r of [ra, rb, rc]) if (!parent.has(r)) parent.set(r, r)
-      parent.set(find(rb), find(ra)); parent.set(find(rc), find(ra))
+      union(root[a], root[b]); union(root[a], root[c])
     }
   }
   const patches = new Map<number, { area: number; triangles: number; sum: number[]; a: number }>()

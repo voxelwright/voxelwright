@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   buildCoarseCoreFromMesh,
@@ -558,6 +559,9 @@ test('skin_backing fails skin the runtime finds no core behind, where mesh_agree
   assert.equal(drift.rows.skin_backing.pass, false, drift.rows.skin_backing.why)
 })
 
+/** Resolved from this file, so the check runs from the repository root or from engine/ (the check runner's cwd). */
+const GATE_UNCUT = fileURLToPath(new URL('../sf/assemble/gate_uncut.py', import.meta.url))
+
 test('gate_uncut.py folds --coregate into gate.json and fails PASS when coarse_core fails', () => {
   const py = spawnSync('python3', ['--version'], { encoding: 'utf8' })
   if (py.status !== 0) return
@@ -574,13 +578,13 @@ test('gate_uncut.py folds --coregate into gate.json and fails PASS when coarse_c
     const outPass = join(tmp, 'gate-pass.json')
     const outFail = join(tmp, 'gate-fail.json')
 
-    const r1 = spawnSync('python3', ['-I', 'engine/sf/assemble/gate_uncut.py', mg, lg, wg, zg, cg, outPass, '--coregate', ccPass], { encoding: 'utf8' })
+    const r1 = spawnSync('python3', ['-I', GATE_UNCUT, mg, lg, wg, zg, cg, outPass, '--coregate', ccPass], { encoding: 'utf8' })
     assert.equal(r1.status, 0, r1.stderr)
     const g1 = JSON.parse(readFileSync(outPass, 'utf8'))
     assert.equal(g1.PASS, true)
     assert.equal(g1.rows.coarse_core.pass, true)
 
-    const r2 = spawnSync('python3', ['-I', 'engine/sf/assemble/gate_uncut.py', mg, lg, wg, zg, cg, outFail, '--coregate', ccFail], { encoding: 'utf8' })
+    const r2 = spawnSync('python3', ['-I', GATE_UNCUT, mg, lg, wg, zg, cg, outFail, '--coregate', ccFail], { encoding: 'utf8' })
     assert.equal(r2.status, 0, r2.stderr)
     const g2 = JSON.parse(readFileSync(outFail, 'utf8'))
     assert.equal(g2.PASS, false)

@@ -20,7 +20,7 @@ export const gate = {
     const skin = res.rows.skin_backing
     const measure = m?.meshToCoreP95 !== undefined
       ? `m2c=${m.meshToCoreP95} c2m=${m.coreToMeshP95} comp=${res.rows.single_component.components} fine=${res.rows.no_fine_skin.fineLookCount}`
-        + (skin?.unbackedShare !== undefined ? ` unbacked=${(skin.unbackedShare * 100).toFixed(2)}% patch=${skin.worstPatchCm2}cm2${skin.pass ? '' : ' (report-only)'}` : '')
+        + (skin?.unbackedShare !== undefined ? ` unbacked=${(skin.unbackedShare * 100).toFixed(2)}% patch=${skin.worstPatchCm2}cm2${!skin.pass && skin.blocking === false ? ' (report-only)' : ''}` : '')
       : null
     return {
       status: res.pass ? 'pass' : 'fail',
