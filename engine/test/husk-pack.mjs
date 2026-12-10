@@ -13,6 +13,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
@@ -175,7 +176,8 @@ function glb(nodes) {
     const material = { pbrMetallicRoughness: { baseColorFactor: n.tint ?? [1, 1, 1, 1], roughnessFactor: 0.5 }, ...(n.tint ? { alphaMode: 'BLEND' } : {}) }
     if (n.basePng) material.pbrMetallicRoughness.baseColorTexture = tex(n.basePng)
     if (n.normalPng) material.normalTexture = tex(n.normalPng)
-    if (n.maskPng) material.extras = { maskTexture: tex(n.maskPng) }
+    if (n.maskPng) material.extras = { ...(material.extras ?? {}), maskTexture: tex(n.maskPng) }
+    if (n.materialPng) material.extras = { ...(material.extras ?? {}), materialTexture: tex(n.materialPng) }
     materials.push(material)
     meshes.push({ name: n.name, primitives: [{ attributes, indices: acc(n.indices, 'SCALAR', 5125), material: materials.length - 1 }] })
   }
@@ -648,12 +650,17 @@ const faceSet = (index) => {
   const tex1kCabin = png(1024, 1024, [70, 50, 40, 255])
   nodes[0].basePng = tex2kColour
   nodes[0].normalPng = tex2kNormal
+  const tex2kMat = png(2048, 2048, [255, 64, 0, 255])
+  nodes[0].materialPng = tex2kMat
   nodes[1].basePng = tex1kCabin
   const read = readGlbParts(glb(nodes))
 
   const deskBytes = packHusk(read, manifest, { variant: 'desktop' })
+  const deskPack = decodeHuskPack(deskBytes)
   const deskGpu = huskGpuBytes(deskBytes)
   assert.ok(deskGpu.total > HUSK_PHONE_MAX_BYTES, `desktop pack with 2K textures (${(deskGpu.total / 1e6).toFixed(1)} MB) exceeds the 30 MB phone budget`)
+  assert.deepEqual(pngDimensions(deskPack.parts.find((p) => p.name === 'outside').materialBytes), { width: 2048, height: 2048 }, 'desktop keeps full 2K material map')
+  assert.ok(deskGpu.textureList.some((t) => t.slot === 'material' && t.name === 'outside.material'), 'huskGpuBytes counts material texture')
 
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phonePack = decodeHuskPack(phoneBytes)
@@ -667,6 +674,7 @@ const faceSet = (index) => {
   const outsidePart = phonePack.parts.find((p) => p.name === 'outside')
   assert.deepEqual(pngDimensions(outsidePart.colourBytes), { width: 1024, height: 1024 }, '2K colour downsampled to 1K')
   assert.deepEqual([outsidePart.normalMap.width, outsidePart.normalMap.height, outsidePart.normalBytes.byteLength], [1024, 1024, 1024 * 1024 * 4], '2K normal downsampled to 1K (octahedral, 4 bytes a texel)')
+  assert.deepEqual(pngDimensions(outsidePart.materialBytes), { width: 1024, height: 1024 }, '2K material map downsampled to 1K')
   assert.ok(phoneGpu.total <= HUSK_PHONE_MAX_BYTES, `phone pack GPU memory ${(phoneGpu.total / 1e6).toFixed(2)} MB must be <= ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB`)
   for (const lv of [1, 2, 3, 4]) {
     const plan = huskDrawPlan(phonePack.header, lv)
@@ -676,7 +684,25 @@ const faceSet = (index) => {
   assert.deepEqual(bindingFaults(phonePack, { panes: 3 }), [], 'the phone pack carries the same bindings from L1')
   assert.throws(() => packHusk(read, manifest, { variant: 'bogus' }), /unknown husk variant/)
   assert.throws(() => packHusk(read, manifest, { variant: 'phone', maxTextureSize: 2048 }), /exceeds 30 MB budget/, 'packHusk throws before writing when a phone pack exceeds 30 MB GPU budget')
-  ok(`phone variant: L1..L4 (${phonePack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')}), 1K textures, GPU ${(phoneGpu.total / 1e6).toFixed(2)} MB <= 30 MB (desktop was ${(deskGpu.total / 1e6).toFixed(2)} MB); over-budget phone pack refused`)
+  // Release-path validator (`sf/build.mjs --husk` / `--husk-dir`): accepts `<id>.bin` and `<id>.phone.bin`, refuses bad names/magic/L0-on-phone/oversize.
+  const deskInfo = inspectHuskPackFile('rove.bin', deskBytes, { release: true })
+  assert.equal(deskInfo.id, 'rove')
+  assert.equal(deskInfo.variant, 'desktop')
+  const phoneInfo = inspectHuskPackFile('rove.phone.bin', phoneBytes, { release: true })
+  assert.equal(phoneInfo.id, 'rove')
+  assert.equal(phoneInfo.variant, 'phone')
+  assert.equal(phoneInfo.gpuBytes, phoneGpu.total)
+  assert.throws(() => inspectHuskPackFile('rove.bad.bin', deskBytes), /not named <id>\.bin or <id>\.phone\.bin/)
+  assert.throws(() => inspectHuskPackFile('rove.bin', new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), /not an HSK1 pack/)
+  assert.throws(() => inspectHuskPackFile('rove.phone.bin', deskBytes, { release: true }), /phone pack must declare levels and omit L0/)
+  // Legacy v1 pack (no `levels` array, implicit L0) must also be rejected as a `.phone.bin` pack.
+  const parsedPhone = readContainer(phoneBytes, HUSK_MAGIC)
+  const v1Header = { ...parsedPhone.header, version: 1 }
+  delete v1Header.levels
+  const v1Sections = Object.fromEntries(Object.keys(parsedPhone.header.sections).map((name) => [name, parsedPhone.section(name)]))
+  const v1Bytes = writeContainer(HUSK_MAGIC, v1Header, v1Sections)
+  assert.throws(() => inspectHuskPackFile('rove.phone.bin', v1Bytes, { release: true }), /phone pack must declare levels and omit L0/)
+  ok(`phone variant: L1..L4 (${phonePack.levels.map((L) => `L${L.level} ${L.triangles}`).join(', ')}), 1K textures, GPU ${(phoneGpu.total / 1e6).toFixed(2)} MB <= 30 MB (desktop was ${(deskGpu.total / 1e6).toFixed(2)} MB); over-budget & release-path validators pass`)
 }
 
 // ── Off by default: no import, no draw ──

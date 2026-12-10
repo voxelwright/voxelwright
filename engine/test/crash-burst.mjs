@@ -23,6 +23,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { VehicleDeformation } from '../page/deform.ts'
+import { crashGridShown } from '../page/crash-field.ts'
 import * as heroMesh from '../page/hero-mesh.ts'
 import { HeroHeat, settleHeroHeat } from '../page/hero-mesh.ts'
 import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
@@ -216,6 +217,11 @@ test('a car struck on frame after frame builds its crash field on the first blow
       builds.push(built() - before)
     }
     assert.equal(builds[0], 1, 'the first blow builds its field on its own frame')
+    // The CPU (wheels, picking, the engine vent) reads the grid the renderer uploaded, a revision behind while a
+    // rebuild waits, just as the picture is (#1147).
+    const shownGrid = crashGridShown(deform)
+    assert.ok(shownGrid, 'the upload shows its grid to the CPU')
+    assert.ok(shownGrid.revision <= deform.revision, `the grid shown is from a blow already struck (${shownGrid.revision} of ${deform.revision})`)
     const total = builds.reduce((a, b) => a + b, 0)
     assert.ok(total <= Math.ceil(builds.length / FIELD_EVERY), `twelve blows on twelve frames build at most ${Math.ceil(builds.length / FIELD_EVERY)} fields (built ${total}: ${builds.join('')})`)
     // The blows since the last build are not lost: the field is built again from them within four frames, then rests.
@@ -223,6 +229,7 @@ test('a car struck on frame after frame builds its crash field on the first blow
     for (let i = 0; i < FIELD_EVERY + 2; i++) { const before = built(); frame(undefined, { deform }); after.push(built() - before) }
     assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are built within ${FIELD_EVERY} frames (${after.join('')})`)
     assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is built once the field holds every blow')
+    assert.equal(crashGridShown(deform)?.revision, deform.revision, 'and the CPU reads the grid that holds every blow')
   })
 })
 

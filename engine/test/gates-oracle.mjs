@@ -32,7 +32,7 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
     assert.equal(typeof g.run, 'function')
     assert.equal(typeof g.blocking, 'boolean', `${g.id} says whether it is blocking`)
   }
-  assert.equal(GATES.length, 13, 'one import line per gate module')
+  assert.equal(GATES.length, 15, 'one import line per gate module')
   ok(`index lists ${GATES.length} gates, each with an id, defects, reads, blocking and run`)
 }
 

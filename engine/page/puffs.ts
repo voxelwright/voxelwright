@@ -8,7 +8,8 @@ import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, typ
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
-import { deformPointCpu, ENGINE_FIRE, type DeformState } from './deform.ts'
+import { ENGINE_FIRE, type DeformState } from './deform.ts'
+import { crashGridShown, crashPointCpu, type CrashGridShown } from './crash-field.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
@@ -24,14 +25,15 @@ function rotate(point: Point, rotation: Piece['rot'], inverse = false): Point {
   const spin = inverse ? -w : w
   return [px + spin * tx + y * tz - z * ty, py + spin * ty + z * tx - x * tz, pz + spin * tz + x * ty - y * tx]
 }
-const vents = new WeakMap<Piece, { state: DeformState; revision: number; faces: Uint32Array; offset: Point; rest: Point }>()
+const vents = new WeakMap<Piece, { state: DeformState; revision: number; grid: CrashGridShown | undefined; faces: Uint32Array; offset: Point; rest: Point }>()
 /** Find the grille, lamp or trim face nearest the front impact, then carry it with the car. */
 export function engineVent(piece: Piece, bonnet: readonly [number, number, number]): readonly [number, number, number] {
   const state = piece.deform
   if (!state?.dentCount || !piece.cell) return bonnet
   const { faces, size, com } = piece.born
   let vent = vents.get(piece)
-  if (vent?.state !== state || vent.revision !== state.revision || vent.faces !== faces) {
+  const grid = crashGridShown(state)
+  if (vent?.state !== state || vent.revision !== state.revision || vent.grid !== grid || vent.faces !== faces) {
     const toBonnet: Point = [bonnet[0] - piece.pos[0], bonnet[1] - piece.pos[1], bonnet[2] - piece.pos[2]]
     const hood = rotate(toBonnet, piece.rot, true).map((v, i) => com[i] + v / piece.cell)
     const front = state.front < 2 ? 0 : 2, across = 2 - front
@@ -60,9 +62,9 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
     const normal: Point = [0, 0, 0], offset: Point = [0, 0, 0]
     normal[front] = sign
     const root = piece.opening?.root
-    const bent = deformPointCpu(root ?? face, normal, state)
+    const bent = crashPointCpu(state, root ?? face, normal)
     for (let i = 0; i < 3; i++) offset[i] = (bent.pos[i] - com[i]) * piece.cell + (root ? 0 : bent.norm[i] * 0.16)
-    vent = { state, revision: state.revision, faces, offset, rest: [...(root ?? face)] }
+    vent = { state, revision: state.revision, grid, faces, offset, rest: [...(root ?? face)] }
     vents.set(piece, vent)
   }
   const offset = rotate(vent.offset, piece.rot)

@@ -3,7 +3,8 @@
 // vehicle's own style, fixed brake calipers, and rotating brake rotors that glow orange-red under sustained hard braking.
 // Zero GPU work when no drivable wheeled vehicle is visible.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
-import { deformPointCpu, type DeformState } from './deform.ts'
+import type { DeformState } from './deform.ts'
+import { crashGridShown, crashPointCpu, type CrashGridShown } from './crash-field.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
@@ -1162,10 +1163,85 @@ export function clearVehicleSteer(id?: number): void {
   else reportedSteer.delete(id)
 }
 
+/** One wheel's place on its car, for `wheelCrashBend`: which way the car runs, which side the wheel is on (`outLocalLat`
+ * -1 on the low side), `sideSign` and `longSign` as the frame loop finds them, and the tyre in body cells. */
+export interface WheelBendGeometry { readonly alongX: boolean; readonly outLocalLat: number; readonly sideSign: number; readonly longSign: number; readonly radius: number; readonly width: number; readonly steers: boolean }
+/** The bend `wheelCrashBend` writes: the hub's offset in body cells, and the axle's camber, toe and tilt in radians. */
+export interface WheelBend { offset: [number, number, number]; camber: number; toe: number; tilt: number }
+/**
+ * Hub displacement and axle camber/toe from body damage (#61), into `out`. `hub` is the rest hub in the struck mesh's
+ * fine cells and `per` its fine cells a body cell. The body's move round the tyre comes from `crashPointCpu`: the crash
+ * grid on screen (which keeps a tyre's envelope still, so a struck corner bends its wheel by `cornerDamage` alone),
+ * or the six dents where the renderer draws those (#1147).
+ */
+export function wheelCrashBend(deform: DeformState, hub: readonly [number, number, number], per: number, g: WheelBendGeometry, out: WheelBend): WheelBend {
+  const { alongX, outLocalLat, sideSign, longSign, radius, width } = g
+  const latAxis = alongX ? 2 : 0
+  const longAxis = alongX ? 0 : 2
+  const latOff = outLocalLat * width * 0.45 * per
+  const longOff = longSign * radius * 0.70 * per
+  const sample = (dLong: number, dUp: number, dLat: number): [number, number, number] => {
+    const px = hub[0] + (alongX ? dLong : dLat)
+    const py = hub[1] + dUp
+    const pz = hub[2] + (alongX ? dLat : dLong)
+    const res = crashPointCpu(deform, [px, py, pz], [0, 1, 0])
+    return [(res.pos[0] - px) / per, (res.pos[1] - py) / per, (res.pos[2] - pz) / per]
+  }
+  const dHub = sample(0, 0, 0)
+  const dOut = sample(0, 0, latOff)
+  const dTop = sample(0, radius * 0.85 * per, latOff)
+  const dBot = sample(0, -radius * 0.55 * per, latOff)
+  const dFwd = sample(longOff, 0, latOff * 0.9)
+  const dAft = sample(-longOff, 0, latOff * 0.9)
+  const dFwdTop = sample(longOff, radius * 0.85 * per, latOff)
+  const dAftTop = sample(-longOff, radius * 0.85 * per, latOff)
+  // Signed displacement along outward lateral axis (negative = pushed inward toward car centerline).
+  const latHub = dHub[latAxis] * outLocalLat
+  const latOut = dOut[latAxis] * outLocalLat
+  const latTop = dTop[latAxis] * outLocalLat
+  const latBot = dBot[latAxis] * outLocalLat
+  const latFwd = dFwd[latAxis] * outLocalLat
+  const latAft = dAft[latAxis] * outLocalLat
+  const latFwdTop = dFwdTop[latAxis] * outLocalLat
+  const latAftTop = dAftTop[latAxis] * outLocalLat
+  // Track the crushed fender/arch inward without swallowing the wheel deep inside the engine bay (keeps bent wheel planted & visible!).
+  const rawLat = Math.min(latHub, latOut, latTop, latFwd, latAft, latFwdTop, latAftTop)
+  let latShift = Math.max(-width * 0.34, Math.min(width * 0.20, rawLat * 0.65))
+  let longShiftRaw = dHub[longAxis]
+  for (const d of [dOut, dTop, dFwd, dAft, dFwdTop, dAftTop]) {
+    if (Math.abs(d[longAxis]) > Math.abs(longShiftRaw)) longShiftRaw = d[longAxis]
+  }
+  let longShift = Math.max(-radius * 0.28, Math.min(radius * 0.28, longShiftRaw * 0.55))
+  let vertShift = Math.max(-0.25, Math.min(0.35, dHub[1]))
+  // Bent control arm camber (top tilts inward when pushed in) + vertical dent gradient, and impact toe-in/out.
+  let rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.70 + Math.max(0, -latShift) * 0.12
+  let rawToe = (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 0.85
+  // High cornerDamage (> 0.45) adds unmistakable broken-suspension negative camber (~8-11 deg),
+  // modest suspension slump, and slight rearward setback while staying strictly clear of the rear arch lip.
+  const cornerIdx = (g.steers ? 0 : 2) + (sideSign > 0 ? 1 : 0)
+  const cDmg = deform.cornerDamage[cornerIdx] ?? 0
+  if (cDmg > 0.45) {
+    const cd = Math.min(1, (cDmg - 0.45) / 0.55)
+    rawCamber = Math.max(rawCamber, 0.14 + 0.04 * cd)
+    rawToe += sideSign * (0.05 + 0.04 * cd)
+    longShift -= longSign * (0.12 + 0.10 * cd)
+    latShift -= 0.14 + 0.08 * cd
+    vertShift += 0.08 + 0.06 * cd
+  }
+  out.offset[0] = alongX ? longShift : latShift * outLocalLat
+  out.offset[1] = vertShift
+  out.offset[2] = alongX ? latShift * outLocalLat : longShift
+  out.camber = Math.max(-0.34, Math.min(0.34, rawCamber))
+  out.toe = Math.max(-0.30, Math.min(0.30, rawToe))
+  out.tilt = Math.hypot(out.camber, out.toe)
+  return out
+}
 interface VehicleState {
   prevPos: [number, number, number] | null
   deformState?: DeformState
   deformRev: number
+  /** The crash grid the cached bend read (`crashGridShown`), or undefined for the dents. */
+  deformGrid?: CrashGridShown
   wheels: {
     roll: number
     susp: number
@@ -1522,6 +1598,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             ws.prevInit = false
             continue
           }
+          // A wheel that comes back recomputes its bend: the grid may have arrived while it was off (#1147).
+          const reattached = ws.detached
           ws.detached = false
           const prof = v.profile?.feet[i]
 
@@ -1557,74 +1635,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const hx = alongX ? foot.at[0] : wheelLat
           const hz = alongX ? wheelLat : foot.at[2]
           const hasDeform = !!(v.deform && v.deform.dentCount > 0 && v.fineLow && v.finePer)
-          const deformDirty = hasDeform ? (st.deformState !== v.deform || st.deformRev !== v.deform!.revision) : (st.deformRev !== -1)
+          // Keyed on the grid on screen too: it lags the dents' revision while a rebuild waits, and replaces the dents
+          // at the same revision when the renderer first builds it (#1147).
+          const grid = hasDeform ? crashGridShown(v.deform) : undefined
+          const deformDirty = hasDeform ? (reattached || st.deformState !== v.deform || st.deformRev !== v.deform!.revision || st.deformGrid !== grid) : (st.deformRev !== -1)
           let bendX = 0, bendY = 0, bendZ = 0, camber = 0, toe = 0
           if (hasDeform && deformDirty) {
             const per = v.finePer!
-            const flx = (hx - v.fineLow![0]) * per
-            const fly = (restHubY - v.fineLow![1]) * per
-            const flz = (hz - v.fineLow![2]) * per
-            const longSign = (v.front & 1) === 0 ? 1 : -1
-            const latAxis = alongX ? 2 : 0
-            const longAxis = alongX ? 0 : 2
-            const latOff = outLocalLat * width * 0.45 * per
-            const longOff = longSign * radius * 0.70 * per
-            const sample = (dLong: number, dUp: number, dLat: number): [number, number, number] => {
-              const px = flx + (alongX ? dLong : dLat)
-              const py = fly + dUp
-              const pz = flz + (alongX ? dLat : dLong)
-              const res = deformPointCpu([px, py, pz], [0, 1, 0], v.deform)
-              return [(res.pos[0] - px) / per, (res.pos[1] - py) / per, (res.pos[2] - pz) / per]
-            }
-            const dHub = sample(0, 0, 0)
-            const dOut = sample(0, 0, latOff)
-            const dTop = sample(0, radius * 0.85 * per, latOff)
-            const dBot = sample(0, -radius * 0.55 * per, latOff)
-            const dFwd = sample(longOff, 0, latOff * 0.9)
-            const dAft = sample(-longOff, 0, latOff * 0.9)
-            const dFwdTop = sample(longOff, radius * 0.85 * per, latOff)
-            const dAftTop = sample(-longOff, radius * 0.85 * per, latOff)
-            // Signed displacement along outward lateral axis (negative = pushed inward toward car centerline).
-            const latHub = dHub[latAxis] * outLocalLat
-            const latOut = dOut[latAxis] * outLocalLat
-            const latTop = dTop[latAxis] * outLocalLat
-            const latBot = dBot[latAxis] * outLocalLat
-            const latFwd = dFwd[latAxis] * outLocalLat
-            const latAft = dAft[latAxis] * outLocalLat
-            const latFwdTop = dFwdTop[latAxis] * outLocalLat
-            const latAftTop = dAftTop[latAxis] * outLocalLat
-            // Track the crushed fender/arch inward without swallowing the wheel deep inside the engine bay (keeps bent wheel planted & visible!).
-            const rawLat = Math.min(latHub, latOut, latTop, latFwd, latAft, latFwdTop, latAftTop)
-            let latShift = Math.max(-width * 0.34, Math.min(width * 0.20, rawLat * 0.65))
-            let longShiftRaw = dHub[longAxis]
-            for (const d of [dOut, dTop, dFwd, dAft, dFwdTop, dAftTop]) {
-              if (Math.abs(d[longAxis]) > Math.abs(longShiftRaw)) longShiftRaw = d[longAxis]
-            }
-            let longShift = Math.max(-radius * 0.28, Math.min(radius * 0.28, longShiftRaw * 0.55))
-            let vertShift = Math.max(-0.25, Math.min(0.35, dHub[1]))
-            // Bent control arm camber (top tilts inward when pushed in) + vertical dent gradient, and impact toe-in/out.
-            let rawCamber = ((latBot - Math.min(latTop, latFwdTop, latAftTop)) / Math.max(1, radius * 1.4)) * 0.70 + Math.max(0, -latShift) * 0.12
-            let rawToe = (((latFwd - latAft) * sideSign) / Math.max(1, radius * 1.4)) * 0.85
-            // High cornerDamage (> 0.45) adds unmistakable broken-suspension negative camber (~8-11 deg),
-            // modest suspension slump, and slight rearward setback while staying strictly clear of the rear arch lip.
-            const cornerIdx = (foot.steers ? 0 : 2) + (sideSign > 0 ? 1 : 0)
-            const cDmg = v.deform!.cornerDamage[cornerIdx] ?? 0
-            if (cDmg > 0.45) {
-              const cd = Math.min(1, (cDmg - 0.45) / 0.55)
-              rawCamber = Math.max(rawCamber, 0.14 + 0.04 * cd)
-              rawToe += sideSign * (0.05 + 0.04 * cd)
-              longShift -= longSign * (0.12 + 0.10 * cd)
-              latShift -= 0.14 + 0.08 * cd
-              vertShift += 0.08 + 0.06 * cd
-            }
-            bendX = alongX ? longShift : latShift * outLocalLat
-            bendY = vertShift
-            bendZ = alongX ? latShift * outLocalLat : longShift
-            camber = Math.max(-0.34, Math.min(0.34, rawCamber))
-            toe = Math.max(-0.30, Math.min(0.30, rawToe))
-            ws.offset[0] = bendX; ws.offset[1] = bendY; ws.offset[2] = bendZ
-            ws.camber = camber; ws.toe = toe
-            ws.tilt = Math.hypot(camber, toe)
+            wheelCrashBend(v.deform!, [(hx - v.fineLow![0]) * per, (restHubY - v.fineLow![1]) * per, (hz - v.fineLow![2]) * per], per,
+              { alongX, outLocalLat, sideSign, longSign: (v.front & 1) === 0 ? 1 : -1, radius, width, steers: !!foot.steers }, ws)
+            bendX = ws.offset[0]; bendY = ws.offset[1]; bendZ = ws.offset[2]
+            camber = ws.camber; toe = ws.toe
           } else if (hasDeform) {
             bendX = ws.offset[0]; bendY = ws.offset[1]; bendZ = ws.offset[2]
             camber = ws.camber; toe = ws.toe
@@ -1757,6 +1778,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         const hasDeform = !!(v.deform && v.deform.dentCount > 0 && v.fineLow && v.finePer)
         st.deformState = hasDeform ? v.deform : undefined
         st.deformRev = hasDeform ? v.deform!.revision : -1
+        st.deformGrid = hasDeform ? crashGridShown(v.deform) : undefined
       }
 
       // Drop stale vehicle state entries once a vehicle breaks or vanishes.

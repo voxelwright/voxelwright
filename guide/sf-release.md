@@ -231,6 +231,7 @@ During page startup (`engine/page/main.ts`, `engine/page/march.ts`, `engine/page
 | `<out>/bay/map.bin` | `MAP1` (`0x3150414d`), version 1 or 2 | `parseMap` in `page/nav-data.ts`: the minimap and GPS. Written by `sf/map.mjs`. |
 | `<out>/bay/places.json` | JSON (served Brotli-compressed via `worker.mjs`) | `page/neighborhood.ts`: street-snapped storefronts (with configurable parody brands from `sf/brands.json`) and civic plazas (`sf/plazas.json`). Written by `sf/places.mjs`. |
 | `<out>/bay/heroes.json` | JSON | Landmarks made by rule in the core (`engine/core/src/heroes.rs`, sharing 10 cm Victorian moldings, dentil cornices, stained transoms, and 3D window interiors with ordinary SF residential facades via `engine/core/src/arch.rs`; `engine/page/march.ts` preserves painted `PLASTER` trim hues in `AUTOTILE` and renders overlapping shingle courses on `ROOFING`). |
+| `<out>/sf/husk/<id>.bin`, `<id>.phone.bin` | `HSK1` multi-LOD vehicle packs (`engine/sf/husk-pack.mjs`, `engine/sf/husk-read.mjs`) | Copied by `engine/sf/build.mjs --husk <file>` / `--husk-dir <dir>` on both `--fast` and release builds and listed in `#realm` (`LOCAL.husk`) so `huskStreetModels()` enables shipped models automatically per variant without 404s. `inspectHuskPackFile` checks HSK1 framing, phone L0 omission, the 30 MB phone GPU budget (including optional `material` maps), and Cloudflare's 25 MiB static asset cap on release builds. |
 
 ## How a release stays fixed
 

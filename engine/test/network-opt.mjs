@@ -6,17 +6,17 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { unpack, squarePackName } from '../page/pack.ts'
+import { carsPackFetch, carsPackUrlFor, readPackedJson, setPackBudget, squarePackName, unpack } from '../page/pack.ts'
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)))
 const repo = dirname(here)
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 
 let passed = 0
-const check = (name, fn) => { fn(); console.log(`  ok  ${name}`); passed++ }
+const check = async (name, fn) => { await fn(); console.log(`  ok  ${name}`); passed++ }
 
 // 1. VXPK pack reader unit checks
-check('pack.ts unpack round-trips valid VXPK buffers and isolates member slices', () => {
+await check('pack.ts unpack round-trips valid VXPK buffers and isolates member slices', () => {
   const a = Buffer.from('hello world'), b = Buffer.from([1, 2, 3, 4, 5])
   const head = Buffer.from(JSON.stringify({ 'a.txt': [0, a.length], 'b.bin': [a.length, b.length] }))
   const lead = Buffer.alloc(8)
@@ -29,7 +29,7 @@ check('pack.ts unpack round-trips valid VXPK buffers and isolates member slices'
   assert.deepEqual([...map.get('b.bin')], [1, 2, 3, 4, 5])
 })
 
-check('pack.ts unpack rejects bad magic, truncated header, and out-of-range member offsets', () => {
+await check('pack.ts unpack rejects bad magic, truncated header, and out-of-range member offsets', () => {
   assert.throws(() => unpack(new Uint8Array([0, 1, 2, 3, 0, 0, 0, 0])), /not a VXPK pack/)
   const trunc = Buffer.alloc(8)
   trunc.write('VXPK', 0, 'latin1')
@@ -43,10 +43,203 @@ check('pack.ts unpack rejects bad magic, truncated header, and out-of-range memb
   assert.throws(() => unpack(new Uint8Array(oob)), /out of range/)
 })
 
-check('pack.ts squarePackName maps UTM squares into 4 km buckets cleanly', () => {
+await check('pack.ts squarePackName maps UTM squares into 4 km buckets cleanly', () => {
   assert.equal(squarePackName('life', '551.7_4183.5', 4), 'life-137_1045.pack')
   assert.equal(squarePackName('names', '552.0_4184.0', 4), 'names-138_1046.pack')
   assert.equal(squarePackName('life', 'bad', 4), null)
+})
+
+const buildVxpk = (entries) => {
+  const dir = {}
+  let at = 0
+  for (const [name, bytes] of entries) { dir[name] = [at, bytes.length]; at += bytes.length }
+  const head = Buffer.from(JSON.stringify(dir)), lead = Buffer.alloc(8)
+  lead.write('VXPK', 0, 'latin1')
+  lead.writeUInt32LE(head.length, 4)
+  return Buffer.concat([lead, head, ...entries.map(([, b]) => b)])
+}
+
+await check('pack.ts carsPackFetch serves packed .hms/.png/.json without re-fetching, isolates aborts, and keeps active packs under tight budgets', async () => {
+  const carsBase = 'https://example.test/releases/abc123/cars/'
+  const packs = { dir: 'packs/', cars: 'packs/cars.pack' }
+  const expectedPackUrl = 'https://example.test/releases/abc123/packs/cars.pack'
+  assert.equal(carsPackUrlFor(carsBase, packs), expectedPackUrl)
+  assert.equal(carsPackUrlFor(carsBase, null), null)
+
+  const hmsBytes = Buffer.from('HMS1-fake-mesh-payload')
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])
+  const jsonBytes = Buffer.from(JSON.stringify({ id: 'patrol', heroMesh: { url: 'a.hms' } }))
+  const carsPack = buildVxpk([
+    ['cars/a.hms', hmsBytes],
+    ['cars/b.png', pngBytes],
+    ['cars/patrol.json', jsonBytes],
+  ])
+  const otherPack = buildVxpk([['life/index.json', Buffer.from('{}')]])
+
+  const origFetch = globalThis.fetch
+  const fetched = []
+  let releaseCarsPack
+  const carsPackGate = new Promise((r) => { releaseCarsPack = r })
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    fetched.push(href)
+    if (href === expectedPackUrl) {
+      await carsPackGate
+      return new Response(carsPack, { status: 200 })
+    }
+    if (href === 'https://example.test/releases/abc123/packs/other.pack') {
+      return new Response(otherPack, { status: 200 })
+    }
+    return new Response(null, { status: 404 })
+  }
+
+  const fallbackCalls = []
+  const fallback = async (url) => {
+    fallbackCalls.push(String(url))
+    return new Response('fallback-body', { status: 200 })
+  }
+
+  try {
+    // Budget of 2 packs: first verify packed reads, abort isolation, and Valet reuse stay cached.
+    setPackBudget(2, 1 << 20)
+    const getCar = carsPackFetch(carsBase, packs, fallback)
+
+    const aborted = new AbortController()
+    const abortedReq = getCar(`${carsBase}a.hms`, { signal: aborted.signal })
+    const hmsReq = getCar(`${carsBase}a.hms`)
+    const pngReq = getCar(`${carsBase}b.png`)
+    const jsonReq = readPackedJson(expectedPackUrl, 'cars/patrol.json')
+    const otherReq = readPackedJson('https://example.test/releases/abc123/packs/other.pack', 'life/index.json')
+
+    aborted.abort(new DOMException('cancelled', 'AbortError'))
+    await assert.rejects(abortedReq, /cancelled|AbortError/)
+
+    releaseCarsPack()
+    const [hmsRes, pngRes, jsonDoc, otherDoc] = await Promise.all([hmsReq, pngReq, jsonReq, otherReq])
+    assert.equal(hmsRes.ok, true)
+    assert.equal(hmsRes.headers.get('content-type'), 'application/octet-stream')
+    assert.deepEqual(Buffer.from(await hmsRes.arrayBuffer()), hmsBytes)
+    assert.equal(pngRes.headers.get('content-type'), 'image/png')
+    assert.deepEqual(Buffer.from(await pngRes.arrayBuffer()), pngBytes)
+    assert.equal(jsonDoc?.id, 'patrol')
+    assert.deepEqual(otherDoc, {})
+
+    // Late abort after cached read resolves must reject with AbortError, never return an empty 200 Response.
+    const lateAbort = new AbortController()
+    const lateReq = getCar(`${carsBase}a.hms`, { signal: lateAbort.signal })
+    lateAbort.abort(new DOMException('late-cancel', 'AbortError'))
+    await assert.rejects(lateReq, /late-cancel|AbortError/)
+
+    // Second read of packed JSON through carsPackFetch reuses the cached pack with zero extra fetches.
+    const valetRes = await getCar(`${carsBase}patrol.json`)
+    assert.equal(valetRes.headers.get('content-type'), 'application/json')
+    assert.equal((await valetRes.json()).id, 'patrol')
+
+    // Exactly one plain fetch of cars.pack (no duplicate pack fetches, zero fallback calls for packed members).
+    const packFetches = fetched.filter((u) => u === expectedPackUrl || u === `${expectedPackUrl}.br`)
+    assert.equal(packFetches.filter((u) => u === expectedPackUrl).length, 1, `cars.pack fetched once (${JSON.stringify(packFetches)})`)
+    assert.equal(fallbackCalls.length, 0, 'packed car members never hit fallback')
+
+    // Missing member, external folder, query string, and non-GET fall back cleanly.
+    await getCar(`${carsBase}missing.hms`)
+    await getCar('https://example.test/sf/kept/saloon.json')
+    await getCar(`${carsBase}a.hms?v=2`)
+    await getCar(`${carsBase}a.hms`, { method: 'HEAD' })
+    assert.deepEqual(fallbackCalls, [
+      `${carsBase}missing.hms`,
+      'https://example.test/sf/kept/saloon.json',
+      `${carsBase}a.hms?v=2`,
+      `${carsBase}a.hms`,
+    ])
+  } finally {
+    globalThis.fetch = origFetch
+    setPackBudget(24, 128 << 20)
+  }
+})
+
+await check('pack.ts evictPacks keeps a pack with active readers in cache when another pack exceeds maxCachedPacks', async () => {
+  const carsBase = 'https://example.test/releases/active1/cars/'
+  const packs = { dir: 'packs/', cars: 'packs/cars.pack' }
+  const carsPackUrl = 'https://example.test/releases/active1/packs/cars.pack'
+  const otherPackUrl = 'https://example.test/releases/active1/packs/other.pack'
+  const carsPack = buildVxpk([['cars/a.hms', Buffer.from('active-reader-mesh')]])
+  const otherPack = buildVxpk([['life/index.json', Buffer.from('{"ok":true}')]])
+  const origFetch = globalThis.fetch
+  const fetched = []
+  let releaseCars
+  const carsGate = new Promise((r) => { releaseCars = r })
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    fetched.push(href)
+    if (href === carsPackUrl) {
+      await carsGate
+      return new Response(carsPack, { status: 200 })
+    }
+    if (href === otherPackUrl) return new Response(otherPack, { status: 200 })
+    return new Response(null, { status: 404 })
+  }
+  const fallback = async () => { throw new Error('unexpected fallback') }
+  try {
+    // Pack count cap of 1 forces evictPacks() as soon as otherPack enters while carsPack has readers > 0.
+    setPackBudget(1, 1 << 20)
+    const getCar = carsPackFetch(carsBase, packs, fallback)
+    const activeRead = getCar(`${carsBase}a.hms`)
+    const otherDoc = await readPackedJson(otherPackUrl, 'life/index.json')
+    assert.equal(otherDoc?.ok, true)
+    // cars.pack must still be cached (not evicted mid-read), so a second concurrent reader reuses the same fetch.
+    const secondRead = getCar(`${carsBase}a.hms`)
+    releaseCars()
+    const [r1, r2] = await Promise.all([activeRead, secondRead])
+    assert.equal(await r1.text(), 'active-reader-mesh')
+    assert.equal(await r2.text(), 'active-reader-mesh')
+    assert.equal(fetched.filter((u) => u === carsPackUrl).length, 1, 'active cars.pack was not evicted mid-read')
+  } finally {
+    globalThis.fetch = origFetch
+    setPackBudget(24, 128 << 20)
+  }
+})
+
+await check('pack.ts carsPackFetch falls back to single-member fetch once a pack is evicted under phone budget instead of re-fetching the pack', async () => {
+  const carsBase = 'https://example.test/releases/phone1/cars/'
+  const packs = { dir: 'packs/', cars: 'packs/cars.pack' }
+  const carsPackUrl = 'https://example.test/releases/phone1/packs/cars.pack'
+  const lifePackUrl = 'https://example.test/releases/phone1/packs/life-0_0.pack'
+  const bigCars = buildVxpk([
+    ['cars/index.json', Buffer.from(JSON.stringify({ cars: [{ id: 'patrol' }] }))],
+    ['cars/c.hms', Buffer.alloc(900 * 1024, 0x42)],
+  ])
+  const bigLife = buildVxpk([['life/index.json', Buffer.alloc(600 * 1024, 0x20)]])
+  const origFetch = globalThis.fetch
+  const fetched = []
+  globalThis.fetch = async (url) => {
+    const href = String(url)
+    fetched.push(href)
+    if (href === carsPackUrl) return new Response(bigCars, { status: 200 })
+    if (href === lifePackUrl) return new Response(bigLife, { status: 200 })
+    return new Response(null, { status: 404 })
+  }
+  const fallbackCalls = []
+  const fallback = async (url) => {
+    fallbackCalls.push(String(url))
+    return new Response(Buffer.from('single-hms'), { status: 200 })
+  }
+  try {
+    // 1 MiB cap: bigCars (~900 KiB) + bigLife (~600 KiB) exceeds budget, evicting cars.pack once idle.
+    setPackBudget(8, 1 << 20)
+    const getCar = carsPackFetch(carsBase, packs, fallback)
+    const idx = await readPackedJson(carsPackUrl, 'cars/index.json')
+    assert.equal(idx?.cars?.[0]?.id, 'patrol')
+    // Load life pack, pushing total over 1 MiB and evicting idle cars.pack.
+    await readPackedJson(lifePackUrl, 'life/index.json')
+    // Lazy mesh fetch after eviction must NOT re-download cars.pack; it falls back to fetching only c.hms.
+    const lazyRes = await getCar(`${carsBase}c.hms`)
+    assert.equal(await lazyRes.text(), 'single-hms')
+    assert.equal(fetched.filter((u) => u === carsPackUrl).length, 1, 'cars.pack is never re-downloaded after eviction')
+    assert.deepEqual(fallbackCalls, [`${carsBase}c.hms`])
+  } finally {
+    globalThis.fetch = origFetch
+    setPackBudget(24, 128 << 20)
+  }
 })
 
 // 2. Built dist-sf verification (when built)
@@ -57,14 +250,14 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
   assert.ok(realmMatch, 'realm JSON tag present in sf/index.html')
   const realm = JSON.parse(realmMatch[1])
 
-  check('sf/build.mjs embeds bay.heroes and bay.marksSquares in the page record', () => {
+  await check('sf/build.mjs embeds bay.heroes and bay.marksSquares in the page record', () => {
     assert.ok(Array.isArray(realm.bay?.heroes) && realm.bay.heroes.length > 0)
     assert.equal(typeof realm.bay?.marksSquares, 'string')
     const decoded = Buffer.from(realm.bay.marksSquares, 'base64')
     assert.equal(decoded.subarray(0, 4).toString('latin1'), 'MARK')
   })
 
-  check('sf/build.mjs emits content-hashed immutable bundles under assets/ with zero unresolved tokens', () => {
+  await check('sf/build.mjs emits content-hashed immutable bundles under assets/ with zero unresolved tokens', () => {
     const mainMatch = html.match(/src="\.\.\/assets\/(main-[0-9a-f]{8}\.js)"/)
     assert.ok(mainMatch, 'index.html loads content-hashed ../assets/main-<hash>.js')
     const assetDir = join(dist, 'assets')
@@ -84,7 +277,7 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
     }
   })
 
-  check('sf/build.mjs writes verified VXPK release packs without mutating manifest.json', () => {
+  await check('sf/build.mjs writes verified VXPK release packs without mutating manifest.json', () => {
     const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
     const manifestPath = join(dist, 'sf', pointer.manifest)
     const manifestBytes = readFileSync(manifestPath)
@@ -115,7 +308,7 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
 
 const distWorldHeaders = join(repo, 'deploy', 'dist-world', '_headers')
 if (existsSync(distWorldHeaders)) {
-  check('deploy/dist-world/_headers sets immutable cache for /assets/* and strict SHA-256 CSP', () => {
+  await check('deploy/dist-world/_headers sets immutable cache for /assets/* and strict SHA-256 CSP', () => {
     const h = readFileSync(distWorldHeaders, 'utf8')
     assert.match(h, /\/assets\/\*\n {2}Cache-Control: public, max-age=31536000, immutable/)
     assert.match(h, /\/kit\/voxelmorphism-\*\.css\n {2}Cache-Control: public, max-age=31536000, immutable/)
