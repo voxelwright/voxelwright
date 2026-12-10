@@ -457,7 +457,8 @@ def seam_flat_runs(bad):
         else: print(f'  ok   seamgate flat run, {name}: longest {run} mm at kind-wide ratio {ratio:.2f}')
 
 def groove_glb(path, S=256, seed=3):
-    # a flat 1 m x 0.4 m panel (CAR_MM 1000: a texel is 3.9 mm, as the reduced Rove's 3.6 mm) whose normal map holds one panel gap along u: the
+    # a flat 1 m x 0.4 m panel (CAR_MM 1000: a texel is 3.9 mm along the gap, as the reduced Rove's 3.6 mm, but 1.56 mm across it, and the gap is straight
+    # and on a texel row: oblique and curved gaps on a 3.6 mm grid are not covered) whose normal map holds one panel gap along u: the
     # walls tilt +-20 deg across it, about a texel and a half wide, and its centre line wanders sideways by up to a texel, a few texels at a time,
     # as the generated surface's gaps do; the base colour has the gap's dark line on the same wandering centre. Returns the centre line (rows).
     import io
@@ -495,7 +496,7 @@ def seam_fair(bad):
     # seamfair.py (#951) on groove_glb: the wobble along the gap (each row's wall tilt minus its own 8-texel running mean along the gap, RMS over
     # the rows beside the centre) must fall to under half, while the gap keeps at least 70% of its turn across (max minus min tilt per column).
     import glbx
-    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}
+    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000', 'VW_SEAMFAIR': 'on'}
     groove_glb(f'{d}/gap.glb')
     r = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/gap.glb', f'{d}/faired.glb'], capture_output=True, text=True, env=env)
     if r.returncode: bad.append(f'seamfair on a synthetic gap exited {r.returncode}: {r.stderr[-400:]}'); return

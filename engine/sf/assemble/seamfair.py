@@ -1,8 +1,9 @@
 # Seam fairing (#951): smooth a reduced car's normal map and base colour ALONG its seams (panel gaps, character lines, lamp
 # and trim borders), never across them, so a seam keeps its profile and loses the wobble the generated surface gave it.
 #   python -I seamfair.py <in.glb> <out.glb> [--along-mm 6] [--no-colour] [--route uncut|twomesh]
-# Runs on the uncut route only (the two-mesh route was not measured: it copies the car through), and VW_SEAMFAIR=off copies it
-# through too (an A/B switch; the runner's freshness does not see it, so pass --force with it).
+# Off by default (#951 review): it lowers the crease row on every car measured (Rove 0.78 to 0.72, Furia 0.93 to 0.90, patrol 0.87
+# to 0.86) and does not yet pass seamgate, so the node copies the car through unless VW_SEAMFAIR=on (the runner's freshness does not see
+# the variable: pass --force with it). Runs on the uncut route only; the two-mesh route was not measured and is always copied through.
 # Done on the surface, not in the UV map: the reduced copy's atlas cuts the body into many small charts, and gaps run along
 # chart borders, so a filter in texture space would mix unrelated charts. Every covered texel gets its surface point (mm), its
 # low-mesh normal and the shading normal the game draws there (the map turned by the vertex tangent frame), as an offset from
@@ -13,7 +14,12 @@
 # average of the offsets at points up to 2 sigma along the seam, each the nearest texel on the same side of the body
 # (normals within ~37 deg). Weak or round texels keep their value, with a blend between. Uncovered texels next to charts take
 # their nearest covered texel again, so the game's bilinear filter reads the new values at chart borders.
-import sys, os, io, json, time
+import sys, os, io, json, time, shutil
+def side(p): return os.path.splitext(p)[0] + '.json'
+if __name__ == '__main__':
+    _a = sys.argv[1:]
+    if (_a[_a.index('--route') + 1] if '--route' in _a else 'uncut') != 'uncut' or os.environ.get('VW_SEAMFAIR') != 'on':
+        shutil.copyfile(_a[0], _a[1]); json.dump({'in': _a[0], 'out': _a[1], 'skipped': True}, open(side(_a[1]), 'w')); sys.exit(0)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 from scipy import ndimage
@@ -92,10 +98,10 @@ def run(inp, outp, along_mm=6.0, colour=True):
     if colour: Cn[sel] = C[sel] * (1 - ws_) + accC / accw[:, None].clip(1e-9) * ws_
     Nn = unit(nv + Dn)
     tn2 = np.stack([(Nn * t).sum(1), (Nn * bt).sum(1), (Nn * nv).sum(1)], 1)
+    dist, idx0 = ndimage.distance_transform_edt(~cov, return_indices=True); gutter = (dist <= 4, idx0)   # one transform for both maps
     def fill(img, vals):
         out = img.copy(); out[cov] = vals
-        idx = ndimage.distance_transform_edt(~cov, return_distances=False, return_indices=True)
-        near = ndimage.distance_transform_edt(~cov) <= 4
+        near, idx = gutter
         out[near & ~cov] = out[idx[0][near & ~cov], idx[1][near & ~cov]]
         return out
     nm2 = fill(nm, (tn2 + 1) / 2)
@@ -110,12 +116,10 @@ def run(inp, outp, along_mm=6.0, colour=True):
         put(col_i, col2)
     glbw.save(outp, J, B, replace)
     rep = {'in': inp, 'out': outp, 'along_mm': along_mm, 'colour': colour, 'texels': int(cov.sum()), 'texels_faired': int(len(sel)),
-           'mm_per_texel': round(float(np.median(cKDTree(P).query(P[:20000], k=2)[0][:, 1])), 2), 'seconds': round(time.time() - t0, 1)}
-    json.dump(rep, open(outp.replace('.glb', '.json'), 'w'), indent=1); print(json.dumps(rep))
+           'mm_per_texel': round(float(np.median(tree.query(P[:20000], k=2)[0][:, 1])), 2), 'seconds': round(time.time() - t0, 1)}
+    json.dump(rep, open(side(outp), 'w'), indent=1); print(json.dumps(rep))
     return rep
 
 if __name__ == '__main__':
     a = sys.argv[1:]; opt = lambda k, d=None: a[a.index(k) + 1] if k in a else d
-    if opt('--route', 'uncut') != 'uncut' or os.environ.get('VW_SEAMFAIR') == 'off':
-        import shutil; shutil.copyfile(a[0], a[1]); json.dump({'in': a[0], 'out': a[1], 'skipped': True}, open(a[1].replace('.glb', '.json'), 'w')); sys.exit(0)
     run(a[0], a[1], float(opt('--along-mm', '6')), '--no-colour' not in a)
