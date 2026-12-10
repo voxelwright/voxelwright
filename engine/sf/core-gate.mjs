@@ -1,7 +1,7 @@
 // Coarse-core output gate (#1213, Option A-Lean #1141).
 //
 // Reads the built output itself (hero `<id>.json` + `.hms` sidecar, or assembled/factory `car-core.json` +
-// `car.glb` / `car.bin`) and verifies all four Option A-Lean invariants:
+// `car.glb` / `car.bin`) and verifies all Option A-Lean invariants:
 //   1. `no_fine_skin`     — zero 2.5 cm fine voxel looks (`per >= 2`), zero fine `detail` atlas, zero 2.5 cm `mechanical` bitset.
 //                           Guaranteed to FAIL on every pre-#1141 car record and PASS on rebuilt coarse-only cars.
 //   2. `single_component` — decoded 10 cm `Body.cells` (`body.runs`) is non-empty and forms exactly ONE 6-connected component.
@@ -9,9 +9,9 @@
 //                           deep mesh protrusion into the tyre, and do not embed inside solid 10 cm coarse core cells.
 //   4. `mesh_agreement`   — bidirectional surface & AABB agreement between the visible exterior mesh (HMS1 or HSK1/GLB)
 //                           and the 10 cm coarse core `Body.cells` within stated tolerances (in 10 cm coarse cells).
-// And one report-only row on baked HMS1 cars (#1148), printed but not yet part of `pass` (see `SKIN_BACKING_BLOCKING`):
-//   5. `skin_backing`     — exterior skin the runtime finds no core behind (`heroSkinBacking`, the same backing search
-//                           and two-tap lookup a carved or cropped car draws with). That skin vanishes when the car is cut.
+//   5. `skin_backing`     — (on baked HMS1 cars, #1148, #1228) exterior skin the runtime finds no core behind
+//                           (`heroSkinBacking`, the same backing search and two-tap lookup a carved or cropped car draws
+//                           with). That skin vanishes when the car is cut.
 //
 // CLI:
 //   node engine/sf/core-gate.mjs --bake <dir> --id <id> [--json]
@@ -54,11 +54,11 @@ export const CORE_GATE_LIMITS = Object.freeze({
 })
 
 /**
- * Whether `skin_backing` decides `pass`. False until the post-#1213 hollow coarse shell backs recessed skin: on
- * 2026-12-09 bakes, skin sitting inside the shell wall (a recessed rear bumper) found no core inward and measured
- * 0.9-2.8% unbacked with 300-2400 cm2 patches, while the shipped pre-#1213 cars measure 0.07-0.28% (#1148).
+ * Whether `skin_backing` decides `pass`. Blocking since #1228: the coarse core keeps a 2-cell (20 cm) outer shell
+ * plus a 1-cell backing layer behind every mesh-touched cell (`voxelize_coarse_mesh`), so all kept cars sit at
+ * 0.00-0.05% unbacked (<= 42 cm2 worst patch) and any bake that drops skin on a cut fails the gate.
  */
-export const SKIN_BACKING_BLOCKING = false
+export const SKIN_BACKING_BLOCKING = true
 
 /**
  * The `skin_backing` row (#1148): how much exterior skin a cut car would drop because the runtime finds no coarse

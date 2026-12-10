@@ -1362,6 +1362,7 @@ pub(crate) fn voxelize_coarse_mesh(
 
     // 4. Downsample 2x2x2 sub-cells (5 cm) -> 10 cm coarse cells `[cw, ch, cd]`.
     let mut cells = vec![0u16; n_coarse];
+    let mut coarse_shell = vec![0u8; n_coarse];
     for cy in 0..ch {
         for cz in 0..cd {
             for cx in 0..cw {
@@ -1425,16 +1426,22 @@ pub(crate) fn voxelize_coarse_mesh(
                     } else {
                         inner_kind
                     };
-                    cells[(cy * cd + cz) * cw + cx] = chosen;
+                    let cidx = (cy * cd + cz) * cw + cx;
+                    cells[cidx] = chosen;
+                    if n_shell > 0 {
+                        coarse_shell[cidx] = 1;
+                    }
                 }
             }
         }
     }
 
-    // 4b. Optional hollow-cabin pass: removes strictly interior steel cells in the passenger greenhouse
-    // while keeping the 1-cell outer shell, a 2-cell (20 cm) lower floor/chassis pan, and a compact
-    // central front powertrain block so vehicle mass, CoM height, and front/rear suspension pitch balance
-    // (~51-55% front weight share) stay realistic instead of turning the greenhouse into solid steel (#1213).
+    // 4b. Optional hollow-cabin pass: removes strictly deep interior steel cells in the passenger
+    // greenhouse while keeping a 2-cell (20 cm) outer shell (Chebyshev distance <= 2 from air),
+    // every cell touched directly by the exterior mesh (`coarse_shell`, so recessed bumpers and
+    // pockets stay backed on cuts, #1228), a 2-cell (20 cm) lower floor/chassis pan, and a front
+    // powertrain block so vehicle mass, CoM height, and front/rear suspension pitch balance stay
+    // realistic instead of turning the greenhouse into solid steel (#1213).
     if hollow_cabin {
         let mut min_y = ch;
         let mut max_y = 0usize;
@@ -1449,14 +1456,14 @@ pub(crate) fn voxelize_coarse_mesh(
         }
         if min_y < max_y {
             let span_y = max_y - min_y;
-            let eng_x0 = ((cw as f32) * 0.66).floor() as usize;
-            let eng_y1 = min_y + ((span_y as f32) * 0.48).floor() as usize;
+            let eng_x0 = ((cw as f32) * 0.62).floor() as usize;
+            let eng_y1 = min_y + ((span_y as f32) * 0.50).floor() as usize;
             let mid_z = if mirror_z_coarse.is_finite() && mirror_z_coarse > 0.0 {
                 mirror_z_coarse
             } else {
                 cd as f32 * 0.5
             };
-            let eng_half_z = (cd as f32) * 0.13;
+            let eng_half_z = (cd as f32) * 0.24;
             let orig_cells = cells.clone();
             let sy = cw * cd;
             for cy in (min_y + 2)..ch {
@@ -1467,18 +1474,29 @@ pub(crate) fn voxelize_coarse_mesh(
                         if orig_cells[idx] == 0 {
                             continue;
                         }
-                        // Check full 26-neighborhood (Chebyshev distance 1 from air) so stepped shoulders
-                        // where a narrower greenhouse meets the body deck stay 6-connected (#1213).
-                        let mut exposed = cx == 0 || cx + 1 == cw || cy == 0 || cy + 1 == ch || cz == 0 || cz + 1 == cd;
+                        if coarse_shell[idx] != 0 {
+                            continue;
+                        }
+                        if cx >= eng_x0 && cy <= eng_y1 && in_eng_z {
+                            continue;
+                        }
+                        // Keep a 2-cell (20 cm) wall around outside air (Chebyshev distance <= 2)
+                        // and a 1-cell backing layer behind any mesh-touched cell (`coarse_shell`,
+                        // Chebyshev distance <= 1) so exterior mesh vertices stepping inward along
+                        // `-n` (`heroBackingStep`), including recessed bumpers and license pockets,
+                        // always hit solid core cells and never vanish on a cut (#1228).
+                        let mut exposed = cx < 2 || cx + 2 >= cw || cy < 2 || cy + 2 >= ch || cz < 2 || cz + 2 >= cd;
                         if !exposed {
-                            'nb: for dy in -1isize..=1 {
+                            'nb: for dy in -2isize..=2 {
                                 let ny = (cy as isize + dy) as usize;
-                                for dz in -1isize..=1 {
+                                for dz in -2isize..=2 {
                                     let nz = (cz as isize + dz) as usize;
                                     let row = ny * sy + nz * cw;
-                                    for dx in -1isize..=1 {
+                                    let near_yz = dy.abs() <= 1 && dz.abs() <= 1;
+                                    for dx in -2isize..=2 {
                                         let nx = (cx as isize + dx) as usize;
-                                        if orig_cells[row + nx] == 0 {
+                                        let nidx = row + nx;
+                                        if orig_cells[nidx] == 0 || (near_yz && dx.abs() <= 1 && coarse_shell[nidx] != 0) {
                                             exposed = true;
                                             break 'nb;
                                         }
@@ -1487,9 +1505,6 @@ pub(crate) fn voxelize_coarse_mesh(
                             }
                         }
                         if exposed {
-                            continue;
-                        }
-                        if cx >= eng_x0 && cy <= eng_y1 && in_eng_z {
                             continue;
                         }
                         cells[idx] = 0;
@@ -2926,9 +2941,51 @@ mod tests {
         }
         assert_eq!(min_z, 0, "min occupied coarse Z should be 0");
         assert_eq!(max_z, 21, "cz = 22 must stay empty (no +Z bloat on d % 4 == 2)");
-        // Hollow cabin: deep cabin interior at mid-height is air (0), while floor & front engine block stay solid.
+        // Hollow cabin: deep cabin interior at mid-height is air (0), while the 2-cell (20 cm) outer
+        // shell (#1228), lower floor pan, and front powertrain block stay solid.
+        // Box top y=52 fine -> coarse y=13 is outer roof, y=12 is 2nd cell inward, y=11 is hollow.
         assert_eq!(out.cells[(7 * cd + 11) * cw + 20], 0, "passenger cabin interior must be hollow");
+        assert_ne!(out.cells[(7 * cd + 1) * cw + 20], 0, "2nd cell inward from side wall must stay solid (#1228)");
+        assert_ne!(out.cells[(12 * cd + 11) * cw + 20], 0, "2nd cell inward from roof must stay solid (#1228)");
+        assert_eq!(out.cells[(11 * cd + 11) * cw + 20], 0, "3rd cell inward from roof must be hollow");
         assert_ne!(out.cells[(2 * cd + 11) * cw + 20], 0, "lower floor pan must stay solid");
         assert_ne!(out.cells[(4 * cd + 11) * cw + 34], 0, "central front powertrain block must stay solid");
+    }
+
+    #[test]
+    fn voxelize_coarse_mesh_handles_small_grids_and_backs_recessed_shell() {
+        let paint: u16 = 12 | (9 << 8) | 128;
+        let interior: u16 = 12 | (7 << 8);
+        // 1. Small grids (< 5 cells per axis) with hollow_cabin = true must never underflow or panic.
+        let (sv, si) = box_mesh(1.0, 11.0, 1.0, 11.0, 1.0, 11.0);
+        let small = voxelize_coarse_mesh(
+            &sv, &si, &[], [3, 3, 3], 0.25, [0.0, 0.0, 0.0], 0.0, true, true, true, paint, interior,
+        ).expect("3x3x3 coarse core");
+        assert_eq!(small.components_after, 1);
+        assert!(small.filled > 0);
+
+        // 2. A recessed exterior sheet sitting at Chebyshev distance 3 from outside air (inside an
+        //    outer box) keeps both its mesh-touched cell (`coarse_shell`) and the 1-cell layer
+        //    inward behind it solid while the deeper cabin interior remains hollow (#1228).
+        let (mut verts, mut indices) = box_mesh(4.0, 164.0, 4.0, 56.0, 4.0, 84.0);
+        // Add a recessed rear panel at x=16.5 fine (coarse cx=4, dist 4 from air at cx=0) spanning
+        // y=[24..36] (cy=6..8) and z=[28..56] (cz=7..13) inside the outer hull.
+        let base = (verts.len() / 3) as u32;
+        verts.extend_from_slice(&[
+            16.5, 24.0, 28.0,
+            16.5, 36.0, 28.0,
+            16.5, 36.0, 56.0,
+            16.5, 24.0, 56.0,
+        ]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        let out = voxelize_coarse_mesh(
+            &verts, &indices, &[], [42, 16, 22], 0.25, [0.0, 0.0, 0.0], 0.0, true, true, true, paint, interior,
+        ).expect("recessed coarse core");
+        let [cw, _ch, cd] = out.size;
+        // Mesh-touched cell at (4, 7, 10) and its 1-cell inward backing neighbor (5, 7, 10) stay solid.
+        assert_ne!(out.cells[(7 * cd + 10) * cw + 4], 0, "mesh-touched recessed cell must stay solid (#1228)");
+        assert_ne!(out.cells[(7 * cd + 10) * cw + 5], 0, "1-cell backing behind recessed cell must stay solid (#1228)");
+        // Deep cabin interior well away from the recess stays hollow.
+        assert_eq!(out.cells[(7 * cd + 10) * cw + 20], 0, "deep cabin interior must stay hollow");
     }
 }
