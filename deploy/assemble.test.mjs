@@ -244,7 +244,7 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     assert.match(publishScript, /publish voxelwright world https:\/\/voxels\.world dist-world/)
     assert.match(publishScript, /publish voxelwright-dev world-dev https:\/\/dev\.voxels\.world dist-world-dev/)
     // Both realm Workers must show they can take a bug report before the deploy counts (#1187).
-    assert.match(publishScript, /--data '\{\}' "\$origin\/api\/feedback"[\s\S]*test "\$status" = 400/)
+    assert.match(publishScript, /--data '\{\}' "\$origin\/api\/feedback"[\s\S]*\n    \[\[ "\$status" == 400 \|\| "\$status" == 429 \]\]\n/)
   } finally {
     if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
     else process.env.FEEDBACK_STORAGE = prevFeedbackStorage

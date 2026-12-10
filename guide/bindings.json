@@ -622,7 +622,7 @@
     "deploy/make-icons.mjs": "lines:^const (globe|bold|skyline) =",
     "deploy/ship.mjs": "lines:const known =|steps.push|fetch\\('https",
     "deploy/data.mjs": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
-    "deploy/publish.sh": "lines:pages=|rollback|grep -qi",
+    "deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
     ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.mjs",
     "deploy/zahynailo-realm-rule-a.json": [

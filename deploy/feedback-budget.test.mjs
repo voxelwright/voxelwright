@@ -71,11 +71,13 @@ test('an address over its rate gets 429 with Retry-After before anything is read
   assert.throws(() => count(env.FEEDBACK_DB, 'feedback_reports'), /no such table/)
 })
 
-test('the deploy’s empty report gets 400 with a database and 503 without, and writes nothing (publish.sh, #1187)', async () => {
+test('the deploy’s empty report gets 400 or 429 with a database and 503 without, and writes nothing (publish.sh, #1187)', async () => {
   const empty = () => new Request('https://dev.voxels.world/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
   const { env, blobs, models } = world()
   assert.equal((await createWorldWorker().fetch(empty(), env, {})).status, 400)
   assert.deepEqual([blobs.length, models.length], [0, 0])
+  env.FEEDBACK_LIMITER = { async limit() { return { success: false } } }
+  assert.equal((await createWorldWorker().fetch(empty(), env, {})).status, 429)
   assert.throws(() => count(env.FEEDBACK_DB, 'feedback_reports'), /no such table/)
   delete env.FEEDBACK_DB
   assert.equal((await createWorldWorker().fetch(empty(), env, {})).status, 503)

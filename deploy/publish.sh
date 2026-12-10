@@ -90,16 +90,17 @@ publish() (
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
     grep -qi '^content-encoding: br' "headers.$worker.txt"
     grep -qi "^content-length: $(stat -c%s "$folder$manifest.br")"$'\r'"\?$" "headers.$worker.txt"
-    # Can this Worker take a bug report? An empty one is refused (400) before anything is written; without a
-    # FEEDBACK_DB binding it gets 503 and the page keeps every report offline (#1187).
+    # Does this Worker have its feedback database? Without the FEEDBACK_DB binding it answers 503 and the page keeps
+    # every bug report offline (#1187). With it, an empty report is refused (400), or rate-limited (429) if this runner
+    # sent too many; neither writes anything.
     local attempt
     for attempt in 1 2 3 4 5; do
       status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "${curl_auth[@]}" -H 'Content-Type: application/json' --data '{}' "$origin/api/feedback" || true)
-      if [[ "$status" == 400 ]] || (( attempt == 5 )); then break; fi
+      if [[ "$status" == 400 || "$status" == 429 ]] || (( attempt == 5 )); then break; fi
       sleep 3
     done
-    echo "$origin/api/feedback ${status:-000} (an empty report; want 400)"
-    test "$status" = 400
+    echo "$origin/api/feedback ${status:-000} (an empty report; want 400 or 429)"
+    [[ "$status" == 400 || "$status" == 429 ]]
   fi
   echo "- $worker ($origin) deployed and passed the live check at $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
 )

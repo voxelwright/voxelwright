@@ -2,7 +2,7 @@
 // unless site/site.config.mjs sets negotiateMarkdown: true, in which case site/src/worker.mjs answers
 // `Accept: text/markdown` on page routes.
 // World mode builds voxels.world / voxelwright.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
-// World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and no prod D1/R2.
+// World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and, by default, no prod D1/R2.
 // Studio mode builds studio.voxelwright.world from dist-studio (static assets only).
 // Audio mode builds audio.voxelwright.world with audio-worker.mjs for /auth/*, /api/*, /audio/*, /staging/* and /mcp.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md

@@ -8,7 +8,7 @@ Two public Cloudflare Workers serve `voxels.world` and `zahynailo.dev`, alongsid
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
 | `voxelwright` | voxels.world, www.voxels.world, voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
-| `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; its own feedback D1, never prod's D1 or R2, and serves `X-Robots-Tag: noindex, nofollow`) |
+| `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; its own feedback D1 and, by default, nothing of prod's, and serves `X-Robots-Tag: noindex, nofollow`) |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
 | `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
@@ -242,7 +242,7 @@ Both paths share the same cached build pipeline. It fetches the private egg medi
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
 2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev` (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).
 3. For world Workers (`voxelwright` and `voxelwright-dev`), the manifest arrives with `Content-Encoding: br` and the same length as its `.br` file in the assembled folder.
-4. For world Workers, an empty report (`POST /api/feedback` with `{}`) gets `400`, retried briefly. That answer writes nothing and shows the Worker has its `FEEDBACK_DB`; without it the answer is `503` and the game keeps every bug report offline.
+4. For world Workers, an empty report (`POST /api/feedback` with `{}`) gets `400`, or `429` if the runner has hit the per-address limit, retried briefly. Neither writes anything, and both show the Worker has its `FEEDBACK_DB`; without it the answer is `503` and the game keeps every bug report offline. It does not show that the database accepts writes.
 
 If a check fails after the upload, the script runs `wrangler rollback` for that Worker. Each outcome, and the traffic status after an error, goes to the Actions summary. In production, the two are independent: a failure on one rolls back only that Worker and leaves the other on its new version, and the step fails if either failed. `publish.sh` reads `GITHUB_SHA` and `GITHUB_STEP_SUMMARY` and uses GNU `stat`, so it runs only in Actions.
 
