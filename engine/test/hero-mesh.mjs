@@ -2599,6 +2599,16 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
       live: { kinds: shattered, size: coarseSize, origin: [-1, 0, 0], scale: 0.25, revision: 1 },
     }), [0, 0, 0]).length, 0,
       'shattering glass alone with a shifted heroRestBox.low origin still keeps engineBay hidden (#1146)')
+    // Fractional origin crop (`1.9 - 0.9 = 0.9999999999999999` in IEEE 754) rounds before indexing so structural carves are detected.
+    const fracOrig = new Uint16Array(4 * 2 * 1).fill(12)
+    fracOrig[0] = 11; fracOrig[4] = 11
+    const fracLive = new Uint16Array(3 * 2 * 1).fill(12)
+    fracLive[0] = 0 // removed steel cell at original (1, 0, 0)
+    assert.equal(heroSubMeshInstances(subPiece({
+      original: { kinds: fracOrig, size: [4, 2, 1], origin: [0.9, 0, 0] },
+      live: { kinds: fracLive, size: [3, 2, 1], origin: [1.9, 0, 0], scale: 0.25, revision: 1 },
+    }), [0, 0, 0]).length, 1,
+      'fractional origin crop rounds relative offsets before indexing and detects removed structural cells (#1146)')
     assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 1,
       'non-planar structural carve exposes engineBay sub-mesh behind carved holes (#1146)')
     assert.equal(heroSubMeshInstances(subPiece({ ejected: true, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 0,

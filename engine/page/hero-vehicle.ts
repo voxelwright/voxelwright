@@ -762,7 +762,7 @@ function heroHasStructuralCarve(hero: WornHero): boolean {
     const [ow, oh, od] = orig.size
     const [lw, lh, ld] = live.size
     const [oox, ooy, ooz] = orig.origin ?? [0, 0, 0]
-    const ox = live.origin[0] - oox, oy = live.origin[1] - ooy, oz = live.origin[2] - ooz
+    const ox = Math.round(live.origin[0] - oox), oy = Math.round(live.origin[1] - ooy), oz = Math.round(live.origin[2] - ooz)
     if (ow === lw && oh === lh && od === ld && ox === 0 && oy === 0 && oz === 0) {
       for (let i = 0; i < origKinds.length; i++) {
         const k = origKinds[i]
