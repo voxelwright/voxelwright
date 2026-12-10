@@ -5,7 +5,9 @@
 // It draws an HSK1 pack (engine/sf/husk-pack.mjs: parts in the car's own frame, fine cells, x forward, y up, z right,
 // y 0 the tyres' floor) with the source view's lit shader (oracle-glb.ts LIT_WGSL): `outside` with its colour, normal
 // map and clear coat, `cabin` with its colour, rougher and uncoated (the vertex's kind), and the panes as dark glass,
-// blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). The
+// blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). On an
+// uncut car (one sealed body, glass in its mask map) whose level carries a cabin (assemble/interior.py, #1214), the mask
+// glass's pane ranges draw in that glass pass too (`huskMaskGlassSplit`); without a cabin they stay opaque mask glass. The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
 import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
@@ -533,22 +535,58 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   }
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
   const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; normalMap: NormalOctMeta | null; mask: string | null; material: string | null; tint: number[] | null; ranges: HuskPartRange[] }[] = []
+  // Mask glass (#1214): on an uncut car the glass is the mask map's panes over the paint part (bindings put them last
+  // in its index buffer, part GLASS_FIXED). Where the level carries a cabin, those ranges draw as see-through glass so
+  // the cabin shows; without a cabin, or from HUSK_FLAT_FROM, they stay opaque mask glass so no hollow shell shows.
+  const seeThrough = !flat && order.some((p) => p.kind === 'cabin' && p.indexCount > 0)
+  const maskGlass: HuskPartRange[] = []
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}|${r.part.material ?? ''}` : `part:${r.part.name}`
-    const partRanges: HuskPartRange[] = r.part.ranges && r.part.ranges.length > 0
+    let partRanges: HuskPartRange[] = r.part.ranges && r.part.ranges.length > 0
       ? r.part.ranges.map(([part, pane, first, count]) => ({
         part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1, firstIndex: r.firstIndex + first, indexCount: count,
       }))
       : [{ part: 0, pane: -1, zone: -1, firstIndex: r.firstIndex, indexCount: r.part.indexCount }]
+    let indexCount = r.part.indexCount
+    if (seeThrough && r.part.kind === 'paint') {
+      const split = huskMaskGlassSplit(partRanges, r.firstIndex, indexCount)
+      if (split) { partRanges = split.paint; indexCount = split.paintCount; maskGlass.push(...split.glass) }
+    }
     const last = draws[draws.length - 1]
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
-      last.indexCount += r.part.indexCount; last.parts.push(r.part.name); last.ranges.push(...partRanges)
+      last.indexCount += indexCount; last.parts.push(r.part.name); last.ranges.push(...partRanges)
     } else {
-      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount: r.part.indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, normalMap: flat ? null : r.part.normalMap ?? null, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint, ranges: partRanges })
+      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, normalMap: flat ? null : r.part.normalMap ?? null, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint, ranges: partRanges })
     }
   }
+  for (const g of maskGlass) {
+    const last = draws[draws.length - 1]
+    if (last && last.key === 'glass:mask' && last.firstIndex + last.indexCount === g.firstIndex) { last.indexCount += g.indexCount; last.ranges.push(g); continue }
+    draws.push({ key: 'glass:mask', glass: true, opaque: false, firstIndex: g.firstIndex, indexCount: g.indexCount, parts: ['outside'], colour: null, normal: null, normalMap: null, mask: null, material: null, tint: [...HUSK_MASK_GLASS_TINT], ranges: [g] })
+  }
   return { level, order, ranges, draws, vertices, indices }
+}
+
+/** Byte budget for one sliced GPU geometry upload step (`Infinity` uploads the whole chunk; finite values align to 4 bytes). */
+export const huskChunkBytes = (byteLength: number, budgetBytes: number): number =>
+  Math.min(byteLength, Number.isFinite(budgetBytes) ? Math.max(4, Math.floor(budgetBytes / 4) * 4) : byteLength)
+
+/** The tint of mask glass drawn see-through (#1214): tinted automotive glass (~52% see-through so seats/dash read cleanly). */
+export const HUSK_MASK_GLASS_TINT = [0.03, 0.04, 0.05, 0.48]
+
+/**
+ * A paint part's ranges split into its paint (every range before the first pane range) and its mask-glass panes (a
+ * contiguous tail of pane ranges, as husk-bindings.mjs `rangeIndices` orders them: GLASS_FIXED sorts after the body and
+ * panels). Null when the part has no pane ranges, or they are not one tail (then the part draws as it did).
+ */
+export function huskMaskGlassSplit(ranges: readonly HuskPartRange[], firstIndex: number, indexCount: number): { paint: HuskPartRange[]; glass: HuskPartRange[]; paintCount: number } | null {
+  const at = ranges.findIndex((r) => r.pane >= 0)
+  if (at < 0 || ranges.slice(at).some((r) => r.pane < 0)) return null
+  const glass = ranges.slice(at)
+  const paintCount = glass[0].firstIndex - firstIndex
+  if (paintCount < 0 || glass[glass.length - 1].firstIndex + glass[glass.length - 1].indexCount !== firstIndex + indexCount) return null
+  return { paint: ranges.slice(0, at), glass: [...glass], paintCount }
 }
 
 /** The parked vehicle the wheels instance steps: the pack's wheels, in world cells, in a 0..size box as wheels.ts expects. */
@@ -1026,7 +1064,7 @@ export function createHuskGpu(device: GPUDevice) {
         if (u.chunks.length) {
           // One chunk a frame, at most the budget: a chunk bigger than it is cut and the rest kept.
           const c = u.chunks[0]
-          const n = Math.min(c.data.byteLength, Math.max(4, budgetBytes & ~3))
+          const n = huskChunkBytes(c.data.byteLength, budgetBytes)
           device.queue.writeBuffer(c.buffer, c.at, c.data.buffer, c.data.byteOffset, n)
           if (n >= c.data.byteLength) u.chunks.shift(); else { c.at += n; c.data = c.data.subarray(n) }
           if (!u.chunks.length) u.geometryDone = true
