@@ -230,6 +230,7 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
   const nx = Math.sin(yaw), nz = Math.cos(yaw)
   const shop = { n: 'Market', c: 'grocery', x: 51600, z: 66400, nx, nz, w: 10, sw: 3, h: 8, p: 'grocery', s: 0, bl: 0 }
   const ground = 180
+  let blocked = 'none'
   let crate = null
   const neighborhood = await createNeighborhood({
     device, format: 'rgba16float',
@@ -239,6 +240,7 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
       return piece
     } },
     land: { ground_at: () => ground, top_at: () => 7, world_kind: () => 0 },
+    keepClear: (x, z) => blocked === 'both' || (blocked === 'right' && (x - shop.x) * nz - (z - shop.z) * nx > 0),
     hour: () => 12, shocks: [],
     loadPayload: async () => ({ shops: [shop], plazas: [] }),
   })
@@ -251,6 +253,10 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
   const scratch = [0, 0, 0]
   const contact = (across, out, feet = cy + 1) =>
     neighborhood.pushOutFoot?.(cx + nz * across + nx * out, feet, cz - nx * across + nz * out, 3.5, scratch) ?? null
+  for (let out = 0; out <= 30; out++) {
+    const x = shop.x * 10 + nx * out, z = shop.z * 10 + nz * out
+    assert.equal(neighborhood.pushOutFoot?.(x, cy + 1, z, 3.5, scratch) ?? null, null, 'a player can approach the doorway directly')
+  }
   assert.equal(contact(0, 8), null, 'sidewalk clear in front of the display')
   assert.equal(contact(0, 5), scratch, 'walking into the visible display meets a solid footprint')
   assert.ok(Math.abs(scratch[0] - nx * 1.5) < 1e-8 && Math.abs(scratch[2] - nz * 1.5) < 1e-8, 'contact pushes back along the rotated outer face')
@@ -266,7 +272,14 @@ assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be contin
   neighborhood.reset()
   assert.equal(crate, null, 'reset removes the rendered display')
   assert.equal(contact(0, 5), null, 'reset clears the collision footprint')
-  console.log('PASS storefront collision: rotated contact, clearance, unload, reload and reset')
+  blocked = 'right'
+  frameAt(shop.x, shop.z)
+  assert.ok(crate && (crate.pos[0] / 10 - shop.x) * nz - (crate.pos[2] / 10 - shop.z) * nx < 0, 'the display uses the other side when the first side must stay clear')
+  blocked = 'both'
+  neighborhood.reset()
+  frameAt(shop.x, shop.z)
+  assert.equal(crate, null, 'no display is placed when both sides must stay clear')
+  console.log('PASS storefront collision: rotated contact, doorway and sidewalk clearance, unload, reload and reset')
 }
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)

@@ -574,31 +574,48 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       } else if (propType === 'florist' || propType === 'books' || propType === 'grocery') {
         const asset = propType === 'florist' ? kkit.floristStand : propType === 'books' ? kkit.bookCart : kkit.groceryCrates
         const outD = Math.min(sw - 0.65, propBaseOut + 0.55)
-        const px = s.x + s.nx * outD
-        const pz = s.z + s.nz * outD
-        if (!isRoadOrBlocked(px, pz, true)) {
-          const piece = spawnProp(asset, px, pz, faceYaw)
-          if (piece) {
-            pieces.push(piece)
-            if (propType === 'grocery') {
-              crateColliders.set(piece, { ...kkit.groceryCrates.solid, cos: Math.cos(faceYaw), sin: Math.sin(faceYaw) })
-            }
-            // Occasional shopper browsing the florist stand / book cart / produce crates
-            const bx = px + s.nx * 0.85
-            const bz = pz + s.nz * 0.85
-            const gB = groundCells(bx, bz)
-            if (gB !== null && !isRoadOrBlocked(bx, bz, false)) {
-              crowd.push({
-                x: bx * M,
-                y: gB,
-                z: bz * M,
-                yaw: Math.atan2(-s.nx, s.nz),
-                seed: (seed + 313) >>> 0,
-                role: 'browse',
-                threshold: 0.35,
-              })
-            }
+        const solid = propType === 'grocery' ? kkit.groceryCrates.solid : null
+        const halfWidth = (solid?.halfWidth ?? 0) / M, halfDepth = (solid?.halfDepth ?? 0) / M
+        // A 1.8 m door plus room for the player's radius on either side of its approach.
+        const shift = 1.25 + halfWidth
+        const candidates: [across: number, outward: number][] = []
+        if (solid) {
+          const fartherOut = Math.min(sw - 0.65, outD + 0.35)
+          for (const u of [shift, shift + 0.6, shift + 1.2]) {
+            if (u + halfWidth > s.w / 2) break
+            candidates.push([u, outD], [-u, outD])
+            if (fartherOut > outD) candidates.push([u, fartherOut], [-u, fartherOut])
           }
+        } else {
+          candidates.push([0, outD])
+        }
+        for (const [u, out] of candidates) {
+          const px = s.x + s.nx * out + rx * u
+          const pz = s.z + s.nz * out + rz * u
+          if (isRoadOrBlocked(px, pz, true)) continue
+          if (solid && [-halfWidth, halfWidth].some(w => [-halfDepth, halfDepth].some(d =>
+            isRoadOrBlocked(px + rx * w + s.nx * d, pz + rz * w + s.nz * d, true),
+          ))) continue
+          const piece = spawnProp(asset, px, pz, faceYaw)
+          if (!piece) continue
+          pieces.push(piece)
+          if (solid) crateColliders.set(piece, { ...solid, cos: Math.cos(faceYaw), sin: Math.sin(faceYaw) })
+          // Occasional shopper browsing the florist stand / book cart / produce crates
+          const bx = px + s.nx * 0.85
+          const bz = pz + s.nz * 0.85
+          const gB = groundCells(bx, bz)
+          if (gB !== null && !isRoadOrBlocked(bx, bz, false)) {
+            crowd.push({
+              x: bx * M,
+              y: gB,
+              z: bz * M,
+              yaw: Math.atan2(-s.nx, s.nz),
+              seed: (seed + 313) >>> 0,
+              role: 'browse',
+              threshold: 0.35,
+            })
+          }
+          break
         }
       } else if (propType === 'aframe' || propType === 'planter') {
         const asset = propType === 'aframe' ? kkit.aframe : kkit.planter
