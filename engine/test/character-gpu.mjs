@@ -180,11 +180,10 @@ const { browser, city, check, failures, finish } = await start()
 try {
   const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
   const consoleErrors = []
-  // 404s the failed-load check asks for on purpose: each lets one console error by, and no more.
-  let expected404s = 0
   page.on('console', (m) => {
     if (m.type() !== 'error') return
-    if (expected404s > 0 && m.text().includes('status of 404')) { expected404s--; return }
+    // The failed-load check asks for this one character on purpose and gets a 404 for it; any other error counts.
+    if (m.text().includes('status of 404') && m.location().url.endsWith('/characters/missing-test.chr')) return
     consoleErrors.push(m.text())
   })
 
@@ -295,7 +294,7 @@ try {
   await page.route('**/characters/*.chr', async route => {
     const slug = new URL(route.request().url()).pathname.split('/').at(-1).replace(/\.chr$/, '')
     loads.push(slug)
-    if (slug === 'missing-test') { expected404s++; return route.fulfill({ status: 404, body: 'gone' }) }
+    if (slug === 'missing-test') return route.fulfill({ status: 404, body: 'gone' })
     await route.fulfill({ body: Buffer.from(slug === slugs[0] ? redChr : blueChr), contentType: 'application/octet-stream' })
   })
   await page.evaluate(({ slugs, chef }) => {
