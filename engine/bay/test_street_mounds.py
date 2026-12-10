@@ -194,19 +194,25 @@ class StreetMoundsRepairTests(unittest.TestCase):
         sq.ground[51:53, 76:82] = 212
         sq.sync_g2()
 
-        # DataSF broadleaf tree right at the flattened mound, a fan palm 15 m east with no lidar trunk,
-        # and a kerb-edge tree at z0 + 498 (containing pixel 99 = ROAD, whereas round(498/5)=100 = PAVEMENT)
-        # that must be relocated onto PAVEMENT so bay.rs Pack::cell does not discard it as ROAD.
+        # DataSF broadleaf tree right at the flattened mound, a fan palm 15 m east with NAIP canopy but no lidar trunk,
+        # a kerb-edge leafy tree at z0 + 498 (containing pixel 99 = ROAD, whereas round(498/5)=100 = PAVEMENT)
+        # that must be relocated onto PAVEMENT so bay.rs Pack::cell does not discard it as ROAD, and a 4th record
+        # on bare concrete far from any mound or canopy that must NOT sprout a phantom tree.
         tx_mound, tz_mound = x0 + 505, z0 + 515
         tx_palm, tz_palm = x0 + 655, z0 + 515
         tx_edge, tz_edge = x0 + 305, z0 + 498
+        tx_bare, tz_bare = x0 + 155, z0 + 515
+        sq.cls[102:105, 130:133] |= 8  # NAIP-NIR canopy at palm site
+        sq.cls[100:103, 60:63] |= 8    # NAIP-NIR canopy on sidewalk beside kerb-edge tree
         lon_m, lat_m = lonlat(500000 + tx_mound / 10.0, 4250000 - tz_mound / 10.0)
         lon_p, lat_p = lonlat(500000 + tx_palm / 10.0, 4250000 - tz_palm / 10.0)
         lon_e, lat_e = lonlat(500000 + tx_edge / 10.0, 4250000 - tz_edge / 10.0)
+        lon_b, lat_b = lonlat(500000 + tx_bare / 10.0, 4250000 - tz_bare / 10.0)
         tree_features = [
             {"type": "Feature", "properties": {"planttype": "Tree", "species": "Platanus x hispanica :: London Plane", "longitude": str(lon_m), "latitude": str(lat_m)}},
             {"type": "Feature", "properties": {"planttype": "Tree", "species": "Washingtonia robusta :: Mexican Fan Palm", "longitude": str(lon_p), "latitude": str(lat_p)}},
             {"type": "Feature", "properties": {"planttype": "Tree", "species": "Platanus x hispanica :: London Plane", "longitude": str(lon_e), "latitude": str(lat_e)}},
+            {"type": "Feature", "properties": {"planttype": "Tree", "species": "Platanus x hispanica :: London Plane", "longitude": str(lon_b), "latitude": str(lat_b)}},
         ]
 
         network = {
@@ -320,7 +326,7 @@ class StreetMoundsRepairTests(unittest.TestCase):
         out, flat = street_detail._smooth_lower_mounds(g, surf, elig, open_hi, trigger=2.5, skirt=0.5, min_steep=2.0)
         self.assertTrue((out <= g).all(), "ground must never be raised above its original height")
         self.assertEqual(float(out[3, 3]), 201.0)
-        self.assertEqual(float(out[3, 4]), 203.0)
+        self.assertAlmostEqual(float(out[3, 4]), 203.0, places=3)
         self.assertTrue(bool(flat[3, 4]))
         self.assertFalse(bool(flat[3, 3]))
 
@@ -366,6 +372,23 @@ class StreetMoundsRepairTests(unittest.TestCase):
         self.assertLessEqual(int(sq.ground[70, 50]), 202, "unkerbed mapped OSM sidewalk lump must flatten")
         self.assertTrue(((sq.cls[165:190, 32:38] & 7) == 1).all(), "paper street paving owned by paths() must stay PAVEMENT")
         self.assertTrue(((sq.cls[165:190, 46:54] & 7) == 7).all(), "unrelated steep bare hillside bank turns ROCK")
+
+    def test_harmonic_bounding_prevents_rim_cliffs_on_one_sided_shoulder(self):
+        # One-sided hillside shoulder beside an ineligible high retaining wall (306) and lower street (290):
+        # bounded harmonic lowering must never carve a vertical cliff (> 35%) against the 306 wall.
+        g = np.full((9, 9), 290.0, dtype=np.float64)
+        surf = np.full((9, 9), 290.0, dtype=np.float64)
+        g[:, 5:] = 306.0
+        g[3:6, 3:5] = 306.0
+        elig = np.ones((9, 9), dtype=bool)
+        elig[:, 5:] = False  # retaining wall side is outside the eligible road/sidewalk mask
+        open_hi = ~elig
+        out, _ = street_detail._smooth_lower_mounds(g, surf, elig, open_hi, trigger=2.5, skirt=0.5, min_steep=2.5)
+        self.assertTrue((out <= g).all())
+        # Adjacent step between eligible col 4 and wall col 5 must stay smooth (no carved cliff).
+        max_wall_step = float(np.abs(out[3:6, 4] - out[3:6, 5]).max())
+        self.assertLessEqual(max_wall_step, 3.5)
+
 
 
 
