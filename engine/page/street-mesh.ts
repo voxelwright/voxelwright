@@ -173,9 +173,14 @@ export function createStreetMesh(o: {
     const known = paints.get(key)
     if (known) return known.hero
     if (o.body) {
-      const hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, o.body(m, paint))
-      paints.set(key, { status: hero ? 'ready' : 'failed', hero })
-      return hero
+      try {
+        const hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, o.body(m, paint))
+        paints.set(key, { status: hero ? 'ready' : 'failed', hero })
+        return hero
+      } catch {
+        paints.set(key, { status: 'failed' })
+        return undefined
+      }
     }
     const i = o.primary(m)
     if (i === undefined) return undefined

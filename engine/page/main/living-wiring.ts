@@ -288,7 +288,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         if (garagesFeat && (['arriving', 'repair'].includes(garagesFeat.phase) || isBeforeGarageDoor(at[0] / M, at[2] / M, 20, 14))) return
         const hero = source?.hero
         const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
-          bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
+          bodyLength: Math.max(hero.skin.heat.restSize[0], hero.skin.heat.restSize[2]) } : undefined
         // A burned-out hulk burns from its engine bay (the bonnet point over it), not from the nose face a crash vents through.
         if (source) smoke.engine((source.charred ?? 0) >= 0.9 ? at : engineVent(source, at), level, dt, engineOut(source), thermal)
         else smoke.engine(at, level, dt)

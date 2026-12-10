@@ -2901,7 +2901,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
 
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
-        if (!piece.cell || !piece.count || piece.ghost) continue
+        if (!piece.cell || (!piece.count && !piece.hero) || piece.ghost) continue
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
         const midX = b.size[0] * 0.5, midY = b.size[1] * 0.5, midZ = b.size[2] * 0.5
         const hx = midX * cell, hy = midY * cell, hz = midZ * cell

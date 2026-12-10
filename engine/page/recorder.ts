@@ -1719,10 +1719,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const long = t.motor.front < 2 ? t.size[0] : t.size[2]
       const wide = t.motor.front < 2 ? t.size[2] : t.size[0]
       const dmg = deps.alive.damage?.(t)
-      // Longitudinal hull shortening from front/rear crush (cells; capped to core hull max 2.35 cells).
-      const crushCells = dmg && (dmg.hoodDamage > 0 || (dmg.maxCrushCells ?? 0) >= 1.5)
-        ? Math.min(2.35, Math.max(dmg.hoodDamage * 2.35, (dmg.maxCrushCells ?? 0) * 0.25))
-        : 0
+      // Actual longitudinal hull shortening from front/rear crush (cells; capped to core hull max 2.35 cells).
+      const crushCells = dmg && dmg.hoodDamage > 0 ? Math.min(2.35, dmg.hoodDamage * 2.35) : 0
       out.push({
         id: -t.id, // negative IDs distinguish core living bodies from street.ts vehicles
         kind: 'living',
