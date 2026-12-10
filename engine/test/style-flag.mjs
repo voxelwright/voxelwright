@@ -68,6 +68,11 @@ check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero with t
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 1), 1, 'dawn bank')
 })
 
+check('march-shade water fallback past 600 m matches cs_refl_trace skyReflect whitening under Style C (#1160)', () => {
+  const shadeSrc = readFileSync(join(here, 'page/march-shade.ts'), 'utf8')
+  assert.match(shadeSrc, /if \(isWater && shadeExtra\.skyReflect\.x > 0\.0\)/, 'march-shade must match reflSky whitening past 600 m water cutoff so no seam crosses the bay')
+})
+
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
   const out = styleMod.makeSkyControlsScratch()
   const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS

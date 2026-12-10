@@ -2328,7 +2328,16 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             }
           }
         } else if (ask && !FAST_SHADE) { skyShown = false; }
-        if (skyShown || !LAZY_MIRROR_SKY) { seen = sky(safe, reflectCloud) * 0.8; }
+        if (skyShown || !LAZY_MIRROR_SKY) {
+          seen = sky(safe, reflectCloud);
+          if (isWater && shadeExtra.skyReflect.x > 0.0) {
+            // Match cs_refl_trace's reflSkyBasePhys whitening & exposure past the 600 m split-reflection cutoff (#1160).
+            seen *= shadeExtra.skyExposures.y / max(shadeExtra.skyExposures.x, 1e-4);
+            seen = mix(seen, vec3f(max(seen.r, max(seen.g, seen.b))), shadeExtra.skyReflect.x);
+          } else {
+            seen *= 0.8;
+          }
+        }
         if (!SPLIT_REFL && ask && !FAST_SHADE) {
           let traceDir = select(safe, select(ggxSampleDir(rd, n, effRough, vec2u(px), 0u), safe, effRough < 0.08), !isWater && !glass);
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
