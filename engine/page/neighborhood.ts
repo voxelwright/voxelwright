@@ -1359,32 +1359,80 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
   const pushOut = (x: number, y: number, z: number, radius: number, out: [number, number, number], player = false) => {
     let px = x, pz = z
-    for (const [piece, { cos, sin, solids }] of propColliders) for (const { halfWidth, halfDepth, height, across } of solids) {
+    for (const [piece, { cos, sin, solids }] of propColliders) {
       const [x0, cy, z0] = piece.pos
-      const cx = x0 + cos * (across ?? 0), cz = z0 - sin * (across ?? 0)
-      if (player && across !== undefined && claimed?.kind === 'patio' && !claimed.standing && reserved(cx, cz)) continue
-      if (y >= cy + height || y + 17 <= cy) continue
-      const dx = px - cx, dz = pz - cz
-      if (Math.max(Math.abs(dx), Math.abs(dz)) >= halfWidth + halfDepth + radius) continue
+      const startX = px, startZ = pz
+      let hitPiece = false
+      for (const { halfWidth, halfDepth, height, across } of solids) {
+        const cx = x0 + cos * (across ?? 0), cz = z0 - sin * (across ?? 0)
+        if (player && across !== undefined && claimed?.kind === 'patio' && !claimed.standing && reserved(cx, cz)) continue
+        if (y >= cy + height || y + 17 <= cy) continue
+        const dx = px - cx, dz = pz - cz
+        if (Math.max(Math.abs(dx), Math.abs(dz)) >= halfWidth + halfDepth + radius) continue
 
-      // In the render piece's local frame, find the nearest point of its footprint.
-      const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
-      const ex = lx - Math.max(-halfWidth, Math.min(halfWidth, lx))
-      const ez = lz - Math.max(-halfDepth, Math.min(halfDepth, lz))
-      const distance = Math.hypot(ex, ez)
-      if (distance >= radius) continue
-      let sx: number, sz: number
-      if (distance > 0) {
-        const push = radius / distance - 1
-        sx = ex * push
-        sz = ez * push
-      } else {
-        const toSide = halfWidth - Math.abs(lx), toEnd = halfDepth - Math.abs(lz)
-        sx = toSide < toEnd ? (toSide + radius) * (lx < 0 ? -1 : 1) : 0
-        sz = toSide < toEnd ? 0 : (toEnd + radius) * (lz < 0 ? -1 : 1)
+        // In the render piece's local frame, find the nearest point of its footprint.
+        const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
+        const ex = lx - Math.max(-halfWidth, Math.min(halfWidth, lx))
+        const ez = lz - Math.max(-halfDepth, Math.min(halfDepth, lz))
+        const distance = Math.hypot(ex, ez)
+        if (distance >= radius) continue
+        hitPiece = true
+        let sx: number, sz: number
+        if (distance > 0) {
+          const push = radius / distance - 1
+          sx = ex * push
+          sz = ez * push
+        } else {
+          const toSide = halfWidth - Math.abs(lx), toEnd = halfDepth - Math.abs(lz)
+          sx = toSide < toEnd ? (toSide + radius) * (lx < 0 ? -1 : 1) : 0
+          sz = toSide < toEnd ? 0 : (toEnd + radius) * (lz < 0 ? -1 : 1)
+        }
+        px += sx * cos + sz * sin
+        pz += sz * cos - sx * sin
       }
-      px += sx * cos + sz * sin
-      pz += sz * cos - sx * sin
+      // If a multi-solid prop set (e.g. patio table + chairs) had a later solid push the walker back into an earlier
+      // solid of the same set, resolve once against the set's combined active footprint so the result clears all of them.
+      if (hitPiece && solids.length > 1) {
+        let stillBlocked = false
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
+        for (const { halfWidth, halfDepth, height, across } of solids) {
+          const a = across ?? 0
+          const cx = x0 + cos * a, cz = z0 - sin * a
+          if (player && across !== undefined && claimed?.kind === 'patio' && !claimed.standing && reserved(cx, cz)) continue
+          if (y >= cy + height || y + 17 <= cy) continue
+          if (a - halfWidth < minX) minX = a - halfWidth
+          if (a + halfWidth > maxX) maxX = a + halfWidth
+          if (-halfDepth < minZ) minZ = -halfDepth
+          if (halfDepth > maxZ) maxZ = halfDepth
+          const dx = px - cx, dz = pz - cz
+          const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
+          const ex = lx - Math.max(-halfWidth, Math.min(halfWidth, lx))
+          const ez = lz - Math.max(-halfDepth, Math.min(halfDepth, lz))
+          if (Math.hypot(ex, ez) < radius - 1e-4) stillBlocked = true
+        }
+        if (stillBlocked && minX < maxX && minZ < maxZ) {
+          const hw = (maxX - minX) * 0.5, hd = (maxZ - minZ) * 0.5
+          const midA = (minX + maxX) * 0.5
+          const cx = x0 + cos * midA, cz = z0 - sin * midA
+          const dx = startX - cx, dz = startZ - cz
+          const lx = dx * cos - dz * sin, lz = dx * sin + dz * cos
+          const ex = lx - Math.max(-hw, Math.min(hw, lx))
+          const ez = lz - Math.max(-hd, Math.min(hd, lz))
+          const distance = Math.hypot(ex, ez)
+          let sx = 0, sz = 0
+          if (distance > 0) {
+            const push = Math.max(0, radius / distance - 1)
+            sx = ex * push
+            sz = ez * push
+          } else {
+            const toSide = hw - Math.abs(lx), toEnd = hd - Math.abs(lz)
+            sx = toSide < toEnd ? (toSide + radius) * (lx < 0 ? -1 : 1) : 0
+            sz = toSide < toEnd ? 0 : (toEnd + radius) * (lz < 0 ? -1 : 1)
+          }
+          px = startX + sx * cos + sz * sin
+          pz = startZ + sz * cos - sx * sin
+        }
+      }
     }
     if (px === x && pz === z) return null
     out[0] = px - x

@@ -359,6 +359,14 @@ const device = (() => {
   }
   assert.equal(push(tx, ty + 1, tz + 4), scratch, 'the tabletop has a solid footprint')
   assert.equal(push(tx + patio.seats[0], ty + 1, tz + 2), scratch, 'the chair has a solid footprint')
+  // A pedestrian caught between the table and chair (local x = ±4, radius = 3.05) must get a correction
+  // that clears BOTH the table and the chairs instead of being pushed back into the table.
+  for (const offsetX of [-4, 4]) {
+    const corr = neighborhood.pushOutFoot(tx + offsetX, ty + 1, tz, 3.05, scratch)
+    assert.equal(corr, scratch, `pedestrian between table and chair (offsetX=${offsetX}) receives a push-out correction`)
+    const destX = tx + offsetX + corr[0], destZ = tz + corr[2]
+    assert.equal(neighborhood.pushOutFoot(destX, ty + 1, destZ, 3.05, [0, 0, 0]), null, `patio push-out from offsetX=${offsetX} lands completely clear of table and chairs`)
+  }
   assert.equal(push(tx, ty + 12, tz), scratch, 'the umbrella pole is solid above the table')
   assert.equal(push(tx, ty + 26, tz), null, 'the patio has no collision on the floor above')
   const spots = neighborhood.spots(cafe.x, cafe.z, 10).filter(s => s.kind === 'patio')
