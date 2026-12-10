@@ -1,7 +1,8 @@
 // Unit and CLI regression tests for engine check runners (#374, #319).
 // Run with: node --test engine/test/runners.test.mjs
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -137,6 +138,36 @@ test('a failed SF build can retry the same fresh output directory', () => {
       assert.equal(result.status, 1)
       assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
       assert.equal(existsSync(dist), false)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('interrupting a fresh SF build leaves its output path available for retry', { timeout: 8000, skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-signal-dist-'))
+  const out = join(dir, 'output')
+  const builder = pathToFileURL(join(here, 'sf/build-output.mjs')).href
+  const script = `
+    import { createFreshSfOutput } from ${JSON.stringify(builder)}
+    if (!createFreshSfOutput(process.argv[1])) process.exit(2)
+    console.log('ready')
+    setInterval(() => {}, 500)
+  `
+  try {
+    for (const [signal, expected] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+      const child = spawn(process.execPath, ['--input-type=module', '--eval', script, out], { stdio: ['ignore', 'pipe', 'inherit'] })
+      const stopped = once(child, 'close')
+      try {
+        const ready = await Promise.race([once(child.stdout, 'data').then(([data]) => data.toString().trim()), stopped])
+        assert.equal(ready, 'ready')
+        assert.ok(existsSync(out))
+        assert.ok(child.kill(signal))
+        assert.deepEqual(await stopped, [expected, null])
+        assert.equal(existsSync(out), false)
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

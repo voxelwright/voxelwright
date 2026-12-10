@@ -11,3 +11,6 @@ node_modules/
 __pycache__/
 /.voxelwright/
 /dist-packages/
+
+# The cf CLI caches account details here when run in the repository.
+.cloudflare/

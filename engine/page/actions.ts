@@ -353,7 +353,7 @@ export function createActions(storage: StorageLike | null = save.prefs): ActionS
         return { ok: false, reason: `${formatKeyCode(code)} is already assigned to a world action` }
       }
       const prev = codeOf(id)
-      if (prev === code) return { ok: true }
+      if (prev === code && savedCodeOf(id) === code) return { ok: true }
       const conflicts: ActionSpec[] = []
       for (const other of DEFAULT_ACTIONS) {
         if (other.id === id || !scopesConflict(s.scope, other.scope)) continue

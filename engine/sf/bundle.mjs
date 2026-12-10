@@ -20,6 +20,10 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
   const coreAsset = `core-${coreHash}.wasm`
   put(`assets/${coreAsset}`, coreBytes)
+  // The Brotli decoder (#1113, page/brotli.ts): fetched only where the browser has no DecompressionStream('brotli').
+  const brotliBytes = readFileSync(join(root, 'page/brotli.wasm'))
+  const brotliAsset = `brotli-${createHash('sha256').update(brotliBytes).digest('hex').slice(0, 8)}.wasm`
+  put(`assets/${brotliAsset}`, brotliBytes)
 
   const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
   const sheetAsset = `voxelmorphism-${sheetHash}.css`
@@ -64,6 +68,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'far-unpack': 'page/far-unpack.ts',
     'sign-words': 'page/sign-words.ts',
     'bay-cook': 'page/bay-cook.ts',
+    'brotli-worker': 'page/brotli-worker.ts',
     'music-worker': 'page/sound/music/worker.ts',
     kit: 'kit/src/index.js',
     'fonts-index': 'kit/src/core/fonts/index.js',
@@ -75,6 +80,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   }
   const tokenForPath = {
     'page/core.wasm': `./${coreAsset}`,
+    'page/brotli.wasm': `./${brotliAsset}`,
     'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
     'page/sound/dsp.ts': `./${dspAsset}`,
     'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',

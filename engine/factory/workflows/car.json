@@ -81,7 +81,7 @@
       "id": "pack", "label": "Game pack", "kind": "program", "tool": "node", "slot": "light",
       "about": "the HSK1 pack the game draws over a street car (?husk=, #961)",
       "program": "engine/sf/husk-pack.mjs",
-      "deps": ["engine/sf/oracle-diff.mjs"],
+      "deps": ["engine/sf/oracle-diff.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/chassis.mjs", "engine/page/hero-limits.mjs", "engine/sf/detail.mjs"],
       "args": ["{assemble.car}", "{assemble.manifest}", "{dir}/car.bin"],
       "out": { "pack": "car.bin" }
     }

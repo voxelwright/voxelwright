@@ -132,18 +132,24 @@
       "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
     },
     {
+      "name": "seamfair", "tool": "python", "program": "seamfair.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "smoothshade.py"],
+      "args": ["{work}/car-smooth.glb", "{work}/car-seam.glb", "--route", "{route}"],
+      "inputs": ["{work}/car-smooth.glb"],
+      "outputs": ["{work}/car-seam.glb", "{work}/car-seam.json"]
+    },
+    {
       "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py"],
       "when": "keyViews",
-      "args": ["{body}", "{work}/car-smooth.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
-      "inputs": ["{body}", "{work}/car-smooth.glb",
+      "args": ["{body}", "{work}/car-seam.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
+      "inputs": ["{body}", "{work}/car-seam.glb",
         "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
         "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
       "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
     },
     {
       "name": "paintcheck", "tool": "python", "program": "paint_check.py",
-      "args": ["{work}/car-smooth.json", "{work}/car-smooth.glb", "{out}/car.glb"],
-      "inputs": ["{work}/car-smooth.json", "{work}/car-smooth.glb"],
+      "args": ["{work}/car-smooth.json", "{work}/car-seam.glb", "{out}/car.glb"],
+      "inputs": ["{work}/car-smooth.json", "{work}/car-seam.glb"],
       "outputs": ["{out}/car.glb"],
       "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
     },

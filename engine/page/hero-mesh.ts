@@ -832,7 +832,9 @@ export function surfaceMaskLevels(pixels: Uint8Array<ArrayBuffer>, side: number,
  * Fetches, verifies and decodes a hero surface mask. Any failure but an abort warns once and returns null: the skin
  * then draws its coarse paint/trim layers, as an older bake without a mask does, instead of failing as a whole.
  */
-export async function loadSurfaceMask(get: typeof fetch, mask: HeroSurfaceMaskDescriptor, signal: AbortSignal,
+/** How a hero's files are read: `fetch`, or stored.ts's `fetchStored` for a release's cars (#1113). */
+export type HeroGet = (url: string, init?: RequestInit) => Promise<Response>
+export async function loadSurfaceMask(get: HeroGet, mask: HeroSurfaceMaskDescriptor, signal: AbortSignal,
     decode: (payload: ArrayBuffer, side: number) => Promise<Uint8Array<ArrayBuffer>> = decodeSurfaceMask): Promise<Uint8Array<ArrayBuffer> | null> {
   try {
     return await decode(await fetchVerified(get, mask.url, mask.byteLength, mask.sha256, signal, 'Hero surface mask'), mask.side)
@@ -877,7 +879,7 @@ export async function decodeSurfaceMask(payload: ArrayBuffer, side: number, maxS
     image.close()
   }
 }
-async function fetchVerified(get: typeof fetch, url: string, byteLength: number, sha256: string, signal: AbortSignal, what: string) {
+async function fetchVerified(get: HeroGet, url: string, byteLength: number, sha256: string, signal: AbortSignal, what: string) {
   const response = await get(url, { signal })
   if (!response.ok) throw new Error(`${what} fetch failed (${response.status})`)
   const payload = await response.arrayBuffer()
@@ -1129,7 +1131,7 @@ function cacheFor(device: GPUDevice) {
   return entries
 }
 
-function acquire(device: GPUDevice, input: HeroAssetInput, get: typeof fetch) {
+function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) {
   const { descriptor } = input
   if (descriptor.version !== 1 || !/^[a-f0-9]{64}$/.test(descriptor.sha256)
       || !Number.isSafeInteger(descriptor.byteLength) || descriptor.byteLength < 32 || descriptor.byteLength > MAX_HMS_BYTES) {
@@ -3933,7 +3935,7 @@ function checkCrop(crop: HeroCrop, original: V3) {
 }
 
 /** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative fine grids. */
-export async function createHeroRenderer(device: GPUDevice, get: typeof fetch = fetch, warmFormat?: GPUTextureFormat): Promise<HeroRenderer> {
+export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch, warmFormat?: GPUTextureFormat): Promise<HeroRenderer> {
   const module = await shader(device,'hero-mesh',HERO_SHADER)
   const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
     uniform(0,HERO_VIEW_BYTES,vStage()), uniform(1,TUBE_LIGHTS_BYTES,fStage()), uniform(2,WORKBENCH_KNOBS_BYTES,fStage()),

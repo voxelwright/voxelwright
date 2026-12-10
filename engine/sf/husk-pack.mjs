@@ -24,6 +24,12 @@
 // pane budgets apply only where panes exist. From level 2 the cabin is dropped and no part keeps a tangent frame (the
 // street binds the flat normal map there); from level 2 the page draws what panes are left as opaque dark parts.
 //
+// Bindings (version 3, #1150, sf/husk-bindings.mjs): every part's index buffer at every level is ordered into ranges
+// `[part, pane, firstIndex, indexCount]` (`<level part>.ranges`): part is a HERO_PART_ID (a breakaway panel's, glass,
+// cockpit or body), pane an index into `header.bindings.panes` or -1. `header.bindings` lists the panels and the panes
+// with their window zones and the body grid the panels were cut in (`body`: the record's, from the bake's own formula,
+// or `--body-size` when the record is at hand). A version 2 pack has none.
+//
 // Phone variant (`--phone` / `{ variant: 'phone' }`, #961): top level L1 (omits L0) and caps every texture at 1024 px
 // so each model's GPU allocation (geometry buffers + full RGBA8 mip chains) stays within `HUSK_PHONE_MAX_BYTES` (30 MB).
 //
@@ -36,6 +42,7 @@ import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
 import { readPng, writePng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
+import { bindLevelPart, bindParts } from './husk-bindings.mjs'
 
 export { HUSK_PHONE_MAX_BYTES }
 export const HUSK_MAGIC = 'HSK1'
@@ -330,7 +337,7 @@ export function huskGpuBytes(buf) {
 }
 
 /** Parts (as `readGlbParts` gives them) and the manifest into an HSK1 container. */
-export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize } = {}) {
+export function packHusk(parts, manifest, { source = '', variant = 'desktop', maxTextureSize, bodySize = null } = {}) {
   const spec = HUSK_VARIANTS[variant]
   if (!spec) throw new Error(`unknown husk variant "${variant}" (expected desktop or phone)`)
   const capTex = maxTextureSize ?? spec.maxTextureSize
@@ -373,29 +380,34 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     }
     metas.push(meta)
   }
+  // Panel and pane bindings (#1150, sf/husk-bindings.mjs): labelled on the unsimplified parts, each level's index
+  // buffer reordered into contiguous (part, pane) ranges.
+  const { labels, bindings } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), { lengthMm: frame.lengthMm, bodySize })
+  const baseIndex = new Map(base.map((p) => [p.name, p.index]))
   const levels = buildLevels(base, levelSpecs).map((L) => ({
     level: L.level,
     triangles: L.parts.reduce((a, p) => a + p.index.length / 3, 0),
     parts: L.parts.map((p) => {
       const stem = L.level === 0 ? p.name : `${p.name}.L${L.level}`
+      const { index, ranges } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name))
       sections[`${stem}.vertex`] = p.vertex
-      sections[`${stem}.index`] = p.index
+      sections[`${stem}.index`] = index
       if (p.frame) sections[`${stem}.frame`] = p.frame
-      return { name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: p.index.length, triangles: p.index.length / 3, frame: p.frame !== null }
+      return { name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: index.length, triangles: index.length / 3, frame: p.frame !== null, ranges }
     }),
   }))
   // The header's parts reflect the top level present in this pack (L0 on desktop, L1 on phone).
   for (const m of metas) {
     const top = levels[0].parts.find((p) => p.name === m.name)
-    if (top) { m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame }
-    else { m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false }
+    if (top) { m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame; m.ranges = top.ranges }
+    else { m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false; m.ranges = [] }
   }
   const header = {
-    version: 2, variant, maxTextureSize: capTex || null, source,
+    version: 3, variant, maxTextureSize: capTex || null, source,
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
     lengthMm: frame.lengthMm, mmPerUnit: frame.mmPerUnit, groundMm: frame.groundMm, turned: frame.sx < 0,
     parts: metas, wheels: huskWheels(manifest, frame),
-    lamps: lampCentres(lampSums), levels,
+    lamps: lampCentres(lampSums), levels, bindings,
   }
   const container = writeContainer(HUSK_MAGIC, header, sections)
   if (variant === 'phone') {
@@ -494,10 +506,10 @@ export function decodeHuskPack(buf) {
   return { header, parts, levels }
 }
 
-export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize } = {}) {
+export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize })
+  const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize })
   const gpu = huskGpuBytes(bytes)
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
@@ -508,20 +520,24 @@ export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'deskt
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2)
-  let variant = 'desktop'
+  let variant = 'desktop', bodySize = null
   const pos = []
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--phone') variant = 'phone'
+    else if (args[i] === '--body-size') {
+      bodySize = String(args[++i] ?? '').split(/[x,]/).map(Number)
+      if (bodySize.length !== 3 || !bodySize.every((n) => Number.isInteger(n) && n > 0)) { console.error('--body-size wants the record\'s size in 10 cm cells, as 47x18x24'); process.exit(2) }
+    }
     else if (args[i] === '--variant' && args[i + 1]) { variant = args[++i] }
     else pos.push(args[i])
   }
   const [glbPath, manifestPath, outPath] = pos
   if (!glbPath || !manifestPath || !outPath) {
-    console.error('usage: node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone | --variant desktop|phone]')
+    console.error('usage: node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone | --variant desktop|phone] [--body-size WxHxD]')
     process.exit(2)
   }
   const t0 = performance.now()
-  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant })
+  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant, bodySize })
   const buf = readFileSync(outPath).buffer
   const { header, levels } = decodeHuskPack(buf)
   const gpu = huskGpuBytes(buf)

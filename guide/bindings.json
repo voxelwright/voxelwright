@@ -5,6 +5,14 @@
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
+  ".agents/skills/brotli-decoder/SKILL.md": {
+    "engine/core/brotli/Cargo.toml": "lines:brotli-decompressor|^opt-level|^lto|^panic",
+    "engine/core/brotli/src/lib.rs": "lines:pub const MOST|pub extern \"C\" fn",
+    "engine/page/brotli.ts": "lines:export (const|function|async function)",
+    "engine/page/stored.ts": "lines:GIVE_UP|WIRE_HEADER|let decoder|NOT_BROTLI|EVICT_RELEASE_ASSET",
+    "engine/sf/bundle.mjs": "lines:brotli",
+    "engine/core/build.mjs": "lines:brotli"
+  },
   ".agents/skills/cell-engine/SKILL.md": {
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|UNIFORM)|^pub type Kind"
   },
@@ -588,6 +596,7 @@
     "engine/bay/tiles.py": "lines:^level [0-9]",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
     "engine/sf/build.mjs": "lines:^//   node sf/build.mjs|^const STAGED =|pointer.release !== pinned.release|--fresh-out|Output already exists",
+    "engine/sf/build-output.mjs": "file",
     "deploy/data.mjs": "lines:^//   node deploy/data.mjs|^const INPUTS =|record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256",
     "scripts/world.mjs": "lines:^step\\(",
     "DATA-LICENSES.md": "lines:^\\| [A-Z]",
@@ -603,7 +612,7 @@
     ]
   },
   "guide/deploy.md": {
-    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate",
+    "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate|FEEDBACK_DB",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
     "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
     "engine/page/recorder.ts": "lines:const permanent = res.status|addEventListener\\('online'",
@@ -614,7 +623,7 @@
     "deploy/make-icons.mjs": "lines:^const (globe|bold|skyline) =",
     "deploy/ship.mjs": "lines:const known =|steps.push|fetch\\('https",
     "deploy/data.mjs": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
-    "deploy/publish.sh": "lines:pages=|rollback|grep -qi",
+    "deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
     ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.mjs",
     "deploy/zahynailo-realm-rule-a.json": [
@@ -716,6 +725,8 @@
   },
   "guide/gameplay.md": {
     "engine/page/actions.ts": "lines:id: 'unstuck'|^    if \\(id !== 'unstuck'\\)|allocated",
+    "engine/page/main/recovery.ts": "file",
+    "engine/page/player-recovery.ts": "file",
     "engine/page/keys.ts": "lines:^Key[A-Z]: '|^export const (OWN|YIELDED|FREE)",
     "engine/page/living.ts": "lines:^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name|^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
     "engine/page/drive-touch.ts": "lines:^export const (DEFAULTS|TILT_LOCK|WHEEL_LOCK)|^export type (Steer|Gas)|^const KEY =",

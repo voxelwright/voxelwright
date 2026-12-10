@@ -11,6 +11,7 @@
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
+import { hudZoom } from './hud-shell.ts'
 import type { Person } from './people.ts'
 
 /** Maximum interaction distance in world cells (10 cm per cell => 60 cells = 6.0 m). */
@@ -631,7 +632,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   letter-spacing: 0.02em;
   pointer-events: none;
   white-space: nowrap;
-  max-width: calc(100vw - 120px);
+  max-width: calc(calc(100vw / var(--hud-scale, 1)) - 120px);
   overflow: hidden;
   transition: opacity 0.2s ease-out;
 }
@@ -678,7 +679,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   display: inline-flex;
   align-items: baseline;
   gap: 7px;
-  max-width: min(440px, calc(100vw - 40px));
+  max-width: min(440px, calc(calc(100vw / var(--hud-scale, 1)) - 40px));
   padding: 7px 13px;
   border-radius: 10px;
   background: rgba(14, 19, 28, 0.88);
@@ -724,7 +725,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   color: #f0f4fa;
   pointer-events: auto;
   white-space: nowrap;
-  max-width: calc(100vw - 24px);
+  max-width: calc(calc(100vw / var(--hud-scale, 1)) - 24px);
   transition: opacity 0.18s ease-out;
 }
 @media (pointer: coarse) and (orientation: landscape) {
@@ -832,7 +833,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   .vw-social-prompt {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
     left: 50%;
-    max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
+    max-width: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
   }
   .vw-social-bark {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
@@ -1066,7 +1067,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (!b || b.width <= 0 || b.height <= 0 || b.left >= box.right || b.right <= box.left || b.top >= box.bottom - lift) continue
       lift = box.bottom - b.top + 8
     }
-    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
+    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift / hudZoom(promptEl)}px`) }
     const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
     const blockers: HudBox[] = [...bodyBoxes]
     const blockerSelectors = [
@@ -1156,8 +1157,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
       if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
-        promptEl.style.setProperty('--soc-dx', `${dx}px`)
-        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+        const zoom = hudZoom(promptEl)
+        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
+        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
         return
       }
     }
@@ -1171,8 +1173,9 @@ export function createSocial(opts: SocialOptions): SocialController {
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
       if (!bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
-        promptEl.style.setProperty('--soc-dx', `${dx}px`)
-        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+        const zoom = hudZoom(promptEl)
+        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
+        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
         return
       }
     }

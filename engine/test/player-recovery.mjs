@@ -132,7 +132,7 @@ for (const [outcome, x, z, message, loading] of [
     { kind: 'hospital', name: 'Test Hospital', x: hospitalX / 10, z: hospitalZ / 10 },
     { kind: 'hospital', name: 'Other Hospital', x: hospitalX / 10 + 1000, z: hospitalZ / 10 },
   ]
-  let available = false, mapReady = !lateMap, mapRequests = 0
+  let available = false, racing = false, mapReady = !lateMap, mapRequests = 0
   const rideAt = [original.x * 10, 23, original.z * 10]
   let finishMap
   const mapLoad = new Promise((resolve) => { finishMap = resolve })
@@ -155,7 +155,7 @@ for (const [outcome, x, z, message, loading] of [
     hud: { notice: (message) => notes.push(message) },
     map: () => mapReady ? { places: hospitals } : null,
     ensureMap: () => { mapRequests++; return mapLoad },
-    available: () => available, promptAllowed: () => true, outcomePending: () => false,
+    available: () => available, racing: () => racing, promptAllowed: () => true, outcomePending: () => false,
     occupied: (x, _y, z) => loading === 'blocked' && staged[0]?.[0] === x && staged[0]?.[1] === z,
     async prepare(x, z) {
       staged.push([x, z])
@@ -186,6 +186,12 @@ for (const [outcome, x, z, message, loading] of [
       rideAt[0] += 10000
       mapReady = true
       finishMap(true)
+      racing = true
+      controller.frame(0.02)
+      equal(controller.busy, false)
+      equal(controller.facilityPending, true)
+      deepEqual(calls, [])
+      racing = false
       controller.frame(0.02)
     }
     ok(elements.get('recovery-fade').classList.has('covered'))
@@ -245,7 +251,7 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
     pose, home: { x: 1000, z: 0 },
     hud: { notice: (message) => notes.push(message) },
     map: () => null, ensureMap: async () => { mapRequests++; return false },
-    available: () => true, promptAllowed: () => false, outcomePending: () => false,
+    available: () => true, racing: () => false, promptAllowed: () => false, outcomePending: () => false,
     occupied: (_x, _y, z, _radius, ignore) => driving && Math.abs(z) < 5 && ignore !== vehicle,
     prepare: async () => () => {},
     jumpEye: (to) => Object.assign(pose, to), onRelocate: relocated,

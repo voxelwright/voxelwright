@@ -48,6 +48,7 @@ import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
 import { bundlePage } from './bundle.mjs'
+import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 
@@ -87,19 +88,9 @@ const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => 
 const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 const fail = (why) => { console.error(why); process.exit(1) }
 if (process.argv.includes('--fresh-out')) {
-  mkdirSync(dirname(out), { recursive: true })
-  try {
-    mkdirSync(out)
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error
+  if (!createFreshSfOutput(out)) {
     fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
   }
-  const created = lstatSync(out)
-  process.once('exit', (code) => {
-    if (code === 0) return
-    const remaining = lstatSync(out, { throwIfNoEntry: false })
-    if (remaining?.dev === created.dev && remaining.ino === created.ino) rmSync(out, { recursive: true, force: true })
-  })
 } else {
   rmSync(out, { recursive: true, force: true })
 }
@@ -148,6 +139,7 @@ while (todo.length) {
 for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
+if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
@@ -165,6 +157,7 @@ if (esbuild) {
   coreAssetHref = `../assets/${coreAsset}`
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
+  cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
   // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
   // they are, with .ts addresses written .js), the engine's renderer they draw with (blocks/renderer.ts and what it

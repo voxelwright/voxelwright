@@ -27,6 +27,7 @@ interface RecoveryOptions {
   map(): MapData | null
   ensureMap(): Promise<boolean>
   available(): boolean
+  racing(): boolean
   promptAllowed(): boolean
   outcomePending(): boolean
   occupied(x: number, y: number, z: number, radius: number, ignore: Thing | null): boolean
@@ -94,7 +95,8 @@ export function createRecovery(o: RecoveryOptions) {
   const jam = stuckDetector()
   const loaded = (x: number, z: number, radius: number) => holds(o.inner(), x - radius, z - radius, x + radius, z + radius, 1)
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
-  const ready = () => o.available() && !o.outcomePending() && !active && (!me.on || !!me.feet)
+  const available = () => o.available() && !o.racing()
+  const ready = () => available() && !o.outcomePending() && !active && (!me.on || !!me.feet)
   const waitingForHospitalMap = () => pendingOutcome?.kind === 'wasted' && !o.map()
   const canRecover = () => ready() && (!pendingOutcome || waitingForHospitalMap() || performance.now() < facilityRetryAt)
   const reset = () => {
@@ -164,7 +166,7 @@ export function createRecovery(o: RecoveryOptions) {
     prompt.hidden = true
     releaseInput = controls.push({ name: 'recovery', solid: true, every: true, neutralMovement: true, key: () => true, use: () => true, move: () => true })
     scrim.classList.add('covered')
-    const current = () => active === token && o.available()
+    const current = () => active === token && available()
     const searchThere = async (center: Column, nearest = center) => {
       const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + body.radius
       if (!loaded(x, z, r)) {
@@ -247,6 +249,7 @@ export function createRecovery(o: RecoveryOptions) {
       }
     }
     let releaseGround: (() => void) | null = null
+    let moved = false
     try {
       await wait(160)
       if (!current()) return
@@ -292,6 +295,7 @@ export function createRecovery(o: RecoveryOptions) {
         // Take the normal exit path, preserving the prepared foot spawn and stopping the car radio.
         if (alive.riding) alive.mount(null, { keepEyePosition: true })
       }
+      moved = true
       o.onRelocate()
       lastDry = { x, z }
       const message = destination ? (reason === 'busted' ? `Released at ${destination}.` : `Recovered at ${destination}.`)
@@ -306,6 +310,7 @@ export function createRecovery(o: RecoveryOptions) {
     } finally {
       releaseGround?.()
       if (active === token) {
+        if (!moved && !pendingOutcome && !available()) retryFacility()
         active = null
         releaseInput?.()
         releaseInput = null

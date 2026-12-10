@@ -753,7 +753,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       home: { x: began.x * M, z: began.z * M },
       map: () => mapNav.mapSys?.data ?? null, ensureMap: mapNav.ensureMap,
       available: () => !getPodiumActive() && !slots.isResetInProgress() && (first?.engaged ?? true) &&
-        !mapNav.visiting && !playFeat?.interiors?.active && !alive.race.keep,
+        !mapNav.visiting && !playFeat?.interiors?.active,
+      racing: () => alive.race.keep || (racingBoot?.racing?.state ?? 'idle') !== 'idle',
       promptAllowed: () => !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
         !localUi?.playedHud?.choosing && !localUi?.playedHud?.quickMenuOpen && !playFeat?.phone?.open,
       outcomePending: () => playFeat?.police?.phase === 'busted' || playFeat?.police?.phase === 'wasted',

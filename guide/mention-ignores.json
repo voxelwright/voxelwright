@@ -38,7 +38,8 @@
     "doc/": "Documentation in upstream quickjs-emscripten."
   },
   ".agents/skills/rust-wasm-core/SKILL.md": {
-    "engine/page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
+    "engine/page/core.wasm": "Cargo build output copied by engine/core/build.mjs.",
+    "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
   },
   ".agents/skills/seat-transport/SKILL.md": {
     "lib/session.js": "Source in installed transport packages.",
@@ -156,7 +157,8 @@
     "page/core.wasm": "Build output of npm run core in engine/."
   },
   "guide/engine-core.md": {
-    "engine/page/core.wasm": "Build output of npm run core in engine/."
+    "engine/page/core.wasm": "Build output of npm run core in engine/.",
+    "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
   },
   "guide/city-pipeline.md": {
     "sf/current.json": "A staged release's pointer, written under ~/.village by engine/sf/release.py.",
@@ -232,5 +234,17 @@
     "juice.html": "File the skill tells an agent to download a Juice generation to; not in the repository.",
     "juice-1.html": "File the skill tells an agent to download a Juice generation to; not in the repository.",
     "juice-2.html": "File the skill tells an agent to download a Juice generation to; not in the repository."
+  },
+  ".agents/skills/brotli-decoder/SKILL.md": {
+    "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
+    "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
+    "engine/page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
+  },
+  "engine/podium/README.md": {
+    "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
+    "page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
+  },
+  "guide/sf-release.md": {
+    "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
   }
 }

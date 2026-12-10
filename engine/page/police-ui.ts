@@ -308,7 +308,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
   bottom: max(18px, env(safe-area-inset-bottom));
-  width: var(--mm-w, min(164px, calc(100vw - 250px)));
+  width: var(--mm-w, min(164px, calc(calc(100vw / var(--hud-scale, 1)) - 250px)));
   height: 16px;
   display: flex;
   align-items: center;
@@ -456,7 +456,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 .police-hud .ph-banner[hidden] { display: none !important; }
 .police-hud .ph-banner-title {
-  font-size: clamp(46px, 9vmin, 88px);
+  font-size: clamp(46px, calc(9vmin / var(--hud-scale, 1)), 88px);
   font-weight: 900;
   letter-spacing: 0.14em;
   line-height: 1;

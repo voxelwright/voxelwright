@@ -8,6 +8,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import type { Sound } from './sound/sound.ts'
+import { hudZoom } from './hud-shell.ts'
 
 export interface PhoneNotification {
   id?: string
@@ -302,7 +303,7 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
   }
   [data-panel="phone-toast"] .ph-island {
     min-width: 0;
-    max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+    max-width: min(362px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
   }
   html.in-interior [data-panel="phone-toast"],
   html.in-interior.riding [data-panel="phone-toast"] {
@@ -330,7 +331,7 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
   }
   [data-panel="phone-toast"] .ph-island {
     min-width: 0;
-    max-width: min(360px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px));
+    max-width: min(360px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px));
   }
 }
 html.first [data-panel="phone-toast"],
@@ -341,7 +342,7 @@ html.phone-open [data-panel="phone-toast"] { display: none !important; }
   align-items: center;
   gap: 10px;
   min-width: 220px;
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(360px, calc(calc(100vw / var(--hud-scale, 1)) - 32px));
   padding: 9px 14px 9px 11px;
   border-radius: 22px;
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -435,8 +436,8 @@ html.riding.driving [data-panel="phone"] {
 
 .ph-chassis {
   box-sizing: border-box;
-  width: min(296px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-  height: min(526px, calc(var(--ph-seen, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 30px));
+  width: min(296px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+  height: min(526px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 30px));
   border: 1px solid #a39b90;
   border-radius: 30px;
   padding: 4px;
@@ -1134,8 +1135,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   const onResize = () => {
     const seen = visualViewport?.height ?? innerHeight
-    panel.style.setProperty('--ph-seen', `${seen}px`)
-    panel.style.setProperty('--ph-keyboard', `${Math.max(0, innerHeight - seen - (visualViewport?.offsetTop ?? 0))}px`)
+    const zoom = hudZoom(panel)
+    panel.style.setProperty('--ph-seen', `${seen / zoom}px`)
+    panel.style.setProperty('--ph-keyboard', `${Math.max(0, innerHeight - seen - (visualViewport?.offsetTop ?? 0)) / zoom}px`)
     panel.classList.toggle('keyboard-up', innerHeight - seen > 80)
     if (isOpen) syncMobileDriveDock()
   }
@@ -1220,7 +1222,9 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     handle.addEventListener('pointerdown', (e) => {
       if (!isOpen || drag || e.button !== 0) return
       const y = Number.parseFloat(getComputedStyle(panel).translate.split(' ')[1]) || 0
-      drag = { id: e.pointerId, start: e.clientY - y, y: e.clientY, at: e.timeStamp, speed: 0, moved: false }
+      // The drag is worked in the panel's own px: the pointer's screen px over the HUD zoom (#1184).
+      const cy = e.clientY / hudZoom(panel)
+      drag = { id: e.pointerId, start: cy - y, y: cy, at: e.timeStamp, speed: 0, moved: false }
       suppressHomeClick = false
       handle.setPointerCapture(e.pointerId)
       panel.style.setProperty('--ph-drag', `${y}px`)
@@ -1229,12 +1233,13 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     })
     handle.addEventListener('pointermove', (e) => {
       if (!drag || drag.id !== e.pointerId) return
-      const raw = e.clientY - drag.start
+      const cy = e.clientY / hudZoom(panel)
+      const raw = cy - drag.start
       const height = chassis.offsetHeight
       const y = raw >= 0 ? raw : rubberBand(raw, height)
       const dt = e.timeStamp - drag.at
-      if (dt > 0) drag.speed = (e.clientY - drag.y) / dt
-      drag.y = e.clientY
+      if (dt > 0) drag.speed = (cy - drag.y) / dt
+      drag.y = cy
       drag.at = e.timeStamp
       drag.moved ||= Math.abs(raw) > 4
       panel.style.setProperty('--ph-drag', `${y}px`)
@@ -1242,12 +1247,13 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     })
     const release = (e: PointerEvent) => {
       if (!drag || drag.id !== e.pointerId) return
-      const distance = e.clientY - drag.start
+      const zoom = hudZoom(panel)
+      const distance = e.clientY / zoom - drag.start
       const speed = e.timeStamp - drag.at < 85 ? drag.speed : 0
       const projected = projectMomentum(distance, speed, MOMENTUM_DECAY)
       suppressHomeClick = drag.moved
       if (e.type === 'pointerup' && drag.moved && distance > 4 && projected > Math.min(120, chassis.offsetHeight * 0.35)) {
-        const offscreen = innerHeight - panel.getBoundingClientRect().top + distance + 16
+        const offscreen = (innerHeight - panel.getBoundingClientRect().top) / zoom + distance + 16
         closePhone(offscreen)
       } else {
         resetDrag()

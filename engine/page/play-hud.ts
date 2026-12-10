@@ -24,7 +24,7 @@
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hands } from './hands.ts'
-import { activeHudMode, loadExperimentalTools, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
 import type { Offer } from './link.ts'
 import type { Me } from './person.ts'
@@ -153,6 +153,16 @@ const toolSvg = (toolName: string) => {
 }
 
 const STYLE = /* css */ `
+/* ── The HUD scales with the screen's height (#1184) ──
+   Laid out in CSS px for a 730 px tall window; taller windows (1080p, 4K, a TV) grow the whole desktop HUD together, so
+   the gaps between panels scale with them. --hud-scale is a number hud-shell.ts updateHudScale() writes on the root
+   (the height over 730, kept to 1300 px of layout across, times the UI scale). Only the top-level HUD roots take the
+   zoom (a zoom on a child would compound). Phones keep their own layouts. Script that writes a screen position into a
+   zoomed root divides by hudZoom(). Inside a zoomed root vh and vw are zoomed too: a rule there that needs the real
+   viewport writes calc(100dvh / var(--hud-scale)), and a box that fills the screen is sized by its fixed inset. */
+@media (pointer: fine) {
+  :is(#minimap, #realm, #over, #where, #lobby-tag) { zoom: var(--hud-scale, 1); }
+}
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
   --vx-look: slim;
@@ -617,7 +627,7 @@ html[data-hud]:not(.arrived) #where { opacity: 0; }
 /* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
    canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
 @media (pointer: fine) and (min-width: 900px) {
-  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(100vw - 32px)) !important; }
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(calc(100vw / var(--hud-scale, 1)) - 32px)) !important; }
   html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
 }
 
@@ -830,7 +840,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html:not(.first)[data-hud] #ask.open {
     left: 50%;
     transform: translateX(-50%);
-    width: calc(100vw - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
+    width: calc(calc(100vw / var(--hud-scale, 1)) - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
     bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
   }
 
@@ -842,7 +852,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
-      max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
       padding: 4px 10px !important;
       gap: 2px !important;
     }
@@ -881,7 +891,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
     html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 168px); }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
-      max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      max-inline-size: min(176px, calc(calc(50vw / var(--hud-scale, 1)) - max(180px, env(safe-area-inset-left, 0px) + 180px)));
       overflow: hidden;
     }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
@@ -982,7 +992,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       display: block;
       top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
       left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)) !important;
-      max-inline-size: calc(100vw - 82px);
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - 82px);
       overflow: hidden;
     }
     html:not(.first)[data-hud].driving #where > div {
@@ -1020,8 +1030,8 @@ html.quick-menu-open #aim { visibility: hidden !important; }
   z-index: 9;
   left: max(14px, env(safe-area-inset-left, 0px));
   top: max(52px, calc(env(safe-area-inset-top, 0px) + 52px));
-  inline-size: min(276px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
-  max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
+  inline-size: min(276px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  max-block-size: calc(100dvh / var(--hud-scale, 1) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
   display: flex;
   flex-direction: column;
   padding: 3.5px;
@@ -1216,7 +1226,7 @@ html.quick-menu-open #aim { visibility: hidden !important; }
 @media (max-height: 520px) {
   #realm .quick-menu {
     top: max(10px, env(safe-area-inset-top, 0px));
-    max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
+    max-block-size: calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -1312,6 +1322,7 @@ export function playHud(o: {
   html.dataset.hud = mode
   const style = document.createElement('style')
   style.textContent = STYLE
+  watchHudScale()
   document.head.append(style)
   const coarse = matchMedia('(pointer: coarse)')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -2462,7 +2473,8 @@ export function playHud(o: {
   let cuePos: [number, number] | null = null
   // (Written only when it moves: a style written a frame, even the value it had, is a style the browser works out again.)
   const placed = new WeakMap<HTMLElement, string>()
-  const place = (el: HTMLElement, x: number, y: number) => { const v = `${Math.round(x)}px ${Math.round(y)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
+  // x and y are screen px; the element draws at the HUD zoom (#1184), so its own px are screen px over that zoom.
+  const place = (el: HTMLElement, x: number, y: number) => { const z = hudZoom(el), v = `${Math.round(x / z)}px ${Math.round(y / z)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
   o.watch((gap) => {
     flushKit()
     const eng = o.engaged()
@@ -2654,7 +2666,7 @@ export function playHud(o: {
     // Beside the body, on the side with more room; with no body seen, in the middle a third of the way up.
     const frameMs = Math.max(0, Math.min(gap, 100))
     if (cueChute || cueFly || cueLand) {
-      const w = cues.offsetWidth, h = cues.offsetHeight
+      const cueZoom = hudZoom(cues), w = cues.offsetWidth * cueZoom, h = cues.offsetHeight * cueZoom
       const shown = [chute, fly, land].find((el) => el.classList.contains('on')) ?? fly, { lift, bleed } = solidOf(shown), up = lift + bleed, gap = 18
       let x: number, y: number
       if (b) {

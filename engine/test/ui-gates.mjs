@@ -226,6 +226,16 @@ check('Unstuck preserves saved bindings and falls back to an unused key', () => 
   assert.equal(store.codeOf('unstuck'), 'Backslash')
 })
 
+check('selecting the current Unstuck fallback saves it as the chosen key', () => {
+  const storage = memStorage()
+  storage.setItem(KEYBINDS_PREF, JSON.stringify({ vehicle: 'Backslash' }))
+  const store = createActions(storage)
+  assert.equal(store.codeOf('unstuck'), 'BracketLeft')
+  assert.deepEqual(store.rebind('unstuck', 'BracketLeft'), { ok: true })
+  store.reset('vehicle')
+  assert.equal(createActions(storage).codeOf('unstuck'), 'BracketLeft')
+})
+
 check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets cleanly', () => {
   const storage = memStorage()
   const store = createActions(storage)

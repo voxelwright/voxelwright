@@ -11,6 +11,9 @@ Verified with rustc and cargo 1.96.1 (edition 2024), Node 25.1, Chrome 158 and S
 M1 Pro. Primary sources: the Rust reference's `extern "C"` and `no_mangle` rules, the
 WebAssembly JS API, and the probes below.
 
+The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, one dependency), built by the same
+`core/build.mjs` into `page/brotli.wasm`: see [brotli-decoder](../brotli-decoder/SKILL.md).
+
 ## Toolchain
 
 - `rustup target add wasm32-unknown-unknown` is the only required toolchain addition. No
