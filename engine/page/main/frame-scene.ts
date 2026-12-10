@@ -953,6 +953,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.78 - march.cloud * 0.46)
           erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
         }
+        // Style C (#1160): over a low dawn bank the sky stays mostly clear (`fogBankCloudCover`), not the fog's overcast.
+        const bankSky = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * fogBank(fogLvl) : 0
         if (fogSky > 0) {
           cov = Math.max(cov, 0.60 + fogSky * 0.26)
           dens = Math.max(dens, 6.2 + fogSky * 1.8)
@@ -965,13 +967,23 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.22)
           erosion = Math.min(erosion, 0.20)
         }
+        const drySky = Math.max(0, 1 - Math.max(march.rain, march.cloud) * 4)
+        if (bankSky > 0 && drySky > 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky * drySky
+        // Style C golden hour (C-04, #1160): crisp sculpted clouds with bright gold sun-lit rims and rose-lavender shadow faces.
+        const goldenCloud = goldenWarmAmount(skyControls, physSun[1], fogLvl) * drySky
+        if (goldenCloud > 0) {
+          dens += 3.2 * goldenCloud
+          erosion = Math.min(0.46, erosion + 0.09 * goldenCloud)
+        }
         cov = Math.min(0.94, cov)
         const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
         const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
         const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogSky * 0.30) * (1.0 - 0.34 * shown.low)
         cloudPosKmScratch[0] = pose.x * 0.001; cloudPosKmScratch[1] = camAltKm; cloudPosKmScratch[2] = pose.z * 0.001
         cloudSunDirScratch[0] = physSun[0]; cloudSunDirScratch[1] = physSun[1]; cloudSunDirScratch[2] = physSun[2]
-        cloudSunColScratch[0] = 3.55 * sunAtten; cloudSunColScratch[1] = 3.40 * sunAtten; cloudSunColScratch[2] = 3.22 * sunAtten
+        cloudSunColScratch[0] = 3.55 * sunAtten * (1 + 1.05 * goldenCloud)
+        cloudSunColScratch[1] = 3.40 * sunAtten * (1 + 0.65 * goldenCloud)
+        cloudSunColScratch[2] = 3.22 * sunAtten * (1 + 0.04 * goldenCloud)
         const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogSky)
         const fogAmbBoost = fogSky > 0.05 || march.cloud > 0.1 ? Math.max(fogSky, march.cloud) : 0
         if (fogAmbBoost > 0) {
@@ -982,12 +994,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cloudAmbGndScratch[1] = 0.25 + 0.15 * fogAmbBoost
           cloudAmbGndScratch[2] = 0.30 + 0.16 * fogAmbBoost
         } else {
-          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low
-          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low
-          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low
-          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low
-          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low
-          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low
+          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low + 0.14 * goldenCloud
+          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low - 0.09 * goldenCloud
+          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low + 0.09 * goldenCloud
+          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low + 0.08 * goldenCloud
+          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low - 0.03 * goldenCloud
+          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low + 0.11 * goldenCloud
         }
         volCloudsParamsScratch.renderSize = to.size
         volCloudsParamsScratch.cameraPosKm = cloudPosKmScratch

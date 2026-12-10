@@ -1109,6 +1109,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           froxelApplyScratch.farDepth = farModel.depth
           froxelApplyScratch.viewportSize = canvasSizeScratch
           froxelApplyScratch.skyWeight = deferredFroxelSkyWeight
+          froxelApplyScratch.view = v
+          froxelApplyScratch.aspect = sceneOut.aspect
           froxelFog.apply(encoder, froxelApplyScratch)
         }
         const cap = taaPass.stats().capacity

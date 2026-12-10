@@ -44,7 +44,7 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE } from '../world.ts'
-import { fogBank, getSkyControls } from '../style.ts'
+import { fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls } from '../style.ts'
 import { nearestPosed, type PlayHooks } from './types.ts'
 
 import type {
@@ -197,6 +197,7 @@ interface MutableFroxelUpdateParams {
   sunVisibility: number
   ambientSky: [number, number, number]
   ambientGround: [number, number, number]
+  bankBreakup: number
   temporalAlpha: number
   dt: number
   temporalJitter: boolean
@@ -212,6 +213,8 @@ interface MutableFroxelApplyParams {
   farDepth: GPUTextureView | null
   viewportSize: readonly [number, number]
   skyWeight: number
+  view?: View
+  aspect?: number
 }
 
 const FOUR_PI = 12.5663706
@@ -591,6 +594,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     heightTop: 1200,
     heightFalloff: 360,
     noiseAmount: 0.12,
+    bankBreakup: 0,
     albedo: fAlbedoScratch,
     extinctionScale: 1.0,
     sunDir: ZERO_V3,
@@ -613,6 +617,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     farDepth: null,
     viewportSize: ZERO_V3 as unknown as readonly [number, number],
     skyWeight: 0,
+    view: undefined,
+    aspect: 1,
   }
 
   const resultScratch: OverlayDrawResult = {
@@ -1431,20 +1437,23 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const cloudMist = Math.max(0, march.cloud - 0.15)
         const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
         const clearGolden = goldenHaze * (1 - weatherBlend)
-        // Style C (#1051): fog keeps to a low bank over the water instead of filling the whole view (`fogLowLying`).
-        const fogLow = getSkyControls().fogLowLying * fogBank(fogLvl)
-        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
-        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
-        // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
-        // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
-        const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
-        const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : (weatherBlend > 0.05 ? 0.32 : 0.12))
         // froxel-fog.ts multiplies ambientSky/ambientGround by INV_4PI (1 / 12.566): the day's ambient is scaled by 4*PI
         // for cool coastal mist, while night fog stays moody, dark navy (unscaled). Day and night were switched at
         // day = 0.03, a step of about x17 (#407): they are now blended through twilight, the ambient geometrically so
         // that each moment of dawn is the same small ratio brighter than the one before.
         const fogDayT = Math.max(0, Math.min(1, twilight / 0.5))
         const fogDayBlend = fogDayT * fogDayT * (3 - 2 * fogDayT)
+        // Style C (#1051): fog keeps to a low bank over the water instead of filling the whole view (`fogLowLying`).
+        // Style C (#1160): daytime/dawn bank reach, breakup and extra gap clarity (`fogLowDay`) stay zero at night (#1117).
+        const skyC = getSkyControls()
+        const fogLow = skyC.fogLowLying * fogBank(fogLvl)
+        const fogLowDay = fogBankDayAmount(skyC, fogLvl, fogDayBlend)
+        const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow - 0.1 * fogLowDay) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
+        const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
+        // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
+        // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
+        const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
+        const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : (weatherBlend > 0.05 ? 0.32 : 0.12))
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
         const sunAniso = (0.65 - 0.12 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
         const sunMul = march.day * shownDirect * (1.0 - fogLvl * 0.65) * (1.0 - march.rain * 0.45) * (1.0 - march.cloud * 0.30)
@@ -1474,6 +1483,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         fAlbedoScratch[0] = 0.92 + 0.08 * clearGolden
         fAlbedoScratch[1] = 0.94 - 0.02 * clearGolden
         fAlbedoScratch[2] = 0.97 - 0.18 * clearGolden
+        // Style C dawn bank (C-03, #1160): a low sun lights the bank warm ivory-cream (R > G > B, not yellow or cool grey). 0 with the switch off and at night.
+        const bankWarm = fogBankWarmAmount(skyC, march.sun.s[1], fogLvl, fogDayBlend)
+        if (bankWarm > 0) {
+          fSunColScratch[0] *= 1 + 0.44 * bankWarm; fSunColScratch[1] *= 1 + 0.10 * bankWarm; fSunColScratch[2] *= 1 - 0.44 * bankWarm
+          fAmbSkyScratch[0] *= 1 + 0.32 * bankWarm; fAmbSkyScratch[1] *= 1 + 0.08 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.26 * bankWarm
+          fAmbGndScratch[0] *= 1 + 0.32 * bankWarm; fAmbGndScratch[1] *= 1 + 0.08 * bankWarm; fAmbGndScratch[2] *= 1 - 0.26 * bankWarm
+          fAlbedoScratch[0] = Math.min(1, fAlbedoScratch[0] + 0.03 * bankWarm)
+          fAlbedoScratch[2] = Math.max(0.5, fAlbedoScratch[2] - 0.04 * bankWarm)
+        }
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
         // frame; its temporal blend carries the frame between (a reset always refreshes).
@@ -1485,12 +1503,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.aspect = aspect
           froxelUpdateParamsScratch.time = seconds
           froxelUpdateParamsScratch.nearDist = nearDist
-          froxelUpdateParamsScratch.maxDist = 6000
+          // Style C (#1160): a daytime/dawn low bank reaches out past the usual 600 m (`fogBankReach`) and breaks into banks (`fogBankBreakup`), leaving night fog (#1117) untouched.
+          froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLowDay : 6000
+          froxelUpdateParamsScratch.bankBreakup = skyC.fogBankBreakup * fogLowDay
           froxelUpdateParamsScratch.baseDensity = baseDens
           froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.heightBase = 0
-          froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + 450 * fogLow
-          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + 160 * fogLow
+          froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + (450 - 70 * fogLowDay) * fogLow
+          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + (160 + 320 * fogLowDay) * fogLow
           froxelUpdateParamsScratch.noiseAmount = wNoise
           froxelUpdateParamsScratch.extinctionScale = 1.0
           froxelUpdateParamsScratch.sunDir = march.sun.s
@@ -1539,6 +1559,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelApplyParamsScratch.farDepth = farModel.depth
           froxelApplyParamsScratch.viewportSize = to.size
           froxelApplyParamsScratch.skyWeight = fogSkyWeight
+          froxelApplyParamsScratch.view = v
+          froxelApplyParamsScratch.aspect = aspect
           froxelFog.apply(encoder, froxelApplyParamsScratch as FroxelFogApplyParams)
         }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)

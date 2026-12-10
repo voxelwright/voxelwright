@@ -51,6 +51,14 @@ export interface SkyControls {
   readonly goldenHorizonWarm: number
   /** 0..1: how far a low sun with the full Style C hue (a dawn fog bank) pulls the horizon band to its channel mean, so the cobalt scattering leaves no mint band there. Default `0`. */
   readonly dawnHorizonWhiten: number
+  /** 0..1: how far a low fog bank splits into separate banks with open water between them (froxel fog). Default `0`. */
+  readonly fogBankBreakup: number
+  /** Metres the froxel fog reaches under a low fog bank, so banks lie out by the far shore too (0 = the usual 600 m). Default `0`. */
+  readonly fogBankReach: number
+  /** 0..1: warm (cream) sun and sky light in a low fog bank while the sun is low (dawn), not the cool grey of a midday fog. Default `0`. */
+  readonly fogBankWarm: number
+  /** Volumetric cloud coverage over a low fog bank (the sky above the bank stays mostly clear; 0 = the fog's own overcast). Default `0`. */
+  readonly fogBankCloudCover: number
   /** 0..1: Style C Bay water (saturated turquoise-to-cobalt depth gradient, multi-scale swells, unwhitened sky reflection, and crisp wave-crest sparkle, #1159). Default `0`. */
   readonly bayWaterStyle: number
   /** 0..1: Style C clean saturated lawn variation without dry yellow-straw mottling (#1159). Default `0`. */
@@ -71,6 +79,10 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   reflectedSkyWhiten: 0,
   goldenHorizonWarm: 0,
   dawnHorizonWhiten: 0,
+  fogBankBreakup: 0,
+  fogBankReach: 0,
+  fogBankWarm: 0,
+  fogBankCloudCover: 0,
   bayWaterStyle: 0,
   foliageClean: 0,
 })
@@ -87,8 +99,12 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   clearCloudCover: 0.56,
   fogLowLying: 1,
   reflectedSkyWhiten: 0.4,
-  goldenHorizonWarm: 0.9,
+  goldenHorizonWarm: 1,
   dawnHorizonWhiten: 1,
+  fogBankBreakup: 1,
+  fogBankReach: 2200,
+  fogBankWarm: 1,
+  fogBankCloudCover: 0.26,
   bayWaterStyle: 1,
   foliageClean: 1,
 })
@@ -119,6 +135,23 @@ export function fogBank(fogLvl: number): number {
  */
 export function goldenWarmAmount(controls: SkyControls, sunY: number, fogLvl: number): number {
   return controls.goldenHorizonWarm * (1 - skyDayFade(sunY)) * (1 - Math.min(1, fogLvl * 2))
+}
+
+/**
+ * Daytime low fog-bank factor (C-03, #1160) for fog-bank density, reach and breakup: zero with the switch off,
+ * zero without a real bank (`fogBank`), and zero at night (`day <= 0`) so night fog (#1117) is unchanged.
+ */
+export function fogBankDayAmount(controls: SkyControls, fogLvl: number, day: number): number {
+  return controls.fogLowLying * fogBank(fogLvl) * Math.max(0, Math.min(1, day))
+}
+
+/**
+ * Dawn fog-bank warmth (C-03, #1160) handed to the froxel fog's light: the control, scaled by the bank (`fogBank`, `fogLowLying`),
+ * by how low the sun is (`1 - skyDayFade`) and by daylight (`day`, 0 at night), so night fog (#1117) and midday fog keep their light.
+ * 0 with the switch off.
+ */
+export function fogBankWarmAmount(controls: SkyControls, sunY: number, fogLvl: number, day: number): number {
+  return controls.fogBankWarm * fogBankDayAmount(controls, fogLvl, day) * (1 - skyDayFade(sunY))
 }
 
 /**
@@ -162,6 +195,10 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.reflectedSkyWhiten = mix(d.reflectedSkyWhiten, controls.reflectedSkyWhiten)
   out.goldenHorizonWarm = controls.goldenHorizonWarm
   out.dawnHorizonWhiten = controls.dawnHorizonWhiten
+  out.fogBankBreakup = controls.fogBankBreakup
+  out.fogBankReach = controls.fogBankReach
+  out.fogBankWarm = controls.fogBankWarm
+  out.fogBankCloudCover = controls.fogBankCloudCover
   out.bayWaterStyle = controls.bayWaterStyle
   out.foliageClean = controls.foliageClean
   return out
@@ -222,6 +259,10 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     reflectedSkyWhiten: Math.min(1, finiteNonNeg(patch.reflectedSkyWhiten, activeSkyControls.reflectedSkyWhiten)),
     goldenHorizonWarm: Math.min(1, finiteNonNeg(patch.goldenHorizonWarm, activeSkyControls.goldenHorizonWarm)),
     dawnHorizonWhiten: Math.min(1, finiteNonNeg(patch.dawnHorizonWhiten, activeSkyControls.dawnHorizonWhiten)),
+    fogBankBreakup: Math.min(1, finiteNonNeg(patch.fogBankBreakup, activeSkyControls.fogBankBreakup)),
+    fogBankReach: Math.min(6000, finiteNonNeg(patch.fogBankReach, activeSkyControls.fogBankReach)),
+    fogBankWarm: Math.min(1, finiteNonNeg(patch.fogBankWarm, activeSkyControls.fogBankWarm)),
+    fogBankCloudCover: Math.min(1, finiteNonNeg(patch.fogBankCloudCover, activeSkyControls.fogBankCloudCover)),
     bayWaterStyle: Math.min(1, finiteNonNeg(patch.bayWaterStyle, activeSkyControls.bayWaterStyle)),
     foliageClean: Math.min(1, finiteNonNeg(patch.foliageClean, activeSkyControls.foliageClean)),
     rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
