@@ -6,7 +6,7 @@ Tier-2 text-to-motion generator for bespoke Voxelwright character actions (actio
 
 ```sh
 node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --dry-run
-node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu T4
+node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu L4
 ```
 
 Run tests without spending Colab GPU units:
@@ -20,9 +20,9 @@ node tools/animation-colab/generate_motion.test.mjs
 - `--prompt <text>`: Motion description (required).
 - `--name <slug>`: Clip filename stem (defaults to slugified prompt).
 - `--duration <seconds>`: Clip duration in seconds (`0.5`–`15`, default `3.0`).
-- `--fps <hz>`: Target frame rate (default `30`).
+- `--fps <hz>`: Output frame rate (native `30` fps only).
 - `--out <dir>`: Local destination folder (default `~/.local/share/just-add-z/inbox`).
-- `--gpu <variant>`: Colab GPU (`T4`, `L4`, `G4`, `A100`, `H100`, default `T4`).
+- `--gpu <variant>`: Colab GPU (`L4`, `G4`, `A100`, `H100`, default `L4`; `>=24 GB` VRAM required for `HY-Motion-1.0-Lite`, `>=26 GB` for `HY-Motion-1.0`).
 - `--format <bvh|fbx>`: Output format (default `bvh`).
 - `--seed <int>`: Random seed (default `42`).
 - `--colab-bin <path>`: Path to `colab` CLI (default `/home/pasha_knz/.local/bin/colab`).
@@ -30,4 +30,4 @@ node tools/animation-colab/generate_motion.test.mjs
 
 ## Next steps after download
 
-Load the downloaded `.bvh` or `.fbx` onto `Voxelwright Style C - Combat Animation Master.glb` in Just Add Z (`load { as: 'animation' }`), run `motion_check` and inspect the returned contact sheet PNG, export `.glb` to `~/.local/share/just-add-z/exports/`, and pack with `node engine/sf/character-pack.mjs --latest --ship`.
+Load the downloaded `.bvh` or `.fbx` onto `Voxelwright Style C - Combat Animation Master.glb` in Just Add Z (`load { as: 'animation' }`), run `motion_check` and inspect the returned contact sheet PNG, export `.glb` to `~/.local/share/just-add-z/exports/`, and pack with `node engine/sf/character-pack.mjs --latest --name style-c --ship`.

@@ -39,9 +39,9 @@ function usageText() {
     '  --prompt <text>       Natural-language motion description (required)',
     '  --name <slug>         Output filename stem (default: slugified prompt)',
     '  --duration <seconds>  Clip duration in seconds, 0.5-15 (default: 3.0)',
-    '  --fps <hz>            Target frame rate (default: 30)',
+    '  --fps <hz>            Output frame rate (HY-Motion native 30 fps only)',
     `  --out <dir>           Local output directory (default: ${DEFAULT_INBOX_DIR})`,
-    '  --gpu <variant>       Colab GPU: T4 | L4 | G4 | A100 | H100 (default: T4)',
+    '  --gpu <variant>       Colab GPU: L4 | G4 | A100 | H100 (default: L4, >=24 GB VRAM)',
     '  --format <bvh|fbx>    Output format (default: bvh)',
     '  --seed <int>          Random seed (default: 42)',
     `  --colab-bin <path>    Path to colab CLI (default: ${DEFAULT_COLAB_BIN})`,
@@ -59,9 +59,9 @@ export function parseCliArgs(argv) {
       prompt: { type: 'string', description: 'Natural-language motion description' },
       name: { type: 'string', description: 'Output clip slug' },
       duration: { type: 'string', default: '3.0', description: 'Duration in seconds (0.5-15)' },
-      fps: { type: 'string', default: '30', description: 'Target frame rate (default 30)' },
+      fps: { type: 'string', default: '30', description: 'Output frame rate (native 30 fps)' },
       out: { type: 'string', default: DEFAULT_INBOX_DIR, description: 'Local output directory' },
-      gpu: { type: 'string', default: 'T4', description: 'Colab GPU variant (T4, L4, G4, A100, H100)' },
+      gpu: { type: 'string', default: 'L4', description: 'Colab GPU variant (T4, L4, G4, A100, H100; >=24 GB VRAM required)' },
       format: { type: 'string', default: 'bvh', description: 'Output format (bvh or fbx)' },
       seed: { type: 'string', default: '42', description: 'Random seed' },
       'colab-bin': { type: 'string', default: DEFAULT_COLAB_BIN, description: 'Path to colab CLI binary' },
@@ -86,8 +86,8 @@ export function parseCliArgs(argv) {
   }
 
   const fps = Number(values.fps)
-  if (!Number.isInteger(fps) || fps < 15 || fps > 120) {
-    throw new Error(`Invalid --fps "${values.fps}": expected an integer between 15 and 120.`)
+  if (!Number.isInteger(fps) || fps !== 30) {
+    throw new Error(`Invalid --fps "${values.fps}": HY-Motion 1.0 outputs native 30 fps only (resample externally for other rates).`)
   }
 
   const seed = Number(values.seed)
@@ -189,12 +189,30 @@ export function executePlan(opts, plan) {
   }
 
   mkdirSync(opts.outDir, { recursive: true })
+  let primaryErr = null
   try {
     runColabStep(opts.colabBin, plan.runArgs)
     runColabStep(opts.colabBin, plan.downloadArgs)
+  } catch (err) {
+    primaryErr = err
   } finally {
-    spawnSync(opts.colabBin, plan.stopArgs, { stdio: 'inherit' })
+    const stopRes = spawnSync(opts.colabBin, plan.stopArgs, { stdio: 'inherit' })
+    const stopFailed = Boolean(stopRes.error) || stopRes.status !== 0
+    if (stopFailed) {
+      const detail = stopRes.error
+        ? stopRes.error.message
+        : `exit code ${stopRes.status ?? 'unknown'}`
+      const stopErr = new Error(
+        `colab stop failed for session "${plan.sessionId}" (${detail}); stop it manually to avoid lingering GPU spend`,
+      )
+      if (primaryErr) {
+        console.error(`generate_motion: ${stopErr.message}`)
+      } else {
+        throw stopErr
+      }
+    }
   }
+  if (primaryErr) throw primaryErr
 
   if (!existsSync(opts.outFile)) {
     throw new Error(`Download completed but output file was not found at ${opts.outFile}`)

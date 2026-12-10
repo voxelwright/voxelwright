@@ -1289,14 +1289,14 @@
   },
   ".agents/skills/character-animation/SKILL.md": {
     "release/v1-vision.md": "lines:Real skeletal clips only",
-    "engine/page/character-borrow.ts": "lines:^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips)",
+    "engine/page/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips)",
     "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
-    "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb",
+    "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
     "tools/animation-colab/generate_motion.mjs": "options"
   },
   "tools/animation-colab/README.md": {
     "tools/animation-colab/generate_motion.mjs": "options",
-    "tools/animation-colab/hymotion_colab.py": "lines:^HYMOTION_REPO_URL =|^def (parse_args|run_hymotion|write_smpl_to_mixamo_bvh)"
+    "tools/animation-colab/hymotion_colab.py": "file"
   },
   "release/v1-vision.md": {
     "release/rubric.json": [

@@ -16,6 +16,12 @@ import sys
 from pathlib import Path
 
 HYMOTION_REPO_URL = "https://github.com/Tencent-Hunyuan/HY-Motion-1.0.git"
+HYMOTION_HF_REPO = "tencent/HY-Motion-1.0"
+HYMOTION_VARIANT_LITE = "HY-Motion-1.0-Lite"
+HYMOTION_VARIANT_FULL = "HY-Motion-1.0"
+MIN_VRAM_LITE_GB = 24.0
+MIN_VRAM_FULL_GB = 26.0
+SOURCE_FPS = 30
 HYMOTION_DIR = Path("/content/HY-Motion-1.0")
 DEFAULT_OUT_DIR = Path("/content/out")
 
@@ -134,15 +140,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--prompt", default=env_cfg.get("prompt"), help="Motion prompt")
     parser.add_argument("--name", default=env_cfg.get("name"), help="Clip slug name")
     parser.add_argument("--duration", type=float, default=float(env_cfg.get("duration", 3.0)), help="Duration in seconds")
-    parser.add_argument("--fps", type=int, default=int(env_cfg.get("fps", 30)), help="Target frame rate (default 30)")
+    parser.add_argument("--fps", type=int, default=int(env_cfg.get("fps", SOURCE_FPS)), help="Output frame rate (native 30 fps only)")
     parser.add_argument("--format", choices=["bvh", "fbx"], default=env_cfg.get("format", "bvh"), help="Output animation format")
     parser.add_argument("--seed", type=int, default=int(env_cfg.get("seed", 42)), help="Random seed")
     parser.add_argument("--out", default=env_cfg.get("out"), help="Output file path")
-    parser.add_argument("--model-id", default=env_cfg.get("modelId", "auto"), help="Model variant: auto | tencent/HY-Motion-1.0 | tencent/HY-Motion-1.0-Lite")
+    parser.add_argument("--model-id", default=env_cfg.get("modelId", "auto"), help="Model variant: auto | HY-Motion-1.0 | HY-Motion-1.0-Lite")
     parser.add_argument("--skip-setup", action="store_true", default=bool(env_cfg.get("skipSetup", False)), help="Skip git clone and pip install")
     args = parser.parse_args(argv)
     if not args.prompt:
         parser.error("--prompt (or HYMOTION_CONFIG.prompt) is required")
+    if args.fps != SOURCE_FPS:
+        parser.error(f"--fps must be {SOURCE_FPS} (HY-Motion outputs native {SOURCE_FPS} fps; resample externally for other rates)")
     if not args.name:
         args.name = "motion"
     if not args.out:
@@ -160,10 +168,42 @@ def detect_gpu_vram_gb() -> float:
         import torch  # type: ignore
         if torch.cuda.is_available():
             props = torch.cuda.get_device_properties(0)
-            return props.total_memory / (1024 ** 3)
+            # Use decimal GB (1e9) to match NVIDIA & HY-Motion model-zoo VRAM specs (e.g. L4 = 24 GB, T4 = 16 GB).
+            return props.total_memory / 1e9
     except Exception:
         pass
     return 0.0
+
+
+def resolve_model_variant(model_id: str, vram_gb: float) -> tuple[str, str]:
+    """Return `(hf_repo_id, variant_subdir)` and enforce documented HY-Motion VRAM minimums before downloading."""
+    raw = (model_id or "auto").strip()
+    if raw == "auto":
+        if vram_gb >= MIN_VRAM_FULL_GB:
+            variant = HYMOTION_VARIANT_FULL
+        elif vram_gb >= MIN_VRAM_LITE_GB:
+            variant = HYMOTION_VARIANT_LITE
+        else:
+            raise RuntimeError(
+                f"GPU VRAM ({vram_gb:.1f} GB) is below the {MIN_VRAM_LITE_GB:.0f} GB minimum for "
+                f"{HYMOTION_VARIANT_LITE} (use --gpu L4, A100, or H100)."
+            )
+        return (HYMOTION_HF_REPO, variant)
+
+    tail = raw.split("/")[-1]
+    if tail == HYMOTION_VARIANT_LITE:
+        if vram_gb < MIN_VRAM_LITE_GB:
+            raise RuntimeError(
+                f"GPU VRAM ({vram_gb:.1f} GB) is below the {MIN_VRAM_LITE_GB:.0f} GB minimum for {HYMOTION_VARIANT_LITE}."
+            )
+        return (HYMOTION_HF_REPO, HYMOTION_VARIANT_LITE)
+    if tail == HYMOTION_VARIANT_FULL:
+        if vram_gb < MIN_VRAM_FULL_GB:
+            raise RuntimeError(
+                f"GPU VRAM ({vram_gb:.1f} GB) is below the {MIN_VRAM_FULL_GB:.0f} GB minimum for {HYMOTION_VARIANT_FULL}."
+            )
+        return (HYMOTION_HF_REPO, HYMOTION_VARIANT_FULL)
+    raise ValueError(f"Unsupported --model-id {model_id!r}: expected auto, {HYMOTION_VARIANT_LITE}, or {HYMOTION_VARIANT_FULL}")
 
 
 def ensure_hymotion_installed() -> None:
@@ -277,29 +317,33 @@ def convert_bvh_to_fbx_via_blender(bvh_path: Path, fbx_path: Path) -> None:
 
 
 def run_hymotion(args: argparse.Namespace) -> Path:
+    if args.fps != SOURCE_FPS:
+        raise ValueError(f"HY-Motion 1.0 outputs native {SOURCE_FPS} fps; got --fps={args.fps}")
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     bvh_path = out_path if args.format == "bvh" else out_path.with_suffix(".bvh")
 
     vram_gb = detect_gpu_vram_gb()
-    if args.model_id == "auto":
-        model_id = "tencent/HY-Motion-1.0-Lite" if vram_gb < 20.0 else "tencent/HY-Motion-1.0"
-    else:
-        model_id = args.model_id
+    hf_repo, variant = resolve_model_variant(args.model_id, vram_gb)
 
-    print(f"[hymotion] VRAM={vram_gb:.1f} GB model={model_id} duration={args.duration}s fps={args.fps}", flush=True)
+    print(f"[hymotion] VRAM={vram_gb:.1f} GB repo={hf_repo} variant={variant} duration={args.duration}s fps={SOURCE_FPS} seed={args.seed}", flush=True)
 
     from huggingface_hub import snapshot_download  # type: ignore
 
-    ckpt_dir = Path("/content/ckpts") / model_id.split("/")[-1]
-    if not ckpt_dir.exists():
-        snapshot_download(repo_id=model_id, local_dir=str(ckpt_dir))
+    ckpt_root = Path("/content/ckpts")
+    ckpt_dir = ckpt_root / variant
+    if not ckpt_dir.exists() or not any(ckpt_dir.iterdir()):
+        snapshot_download(repo_id=hf_repo, allow_patterns=[f"{variant}/*"], local_dir=str(ckpt_root))
 
     work_dir = Path("/content/hymotion_work")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    prompt_file = work_dir / "prompts.json"
+    prompt_dir = work_dir / "prompts"
+    prompt_dir.mkdir(parents=True, exist_ok=True)
+    for old in prompt_dir.glob("*"):
+        if old.is_file():
+            old.unlink()
+    prompt_file = prompt_dir / f"{args.name}.json"
     prompt_file.write_text(
-        json.dumps([{"text": args.prompt, "duration": args.duration, "seed": args.seed}]),
+        json.dumps({"text": args.prompt, "duration": args.duration}),
         encoding="utf-8",
     )
 
@@ -309,17 +353,36 @@ def run_hymotion(args: argparse.Namespace) -> Path:
 
     infer_out = work_dir / "outputs"
     infer_out.mkdir(parents=True, exist_ok=True)
+    # Seed Python & PyTorch RNGs before running local_infer.py so its seed generator deterministically uses --seed.
+    seed_bootstrap = (
+        "import random, runpy, sys\n"
+        "seed = int(sys.argv[1])\n"
+        "random.seed(seed)\n"
+        "try:\n"
+        "    import torch\n"
+        "    torch.manual_seed(seed)\n"
+        "    if torch.cuda.is_available(): torch.cuda.manual_seed_all(seed)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "sys.argv = sys.argv[2:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
     run(
         [
             sys.executable,
+            "-c",
+            seed_bootstrap,
+            str(args.seed),
             str(infer_script),
             "--model_path",
             str(ckpt_dir),
             "--input_text_dir",
-            str(prompt_file),
+            str(prompt_dir),
             "--output_dir",
             str(infer_out),
-            "--disable_text_rewriter",
+            "--num_seeds",
+            "1",
+            "--disable_rewrite",
             "--disable_duration_est",
         ],
         cwd=HYMOTION_DIR,

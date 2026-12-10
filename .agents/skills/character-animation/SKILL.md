@@ -22,7 +22,7 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
 - Every shipped character (`engine/sf/characters/*.chr`, 22 packs total) uses a Mixamo T-pose skeleton normalized to `1.76 m` (`17.6` cells), facing `-Z`, feet grounded at `Y = 0` (`engine/page/character-format.ts`).
 - `engine/sf/characters/style-c.chr` (packed from `Voxelwright Style C - Combat Animation Master.glb`) is the canonical animation donor pack.
 - `engine/page/character-borrow.ts` (`borrowClips`, `retargetClip`, `BORROWED_CLIPS`) samples donor clips at `30` fps and retargets each bone delta in model space (`world * bindWorld^-1`, hips path scaled by `standHipYCells` ratio) onto the 21 other packs at runtime.
-- Adding a clip once to `style-c.chr` and listing its `CanonicalClipKey` in `BORROWED_CLIPS` gives the animation to the entire cast automatically.
+- Adding a clip once to `style-c.chr` and listing its `CanonicalClipKey` in `BORROWED_CLIPS` automatically fills that slot for every pack that does not already carry its own clip for that key. Packs that already embed a clip for an existing slot (for example `npc-s01-sfpd-patrol`'s `walk` alias in `engine/sf/characters/manifest.json`) keep their own clip unless those packs are also re-packed or that slot is removed from them.
 
 ## Autonomous clip sourcing (Tier 1 -> Tier 2)
 
@@ -41,7 +41,7 @@ When Mixamo lacks a specific action or transition (for example `"open car door a
 
 ```sh
 node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --dry-run
-node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu T4
+node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu L4
 ```
 
 `generate_motion.mjs` executes `tools/animation-colab/hymotion_colab.py` on an ephemeral Colab GPU session, retargets SMPL-H 22-joint rotations to Mixamo bone names (`.bvh` by default, or `.fbx`), downloads the result into `~/.local/share/just-add-z/inbox/`, and stops the Colab session cleanly.
@@ -64,9 +64,9 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - Run `export` with `{ format: "glb" }`. Just Add Z writes the updated master `.glb` to `~/.local/share/just-add-z/exports/`.
 6. **Pack into `style-c.chr`:**
    ```sh
-   node engine/sf/character-pack.mjs --latest --ship
+   node engine/sf/character-pack.mjs --latest --name style-c --ship
    ```
-   Pass the explicit `.glb` path instead of `--latest` if another export was written more recently, and pass the `style-c` slug via `character-pack.mjs`'s name option (`name: 'style-c'`) when the exported filename differs.
+   Pass the explicit `.glb` path instead of `--latest` if another export was written more recently, and always keep `--name style-c` when the exported filename differs so `character-pack.mjs` writes `style-c.chr` rather than deriving a slug from the master filename.
 7. **Register new canonical clip aliases (when adding a new slot):**
    - Add the new key to `CanonicalClipKey` and `CLIP_PATTERNS` in `engine/page/character-format.ts`.
    - Add the key to `BORROWED_CLIPS` in `engine/page/character-borrow.ts` so all 21 other packs borrow it at runtime.
