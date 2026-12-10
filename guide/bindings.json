@@ -866,6 +866,7 @@
     "engine/mind/voice.mjs": "lines:^export function voices?\\(",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/page/living.ts": "types:Controls",
+    "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
     "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",

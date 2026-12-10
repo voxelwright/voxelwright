@@ -503,6 +503,83 @@ export function unpackCoarseMask(maskBits: Uint32Array, size: V3): Uint8Array<Ar
   return out
 }
 
+/** Cropped 10 cm coarse occupancy grid positioned in rest-box coarse units (`origin = clip.off - shift`, #1148). */
+export interface CoarseOccupancyGrid {
+  readonly kinds: Uint16Array
+  readonly size: V3
+  readonly origin: V3
+}
+
+/** Output of `remapCoarseClip`: cropped coarse material kinds aligned to the vehicle's uncropped rest frame. */
+export interface RemapCoarseClipResult {
+  readonly kinds: Uint16Array<ArrayBuffer>
+  readonly size: [number, number, number]
+  readonly origin: [number, number, number]
+  readonly anySolid: boolean
+}
+
+/**
+ * Remaps one coarse 10 cm `SKIN_CLIP` bitmask into a cropped `CoarseOccupancyGrid` anchored in the original rest frame
+ * (`origin = clip.off - shift`), copying material kinds from `prev` (which lives in that same rest-box coarse frame)
+ * so repeated intersecting cuts keep exact rest-space backing registration (`#1148`).
+ * Cells inside `prev`'s bounds preserve `prev`'s material kind (including zeroed client-shattered glass); solid mask
+ * bits outside `prev`'s bounds or when `prev` is absent take `fallbackKind` (default `12` / steel).
+ */
+export function remapCoarseClip(
+  clip: Pick<SkinClip, 'mask' | 'off' | 'size'>,
+  shift: V3,
+  prev?: CoarseOccupancyGrid,
+  fallbackKind = 12,
+): RemapCoarseClipResult {
+  const [mw, mh, md] = clip.size
+  const origin: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
+  if (mw <= 0 || mh <= 0 || md <= 0) {
+    return { kinds: new Uint16Array(0), size: [Math.max(0, mw), Math.max(0, mh), Math.max(0, md)], origin, anySolid: false }
+  }
+  const coarseMask = unpackCoarseMask(clip.mask, clip.size)
+  const kinds = new Uint16Array(mw * mh * md)
+  const prevKinds = prev?.kinds
+  const prevSize = prev?.size
+  const prevOrigin = prev?.origin
+  const hasPrev = Boolean(prevKinds && prevSize && prevOrigin && prevKinds.length === prevSize[0] * prevSize[1] * prevSize[2])
+  const pw = hasPrev ? prevSize![0] : 0
+  const ph = hasPrev ? prevSize![1] : 0
+  const pd = hasPrev ? prevSize![2] : 0
+  const dx = hasPrev ? Math.round(origin[0] - prevOrigin![0]) : 0
+  const dy = hasPrev ? Math.round(origin[1] - prevOrigin![1]) : 0
+  const dz = hasPrev ? Math.round(origin[2] - prevOrigin![2]) : 0
+  let anySolid = false
+  for (let y = 0; y < mh; y++) {
+    const py = y + dy
+    const yIn = hasPrev && py >= 0 && py < ph
+    const srcY = py * pd
+    for (let z = 0; z < md; z++) {
+      const pz = z + dz
+      const yzIn = yIn && pz >= 0 && pz < pd
+      const dstRow = (y * md + z) * mw
+      const srcRow = (srcY + pz) * pw
+      for (let x = 0; x < mw; x++) {
+        if (!coarseMask[dstRow + x]) continue
+        if (yzIn) {
+          const px = x + dx
+          if (px >= 0 && px < pw) {
+            const k = prevKinds![srcRow + px]
+            if (!k) continue
+            kinds[dstRow + x] = k
+            anySolid = true
+            continue
+          }
+        }
+        if (fallbackKind !== 0) {
+          kinds[dstRow + x] = fallbackKind
+          anySolid = true
+        }
+      }
+    }
+  }
+  return { kinds, size: [mw, mh, md], origin, anySolid }
+}
+
 /**
  * The piece's hero occupancy is now `kinds`. Supports both coarse 10 cm occupancy (`scale = 1 / per`,
  * `originOverride = clip.off - shift`, #1141) and legacy 1:1 occupancy grids.
