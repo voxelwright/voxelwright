@@ -561,9 +561,9 @@ check('findOverlaps and computeCoverage handle collisions, touching edges, clipp
 check('uiAccess prefs round-trip, clamp scale, and recover from invalid payloads', () => {
   const s = memStorage()
   assert.deepEqual(loadUiAccess(s), DEFAULT_UI_ACCESS)
-  saveUiAccess({ scale: 1.9, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false }, s)
+  saveUiAccess({ scale: 1.9, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true }, s)
   assert.deepEqual(loadUiAccess(s), {
-    scale: 1.35, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false,
+    scale: 1.35, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true,
   })
   s.setItem(UI_ACCESS_PREF, '{"scale":"bad","vision":"alien"}')
   assert.deepEqual(loadUiAccess(s), DEFAULT_UI_ACCESS)

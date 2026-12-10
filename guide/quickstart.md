@@ -28,7 +28,7 @@ On a first visit the map opens over downtown and drops you onto a street in **No
 ## What to try
 
 - Walk with WASD and look with the mouse. B switches between walking and flying.
-- Stand beside a car and press F to get in and drive (or R while driving to repair it). Listen to the radio on the landing view, on foot, or behind the wheel: press N to cycle FM stations, Shift+N on foot (or Q while driving) to open the Radio picker, or tap the Radio button (and it resumes your last station where you stopped).
+- Walk up to a car, look at it and press F (Y or Triangle on a pad), or on a phone tap the steering-wheel key, to get in and drive (R while driving repairs it). Listen to the radio on the landing view, on foot, or behind the wheel: press N to cycle FM stations, Shift+N on foot (or Q while driving) to open the Radio picker, or tap the Radio button (and it resumes your last station where you stopped).
 - Press M for the map. Click a place on it to get a route.
 - Open the realm settings (`Esc` or the corner gear) for the 6-tab console: **World & Sky** (hour, weather, look theme), **Graphics** (quality presets, Auto-detect, Custom feature toggles), **Screen** (dynamic resolution, upscaling, sharpness, motion blur, FPS limit), **Controls** (live key rebinding), **Comfort** (`alloy`/`walnut`/`smoke`/`opal` hardware finish, scale, colour vision, reduced motion/transparency), and **Audio & Sys** (radio, AI, servers, hold-to-confirm reset).
 

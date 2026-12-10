@@ -102,6 +102,9 @@ test('skills.mjs for returns core skills for engine/page, engine/core, engine/ki
   const worker = skillsFor('deploy/worker.mjs')
   assert.ok(worker.includes('sf-sky') && worker.includes('developer-experience'), `deploy/worker.mjs should include sf-sky & developer-experience (got: ${worker.join(', ')})`)
 
+  const charAnim = skillsFor('engine/page/character-anim.ts')
+  assert.ok(charAnim.includes('character-animation'), `character-anim.ts should include character-animation (got: ${charAnim.join(', ')})`)
+
   const { AREA_RULES } = await import('./skills.mjs')
   const existing = new Set(readdirSync(join(REPO_ROOT, '.agents', 'skills')).filter((d) => !d.startsWith('.')))
   const unknown = AREA_RULES.flatMap(([, names]) => names).filter((n) => !existing.has(n))

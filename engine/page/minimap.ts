@@ -261,8 +261,10 @@ export interface MapSystem {
 
 const STYLE = /* css */ `
 /* ── Surface 3: Slim Bolted Voxelmorphism 2.0 Corner Minimap (#812) ── */
-/* Compact desktop footprint (~164x102 px); play-hud.ts #where stands cleanly on --mm-h. */
-:root { --mm-w: min(164px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) * 102 / 164); }
+/* The desktop footprint, 188x117 in the HUD's 730 px layout: times --hud-scale, 16% of the window's height at 1080p,
+   1440p and 4K, inside the 1/7 to 1/5 a map must be to read from a sofa (#1184, test/hud-scale.mjs). Touch layouts set
+   their own below. play-hud.ts #where stands cleanly on --mm-h. */
+:root { --mm-w: min(188px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) * 117 / 188); }
 #minimap {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
