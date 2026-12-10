@@ -933,6 +933,8 @@ export function stepCharacterAnim(
 
   const plan = chooseClipPlanForPerson(asset, p, override)
   const want = plan.base
+  // A clip held by an override from the first frame starts at its beginning, not at the phase the idle was given.
+  if (!inst.hasPrevPose && override?.clip) inst.activeTime = 0
   const snapImmediate = !inst.hasPrevPose || (override?.time !== undefined && Number.isFinite(override.time))
   const tokenChanged = want.restartToken !== undefined && want.restartToken !== inst.activeRestartToken
 
