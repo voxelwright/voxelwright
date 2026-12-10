@@ -20,7 +20,7 @@ const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight
 const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
-const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5
+const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5, PLAIN_RUBBER = 6
 
 /** The wheels' shader (exported for wgsl-dawn-check and the #948 wiring check). */
 export const WHEELS_WGSL = /* wgsl */ `
@@ -273,7 +273,7 @@ fn evalFs(in: Out) -> vec4f {
   let charred = in.fx.x < -0.5;
   if (charred) {
     let ashSpeck = smoothstep(0.32, 0.74, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
-    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u || (in.fx.z < 0.01 && in.fx.w >= 0.85);
+    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u || kind == ${PLAIN_RUBBER}u;
     let isRotor = kind == ${ROTOR}u;
     if (isRubber) {
       albedo = mix(vec3f(0.018, 0.018, 0.020), vec3f(0.032, 0.031, 0.032), ashSpeck * 0.32);
@@ -845,7 +845,7 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
       { r: crown, z: -0.35, col: RUBBER_TREAD },
       { r: crown, z: 0.35, col: RUBBER_TREAD },
       { r: R, z: 0.45, col: RUBBER_SIDE },
-    ], SEG, M_RUBBER, PLAIN)
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
     const rimAvg = mix3(BARREL, ALLOY, hubcap ? 0.92 : 0.55)
     lathe(m, [
       { r: R + LIP_OVER_SEAT, z: 0.455, col: LIP },
@@ -856,7 +856,7 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
     lathe(m, [
       { r: 0, z: -0.45, col: BACK },
       { r: R, z: -0.45, col: BACK },
-    ], SEG, M_RUBBER, PLAIN)
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
     return m.build(lod)
   }
 
@@ -875,18 +875,18 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
       { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
       { r: R + (top - R) * 0.5, z: -0.482, col: RUBBER_SIDE },
       { r: top, z: -0.47, col: RUBBER_SIDE },
-    ], SEG, M_RUBBER, PLAIN)
-    lathe(m, ellipse(Math.PI / 2, 0, -1, 2), SEG, M_RUBBER, PLAIN)
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
+    lathe(m, ellipse(Math.PI / 2, 0, -1, 2), SEG, M_RUBBER, PLAIN_RUBBER)
     lathe(m, [{ r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: 0, col: RUBBER_TREAD, along: treadAlong }, { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong }], SEG, M_TREAD, TREAD)
     lathe(m, ellipse(0, Math.PI / 2, 1, 3), SEG, M_RUBBER, SIDEWALL)
     lathe(m, outerWall, SEG, M_RUBBER, SIDEWALL)
   } else {
-    // Mid LOD (16 segments): compact rubber profile, drops sidewall lettering shader path.
+    // Mid LOD (16 segments): compact rubber profile, drops sidewall lettering shader path while keeping explicit rubber tag.
     lathe(m, [
       { r: R + 0.006, z: -0.425, col: RUBBER_SIDE },
       { r: top, z: -0.47, col: RUBBER_SIDE },
       { r: crown, z: -flat, col: RUBBER_SIDE },
-    ], SEG, M_RUBBER, PLAIN)
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
     lathe(m, [
       { r: crown, z: -flat, col: RUBBER_TREAD, along: treadAlong },
       { r: crown, z: flat, col: RUBBER_TREAD, along: treadAlong },
@@ -896,7 +896,7 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
       ...ellipse(0, Math.PI / 2, 1, 2).slice(1),
       { r: top - (top - (R + 0.006)) * 0.5, z: wall(0.5), col: RUBBER_SIDE },
       { r: R + 0.006, z: wall(1), col: RUBBER_SIDE },
-    ], SEG, M_RUBBER, PLAIN)
+    ], SEG, M_RUBBER, PLAIN_RUBBER)
   }
 
   // 2. Rim: the lip over the bead, its machined face, and the barrel going in to a dark back.
@@ -913,12 +913,13 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
       { r: R - 0.054, z: 0.44, col: BARREL },
       { r: R - 0.065, z: -0.3, col: scale(BARREL, 0.3) },
     ], SEG, M_BARREL, PLAIN)
-    // Inward-facing (-z) dark matte brake dust shield + inner rim flange, plus outward (+z) backing plate so
-    // hardware back-face culling never opens see-through gaps between the rotor and barrel (#1180).
+    // Inward-facing (-z) dark matte brake dust shield + inner rim flange (overlapped past R+0.006/cos(pi/24) so the
+    // stationary 24-seg shield seals the spinning 48-seg inner bead seam at every angle), plus outward (+z) backing plate
+    // so hardware back-face culling never opens see-through gaps between the rotor and barrel (#1180).
     lathe(m, [
       { r: 0.22 * R, z: -0.3, col: DUST_SHIELD },
       { r: R - 0.065, z: -0.3, col: DUST_SHIELD },
-      { r: R + 0.006, z: -0.425, col: BACK },
+      { r: R + 0.018, z: -0.425, col: BACK },
     ], 24, M_DUST, PLAIN)
     lathe(m, [
       { r: R - 0.065, z: -0.299, col: DUST_SHIELD },
@@ -937,7 +938,7 @@ export function buildWheelMeshIndexed(look: WheelLook = {}, lod: WheelLod = 0): 
     ], SEG, M_BARREL, PLAIN)
     lathe(m, [
       { r: 0, z: -0.38, col: BACK },
-      { r: R + 0.006, z: -0.425, col: BACK },
+      { r: R + 0.024, z: -0.425, col: BACK },
     ], SEG, M_DUST, PLAIN)
     lathe(m, [
       { r: R - 0.065, z: -0.299, col: DUST_SHIELD },

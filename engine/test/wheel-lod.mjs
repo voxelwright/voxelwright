@@ -30,8 +30,10 @@ const {
 
 const VERT_FLOATS = 15
 const INST_FLOATS = 32
+const TREAD = 1
 const SIDEWALL = 2
 const ROTOR = 4
+const PLAIN_RUBBER = 6
 
 const FEET = [
   { at: [37.87, 3.55, 3.56], reach: 5.5, steers: true, drives: false },
@@ -235,6 +237,8 @@ test('every triangle across all looks and LODs has outward CCW winding with zero
       const idx = m.indices
       let inward = 0
       let degenerate = 0
+      let treadChecked = 0
+      let treadInward = 0
       for (let i = 0; i < m.indexCount; i += 3) {
         const i0 = idx[i] * VERT_FLOATS
         const i1 = idx[i + 1] * VERT_FLOATS
@@ -242,7 +246,8 @@ test('every triangle across all looks and LODs has outward CCW winding with zero
         const ex = v[i1] - v[i0], ey = v[i1 + 1] - v[i0 + 1], ez = v[i1 + 2] - v[i0 + 2]
         const fx = v[i2] - v[i0], fy = v[i2 + 1] - v[i0 + 1], fz = v[i2 + 2] - v[i0 + 2]
         const nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx
-        if (Math.hypot(nx, ny, nz) < 1e-10) {
+        const len = Math.hypot(nx, ny, nz)
+        if (len < 1e-10) {
           degenerate++
           continue
         }
@@ -250,9 +255,20 @@ test('every triangle across all looks and LODs has outward CCW winding with zero
         const vny = v[i0 + 4] + v[i1 + 4] + v[i2 + 4]
         const vnz = v[i0 + 5] + v[i1 + 5] + v[i2 + 5]
         if (nx * vnx + ny * vny + nz * vnz < 0) inward++
+        // Explicitly verify outer tyre tread faces away from the z-axis axle (catches inverted lathe profiles).
+        const kind = Math.round(v[i0 + 13])
+        const cx = (v[i0] + v[i1] + v[i2]) / 3
+        const cy = (v[i0 + 1] + v[i1 + 1] + v[i2 + 1]) / 3
+        const isOuterCrown = kind === TREAD || (lod === 2 && kind === PLAIN_RUBBER && Math.abs(nz) < len * 0.25)
+        if (isOuterCrown) {
+          treadChecked++
+          if (nx * cx + ny * cy <= 0) treadInward++
+        }
       }
       assert.equal(inward, 0, `${name} LOD${lod}: zero inward-wound triangles (found ${inward})`)
       assert.equal(degenerate, 0, `${name} LOD${lod}: zero degenerate triangles (found ${degenerate})`)
+      assert.ok(treadChecked > 0, `${name} LOD${lod}: checked ${treadChecked} outer tread triangles`)
+      assert.equal(treadInward, 0, `${name} LOD${lod}: all outer tread triangles face radially outward from axle (${treadInward} inward)`)
     }
   }
 })
