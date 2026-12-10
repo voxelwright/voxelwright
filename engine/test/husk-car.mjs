@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
-import { GLASS_WGSL, HUSK_WORLD_WGSL, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
+import { GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
@@ -776,4 +776,14 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n[\s\S]*?stepUploads\(\)\n\s+if \(!totalVisible\) return false/, 'prepare draws nothing without a visible car')
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   ok('multi-model switches, phone variant selection, and off-by-default lazy wiring verified')
+}
+
+// ── Unbounded upload budget (`Infinity`, used by workbench `load()`) must not mask to 0 (`Infinity & ~3 === 0`) ──
+{
+  assert.equal(huskChunkBytes(6_000_000, Infinity), 6_000_000, 'Infinity uploads the whole chunk, not 4 bytes per tick')
+  assert.equal(huskChunkBytes(6_000_000, 2 ** 31), 6_000_000, '2^31 finite budget does not wrap via 32-bit bitwise ops')
+  assert.equal(huskChunkBytes(6_000_000, 65_539), 65_536, 'finite budgets align down to 4 bytes')
+  assert.equal(huskChunkBytes(6_000_000, 2), 4, 'tiny budgets clamp to 4 bytes')
+  assert.equal(huskChunkBytes(12, 65_536), 12, 'small chunks are not over-read')
+  ok('huskChunkBytes handles Infinity without 32-bit bitmask underflow and 4-byte aligns finite budgets')
 }

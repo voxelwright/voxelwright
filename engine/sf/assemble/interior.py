@@ -8,9 +8,9 @@
 # and how far back the side glass runs. wheels.json says which end is the front (the front axle's arch x). The cabin is
 # boxes in the car's frame (x forward, y up, z right; left-hand drive): floor, dash under the windshield's foot, door
 # cards to the beltline, two front seats with headrests, a steering wheel before the left seat, a centre console, a rear
-# bench where the side glass runs far enough behind the front seats (else a bulkhead), a parcel shelf and a headliner.
-# Every vertex is then pulled toward the cabin's middle until it is at least CLEAR mm inside the body (one ray cast
-# each, open3d), so no part pokes through glass or skin on any body shape. Colours come from a 4x4 palette texture.
+# bench with headrests where the side glass runs far enough behind the front seats (else a bulkhead), and a parcel shelf.
+# Every vertex is then pulled toward the cabin's middle until it is at least CLEAR mm inside the body, followed by a
+# triangle-level signed-distance pass so no face crosses a concave exterior recess. Colours come from a 4x4 palette texture.
 # No per-car numbers: every size is a share of the measured cabin or a fixed car-interior size in mm.
 import os, sys, io, json, time
 import numpy as np
@@ -19,10 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import glbw  # noqa: E402
 
 CLEAR = 25.0          # mm every cabin vertex keeps inside the body
-MIN_GLASS_SHARE = 0.002
-PALETTE = {           # sRGB, the cabin reads dark through tinted glass; seats a touch lighter than the trim so they read
-    'seat': (58, 58, 62), 'headrest': (66, 66, 70), 'dash': (24, 25, 27), 'trim': (40, 40, 43), 'floor': (22, 22, 24),
-    'wheel': (14, 14, 15), 'console': (30, 30, 33), 'headliner': (118, 116, 110), 'shelf': (34, 34, 36),
+PALETTE = {           # sRGB, readable through tinted glass at street scale with clear seat/headrest/dash separation
+    'seat': (96, 98, 108), 'headrest': (118, 120, 130), 'dash': (44, 46, 52), 'trim': (56, 58, 64), 'floor': (34, 36, 40),
+    'wheel': (22, 24, 28), 'console': (68, 70, 76), 'shelf': (60, 62, 68),
 }
 SLOTS = {k: i for i, k in enumerate(PALETTE)}
 
@@ -119,10 +118,11 @@ def box(c, s, slot, tilt=0.0, steps=3):
             for i in t:
                 for j in t:
                     p = np.zeros(3); p[ax] = 0.5 * sgn; p[a] = i; p[b] = j; V.append(p)
+            outward = (sgn > 0) ^ (ax == 1)
             for i in range(steps):
                 for j in range(steps):
                     q = base + i * (steps + 1) + j; r = q + steps + 1
-                    T += [(q, r, q + 1), (q + 1, r, r + 1)] if sgn > 0 else [(q, q + 1, r), (q + 1, r + 1, r)]
+                    T += [(q, r, q + 1), (q + 1, r, r + 1)] if outward else [(q, q + 1, r), (q + 1, r + 1, r)]
     V = np.array(V) * np.asarray(s, float)
     if tilt:
         ct, st = np.cos(tilt), np.sin(tilt)
@@ -162,13 +162,13 @@ def layout(m, floor_lo, roof_at):
     seat_z = 0.47 * hw
     parts = []
     L = x_dash - x_back
-    parts.append(box(((x_dash + x_back) / 2, floor - 15, 0), (L + 300, 30, 2 * hw + 200), 'floor', steps=6))
+    parts.append(box(((x_dash + x_back) / 2, floor - 15, 0), (L + 300, 30, 2 * hw + 200), 'floor', steps=8))
     dash_top = m['ws_foot_y'] - 10
     dash_depth = min(520.0, 0.45 * (x_dash - hip_x))
-    parts.append(box((x_dash - dash_depth / 2 + 120, (dash_top + floor) / 2 + 100, 0), (dash_depth + 240, dash_top - floor - 200, 2 * hw + 200), 'dash', steps=5))
+    parts.append(box((x_dash - dash_depth / 2 + 120, (dash_top + floor) / 2 + 100, 0), (dash_depth + 240, dash_top - floor - 200, 2 * hw + 200), 'dash', steps=7))
     parts.append(box((x_dash - dash_depth - 40, (dash_top + floor) / 2 + 60, 0), (80, dash_top - floor - 280, 2 * hw), 'dash', steps=4))
     for zs in (-1, 1):  # door cards up to the beltline
-        parts.append(box(((x_dash + x_back) / 2, (belt - 40 + floor) / 2, zs * (hw + 60)), (L + 200, belt - 40 - floor, 140), 'trim', steps=5))
+        parts.append(box(((x_dash + x_back) / 2, (belt - 10 + floor) / 2, zs * (hw + 60)), (L + 200, belt - 10 - floor, 140), 'trim', steps=8))
     # Centre console from the dash to the seats.
     cons_len = x_dash - dash_depth - hip_x + 150
     parts.append(box((hip_x - 150 + cons_len / 2, (cush + floor) / 2 + 40, 0), (cons_len, cush - floor + 80, 0.30 * hw), 'console', steps=3))
@@ -176,15 +176,20 @@ def layout(m, floor_lo, roof_at):
     for zs in (-1, 1):  # two front seats; left-hand drive, the driver on the left (-z)
         z = zs * seat_z; w = min(520.0, 0.78 * seat_z * 2 / 2 + 160)
         parts.append(box((hip_x + 170, cush - 70, z), (500, 140, w), 'seat', steps=3))
-        back_h = min(620.0, roof - 120 - cush)
-        bc = (hip_x - 70 + 0.26 * back_h / 2, cush + back_h / 2, z)
+        back_h = min(580.0, max(260.0, roof - 210 - cush))
+        # Positive tilt leans +y backward (-x): backrest centre sits back so its base meets the cushion rear.
+        bc_x = hip_x - 70 - np.sin(0.26) * (back_h / 2)
+        bc = (bc_x, cush + back_h / 2, z)
         parts.append(box(bc, (130, back_h, w), 'seat', tilt=0.26, steps=3))
-        hr_y = cush + back_h + 90
-        if hr_y + 100 < roof - CLEAR:
-            parts.append(box((hip_x - 70 + 0.26 * (back_h + 90), hr_y, z), (110, 170, 0.55 * w), 'headrest', tilt=0.26, steps=2))
+        hr_h = min(160.0, max(90.0, roof - CLEAR - 30 - (cush + back_h + 20)))
+        hr_y = cush + back_h + 20 + hr_h / 2
+        if hr_y + hr_h / 2 < roof - CLEAR:
+            hr_x = bc_x - np.sin(0.26) * (back_h / 2 + 20 + hr_h / 2)
+            parts.append(box((hr_x, hr_y, z), (100, hr_h, 0.56 * w), 'headrest', tilt=0.26, steps=2))
         seats.append({'side': 'left' if zs < 0 else 'right', 'hip_mm': [hip_x, cush, z]})
-    # Steering wheel before the driver, its column into the dash.
-    wx, wy = hip_x + min(560.0, 0.5 * (x_dash - hip_x) + 150), cush + 330
+    # Steering wheel before the driver, its upper arc sitting near beltline height so it reads through the windscreen.
+    wx = hip_x + min(560.0, 0.5 * (x_dash - hip_x) + 150)
+    wy = min(roof - 230.0, max(cush + 330.0, belt - 30.0))
     parts += ring((wx, wy, -seat_z), 185.0, 34.0, 0.42, 'wheel')
     parts.append(box(((wx + x_dash - dash_depth) / 2 + 40, wy - 40, -seat_z), (max(60.0, x_dash - dash_depth - wx + 160), 50, 50), 'wheel', tilt=-0.35, steps=1))
     # Behind the front seats: a rear bench where the side glass runs on far enough, else a bulkhead.
@@ -193,29 +198,66 @@ def layout(m, floor_lo, roof_at):
     # A rear bench where there is room behind the front seats (550 mm) and a sitting person's headroom (750 mm) over it.
     if rear_room > 550 and roof_at(rx) - cush > 750:
         parts.append(box((rx + 180, cush - 50, 0), (480, 160, 2 * hw), 'seat', steps=4))
-        bh = min(560.0, roof - 160 - cush)
-        parts.append(box((rx - 60, cush + bh / 2, 0), (140, bh, 2 * hw), 'seat', tilt=0.3, steps=4))
+        bh = min(540.0, roof - 210 - cush)
+        rb_x = rx - 60
+        parts.append(box((rb_x, cush + bh / 2, 0), (140, bh, 2 * hw), 'seat', tilt=0.3, steps=4))
+        r_hr_h = min(150.0, max(90.0, roof_at(rx) - CLEAR - 30 - (cush + bh + 20)))
+        r_hr_y = cush + bh + 20 + r_hr_h / 2
+        if r_hr_y + r_hr_h / 2 < roof_at(rx) - CLEAR:
+            r_hr_x = rb_x - np.sin(0.3) * (bh / 2 + 20 + r_hr_h / 2)
+            for zs in (-1, 1):
+                parts.append(box((r_hr_x, r_hr_y, zs * seat_z), (95, r_hr_h, 220), 'headrest', tilt=0.3, steps=2))
         bulk_x = rx - 260; kind = 'bench'
     else:
         bulk_x = hip_x - 70 - min(rear_room, 260) + 40; kind = 'two-seat'
     # The bulkhead behind the last seats runs back to the cabin's end as one block under the shelf, so no bare floor or
     # skin shows below the beltline behind the seats (a two-seater's rear deck, a sedan's or hatch's load floor).
-    deck = max(140.0, bulk_x - x_back + 200)
-    parts.append(box((bulk_x + 10 - deck / 2, (belt - 40 + floor) / 2, 0), (deck, belt - 40 - floor, 2 * hw + 200), 'trim', steps=5))
-    parts.append(box(((bulk_x + x_back) / 2 - 60, belt - 30, 0), (bulk_x - x_back + 300, 40, 2 * hw + 200), 'shelf', steps=4))
-    parts.append(box(((x_dash + x_back) / 2, roof - 20, 0), (L + 200, 30, 2 * hw + 200), 'headliner', steps=6))
+    deck = max(140.0, bulk_x - x_back + 180)
+    parts.append(box((bulk_x + 10 - deck / 2, (belt - 15 + floor) / 2, 0), (deck, belt - 15 - floor, 2 * hw + 180), 'trim', steps=8))
+    parts.append(box(((bulk_x + x_back) / 2 - 40, belt - 15, 0), (bulk_x - x_back + 220, 40, 2 * hw + 180), 'shelf', steps=7))
     return parts, {'rear_headroom_mm': round(roof_at(rx) - cush, 1), 'floor_y': floor, 'cushion_y': cush, 'hip_x': hip_x, 'seat_z': seat_z, 'wheel': [wx, wy, -seat_z], 'layout': kind, 'seats': seats}
 
 
-def clamp_inside(V, scene, Pk, centre):
-    """Pull each vertex toward `centre` until it sits CLEAR mm inside the body (rays from the centre, first hit)."""
+def clamp_inside(V, T, scene, centre):
+    """Pull vertices inside the body along rays from `centre`, then pull/drop any triangle whose interior crosses a concave pocket."""
     import open3d as o3d
     d = V - centre; dist = np.linalg.norm(d, axis=1); dirs = d / np.maximum(dist[:, None], 1e-9)
     rays = np.concatenate([np.repeat(centre[None], len(V), 0), dirs], 1).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rays))['t_hit'].numpy().astype(np.float64)
     lim = np.where(np.isfinite(hit), hit - CLEAR, dist)
     s = np.minimum(dist, np.maximum(lim, 0.0))
-    return centre + dirs * s[:, None], int((s < dist - 0.5).sum())
+    V = centre + dirs * s[:, None]
+    pulled = int((s < dist - 0.5).sum())
+    # Pull any vertex whose triangle centroid or edge midpoint still gets within 6 mm of (or pokes outside) a concave exterior pocket.
+    for _ in range(5):
+        tri_v = V[T]
+        samples = np.concatenate([
+            tri_v.mean(1),
+            (tri_v[:, 0] + tri_v[:, 1]) * 0.5,
+            (tri_v[:, 1] + tri_v[:, 2]) * 0.5,
+            (tri_v[:, 2] + tri_v[:, 0]) * 0.5,
+        ], 0)
+        sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(4, len(T)).max(0)
+        bad_t = np.nonzero(sd > -6.0)[0]
+        if not len(bad_t): break
+        v_push = np.zeros(len(V), np.float64)
+        np.maximum.at(v_push, T[bad_t].ravel(), np.repeat(sd[bad_t] + 14.0, 3))
+        mv = v_push > 0
+        dv = V[mv] - centre; lv = np.linalg.norm(dv, axis=1)
+        ns = np.maximum(lv - v_push[mv], 0.0)
+        V[mv] = centre + dv * (ns / np.maximum(lv, 1e-9))[:, None]
+        pulled += int(mv.sum())
+    # Drop any residual triangle that still has a vertex, edge midpoint or centroid outside or within 2 mm of the shell.
+    tri_v = V[T]
+    samples = np.concatenate([
+        tri_v[:, 0], tri_v[:, 1], tri_v[:, 2], tri_v.mean(1),
+        (tri_v[:, 0] + tri_v[:, 1]) * 0.5,
+        (tri_v[:, 1] + tri_v[:, 2]) * 0.5,
+        (tri_v[:, 2] + tri_v[:, 0]) * 0.5,
+    ], 0)
+    sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(7, len(T)).max(0)
+    keep = sd <= -2.0
+    return V, T[keep], pulled, int((~keep).sum())
 
 
 def body_scene(P, tri):
@@ -253,7 +295,9 @@ def build(pos, tri, uv, mask, length_mm, sx):
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])
     T = np.concatenate([p[1] + o for p, o in zip(parts, off)])
     centre = np.array([(m['ws_foot_x'] + m['side_back_x']) / 2, (m['belt_y'] + lay['floor_y']) / 2 + 60, 0.0])
-    V, pulled = clamp_inside(V, scene, P, centre)
+    V, T, pulled, dropped = clamp_inside(V, T, scene, centre)
+    if not len(T):
+        raise SystemExit('interior: no cabin triangles remained inside the body shell (check exterior orientation/watertightness)')
     # Flat normals: every triangle its own three vertices.
     Vf = V[T].reshape(-1, 3); Sf = S[T].reshape(-1)
     a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
@@ -264,7 +308,7 @@ def build(pos, tri, uv, mask, length_mm, sx):
     # Back to the GLB's frame; a turn by sx about y keeps handedness, so winding holds.
     Pg = F.back(Vf); Ng = Nf.copy(); Ng[:, 0] *= sx; Ng[:, 2] *= sx
     rep = {'measured_mm': {k: (round(v, 1) if isinstance(v, float) else v) for k, v in m.items()}, **{k: v for k, v in lay.items() if k != 'seats'},
-           'seats': lay['seats'], 'triangles': int(len(Tf)), 'vertices_pulled_inside': pulled, 'clear_mm': CLEAR}
+           'seats': lay['seats'], 'triangles': int(len(Tf)), 'vertices_pulled_inside': pulled, 'triangles_dropped_poke': dropped, 'clear_mm': CLEAR}
     return Pg.astype(np.float32), Ng.astype(np.float32), U.astype(np.float32), Tf, rep
 
 

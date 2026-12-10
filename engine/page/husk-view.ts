@@ -568,8 +568,12 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   return { level, order, ranges, draws, vertices, indices }
 }
 
-/** The tint of mask glass drawn see-through (#1214): the assembler's pane tint (pack.py), 25% see-through. */
-export const HUSK_MASK_GLASS_TINT = [0.02, 0.025, 0.03, 0.75]
+/** Byte budget for one sliced GPU geometry upload step (`Infinity` uploads the whole chunk; finite values align to 4 bytes). */
+export const huskChunkBytes = (byteLength: number, budgetBytes: number): number =>
+  Math.min(byteLength, Number.isFinite(budgetBytes) ? Math.max(4, Math.floor(budgetBytes / 4) * 4) : byteLength)
+
+/** The tint of mask glass drawn see-through (#1214): tinted automotive glass (~52% see-through so seats/dash read cleanly). */
+export const HUSK_MASK_GLASS_TINT = [0.03, 0.04, 0.05, 0.48]
 
 /**
  * A paint part's ranges split into its paint (every range before the first pane range) and its mask-glass panes (a
@@ -1060,7 +1064,7 @@ export function createHuskGpu(device: GPUDevice) {
         if (u.chunks.length) {
           // One chunk a frame, at most the budget: a chunk bigger than it is cut and the rest kept.
           const c = u.chunks[0]
-          const n = Math.min(c.data.byteLength, Math.max(4, budgetBytes & ~3))
+          const n = huskChunkBytes(c.data.byteLength, budgetBytes)
           device.queue.writeBuffer(c.buffer, c.at, c.data.buffer, c.data.byteOffset, n)
           if (n >= c.data.byteLength) u.chunks.shift(); else { c.at += n; c.data = c.data.subarray(n) }
           if (!u.chunks.length) u.geometryDone = true
