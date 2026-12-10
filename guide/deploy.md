@@ -203,7 +203,7 @@ npm --prefix deploy run ship
   <Step title="Deploy">
     The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
 
-    `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
+    For a manual world deploy, run `node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai` before uploading. After it passes, use `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
   </Step>
   <Step title="Check what is live">
     For voxelwright.world: `/current.json` names the pinned release, `/bay/map.bin` answers, `/weather` answers, then `engine/test/sf-live.mjs` runs. For zahynailo.dev: `/` and `/blog/` answer `200`.

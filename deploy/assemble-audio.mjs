@@ -113,11 +113,9 @@ writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\nDisallow: /auth
 
 // 4. Copy bundled public audio assets (`engine/page/sound/ai/` -> `/audio/`).
 const copiedAudio = join(out, 'audio')
-copyAudioBank(audioPackDir, copiedAudio)
-
-// 5. Export sanitized static catalog snapshot for edge fallback if the VPS origin is unreachable.
-const lib = new AudioLibraryService({ outDir: copiedAudio })
-const snapshot = lib.exportPublicSnapshot({ includeWaveforms })
+// 5. Read the catalog for the same bank state while station writes are excluded.
+const exportSnapshot = () => new AudioLibraryService({ outDir: copiedAudio }).exportPublicSnapshot({ includeWaveforms })
+const snapshot = copyAudioBank(audioPackDir, copiedAudio, exportSnapshot) || exportSnapshot()
 writeFileSync(join(out, '_static', 'catalog.json'), JSON.stringify(snapshot))
 
 // 6. Write `_headers` with strict CSP + security headers and immutable caching for hashed assets.

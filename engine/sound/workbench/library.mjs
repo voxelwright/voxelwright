@@ -19,6 +19,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -1260,7 +1261,7 @@ export class AudioLibraryService {
 
   // ── Draft Creation Helpers ────────────────────────────────────────────────
 
-  _createDraftRecord({ targetId, action, config, stagedFiles, duration, variationIndex = null, estimatedCostUsd = 0, stationId = null, trackId = null, trackTitle = null, trackArtist = null }) {
+  _createDraftRecord({ targetId, action, config, stagedFiles, duration, variationIndex = null, previousVariation, estimatedCostUsd = 0, stationId = null, trackId = null, trackTitle = null, trackArtist = null }) {
     const draftId = `dr_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`
     const draft = {
       draftId,
@@ -1268,6 +1269,7 @@ export class AudioLibraryService {
       action,
       createdAt: new Date().toISOString(),
       variationIndex,
+      previousVariation,
       stationId,
       trackId,
       trackTitle,
@@ -1402,6 +1404,7 @@ export class AudioLibraryService {
       stagedFiles,
       duration: totalDur / stagedFiles.length,
       variationIndex,
+      previousVariation: variationIndex === null ? undefined : item.files[variationIndex] ?? null,
       estimatedCostUsd: estimateItemCostUsd({ ...cfg, variations: slotCount }),
       stationId: item.stationId ?? null,
       trackId: item.trackId ?? null,
@@ -1478,6 +1481,7 @@ export class AudioLibraryService {
         stagedFiles: [procRel],
         duration: dur,
         variationIndex,
+        previousVariation: variationIndex === null ? undefined : item.files[variationIndex] ?? null,
         estimatedCostUsd: 0,
         stationId: item.stationId ?? null,
         trackId: item.trackId ?? null,
@@ -1553,6 +1557,7 @@ export class AudioLibraryService {
         stagedFiles: [procRel],
         duration: dur,
         variationIndex,
+        previousVariation: variationIndex === null ? undefined : item.files[variationIndex] ?? null,
         estimatedCostUsd: 0,
         stationId: item.stationId ?? null,
         trackId: item.trackId ?? null,
@@ -1594,11 +1599,18 @@ export class AudioLibraryService {
       let finalFiles = [...prevFiles]
 
       if (draft.variationIndex !== null && draft.variationIndex !== undefined) {
-        const relOut = `sfx/${item.cue}_${draft.variationIndex}.mp3`
+        const index = draft.variationIndex
+        if (draft.previousVariation !== undefined && draft.previousVariation !== (prevFiles[index] ?? null)) {
+          throw new Error('This variation changed after the draft was made. Preview the current cue and make a new draft.')
+        }
+        const retained = new Set(prevFiles.filter((_, slot) => slot !== index))
+        let slot = index
+        let relOut = `sfx/${item.cue}_${slot}.mp3`
+        while (retained.has(relOut)) relOut = `sfx/${item.cue}_${++slot}.mp3`
         const dst = join(this.outDir, relOut)
         mkdirSync(dirname(dst), { recursive: true })
         copyFileSync(join(this.stagingDir, draft.files[0]), dst)
-        finalFiles.splice(draft.variationIndex, 1, relOut)
+        finalFiles.splice(index, 1, relOut)
       } else {
         finalFiles = []
         for (let i = 0; i < draft.files.length; i++) {
@@ -1817,8 +1829,14 @@ export class AudioLibraryService {
       }
       stations.splice(idx, 1)
       this._writeStations(stations)
-      if (deleteFiles) this._pruneRadioFiles(stations, st.tracks.map((track) => track.file)
-        .filter((file) => file?.startsWith(`radio/${stationId}/`)))
+      const prefix = `radio/${stationId}`
+      const directory = join(this.outDir, prefix)
+      if (deleteFiles && existsSync(directory)) {
+        const files = readdirSync(directory, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.endsWith('.mp3'))
+          .map((entry) => `${prefix}/${entry.name}`)
+        this._pruneRadioFiles(stations, files)
+      }
       this.emit('radio-updated', { stationId, action: 'station-deleted' })
       return { deleted: true, stationId }
     })

@@ -16,12 +16,12 @@ export function withAudioBankWrite(root, publish) {
   finally { rmSync(lock, { recursive: true, force: true }) }
 }
 
-export function copyAudioBank(source, destination) {
+export function copyAudioBank(source, destination, readSnapshot = () => true) {
   if (!existsSync(join(source, 'manifest.json'))) return false
-  withAudioBankWrite(source, () => {
+  return withAudioBankWrite(source, () => {
     cpSync(source, destination, { recursive: true, filter: (path) => !basename(path).startsWith('.') })
+    return readSnapshot()
   })
-  return true
 }
 
 /** Installs known relative paths from a staging directory on the same volume. Caller holds the bank lock. */

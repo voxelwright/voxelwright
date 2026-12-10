@@ -534,17 +534,24 @@ export function createAiAudio(
   let bedsFlushQueued = false
   let recordedBytes: Promise<ArrayBuffer | null> | undefined
   let recordedRetryAt = 0
+  const clipRetryAt = new Map<string, number>()
 
   const loadBuffer = (relFile: string): Promise<AudioBuffer | null> => {
     const base = manifestBaseUrl
     if (!base || failed.has(relFile)) return Promise.resolve(null)
+    const retry = clipRetryAt.get(relFile)
+    if (retry !== undefined && performance.now() < retry) return Promise.resolve(null)
+    clipRetryAt.delete(relFile)
     const cached = touchBuffer(relFile)
     if (cached) return Promise.resolve(cached)
     const inflight = loading.get(relFile)
     if (inflight) return inflight
 
     const read = (file: string) => fetch(new URL(file, base).href)
-      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((res) => {
+        if (res.status >= 500 || res.status === 408 || res.status === 429) throw new Error('Audio download failed temporarily')
+        return res.ok ? res.arrayBuffer() : null
+      })
     const bank = manifest?.recordedBank
     const clip = bank?.clips[relFile]
     if (clip && performance.now() < recordedRetryAt) return Promise.resolve(null)
@@ -560,13 +567,16 @@ export function createAiAudio(
         return bytes && offset >= 0 && length > 0 && offset + length <= bytes.byteLength
           ? bytes.slice(offset, offset + length) : null
       })
-      : read(relFile)
+      : read(relFile).catch(() => {
+        clipRetryAt.set(relFile, performance.now() + 1000)
+        return null
+      })
     const p = encoded
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) {
           poolFor(relFile).admit(relFile, decoded)
-        } else if (!clip || recordedBytes) failed.add(relFile)
+        } else if (clip ? recordedBytes : !clipRetryAt.has(relFile)) failed.add(relFile)
         loading.delete(relFile)
         return decoded
       })

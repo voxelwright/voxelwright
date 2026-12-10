@@ -525,11 +525,16 @@ try {
       check(!existsSync(join(gameDir, 'recorded')), 'the game packages new Sonniss clips without loose files')
     }
     let recordingRequests = 0
+    let woodRequests = 0
     const packServer = createServer((req, res) => {
       const rel = (req.url || '/').replace(/^\/+/, '').split('?')[0]
       const full = rel.startsWith('game/') ? join(gameDir, rel.slice(5)) : join(packDir, rel)
       if (!existsSync(full)) { res.writeHead(404); res.end('missing'); return }
       if (rel.startsWith('game/world-recordings-') && ++recordingRequests === 1) {
+        res.writeHead(503).end('retry')
+        return
+      }
+      if (rel.startsWith('game/sfx/world_step_wood_') && ++woodRequests === 1) {
         res.writeHead(503).end('retry')
         return
       }
@@ -736,6 +741,7 @@ try {
       if (localPacks) {
         check(recordingRequests === 2 && recorded.shipped && Object.values(recorded.shipped).every(Boolean),
           `the packaged game recovers from an initial fetch failure and plays all seven Sonniss cues (${JSON.stringify(recorded.shipped)})`)
+        check(woodRequests >= 2 && recorded.played === 2, 'an individual footstep download retries after a transient failure')
       }
       check(recorded.played === 2 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
         `wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)

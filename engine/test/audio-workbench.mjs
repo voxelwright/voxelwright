@@ -134,6 +134,17 @@ try {
     check(v1.item.files.length === 2 && v1.item.files[0] === 'sfx/hit_brick_0.mp3' &&
       v1.item.files[1] === 'sfx/hit_brick_1.mp3' && !existsSync(join(outDir, oldVariant)),
     'variationIndex upload replaces the hashed clip at slot #1 and keeps slot #0')
+    const beforeSparse = lib.loadFullManifest()
+    const retained = 'sfx/hit_brick_1.mp3', replaced = 'sfx/hit_brick_2.mp3'
+    const retainedBytes = readFileSync(join(outDir, retained))
+    writeFileSync(join(outDir, replaced), mp3A)
+    const sparse = { ...beforeSparse, sfx: { ...beforeSparse.sfx,
+      hit_brick: { ...beforeSparse.sfx.hit_brick, files: [retained, replaced] } } }
+    writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(sparse))
+    const v2 = lib.importBuffer('sfx/hit_brick', { bytes: mp3B, variationIndex: 1, save: true })
+    check(v2.item.files[0] === retained && v2.item.files[1] !== retained &&
+      retainedBytes.equals(readFileSync(join(outDir, retained))), 'a sparse slot replacement leaves the other variation intact')
+    writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(beforeSparse))
     const replacement = lib.importBuffer('sfx/hit_brick', { bytes: mp3B, filename: 'replacement.mp3', save: false })
     const oldBrick = readFileSync(join(outDir, 'sfx/hit_brick_0.mp3'))
     const lock = join(outDir, '.manifest-write-lock')

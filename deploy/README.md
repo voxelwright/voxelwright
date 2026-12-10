@@ -46,6 +46,7 @@ Or step by step:
 npm ci --prefix site && npm ci --prefix deploy
 npm --prefix engine run core -- --release && node engine/sf/build.mjs
 npm --prefix site run build && node deploy/assemble.mjs
+node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai
 (cd deploy && npx cf deploy --mode world)     # voxelwright.world from dist-world
 (cd deploy && npx cf deploy)                  # zahynailo.dev from dist
 ```
