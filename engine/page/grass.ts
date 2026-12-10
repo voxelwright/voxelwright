@@ -200,7 +200,7 @@ fn meadowPalette(wmXZ: vec2f) -> MeadowTone {
   let lush = gNoise2(wmXZ * 0.07 + vec2f(17.0));
   let dry = gNoise2(wmXZ * 0.016 + vec2f(40.0));
   var tip = mix(g1, g2, smoothstep(0.3, 0.72, a));
-  tip = mix(tip, g3, smoothstep(0.55, 0.86, dry) * ${STYLE_C ? '0.14' : '0.45'});
+  tip = mix(tip, g3, smoothstep(${STYLE_C ? '0.55' : '0.6'}, 0.86, dry) * ${STYLE_C ? '0.14' : '0.45'});
   tip = mix(tip, g4, smoothstep(0.58, 0.9, lush) * ${STYLE_C ? '0.35' : '0.6'});
   var out: MeadowTone;
   out.tip = tip;

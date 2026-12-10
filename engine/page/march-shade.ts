@@ -23,6 +23,7 @@ import {
   SHADER_PROBE_FIND_WGSL,
   SHADER_PROBE_STRUCTS_WGSL,
   SKY_LUT_WGSL,
+  STYLE_C_WATER_NORMAL_WGSL,
   WIRE_SHADOW_WGSL,
   clusterGoboBindings,
   dynamicShadowBindings,
@@ -167,6 +168,7 @@ ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
 ${skyLutBindings(3, 3)}
+${STYLE_C_WATER_NORMAL_WGSL}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
 ${WIRE_SHADOW_WGSL}
@@ -920,11 +922,11 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
 // zero step seam at the reflection trace cutoff and split/inline paths agree.
 fn skyWaterBasePhys(rd: vec3f) -> vec3f {
   let liftRd = normalize(vec3f(rd.x, max(rd.y, 0.14), rd.z));
-  let analytic = skyBaseRaw(liftRd) * g.skyGain.x * 0.90;
+  let analytic = skyBaseRaw(liftRd) * g.skyGain.y * 0.90;
   let lutBlend = shadeExtra.atmoInfo.x;
   if (lutBlend <= 0.001) { return analytic; }
   let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skyExposures.x * 0.90;
+  let expo = shadeExtra.skyExposures.y * 0.90;
   var phys = sampleSkyView(liftRd, physSun) * expo;
   phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
   let dayFade = shadeExtra.skyOvercast.w;
@@ -1518,18 +1520,18 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   if (stuff == 3u && shadeExtra.skyReflect.z > 0.001) {
-    // Style C (#1159): smooth hillside lawn with irregular sunlit olive patches (no per-cell stippling, matching C-03).
-    let warmA = noise2(p.xz * 0.006 + shadeExtra.patDeep4.xy);
-    let warmB = noise2(p.xz * 0.034 + shadeExtra.patDeep0.xy);
+    // Style C (#1159): smooth hillside lawn with stationary irregular sunlit olive patches (no per-cell stippling, matching C-03).
+    let warmA = noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw);
+    let warmB = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
     let warmG = smoothstep(0.28, 0.78, warmA * 0.65 + warmB * 0.35);
-    let patchG = noise2(p.xz * 0.023 + shadeExtra.patDeep3.xy) - 0.5;
-    let tuftG = noise2(p.xz * 0.045 + shadeExtra.patDeep3.zw) - 0.5;
+    let patchG = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy + vec2f(7.3, 1.9)) - 0.5;
+    let tuftG = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) - 0.5;
     let coolHill = vec3f(0.105, 0.195, 0.046);
     let warmOlive = vec3f(0.255, 0.300, 0.068);
     var cleanGrass = mix(coolHill, warmOlive, clamp(warmG * 0.76 + patchG * 0.32 + 0.10, 0.0, 1.0)) * (0.94 + patchG * 0.12 + tuftG * 0.05);
     // Converge distant hillside grass (>800 m, e.g. Angel Island) into broad warm-olive sunlit folds and cooler olive shade (W-01).
     let farHillG = smoothstep(8000.0, 22000.0, hit.t);
-    let hillFoldG = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.xy));
+    let hillFoldG = smoothstep(0.28, 0.74, warmA);
     let hillOliveG = mix(vec3f(0.042, 0.095, 0.022), vec3f(0.150, 0.215, 0.024), hillFoldG);
     cleanGrass = mix(cleanGrass, hillOliveG, farHillG * 0.94);
     albedo = mix(albedo, max(cleanGrass, vec3f(0.035, 0.072, 0.018)), shadeExtra.skyReflect.z);
@@ -1546,7 +1548,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     var balanced = max(mix(olive, vec3f(leafLum), 0.16), vec3f(0.042, 0.082, 0.024));
     // Converge distant hillside canopy (>800 m) toward broad warm-olive sunlit folds and deeper shaded folds.
     let farHillL = smoothstep(8000.0, 22000.0, hit.t);
-    let hillFoldL = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.xy));
+    let hillFoldL = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw));
     let hillOliveL = mix(vec3f(0.034, 0.078, 0.018), vec3f(0.125, 0.185, 0.022), hillFoldL);
     balanced = mix(balanced, hillOliveL, farHillL * 0.94);
     albedo = mix(albedo, balanced, shadeExtra.skyReflect.z);
@@ -1556,7 +1558,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   } else if ((stuff == 1u || stuff == 2u || stuff == 4u) && shadeExtra.skyReflect.z > 0.001 && hit.t > 14000.0) {
     // Distant bare/rock/soil hillside coarse faces (>1.4 km, e.g. Angel Island): blend stray flecks into broad olive hillside folds.
     let farHillE = smoothstep(14000.0, 24000.0, hit.t) * shadeExtra.skyReflect.z;
-    let hillFoldE = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.xy));
+    let hillFoldE = smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw));
     let hillOliveE = mix(vec3f(0.040, 0.088, 0.020), vec3f(0.140, 0.200, 0.024), hillFoldE);
     albedo = mix(albedo, hillOliveE, farHillE * 0.92);
     if (n.y < 0.88) {
@@ -2370,28 +2372,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
         if (isWater) {
           if (waterStyle > 0.001) {
-            // Style C (#1159): anisotropic horizontal wave ribbons (4:1 aspect using exact integer multiples of CPU
-            // f64-wrapped anchor phases so every ripple & crest highlight is seamless across 64-cell anchor hops).
-            let pxSpan = max(hit.t, 1.0) * g.pixel;
-            let distCalm = mix(0.28, 1.0, 1.0 - smoothstep(2600.0, 14000.0, hit.t));
-            let midF = (1.0 - smoothstep(10.0, 56.0, pxSpan)) * distCalm;
-            let fineF = 1.0 - smoothstep(1.2, 8.5, pxSpan);
-            let q0 = p.xz * 0.047 + shadeExtra.patDeep0.zw;
-            let q1 = p.xz * 0.11 + shadeExtra.patWater0.xy;
-            let q2 = p.xz * 0.37 + shadeExtra.patWater1.xy;
-            // Long horizontal ripple bands (stretched 4:1 along Z relative to X) with calm gaps between crests.
-            let bandA = noise2(vec2f(q1.x * 3.0 + q0.y, q1.y)) - 0.5;
-            let bandB = noise2(vec2f(q0.x * 4.0, q0.y + q1.x)) - 0.5;
-            let bandC = noise2(vec2f(q2.x * 2.0, q2.y)) - 0.5;
-            let bandD = noise2(vec2f(q1.x * 2.0, q1.y * 2.0 + q0.x)) - 0.5;
-            let gradXZ = vec2f(bandA * 0.55 + bandB * 0.45, bandA * 0.18 + bandB * 0.16) * (0.18 * midF)
-              + vec2f(bandC * 0.14 + bandD * 0.10, bandC * 0.06 + bandD * 0.05) * fineF;
-            n = normalize(n + vec3f(gradXZ.x, 0.0, gradXZ.y));
-            waterCrest = clamp((bandA * 0.62 + bandB * 0.48) * midF + (bandC * 0.44 + bandD * 0.28) * fineF, -1.0, 1.0);
-            // Elongated horizontal crest highlight envelope (ribbon glints along wave tops, zero round pinprick dots).
-            let ribbonA = smoothstep(0.14, 0.46, bandA * 0.65 + bandC * 0.55);
-            let ribbonB = smoothstep(0.10, 0.44, bandB * 0.60 + bandD * 0.50);
-            waterSpark = max(ribbonA * (0.45 + 0.55 * fineF), ribbonB * 0.72);
+            let ws = evalStyleCWater(p, n, hit.t);
+            n = ws.normal;
+            waterCrest = ws.crest;
+            waterSpark = ws.spark;
             effRough = 0.06;
           } else {
             let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5

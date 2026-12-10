@@ -78,10 +78,10 @@ fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
   if (b.whole == 2u) { return 1.0; }
   if (style != 0u) { return 0.0; }
-  // Smoothly include both sunlit green and cool shaded hillside foliage (e.g. Angel Island) while excluding warm/grey concrete.
-  let overR = smoothstep(0.95, 1.15, wall.g / max(wall.r, 0.001));
+  // Smoothly include both sunlit green and cool shaded hillside foliage (e.g. Angel Island) while excluding neutral/warm concrete roofs.
+  let overR = smoothstep(1.01, 1.16, wall.g / max(wall.r, 0.001));
   let overB = smoothstep(0.68, 1.05, wall.g / max(wall.b, 0.001));
-  let darkCool = (1.0 - smoothstep(0.10, 0.22, dot(wall, vec3f(0.2126, 0.7152, 0.0722)))) * smoothstep(0.96, 1.10, wall.g / max(wall.r, 0.001));
+  let darkCool = (1.0 - smoothstep(0.10, 0.22, dot(wall, vec3f(0.2126, 0.7152, 0.0722)))) * smoothstep(1.01, 1.12, wall.g / max(wall.r, 0.001));
   return clamp(max(overR * overB, darkCool * 0.85), 0.0, 1.0);
 }
 fn farLeaf(wall: vec3f, style: u32) -> bool { return farLeafWeight(wall, style) > 0.5; }
@@ -103,7 +103,8 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f 
 fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
   let leafW = farLeafWeight(wall, style);
   let builtFill = skyLit * (1.1 * farDay() * f32(abs(up) < 0.5));
-  let hillFill = vec3f(0.036, 0.048, 0.022) * farDay();
+  let skyLum = dot(skyLit, vec3f(0.2126, 0.7152, 0.0722));
+  let hillFill = mix(skyLit, vec3f(skyLum * 0.84, skyLum * 1.10, skyLum * 0.50), 0.72) * (0.28 * farDay());
   return mix(builtFill, hillFill, leafW);
 }` : /* wgsl */ `
 fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {

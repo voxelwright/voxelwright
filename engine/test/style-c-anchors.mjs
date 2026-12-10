@@ -793,22 +793,30 @@ async function runCli() {
           await page.waitForFunction((wantClouds) => {
             const e = globalThis.engine
             const giOk = !e.gi?.enabled || Boolean(e.gi.active)
-            const cloudsOk = !wantClouds || !e.volClouds?.enabled || Boolean(e.volClouds.active)
+            const cloudsEnabled = Boolean(e.volClouds?.enabled)
+            const cloudsReady = !cloudsEnabled || Boolean(e.volClouds.stats?.())
+            const sceneAllowsClouds = wantClouds && cloudsEnabled && (e.march?.air?.clouds ?? 1) > 0.01
+            const cloudsOk = cloudsReady && (!sceneAllowsClouds || Boolean(e.volClouds.active))
             return giOk && cloudsOk
           }, needDayClouds, { timeout: 60_000, polling: 250 })
         } catch {
           const state = await page.evaluate((wantClouds) => {
             const e = globalThis.engine
+            const cloudsEnabled = Boolean(e.volClouds?.enabled)
+            const sceneAllowsClouds = wantClouds && cloudsEnabled && (e.march?.air?.clouds ?? 1) > 0.01
             return {
               giEnabled: Boolean(e.gi?.enabled),
               giActive: Boolean(e.gi?.active),
-              cloudsEnabled: Boolean(wantClouds && e.volClouds?.enabled),
+              cloudsEnabled,
+              cloudsReady: !cloudsEnabled || Boolean(e.volClouds?.stats?.()),
+              sceneAllowsClouds,
               cloudsActive: Boolean(e.volClouds?.active),
             }
           }, needDayClouds)
           const inactive = []
           if (state.giEnabled && !state.giActive) inactive.push('giActive')
-          if (state.cloudsEnabled && !state.cloudsActive) inactive.push('volCloudsActive')
+          if (state.cloudsEnabled && !state.cloudsReady) inactive.push('volCloudsReady')
+          else if (state.sceneAllowsClouds && !state.cloudsActive) inactive.push('volCloudsActive')
           throw new Error(`${cam.name}: deferred pipeline readiness timed out after 60 s (inactive: ${inactive.join(', ') || 'unknown'})`)
         }
         vlog(cam.name, 'restoring scale & settling sun + temporal passes...')

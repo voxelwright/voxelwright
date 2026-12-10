@@ -5018,7 +5018,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[84] = wrap(ax * 0.023 + time * 0.05); shadeExtraBuf[85] = wrap(az * 0.023)
       shadeExtraBuf[86] = wrap(ax * 0.045 + time * 0.11); shadeExtraBuf[87] = wrap(az * 0.045 + time * 0.07)
       shadeExtraBuf[88] = wrap(ax * 0.006 + time * 0.05); shadeExtraBuf[89] = wrap(az * 0.006 + time * 0.035)
-      shadeExtraBuf[90] = 0; shadeExtraBuf[91] = 0
+      shadeExtraBuf[90] = wrap(ax * 0.006); shadeExtraBuf[91] = wrap(az * 0.006)
       shadeExtraBuf[92] = wrap(ax * 0.023); shadeExtraBuf[93] = wrap(az * 0.023)
       shadeExtraBuf[94] = wrap(ax * 0.071); shadeExtraBuf[95] = wrap(az * 0.071)
       shadeExtraBuf[96] = wrap(ax * 0.25); shadeExtraBuf[97] = wrap(az * 0.25)

@@ -6,7 +6,7 @@
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
-import { SKY_LUT_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
+import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -2237,6 +2237,7 @@ struct EnvProbeParams {
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
+${STYLE_C_WATER_NORMAL_WGSL}
 
 override NIGHT: bool = false;
 
@@ -2313,11 +2314,11 @@ fn reflSkyBasePhys(rd: vec3f) -> vec3f {
 // zero seam at the reflection trace cutoff and never inherits car-paint whitening.
 fn reflSkyWaterBasePhys(rd: vec3f) -> vec3f {
   let liftRd = normalize(vec3f(rd.x, max(rd.y, 0.14), rd.z));
-  let analytic = skyBaseRaw(liftRd) * g.skyGain.x * 0.90;
+  let analytic = skyBaseRaw(liftRd) * g.skyGain.y * 0.90;
   let lutBlend = shadeExtra.atmoInfo.x;
   if (lutBlend <= 0.001) { return analytic; }
   let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skyExposures.x * 0.90;
+  let expo = shadeExtra.skyExposures.y * 0.90;
   var phys = sampleSkyView(liftRd, physSun) * expo;
   phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
   // Gently calm cobalt extremes toward coastal azure so open Bay reflections never turn electric blue (#1159).
@@ -2877,19 +2878,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   else if (isWater) {
     effRough = 0.06;
     if (shadeExtra.skyReflect.y > 0.001) {
-      let pxSpan = max(v1.x, 1.0) * g.pixel;
-      let distCalm = 1.0 - smoothstep(2600.0, 11000.0, v1.x);
-      let swellF = (1.0 - smoothstep(28.0, 120.0, pxSpan)) * distCalm;
-      let midF = (1.0 - smoothstep(8.0, 36.0, pxSpan)) * distCalm;
-      let fineF = 1.0 - smoothstep(1.4, 8.0, pxSpan);
-      let wA = noise2(vec2f(p.x * 0.023 + shadeExtra.patDeep3.x, p.z * 0.045 + shadeExtra.patDeep3.w)) - 0.5;
-      let wB = noise2(vec2f(p.x * 0.045 + shadeExtra.patDeep3.z, p.z * 0.023 + shadeExtra.patDeep3.y)) - 0.5;
-      let wC = noise2(vec2f(p.x * 0.047 + shadeExtra.patDeep0.z, p.z * 0.11 + shadeExtra.patWater0.y)) - 0.5;
-      let r0 = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5);
-      let r1 = vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5);
-      let gradXZ = vec2f(wA * 0.45 + wC * 0.40, wB * 0.50 + wC * 0.55) * vec2f(0.08 * swellF + 0.10 * midF, 0.12 * swellF + 0.14 * midF)
-        + (r0 * 0.16 + r1 * 0.09) * fineF;
-      n = normalize(n + vec3f(gradXZ.x, 0.0, gradXZ.y));
+      n = evalStyleCWater(p, n, v1.x).normal;
     } else {
       let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
         + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
