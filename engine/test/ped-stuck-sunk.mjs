@@ -379,8 +379,18 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
       } else if (f === 160) {
         tileDropCells = 0
       }
-      // Step with dt=0 right after tile refinements to verify static snapshots also snap/clamp cleanly!
-      const list = (f === 101 || f === 161) ? st.folk(viewSlope, getSimSec()) : step(dt)
+      // A dt=0 snapshot on the very frame the tile changes, before any moving step can correct heights.
+      const still = f === 100 || f === 160
+      const list = still ? st.folk(viewSlope, getSimSec()) : step(dt)
+      if (still) {
+        const grounded = (p) => {
+          const gx = Math.round(p.at[0]), gz = Math.round(p.at[2])
+          return p.at[1] >= slopeGround(gx, gz) && p.at[1] - slopeFeet(gx, gz) <= 10
+        }
+        const r1 = list.filter((p) => p.lod === 1).length, r2 = list.filter((p) => p.lod === 2).length
+        const off = list.filter((p) => !grounded(p)).length
+        check(r1 > 0 && r2 > 0 && off === 0, `still snapshot on tile change f=${f} keeps both rings grounded (r1=${r1}, r2=${r2}, off=${off})`)
+      }
       for (const p of list) {
         const gx = Math.round(p.at[0]), gz = Math.round(p.at[2])
         const g = slopeGround(gx, gz)
