@@ -481,6 +481,10 @@ export interface Living {
   mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
+  /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */
+  readonly seatEnabled: boolean
+  /** Enables or disables the behind-the-wheel driver's seat camera live (exiting the seat immediately when disabled). */
+  setSeat(enabled: boolean): void
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
@@ -893,9 +897,10 @@ export function living(o: {
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void
   /**
-   * Whether the eye may be put in the seat at all (`?seat=1`). Off by default (#255): from the seat the car's own
-   * flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside lies against the glass, and a
-   * face is made only onto air) and its side mirror floated; the view is kept for its work to go on.
+   * Whether the eye may be put in the seat at all (Experimental Settings toggle or `?seat=1`). Off by default: from
+   * the seat the car's own flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside
+   * lies against the glass, and a face is made only onto air) and its side mirror floated; the view is kept as an
+   * opt-in experimental toggle for its work to go on.
    */
   seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
@@ -2862,12 +2867,13 @@ export function living(o: {
     return { size: f.size, per: f.per, low: f.low, kept }
   }
   // The eye in the seat (V while riding): at the driver's eye, turning and leaning with the thing; the head still turns.
-  // Offered only with `o.seat` (#255, `?seat=1`), and never on an upright screen, whose tall lens put the dashboard over
-  // 60% of the picture. Where it is not offered there is no Seat key, Cam goes round the other views, V does nothing,
-  // and an eye in the seat when the screen turns upright goes back behind.
+  // Offered only when `seatEnabled` is true (Experimental Settings toggle or `?seat=1`), and never on an upright
+  // screen, whose tall lens put the dashboard over 60% of the picture. Where it is not offered there is no Seat key,
+  // Cam goes round the other views, V does nothing, and an eye in the seat when disabled or turned upright goes back behind.
+  let seatEnabled = Boolean(o.seat)
   let inside = false
   const upright = matchMedia('(orientation: portrait)')
-  const offered = () => !!o.seat && !upright.matches
+  const offered = () => seatEnabled && !upright.matches
   upright.addEventListener('change', () => {
     if (seat) seat.hidden = !offered()
     if (!offered() && inside) { view(false, undefined, true); refreshCard?.() }
@@ -3155,8 +3161,21 @@ export function living(o: {
     showButtons(scheme || null)
   }
 
+  const setSeat = (enabled: boolean) => {
+    const next = Boolean(enabled)
+    if (next === seatEnabled) return
+    seatEnabled = next
+    if (seat) seat.hidden = !offered()
+    const camBtn = buttons.querySelector<HTMLButtonElement>('.drive-util [data-act="cam"]')
+    camBtn?.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
+    if (!offered() && inside) view(false, undefined, true)
+    else if (!offered() && cam.mode === 'seat') cam.setMode(outside)
+    refreshCard?.()
+  }
+
   return {
-    things, struck, where, mount, view,
+    things, struck, where, mount, view, setSeat,
+    get seatEnabled() { return seatEnabled },
     carved: isCarved,
     corners: (thing) => {
       const all: [number, number, number][] = []

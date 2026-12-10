@@ -72,9 +72,12 @@ export interface CarPlayStatus {
 }
 
 export interface CarPlay {
+  readonly enabled: boolean
   readonly visible: boolean
   readonly docked: boolean
   readonly state: CarPlayStatus
+  /** Enables or disables CarPlay at runtime (disabled whenever behind-the-wheel camera is off). */
+  setEnabled(enabled: boolean): void
   /** When selected in the seat, show the forward dashcam. Reverse takes precedence. */
   dashcam(enabled: boolean): void
   /** Active camera requests after frame(), for the shared feed renderer. */
@@ -1286,6 +1289,8 @@ export interface CarPlayOptions {
   district?(): string
   /** Resolves the latest completed capture just before the dashboard draws. */
   cameraFeed?(id: string): CameraFeed | null
+  /** Live gate: when false, CarPlay stays completely disabled and undocks `#minimap`. */
+  enabled?(): boolean
 }
 
 type CameraPart = Pick<ReturnType<Living['look']>['parts'][number], 'pos' | 'rot' | 'low'>
@@ -1405,11 +1410,34 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
     docked = want && !!mm
   }
 
+  let manualEnabled = true
+  const isEnabled = () => manualEnabled && (opts.enabled ? opts.enabled() : true)
+  const disableAll = (mm: MapSystem | null) => {
+    active = false
+    visible = false
+    activeProfile = null
+    activePixels = null
+    vehicleName = null
+    cameraVehicle = null
+    cameraScreen = null
+    reversing = false
+    hideRole('main')
+    hideRole('cluster')
+    hubBadgeScreen.hidden = true
+    syncDock(false, mm)
+  }
+
   return {
+    get enabled() { return isEnabled() },
     get visible() { return visible },
     get docked() { return docked },
+    setEnabled(enabled) {
+      manualEnabled = Boolean(enabled)
+      if (!isEnabled()) disableAll(opts.minimap())
+    },
     dashcam(enabled) { dashcamEnabled = enabled },
     cameraViews() {
+      if (!isEnabled()) return []
       const kind = displayCamera()
       if (!cameraVehicle || !kind) return []
       const [w, h] = activePixels ?? (activeProfile === 'suv' ? SUV_PIXELS : SALOON_PIXELS)
@@ -1437,16 +1465,13 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       const riding = opts.living.riding
       const mm = opts.minimap()
 
+      if (!isEnabled()) {
+        if (active || visible || docked) disableAll(mm)
+        return
+      }
+
       if (!riding || !riding.alive || opts.living.carved(riding)) {
-        active = false
-        visible = false
-        activeProfile = null
-        activePixels = null
-        vehicleName = null
-        hideRole('main')
-        hideRole('cluster')
-        hubBadgeScreen.hidden = true
-        syncDock(false, mm)
+        disableAll(mm)
         return
       }
 
@@ -1580,17 +1605,17 @@ export async function createCarPlay(opts: CarPlayOptions): Promise<CarPlay> {
       paints++
     },
     prepareMips(encoder) {
-      if (!visible) return false
+      if (!isEnabled() || !visible) return false
       const kind = displayCamera()
       if (cameraScreen) cameraScreen.feed = kind && cameraVehicle ? opts.cameraFeed?.(carPlayCameraId(cameraVehicle.thing.id, kind)) ?? null : null
       return scr.prepareMips(encoder)
     },
     record(pass, to, view, time, day, dull = 0, faced = null, writeVel = false, temporal) {
-      if (!visible) return
+      if (!isEnabled() || !visible) return
       scr.record(pass, to, view, time, day, dull, faced, writeVel, temporal)
     },
     draw(encoder, to, view, time, day, dull = 0, faced = null, velocityView = null, temporal) {
-      if (!visible) return
+      if (!isEnabled() || !visible) return
       const kind = displayCamera()
       if (cameraScreen) cameraScreen.feed = kind && cameraVehicle ? opts.cameraFeed?.(carPlayCameraId(cameraVehicle.thing.id, kind)) ?? null : null
       scr.draw(encoder, to, view, time, day, dull, faced, velocityView, temporal)

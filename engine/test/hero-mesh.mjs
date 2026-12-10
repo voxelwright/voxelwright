@@ -40,7 +40,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
+import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
 import { CRASH_IMPACT_FLOATS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, ENGINE_FIRE, VehicleDeformation } from '../page/crash-field.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
 import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
@@ -1402,7 +1402,12 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 416 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize and coarse occupancy transform (zero legacy Deform structs)')
+  assert.equal(HERO_INSTANCE_BYTES, 448 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform and windscreen frit bounds (zero legacy Deform structs)')
+  // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
+  assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
+  assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)
+  assert.doesNotMatch(src, /forwardN > \.3/)
+  assert.doesNotMatch(src, /\.874\*size\.y|\.614\*size\.y/)
   // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
   assert.match(src, /if \(crashActive\(\)\) \{ bent = crashMove\(p, n, tags\); \}/)
   assert.match(src, /prev = view\.prevVP \* \(obj\.prevWorldMat \* vec4f\(bent\.pos, 1\)\);/)
@@ -2574,7 +2579,138 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
       'HERO_SHADOW_WGSL defines crashMove exactly once via shared HERO_CRASH_MOVE_WGSL')
     assert.equal(HERO_SHADOW_WGSL.includes('shadowCrashPos'), false,
       'HERO_SHADOW_WGSL keeps zero duplicate shadowCrashPos copy')
+    assert.ok(HERO_SHADER.includes(`let coarse = (mode & ${1 << 18}u) != 0u;`),
+      'liverySecondary checks COARSE_SKIN rather than OPAQUE_GLASS so full-skin opaqueGlass cars keep per-part livery')
   } finally {
     Object.assign(globalThis, prevG)
   }
+})
+
+test('heroWindscreenFrit measures each car\'s own raked windscreen without clipping high windscreens or side glass (#1137)', () => {
+  const smoothstep = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
+  // Build a Marconi-Polygon-like high shallow-raked windscreen (y 48..70 out of 76 = 0.63..0.92, forwardN ~0.30),
+  // plus side windows (|nz| ~0.97) and a rear window (nx ~-0.35), packed through packHeroMesh.
+  const size = [228, 76, 96]
+  const verts = [], tags = [], idx = []
+  const addQuad = (pts, n) => {
+    const base = verts.length / 8
+    for (let i = 0; i < 4; i++) {
+      verts.push(pts[i][0], pts[i][1], pts[i][2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+      tags.push(1, 0, 0, 11) // layer GLASS, part GLASS_FIXED
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  }
+  const [nySteps, nzSteps] = [10, 12]
+  const y0 = 48.5, y1 = 70.1, xFoot = 196.5, xHead = 130.5, hwFoot = 33.8, hwHead = 29.7
+  for (let iy = 0; iy < nySteps; iy++) {
+    for (let iz = 0; iz < nzSteps; iz++) {
+      const pt = (u, v) => {
+        const y = y0 + (y1 - y0) * v
+        const x = xFoot + (xHead - xFoot) * v
+        const hw = hwFoot + (hwHead - hwFoot) * v
+        return [x, y, 48 + (u * 2 - 1) * hw]
+      }
+      // Subtle normal ripple across the old 0.30 cliff (0.27..0.33), exactly as on the Polygon's upper windscreen.
+      const nx = 0.27 + 0.06 * ((iy + iz) % 2)
+      const ny = Math.sqrt(1 - nx * nx)
+      addQuad([pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+        pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)], [nx, ny, 0])
+    }
+  }
+  // Side glass + rear glass that must never receive windscreen frit.
+  addQuad([[130, 50, 14], [190, 50, 14], [190, 66, 18], [130, 66, 18]], [0.02, 0.24, -0.97])
+  addQuad([[130, 50, 82], [190, 50, 82], [190, 66, 78], [130, 66, 78]], [0.02, 0.24, 0.97])
+  addQuad([[20, 44, 24], [20, 44, 72], [42, 58, 68], [42, 58, 28]], [-0.35, 0.94, 0])
+  const packed = packHeroMesh({
+    vertices: new Float32Array(verts), tags: new Uint8Array(tags),
+    ranges: new Uint32Array([0, idx.length, 1, 0]), indices: new Uint16Array(idx),
+    atlas: new Uint8Array(128 * 128 * 4),
+  })
+  const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
+  const vCount = dv.getUint32(8, true), rCount = dv.getUint32(16, true)
+  const vOff = 32 + rCount * 16
+  const mesh = { vertices: new Uint8Array(packed.buffer, packed.byteOffset + vOff, vCount * 20) }
+
+  const frit = heroWindscreenFrit(mesh, size, false, false)
+  assert.ok(frit, 'measures windscreen frit bounds for a real windscreen')
+  assert.ok(Math.abs(frit.yFoot - y0) < 1.0, `yFoot ${frit.yFoot} matches ${y0}`)
+  assert.ok(Math.abs(frit.yHeader - y1) < 1.0, `yHeader ${frit.yHeader} matches ${y1}`)
+  assert.ok(Math.abs(frit.halfWFoot - hwFoot) < 1.5, `halfWFoot ${frit.halfWFoot} matches ${hwFoot}`)
+  assert.ok(Math.abs(frit.halfWHeader - hwHead) < 1.5, `halfWHeader ${frit.halfWHeader} matches ${hwHead}`)
+  assert.ok(frit.rake > 2.8 && frit.rake < 3.6, `rake ${frit.rake} reflects shallow Polygon angle`)
+
+  // Mirror the WGSL shader frit evaluation: upper windscreen interior above 0.874*size.y (y=67.5) stays clear (0 frit)
+  // regardless of forwardN crossing 0.30, while the actual header edge (y=69.9) gets frit, and side/rear glass stay 0.
+  const evalFrit = (x, y, z, nx, nz) => {
+    const wsMask = smoothstep(0.04, 0.14, nx) * smoothstep(0.55, 0.35, Math.abs(nz))
+      * smoothstep(frit.alongMin - 2, frit.alongMin + 1, x)
+    if (wsMask <= 0) return 0
+    const lat = Math.abs(z - size[2] * 0.5)
+    const tY = Math.max(0, Math.min(1, (y - frit.yFoot) / Math.max(frit.yHeader - frit.yFoot, 1)))
+    const hw = frit.halfWFoot + (frit.halfWHeader - frit.halfWFoot) * tY
+    const edge = Math.min(Math.min((y - frit.yFoot) * frit.rake / 4.0, (frit.yHeader - y) * frit.rake / 3.2), (hw - lat) / 2.4)
+    return (1 - smoothstep(1.0, 1.6, edge)) * wsMask
+  }
+  // Upper interior (y = 67.5 > 0.874 * 76 = 66.4!) with forwardN = 0.33 (above old 0.3 cliff): must stay clear!
+  assert.equal(evalFrit(140, 67.5, 48, 0.33, 0), 0, 'upper windscreen interior above 0.874*H stays clear')
+  assert.equal(evalFrit(140, 67.5, 34, 0.33, 0), 0, 'upper windscreen off-center interior stays clear')
+  // Actual header perimeter (y = 69.9) gets ceramic frit.
+  assert.ok(evalFrit(132, 69.9, 48, 0.30, 0) > 0.8, 'actual windscreen header edge receives frit')
+  // Side glass & rear glass stay 0.
+  assert.equal(evalFrit(160, 58, 16, 0.02, -0.97), 0, 'side glass receives zero windscreen frit')
+  assert.equal(evalFrit(30, 52, 48, -0.35, 0), 0, 'rear glass receives zero windscreen frit')
+
+  // Reversed (-X, frontNegative=true) and Z-facing (+Z, frontZ=true) cars measure the same windscreen bounds,
+  // and gently bowed upper corners stay inside alongMin without pulling in side windows.
+  const buildOriented = (transformPos, transformNorm, bow = 0) => {
+    const ov = [], ot = [], oi = []
+    for (let iy = 0; iy < nySteps; iy++) {
+      for (let iz = 0; iz < nzSteps; iz++) {
+        const pt = (u, v) => {
+          const y = y0 + (y1 - y0) * v
+          const latFrac = Math.abs(u * 2 - 1)
+          const x = xFoot + (xHead - xFoot) * v - bow * v * latFrac * latFrac
+          const hw = hwFoot + (hwHead - hwFoot) * v
+          return transformPos([x, y, 48 + (u * 2 - 1) * hw])
+        }
+        const n = transformNorm([0.30, Math.sqrt(1 - 0.09), 0])
+        const base = ov.length / 8
+        for (const [i, p] of [pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+          pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)].entries()) {
+          ov.push(p[0], p[1], p[2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+          ot.push(1, 0, 0, 11)
+        }
+        oi.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      }
+    }
+    const p = packHeroMesh({
+      vertices: new Float32Array(ov), tags: new Uint8Array(ot),
+      ranges: new Uint32Array([0, oi.length, 1, 0]), indices: new Uint16Array(oi),
+      atlas: new Uint8Array(128 * 128 * 4),
+    })
+    const pdv = new DataView(p.buffer, p.byteOffset, p.byteLength)
+    return { vertices: new Uint8Array(p.buffer, p.byteOffset + 32 + 16, pdv.getUint32(8, true) * 20) }
+  }
+  const negMesh = buildOriented(([x, y, z]) => [size[0] - x, y, z], ([nx, ny, nz]) => [-nx, ny, nz], 3)
+  const negFrit = heroWindscreenFrit(negMesh, size, false, true)
+  assert.ok(negFrit, 'measures frontNegative (-X) windscreen')
+  assert.ok(Math.abs(negFrit.yFoot - y0) < 1.0 && Math.abs(negFrit.yHeader - y1) < 1.0, 'frontNegative y bounds match')
+  assert.ok(negFrit.alongMin <= xHead - 2.0, `bowed upper corners included in alongMin (${negFrit.alongMin} <= ${xHead - 2})`)
+
+  const zSize = [size[2], size[1], size[0]]
+  const zMesh = buildOriented(([x, y, z]) => [z, y, x], ([nx, ny, nz]) => [nz, ny, nx])
+  const zFrit = heroWindscreenFrit(zMesh, zSize, true, false)
+  assert.ok(zFrit, 'measures frontZ (+Z) windscreen')
+  assert.ok(Math.abs(zFrit.yFoot - y0) < 1.0 && Math.abs(zFrit.yHeader - y1) < 1.0, 'frontZ y bounds match')
+  assert.ok(Math.abs(zFrit.halfWFoot - hwFoot) < 1.5 && Math.abs(zFrit.halfWHeader - hwHead) < 1.5, 'frontZ width bounds match')
+
+  // Tiny 2-triangle test pane returns null (no spurious frit on unit test quads).
+  const tinyVerts = Float32Array.of(0, 0, 0, 0.4, 0.9, 0, 0, 0, 10, 0, 0, 0.4, 0.9, 0, 1, 0, 10, 10, 10, 0.4, 0.9, 0, 1, 1)
+  const tinyPacked = packHeroMesh({
+    vertices: tinyVerts, tags: Uint8Array.of(1, 0, 0, 11, 1, 0, 0, 11, 1, 0, 0, 11),
+    ranges: Uint32Array.of(0, 3, 1, 0), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4),
+  })
+  const tdv = new DataView(tinyPacked.buffer, tinyPacked.byteOffset, tinyPacked.byteLength)
+  const tinyMesh = { vertices: new Uint8Array(tinyPacked.buffer, tinyPacked.byteOffset + 32 + 16, tdv.getUint32(8, true) * 20) }
+  assert.equal(heroWindscreenFrit(tinyMesh, size, false, false), null, 'tiny synthetic glass quad skips windscreen frit')
 })

@@ -717,7 +717,7 @@
     "engine/page/play-clock.ts": "file",
     "engine/page/person.ts": "lines:playClock\\.",
     "engine/page/main/frame-loop.ts": "lines:^const MENU_MODES =|^const isMenuPaused =|playClock\\.hold\\(",
-    "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove)",
+    "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove|heroWindscreenFrit)|HERO_LAYER_ID\\.GLASS|forwardN <= 0\\.12|return \\{ yFoot, yHeader|^export const HERO_INSTANCE_BYTES =|let wsMask =",
     "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function (selectWheelLod|buildWheelMeshIndexed|wheelCrashBend)|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\("
   },
   "guide/engine-plugins.md": {
@@ -881,7 +881,7 @@
     "engine/mind/voice.mjs": "lines:^export function voices?\\(",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/page/living.ts": "types:Controls",
-    "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =",
+    "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =|const hasCockpit =|const openCabin =|& DOOR_BITS\\) !== DOOR_BITS|opaqueGlass: coarse",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
     "engine/page/moves.ts": "lines:^export const CHANNELS",
     "engine/page/vehicle-pedestrian.ts": "lines:^export const ROLL_YIELD_|^export function (rollingCarOf|evaluateRollingCarYield)|Math\\.abs\\(go\\) >|action: '(step|wait)'",

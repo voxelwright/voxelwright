@@ -9,12 +9,21 @@ export interface CarPlayFeature extends Feature<'carplay', CarPlayOptions> {
 }
 
 let unit: CarPlay | null = null
+let initToken = 0
 
 export const carplayFeature: CarPlayFeature = {
   id: 'carplay',
   get unit() { return unit },
   init(opts: CarPlayOptions) {
-    void import('../carplay.ts').then(({ createCarPlay }) => createCarPlay(opts)).then((cp) => { unit = cp }, (e: unknown) => { console.warn('carplay init failed:', e) })
+    const token = ++initToken
+    void import('../carplay.ts').then(({ createCarPlay }) => createCarPlay(opts)).then((cp) => {
+      if (token !== initToken) { cp.destroy(); return }
+      unit = cp
+    }, (e: unknown) => { console.warn('carplay init failed:', e) })
   },
-  destroy() { unit = null },
+  destroy() {
+    initToken++
+    unit?.destroy()
+    unit = null
+  },
 }

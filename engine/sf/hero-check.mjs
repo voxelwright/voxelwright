@@ -274,9 +274,11 @@ const DEFORM_MIN_AREA2 = 1e-9
  * `sourceLinear` the source face's own blend error, both for reading only.
  */
 export function heroDeformError(source, reduced, state) {
-  const dents = impactBalls(state).filter((d) => d.radius > 0.0001)
-  const grown = (p, d) => { const v = difference(p,d.center); return dot(v,v) <= (d.radius+DEFORM_NEAR)**2 }
-  const near = (p) => dents.some((d) => grown(p,d))
+  const b = gridEntryOf(state)?.bounds
+  if (!b) return { status: 'unsampled', samples: 0, faces: 0, degenerate: 0 }
+  const x0 = b[0] - DEFORM_NEAR, y0 = b[1] - DEFORM_NEAR, z0 = b[2] - DEFORM_NEAR
+  const x1 = b[3] + DEFORM_NEAR, y1 = b[4] + DEFORM_NEAR, z1 = b[5] + DEFORM_NEAR
+  const near = (p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 && p[2] >= z0 && p[2] <= z1
   const samples = [], query = []
   let faces = 0, degenerate = 0, sourceLinear = 0
   const lattice = new Map()
@@ -291,23 +293,26 @@ export function heroDeformError(source, reduced, state) {
   for (let f=0; f<source.labels.length; f++) {
     const at = f*3
     const points = Array.from(source.indices.subarray(at,at+3), (id) => pointAt(source.positions,id))
+    // Triangle AABB vs grown field-support AABB (exact non-zero displacement + fold support from crash_field.rs).
+    if (Math.max(points[0][0], points[1][0], points[2][0]) < x0 || Math.min(points[0][0], points[1][0], points[2][0]) > x1
+      || Math.max(points[0][1], points[1][1], points[2][1]) < y0 || Math.min(points[0][1], points[1][1], points[2][1]) > y1
+      || Math.max(points[0][2], points[1][2], points[2][2]) < z0 || Math.min(points[0][2], points[1][2], points[2][2]) > z1) continue
+    if (!(Math.hypot(...cross(difference(points[1],points[0]),difference(points[2],points[0]))) > DEFORM_MIN_AREA2)) { degenerate++; continue }
     const lengths = points.map((a,i) => Math.hypot(...difference(a,points[(i+1)%3])))
     const reach = Math.max(...lengths)
-    // Cheap reject: every point of the face is within its longest edge of its first corner.
-    if (!dents.some((d) => Math.hypot(...difference(points[0],d.center)) <= d.radius+DEFORM_NEAR+reach)) continue
-    if (!(Math.hypot(...cross(difference(points[1],points[0]),difference(points[2],points[0]))) > DEFORM_MIN_AREA2)) { degenerate++; continue }
-    if (!dents.some((d) => grown(closestOnTriangle(d.center,...points),d))) continue
-    faces++
     const corners = points.map((v) => warp(v,state))
     const n = Math.min(DEFORM_MAX_STEPS, 2*Math.max(1, Math.ceil(reach/(2*DEFORM_SPACING))))
+    let faceHit = false
     for (const [k, weights] of weightsOf(n).entries()) {
       const p = blend(points, weights)
       if (!near(p)) continue
+      faceHit = true
       const moved = warp(p,state)
       sourceLinear = Math.max(sourceLinear, Math.hypot(...difference(blend(corners,weights), moved)))
       samples.push({ p, moved, centroid: k === 0 })
       query.push(...p,0,0,0,source.labels[f])
     }
+    if (faceHit) faces++
   }
   if (!samples.length) return { status: 'unsampled', samples: 0, faces, degenerate }
   const lookup = heroSurface(reduced.positions, reduced.indices, reduced.labels)

@@ -246,7 +246,7 @@ The place's music is off unless the page has `?music=1` (the car radio below is 
 
 Three things change while you drive.
 
-**The cabin.** In the driver's seat (V in landscape, unless the page is opened with `?seat=0`; see [cameras](/gameplay#cameras)), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
+**The cabin.** In the driver's seat (V in landscape when **Behind-the-wheel camera** is enabled in **Settings → Controls → Experimental** or via `?seat=1`; see [cameras](/gameplay#cameras)), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
 
 **The radio.** `radio.ts` works everywhere — on the main landing page, on foot, and while driving — and plays built-in and custom FM stations in turn on N (`STATIONS`): Radio Off, Bay Drive FM (synthwave, 116 BPM, Dorian), Twin Peaks Chill (Rhodes lo-fi, 86 BPM, Lydian, swung) and Fillmore Funk (funk bass and brass stabs, 108 BPM, Mixolydian). Each is a mood in `RADIO_MOODS`, composed by the same rules and search as the place's music. They are kept out of `MOODS`, which realm rules and the benchmark read, and `resolve()` finds both. The radio has a conductor of its own that plays pieces with no rest between them. A change of station plays a dial click and, on a station, a burst of static, then cuts to the new mood (`cut()` in `conductor.ts`). While a station plays, the place's music is paused.
 
@@ -518,7 +518,7 @@ The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.age
 
 ## Vehicle acoustics
 
-Vehicle acoustics are enabled by default. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+Vehicle acoustics are enabled by default. In landscape (with **Behind-the-wheel camera** enabled in Settings or `?seat=1`), press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
 
 Five rays read the edited 10 cm world around the driven vehicle when it moves (`> 4` cells or `> 0.12` rad, spaced at least `0.06 s`, or every `0.25 s` stationary, and immediately on entering or leaving a car; cabin `seal` still updates every frame). The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
 
