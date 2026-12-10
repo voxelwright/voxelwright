@@ -2509,11 +2509,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
             let nearRefl = 1.0 - smoothstep(3200.0, 12500.0, hit.t);
-            add = mix(add, seen * waveMod * 0.78, occluded * 0.68 * nearRefl * waterDay);
-            // Gentle horizon paling (applied after aerial perspective below): ramps across under-bridge distance & grazing angles (C-02/DR-03).
-            let farDistW = smoothstep(2200.0, 10500.0, hit.t);
-            let horizonGrazW = smoothstep(0.055, 0.010, max(-rd.y, 0.0)) * smoothstep(1400.0, 3200.0, hit.t);
-            waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.85) * waterDay * dot(keep, vec3f(0.3333)));
+            add = mix(add, seen * waveMod * 0.86, occluded * 0.36 * nearRefl * waterDay);
+            // Gentle horizon paling (applied after aerial perspective below): ramps softly across under-bridge distance (C-02/DR-03).
+            let farDistW = smoothstep(2400.0, 11000.0, hit.t);
+            let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
+            waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
@@ -2536,8 +2536,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + shadeExtra.patGlint.xy) * noise2(p.zx * 0.21 + shadeExtra.patGlint.zw);
           add += mix(vec3f(0.8, 0.86, 1.0) * 0.25 * shadeExtra.gtaoInfo.w, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
           if (waterDay > 0.001) {
-            // Style C (#1159): elongated horizontal ripple-crest highlights along the sunward corridor,
-            // with calm turquoise gaps between crests (no scattered pinprick dots, matching C-02 & DR-03).
+            // Style C (#1159): separated crisp sun-glint highlights on fine sunlit wave crests (matching C-02 & DR-03).
             let clearDay = waterDay * (1.0 - shadeExtra.skyOvercast.x * 0.85);
             let distFadeW = 1.0 - smoothstep(2600.0, 7200.0, hit.t);
             let Hw = normalize(g.sun - rd);
@@ -2631,8 +2630,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (waterPaleW > 0.0) {
         let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
-        let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.06 + vec3f(0.008, 0.014, 0.020);
-        col = mix(col, mistTarget, waterPaleW * 0.42);
+        let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.05 + vec3f(0.006, 0.012, 0.018);
+        col = mix(col, mistTarget, waterPaleW * 0.38);
       }
     }
   }
