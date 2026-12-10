@@ -358,7 +358,8 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
     _where: { at: [cx + 10, slopeGround(cx + 10, cz) + 9, cz], front: [1, 0, 0], size: [42, 16, 20] },
   }]
 
-  await runStreet(slopeLand, { cx: cx - 120, cz, walks, livingThings }, async ({ st, step, getSimSec }) => {
+  await runStreet(slopeLand, { cx: cx - 120, cz, walks, livingThings }, async ({ st, view, step, getSimSec }) => {
+    const homeEye = view.eye
     const viewSlope = { eye: [cx - 120, slopeFeet(cx - 120, cz) + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     const prevMap = new Map(), overlapMap = new Map()
     const sunkFindings = []
@@ -367,17 +368,19 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
     let ring1Samples = 0
     let ring2Samples = 0
     let ring1Walked = 0
-    let postDropMoved = 0
-    const preDropPos = new Map()
+    let dropWindowMoved = 0
+    const dropWindowPos = new Map()
     const dt = 0.05
 
     for (let f = 0; f < 240; f++) {
       // Simulate finer L0 tile streaming in with -12 cell drop (f=100) and +12 cell rise (f=160).
       if (f === 100) {
-        for (const p of st.people) preDropPos.set(p.seed, [p.at[0], p.at[2]])
         tileDropCells = -12
+        // The near residents are all stood still here, so the camera goes up the street to where people are walking.
+        view.eye = [cx + 340, slopeFeet(cx + 340, cz) + 16, cz]
       } else if (f === 160) {
         tileDropCells = 0
+        view.eye = homeEye
       }
       // A dt=0 snapshot on the very frame the tile changes, before any moving step can correct heights.
       const still = f === 100 || f === 160
@@ -405,9 +408,11 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
         } else if (p.lod === 2) {
           ring2Samples++
         }
-        if (f > 110 && preDropPos.has(p.seed)) {
-          const [px0, pz0] = preDropPos.get(p.seed)
-          if (Math.hypot(p.at[0] - px0, p.at[2] - pz0) > 4) postDropMoved++
+        // Ring-1 walkers only, and only while the tile is still down, so a freeze there cannot be hidden.
+        if (p.lod === 1 && f > 110 && f < 160) {
+          const from = dropWindowPos.get(p.seed)
+          if (!from) dropWindowPos.set(p.seed, [p.at[0], p.at[2]])
+          else if (Math.hypot(p.at[0] - from[0], p.at[2] - from[1]) > 4) dropWindowMoved++
         }
       }
       if (f % 10 === 0) {
@@ -421,7 +426,7 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
     }
 
     check(ring1Samples > 0 && ring2Samples > 0 && ring1Walked > 0, `observed active Ring-1 & Ring-2 sloped walkers (r1=${ring1Samples}, r2=${ring2Samples}, walking=${ring1Walked})`)
-    check(postDropMoved > 0, `walkers continued moving across sloped street after -12 cell tile-stream drop without mid-air freeze (moved=${postDropMoved})`)
+    check(dropWindowMoved > 0, `Ring-1 walkers kept moving across the sloped street while the -12 cell tile-stream drop held (moved=${dropWindowMoved})`)
     check(
       sunkFindings.length === 0 && minDelta >= 0 && maxFloatAboveFeet <= 10,
       `sloped street & curb walkers never sink below ground or float mid-air (sunk=${sunkFindings.length}, minDelta=${minDelta.toFixed(2)} >= 0, maxFloatOverFeet=${maxFloatAboveFeet.toFixed(2)} <= 10)`,
