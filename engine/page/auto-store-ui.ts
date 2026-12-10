@@ -5,7 +5,7 @@
 import { BUY_NOTE, STORE_CARS, dollars, type StoreView } from './auto-stores.ts'
 import { paintPicker, paintPickerHtml, type Respray } from './paint.ts'
 
-const STYLE = /* css */ `
+export const AUTO_STORE_STYLE = /* css */ `
 #auto-store { position: fixed; inset: 0 max(14px, env(safe-area-inset-right)) 0 auto; margin: auto 0 auto auto; padding: 0; border: 0; background: transparent; color: inherit;
   inline-size: min(340px, calc(100vw - 28px)); max-block-size: calc(100dvh - 28px); overflow: visible; }
 #auto-store::backdrop { background: transparent; }
@@ -50,9 +50,11 @@ const STYLE = /* css */ `
 #auto-store .said { font-weight: 600; }
 #auto-store .keys { display: flex; gap: 8px; align-items: stretch; }
 #auto-store .keys button { min-block-size: 44px; justify-content: center; inline-size: 100%; }
+#auto-store .keys .vx-button { font-weight: 700; }
+#auto-store .keys .vx-button[aria-disabled="true"] { --_on: var(--vx-ink, #1b1d2a); color: var(--vx-ink, #1b1d2a); }
+#auto-store .keys .vx-button[aria-disabled="true"] .vx-label { opacity: 0.85; }
 #auto-store .buy-wrap { position: relative; display: flex; flex: 1; }
 #auto-store .drive-wrap { display: flex; flex: 1; }
-#auto-store [aria-disabled="true"] { opacity: 0.6; }
 #auto-store .buy-note { position: absolute; inset-inline-start: 0; inset-block-end: calc(100% + 8px); inline-size: 250px; box-sizing: border-box; padding: 8px 10px; border-radius: 5px; z-index: 1;
   background: #0b1014; color: #eef4f7; border: 1px solid rgb(196 222 236 / 0.4); font-size: 12px; opacity: 0; visibility: hidden; pointer-events: none; }
 #auto-store .buy-wrap:is(:hover, :focus-within) .buy-note { opacity: 1; visibility: visible; }
@@ -70,7 +72,7 @@ const STYLE = /* css */ `
   #auto-store .card { max-block-size: 58dvh; }
   #auto-store .cars { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-html.auto-store-open :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"]) { opacity: 0 !important; pointer-events: none !important; }
+html.auto-store-open :is(#cues, #aim, #ask, #tools, #boom, [data-panel="drive-hud"], [data-panel="stunts"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"], [data-panel="summon"], [data-panel="wand-take"], [data-panel="wand"], [data-panel="awp-scope"], [data-panel="optic-scope"], [data-panel="hitmarker"]) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 `
 
 /** The card's markup. Only what a shopper picks: no cameras, scenes, lights, optics or build line (the podium's workshop). */
@@ -84,8 +86,8 @@ export function autoStoreHtml(): string {
     <div class="paint-box">${paintPickerHtml({ name: 'auto-store', swatches: true })}</div>
     <p class="said" role="status"></p>
     <div class="keys">
-      <span class="buy-wrap"><button class="vx-button buy" type="button" aria-describedby="auto-store-note">Buy</button><span class="buy-note" id="auto-store-note" role="tooltip">${BUY_NOTE}</span></span>
-      <span class="drive-wrap"><button class="vx-button drive" type="button" data-vx-kind="main">Test Drive</button></span>
+      <span class="buy-wrap"><button class="vx-button buy" type="button" aria-describedby="auto-store-note"><span class="vx-label">Buy</span></button><span class="buy-note" id="auto-store-note" role="tooltip">${BUY_NOTE}</span></span>
+      <span class="drive-wrap"><button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button></span>
     </div>
     <div class="foot">
       <button class="vx-button turn-left" type="button" aria-label="Turn the view left">⟲</button>
@@ -115,7 +117,7 @@ const TURN_KEY = 0.35, TURN_DRAG = 0.006
 
 export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): AutoStoreUi {
   const style = doc.createElement('style')
-  style.textContent = STYLE
+  style.textContent = AUTO_STORE_STYLE
   doc.head.append(style)
   const dialog = doc.createElement('dialog')
   dialog.id = 'auto-store'
@@ -125,6 +127,13 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
   const $ = <T extends Element>(sel: string) => dialog.querySelector(sel) as T
   const name = $<HTMLElement>('.name'), where = $<HTMLElement>('.where'), money = $<HTMLElement>('.balance b'), said = $<HTMLElement>('.said')
   const buy = $<HTMLButtonElement>('.buy'), drive = $<HTMLButtonElement>('.drive')
+  const setButtonLabel = (btn: HTMLButtonElement, text: string): boolean => {
+    // Update the kit's `.vx-label` span directly so `<canvas class="vx-canvas">` is never wiped by `.textContent`.
+    const label = btn.querySelector<HTMLElement>(':scope > .vx-label') ?? btn
+    if (label.textContent === text) return false
+    label.textContent = text
+    return true
+  }
   const models = [...dialog.querySelectorAll<HTMLInputElement>('input[name="auto-store-model"]')]
   const picker = paintPicker($<HTMLElement>('.paint-box'), 'auto-store', () => n.paint(picker.colour || picker.finish !== null ? { colour: picker.colour, finish: picker.finish } : null))
   // A radio already picked fires `click` and no `change`: that is how a car that failed to come out is asked for again.
@@ -147,8 +156,21 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
   dialog.addEventListener('pointerdown', (e) => { if (e.target === dialog) { dragging = e.clientX; dialog.setPointerCapture?.(e.pointerId) } })
   dialog.addEventListener('pointermove', (e) => { if (dragging !== null) { n.turn((e.clientX - dragging) * TURN_DRAG); dragging = e.clientX } })
   for (const type of ['pointerup', 'pointercancel'] as const) dialog.addEventListener(type, () => { dragging = null })
-  let kit: { adopt(root?: Element): void } | null = null
-  void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => { kit = k; k.adopt(dialog) }).catch(() => {})
+  let kit: { adopt(root?: Element): void; refresh?(el: Element): void } | null = null
+  const adoptDialog = () => {
+    if (!kit || !dialog.open) return
+    kit.adopt(dialog)
+    const refresh = () => {
+      if (!kit || !dialog.open) return
+      kit.adopt(dialog)
+      for (const el of dialog.querySelectorAll('.vx-button, .vx-toggle-group')) kit.refresh?.(el)
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(refresh)
+    else refresh()
+  }
+  void import(new URL('../kit/src/index.js', import.meta.url).href)
+    .then((k: { adopt(root?: Element): void; refresh?(el: Element): void }) => { kit = k; if (dialog.open) adoptDialog() })
+    .catch(() => {})
 
   return {
     show(v) {
@@ -165,9 +187,9 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
       failed = v.failed
       for (const m of models) m.checked = m.value === v.model
       picker.set(v.paint)
-      buy.textContent = v.owned ? 'Owned' : `Buy · ${dollars(v.price)}`
+      const buyChanged = setButtonLabel(buy, v.owned ? 'Owned' : `Buy · ${dollars(v.price)}`)
       buy.setAttribute('aria-disabled', String(v.owned || v.balance < v.price))
-      drive.textContent = v.failed ? 'No car yet' : v.loading ? 'Bringing it out…' : 'Test Drive'
+      const driveChanged = setButtonLabel(drive, v.failed ? 'No car yet' : v.loading ? 'Bringing it out…' : 'Test Drive')
       drive.setAttribute('aria-disabled', String(v.loading || v.failed))
       said.textContent = v.failed ? 'That car couldn’t be brought out. Pick it again, or try another.' : v.said
       if (!expected) {
@@ -175,8 +197,11 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
         doc.documentElement.classList.add('auto-store-open')
         if (doc.pointerLockElement) { try { doc.exitPointerLock?.() } catch { /* the browser keeps it */ } }
         if (!dialog.open) dialog.showModal()
-        kit?.adopt(dialog)
+        adoptDialog()
         models.find((m) => m.checked)?.focus()
+      } else if (kit && dialog.open) {
+        if (buyChanged) kit.refresh?.(buy)
+        if (driveChanged) kit.refresh?.(drive)
       }
     },
     destroy() {

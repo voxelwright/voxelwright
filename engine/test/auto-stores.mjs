@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AUTO_STORES, BUY_NOTE, DWELL_S, STORE_CARS, SWING_MOST, ZONE, autoStore, buyCar, onForecourt, ownedCars, storeAt, storeEye, storeKind, storeRemade } from '../page/auto-stores.ts'
-import { autoStoreHtml } from '../page/auto-store-ui.ts'
+import { AUTO_STORE_STYLE, autoStoreHtml, autoStoreUi } from '../page/auto-store-ui.ts'
 import { autoStoresFeature, rigYaw } from '../page/features/auto-stores.ts'
 import { GARAGES, isMechanic } from '../page/garages.ts'
 import { headingOf } from '../page/homecoming.ts'
@@ -337,8 +337,128 @@ await check('the eye stays on the street side of the car however far it is turne
 
 await check('the card has Buy, Test Drive and the paint picker, and none of the podium\'s developer controls', () => {
   const html = autoStoreHtml()
-  for (const want of ['>Buy</button>', '>Test Drive</button>', 'paint-swatches', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
+  for (const want of ['<button class="vx-button buy"', '<span class="vx-label">Buy</span></button>', '<button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button>', 'paint-swatches', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
   assert.doesNotMatch(html, /type="range"|data-tab|<select|podium|optics|wireframe|exposure|branch|commit/i)
+})
+await check('showroom CSS hides world HUD overlays (#cues, #aim, #ask) and gives primary .vx-button keys crisp contrast', () => {
+  const hideRule = AUTO_STORE_STYLE.match(/html\.auto-store-open\s+:is\(([^)]+)\)\s*\{([^}]+)\}/)
+  assert.ok(hideRule, 'missing html.auto-store-open HUD suppression rule')
+  const [, selectors, body] = hideRule
+  for (const sel of ['#cues', '#aim', '#ask', '#realm', '#minimap', '#where', '[data-panel="drive-hud"]', '[data-panel="summon"]']) {
+    assert.ok(selectors.includes(sel), `showroom HUD suppression is missing ${sel}`)
+  }
+  assert.match(body, /opacity:\s*0\s*!important/)
+  assert.match(body, /visibility:\s*hidden\s*!important/)
+  assert.match(body, /pointer-events:\s*none\s*!important/)
+  assert.match(AUTO_STORE_STYLE, /#auto-store\s+\.keys\s+\.vx-button\[aria-disabled="true"\]\s*\{[^}]*--_on:\s*var\(--vx-ink/)
+  assert.doesNotMatch(AUTO_STORE_STYLE, /#auto-store\s+\[aria-disabled="true"\]\s*\{\s*opacity:\s*0\.6/)
+})
+await check('showroom UI toggles auto-store-open cleanly and preserves .vx-canvas inside Buy and Test Drive on label updates', () => {
+  const makeEl = (tag) => {
+    const attrs = new Map()
+    const classes = new Set()
+    const children = []
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      textContent: '',
+      innerHTML: '',
+      checked: false,
+      value: '',
+      open: false,
+      hidden: false,
+      children,
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      toggleAttribute: (k, force) => { if (force === false) attrs.delete(k); else attrs.set(k, '') },
+      addEventListener() {},
+      append: (...nodes) => children.push(...nodes),
+      remove() {},
+      focus() {},
+      showModal() { el.open = true },
+      close() { el.open = false },
+      querySelector(sel) { return el._query?.(sel) ?? null },
+      querySelectorAll(sel) { return el._queryAll?.(sel) ?? [] },
+    }
+    return el
+  }
+  const makeButton = (cls, labelText) => {
+    const btn = makeEl('button')
+    btn.classList.add('vx-button', cls)
+    const canvas = makeEl('canvas')
+    canvas.classList.add('vx-canvas')
+    const label = makeEl('span')
+    label.classList.add('vx-label')
+    label.textContent = labelText
+    btn.append(canvas, label)
+    // Simulate real DOM behavior: writing btn.textContent wipes all children including .vx-canvas.
+    let rawText = labelText
+    Object.defineProperty(btn, 'textContent', {
+      get: () => rawText,
+      set(v) { rawText = String(v); btn.children.length = 0 },
+    })
+    btn._query = (sel) => (sel === ':scope > .vx-label' ? btn.children.find((c) => c.classList.contains('vx-label')) ?? null : null)
+    return { btn, canvas, label }
+  }
+  const nameEl = makeEl('h2'), whereEl = makeEl('p'), moneyEl = makeEl('b'), saidEl = makeEl('p')
+  const buy = makeButton('buy', 'Buy'), drive = makeButton('drive', 'Test Drive')
+  const leave = makeButton('leave', 'Leave'), turnL = makeButton('turn-left', '⟲'), turnR = makeButton('turn-right', '⟳')
+  const paintBox = makeEl('div'), well = makeEl('input'), paintName = makeEl('span'), paintReset = makeButton('paint-reset', 'Factory colour')
+  paintBox._query = (sel) => ({ 'input.paint': well, '.paint-name': paintName, '.paint-reset': paintReset.btn }[sel] ?? null)
+  paintBox._queryAll = () => []
+  const modelRadio = makeEl('input')
+  modelRadio.value = 'saloon'
+  let dialogRef = null
+  const docEl = makeEl('html')
+  const fakeDoc = {
+    documentElement: docEl,
+    head: makeEl('head'),
+    body: makeEl('body'),
+    pointerLockElement: null,
+    createElement(tag) {
+      const el = makeEl(tag)
+      if (tag === 'dialog') {
+        dialogRef = el
+        el._query = (sel) => ({
+          '.name': nameEl, '.where': whereEl, '.balance b': moneyEl, '.said': saidEl,
+          '.buy': buy.btn, '.drive': drive.btn, '.leave': leave.btn,
+          '.turn-left': turnL.btn, '.turn-right': turnR.btn, '.paint-box': paintBox,
+        }[sel] ?? null)
+        el._queryAll = (sel) => (sel === 'input[name="auto-store-model"]' ? [modelRadio] : [])
+      }
+      return el
+    },
+  }
+  const ui = autoStoreUi({ pick() {}, paint() {}, buy() {}, testDrive() {}, leave() {}, turn() {} }, fakeDoc)
+  try {
+    assert.equal(docEl.classList.contains('auto-store-open'), false)
+    ui.show({ site: first, model: 'saloon', paint: null, price: 1200, balance: 75, owned: false, loading: true, failed: false, said: '' })
+    assert.equal(docEl.classList.contains('auto-store-open'), true, 'opening showroom adds auto-store-open')
+    assert.equal(dialogRef.open, true)
+    assert.equal(buy.label.textContent, 'Buy · $1,200')
+    assert.equal(buy.btn.getAttribute('aria-disabled'), 'true')
+    assert.equal(drive.label.textContent, 'Bringing it out…')
+    assert.ok(buy.btn.children.includes(buy.canvas), 'Buy kept its .vx-canvas intact after label update')
+    assert.ok(drive.btn.children.includes(drive.canvas), 'Test Drive kept its .vx-canvas intact after label update')
+
+    ui.show({ site: first, model: 'saloon', paint: TEAL, price: 1200, balance: 5000, owned: true, loading: false, failed: false, said: 'Owned' })
+    assert.equal(buy.label.textContent, 'Owned')
+    assert.equal(drive.label.textContent, 'Test Drive')
+    assert.equal(drive.btn.getAttribute('aria-disabled'), 'false')
+    assert.ok(buy.btn.children.includes(buy.canvas), 'Buy still has .vx-canvas after second update')
+    assert.ok(drive.btn.children.includes(drive.canvas), 'Test Drive still has .vx-canvas after second update')
+
+    ui.show(null)
+    assert.equal(docEl.classList.contains('auto-store-open'), false, 'closing showroom removes auto-store-open so HUD overlays restore')
+    assert.equal(dialogRef.open, false)
+  } finally {
+    ui.destroy()
+  }
 })
 await check('the Buy button\'s note is the owner\'s words', () => {
   const vision = readFileSync(join(here, '..', 'release/v1-vision.md'), 'utf8')
