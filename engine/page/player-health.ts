@@ -11,7 +11,8 @@ export type ImpactKind = 'collision' | 'weapon' | 'hazard'
 export type PlayerDamage =
   | { kind: 'police'; amount: number }
   | { kind: 'fall'; speed: number; jumpSpeed?: number }
-  | { kind: ImpactKind; speed: number }
+  | { kind: 'collision'; speed: number; inVehicle?: boolean }
+  | { kind: 'weapon' | 'hazard'; speed: number }
   | { kind: 'explosion'; radius: number; distance: number }
 
 export interface PlayerDeath {
@@ -22,12 +23,21 @@ export interface PlayerDeath {
 /** A blast reaches the same distance as the world's existing close-range knockdown. */
 export const blastReach = (radius: number) => 2.5 * radius + 10
 
+const VEHICLE_COLLISION_THRESHOLD = 180 // cells/s (~18 m/s ≈ 40 mph); crumple absorbs ordinary hits
+const VEHICLE_COLLISION_SPAN = 240      // reaches cap at ~420 cells/s (~94 mph)
+const VEHICLE_COLLISION_MAX_HP = 28     // a single car crash never instant-kills a healthy driver (#1280)
+
 function damageAmount(hit: PlayerDamage): number {
   switch (hit.kind) {
     case 'police': return hit.amount
     // Ignore jumps, parachute landings and ordinary road contact. Speeds are in cells/s.
     case 'fall': return (hit.speed - Math.max(80, (hit.jumpSpeed ?? 0) + 5)) * (100 / 140)
-    case 'collision': return (hit.speed - 85) * (100 / 175)
+    case 'collision':
+      if (hit.inVehicle) {
+        if (hit.speed <= VEHICLE_COLLISION_THRESHOLD) return 0
+        return Math.min(VEHICLE_COLLISION_MAX_HP, (hit.speed - VEHICLE_COLLISION_THRESHOLD) * (VEHICLE_COLLISION_MAX_HP / VEHICLE_COLLISION_SPAN))
+      }
+      return (hit.speed - 85) * (100 / 175)
     // Held objects leave the hand at 130 cells/s. Faster cannon shots and rule throws hit harder.
     case 'weapon':
     case 'hazard': return (hit.speed - 45) * (100 / 255)
@@ -61,7 +71,7 @@ export class PlayerHealth {
     // A hard crash has several solver contacts, sometimes across several frames.
     if (hit.kind === 'collision') {
       if (this.collisionCooldown > 0) return false
-      this.collisionCooldown = 0.35
+      this.collisionCooldown = hit.inVehicle ? 0.85 : 0.35
     }
     this.hp = Math.max(0, this.hp - amount)
     this.sinceHit = 0

@@ -145,6 +145,40 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return buf
 }
 
+const CRITICAL_ANOMALY_KINDS = new Set([
+  'unclean_exit',
+  'worker_lost',
+  'gpu_fault',
+  'device_lost',
+  'runtime_error',
+  'nan_state',
+])
+const HIGH_ANOMALY_KINDS = new Set(['memory_pressure'])
+
+function anomalyPriority(item: unknown): number {
+  if (!item || typeof item !== 'object') return 0
+  const rec = item as { severity?: unknown; kind?: unknown }
+  const sev = typeof rec.severity === 'string' ? rec.severity.toLowerCase() : ''
+  const kind = typeof rec.kind === 'string' ? rec.kind.toLowerCase() : ''
+  if (sev === 'critical' || CRITICAL_ANOMALY_KINDS.has(kind)) return 3
+  if (sev === 'high' || HIGH_ANOMALY_KINDS.has(kind)) return 2
+  return 1
+}
+
+/** Retains critical/high anomalies ahead of lower-severity repeats when capping a list (#1282), preserving order. */
+export function selectPriorityAnomalies<T>(anomalies: readonly T[], limit: number): T[] {
+  if (!Array.isArray(anomalies) || limit <= 0) return []
+  if (anomalies.length <= limit) return anomalies.slice()
+  const chosen: number[] = []
+  for (const tier of [3, 2, 1]) {
+    for (let i = anomalies.length - 1; i >= 0 && chosen.length < limit; i--) {
+      if (anomalyPriority(anomalies[i]) === tier) chosen.push(i)
+    }
+  }
+  chosen.sort((a, b) => a - b)
+  return chosen.map((i) => anomalies[i])
+}
+
 export async function encodeFeedbackUpload(payload: FeedbackMetaShape, endpoint: string): Promise<{
   record: QueuedFeedbackRecord
   city_id: string
@@ -167,7 +201,7 @@ export async function encodeFeedbackUpload(payload: FeedbackMetaShape, endpoint:
     pick: payload.pick ?? null,
     meta: payload.meta,
     summary: payload.summary ?? null,
-    anomalies: Array.isArray(payload.anomalies) ? payload.anomalies.slice(-20) : [],
+    anomalies: Array.isArray(payload.anomalies) ? selectPriorityAnomalies(payload.anomalies, 20) : [],
     ...(payload.previousCrash ? { previousCrash: payload.previousCrash } : {}),
   }
 

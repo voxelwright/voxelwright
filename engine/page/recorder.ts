@@ -13,6 +13,7 @@ import {
   buildFeedbackFormData,
   createFeedbackQueue,
   encodeFeedbackUpload,
+  selectPriorityAnomalies,
   type FeedbackQueue,
   type QueuedFeedbackRecord,
 } from './feedback-queue.ts'
@@ -490,7 +491,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       events: trace.events.slice(-10),
       edits: trace.edits.slice(-10),
       diagnostics: undefined,
-      anomalies: trace.anomalies.slice(-40).map((a) => trimAnomaly(a, 'compact')),
+      anomalies: selectPriorityAnomalies(trace.anomalies, 40).map((a) => trimAnomaly(a, 'compact')),
     }),
     () => ({
       version: trace.version,
@@ -505,7 +506,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       keyframes: [],
       events: trace.events.slice(-5),
       edits: [],
-      anomalies: trace.anomalies.slice(-20).map((a) => trimAnomaly(a, 'compact')),
+      anomalies: selectPriorityAnomalies(trace.anomalies, 20).map((a) => trimAnomaly(a, 'compact')),
       ...(trace.previousCrash ? { previousCrash: { ...trace.previousCrash, events: trace.previousCrash.events.slice(-5) } } : {}),
     }),
   ]
@@ -528,7 +529,8 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
     keyframes: [],
     events: [],
     edits: [],
-    anomalies: trace.anomalies.slice(-5).map((a) => trimAnomaly(a, 'compact')),
+    anomalies: selectPriorityAnomalies(trace.anomalies, 5).map((a) => trimAnomaly(a, 'compact')),
+    ...(trace.previousCrash ? { previousCrash: { ...trace.previousCrash, events: trace.previousCrash.events.slice(-3) } } : {}),
   }
   body = JSON.stringify(minimal)
   bytes = utf8Bytes(body)

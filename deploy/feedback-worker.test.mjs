@@ -853,3 +853,49 @@ test('context_json keeps the hardware and pacing facts of a report, and never th
   assert.ok(!raw.includes('SecretAgent'), 'the user agent never reaches context_json')
   assert.ok(!raw.includes('leak'), 'only the named resolution keys are kept')
 })
+
+test('context_json keeps critical/high anomalies and previousCrash ahead of medium repeats under the 12-item cap (#1282)', () => {
+  const spatial = { build: 'city-4@097b85232b93', release_sha: '4ed220c98c840a22', tile: '0/208_265', street: 'Columbus Ave', lat: 37.799, lon: -122.408 }
+  const anomalies = [
+    { id: 'a-unclean', t: 100, kind: 'unclean_exit', severity: 'critical', summary: 'Previous session exited uncleanly' },
+    { id: 'a-worker', t: 200, kind: 'worker_lost', severity: 'critical', summary: 'Mover worker lost' },
+    { id: 'a-mem', t: 300, kind: 'memory_pressure', severity: 'high', summary: 'Memory pressure warning' },
+    ...Array.from({ length: 29 }, (_, i) => ({
+      id: `a-stall-${i}`,
+      t: 1000 + i * 100,
+      kind: 'frame_stall',
+      severity: 'medium',
+      summary: `Frame stall ${i}`,
+    })),
+  ]
+  const meta = {
+    version: 1,
+    sessionId: 's-iphone-crash',
+    summary: { anomaliesByKind: { unclean_exit: 1, worker_lost: 1, memory_pressure: 1, frame_stall: 29 } },
+    previousCrash: {
+      sessionId: 's-prev',
+      uptimeS: 42.5,
+      mode: 'drive',
+      street: 'Broadway · 500 Broadway',
+      perf: { graphics: 'med', scale: 0.5 },
+      events: [{ kind: 'boot' }, { kind: 'memory_pressure' }],
+    },
+    anomalies,
+  }
+  const parsed = JSON.parse(buildBoundedContextJson(meta, spatial, anomalies))
+  assert.equal(parsed.anomalies.length, 12)
+  const ids = parsed.anomalies.map((a) => a.id)
+  assert.equal(ids[0], 'a-unclean')
+  assert.equal(ids[1], 'a-worker')
+  assert.equal(ids[2], 'a-mem')
+  assert.equal(ids[11], 'a-stall-28')
+  assert.deepEqual(parsed.previousCrash, {
+    sessionId: 's-prev',
+    uptimeS: 42.5,
+    mode: 'drive',
+    street: 'Broadway · 500 Broadway',
+    graphics: 'med',
+    scale: 0.5,
+    recentEvents: ['boot', 'memory_pressure'],
+  })
+})

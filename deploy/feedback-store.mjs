@@ -607,6 +607,61 @@ function extractCodeCommit(meta, build) {
   return m ? m[1].slice(0, 12).toLowerCase() : undefined
 }
 
+const CRITICAL_ANOMALY_KINDS = new Set([
+  'unclean_exit',
+  'worker_lost',
+  'gpu_fault',
+  'device_lost',
+  'runtime_error',
+  'nan_state',
+])
+const HIGH_ANOMALY_KINDS = new Set(['memory_pressure'])
+
+function anomalyPriority(item) {
+  if (!item || typeof item !== 'object') return 0
+  const sev = typeof item.severity === 'string' ? item.severity.toLowerCase() : ''
+  const kind = typeof item.kind === 'string' ? item.kind.toLowerCase() : ''
+  if (sev === 'critical' || CRITICAL_ANOMALY_KINDS.has(kind)) return 3
+  if (sev === 'high' || HIGH_ANOMALY_KINDS.has(kind)) return 2
+  return 1
+}
+
+/** Keeps critical/high anomalies ahead of lower-severity repeats when capping (#1282), preserving order. */
+export function selectPriorityAnomalies(anomalies, limit) {
+  if (!Array.isArray(anomalies) || limit <= 0) return []
+  if (anomalies.length <= limit) return anomalies.slice()
+  const chosen = []
+  for (const tier of [3, 2, 1]) {
+    for (let i = anomalies.length - 1; i >= 0 && chosen.length < limit; i--) {
+      if (anomalyPriority(anomalies[i]) === tier) chosen.push(i)
+    }
+  }
+  chosen.sort((a, b) => a - b)
+  return chosen.map((i) => anomalies[i])
+}
+
+function compactPreviousCrash(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  const sessionId = sanitizeUntrustedText(raw.sessionId ?? '', 64)
+  if (sessionId) out.sessionId = sessionId
+  const uptimeS = finiteNum(raw.uptimeS)
+  if (uptimeS !== undefined) out.uptimeS = uptimeS
+  const mode = sanitizeUntrustedText(raw.mode ?? '', 24)
+  if (mode) out.mode = mode
+  const street = sanitizeUntrustedText(raw.street ?? '', 100)
+  if (street) out.street = street
+  const graphics = sanitizeUntrustedText(raw.perf?.graphics ?? raw.graphics ?? '', 24)
+  if (graphics) out.graphics = graphics
+  const scale = finiteNum(raw.perf?.scale ?? raw.scale)
+  if (scale !== undefined) out.scale = scale
+  const events = Array.isArray(raw.events)
+    ? raw.events.slice(-4).map((e) => sanitizeUntrustedText(e?.kind ?? '', 40)).filter(Boolean)
+    : []
+  if (events.length) out.recentEvents = events
+  return Object.keys(out).length ? out : undefined
+}
+
 export function buildBoundedContextJson(meta, spatial, anomalies) {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
@@ -638,7 +693,8 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
   const commit = extractCodeCommit(meta, spatial.build)
   const summary = compactSummary(meta?.summary)
   const client = compactClient(meta?.meta)
-  const recent = Array.isArray(anomalies) ? anomalies.slice(-12) : []
+  const previousCrash = compactPreviousCrash(meta?.previousCrash)
+  const recent = selectPriorityAnomalies(anomalies, 12)
 
   const core = {
     version: typeof meta?.version === 'number' ? meta.version : 1,
@@ -651,13 +707,14 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
     ...(pick ? { pick } : {}),
     ...(client ? { client } : {}),
     ...(summary ? { summary } : {}),
+    ...(previousCrash ? { previousCrash } : {}),
   }
 
   const encoder = new TextEncoder()
   const candidates = [
     () => ({ ...core, anomalies: recent.map((a) => compactAnomaly(a, { includeDetail: true, allowNested: true })).filter(Boolean) }),
-    () => ({ ...core, anomalies: recent.slice(-8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
-    () => ({ ...core, anomalies: recent.slice(-6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: selectPriorityAnomalies(recent, 8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: selectPriorityAnomalies(recent, 6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
     () => ({ ...core, anomalies: [] }),
     () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}) }),
   ]
@@ -715,7 +772,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   // The report is prepared before the claim: between the claim and the row only guarded writes run.
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
-  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(-12) : []
+  const anomalies = selectPriorityAnomalies(meta?.anomalies, 12)
   const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
   let nth
   try {
