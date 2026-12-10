@@ -1,6 +1,6 @@
 // Death Stranding–style Delivery Cargo Bay: spatial stacking, orientation rules, lid sealing,
 // liquid spill cross-contamination, weight crushing, and directional vehicle collision physics.
-import { cargoGridSizeFor, getVehicleDef, type DeliveryVehicleId, type VehicleUpgrades } from './delivery-vehicles.ts'
+import { cargoGridSizeFor, defaultUpgrades, DELIVERY_SCOOTER_ID, getVehicleDef, type VehicleUpgrades } from './delivery-vehicles.ts'
 
 export type FoodItemKind =
   | 'pizza'
@@ -93,16 +93,14 @@ export class CargoBay {
   rows = 2
   slots: SlotRole[] = []
   items: CargoItem[] = []
-  private vehicleId: DeliveryVehicleId = 'scooter'
-  private upgrades: VehicleUpgrades = {
-    paint: 'crimson', lighting: 'stock', cargoRack: 0, pizzaWarmer: 0, liquidMount: 0, fragileShock: 0,
-  }
+  private vehicleId: string = DELIVERY_SCOOTER_ID
+  private upgrades: VehicleUpgrades = defaultUpgrades()
 
-  constructor(vehicleId: DeliveryVehicleId, up: VehicleUpgrades) {
+  constructor(vehicleId: string, up: VehicleUpgrades) {
     this.configure(vehicleId, up)
   }
 
-  configure(vehicleId: DeliveryVehicleId, up: VehicleUpgrades): void {
+  configure(vehicleId: string, up: VehicleUpgrades): void {
     this.vehicleId = vehicleId
     this.upgrades = { ...up }
     const [cols, rows] = cargoGridSizeFor(vehicleId, up)

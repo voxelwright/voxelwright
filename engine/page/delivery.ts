@@ -7,8 +7,8 @@
 //   heavy-on-fragile crushing, collision damage by impact force & vehicle location)
 // - Double-parking style bonus when an open curb spot is nearby + automatic hazard flashers
 // - Flat pay + time/condition/responsiveness/style bonuses + upfront/post tips + Stars & Death Stranding Likes
-// - Hangout spots with clusters of NPC delivery guys & parked scooters/mopeds
-// - Garage: Electric Scooter, Moped, Prius Hybrid, Turbo Hatch + visual & practical upgrades
+// - Hangout spots with clusters of NPC delivery guys & parked scooters
+// - Integrated with core fleet: free Valet Delivery Scooter + delivery-specific upgrades for any vehicle + unified save.ts money
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
@@ -16,21 +16,19 @@ import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import { WORLD } from './sound/kinds.ts'
 import { BUS } from './sound/sound.ts'
 import {
-  buildDeliveryVehicle,
-  DELIVERY_LIGHTING,
-  DELIVERY_PAINTS,
-  DELIVERY_VEHICLES,
+  buildDeliveryScooter,
+  DELIVERY_SCOOTER_ID,
   defaultUpgrades,
   emitDeliveryVehicleLights,
   getLightingDef,
-  getPaintDef,
   getVehicleDef,
+  inferVehicleIdFromName,
   PRACTICAL_UPGRADES,
-  type DeliveryVehicleId,
+  sanitizeUpgrades,
   type LightingId,
-  type PaintId,
   type VehicleUpgrades,
 } from './delivery-vehicles.ts'
+import { STARTING_MONEY, wallet as sharedWallet, type Wallet } from './money.ts'
 import { faces as facesOf } from './fine.ts'
 import { snapToRoad, type GpsStop } from './gps.ts'
 import type { Hud } from './hud.ts'
@@ -223,6 +221,7 @@ export interface HangoutSpot {
 }
 
 export interface DriverProfile {
+  /** Live mirror of the player's unified in-game money balance (`save.ts` `money` record via `money.ts`). */
   cash: number
   stars: number
   ratingCount: number
@@ -231,9 +230,10 @@ export interface DriverProfile {
   doubleParks: number
   eatenCount: number
   middleFingersSent: number
-  ownedVehicles: DeliveryVehicleId[]
-  activeVehicle: DeliveryVehicleId
-  upgrades: Record<DeliveryVehicleId, VehicleUpgrades>
+  /** Active vehicle ID for deliveries (`'scooter'` or any core-fleet/Valet vehicle ID). */
+  activeVehicle: string
+  /** Delivery-specific upgrades purchased per vehicle ID. */
+  upgrades: Record<string, VehicleUpgrades>
   recentReceipts: DeliveryReceipt[]
 }
 
@@ -266,6 +266,12 @@ export interface DeliveryEngineOptions {
   hour: () => number
   /** Optional hook to bake vehicle smooth faces off-thread. */
   onVehiclePrebake?: (kinds: Uint16Array, size: [number, number, number]) => void
+  /** Resolves a mounted `Thing` to its canonical fleet/Valet vehicle ID (e.g. `'scooter'`, `'pious'`, `'suv'`). */
+  vehicleModelOf?: (thing: Thing) => string | null
+  /** Summons the free Delivery Scooter through Valet (`carSummon`) when integrated into the main game. */
+  summonScooter?: () => Promise<Thing | null>
+  /** Injectable money wallet for tests (defaults to the page's shared `wallet` over `save.ts`). */
+  wallet?: Wallet
 }
 
 export interface DeliveryController {
@@ -314,12 +320,17 @@ export interface DeliveryController {
   sealCargoItem(itemId: string): boolean
   rotateCargoItem(itemId: string): boolean
   moveCargoItem(itemId: string, x: number, y: number): boolean
-  /** Buys or equips a vehicle from the DoorSmash garage. */
-  selectOrBuyVehicle(id: DeliveryVehicleId): { ok: boolean; message: string }
-  buyPaint(paint: PaintId): { ok: boolean; message: string }
-  buyLighting(lighting: LightingId): { ok: boolean; message: string }
-  buyUpgrade(kind: keyof typeof PRACTICAL_UPGRADES): { ok: boolean; message: string }
-  /** Summons the player's customized active delivery vehicle cleanly to the nearest street curb. */
+  /** Active vehicle ID being used for deliveries (tracks the mounted vehicle automatically, defaulting to `'scooter'`). */
+  readonly activeVehicleId: string
+  /** Mounted vehicle ID if currently driving a vehicle, else null. */
+  readonly mountedVehicleId: string | null
+  /** Delivery-specific upgrades currently installed on `vehicleId`. */
+  upgradesFor(vehicleId: string): VehicleUpgrades
+  /** Selects a vehicle in the DoorSmash Upgrades tab (and updates cargo bay when on foot). */
+  selectVehicle(id: string): { ok: boolean; message: string }
+  buyLighting(lighting: LightingId, vehicleId?: string): { ok: boolean; message: string }
+  buyUpgrade(kind: keyof typeof PRACTICAL_UPGRADES, vehicleId?: string): { ok: boolean; message: string }
+  /** Summons the free Delivery Scooter cleanly to the nearest street curb (delegating to Valet when wired). */
   spawnActiveVehicle(): Promise<Thing | null>
   /** Evaluates parking style near a stop (awards double-park bonus + activates hazard lights!). */
   checkParkingStyle(forceDoublePark?: boolean): { doubleParked: boolean; bonus: number }
@@ -387,9 +398,9 @@ function hashStr(s: string): number {
   return h >>> 0
 }
 
-function defaultProfile(): DriverProfile {
+function defaultProfile(balance: number): DriverProfile {
   return {
-    cash: 75,
+    cash: balance,
     stars: 4.85,
     ratingCount: 6,
     likes: 18,
@@ -397,45 +408,59 @@ function defaultProfile(): DriverProfile {
     doubleParks: 0,
     eatenCount: 0,
     middleFingersSent: 0,
-    ownedVehicles: ['scooter'],
-    activeVehicle: 'scooter',
+    activeVehicle: DELIVERY_SCOOTER_ID,
     upgrades: {
-      scooter: defaultUpgrades(),
-      moped: defaultUpgrades(),
-      prius: defaultUpgrades(),
-      turbo: defaultUpgrades(),
+      [DELIVERY_SCOOTER_ID]: defaultUpgrades(),
     },
     recentReceipts: [],
   }
 }
 
-function loadProfile(): DriverProfile {
+const RETIRED_DELIVERY_VEHICLES = new Set(['moped', 'prius', 'turbo'])
+
+function loadProfile(moneyWallet: Wallet): DriverProfile {
+  const base = defaultProfile(moneyWallet.balance)
   try {
     const raw = save.prefs.getItem(STORAGE_KEY)
-    if (!raw) return defaultProfile()
+    if (!raw) return base
     const p = JSON.parse(raw) as Partial<DriverProfile>
-    const base = defaultProfile()
+    const upgrades: Record<string, VehicleUpgrades> = Object.assign(Object.create(null), {
+      [DELIVERY_SCOOTER_ID]: defaultUpgrades(),
+    })
+    if (p.upgrades && typeof p.upgrades === 'object') {
+      // Carry legacy courier hatchback delivery upgrades over to the unified Kensho Pious if present.
+      const legacyUpgrades = p.upgrades as Record<string, Partial<VehicleUpgrades>>
+      const legacyHybrid = Object.hasOwn(legacyUpgrades, 'prius') ? legacyUpgrades.prius : undefined
+      if (legacyHybrid && !Object.hasOwn(legacyUpgrades, 'pious')) {
+        upgrades.pious = sanitizeUpgrades(legacyHybrid)
+      }
+      for (const [vid, up] of Object.entries(legacyUpgrades)) {
+        if (!vid || vid === '__proto__' || vid === 'constructor' || vid === 'prototype' || RETIRED_DELIVERY_VEHICLES.has(vid)) continue
+        upgrades[vid] = sanitizeUpgrades(up)
+      }
+    }
+    const rawActive = typeof p.activeVehicle === 'string' && p.activeVehicle.length > 0 ? p.activeVehicle : DELIVERY_SCOOTER_ID
+    const safeActive = rawActive === '__proto__' || rawActive === 'constructor' || rawActive === 'prototype' ? DELIVERY_SCOOTER_ID : rawActive
+    const activeVehicle = safeActive === 'prius' ? 'pious' : RETIRED_DELIVERY_VEHICLES.has(safeActive) ? DELIVERY_SCOOTER_ID : safeActive
+    if (!Object.hasOwn(upgrades, activeVehicle)) upgrades[activeVehicle] = defaultUpgrades()
     return {
       ...base,
       ...p,
-      ownedVehicles: Array.isArray(p.ownedVehicles) && p.ownedVehicles.length ? p.ownedVehicles : base.ownedVehicles,
-      activeVehicle: p.activeVehicle && DELIVERY_VEHICLES.some((v) => v.id === p.activeVehicle) ? p.activeVehicle : 'scooter',
-      upgrades: {
-        scooter: { ...defaultUpgrades(), ...p.upgrades?.scooter },
-        moped: { ...defaultUpgrades(), ...p.upgrades?.moped },
-        prius: { ...defaultUpgrades(), ...p.upgrades?.prius },
-        turbo: { ...defaultUpgrades(), ...p.upgrades?.turbo },
-      },
+      cash: moneyWallet.balance,
+      activeVehicle,
+      upgrades,
       recentReceipts: Array.isArray(p.recentReceipts) ? p.recentReceipts.slice(0, 12) : [],
     }
   } catch {
-    return defaultProfile()
+    return base
   }
 }
 
 function saveProfile(p: DriverProfile): void {
   try {
-    save.prefs.setItem(STORAGE_KEY, JSON.stringify(p))
+    // Money lives solely in `save.ts`'s `money` record (`money.ts`); store only courier stats & per-vehicle delivery upgrades here.
+    const { cash: _omitCash, ...stored } = p
+    save.prefs.setItem(STORAGE_KEY, JSON.stringify(stored))
   } catch { /* quota / private mode */ }
 }
 
@@ -448,13 +473,13 @@ export function driverRankFor(likes: number, completed: number): string {
   return 'Rookie Runner (C)'
 }
 
-/** Tiny 3D parked moped prop for hangout spots & restaurant driver lines. */
-let cachedPropMoped: Born | null = null
+/** Tiny 3D parked delivery scooter prop for hangout spots & restaurant driver lines. */
+let cachedPropScooter: Born | null = null
 let cachedBeacon: Born | null = null
 
-function parkedMopedBorn(): Born {
-  if (cachedPropMoped) return cachedPropMoped
-  const W = 20, H = 13, D = 8
+function parkedScooterBorn(): Born {
+  if (cachedPropScooter) return cachedPropScooter
+  const W = 16, H = 13, D = 8
   const cells = new Uint16Array(W * H * D)
   const set = (x: number, y: number, z: number, v: number) => {
     if (x >= 0 && x < W && y >= 0 && y < H && z >= 0 && z < D) cells[x + W * (z + D * y)] = v
@@ -466,19 +491,19 @@ function parkedMopedBorn(): Born {
   const dark = 14 | (14 << 8)
   const boxRed = 9 | ((16 + 0 * 10 + 4) << 8)
   const lamp = 15 | (1 << 8)
-  box(3, 6, 0, 4, 3, 5, dark)
-  box(14, 17, 0, 4, 3, 5, dark)
-  box(4, 16, 2, 4, 2, 6, dark)
-  box(4, 10, 4, 8, 2, 6, body)
-  box(13, 16, 4, 10, 2, 6, body)
-  box(14, 16, 9, 11, 1, 7, dark)
-  box(16, 17, 8, 10, 3, 5, lamp)
-  // Rear delivery thermal top-box
-  box(1, 6, 7, 12, 1, 7, boxRed)
+  // Two small wheels + low deck + slanted steering stem + handlebar basket
+  box(2, 5, 0, 3, 3, 5, dark)
+  box(11, 14, 0, 3, 3, 5, dark)
+  box(3, 13, 1, 3, 2, 6, dark)
+  box(4, 12, 3, 4, 2, 6, body)
+  box(11, 13, 3, 11, 3, 5, body)
+  box(11, 13, 10, 12, 1, 7, dark)
+  box(13, 14, 9, 11, 3, 5, lamp)
+  box(12, 16, 7, 10, 2, 6, boxRed)
   let filled = 0
   for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
-  cachedPropMoped = { id: 0, cells: filled, size: [W, H, D], com: [W / 2, 0, D / 2], low: [0, 0, 0], faces: facesOf(cells, [W, H, D]) }
-  return cachedPropMoped
+  cachedPropScooter = { id: 0, cells: filled, size: [W, H, D], com: [W / 2, 0, D / 2], low: [0, 0, 0], faces: facesOf(cells, [W, H, D]) }
+  return cachedPropScooter
 }
 
 function dropoffBeaconBorn(): Born {
@@ -807,16 +832,36 @@ function buildMenuSpecs(category: string, rng: () => number, forceOpts?: { pizza
 }
 
 export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryController {
-  let profile = loadProfile()
-  const cargo = new CargoBay(profile.activeVehicle, profile.upgrades[profile.activeVehicle])
+  const moneyWallet = opts.wallet ?? sharedWallet
+  let profile = loadProfile(moneyWallet)
+  const upgradesFor = (vehicleId: string): VehicleUpgrades => {
+    const id = vehicleId && vehicleId !== '__proto__' && vehicleId !== 'constructor' && vehicleId !== 'prototype'
+      ? vehicleId
+      : DELIVERY_SCOOTER_ID
+    if (!Object.hasOwn(profile.upgrades, id)) profile.upgrades[id] = defaultUpgrades()
+    return profile.upgrades[id]
+  }
+  const vehicleIdOf = (thing: Thing | null): string | null => {
+    if (!thing) return null
+    if (thing.controls && thing.controls !== 'drive') return null
+    return opts.vehicleModelOf?.(thing) || inferVehicleIdFromName(thing.name)
+  }
+  const cargo = new CargoBay(profile.activeVehicle, upgradesFor(profile.activeVehicle))
   const listeners = new Set<() => void>()
   let shift: ShiftState = { active: false, focus: 'citywide', startedAt: 0, endedAt: 0, completed: 0, earnings: 0, likes: 0 }
   let lastShiftSummary: ShiftSummary | null = null
 
   const emit = () => {
+    profile.cash = moneyWallet.balance
     opts.phone.setStatusChip(shift.active ? `● $${profile.cash.toFixed(0)}` : `$${profile.cash.toFixed(0)}`)
     for (const fn of listeners) fn()
   }
+  const unsubWallet = moneyWallet.subscribe((rec) => {
+    if (profile.cash !== rec.balance) {
+      profile.cash = rec.balance
+      emit()
+    }
+  })
 
   /** DoorSmash notifications ONLY fire while the driver is signed into an active shift. */
   const notifyDriver = (n: PhoneNotification) => {
@@ -1657,7 +1702,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
 
     order.status = 'delivered'
-    profile.cash = Math.round((profile.cash + totalPay) * 100) / 100
+    profile.cash = moneyWallet.credit(totalPay)
     profile.stars = Math.round(((profile.stars * profile.ratingCount + starsEarned) / (profile.ratingCount + 1)) * 100) / 100
     profile.ratingCount++
     profile.likes += likesEarned
@@ -1765,70 +1810,73 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     return true
   }
 
-  const selectOrBuyVehicle = (id: DeliveryVehicleId): { ok: boolean; message: string } => {
-    const def = getVehicleDef(id)
-    if (!profile.ownedVehicles.includes(id)) {
-      if (profile.cash < def.cost) return { ok: false, message: `Need $${def.cost} (you have $${profile.cash.toFixed(0)})` }
-      profile.cash = Math.round((profile.cash - def.cost) * 100) / 100
-      profile.ownedVehicles.push(id)
-      sfx('cash')
-    } else {
-      sfx('tap')
+  const selectVehicle = (id: string): { ok: boolean; message: string } => {
+    const cleanId = id.trim() || DELIVERY_SCOOTER_ID
+    const def = getVehicleDef(cleanId)
+    upgradesFor(cleanId)
+    // While mounted in a drivable vehicle, never shrink/reconfigure the live CargoBay underneath the driver
+    // (which would spill packed cargo into the loose tray); keep activeVehicle pinned to the ridden vehicle.
+    const mountedId = vehicleIdOf(opts.alive.riding)
+    if (!mountedId) {
+      profile.activeVehicle = cleanId
+      cargo.configure(cleanId, upgradesFor(cleanId))
+      saveProfile(profile)
     }
-    profile.activeVehicle = id
-    cargo.configure(id, profile.upgrades[id])
-    saveProfile(profile)
+    sfx('tap')
     emit()
-    return { ok: true, message: `${def.name} ready in Garage!` }
+    return { ok: true, message: `Selected ${def.name} for delivery upgrades` }
   }
 
-  const buyPaint = (paintId: PaintId): { ok: boolean; message: string } => {
-    const def = getPaintDef(paintId)
-    const up = profile.upgrades[profile.activeVehicle]
-    if (up.paint === paintId) return { ok: true, message: 'Already applied' }
-    if (profile.cash < def.cost) return { ok: false, message: `Need $${def.cost}` }
-    profile.cash = Math.round((profile.cash - def.cost) * 100) / 100
-    up.paint = paintId
-    saveProfile(profile)
-    sfx('cash')
-    emit()
-    return { ok: true, message: `Painted ${def.name}!` }
-  }
-
-  const buyLighting = (lightingId: LightingId): { ok: boolean; message: string } => {
+  const buyLighting = (lightingId: LightingId, vehicleId?: string): { ok: boolean; message: string } => {
+    const targetId = (vehicleId ?? profile.activeVehicle) || DELIVERY_SCOOTER_ID
     const def = getLightingDef(lightingId)
-    const up = profile.upgrades[profile.activeVehicle]
+    const up = upgradesFor(targetId)
     if (up.lighting === lightingId) return { ok: true, message: 'Already installed' }
-    if (profile.cash < def.cost) return { ok: false, message: `Need $${def.cost}` }
-    profile.cash = Math.round((profile.cash - def.cost) * 100) / 100
+    if (!moneyWallet.debit(def.cost)) return { ok: false, message: `Need $${def.cost} (you have $${moneyWallet.balance.toFixed(0)})` }
+    profile.cash = moneyWallet.balance
     up.lighting = lightingId
     saveProfile(profile)
     sfx('cash')
     emit()
-    return { ok: true, message: `Installed ${def.name}!` }
+    return { ok: true, message: `Installed ${def.name} on ${getVehicleDef(targetId).name}!` }
   }
 
-  const buyUpgrade = (kind: keyof typeof PRACTICAL_UPGRADES): { ok: boolean; message: string } => {
+  const buyUpgrade = (kind: keyof typeof PRACTICAL_UPGRADES, vehicleId?: string): { ok: boolean; message: string } => {
+    const targetId = (vehicleId ?? profile.activeVehicle) || DELIVERY_SCOOTER_ID
     const spec = PRACTICAL_UPGRADES[kind]
-    const up = profile.upgrades[profile.activeVehicle]
+    const up = upgradesFor(targetId)
     const cur = up[kind]
     if (cur >= spec.max) return { ok: false, message: 'Max level installed' }
     const cost = spec.costs[cur]
-    if (profile.cash < cost) return { ok: false, message: `Need $${cost}` }
-    profile.cash = Math.round((profile.cash - cost) * 100) / 100
+    if (!moneyWallet.debit(cost)) return { ok: false, message: `Need $${cost} (you have $${moneyWallet.balance.toFixed(0)})` }
+    profile.cash = moneyWallet.balance
     up[kind] = cur + 1
-    cargo.configure(profile.activeVehicle, up)
+    if (targetId === profile.activeVehicle) cargo.configure(targetId, up)
     saveProfile(profile)
     sfx('cash')
     emit()
-    return { ok: true, message: `Upgraded ${spec.name} Lv.${up[kind]}!` }
+    return { ok: true, message: `Upgraded ${spec.name} Lv.${up[kind]} on ${getVehicleDef(targetId).name}!` }
   }
 
-  /** Spawns the player's customized delivery vehicle cleanly on clear street asphalt near them! */
+  /** Summons the free Delivery Scooter cleanly to the nearest street curb (delegating to Valet when wired). */
   const spawnActiveVehicle = async (): Promise<Thing | null> => {
     if (opts.interiors.active) opts.interiors.exit()
-    if (opts.alive.riding) opts.alive.mount(null)
-    const data = buildDeliveryVehicle(profile.activeVehicle, profile.upgrades[profile.activeVehicle])
+    if (opts.summonScooter) {
+      if (opts.alive.riding) {
+        opts.hud.notice('Get out of your vehicle to summon the Delivery Scooter', 2600)
+        return null
+      }
+      const thing = await opts.summonScooter()
+      if (!thing || !thing.alive) return null
+      activeVehicleThing = thing
+      doubleParked = false
+      profile.activeVehicle = DELIVERY_SCOOTER_ID
+      cargo.configure(DELIVERY_SCOOTER_ID, upgradesFor(DELIVERY_SCOOTER_ID))
+      saveProfile(profile)
+      emit()
+      return thing
+    }
+    const data = buildDeliveryScooter(upgradesFor(DELIVERY_SCOOTER_ID))
     const f0 = data.fine?.[0]
     if (f0 && f0.cells instanceof Uint16Array) opts.onVehiclePrebake?.(f0.cells, f0.size)
 
@@ -1861,11 +1909,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     ]
     const thing = await opts.alive.spawn({ ...data, low })
     if (!thing.alive) {
-      opts.hud.notice('Could not summon delivery vehicle right here', 2800)
+      opts.hud.notice('Could not summon delivery scooter right here', 2800)
       return null
     }
+    if (opts.alive.riding && opts.alive.riding !== thing) opts.alive.mount(null)
     activeVehicleThing = thing
     doubleParked = false
+    profile.activeVehicle = DELIVERY_SCOOTER_ID
+    cargo.configure(DELIVERY_SCOOTER_ID, upgradesFor(DELIVERY_SCOOTER_ID))
     const yawQ = -p.yaw + Math.PI * 0.5
     const q: [number, number, number, number] = [0, Math.sin(yawQ * 0.5), 0, Math.cos(yawQ * 0.5)]
     const at = opts.alive.where(thing)
@@ -2165,12 +2216,18 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     syncWallClocks(now)
     if (stopsMoved) syncGpsFromStops()
 
-    // 3. Detect vehicle dismount -> check double-parking style bonus!
+    // 3. Detect vehicle mount/switch -> auto-sync delivery cargo bay & upgrades to the ridden vehicle!
     const ridingNow = !!opts.alive.riding
     const mountedThisFrame = ridingNow && !wasRiding
-    if (ridingNow) {
+    if (ridingNow && opts.alive.riding) {
       doubleParked = false
-      if (!activeVehicleThing || opts.alive.riding === activeVehicleThing) activeVehicleThing = opts.alive.riding
+      activeVehicleThing = opts.alive.riding
+      const mountedId = vehicleIdOf(opts.alive.riding)
+      if (mountedId && mountedId !== profile.activeVehicle) {
+        profile.activeVehicle = mountedId
+        cargo.configure(mountedId, upgradesFor(mountedId))
+        changed = true
+      }
     } else if (wasRiding && !ridingNow) {
       checkParkingStyle()
     }
@@ -2239,7 +2296,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (!activeDropIds.has(id)) { pc.destroy(); beaconPieces.delete(id) }
     }
 
-    // Stream parked courier mopeds at nearby hangout spots
+    // Stream parked courier scooters at nearby hangout spots
     for (const h of hangouts) {
       const dist = Math.hypot(h.x - p.x, h.z - p.z)
       if (dist < 130 && !hangoutPieces.has(h.id)) {
@@ -2248,7 +2305,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           const mx = h.x + (i === 0 ? -2.2 : 2.4)
           const mz = h.z + (i === 0 ? 1.8 : -1.5)
           const gy = opts.land.ground_at(Math.round(mx * M), Math.round(mz * M))
-          const pc = opts.pieces.add(parkedMopedBorn(), true)
+          const pc = opts.pieces.add(parkedScooterBorn(), true)
           pc.pos = [mx * M, gy, mz * M]
           const yaw = (h.seed % 6) * 0.5 + i * 0.9
           pc.rot = [0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5)]
@@ -2415,13 +2472,17 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const lights = (sink: LocalLightSink, seconds: number) => {
     opts.interiors.lights(sink)
     if (!opts.interiors.active) opts.walkIn?.lights(sink)
-    if (activeVehicleThing && activeVehicleThing.alive) {
+    const litThing = opts.alive.riding && opts.alive.riding.alive
+      ? opts.alive.riding
+      : (activeVehicleThing && activeVehicleThing.alive ? activeVehicleThing : null)
+    if (litThing) {
+      const litId = vehicleIdOf(litThing) ?? profile.activeVehicle
       emitDeliveryVehicleLights(
         sink,
-        activeVehicleThing,
-        opts.alive.where(activeVehicleThing),
-        profile.upgrades[profile.activeVehicle],
-        doubleParked && opts.alive.riding !== activeVehicleThing,
+        litThing,
+        opts.alive.where(litThing),
+        upgradesFor(litId),
+        doubleParked && opts.alive.riding !== litThing,
         seconds,
       )
     }
@@ -2534,6 +2595,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     interiors: opts.interiors,
     phone: opts.phone,
     get activeVehicleThing() { return activeVehicleThing && activeVehicleThing.alive ? activeVehicleThing : null },
+    get activeVehicleId() { return profile.activeVehicle },
+    get mountedVehicleId() { return vehicleIdOf(opts.alive.riding) },
+    upgradesFor,
     get doubleParked() { return doubleParked },
     get nearbyStore() { return nearbyStore },
     get lastReceipt() { return lastReceipt },
@@ -2569,8 +2633,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (ok) { sfx('tap'); emit() }
       return ok
     },
-    selectOrBuyVehicle,
-    buyPaint,
+    selectVehicle,
     buyLighting,
     buyUpgrade,
     spawnActiveVehicle,
@@ -2580,7 +2643,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     lights,
     folk,
     resetProgress() {
-      profile = defaultProfile()
+      moneyWallet.reset(STARTING_MONEY)
+      profile = defaultProfile(moneyWallet.balance)
       saveProfile(profile)
       shift = { active: false, focus: 'citywide', startedAt: 0, endedAt: 0, completed: 0, earnings: 0, likes: 0 }
       lastShiftSummary = null
@@ -2588,7 +2652,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       activeOrders = []
       routeStops = []
       cargo.items = []
-      cargo.configure(profile.activeVehicle, profile.upgrades[profile.activeVehicle])
+      cargo.configure(profile.activeVehicle, upgradesFor(profile.activeVehicle))
       orderClocks.clear()
       hangoutPaidThisShift.clear()
       hangoutCooldownUntil.clear()
@@ -2599,6 +2663,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       emit()
     },
     destroy() {
+      unsubWallet()
       clearWorldCue()
       if (typeof window !== 'undefined') window.removeEventListener('voxelwright:crash', onCrashEvent)
     },

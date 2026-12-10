@@ -15,8 +15,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
-import { buildDeliveryVehicle, defaultUpgrades } from '../page/delivery-vehicles.ts'
-import { numbers } from '../page/living.ts'
+import { car as makeCar, numbers } from '../page/living.ts'
 import { read } from '../page/told.ts'
 import { GARAGES, DELIVERY_GARAGE, bayEdit, fitBay, garageSites, toRoom, toWorld, wayIn } from '../page/garages.ts'
 import { boxes, rows } from '../page/edits.ts'
@@ -82,7 +81,7 @@ function checkPacificPhoneDoor() {
   check(!way, `the phone mover keeps Pacific Auto Repair's drive through open after edit pressure (${way ? `${way.why} at ${way.at}` : 'clear'})`)
   check(solid(jambX, y, jambZ), 'the jamb beside the door still collides')
 
-  const car = buildDeliveryVehicle('prius', defaultUpgrades())
+  const car = makeCar([0, 0, 0])
   const [startX, startZ] = toWorld(fit, lane, -45)
   const startY = core.feet_at(startX, startZ)
   const write = (data) => {

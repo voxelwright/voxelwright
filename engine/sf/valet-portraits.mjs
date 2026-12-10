@@ -1,11 +1,17 @@
-// Render the phone's WebP portraits from the actual vehicle cells. Requires ImageMagick.
-// node engine/sf/valet-portraits.mjs [coupe kart suv ...]
+// Render the phone's WebP portraits from the actual vehicle cells. Uses ImageMagick (`magick`) or `ffmpeg`.
+// node engine/sf/valet-portraits.mjs [coupe kart suv scooter ...]
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { GT_COUPE, sculptCoupe, sculptKart } from '../page/car-sculpt.ts'
 import { unrun } from '../page/runs.ts'
 import { carModels, carColors } from '../page/summon.ts'
+
+function hasCmd(cmd, args) {
+  try { execFileSync(cmd, args, { stdio: 'ignore' }); return true } catch { return false }
+}
+const encoder = hasCmd('magick', ['-version']) ? 'magick' : hasCmd('ffmpeg', ['-version']) ? 'ffmpeg' : null
+if (!encoder) throw new Error('valet-portraits.mjs requires ImageMagick (`magick`) or `ffmpeg`')
 
 const width = 900, height = 410
 const folder = new URL('../page/valet/', import.meta.url)
@@ -16,10 +22,12 @@ for (const model of models.length ? models : Object.keys(carModels)) render(mode
 function vehicle(model) {
   if (model === 'coupe') return sculptCoupe({ ...GT_COUPE, paint: 12 | paintMarker })
   if (model === 'kart') return sculptKart({ paint: 12 | paintMarker })
-  const { fine, motor } = JSON.parse(readFileSync(new URL(model + '.json', folder)))
-  const { size, runs, palette, roles } = fine[0]
-  const kinds = palette.map((kind, i) => roles[i] === 'paint' ? 12 | paintMarker : kind & ~paintMarker)
-  return { size, cells: unrun(runs, size[0] * size[1] * size[2], kinds), reverse: motor.front === 1 }
+  const rec = JSON.parse(readFileSync(new URL(model + '.json', folder)))
+  const look = rec.fine?.[0]
+  const { runs, palette, roles } = look ?? rec.body
+  const size = look?.size ?? rec.size
+  const kinds = palette.map((kind, i) => roles?.[i] === 'paint' ? 12 | paintMarker : kind & ~paintMarker)
+  return { size, cells: unrun(runs, size[0] * size[1] * size[2], kinds), reverse: rec.motor.front === 1 }
 }
 
 function render(model) {
@@ -32,7 +40,8 @@ function render(model) {
   // Front three-quarter from headlamp height. A finite camera distance gives the near wheel
   // and bumper more presence than the far wheel, while keeping both ends inside the frame.
   const yaw = 46 * Math.PI / 180, sin = Math.sin(yaw), cos = Math.cos(yaw)
-  const distance = 2.35 * length, lensY = tall * (model === 'kart' ? 1.16 : 0.77)
+  const distance = (model === 'scooter' ? 2.65 : 2.35) * length
+  const lensY = tall * (model === 'kart' ? 1.16 : model === 'scooter' ? 0.62 : 0.77)
   const eye = [length / 2 + distance * sin, lensY, wide / 2 - distance * cos]
   // Fit occupied cells, since the empty corners of a bounding box can be well outside the silhouette.
   let left = Infinity, right = -Infinity, top = -Infinity, bottom = Infinity
@@ -103,7 +112,11 @@ function render(model) {
   }
   for (const { name, pixels } of images) {
     const path = fileURLToPath(new URL(`${model}-${name}.webp`, folder))
-    execFileSync('magick', ['-size', `${width}x${height}`, '-depth', '8', 'rgb:-', '-resize', '600x273!', '-quality', '84', path], { input: pixels })
+    if (encoder === 'magick') {
+      execFileSync('magick', ['-size', `${width}x${height}`, '-depth', '8', 'rgb:-', '-resize', '600x273!', '-quality', '84', path], { input: pixels })
+    } else {
+      execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${width}x${height}`, '-i', 'pipe:0', '-vf', 'scale=600:273', '-quality', '84', path], { input: pixels })
+    }
   }
 }
 

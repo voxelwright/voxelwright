@@ -1,4 +1,4 @@
-// Generated from the drivable street fleet and courier cars by sf/valet-fleet.mjs.
+// Generated from the drivable street fleet and free Delivery Scooter by sf/valet-fleet.mjs.
 export const fleetModels = {
   "saloon": "Marconi 3",
   "paymo": "PayMo",
@@ -9,8 +9,9 @@ export const fleetModels = {
   "polygon": "Marconi Polygon",
   "furia": "Toro Furia",
   "adler": "Adler V8 GT",
-  "prius": "Pious Hybrid",
-  "turbo": "Apex Courier RS"
+  "scooter": "Delivery Scooter"
 } as const
 /** The fleet's mesh cars (#584): summoned from the release's cars folder, where their mesh files are. */
 export const meshFleet: readonly string[] = ["patrol","suv","steiner","pious","polygon","furia","adler"]
+/** Vehicles always available for free in the player's Valet (#1087). */
+export const freeValetModels: readonly string[] = ["scooter"]

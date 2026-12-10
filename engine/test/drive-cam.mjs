@@ -410,11 +410,17 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
 
 // 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
 {
-  const { buildDeliveryVehicle, defaultUpgrades } = await import('../page/delivery-vehicles.ts')
+  const { readFileSync } = await import('node:fs')
+  const { unrun } = await import('../page/runs.ts')
   const { sculptCoupe } = await import('../page/car-sculpt.ts')
   const { FINE_CAR_SPEC } = await import('../page/living.ts')
   const c = sculptCoupe(FINE_CAR_SPEC)
-  const looks = { prius: buildDeliveryVehicle('prius', defaultUpgrades()).fine[0], turbo: buildDeliveryVehicle('turbo', defaultUpgrades()).fine[0], coupe: { cells: c.cells, size: c.size } }
+  const loadValetFine = (id) => {
+    const m = JSON.parse(readFileSync(new URL(`../page/valet/${id}.json`, import.meta.url), 'utf8'))
+    const f = m.fine[0]
+    return { cells: unrun(f.runs, f.size[0] * f.size[1] * f.size[2], f.palette), size: f.size }
+  }
+  const looks = { saloon: loadValetFine('saloon'), coupe: { cells: c.cells, size: c.size } }
   for (const [name, f] of Object.entries(looks)) {
     // Its look in body cells (10 to a metre) with its low corner at the origin, front +x; the camera is kept off the ground only.
     const [w, h, d] = f.size, per = w / 44.6 > 3 ? 4 : 1, cells = f.cells

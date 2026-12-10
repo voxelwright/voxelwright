@@ -1,47 +1,38 @@
-// High-detail 2.5 cm procedural delivery fleet sculptors & upgrade catalog for DoorSmash.
-// Builds distinct, recognizable voxel vehicles (Electric Scooter, Moped, Prius Hybrid, Turbo Courier Hatch)
-// with customizable clearcoat paint finishes, glowing lighting kits (roof topper & neon underglow),
-// and visible practical upgrades (cargo racks, thermal pizza box, liquid gimbal mount, shock dampers).
+// Delivery scooter builder, fleet-wide delivery vehicle profiles, and delivery-specific upgrades (#1087).
+// Other bespoke delivery-only vehicles (moped, bespoke voxel hatchbacks) are retired: players deliver on
+// the free Valet Delivery Scooter or in any car from the core fleet, and can purchase delivery-specific
+// cargo/mount and lighting upgrades for any of their vehicles in the DoorSmash app.
 import { coarser } from './car-sculpt.ts'
 import type { Foot, Making, Motor, Thing } from './living.ts'
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
 import { POLISHED } from './spells.ts'
+import { fleetModels } from './valet-models.ts'
 
-const GLASS = 11, STEEL = 12, ROOFING = 14, LAMP = 15, PLASTER = 9
+const STEEL = 12, ROOFING = 14, LAMP = 15, PLASTER = 9
 const k = (material: number, colour = 0) => material | (colour << 8)
 const hue = (h: number, tone: number) => 16 + (h % 24) * 10 + (tone % 10)
 const grey = (step: number) => 1 + Math.max(0, Math.min(14, step))
 
 const K = {
-  glass: k(GLASS, grey(11)),
   dark: k(STEEL, grey(13)),
   rubber: k(ROOFING, grey(14)),
   chrome: k(STEEL, grey(3)),
   alloy: k(STEEL, grey(6)),
-  seat: k(ROOFING, grey(12)),
-  dash: k(ROOFING, grey(11)),
   head: k(LAMP, grey(0)),
   amber: k(LAMP, hue(3, 4)),
   tail: k(LAMP, hue(0, 4)),
-  plate: k(PLASTER, grey(1)),
   boxRed: k(PLASTER, hue(0, 4)) | POLISHED,
   boxWhite: k(PLASTER, grey(1)),
   cyanLed: k(LAMP, hue(13, 3)),
   pinkLed: k(LAMP, hue(22, 3)),
-  mintLed: k(LAMP, hue(9, 3)),
 } as const
 
-export type DeliveryVehicleId = 'scooter' | 'moped' | 'prius' | 'turbo'
-export type PaintId = 'crimson' | 'mint' | 'gold' | 'stealth' | 'sakura' | 'pearl' | 'cobalt'
-export type LightingId = 'stock' | 'topper' | 'underglow' | 'cyber'
+/** Default clearcoat paint kind for the Delivery Scooter (tagged `'paint'` in Valet so finishes recolor it). */
+export const DELIVERY_SCOOTER_PAINT = k(STEEL, hue(0, 4)) | POLISHED
+export const DELIVERY_SCOOTER_ID = 'scooter' as const
 
-export interface PaintDef {
-  id: PaintId
-  name: string
-  hex: string
-  cost: number
-  kind: number
-}
+export type DeliveryVehicleId = typeof DELIVERY_SCOOTER_ID
+export type LightingId = 'stock' | 'topper' | 'underglow' | 'cyber'
 
 export interface LightingDef {
   id: LightingId
@@ -54,7 +45,6 @@ export interface LightingDef {
 }
 
 export interface VehicleUpgrades {
-  paint: PaintId
   lighting: LightingId
   /** 0..2: expands cargo grid slots and mounts larger racks/top boxes. */
   cargoRack: number
@@ -67,29 +57,18 @@ export interface VehicleUpgrades {
 }
 
 export interface DeliveryVehicleDef {
-  id: DeliveryVehicleId
+  id: string
   name: string
   tagline: string
-  category: 'e-scooter' | 'moped' | 'car'
-  cost: number
-  topKmh: number
+  category: 'e-scooter' | 'car'
   baseGrid: readonly [number, number] // [cols, rows]
   /** Cargo zone position on vehicle for impact localization: 'front' | 'rear' | 'trunk'. */
   cargoZone: 'front' | 'rear' | 'trunk'
   /** Natural crash damping before shock upgrades. */
   chassisProtection: number
-  per: number
+  /** True when the vehicle is always free in the player's Valet. */
+  freeInValet?: boolean
 }
-
-export const DELIVERY_PAINTS: readonly PaintDef[] = [
-  { id: 'crimson', name: 'DoorSmash Red', hex: '#e63946', cost: 0, kind: k(STEEL, hue(0, 4)) | POLISHED },
-  { id: 'pearl', name: 'Bay Pearl', hex: '#e9eef4', cost: 45, kind: k(STEEL, grey(1)) | POLISHED },
-  { id: 'mint', name: 'Electric Mint', hex: '#2ec4b6', cost: 65, kind: k(STEEL, hue(10, 4)) | POLISHED },
-  { id: 'gold', name: 'SF Taxi Gold', hex: '#f4b41a', cost: 75, kind: k(STEEL, hue(3, 3)) | POLISHED },
-  { id: 'cobalt', name: 'Pacific Cobalt', hex: '#2563eb', cost: 85, kind: k(STEEL, hue(16, 4)) | POLISHED },
-  { id: 'sakura', name: 'Japantown Pink', hex: '#ec4899', cost: 95, kind: k(STEEL, hue(22, 3)) | POLISHED },
-  { id: 'stealth', name: 'Matte Obsidian', hex: '#232833', cost: 110, kind: k(ROOFING, grey(13)) },
-]
 
 export const DELIVERY_LIGHTING: readonly LightingDef[] = [
   { id: 'stock', name: 'Factory Lamps', desc: 'Standard DOT headlights & tail lamps', cost: 0 },
@@ -98,61 +77,54 @@ export const DELIVERY_LIGHTING: readonly LightingDef[] = [
   { id: 'cyber', name: 'Cyber Courier LED', desc: 'Hot-pink underglow + lit roof beacon', cost: 240, underglowRgb: [1.0, 0.22, 0.68], topper: true, ledKind: K.pinkLed },
 ]
 
-export const DELIVERY_VEHICLES: readonly DeliveryVehicleDef[] = [
-  {
-    id: 'scooter',
-    name: 'VoltZip E-Scooter',
-    tagline: 'Zippy sidewalk & alley shredder · tight handlebar basket',
-    category: 'e-scooter',
-    cost: 0,
-    topKmh: 59,
-    baseGrid: [2, 2],
-    cargoZone: 'front',
-    chassisProtection: 0.75,
-    per: 4,
-  },
-  {
-    id: 'moped',
-    name: 'FogRunner 150 Moped',
-    tagline: 'Classic SF delivery scooter · rear thermal top box',
-    category: 'moped',
-    cost: 260,
-    topKmh: 95,
-    baseGrid: [3, 2],
-    cargoZone: 'rear',
-    chassisProtection: 0.9,
-    per: 4,
-  },
-  {
-    id: 'prius',
-    name: 'Pious Hybrid',
-    tagline: 'San Francisco courier icon · huge hatchback trunk',
-    category: 'car',
-    cost: 780,
-    topKmh: 156,
-    baseGrid: [4, 3],
-    cargoZone: 'trunk',
-    chassisProtection: 1.25,
-    per: 4,
-  },
-  {
-    id: 'turbo',
-    name: 'Apex Courier RS',
-    tagline: 'Widebody rally hatch · maximum cargo & hill pace',
-    category: 'car',
-    cost: 1850,
-    topKmh: 194,
-    baseGrid: [5, 3],
-    cargoZone: 'trunk',
-    chassisProtection: 1.45,
-    per: 4,
-  },
-]
+export const DELIVERY_SCOOTER: DeliveryVehicleDef = {
+  id: DELIVERY_SCOOTER_ID,
+  name: 'Delivery Scooter',
+  tagline: 'Free Valet e-scooter · nimble sidewalk & alley courier',
+  category: 'e-scooter',
+  baseGrid: [2, 2],
+  cargoZone: 'front',
+  chassisProtection: 0.75,
+  freeInValet: true,
+}
+
+/** Delivery-only bespoke fleet: only the unified Delivery Scooter remains (#1087). */
+export const DELIVERY_VEHICLES: readonly DeliveryVehicleDef[] = [DELIVERY_SCOOTER]
+
+/** Cargo bay profile overrides for core fleet vehicles when used for deliveries. */
+const FLEET_DELIVERY_PROFILES: Readonly<Record<string, Omit<DeliveryVehicleDef, 'id' | 'name'>>> = {
+  scooter: { tagline: DELIVERY_SCOOTER.tagline, category: 'e-scooter', baseGrid: [2, 2], cargoZone: 'front', chassisProtection: 0.75, freeInValet: true },
+  suv: { tagline: 'Full-size SUV · spacious cargo trunk & hill grip', category: 'car', baseGrid: [5, 3], cargoZone: 'trunk', chassisProtection: 1.45 },
+  polygon: { tagline: 'Electric utility truck · huge flatbed cargo bay', category: 'car', baseGrid: [5, 3], cargoZone: 'trunk', chassisProtection: 1.50 },
+  pious: { tagline: 'SF courier favorite · generous hatchback trunk', category: 'car', baseGrid: [4, 3], cargoZone: 'trunk', chassisProtection: 1.25 },
+  saloon: { tagline: 'Electric commuter sedan · balanced trunk space', category: 'car', baseGrid: [4, 3], cargoZone: 'trunk', chassisProtection: 1.25 },
+  paymo: { tagline: 'City cruiser · roomy rear hatch', category: 'car', baseGrid: [4, 3], cargoZone: 'trunk', chassisProtection: 1.25 },
+  patrol: { tagline: 'Pursuit coupe · fast highway runs, compact trunk', category: 'car', baseGrid: [3, 3], cargoZone: 'trunk', chassisProtection: 1.30 },
+  hoshi_wrt: { tagline: 'AWD rally sedan · steep SF hill climber', category: 'car', baseGrid: [4, 3], cargoZone: 'trunk', chassisProtection: 1.30 },
+  marconi_3: { tagline: 'Sleek electric sedan · quiet city deliveries', category: 'car', baseGrid: [4, 3], cargoZone: 'trunk', chassisProtection: 1.25 },
+  valor_duelist: { tagline: 'Muscle coupe · blistering straight-line pace', category: 'car', baseGrid: [3, 2], cargoZone: 'trunk', chassisProtection: 1.25 },
+  steiner: { tagline: 'Turbo coupe · rapid express drops', category: 'car', baseGrid: [3, 2], cargoZone: 'trunk', chassisProtection: 1.18 },
+  adler: { tagline: 'V8 GT · rapid express drops', category: 'car', baseGrid: [3, 2], cargoZone: 'trunk', chassisProtection: 1.18 },
+  furia: { tagline: 'Mid-engine supercar · ultra-fast, tiny frunk', category: 'car', baseGrid: [3, 2], cargoZone: 'front', chassisProtection: 1.12 },
+  toro_furia_60: { tagline: 'Mid-engine supercar · ultra-fast, tiny frunk', category: 'car', baseGrid: [3, 2], cargoZone: 'front', chassisProtection: 1.12 },
+  coupe: { tagline: 'Sports coupe · nimble express runs', category: 'car', baseGrid: [3, 2], cargoZone: 'trunk', chassisProtection: 1.15 },
+  kart: { tagline: 'Open racing kart · tiny rear rack', category: 'car', baseGrid: [2, 2], cargoZone: 'rear', chassisProtection: 0.85 },
+  van: { tagline: 'Commercial delivery van · maximum bay capacity', category: 'car', baseGrid: [5, 3], cargoZone: 'trunk', chassisProtection: 1.50 },
+  truck: { tagline: 'Freight box truck · heavy cargo capacity', category: 'car', baseGrid: [5, 3], cargoZone: 'trunk', chassisProtection: 1.55 },
+}
+
+const DEFAULT_CAR_PROFILE: Omit<DeliveryVehicleDef, 'id' | 'name'> = {
+  tagline: 'Player vehicle · standard trunk cargo bay',
+  category: 'car',
+  baseGrid: [4, 3],
+  cargoZone: 'trunk',
+  chassisProtection: 1.20,
+}
 
 export const PRACTICAL_UPGRADES = {
   cargoRack: {
     name: 'Cargo Rack Expansion',
-    desc: '+1 cargo grid column per tier & bigger 3D delivery rack',
+    desc: '+1 cargo grid column per tier for stacking more orders',
     max: 2,
     costs: [110, 260] as const,
   },
@@ -177,24 +149,87 @@ export const PRACTICAL_UPGRADES = {
 } as const
 
 export function defaultUpgrades(): VehicleUpgrades {
-  return { paint: 'crimson', lighting: 'stock', cargoRack: 0, pizzaWarmer: 0, liquidMount: 0, fragileShock: 0 }
+  return { lighting: 'stock', cargoRack: 0, pizzaWarmer: 0, liquidMount: 0, fragileShock: 0 }
 }
 
-export function getVehicleDef(id: DeliveryVehicleId): DeliveryVehicleDef {
-  return DELIVERY_VEHICLES.find((v) => v.id === id) ?? DELIVERY_VEHICLES[0]
+export function sanitizeUpgrades(raw?: Partial<VehicleUpgrades> | null): VehicleUpgrades {
+  const base = defaultUpgrades()
+  if (!raw || typeof raw !== 'object') return base
+  const clampInt = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(max, Math.floor(v))) : 0)
+  const lighting = DELIVERY_LIGHTING.some((l) => l.id === raw.lighting) ? (raw.lighting as LightingId) : base.lighting
+  return {
+    lighting,
+    cargoRack: clampInt(raw.cargoRack, PRACTICAL_UPGRADES.cargoRack.max),
+    pizzaWarmer: clampInt(raw.pizzaWarmer, PRACTICAL_UPGRADES.pizzaWarmer.max),
+    liquidMount: clampInt(raw.liquidMount, PRACTICAL_UPGRADES.liquidMount.max),
+    fragileShock: clampInt(raw.fragileShock, PRACTICAL_UPGRADES.fragileShock.max),
+  }
 }
 
-export function getPaintDef(id: PaintId): PaintDef {
-  return DELIVERY_PAINTS.find((p) => p.id === id) ?? DELIVERY_PAINTS[0]
+/** Resolves the delivery cargo & crash-damping profile for the Delivery Scooter or any core-fleet/street vehicle. */
+export function getVehicleDef(id: string, displayName?: string): DeliveryVehicleDef {
+  if (id === DELIVERY_SCOOTER_ID) return DELIVERY_SCOOTER
+  const spec = Object.hasOwn(FLEET_DELIVERY_PROFILES, id) ? FLEET_DELIVERY_PROFILES[id] : undefined
+  const fleetName = Object.hasOwn(fleetModels, id)
+    ? fleetModels[id as keyof typeof fleetModels]
+    : id === 'coupe' ? 'Sports coupe'
+    : id === 'kart' ? 'Racing kart'
+    : displayName || id
+  if (spec) return { id, name: displayName || fleetName, ...spec }
+  return { id, name: displayName || fleetName, ...DEFAULT_CAR_PROFILE }
+}
+
+/** Lists the player-upgradable vehicles shown in the DoorSmash Upgrades tab (Delivery Scooter first, then core fleet). */
+export function listUpgradableVehicles(extraIds?: readonly (string | null | undefined)[] | string | null, extraName?: string): DeliveryVehicleDef[] {
+  const seen = new Set<string>()
+  const list: DeliveryVehicleDef[] = []
+  const add = (id: string, name?: string) => {
+    if (!id || seen.has(id)) return
+    seen.add(id)
+    list.push(getVehicleDef(id, name))
+  }
+  add(DELIVERY_SCOOTER_ID)
+  for (const id of Object.keys(fleetModels)) add(id)
+  add('coupe', 'Sports coupe')
+  add('kart', 'Racing kart')
+  if (typeof extraIds === 'string') add(extraIds, extraName)
+  else if (Array.isArray(extraIds)) for (const id of extraIds) if (id) add(id)
+  return list
 }
 
 export function getLightingDef(id: LightingId): LightingDef {
   return DELIVERY_LIGHTING.find((l) => l.id === id) ?? DELIVERY_LIGHTING[0]
 }
 
-export function cargoGridSizeFor(vehicleId: DeliveryVehicleId, up: VehicleUpgrades): [number, number] {
+export function cargoGridSizeFor(vehicleId: string, up: VehicleUpgrades): [number, number] {
   const def = getVehicleDef(vehicleId)
   return [def.baseGrid[0] + Math.max(0, Math.min(2, up.cargoRack)), def.baseGrid[1]]
+}
+
+/** Maps a mounted Thing's name back to its canonical fleet/Valet vehicle ID when no CarKind map entry exists. */
+export function inferVehicleIdFromName(name?: string | null): string {
+  const n = (name ?? '').trim().toLowerCase()
+  if (!n) return DELIVERY_SCOOTER_ID
+  if (/\b(scooter|e-?scooter|voltzip)\b/.test(n)) return DELIVERY_SCOOTER_ID
+  for (const [id, label] of Object.entries(fleetModels)) {
+    if (n === id.toLowerCase() || n === label.toLowerCase()) return id
+  }
+  if (n.includes('sports coupe') || n === 'coupe') return 'coupe'
+  if (n.includes('kart')) return 'kart'
+  if (n.includes('pious')) return 'pious'
+  if (n.includes('richter') || n.includes('suv')) return 'suv'
+  if (n.includes('furia')) return 'furia'
+  if (n.includes('polygon')) return 'polygon'
+  if (n.includes('steiner')) return 'steiner'
+  if (n.includes('adler')) return 'adler'
+  if (n.includes('caliber') || n.includes('patrol') || n.includes('interceptor')) return 'patrol'
+  if (n.includes('marconi') || n.includes('saloon')) return 'saloon'
+  if (n.includes('paymo')) return 'paymo'
+  if (n.includes('van')) return 'van'
+  if (n.includes('truck')) return 'truck'
+  // Preserve distinct custom/street vehicles under a stable slug so their upgrades persist cleanly.
+  const slug = n.replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40)
+  return slug || 'street_car'
 }
 
 interface VoxelGrid {
@@ -239,10 +274,6 @@ function makeGrid(L: number, H: number, W: number, per: number): VoxelGrid {
   }
   return { W: gx, H: gy, D: gz, s, cells, c, set, box, wheel }
 }
-
-const clamp = (v: number, lo = 0, hi = 1) => (v < lo ? lo : v > hi ? hi : v)
-const smooth = (a: number, b: number, v: number) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t) }
-const bump = (v: number, at: number, wide: number) => Math.exp(-(((v - at) / wide) ** 2))
 
 function sculptScooter(paint: number, up: VehicleUpgrades): { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] } {
   const per = 4, L = 1.4, H = 1.24, W = 0.70
@@ -303,320 +334,55 @@ function sculptScooter(paint: number, up: VehicleUpgrades): { cells: Uint16Array
   }
 }
 
-function sculptMoped(paint: number, up: VehicleUpgrades): { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] } {
-  const per = 4, L = 2.08, H = 1.38, W = 0.90
-  const g = makeGrid(L, H, W, per)
-  const cz = W / 2
-  const lit = getLightingDef(up.lighting)
-
-  // Wheels (balanced under the rear cowl and front fork/fender so COM sits near 50/50 between axles)
-  g.wheel(0.36, 0.24, cz - 0.08, cz + 0.08, 0.24, K.rubber, K.alloy)
-  g.wheel(1.54, 0.24, cz - 0.08, cz + 0.08, 0.24, K.rubber, K.alloy)
-  // Step-through chassis floorboard & lower pan
-  g.box(0.34, 1.54, 0.22, 0.34, cz - 0.24, cz + 0.24, K.dark)
-  g.box(0.84, 1.42, 0.33, 0.38, cz - 0.22, cz + 0.22, K.rubber)
-  // Rear Vespa-style rounded side cowls
-  g.box(0.28, 0.92, 0.30, 0.72, cz - 0.28, cz + 0.28, paint)
-  g.box(0.22, 0.30, 0.50, 0.68, cz - 0.14, cz + 0.14, K.tail)
-  // Saddle seat
-  g.box(0.42, 1.00, 0.72, 0.86, cz - 0.18, cz + 0.18, K.seat)
-  // Curved front leg shield & fender
-  g.box(1.44, 1.78, 0.38, 0.50, cz - 0.12, cz + 0.12, paint)
-  g.box(1.36, 1.62, 0.34, 0.94, cz - 0.26, cz + 0.26, paint)
-  g.box(1.34, 1.42, 0.38, 0.90, cz - 0.22, cz + 0.22, K.dark)
-  // Headlight nacelle & windshield fairing
-  g.box(1.36, 1.58, 0.94, 1.12, cz - 0.14, cz + 0.14, paint)
-  g.box(1.56, 1.64, 0.96, 1.10, cz - 0.09, cz + 0.09, K.head)
-  g.box(1.46, 1.52, 1.12, 1.32, cz - 0.22, cz + 0.22, K.glass)
-  // Handlebars & mirrors
-  g.box(1.36, 1.44, 1.00, 1.06, cz - 0.38, cz + 0.38, K.chrome)
-  g.box(1.36, 1.44, 0.99, 1.07, cz - 0.40, cz - 0.28, K.rubber)
-  g.box(1.36, 1.44, 0.99, 1.07, cz + 0.28, cz + 0.40, K.rubber)
-  // Rear metal rack + DoorSmash insulated delivery box (scales up with cargoRack!)
-  g.box(0.06, 0.46, 0.72, 0.78, cz - 0.26, cz + 0.26, K.chrome)
-  const boxTop = up.cargoRack >= 2 ? 1.34 : up.cargoRack >= 1 ? 1.24 : 1.12
-  const boxW = up.cargoRack >= 1 ? 0.32 : 0.25
-  g.box(0.04, 0.46, 0.78, boxTop, cz - boxW, cz + boxW, K.boxRed)
-  // Hollow thermal box interior so it behaves like an insulated bag rather than solid steel overhanging the rear axle.
-  g.box(0.08, 0.42, 0.82, boxTop - 0.06, cz - boxW + 0.04, cz + boxW - 0.04, 0)
-  g.box(0.03, 0.47, boxTop - 0.06, boxTop + 0.02, cz - boxW - 0.01, cz + boxW + 0.01, K.boxWhite)
-  if (up.pizzaWarmer > 0) {
-    // Sleek warm amber thermal indicator strip on the box
-    g.box(0.02, 0.05, 0.90, 0.96, cz - 0.16, cz + 0.16, K.amber)
-  }
-  if (lit.underglowRgb && lit.ledKind) {
-    g.box(0.55, 1.40, 0.20, 0.23, cz - 0.24, cz - 0.20, lit.ledKind)
-    g.box(0.55, 1.40, 0.20, 0.23, cz + 0.20, cz + 0.24, lit.ledKind)
-  }
-  if (lit.topper) {
-    g.box(0.14, 0.36, boxTop + 0.02, Math.min(H - 0.02, boxTop + 0.14), cz - 0.14, cz + 0.14, lit.ledKind ?? K.amber)
-  }
-  return {
-    cells: g.cells,
-    size: [g.W, g.H, g.D],
-    wheels: [0.36, 1.54],
-    eye: [0.84, 1.50, cz],
-    seat: [0.76, 0.56, cz],
-  }
-}
-
-function sculptHatchback(
-  spec: { L: number; H: number; W: number; wheels: [number, number]; priusWedge: boolean; spoiler: boolean },
-  paint: number,
-  up: VehicleUpgrades,
-): { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] } {
+/** Builds a ready-to-spawn `Making` (minus world `low`) for the Delivery Scooter (fallback until unified-pipeline mesh lands). */
+export function buildDeliveryScooter(up: VehicleUpgrades = defaultUpgrades(), paintKind = DELIVERY_SCOOTER_PAINT): Omit<Making, 'low'> {
+  const cleanUp = sanitizeUpgrades(up)
+  const shockBoost = cleanUp.fragileShock * 45
+  const sculpted = sculptScooter(paintKind, cleanUp)
   const per = 4
-  const { L, H, W, wheels: [xr, xf], priusWedge, spoiler } = spec
-  const lit = getLightingDef(up.lighting)
-  const extraH = lit.topper ? 0.22 : (up.cargoRack >= 2 ? 0.18 : 0)
-  const totalH = H + extraH
-  const S = per * 10
-  const w = Math.ceil(L * S), h = Math.ceil(totalH * S), d = Math.ceil(W * S)
-  const zc = d / (2 * S), hw = W / 2 - 0.01
-  const n = w * h * d
-  const solid = new Uint8Array(n)
-  const kinds = new Uint16Array(n)
-  const wheelY = 0.33, wheelR = 0.33, tyreW = 0.23, archR = wheelR + 0.045, inner = W / 2 - tyreW - 0.09
-
-  const beltY = priusWedge ? 0.78 : 0.76
-  const roofPeak = H - 0.03
-  const roofProfile = (s: number) => {
-    if (s > 0.74) return 0.62 + (beltY - 0.62) * smooth(1.0, 0.74, s)
-    if (s > 0.56) {
-      const t = (0.74 - s) / 0.18
-      return beltY + (roofPeak - beltY) * Math.sin((t * Math.PI) / 2) ** 0.85
-    }
-    if (s > 0.28) return roofPeak - (priusWedge ? 0.04 * ((0.56 - s) / 0.28) ** 1.3 : 0.015 * ((0.56 - s) / 0.28))
-    // Kammback hatchback drop at rear
-    const t = clamp((0.28 - s) / 0.28)
-    return priusWedge
-      ? roofPeak - 0.04 - (roofPeak - 0.92) * t ** 1.35
-      : roofPeak - 0.015 - (roofPeak - 0.88) * t ** 1.75
-  }
-
-  for (let y = 0; y < h; y++) {
-    const Y = (y + 0.5) / S
-    if (Y > H + 0.01) continue
-    for (let z = 0; z < d; z++) {
-      const u = Math.abs((z + 0.5) / S - zc)
-      for (let x = 0; x < w; x++) {
-        const X = (x + 0.5) / S
-        const s = X / L
-        const noseEnd = L - 0.02 - 0.18 * (u / hw) ** 2.6 - (Y < 0.28 ? 0.05 : 0)
-        const tailEnd = 0.02 + 0.08 * (u / hw) ** 2.4 + (Y < 0.30 ? 0.06 : 0)
-        if (X > noseEnd || X < tailEnd) continue
-        if ((Math.hypot(X - xr, Y - wheelY) < archR || Math.hypot(X - xf, Y - wheelY) < archR) && u > inner) continue
-        let bw = hw - 0.025 + 0.025 * bump(X, xr, 0.5) + 0.025 * bump(X, xf, 0.45)
-        if (s > 0.82) bw *= 1 - 0.16 * ((s - 0.82) / 0.18) ** 2
-        if (s < 0.08) bw *= 1 - 0.08 * ((0.08 - s) / 0.08) ** 2
-        const yb = 0.17 + 0.04 * smooth(0.93, 1, s) + 0.06 * smooth(0.08, 0, s)
-        if (Y < yb) continue
-        const topY = roofProfile(s) - 0.07 * clamp(u / Math.max(bw, 0.1)) ** 2.4
-        const sideW = Y > beltY
-          ? bw - 0.06 - 0.22 * clamp((Y - beltY) / Math.max(0.1, roofPeak - beltY)) ** 1.15
-          : bw - 0.02 * smooth(0.45, beltY, Y)
-        if (u <= sideW && Y <= topY) solid[x + w * (z + d * y)] = 1
-      }
-    }
-  }
-
-  // Hollow shell (2 cells thick) so interior cabin is open for First-Person Seat camera!
-  const idx = (x: number, y: number, z: number) => x + w * (z + d * y)
-  const isSolid = (x: number, y: number, z: number) => x >= 0 && y >= 0 && z >= 0 && x < w && y < h && z < d && solid[idx(x, y, z)] === 1
-  for (let y = 0; y < h; y++) {
-    const Y = (y + 0.5) / S
-    for (let z = 0; z < d; z++) {
-      const u = Math.abs((z + 0.5) / S - zc)
-      for (let x = 0; x < w; x++) {
-        if (!solid[idx(x, y, z)]) continue
-        let skin = false
-        for (let dy = -2; dy <= 2 && !skin; dy++)
-          for (let dz = -2; dz <= 2 && !skin; dz++)
-            for (let dx = -2; dx <= 2 && !skin; dx++)
-              if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) <= 2 && !isSolid(x + dx, y + dy, z + dz)) skin = true
-        if (!skin) continue
-        const X = (x + 0.5) / S
-        const s = X / L
-        let mat = paint
-        // Greenhouse glass (front windshield, side windows, iconic split Prius rear hatch glass with dark spoiler bar)
-        const inGlassH = Y > beltY + 0.02 && Y < roofPeak - 0.08
-        const sideWin = inGlassH && s > 0.14 && s < 0.72 && u > hw * 0.55 && Math.abs(s - 0.44) > 0.025 && Math.abs(s - 0.24) > 0.022
-        const frontWin = inGlassH && s >= 0.57 && s <= 0.76 && u < hw * 0.76
-        const splitBar = priusWedge && s <= 0.20 && u < hw * 0.76 && Math.abs(Y - (beltY + 0.16)) <= 0.045
-        const rearWin = inGlassH && s <= 0.20 && u < hw * 0.74 && !splitBar
-        if (sideWin || frontWin || rearWin) mat = K.glass
-        else if (splitBar) mat = K.dark
-        // Headlights, front grille, crisp taillights, lower diffuser
-        else if (s > 0.92 && Y > 0.44 && Y < 0.62 && u > hw * 0.42 && u < hw * 0.88) mat = K.head
-        else if (s > 0.94 && Y > 0.24 && Y < 0.44 && u < hw * 0.46) mat = K.dark
-        else if (s < 0.09 && Y > 0.54 && Y < 0.82 && u > hw * 0.44 && u < hw * 0.92) mat = K.tail
-        else if (s < 0.06 && Y > 0.38 && Y < 0.52 && u < 0.24) mat = K.plate
-        else if (Y < 0.25) mat = K.dark
-        kinds[idx(x, y, z)] = mat
-      }
-    }
-  }
-
-  // Interior floor, dash (low enough for crisp seat camera view), seats & steering wheel
-  const setBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, v: number) => {
-    const X0 = Math.max(0, Math.round(x0 * S)), X1 = Math.min(w, Math.round(x1 * S))
-    const Y0 = Math.max(0, Math.round(y0 * S)), Y1 = Math.min(h, Math.round(y1 * S))
-    const Z0 = Math.max(0, Math.round(z0 * S)), Z1 = Math.min(d, Math.round(z1 * S))
-    for (let y = Y0; y < Y1; y++) for (let z = Z0; z < Z1; z++) for (let x = X0; x < X1; x++) kinds[idx(x, y, z)] = v
-  }
-  setBox(0.35, L - 0.95, 0.22, 0.28, 0.24, W - 0.24, K.dark)
-  // Sleek low dashboard cowl + recessed center infotainment bezel + hollow circular driver steering wheel!
-  setBox(L * 0.62, L * 0.74, 0.54, 0.71, 0.22, W - 0.22, K.dash)
-  // Dark recessed center console & compact infotainment screen (never juts out like a solid bright brick)
-  setBox(L * 0.61, L * 0.66, 0.63, 0.76, zc - 0.13, zc + 0.13, K.dark)
-  setBox(L * 0.60, L * 0.62, 0.66, 0.73, zc - 0.09, zc + 0.09, K.cyanLed)
-  // Steering column + true hollow circular steering wheel rim with spokes at driver z = 0.52
-  const swX0 = Math.round(L * 0.555 * S), swX1 = Math.round(L * 0.578 * S)
-  const swY = 0.77 * S, swZ = 0.52 * S, swR = 0.145 * S, swIn = 0.105 * S
-  setBox(L * 0.57, L * 0.65, 0.73, 0.79, 0.48, 0.56, K.dark)
-  for (let y = Math.floor(swY - swR); y <= Math.ceil(swY + swR); y++) {
-    for (let z = Math.floor(swZ - swR); z <= Math.ceil(swZ + swR); z++) {
-      const dr = Math.hypot(y - swY, z - swZ)
-      const isRim = dr >= swIn && dr <= swR
-      const isHub = dr <= 0.045 * S
-      const isSpoke = dr <= swR && ((Math.abs(y - swY) <= 0.02 * S) || (Math.abs(z - swZ) <= 0.02 * S && y < swY))
-      if ((isRim || isHub || isSpoke) && y >= 0 && y < h && z >= 0 && z < d) {
-        for (let x = swX0; x <= swX1 && x < w; x++) kinds[idx(x, y, z)] = isHub ? K.alloy : K.rubber
-      }
-    }
-  }
-  // Front bucket seats (driver left + passenger right)
-  for (const sz of [0.52, W - 0.52]) {
-    setBox(L * 0.34, L * 0.50, 0.30, 0.48, sz - 0.22, sz + 0.22, K.seat)
-    setBox(L * 0.32, L * 0.38, 0.46, 0.88, sz - 0.20, sz + 0.20, K.seat)
-  }
-  // Visible thermal cargo deck in trunk area when upgraded
-  if (up.cargoRack > 0 || up.pizzaWarmer > 0) {
-    setBox(0.28, 1.12, 0.32, 0.66, 0.32, W - 0.32, up.pizzaWarmer > 0 ? K.boxRed : K.dark)
-  }
-  if (up.cargoRack >= 2) {
-    // Roof cargo rails + sleek aerodynamic roof courier pod (seated flush into curved roof)
-    setBox(1.15, 2.55, H - 0.06, H + 0.14, zc - 0.42, zc + 0.42, K.dark)
-    setBox(1.25, 2.45, H + 0.04, H + 0.13, zc - 0.36, zc + 0.36, K.boxRed)
-  }
-  if (spoiler) {
-    setBox(0.06, 0.28, roofPeak - 0.06, roofPeak + 0.07, 0.20, W - 0.20, K.dark)
-  }
-  if (lit.topper) {
-    // Glowing DoorSmash roof delivery topper sign (seated flush on roof crown)
-    setBox(L * 0.38, L * 0.52, H - 0.06, H + 0.18, zc - 0.32, zc + 0.32, lit.ledKind ?? K.amber)
-    setBox(L * 0.41, L * 0.49, H + 0.03, H + 0.14, zc - 0.34, zc + 0.34, K.boxRed)
-  }
-  if (lit.underglowRgb && lit.ledKind) {
-    setBox(xr + 0.38, xf - 0.38, 0.17, 0.23, 0.08, 0.16, lit.ledKind)
-    setBox(xr + 0.38, xf - 0.38, 0.17, 0.23, W - 0.16, W - 0.08, lit.ledKind)
-    setBox(0.05, 0.12, 0.19, 0.24, 0.32, W - 0.32, lit.ledKind)
-  }
-  // Static tires inside wheel wells (carved automatically by living.ts `carveWheelWells` for animated spinning wheels!)
-  const addWheel = (xm: number, z0: number, z1: number) => {
-    const cx = xm * S, cy = wheelY * S, R = wheelR * S, rHub = R * 0.58
-    const Z0 = Math.max(0, Math.round(z0 * S)), Z1 = Math.min(d, Math.round(z1 * S))
-    for (let y = Math.floor(cy - R); y <= Math.ceil(cy + R); y++)
-      for (let x = Math.floor(cx - R); x <= Math.ceil(cx + R); x++) {
-        const d2 = (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2
-        if (d2 <= R * R && x >= 0 && y >= 0 && x < w && y < h) {
-          const v = d2 <= rHub * rHub ? K.alloy : K.rubber
-          for (let z = Z0; z < Z1; z++) kinds[idx(x, y, z)] = v
-        }
-      }
-  }
-  for (const xm of [xr, xf]) {
-    addWheel(xm, 0.04, 0.04 + tyreW)
-    addWheel(xm, W - 0.04 - tyreW, W - 0.04)
-  }
-
-  return {
-    cells: kinds,
-    size: [w, h, d],
-    wheels: [xr, xf],
-    eye: [L * 0.44, 1.13, 0.52],
-    seat: [L * 0.44, 0.24, 0.52],
-  }
-}
-
-/** Builds a ready-to-spawn `Making` (minus world `low`) for any DoorSmash fleet vehicle + upgrades. */
-export function buildDeliveryVehicle(vehicleId: DeliveryVehicleId, up: VehicleUpgrades): Omit<Making, 'low'> {
-  const def = getVehicleDef(vehicleId)
-  const paint = getPaintDef(up.paint).kind
-  const shockBoost = up.fragileShock * 45
-
-  let sculpted: { cells: Uint16Array; size: [number, number, number]; wheels: [number, number]; eye: [number, number, number]; seat: [number, number, number] }
-  let motorParams: { grip: number; power: number; top: number; steer: number; upright: number; tough: number; reach: number; footY: number; sport: number; heavy: number; awd?: boolean; twoWheeler?: boolean }
-
-  if (vehicleId === 'scooter') {
-    sculpted = sculptScooter(paint, up)
-    // Hub-motor RWD single-track e-scooter: 2 centerline feet, lowest fleet grip, snappy urban takeoff & SF hill pace.
-    motorParams = { grip: 0.88, power: 72, top: 165, steer: 0.68, upright: 16, tough: 320 + shockBoost, reach: 4.5, footY: 2.2, sport: 0, heavy: 0, awd: false, twoWheeler: true }
-  } else if (vehicleId === 'moped') {
-    sculpted = sculptMoped(paint, up)
-    // RWD single-track 150cc moped: 2 centerline feet, higher grip and top speed than e-scooter.
-    motorParams = { grip: 0.95, power: 76, top: 265, steer: 0.64, upright: 13, tough: 360 + shockBoost, reach: 5.2, footY: 2.8, sport: 0, heavy: 0, awd: false, twoWheeler: true }
-  } else if (vehicleId === 'prius') {
-    sculpted = sculptHatchback({ L: 4.46, H: 1.44, W: 1.78, wheels: [0.92, 3.50], priusWedge: true, spoiler: false }, paint, up)
-    // City hybrid hatchback: ~7.4 s 0-100 km/h, ~37.0 m 100-0 km/h (>= 35 m ADAC road-tyre floor).
-    motorParams = { grip: 1.06, power: 58, top: 435, steer: 0.60, upright: 0, tough: 440 + shockBoost, reach: 5.8, footY: 3.1, sport: 0.25, heavy: 0, awd: true }
-  } else {
-    sculpted = sculptHatchback({ L: 4.42, H: 1.36, W: 1.90, wheels: [0.92, 3.48], priusWedge: false, spoiler: true }, paint, up)
-    // Performance courier rally hatch: ~4.5 s 0-100 km/h, ~35.4 m 100-0 km/h (>= 35 m ADAC floor), highest fleet grip.
-    motorParams = { grip: 1.11, power: 84, top: 540, steer: 0.62, upright: 0, tough: 510 + shockBoost, reach: 5.8, footY: 3.1, sport: 0.85, heavy: 0, awd: true }
-  }
-
-  const body = coarser(sculpted.cells, sculpted.size, def.per)
+  const body = coarser(sculpted.cells, sculpted.size, per)
   const [, , bd] = body.size
   const [xr, xf] = sculpted.wheels.map((x) => x * 10)
-  const zInset = bd <= 8 ? 0.5 : 1.0
   const foot = (x: number, z: number, front: boolean): Foot => ({
-    at: [x, motorParams.footY, z],
-    reach: motorParams.reach,
+    at: [x, 2.2, z],
+    reach: 4.5,
     steers: front,
-    drives: motorParams.awd ? true : !front,
+    drives: !front,
   })
-  const feet: Foot[] = motorParams.twoWheeler
-    ? [
-        foot(xr, bd * 0.5, false),
-        foot(xf, bd * 0.5, true),
-      ]
-    : [
-        foot(xr, zInset, false),
-        foot(xr, bd - zInset, false),
-        foot(xf, zInset, true),
-        foot(xf, bd - zInset, true),
-      ]
   const motor: Motor = {
     front: 0,
-    grip: motorParams.grip,
-    power: motorParams.power,
-    top: motorParams.top,
-    steer: motorParams.steer,
+    grip: 0.88,
+    power: 72,
+    top: 165,
+    steer: 0.68,
     hover: 0,
     lift: 0,
-    upright: motorParams.upright,
+    upright: 16,
     turns: 0,
     jump: 0,
-    tough: motorParams.tough,
-    sport: motorParams.sport,
-    heavy: motorParams.heavy,
-    feet,
+    tough: 320 + shockBoost,
+    sport: 0,
+    heavy: 0,
+    feet: [foot(xr, bd * 0.5, false), foot(xf, bd * 0.5, true)],
   }
-
   const [ex, ey, ez] = sculpted.eye
   const [sx, sy, sz] = sculpted.seat
   return {
-    name: def.name,
-    powertrain: vehicleId === 'scooter' ? 'scooter' : vehicleId === 'prius' ? 'electric' : 'combustion',
+    name: DELIVERY_SCOOTER.name,
+    powertrain: 'scooter',
     cells: Int32Array.from(body.kinds),
     size: body.size,
     controls: 'drive',
     motor,
     seats: [[sx * 10, sy * 10, sz * 10]],
     eye: [ex * 10, ey * 10, ez * 10],
-    fine: [{ size: sculpted.size, per: def.per, low: [0, 0, 0], cells: sculpted.cells }],
+    fine: [{ size: sculpted.size, per, low: [0, 0, 0], cells: sculpted.cells }],
   }
+}
+
+/** Builds the Delivery Scooter (only remaining delivery-specific vehicle). */
+export function buildDeliveryVehicle(_vehicleId: DeliveryVehicleId, up: VehicleUpgrades = defaultUpgrades()): Omit<Making, 'low'> {
+  return buildDeliveryScooter(up)
 }
 
 /** Emits dynamic underglow neon pools, roof beacon glow, and double-park hazard flashers into the shared WebGPU local light sink. */
