@@ -135,11 +135,25 @@
       "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
     },
     {
-      "name": "paintcheck", "tool": "python", "program": "paint_check.py",
+      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py"],
+      "when": "keyViews",
+      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json"],
+      "inputs": ["{work}/car-masked.glb", "{work}/wheels.json"],
+      "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"]
+    },
+    {
+      "name": "paintcheck", "routes": ["twomesh"], "tool": "python", "program": "paint_check.py",
       "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
       "outputs": ["{out}/car.glb"],
       "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
+    },
+    {
+      "name": "paintcheck", "routes": ["uncut"], "tool": "python", "program": "paint_check.py",
+      "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
+      "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
+      "outputs": ["{out}/car.glb"],
+      "optional": [{ "when": "keyViews", "args": ["{work}/car-cabin.glb"], "inputs": ["{work}/car-cabin.glb"] }]
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
@@ -282,9 +296,15 @@
       "outputs": ["{gates}/photogate.json"]
     },
     {
+      "name": "interiorgate", "routes": ["uncut"], "tool": "python", "program": "interiorgate.py", "uses": ["interior.py", "glbw.py"],
+      "args": ["{out}/car.glb", "{work}/wheels.json", "{lengthMm}", "{gates}/interiorgate.json"],
+      "inputs": ["{out}/car.glb", "{work}/wheels.json"],
+      "outputs": ["{gates}/interiorgate.json"]
+    },
+    {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
-      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json", "--source-zebra", "{work}/zebra/zebra-source.json"],
-      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json", "{work}/zebra/zebra-source.json"],
+      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json", "--source-zebra", "{work}/zebra/zebra-source.json", "--interiorgate", "{gates}/interiorgate.json"],
+      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json", "{work}/zebra/zebra-source.json", "{gates}/interiorgate.json"],
       "outputs": ["{out}/gate.json"],
       "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] }]
     }
