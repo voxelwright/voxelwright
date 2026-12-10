@@ -598,7 +598,13 @@ impl Bodies {
                     whole.born[1] + lo[1] as i32,
                     whole.born[2] + lo[2] as i32,
                 ];
-                let mut hulk = Body::new(self.next, grid, size, born).seat(self.origin);
+                let mut hulk = Body::new(self.next, grid, size, born);
+                // A car told its weight keeps it in its wreck (ballast.rs): weighed again with it before it is placed.
+                if let Some(ballast) = whole.ballast.clone() {
+                    hulk.ballast = Some(ballast);
+                    carve::reweigh(&mut hulk);
+                }
+                let mut hulk = hulk.seat(self.origin);
                 self.next += 1;
                 let own = turn(
                     whole.rot,

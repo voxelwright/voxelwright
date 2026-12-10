@@ -2021,6 +2021,34 @@ pub extern "C" fn living_traits(id: u32, sport: f32, heavy: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_traits(id, sport, heavy) as u32)
 }
 
+/// Tells a whole living vehicle its intact mass (kg), middle of mass (in its grid's cells, as its feet are) and the
+/// moment about each of its own axes through that middle (kg·m²), #1149. A mass or moment of 0 or less, or a middle
+/// with any coordinate not finite, is left as its cells give it. They are fitted as a weight over its cells
+/// (`bodies::ballast`), so a cut still shifts its middle by what it took. Returns 1 if it took them.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_mass(id: u32, mass: f32, cx: f32, cy: f32, cz: f32, ix: f32, iy: f32, iz: f32) -> u32 {
+    let given = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
+    let spec = bodies::ballast::MassSpec {
+        mass: given(mass),
+        com: [cx, cy, cz].iter().all(|v| v.is_finite()).then_some([cx, cy, cz]),
+        moments: [ix, iy, iz].iter().any(|&v| given(v).is_some()).then(|| [ix, iy, iz].map(|v| given(v).unwrap_or(f32::NAN))),
+    };
+    // The `BORN` it tells is kept for the next delivery, as `bodies_hang_tick`'s records are.
+    INSTANCE.with_borrow_mut(|i| {
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let before = b.out.len();
+        let took = b.set_mass_spec(id, spec);
+        if b.out.len() > before {
+            i.out_pending = true;
+        }
+        took as u32
+    })
+}
+
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,
 /// whether to roll over once and whether to jump. Returns 1 if there is such a thing.
 #[unsafe(no_mangle)]
@@ -6593,6 +6621,51 @@ mod tests {
             i.budget = None;
             i.keep_limit = None;
         });
+    }
+
+    /// #1149 review: the `BORN` a car told its weight is re-announced with rides out on the next delivery, and is not
+    /// cleared by the step that follows before the page has read it.
+    #[test]
+    fn a_car_told_its_weight_is_born_again_in_the_next_delivery() {
+        world_forget();
+        let id = INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            let size = [20usize, 8, 10];
+            let mut cells = vec![0; size[0] * size[1] * size[2]];
+            for y in 1..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        if x == 0 || y == 1 || z == 0 || x == size[0] - 1 || y == size[1] - 1 || z == size[2] - 1 {
+                            cells[x + size[0] * (z + size[2] * y)] = kinds::kind(kinds::STEEL, kinds::OWN);
+                        }
+                    }
+                }
+            }
+            let ground = ground_at(60, 1820);
+            let id = b.spawn(cells, size, [60, ground + 2, 1820], false);
+            let mut motor = vec![0.0, 1.0, 50.0, 200.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0];
+            for (x, z, front) in [(4.0, 1.0, false), (4.0, 9.0, false), (16.0, 1.0, true), (16.0, 9.0, true)] {
+                motor.extend([x, 2.0, z, 4.0, front as u32 as f32, !front as u32 as f32]);
+            }
+            assert!(b.motor(id, &motor));
+            id
+        });
+        let _ = bodies_advance(1.0 / 60.0);
+        assert_eq!(living_mass(id, 900.0, 11.0, 3.0, 5.0, 0.0, 0.0, 0.0), 1);
+        let _ = bodies_advance(1.0 / 60.0);
+        INSTANCE.with_borrow(|i| {
+            let out = &i.bodies.as_ref().unwrap().out;
+            let (mut k, mut told) = (0, None);
+            while k + 1 < out.len() {
+                if out[k] == bodies::BORN && out[k + 2] == id {
+                    told = Some(f32::from_bits(out[k + 2 + 5]));
+                }
+                k += 2 + out[k + 1] as usize;
+            }
+            let x = told.expect("the step after living_mass delivers its BORN");
+            assert!((x - 11.0).abs() < 0.05, "told its new middle: {x}");
+        });
+        world_forget();
     }
 
     #[test]
