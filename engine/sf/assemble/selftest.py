@@ -7,7 +7,8 @@
 # And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
 # has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
 # must FAIL naming that side.
-# And seamgate.verdict (#951): a car whose crease (or gap) readings are lost fails even when the other kind is smooth.
+# And seamgate.verdict (#951): a car whose crease (or gap) readings are lost fails even when the other kind is smooth. And seamgate's floor
+# (#951): a perfectly smooth gap of the Rove's shape passes from exact normals and from a 1.83 mm map, and fails from today's 3.65 mm map.
 # And wells.py on a wide-fendered body (arches found; #1002), and on a body with no arch (a plain stop), the tail-lamp shape row (lampshape.py: a lamp
 # with a ring removed fails), and the uncut route's wheels (#1002): wheels_arch.py on synthetic wells, wheelgate_uncut.judge on its record (must pass) and on uncut1's
 # borrowed-ratio placement (must fail: tyre 87 to 90 mm under the arch, front and rear tyre bottoms 27 mm apart), and a squared-off SUV flare:
@@ -508,6 +509,48 @@ def seam_fair(bad):
     if not (w1 < 0.5 * w0 and t1 >= 0.7 * t0): bad.append(f'seamfair on a wandering gap: wobble {w0:.2f} -> {w1:.2f} deg (want under half), turn across {t0:.1f} -> {t1:.1f} deg (want 70% kept)')
     else: print(f'  ok   seamfair on a wandering gap: wobble along it {w0:.2f} -> {w1:.2f} deg, turn across kept {t1 / t0:.0%} ({t0:.1f} -> {t1:.1f} deg)')
 
+def seam_floor(bad):
+    # The floor seamgate (#951) can read on a perfectly smooth gap: an analytic panel, no mesh, no renderer. The gap is a circular arc of
+    # radius 1.5 m crossing the panel at 30 deg to the texel grid. Its profile is the Rove's, measured on uncut11's body-faired.glb in the
+    # side view: walls tilting to 55 deg at 1.8 mm either side of the centre line, and a dark line about 5.5 mm wide at half depth (sigma 2.3 mm).
+    # It is shaded at 1.25 mm a pixel from exact normals (the gate's own floor: its 3 mm seam band, 20 mm direction tensor and quadratic
+    # detrend), and from the same gap baked into an 8-bit normal and colour map read as zebra.shade reads them. Seams are found on the exact
+    # render, as --ref does. The last row bakes a wider, shallower groove (what a texel can carry) against the narrow reference. A lower bound only: no UV chart seams, no mesh facets, and texels that are locally coarser than the mean.
+    os.environ.setdefault('CAR_MM', '4600'); import seamgate, zebra
+    MM, R, A, W_MM, H_MM = 1.25, 1500.0, np.radians(30), 700.0, 450.0
+    cx, cy = W_MM / 2 - R * np.sin(A), H_MM / 2 + R * np.cos(A)
+    def gap(px, py, wall=1.83, tilt=55):
+        dx, dy = px - cx, py - cy; r = np.hypot(dx, dy); d = r - R; u = d / wall
+        th = np.radians(tilt) * u * np.exp(0.5 - 0.5 * u * u)
+        lum = 0.82 * (1 - 0.75 * np.exp(-0.5 * (d / 2.3) ** 2))
+        return np.stack([np.sin(th) * dx / r, np.sin(th) * dy / r, np.cos(th)], -1), np.repeat(lum[..., None], 3, -1)
+    H, W = int(H_MM / MM), int(W_MM / MM); py, px = (np.mgrid[0:H, 0:W] + 0.5) * MM
+    base = dict(valid=np.ones((H, W), bool), G=np.zeros((H, W), bool), T=np.zeros((H, W), bool), mmpx=MM)
+    N, C = gap(px, py); exact = dict(base, N=N, C=C)
+    def baked(tex, bilinear=True, **shape):
+        S = int(np.ceil(W_MM / tex)) + 2; ty, tx = (np.mgrid[0:S, 0:S] + 0.5) * tex; Nt, Ct = gap(tx, ty, **shape)
+        q = lambda a: np.round(np.clip(a, 0, 1) * 255) / 255; uv = np.stack([px.ravel(), py.ravel()], 1) / (S * tex)
+        Nm = seamgate.unit(zebra.sample(q(Nt * 0.5 + 0.5), uv, bilinear) * 2 - 1); Cm = zebra.sample(q(Ct), uv, bilinear)
+        return dict(base, N=Nm.reshape(H, W, 3), C=Cm.reshape(H, W, 3))
+    sm = seamgate.seams(exact, np.ones((H, W), bool)); rs = seamgate.swing(exact, sm); out = {}
+    cases = (('exact normals (the gate\'s floor)', exact, True),
+             ('8-bit map, 1.83 mm texels, bilinear (twice the density)', baked(1.83), True),
+             ('8-bit map, 3.65 mm texels, bilinear (today\'s 2048 px map)', baked(3.65), False),
+             ('8-bit map, 3.65 mm texels, nearest texel', baked(3.65, False), False),
+             ('the groove redrawn wider (walls 3.65 mm out, 40 deg) on today\'s map', baked(3.65, wall=3.65, tilt=40), True))
+    for name, v, want in cases:
+        wob, stray = seamgate.measure(v, sm); car = seamgate.summarise([dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=MM)])
+        ts = seamgate.swing(v, sm); k2 = [k for k in range(2) if (sm['kind'] == k).any()]
+        kept = {seamgate.KINDS[k]: float(ts[sm['kind'] == k].sum() / rs[sm['kind'] == k].sum()) for k in k2}
+        runs = seamgate.flat_runs(rs, ts, sm['kind'], sm['ys'], sm['xs'], (H, W), MM)
+        wl, fails = seamgate.verdict(car, {seamgate.KINDS[k]: 1.0 for k in k2}, True, kept, runs)
+        got = (f'gap+crease {wl:.2f} deg (gaps {car["gap"]["wobble_deg_mean"]}, creases {car["crease"]["wobble_deg_mean"]}), '
+               f'gap stray p90 {car["gap"]["stray_mm_p90"]} mm, gap turn kept {kept.get("gap", 0):.2f}')
+        out[name] = wl
+        if (not fails) != want: bad.append(f'seam floor, smooth Rove-shaped gap, {name}: {got}, {"PASS" if not fails else "FAIL " + "; ".join(fails)}, want {"PASS" if want else "FAIL"}')
+        else: print(f'  ok   seam floor, smooth Rove-shaped gap, {name}: {got}, {"PASS" if not fails else "FAIL"}')
+    return out
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -538,8 +581,9 @@ def main():
     seam_verdict(bad)
     seam_flat_runs(bad)
     seam_fair(bad)
+    seam_floor(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and seam fairing halves the wobble along a wandering gap and keeps its turn across')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and seam fairing halves the wobble along a wandering gap and keeps its turn across, and a perfectly smooth gap of the Rove\'s shape passes the seam gate from exact normals and from a map of twice today\'s texel density, and fails it from today\'s 3.65 mm map unless the groove is redrawn a texel wide')
 if __name__ == '__main__':
     import shutil
     try: main()
