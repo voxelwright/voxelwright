@@ -1579,9 +1579,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         // Style C dawn bank (C-03, #1160): a low sun lights the bank warm ivory-cream (R > G > B, not yellow or cool grey). 0 with the switch off and at night.
         const bankWarm = fogBankWarmAmount(skyC, march.sun.s[1], fogLvl, fogDayBlend)
         if (bankWarm > 0) {
-          fSunColScratch[0] *= 1 + 0.28 * bankWarm; fSunColScratch[1] *= 1 - 0.02 * bankWarm; fSunColScratch[2] *= 1 - 0.48 * bankWarm
-          fAmbSkyScratch[0] *= 1 + 0.15 * bankWarm; fAmbSkyScratch[1] *= 1 - 0.05 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.28 * bankWarm
-          fAmbGndScratch[0] *= 1 + 0.15 * bankWarm; fAmbGndScratch[1] *= 1 - 0.05 * bankWarm; fAmbGndScratch[2] *= 1 - 0.28 * bankWarm
+          fSunColScratch[0] *= 1 + 0.30 * bankWarm; fSunColScratch[1] *= 1 - 0.02 * bankWarm; fSunColScratch[2] *= 1 - 0.50 * bankWarm
+          fAmbSkyScratch[0] *= 1 + 0.18 * bankWarm; fAmbSkyScratch[1] *= 1 - 0.04 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.34 * bankWarm
+          fAmbGndScratch[0] *= 1 + 0.18 * bankWarm; fAmbGndScratch[1] *= 1 - 0.04 * bankWarm; fAmbGndScratch[2] *= 1 - 0.34 * bankWarm
           fAlbedoScratch[0] = Math.min(1, fAlbedoScratch[0] + 0.03 * bankWarm)
           fAlbedoScratch[2] = Math.max(0.5, fAlbedoScratch[2] - 0.04 * bankWarm)
         }

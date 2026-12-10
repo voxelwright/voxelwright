@@ -559,8 +559,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), bandExp);
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
     let dawnCream = mix(vec3f(1.05, 0.99, 0.91), vec3f(1.16, 1.03, 0.80), toSunDawn);
-    let target = vec3f(mean) * mix(vec3f(1.0), dawnCream, dawnExtra);
-    lum = mix(lum, target, clamp(whiten * band, 0.0, 1.0));
+    let bandTarget = vec3f(mean) * mix(vec3f(1.0), dawnCream, dawnExtra);
+    lum = mix(lum, bandTarget, clamp(whiten * band, 0.0, 1.0));
   }
 
   // Golden-hour warm (#1051, #1160): the low clear sky up to ~33 degrees grades luminous apricot-peach away from the sun
