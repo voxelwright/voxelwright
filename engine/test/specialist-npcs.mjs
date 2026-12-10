@@ -338,6 +338,16 @@ console.log('3. Delivery engine enriches walk-in interiors & street delivery rid
       again?.sfSpecialist === SF_SPECIALIST_SKINS.courier,
       `a rebuilt walk-in takes its roles from the new blueprint (got ${again?.sfSpecialist})`,
     )
+
+    // The first blueprint comes back and the room is made again with no frame in between to see it gone.
+    walkIn.reset()
+    interiors.registerOverride(place.id, bp)
+    walkIn.ensureShop(place, 2)
+    const back = del.folk(viewAt(place), 5).find((p) => p.seed === workerSeed)
+    check(
+      back?.sfSpecialist === SF_SPECIALIST_SKINS.barista,
+      `a walk-in remade between two frames takes its roles from the new blueprint (got ${back?.sfSpecialist})`,
+    )
   }
 
   // Fallback enrichment when seed is unknown in `seedRoles`
