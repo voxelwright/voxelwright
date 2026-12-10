@@ -206,10 +206,14 @@ def transfer(name, p):
     # texture into a 2048 px one aliases, and a gap's dark line then wanders sideways by a source texel (#976: gap colour stray 0.74 mm on the source, 1.10 on the car)
     col = p['col']; e1 = huv[hix[:, 1]] - huv[hix[:, 0]]; e2 = huv[hix[:, 2]] - huv[hix[:, 0]]
     uv_area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]).astype(np.float64).sum()
-    foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / max(int(inside.sum()), 1)); k = 2 ** int(np.floor(np.log2(max(foot, 1.0))))
+    foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / max(int(inside.sum()), 1))
+    k = min(2 ** int(np.floor(np.log2(max(foot, 1.0)))), max(1, min(col.shape[0], col.shape[1])))
     if k > 1:
-        Hc, Wc = col.shape[0] // k * k, col.shape[1] // k * k
-        col = col[:Hc, :Wc].astype(np.float32).reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
+        Hc, Wc = col.shape[:2]
+        if Hc % k == 0 and Wc % k == 0:
+            col = col.astype(np.float32).reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
+        else:
+            col = np.asarray(Image.fromarray(col).resize((max(1, round(Wc / k)), max(1, round(Hc / k))), Image.Resampling.BOX), dtype=np.float32)
     save(fill(sample(col, Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
     p['colour_prefilter'] = k
     if want_nrm:

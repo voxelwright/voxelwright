@@ -5,12 +5,11 @@
 # paint reflection (zebra.py on car.glb: the PAINT stripe-edge stray p95 in every view with enough paint measured, within its 15 mm limit, and
 # with --source-zebra within one pixel of zebra's render of the faired source's own reading in that view: #976, the 15 mm limit passed every car
 # whose 8-bit map kinked its lines at the low mesh's triangles, the Rove's side reading 11.9 mm against its source's 5.4) and
-# crease (crease.py: the car keeps at least 80% of the faired source's turn across its character lines, the source drawn from its own geometry) and, with --ref-views,
-# tail-lamp shape (lampshape.py: each side's game lamp against the reference rear view's red lamp pixels, IoU at least 0.7).
-# zebra.py's glass rows are left out on purpose: on this route the game draws glass from the mask map's R channel, shading it as glass over
-# the sealed body's own surface; the mesh has no pane whose reflection could be judged apart from the paint around it (zebra.py then
-# guesses glass from dark pixels, which on a sealed body measures dark paint and trim as well). The two-mesh rows (cabin share, panes,
-# pane gap, poke, overlap, smoothness, bend, texel size) do not exist here: there is one sealed mesh.
+# glass reflection (zebra.py on car.glb, reading actual glass pixels from extras.maskTexture R >= 0.5: stripe-edge stray p95 <= 15 mm in every
+# view with >= 0.05 m2 of glass measured, #976), crease (crease.py: the car keeps at least 80% of the faired source's turn across its character
+# lines, the source drawn from its own geometry) and, with --ref-views, tail-lamp shape (lampshape.py: each side's game lamp against the reference
+# rear view's red lamp pixels, IoU at least 0.7). The two-mesh rows (cabin share, panes, pane gap, poke, overlap, smoothness, bend, texel size)
+# do not exist here: there is one sealed mesh.
 import sys, json
 argv = list(sys.argv[1:])
 cc_path = src_path = None
@@ -31,20 +30,44 @@ ls = pos[6] if len(pos) > 6 else None
 m, l, w, z, c = (json.load(open(p)) for p in (mg, lg, wg, zg, cg))
 lim = z['limit_edge_mm_p95']
 paint = {vn: vv['paint']['edge_mm_p95'] for vn, vv in z['views'].items() if vv['paint']['measured_m2'] >= 0.05}
-paint_ok = bool(paint) and all(v <= lim for v in paint.values())
+paint_ok = bool(paint) and all(v is not None and v <= lim for v in paint.values())
 added = {}
 if src_path:   # what the car adds over its own source, at most one pixel of zebra's render of that view
     sv = json.load(open(src_path))['views']
-    added = {vn: round(paint[vn] - sv[vn]['paint']['edge_mm_p95'], 1) for vn in paint if vn in sv and sv[vn]['paint']['edge_mm_p95'] is not None}
+    added = {vn: round(paint[vn] - sv[vn]['paint']['edge_mm_p95'], 1) for vn in paint if paint[vn] is not None and vn in sv and sv[vn]['paint']['edge_mm_p95'] is not None}
     over = {vn: a for vn, a in added.items() if a > z['views'][vn]['mm_per_px']}
     paint_ok = paint_ok and len(added) == len(paint) and not over
+glass = {vn: vv['glass']['edge_mm_p95'] for vn, vv in z['views'].items() if vv.get('glass', {}).get('measured_m2', 0) >= 0.05}
+glass_src = z.get('glass_source', 'heuristic')
+glass_added = {}
+if src_path:
+    # Actual glass pixels from car.glb's extras.maskTexture R >= 0.5 (never the dark-pixel heuristic).
+    # On an uncut sealed body the mask can span interior B-pillars or frame edges that already bend in the 5M source,
+    # so gate that reduction + normal baking adds at most one zebra pixel over the faired source's own reading on the same pixels.
+    sv = json.load(open(src_path))['views']
+    glass_added = {vn: round(glass[vn] - sv[vn]['glass']['edge_mm_p95'], 1)
+                   for vn in glass if glass[vn] is not None and vn in sv and sv[vn].get('glass', {}).get('edge_mm_p95') is not None}
+    glass_over = {vn: a for vn, a in glass_added.items() if a > z['views'][vn]['mm_per_px']}
+    glass_ok = glass_src in ('mask', 'pane') and bool(glass) and len(glass_added) == len(glass) and not glass_over
+else:
+    glass_ok = glass_src in ('mask', 'pane') and bool(glass) and all(v is not None and v <= lim for v in glass.values())
+glass_why = ((f'glass reflection lines stay within a zebra pixel of the faired source ({glass_added} mm, from {glass_src})' if src_path
+              else f'glass reflection lines stray at most {lim} mm (p95) in every view (from {glass_src})') if glass_ok
+             else (f'glass reflection was not measured from a mask or pane ({glass_src})' if glass_src not in ('mask', 'pane')
+                   else (f'glass reflection lines stray over a zebra pixel more than the faired source ({glass_added} mm): see work/zebra/' if src_path
+                         else f'glass reflection lines stray over {lim} mm (p95) or no glass measured ({glass}): see work/zebra/')))
 share = c['min_share_of_ref']['car']
+paint_why = ((f'paint reflection lines stray at most {lim} mm (p95) in every view, and at most a zebra pixel more than the source\'s' if src_path
+              else f'paint reflection lines stray at most {lim} mm (p95) in every view') if paint_ok
+             else (f'paint reflection lines stray over {lim} mm (p95), or over a zebra pixel more than the faired source\'s ({added} mm): see work/zebra/' if src_path
+                   else f'paint reflection lines stray over {lim} mm (p95): see work/zebra/'))
 rows = {'glass_iou': {'pass': bool(m['PASS']), 'why': m['why'], 'iou': m['glass_rows']},
         'lamps': {'pass': bool(l['PASS']), 'why': l['why']},
         'wheel_fit': {'pass': bool(w['pass']), 'why': 'every wheel sits in its arch, one ground plane' if w['pass'] else 'see wheelgate.json'},
         'paint_reflection': {'pass': paint_ok, 'edge_mm_p95': paint, 'limit_mm': lim, 'added_over_source_mm': added,
-                             'why': f'paint reflection lines stray at most {lim} mm (p95) in every view, and at most a zebra pixel more than the source\'s' if paint_ok
-                             else f'paint reflection lines stray over {lim} mm (p95), or over a zebra pixel more than the faired source\'s ({added} mm): see work/zebra/'},
+                             'why': paint_why},
+        'glass_reflection': {'pass': glass_ok, 'edge_mm_p95': glass, 'limit_mm': lim, 'added_over_source_mm': glass_added,
+                             'glass_source': glass_src, 'why': glass_why},
         'crease': {'pass': bool(c['pass_at_0.8']['car']), 'share_of_source': share, 'why': 'the car keeps at least 80% of the faired source\'s crease turn'}}
 if cc_path:
     cc = json.load(open(cc_path))

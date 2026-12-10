@@ -98,7 +98,8 @@ for (const route of ROUTES) {
   const n = routeNodes(list, route).find((x) => x.name === 'normals')
   assert.ok(n && n.budgetS > 0 && n.budgetS <= 20, `the ${route} route's normals node has a budget of at most 20 s (budgetS ${n?.budgetS})`)
   assert.ok(budgetFaults(list, route, { normals: { ms: 134100 } }).some((f) => f.includes('normals took 134.1 s, over its budget')), `seamfair's 134 s must fault on ${route}`)
-  assert.deepEqual(budgetFaults(list, route, { normals: { ms: 7700 } }), [], `the bake's 7.7 s passes on ${route}`)
+  assert.deepEqual(budgetFaults(list, route, { normals: { ms: 134100 } }, new Set(['gate'])), [], `a partial run excluding normals ignores its stale time on ${route}`)
+  assert.deepEqual(budgetFaults(list, route, { normals: { ms: 13300 } }), [], `the bake's 13.3 s passes on ${route}`)
 }
 const badBudget = copy(); badBudget.nodes.find((n) => n.name === 'normals').budgetS = '20'
 assert.ok(listFaults(badBudget).some((f) => f.includes('budgetS 20 is not a positive number')), 'a budget that is no number must fault')

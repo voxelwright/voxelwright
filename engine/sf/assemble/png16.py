@@ -7,7 +7,7 @@ import numpy as np
 SIG = b'\x89PNG\r\n\x1a\n'
 
 def is16(data):
-    return data[:8] == SIG and data[12:16] == b'IHDR' and data[24] == 16
+    return len(data) >= 25 and data[:8] == SIG and data[12:16] == b'IHDR' and data[24] == 16
 
 def write(a):
     """uint16 [H, W, 3] -> PNG bytes."""
@@ -17,25 +17,51 @@ def write(a):
     up = rows.copy(); up[1:] = rows[1:] - rows[:-1]   # uint8 wraps, as the Up filter does
     raw = np.concatenate([np.full((H, 1), 2, np.uint8), up], 1).tobytes()
     def chunk(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
-    return SIG + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 16, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b'')
+    return SIG + chunk(b'IHDR', struct.pack('>IIBBBBB', W, H, 16, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b'')
+
+def _paeth(a, b, c):
+    p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if pa <= pb and pa <= pc else (b if pb <= pc else c)
 
 def read(data):
-    """PNG bytes (16-bit RGB or RGBA, filters None/Up) -> uint16 [H, W, 3]."""
+    """PNG bytes (16-bit grayscale/LA/RGB/RGBA, any standard row filter) -> uint16 [H, W, 3]."""
     if not is16(data): raise ValueError('png16: not a 16-bit PNG')
     at, idat, W = 8, [], 0
     while at < len(data):
         n, t = struct.unpack_from('>I4s', data, at)
         if t == b'IHDR':
             W, H, depth, ctype, _, _, inter = struct.unpack_from('>IIBBBBB', data, at + 8)
-            if ctype not in (2, 6) or inter: raise ValueError(f'png16: colour type {ctype}, interlace {inter} not read')
-            C = 3 if ctype == 2 else 4
+            if ctype not in (0, 2, 4, 6) or inter: raise ValueError(f'png16: colour type {ctype}, interlace {inter} not read')
+            C = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
         elif t == b'IDAT': idat.append(data[at + 8:at + 8 + n])
         elif t == b'IEND': break
         at += 12 + n
-    raw = np.frombuffer(zlib.decompress(b''.join(idat)), np.uint8).reshape(H, 1 + W * C * 2)
+    bpp = C * 2
+    raw = np.frombuffer(zlib.decompress(b''.join(idat)), np.uint8).reshape(H, 1 + W * bpp)
     f = raw[:, 0]
-    if not np.isin(f, (0, 2)).all(): raise ValueError(f'png16: row filters {sorted(set(f.tolist()) - {0, 2})} not read (only None and Up)')
+    if not np.isin(f, (0, 1, 2, 3, 4)).all(): raise ValueError(f'png16: unknown row filters {sorted(set(f.tolist()) - {0, 1, 2, 3, 4})}')
     rows = raw[:, 1:].copy()
-    for y in range(1, H):   # Up adds the row above (already decoded); None leaves the row
-        if f[y] == 2: rows[y] += rows[y - 1]
-    return rows.view('>u2').reshape(H, W, C)[..., :3].astype(np.uint16)
+    if np.isin(f, (0, 2)).all():
+        for y in range(1, H):
+            if f[y] == 2: rows[y] += rows[y - 1]
+    else:
+        row_len = W * bpp
+        for y in range(H):
+            ft = int(f[y])
+            if ft == 0: continue
+            r = rows[y]; prev = rows[y - 1] if y > 0 else None
+            if ft == 2:
+                if prev is not None: r += prev
+            elif ft == 1:
+                for i in range(bpp, row_len): r[i] = (int(r[i]) + int(r[i - bpp])) & 0xff
+            elif ft == 3:
+                for i in range(row_len):
+                    a = int(r[i - bpp]) if i >= bpp else 0; b = int(prev[i]) if prev is not None else 0
+                    r[i] = (int(r[i]) + ((a + b) >> 1)) & 0xff
+            elif ft == 4:
+                for i in range(row_len):
+                    a = int(r[i - bpp]) if i >= bpp else 0; b = int(prev[i]) if prev is not None else 0
+                    c = int(prev[i - bpp]) if (prev is not None and i >= bpp) else 0
+                    r[i] = (int(r[i]) + _paeth(a, b, c)) & 0xff
+    arr = rows.view('>u2').reshape(H, W, C).astype(np.uint16)
+    return np.repeat(arr[..., :1], 3, axis=2) if ctype in (0, 4) else arr[..., :3]

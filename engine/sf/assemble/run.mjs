@@ -106,9 +106,10 @@ function routeFaults(list, route, exists) {
   return faults
 }
 
-/** The nodes of a route whose last time in `times` ({name: {ms}}, as {out}/times.json keeps them) is over their `budgetS`, as sentences. */
-export function budgetFaults(list, route, times) {
-  return routeNodes(list, route).filter((n) => n.budgetS && times[n.name]?.ms > n.budgetS * 1000)
+/** The nodes of a route whose last time in `times` ({name: {ms}}, as {out}/times.json keeps them) is over their `budgetS`, as sentences.
+ * When `selected` (a Set of node names) is given, only nodes in `selected` are checked (so `--only`/`--to`/`--from` partial runs don't fail on stale entries of skipped nodes). */
+export function budgetFaults(list, route, times, selected = null) {
+  return routeNodes(list, route).filter((n) => (!selected || selected.has(n.name)) && n.budgetS && times[n.name]?.ms > n.budgetS * 1000)
     .map((n) => `node ${n.name} took ${(times[n.name].ms / 1000).toFixed(1)} s, over its budget of ${n.budgetS} s (nodes.json budgetS)`)
 }
 /** A node's command, environment and files with every {name} filled in from `vals`; null when its `when` is not given. */
@@ -260,8 +261,9 @@ function main() {
     ran++
     console.log(`  ${node.name.padEnd(12)} ${String(ms).padStart(7)} ms   (${why})`)
   }
+  const selected = new Set(nodes.filter((node, i) => !(i < from || i > to || (only && !only.has(node.name)))).map((n) => n.name))
   const total = Object.values(times).reduce((a, t) => a + t.ms, 0)
-  const over = budgetFaults(list, route, times)
+  const over = budgetFaults(list, route, times, selected)
   if (over.length) throw new Error(`over budget (the car is built; the stage is too slow):\n  ${over.join('\n  ')}`)
   console.log(`ran ${ran}, skipped ${skipped} in ${Date.now() - t0} ms; last full times sum to ${total} ms (${timesPath})`)
   console.log(`car: ${join(out, 'car.glb')}  manifest: ${join(out, 'car.json')}  gates: ${join(out, 'gate.json')}, ${join(out, 'wheelgate.json')}, ${gates}/`)

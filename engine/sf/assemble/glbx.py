@@ -62,6 +62,7 @@ def read(path, images=True):
             pbr = mat.get('pbrMetallicRoughness', {})
             part['col'] = image(pbr.get('baseColorTexture')); part['colf'] = np.array(pbr.get('baseColorFactor', [1, 1, 1, 1]))
             part['nmap'] = image(mat.get('normalTexture'))
+            part['mask'] = image((mat.get('extras') or {}).get('maskTexture'))
             part['alpha_blend'] = mat.get('alphaMode') == 'BLEND'
             parts.append(part)
     return parts

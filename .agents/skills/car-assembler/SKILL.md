@@ -65,8 +65,8 @@ jobs held the load average at 4 to 10. Times are in seconds:
 | 0.0 | 4.3 | 0.7 | 0.1 | 20.2 | 78.2 | 0.0 | 2.2 | 28.8 | 4.7 | 0.2 |
 
 The total is 329 s with the optional sheet node. No node takes 5 minutes; `reduce` (Blender) and `render` (pictures for
-people) were 60% of it. (*December 9, #976: `paintcolour`, `paint` and `seamfair` (134 s on the Rove) are replaced by
-`sourceref` (zebra on the source, 8.8 s) and `normals` (9.5 s); a forced uncut Rove run takes 232 s, `fairdark` 57 s and `render` 70 s of it.) Since #1002 `reduce` runs the fast route by default: 26.9 s on that car and 26.3 s on a second, against 118 s
+people) were 60% of it. (*December 9–10, #976: `paintcolour`, `paint` and `seamfair` (134 s on the Rove) are replaced by
+`sourceref` (zebra on the source, 8.8 s) and `normals` (12.9 s at 4096 px / 1.81 mm pitch on the Rove, 12.1 s Patrol, 12.7 s Furia; budget 20 s); a forced uncut Rove run takes ~236 s, `fairdark` 57 s and `render` 70 s of it.) Since #1002 `reduce` runs the fast route by default: 26.9 s on that car and 26.3 s on a second, against 118 s
 and 134 s for `--reduce blender` (a forced Rove run at load 6 to 12; at load 40 the same node took 84 s). The table above is the Blender
 `reduce` (118.1 s), so the total with the fast route is about 240 s.
 
@@ -135,7 +135,7 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
 - The body's views carry no wheels (it was generated without them). Do not look for wheels in them.
 - `--views` on this route is the views the body was made from, which the key views register to (it becomes `--key-mesh-views`). Registering a key view to its own silhouette puts the side views 50 mm out, because the key views carry wheels and the body does not (see the lamp-mask traps).
 - `reduce_fast.py --outside-only` skips the cabin part, so the sealed body is reduced once; uncut1 reduced it twice (labels all 2) and took 64 s against 45 s here at load 23, about 27 s at idle. `pack.py --outside-only` and `manifest.py ... uncut` are the same programs as the other route with a flag.
-- The gate leaves out zebra's glass rows: the game shades glass from the mask, and on a sealed body zebra's dark-pixel glass guess takes in dark paint and trim. The paint row failed both uncut cars while the paint carried an 8-bit map (Rove 28.9 / 18.6 mm, limit 15) though the raw draw passes (5.6 / 13.0): a whole code is 0.45 deg and a flat door turns 0.01 to 0.05 deg/mm, so one step moves a reflection line 10 to 45 mm. Two lanes then traded paint against crease with a flat-paint pick and an 8-bit seam resampler; both are gone (#976): see the next section.
+- `zebra.py` reads actual glass pixels from `extras.maskTexture` (R >= 0.5) on uncut cars (and `sourceref` compares on the same mask via `--glass-from`), so `gate_uncut.py` gates both `paint_reflection` and `glass_reflection` within a zebra pixel of the faired source. The paint row failed both uncut cars while the paint carried an 8-bit map (Rove 28.9 / 18.6 mm, limit 15) though the raw draw passes (5.6 / 13.0): a whole code is 0.45 deg and a flat door turns 0.01 to 0.05 deg/mm, so one step moves a reflection line 10 to 45 mm. Two lanes then traded paint against crease with a flat-paint pick and an 8-bit seam resampler; both are gone (#976): see the next section.
 - Edge and IoU numbers in `<out>/gates/maskgate.json` compare the mask with the key views, which are edited reference pictures, not photographs; the pixel size (about 5 mm) bounds the edge numbers from below.
 - The tail-lamp row of the lamp gate fails on a car whose key sheet marks too little tail lamp (car2nb: 736 px). That is the gate working; fix the key sheet, never the floor.
 
@@ -155,13 +155,17 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
   crease pixels, half of them inside the arches). `--wheels` puts the default tyres in; `--wells <wells/car.json>` gives the front end (without it zebra assumes the front is x>0).
 - One step makes the car's normal map (#976): `normals` (`normalbake.py`) bakes the faired source's geometry normals onto the
   packed car's UVs in the frame the page decodes in (`frames.py` calls the engine's `vertexTangentFrames` through `frames.mjs`;
-  no Python port) and writes them at 16 bits (`png16.py`). The generator's own normal texture is not read anywhere: it is 8-bit,
+  no Python port), auto-doubling up to 4096 px until texel pitch is at most 2.0 mm (`PITCH_MM`, `MAX_SIDE`), and writes them at 16 bits (`png16.py`). The generator's own normal texture is not read anywhere: it is 8-bit,
   crumpled and carries fake relief (the patrol's livery lettering). Three frames were in use before (MikkTSpace in `reduce_fast.py`,
   unweighted per-pixel frames in `zebra.py`, the page's per-vertex ones), so a gate could pass a map the game draws wrong. Where the
-  source normal turns over 3 deg between texels the texel takes the mean over 3 x 3 points of its footprint: point-sampled, the
-  door gap drew a row of beads. 9.5 s on the Rove in the runner; budget 20 s (`budgetS`, the runner fails a node over it).
+  source normal turns over 3 deg between texels the texel takes the mean over 2 x 2 layout-cast points of its footprint (point-sampled
+  at 2K, the door gap and shoulder crease drew beads and dots), and the 1-ring UV chart border gutter is extrapolated into the source
+  surface along the closest chart edge's tangent plane before distance-transform fill (copying interior normals across UV seams that xatlas
+  places on creases drew bright loops on the Rove's shoulder crease). 12.9 s on the Rove (12.1 s Patrol, 12.7 s Furia); budget 20 s (`budgetS`, the runner fails a node over it).
 - `crease.py` and `seamgate.py` take the faired source drawn from its geometry (`--no-nmap`) as the reference, never the packed
-  car: the packed car carried the generator's 8-bit texture, so the gate scored closeness to the fault.
+  car: the packed car carried the generator's 8-bit texture, so the gate scored closeness to the fault. `seamgate.py` erodes smooth
+  paint components by 3 mm before keeping body panels (`>= 0.005 m²`) and scales its dark-gap threshold to the car's paint luminance
+  so a dark car's honeycomb grille is not counted as painted creases.
 - `zebra.py` and the other gates keep shading normals as float16 in their `.npz`: `arccos` of a dot product near 1 then reads
   1.8 deg on equal normals. Compare with `atan2(|a x b|, a . b)`.
 - `zebra.py` skips pixels within 10 mm of a crease, so a jagged highlight running along a character line passes its gate. Look at the renders.

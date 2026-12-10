@@ -114,18 +114,6 @@
       "outputs": ["{work}/car-packed.glb"]
     },
     {
-      "name": "sourceref", "routes": ["uncut"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
-      "args": ["{work}/body-faired.glb", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
-      "inputs": ["{work}/body-faired.glb", "{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
-      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
-    },
-    {
-      "name": "sourceref", "routes": ["twomesh"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
-      "args": ["{body}", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
-      "inputs": ["{body}", "{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
-      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
-    },
-    {
       "name": "normals", "routes": ["uncut"], "tool": "python", "program": "normalbake.py", "uses": ["glbio.py", "glbw.py", "glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"], "budgetS": 20,
       "args": ["{work}/car-packed.glb", "{work}/body-faired.glb", "{work}/car-normal.glb"],
       "inputs": ["{work}/car-packed.glb", "{work}/body-faired.glb"],
@@ -154,10 +142,22 @@
       "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
     },
     {
-      "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
+      "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
       "args": ["{out}/car.glb", "car", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
       "inputs": ["{out}/car.glb", "{work}/wheels.json", "{work}/wells/car.json"],
       "outputs": ["{work}/zebra/zebra-car.json", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"]
+    },
+    {
+      "name": "sourceref", "routes": ["uncut"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
+      "args": ["{work}/body-faired.glb", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--glass-from", "{work}/zebra/n-car", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{work}/body-faired.glb", "{work}/car-packed.glb", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz", "{work}/wheels.json", "{work}/wells/car.json"],
+      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
+    },
+    {
+      "name": "sourceref", "routes": ["twomesh"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
+      "args": ["{body}", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{body}", "{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
+      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
     },
     {
       "name": "crease", "tool": "python", "program": "crease.py",

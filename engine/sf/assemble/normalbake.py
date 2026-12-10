@@ -16,82 +16,137 @@
 # Where the high normal turns more than EDGE_DEG between neighbouring texels (17% of the Rove's), the texel takes the mean over SS x SS points
 # of its footprint: point-sampled, a panel gap narrower than a texel drew a row of beads along it (door gap, frames in #976).
 # Rove, knz-omarchy: 12.6 s (bake 11.7: open3d's Embree ray casts and numpy over 2.3M texels; the rest under 1 s).
-import sys, os, json, time
+import sys, os, json, time, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, open3d as o3d
 from scipy import ndimage
-import glbio, glbw, glbx, frames, png16
+import glbw, glbx, frames, png16
 
 CAGE, RAY = 0.003, 0.012      # source units, as reduce_fast.py's transfer
 AGREE = 0.5                   # a hit counts when the high normal is within 60 deg of the low normal
+RAY_PASSES = 3                # re-cast past disagreeing back-facing hits (double-walled lips/liners), as reduce_fast.py
+SINGULAR = 0.05               # a frame whose determinant is under this share of its columns' lengths' product is solved by projection
 MAX_FALLBACK = 0.05           # more texels than this with no agreeing hit: the high mesh is not this car's source
-SS, EDGE_DEG = int(os.environ.get('NORMALBAKE_SS', '3')), float(os.environ.get('NORMALBAKE_EDGE_DEG', '3'))   # footprint samples a side, on texels whose high normal turns more than EDGE_DEG from a neighbour's
+PITCH_MM, MAX_SIDE = 2.0, 4096   # the map doubles from the colour map's size until a texel is at most PITCH_MM on the car, up to MAX_SIDE
+SS, EDGE_DEG = int(os.environ.get('NORMALBAKE_SS', '2')), float(os.environ.get('NORMALBAKE_EDGE_DEG', '3'))   # footprint samples a side, on texels whose high normal turns more than EDGE_DEG from a neighbour's
 O = o3d.core.Tensor
 
-def unit(v): return v / np.linalg.norm(v, axis=-1, keepdims=True).clip(1e-12)
+def unit(v): return v / np.sqrt(np.einsum('ij,ij->i', v, v)).clip(1e-12)[:, None]
+def at3(af, f, w):   # barycentric mix of per-face corner values af [F, 3, 3] on faces f: one gather of a face's 9 values, not 3 of a vertex's
+    c = af[f]; return c[:, 0] * w[:, 0:1] + c[:, 1] * w[:, 1:2] + c[:, 2] * w[:, 2:3]
 
-def bake(low, T, B, hs, hn, hix, W, H):
+def bake(low, T, B, hs, hnf, W, H):
     """Tangent-space normals [H, W, 3] (unit) and the covered mask, for one part."""
-    lp, li, luv, ln = low['pos'], low['idx'], low['uv'], low['nrm']
+    li, luv = low['idx'], low['uv']
+    lpf = low['pos'][li].astype(np.float32); lnf = low['nrm'][li].astype(np.float32)
+    Tf = T[li].astype(np.float32); Bf = B[li].astype(np.float32)
     us = o3d.t.geometry.RaycastingScene(); us.add_triangles(O(np.c_[luv, np.zeros(len(luv))].astype(np.float32)), O(li.astype(np.uint32)))
-    ys, xs = np.mgrid[0:H, 0:W]; xs = xs.ravel().astype(np.float64); ys = ys.ravel().astype(np.float64)
-    def on_layout(dx, dy):   # the low triangle and barycentrics under each texel's point (dx, dy) texels off its centre
-        tc = np.c_[(xs + .5 + dx) / W, (ys + .5 + dy) / H]
-        r = us.cast_rays(O(np.c_[tc, np.ones(len(tc)), np.zeros((len(tc), 2)), -np.ones(len(tc))].astype(np.float32)))
-        fid = r['primitive_ids'].numpy(); inside = fid != us.INVALID_ID; bb = r['primitive_uvs'].numpy()[inside].astype(np.float64)
-        return np.nonzero(inside)[0], li[fid[inside].astype(np.int64)], np.stack([1 - bb[:, 0] - bb[:, 1], bb[:, 0], bb[:, 1]], 1)[:, :, None]
-    def high(tri, w):   # the high surface's interpolated normal (unit) under points of the low surface, and the share with no agreeing hit
-        X = (lp[tri] * w).sum(1); N = unit((ln[tri] * w).sum(1))
-        best = np.full(len(X), np.inf); bf = np.zeros(len(X), np.int64); bu = np.zeros((len(X), 2))
-        for sgn, tmax in ((1, CAGE), (-1, RAY)):
-            rr = hs.cast_rays(O(np.c_[X, sgn * N].astype(np.float32)))
-            th = rr['t_hit'].numpy().astype(np.float64); pf = rr['primitive_ids'].numpy().astype(np.int64); pb = rr['primitive_uvs'].numpy()
-            ok = np.isfinite(th) & (th <= tmax); k = np.nonzero(ok)[0]
-            nn = (hn[hix[pf[k]]] * np.c_[1 - pb[k].sum(1), pb[k]][:, :, None]).sum(1)
-            good = np.zeros(len(X), bool); good[k] = (nn * N[k]).sum(1) > AGREE * np.linalg.norm(nn, axis=1)
-            take = good & (th < best); best[take] = th[take]; bf[take] = pf[take]; bu[take] = pb[take]
+    def on_layout(x, y):   # the low triangle and barycentrics under UV points (texel units); the index of the points that hit one
+        r = us.cast_rays(O(np.c_[x / W, y / H, np.ones(len(x)), np.zeros((len(x), 2)), -np.ones(len(x))].astype(np.float32)))
+        fid = r['primitive_ids'].numpy(); hit = np.nonzero(fid != us.INVALID_ID)[0]; bb = r['primitive_uvs'].numpy()[hit]
+        return hit, fid[hit].astype(np.int64), np.c_[1.0 - bb[:, 0] - bb[:, 1], bb]
+    xs = np.tile(np.arange(W, dtype=np.float32) + .5, H); ys = np.repeat(np.arange(H, dtype=np.float32) + .5, W)
+    at, tri, w = on_layout(xs, ys); del xs, ys   # the low triangle under each texel's centre
+    if not len(at): sys.exit(f'normalbake: no texel centre of the {W}x{H} map falls on a triangle of the UV layout')
+    def high_pts(X, N):   # the high surface's interpolated normal (unit) under 3D points X along N, and the share with no agreeing hit
+        X = X.astype(np.float32); N = N.astype(np.float32)
+        best = np.full(len(X), np.inf, np.float32); bf = np.zeros(len(X), np.int64); bu = np.zeros((len(X), 2), np.float32)
+        for sgn, tmax in ((1.0, CAGE), (-1.0, RAY)):
+            dirs = np.float32(sgn) * N; org = X.copy(); base = np.zeros(len(X), np.float32); act = np.arange(len(X))
+            for _ in range(RAY_PASSES):
+                if not len(act): break
+                rr = hs.cast_rays(O(np.c_[org[act], dirs[act]]))
+                th = rr['t_hit'].numpy(); pf = rr['primitive_ids'].numpy().astype(np.int64); pb = rr['primitive_uvs'].numpy()
+                tt = base[act] + th; ok = np.isfinite(th) & (tt <= tmax); k = np.nonzero(ok)[0]
+                if not len(k): break
+                ak = act[k]
+                nn = at3(hnf, pf[k], np.c_[1.0 - pb[k, 0] - pb[k, 1], pb[k]])
+                gmask = np.einsum('ij,ij->i', nn, N[ak]) > np.float32(AGREE) * np.sqrt(np.einsum('ij,ij->i', nn, nn))
+                gk = k[gmask]; gak = ak[gmask]
+                if len(gk):
+                    take = tt[gk] < best[gak]
+                    if take.any():
+                        gt, gkt = gak[take], gk[take]; best[gt] = tt[gkt]; bf[gt] = pf[gkt]; bu[gt] = pb[gkt]
+                bk = k[~gmask]; bak = ak[~gmask]
+                if not len(bk): break
+                step = th[bk] + np.float32(1e-5); org[bak] += dirs[bak] * step[:, None]; base[bak] += step; act = bak
         miss = ~np.isfinite(best)
         if miss.any():
-            c = hs.compute_closest_points(O(X[miss].astype(np.float32))); bf[miss] = c['primitive_ids'].numpy(); bu[miss] = c['primitive_uvs'].numpy()
-        return unit((hn[hix[bf]] * np.c_[1 - bu.sum(1), bu][:, :, None]).sum(1)), float(miss.mean())
-    at, tri, w = on_layout(0.0, 0.0)
+            c = hs.compute_closest_points(O(X[miss])); bf[miss] = c['primitive_ids'].numpy(); bu[miss] = c['primitive_uvs'].numpy()
+        return unit(at3(hnf, bf, np.c_[1.0 - bu[:, 0] - bu[:, 1], bu])), float(miss.mean())
+    def high(tri, w): return high_pts(at3(lpf, tri, w), unit(at3(lnf, tri, w)))
     Hn, m0 = high(tri, w)
     # Where the high normal turns fast (gaps, creases, trim edges) a texel's normal is the mean of the high normals over its footprint
-    # (SS x SS points), not the one under its centre: a gap narrower than a texel, point-sampled, lands on one wall or the other from
-    # texel to texel, and filtered it draws a row of beads. Elsewhere one sample is the mean. The points' barycentrics extend the
-    # centre's low triangle (its UV Jacobian), so no other layout ray is cast.
-    G = np.zeros((H * W, 3)); G[at] = Hn; G = G.reshape(H, W, 3); cv = np.zeros(H * W, bool); cv[at] = True; cv = cv.reshape(H, W)
-    turn = np.zeros((H, W))
-    for ax in (0, 1):
-        for sh in (1, -1):
-            nb = np.roll(G, sh, ax); ok = cv & np.roll(cv, sh, ax)
-            turn = np.maximum(turn, np.where(ok, np.degrees(np.arccos(np.clip((G * nb).sum(-1), -1, 1))), 0))
-    fast = ndimage.binary_dilation(turn > EDGE_DEG).ravel()[at]; sel = np.nonzero(fast)[0]
+    # (SS x SS points, each on the low triangle under it), not the one under its centre: a gap narrower than a texel, point-sampled,
+    # lands on one wall or the other from texel to texel, and filtered it draws a row of beads. Elsewhere one sample is the mean.
+    G = np.zeros((H * W, 3), np.float32); G[at] = Hn; G = G.reshape(H, W, 3); cv = np.zeros(H * W, bool); cv[at] = True; cv = cv.reshape(H, W)
+    c = np.float32(np.cos(np.radians(EDGE_DEG))); edge = np.zeros((H, W), bool)
+    for A, Bq in (((slice(1, None), slice(None)), (slice(None, -1), slice(None))), ((slice(None), slice(1, None)), (slice(None), slice(None, -1)))):
+        e = cv[A] & cv[Bq] & (np.einsum('ijk,ijk->ij', G[A], G[Bq]) < c); edge[A] |= e; edge[Bq] |= e
+    del G
+    fast = ndimage.binary_dilation(edge).ravel()[at]; sel = np.nonzero(fast)[0]
     if len(sel):
-        uvt = luv[tri[sel]].astype(np.float64); J = np.stack([uvt[:, 1] - uvt[:, 0], uvt[:, 2] - uvt[:, 0]], 2)   # d uv / d (b1, b2)
-        ok = np.abs(np.linalg.det(J)) > 1e-14; Ji = np.zeros_like(J); Ji[ok] = np.linalg.inv(J[ok])
-        acc = np.zeros((len(sel), 3)); ws = w[sel, :, 0]
+        px, py = (at[sel] % W).astype(np.float32), (at[sel] // W).astype(np.float32); acc = np.zeros((len(sel), 3), np.float32)
         for i in range(SS):
             for j in range(SS):
-                d = Ji @ np.array([((i + .5) / SS - .5) / W, ((j + .5) / SS - .5) / H])
-                wb = ws.copy(); wb[:, 1:] += d; wb[:, 0] -= d.sum(1)
-                acc += high(tri[sel], wb[:, :, None])[0]
-        Hn[sel] = unit(acc)
-    Ni = (ln[tri] * w).sum(1)
-    M = np.stack([(T[tri] * w).sum(1), (B[tri] * w).sum(1), Ni], 2)   # columns T, B, N as the page interpolates them
-    tn = unit(np.linalg.solve(M, Hn[:, :, None])[:, :, 0])
-    img = np.zeros((H * W, 3)); img[:, 2] = 1; img[at] = tn; cov = np.zeros(H * W, bool); cov[at] = True
-    img = img.reshape(H, W, 3); cov = cov.reshape(H, W)
-    _, (iy, ix) = ndimage.distance_transform_edt(~cov, return_indices=True)
-    return img[iy, ix], cov, m0, float(fast.mean())
+                hit, f, wb = on_layout(px + np.float32((i + .5) / SS), py + np.float32((j + .5) / SS))   # points off the layout (the gutter) add nothing
+                if len(hit): acc[hit] += high(f, wb)[0]
+        Hn[sel] = unit(acc + np.float32(1e-7) * Hn[sel])
+    # tn solves [T B N] tn = Hn with the columns as the page interpolates them; the inverse's rows are the columns' cross products
+    # over the determinant, and tn is normalised after, so only the determinant's sign is kept. Where the frame is near singular
+    # (a mirrored seam's tangent flipping inside a triangle, a sliver), tn is the plain projection, so the solve cannot blow up.
+    def solve_tn(tri_, w_, Hn_):
+        a, b, n, h = at3(Tf, tri_, w_), at3(Bf, tri_, w_), at3(lnf, tri_, w_), Hn_
+        def cross(u, v): return np.stack([u[:, 1] * v[:, 2] - u[:, 2] * v[:, 1], u[:, 2] * v[:, 0] - u[:, 0] * v[:, 2], u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]], 1)
+        def dot(u, v): return np.einsum('ij,ij->i', u, v)
+        bc = cross(b, n); det = dot(a, bc)
+        tn_ = np.stack([dot(bc, h), dot(cross(n, a), h), dot(cross(a, b), h)], 1) * np.sign(det)[:, None]
+        bad = np.abs(det) < np.float32(SINGULAR) * np.sqrt(dot(a, a) * dot(b, b) * dot(n, n))
+        if bad.any(): tn_[bad] = np.stack([dot(a[bad], h[bad]), dot(b[bad], h[bad]), dot(n[bad], h[bad])], 1)
+        return unit(tn_)
+    tn = solve_tn(tri, w, Hn)
+    img = np.zeros((H * W, 3), np.float32); img[:, 2] = 1; img[at] = tn
+    # 1-ring UV chart border gutter texels (~cv adjacent to cv): bilinear filtering along UV chart seams (which xatlas places on creases
+    # and arch edges) reads one texel outside the chart. Nearest-neighbour gutter copy repeats interior normals and draws bright loops
+    # along creases (#976); instead, extrapolate the closest chart-edge point along its triangle's tangent plane onto the high mesh.
+    border = ndimage.binary_dilation(cv, np.ones((3, 3), bool)) & ~cv
+    bat = np.nonzero(border.ravel())[0]
+    cov2 = cv.copy()
+    if len(bat):
+        bpx = ((bat % W).astype(np.float32) + 0.5) / W; bpy = ((bat // W).astype(np.float32) + 0.5) / H
+        cp = us.compute_closest_points(O(np.c_[bpx, bpy, np.zeros(len(bat), np.float32)]))
+        bf = cp['primitive_ids'].numpy().astype(np.int64); bbb = cp['primitive_uvs'].numpy().astype(np.float32)
+        bw = np.c_[1.0 - bbb[:, 0] - bbb[:, 1], bbb].astype(np.float32)
+        uvt = luv[li[bf]].astype(np.float32)
+        uv_e = uvt[:, 0] * bw[:, 0:1] + uvt[:, 1] * bw[:, 1:2] + uvt[:, 2] * bw[:, 2:3]
+        duv = np.c_[bpx, bpy] - uv_e
+        e1u, e2u = uvt[:, 1] - uvt[:, 0], uvt[:, 2] - uvt[:, 0]
+        detu = e1u[:, 0] * e2u[:, 1] - e1u[:, 1] * e2u[:, 0]
+        ok_u = np.abs(detu) > 1e-12
+        db1 = np.where(ok_u, (e2u[:, 1] * duv[:, 0] - e2u[:, 0] * duv[:, 1]) / np.where(ok_u, detu, 1.0), 0.0).astype(np.float32)
+        db2 = np.where(ok_u, (-e1u[:, 1] * duv[:, 0] + e1u[:, 0] * duv[:, 1]) / np.where(ok_u, detu, 1.0), 0.0).astype(np.float32)
+        dX = (lpf[bf, 1] - lpf[bf, 0]) * db1[:, None] + (lpf[bf, 2] - lpf[bf, 0]) * db2[:, None]
+        dlen = np.sqrt(np.einsum('ij,ij->i', dX, dX))
+        dX *= np.minimum(1.0, 0.002 / np.maximum(dlen, 1e-9)).astype(np.float32)[:, None]
+        Hnb, _ = high_pts(at3(lpf, bf, bw) + dX, unit(at3(lnf, bf, bw)))
+        img[bat] = solve_tn(bf, bw, Hnb); cov2.ravel()[bat] = True
+    img = img.reshape(H, W, 3)
+    _, (iy, ix) = ndimage.distance_transform_edt(~cov2, return_indices=True)
+    return img[iy, ix], cv, m0, float(fast.mean())
 
 def main(lowp, highp, outp, only=None):
     t0 = time.time(); ph = {}; last = [t0]
     def mark(k): now = time.time(); ph[k] = round(now - last[0], 2); last[0] = now
     J, Bn = glbw.load(lowp); parts = glbx.read(lowp, images=False)
-    hm = glbio.read(highp, want_image=False)
-    hp = hm['pos'].astype(np.float32); hix = hm['idx'].astype(np.int64); hn = unit(hm['nrm'].astype(np.float64))
-    hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(O(hp), O(hix.astype(np.uint32))); mark('load')
+    hparts = glbx.read(highp, images=False)
+    hp_l, hix_l, hn_l = [], [], []; voff = 0
+    for p in hparts:
+        hp_l.append(p['pos'].astype(np.float32)); hix_l.append(p['idx'].astype(np.int64) + voff)
+        hn_l.append(unit(p['nrm'].astype(np.float32)) if 'nrm' in p else np.zeros((len(p['pos']), 3), np.float32))
+        voff += len(p['pos'])
+    hp = np.concatenate(hp_l); hix = np.concatenate(hix_l); hn = np.concatenate(hn_l)
+    hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(O(hp), O(hix.astype(np.uint32))); hnf = hn[hix]
+    allp = np.concatenate([p['pos'] for p in parts]); mm = float(os.environ['CAR_MM']) / float(np.ptp(allp[:, 0])); mark('load')   # source units -> mm
     replace, rep = {}, {'in': lowp, 'high': highp, 'out': outp, 'parts': {}}
     for node in J['nodes']:
         if 'mesh' not in node: continue
@@ -102,13 +157,19 @@ def main(lowp, highp, outp, only=None):
         v = J['bufferViews'][view]; o = v.get('byteOffset', 0); old = Bn[o:o + v['byteLength']]
         from PIL import Image; import io
         Wd, Hd = Image.open(io.BytesIO(old)).size
+        pitch = lambda: math.sqrt(area_mm2 / (uv_area * Wd * Hd))
+        e1, e2 = low['pos'][low['idx'][:, 1]] - low['pos'][low['idx'][:, 0]], low['pos'][low['idx'][:, 2]] - low['pos'][low['idx'][:, 0]]
+        area_mm2 = np.linalg.norm(np.cross(e1, e2), axis=1).sum() / 2 * mm ** 2
+        u1, u2 = low['uv'][low['idx'][:, 1]] - low['uv'][low['idx'][:, 0]], low['uv'][low['idx'][:, 2]] - low['uv'][low['idx'][:, 0]]
+        uv_area = np.abs(u1[:, 0] * u2[:, 1] - u1[:, 1] * u2[:, 0]).sum() / 2
+        while pitch() > PITCH_MM and max(Wd, Hd) * 2 <= MAX_SIDE: Wd, Hd = Wd * 2, Hd * 2
         T, Bt = frames.vertex_frames(low['pos'], low['nrm'], low['uv'], low['idx']); mark('frames')
-        img, cov, miss, share = bake(low, T, Bt, hs, hn, hix, Wd, Hd); mark('bake')
+        img, cov, miss, share = bake(low, T, Bt, hs, hnf, Wd, Hd); mark('bake')
         if miss > MAX_FALLBACK:
             sys.exit(f'normalbake: {miss:.1%} of {node.get("name")} texels found no agreeing high surface (limit {MAX_FALLBACK:.0%}): '
                      f'{highp} is not the source of {lowp}, or they are not in one frame')
         replace[view] = png16.write(np.round((img * 0.5 + 0.5) * 65535).astype(np.uint16)); mark('encode')
-        rep['parts'][node.get('name', '')] = {'texture_px': [Wd, Hd], 'texels': int(cov.sum()), 'fallback': round(miss, 4), 'supersampled': round(share, 4), 'png_bytes': len(replace[view])}
+        rep['parts'][node.get('name', '')] = {'texture_px': [Wd, Hd], 'pitch_mm': round(pitch(), 2), 'texels': int(cov.sum()), 'fallback': round(miss, 4), 'supersampled': round(share, 4), 'png_bytes': len(replace[view])}
     if not replace: sys.exit(f'normalbake: {lowp} has no part with a normal map')
     glbw.save(outp, J, Bn, replace); mark('write')
     rep['phases_s'] = ph; rep['seconds'] = round(time.time() - t0, 1)
