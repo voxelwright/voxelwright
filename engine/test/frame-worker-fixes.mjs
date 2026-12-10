@@ -548,6 +548,17 @@ await check('F4: mover.ts waits for terrain after a jump and before recovery pla
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     const posted = []
+    let stagedLoads = 0
+    const instantiateStreaming = WebAssembly.instantiateStreaming.bind(WebAssembly)
+    WebAssembly.instantiateStreaming = async (...args) => {
+      const result = await instantiateStreaming(...args)
+      const core = result.instance.exports
+      return { ...result, instance: { exports: { ...core, bay_load_staged() {
+        stagedLoads++
+        return core.bay_load_staged()
+      } } } }
+    }
+    const makePack = ${makeBayPack.toString()}
     globalThis.self = {
       onmessage: null,
       addEventListener(t, fn) { if (t === 'message') listeners.push(fn) },
@@ -567,7 +578,7 @@ await check('F4: mover.ts waits for terrain after a jump and before recovery pla
     port1.onmessage = (m) => {
       const { id, key } = m.data
       if (/^(19|20|21|29|30)_/.test(key)) {
-        setTimeout(() => port1.postMessage({ id, body: null }), 300)
+        setTimeout(() => port1.postMessage({ id, body: key === '30_30' ? makePack(75000, 75000).buffer : null }), 300)
         return
       }
       port1.postMessage({ id, body: null })
@@ -600,11 +611,12 @@ await check('F4: mover.ts waits for terrain after a jump and before recovery pla
     const landingWait = Date.now() - landingAt
     release?.()
     port1.close()
-    console.log(JSON.stringify({ waited, landingWait, landingReady: !!release }))
+    console.log(JSON.stringify({ waited, landingWait, landingReady: !!release, stagedLoads }))
     process.exit(0)
   `)
   assert.ok(res.waited >= 250, `the ball after forget waited for the jump's tiles (${res.waited} ms of 300)`)
   assert.ok(res.landingReady && res.landingWait >= 250, `recovery waited for its tiles (${res.landingWait} ms of 300)`)
+  assert.equal(res.stagedLoads, 1, 'recovery loads candidate terrain without moving the edit-pruning focus')
 })
 
 // ── D5: world.take() defers pool.give() until flush() writes topBuffer, and flush() is public ─

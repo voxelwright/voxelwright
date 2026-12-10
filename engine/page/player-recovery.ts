@@ -67,7 +67,7 @@ export function landingAt(g: RecoveryGround, x: number, z: number, body: Footpri
     floor = Math.max(floor, f)
   }
   for (const wheel of body.wheels ?? []) {
-    const wx = x + wheel.x, wz = z + wheel.z
+    const wx = Math.floor(x + wheel.x), wz = Math.floor(z + wheel.z)
     const f = feet(wx, wz)
     if (!Number.isFinite(f) || Math.abs(f - floor) > rise) return null
     const under = g.kind(wx, f - 1, wz)

@@ -174,7 +174,7 @@ test('interrupting a fresh SF build leaves its output path available for retry',
   }
 })
 
-test('standalone SF recovery builds a missing distribution once and reuses an existing one', () => {
+test('standalone SF recovery builds a fresh distribution and reuses one with --no-build', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sf-recovery-dist-'))
   try {
     const dist = join(dir, 'output'), preload = join(dir, 'preload.mjs')
@@ -199,7 +199,7 @@ test('standalone SF recovery builds a missing distribution once and reuses an ex
     const check = ['test/sf-recovery.mjs', '--dist', dist]
     assert.deepEqual(run('--no-build'), [check])
     assert.deepEqual(run(), [['sf/build.mjs', '--out', dist, '--fresh-out'], check])
-    assert.deepEqual(run(), [check])
+    assert.deepEqual(run('--no-build'), [check])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

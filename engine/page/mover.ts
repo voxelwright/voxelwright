@@ -286,7 +286,7 @@ async function prepareLanding({ id, x, z, radius, reply }: LandingGroundAsk): Pr
   landingPins.set(id, () => { cancelled = true; if (settled) unpin(pins) })
   try {
     const core = await ready, lowX = x - radius, lowZ = z - radius, highX = x + radius + 1, highZ = z + radius + 1
-    const why = await ground(core, lowX, lowZ, highX, highZ, 1, 2000, pins)
+    const why = await ground(core, lowX, lowZ, highX, highZ, 1, 2000, pins, 'staged')
     ok = !why && holds(core, lowX, lowZ, highX, highZ, 1)
   } catch { /* The page can retry without placing a body. */ }
   settled = true

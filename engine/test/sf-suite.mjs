@@ -13,7 +13,6 @@
 //
 //   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit,sf-scenarios,sf-play,sf-style-c] [-- <test/sf.mjs's own flags>]
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { arg, has, here, parseOnly } from './kit.mjs'
 import { pick } from './changed.mjs'
@@ -72,7 +71,7 @@ if (run.includes('sf-grid') && node('test/racing-grid.mjs', distArgs) !== 0) pro
 let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')
-  if (!built && !existsSync(dist) && node('sf/build.mjs', ['--out', dist, '--fresh-out']) !== 0) process.exit(1)
+  if (!built && node('sf/build.mjs', ['--out', dist, '--fresh-out']) !== 0) process.exit(1)
   if (node('test/sf-recovery.mjs', distArgs) !== 0) process.exit(1)
   built = true
 }

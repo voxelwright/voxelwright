@@ -72,6 +72,7 @@ test('a gap under one wheel invalidates a landing with solid corners', () => {
   const car = { radius: 30, height: 25, rise: 5, wheels: [{ x: 14, z: 8 }, { x: -14, z: -8 }] }
   const ground = { ...flat, kind: (x, y, z) => x === 14 && z === 8 ? 0 : flat.kind(x, y, z) }
   equal(landingAt(ground, 0, 0, car, true), null)
+  equal(landingAt(ground, 0, 0, { ...car, wheels: [{ x: 14.6, z: 8.3 }] }, true), null)
   deepEqual(landingAt(flat, 0, 0, car, true), { x: 0, y: 11, z: 0 })
 })
 
@@ -145,8 +146,8 @@ for (const [outcome, x, z, message, loading] of [
   let tilesLoaded = false
   const tiles = lateTiles ? {
     holds: () => tilesLoaded,
-    async need(_core, lowX, lowZ, highX, highZ, _cell, timeout) {
-      tileSearches.push([(lowX + highX - 1) / 2, (lowZ + highZ - 1) / 2, timeout])
+    async need(_core, lowX, lowZ, highX, highZ, _cell, timeout, mode) {
+      tileSearches.push([(lowX + highX - 1) / 2, (lowZ + highZ - 1) / 2, timeout, mode])
       if (tileSearches.length === 1) {
         startGround()
         return groundLoad
@@ -230,7 +231,7 @@ for (const [outcome, x, z, message, loading] of [
       controller.frame(0.02)
     }
     await arrived
-    if (lateTiles) deepEqual(tileSearches, [[x, z, 2500], [x, z, 2500]])
+    if (lateTiles) deepEqual(tileSearches, [[x, z, 2500, 'staged'], [x, z, 2500, 'staged']])
     const [lx, lz] = staged.at(-1)
     if (loading === 'blocked') {
       equal(staged.length, 2)
@@ -289,6 +290,34 @@ for (const driving of [false, true]) test(driving ? 'a narrow shore can recover 
     equal(mapRequests, 0)
     equal(alive.riding, null)
     deepEqual(notes, ['Back on dry ground.'])
+  } finally {
+    controller.reset()
+    delete globalThis.document
+  }
+})
+
+test('manual Unstuck leaves the player in place when only the distant home can fit', { timeout: 4000 }, async () => {
+  recoveryDocument()
+  const ground = (x) => x >= 900 ? 10 : -30
+  let reported
+  const notice = new Promise((resolve) => { reported = resolve })
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const controller = createRecovery({
+    core: { ground_at: ground, feet_at: (x) => ground(x) + 1, world_kind: () => 7 },
+    inner: () => ({}),
+    controls: { push: () => () => {}, always: () => () => {} },
+    me: { on: false, feet: null },
+    alive: { riding: null },
+    pose, home: { x: 1000, z: 0 }, hud: { notice: reported },
+    available: () => true, racing: () => false, outcomePending: () => false,
+    occupied: () => false,
+    prepare: () => { throw new Error('no distant landing should be prepared') },
+    jumpEye: (to) => Object.assign(pose, to),
+  })
+  try {
+    equal(controller.unstuck(), true)
+    equal(await notice, 'No clear ground nearby.')
+    equal(pose.x, 0)
   } finally {
     controller.reset()
     delete globalThis.document

@@ -673,8 +673,8 @@
     "engine/page/main/recovery.ts": "file",
     "engine/page/player-recovery.ts": "file",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
-    "engine/page/police.ts": "lines:outcomeOrigin|^  private enterOutcome",
-    "engine/page/street.ts": "lines:^    snapshot\\(|distance === 'extent'",
+    "engine/page/police.ts": "lines:outcomeOrigin|^private enterOutcome",
+    "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [
       "scripts.serve",
@@ -731,7 +731,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
-    "engine/page/actions.ts": "lines:id: 'unstuck'|^    if \\(id !== 'unstuck'\\)|allocated",
+    "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
     "engine/page/main/recovery.ts": "file",
     "engine/page/player-recovery.ts": "file",
     "engine/page/keys.ts": "lines:^Key[A-Z]: '|^export const (OWN|YIELDED|FREE)",

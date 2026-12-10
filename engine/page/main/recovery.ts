@@ -128,7 +128,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     const cos = rotation ? 1 - 2 * rotation[1] ** 2 : 1
     const wheels = car?.motor.feet.map(({ at }) => {
       const x = at[0] - comX, z = at[2] - comZ
-      return { x: Math.round(x * cos + z * sin), z: Math.round(z * cos - x * sin) }
+      return { x: x * cos + z * sin, z: z * cos - x * sin }
     })
     const body: Footprint = car ? {
       // A damaged car's center of mass can shift away from the center of its hull.
@@ -171,7 +171,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       const x = Math.round(center.x), z = Math.round(center.z), r = LANDING_REACH + body.radius
       if (!loaded(x, z, r)) {
         // The landing probe only needs its search disc. Loading the full view while black delays the move unnecessarily.
-        await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500)
+        await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500, 'staged')
       }
       return current() ? findLanding(ground, center, nearest, body, BAY_ON) : null
     }
@@ -238,8 +238,10 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         }
       }
       if (pendingOutcome && (reason === 'busted' || reason === 'wasted')) return null
-      if (current() && !land && lastDry) land = await searchThere(lastDry)
-      if (current() && !land) land = await searchThere(o.home)
+      if (reason !== 'unstuck') {
+        if (current() && !land && lastDry) land = await searchThere(lastDry)
+        if (current() && !land) land = await searchThere(o.home)
+      }
       return land ? { land, destination, keepCar, level } : null
     }
     const retry = (message: string) => {
@@ -259,7 +261,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         choice = await search()
         if (!current()) return
         if (!choice) {
-          if (!pendingOutcome) retry('No clear ground found. Try Unstuck again.')
+          if (!pendingOutcome) retry(reason === 'unstuck' ? 'No clear ground nearby.' : 'No clear ground found. Try Unstuck again.')
           return
         }
         const footprint = choice.keepCar ? body : ON_FOOT_LANDING
