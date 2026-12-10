@@ -53,6 +53,7 @@ import type { Sound } from './sound/sound.ts'
 import type { Street } from './street.ts'
 import type { Born, Struck } from './told.ts'
 import { save } from './save.ts'
+import { storefrontId } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'
@@ -68,7 +69,7 @@ export const hasStoreInterior = (category: string): boolean => FOOD_CATEGORIES.h
 export const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMeta => {
   const st = payload.styles[s.s]
   return {
-    id: `shop:${s.n}:${s.x.toFixed(1)},${s.z.toFixed(1)}`,
+    id: storefrontId(s),
     name: s.fn || s.n,
     category: s.c,
     brandId: s.br ?? null,
