@@ -1877,6 +1877,11 @@ struct ShadeExtra {
 const NEAR = 1.0;
 const FAR = 100000.0;
 
+fn patchDepth(t: f32, forwardCos: f32) -> f32 {
+  if (t < 0.0) { return 1.0; }
+  return clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(t * forwardCos, NEAR)), 0.0, 1.0);
+}
+
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
   return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
@@ -1884,17 +1889,23 @@ const FAR = 100000.0;
 
 @fragment fn fs_patch_vel(@builtin(position) at: vec4f) -> @location(0) vec2f {
   let px = vec2i(at.xy);
-  var visT = textureLoad(vis1Tex, px, 0).x;
+  let vis = textureLoad(vis1Tex, px, 0);
+  var visT = vis.x;
   let jitUV = (at.xy + shadeExtra.jitter.xy) / g.res;
   let uv = jitUV * 2.0 - 1.0;
   let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
+  let shadeRay = select(rd, vec3f(0.00001), abs(rd) < vec3f(0.00001));
+  let forwardCos = dot(shadeRay, g.forward);
+  let finalD = textureLoad(sceneDepth, px, 0);
+  // Shade can stop at a lit front pane even when visibility traced a hit behind it. Keep the
+  // pane's analytic motion on a depth match so TSR can accumulate its jittered samples (#1189).
+  if (vis.y >= 0.0 && abs(finalD - patchDepth(vis.y, forwardCos)) <= 5e-7) {
+    discard;
+  }
   if ((g.flags & 128u) != 0u && visT < 0.0 && rd.y > 0.0) {
     visT = max((g.sea - g.eye.y) / rd.y, 0.0);
   }
-  var marchD = 1.0;
-  if (visT >= 0.0) {
-    marchD = clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(visT * dot(rd, g.forward), NEAR)), 0.0, 1.0);
-  }
+  let marchD = patchDepth(visT, forwardCos);
   let fdDim = vec2i(textureDimensions(farDepth, 0));
   var farInvZ = 0.0;
   if (fdDim.x > 1 && px.x < fdDim.x && px.y < fdDim.y) {
@@ -1902,7 +1913,6 @@ const FAR = 100000.0;
   }
   let farD = select(1.0, clamp(FAR / (FAR - NEAR) * (1.0 - NEAR * farInvZ), 0.0, 1.0), farInvZ > 0.0);
   let staticD = min(marchD, farD);
-  let finalD = textureLoad(sceneDepth, px, 0);
 
   if (finalD < staticD - 2e-6) {
     return vec2f(2.0, 2.0);
