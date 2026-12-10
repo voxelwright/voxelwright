@@ -11,7 +11,7 @@
 // Auto-starts a workbench daemon (and stops it when done) if none is running (`--no-auto-serve` disables). Requires
 // ImageMagick (`magick`) or `ffmpeg` (the check does not).
 import { execFileSync } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from './detail.mjs'
@@ -151,7 +151,7 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
 
 export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
   const huskDirs = []
-  let assets = DEFAULT_ASSETS_DIR, explicitHusk = null, explicitCore = null
+  let assets = DEFAULT_ASSETS_DIR, explicitHusk = null, explicitCore = null, explicitWheel = null
   let outDir = valetDir, rolesOutDir = rolesDir
   let missing = false, check = false, autoServe = true
   const ids = []
@@ -161,6 +161,7 @@ export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
     else if (a === '--husk-dir' && argv[i + 1]) huskDirs.push(resolve(argv[++i]))
     else if (a === '--husk' && argv[i + 1]) explicitHusk = resolve(argv[++i])
     else if (a === '--core' && argv[i + 1]) explicitCore = resolve(argv[++i])
+    else if (a === '--wheel' && argv[i + 1]) explicitWheel = resolve(argv[++i])
     else if (a === '--out' && argv[i + 1]) outDir = resolve(argv[++i])
     else if (a === '--roles-dir' && argv[i + 1]) rolesOutDir = resolve(argv[++i])
     else if (a === '--missing') missing = true
@@ -169,7 +170,7 @@ export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`)
     else ids.push(a)
   }
-  return { assets, huskDirs, explicitHusk, explicitCore, outDir, rolesOutDir, missing, check, autoServe, ids }
+  return { assets, huskDirs, explicitHusk, explicitCore, explicitWheel, outDir, rolesOutDir, missing, check, autoServe, ids }
 }
 
 function daemonRunning() {
@@ -186,38 +187,52 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true } catch (e) { return e?.code === 'EPERM' }
 }
 
-/** Serializes podium workbench captures across concurrent processes sharing the warm workbench session. */
+/** Serializes podium workbench captures across concurrent processes using atomic lock-dir + rename stale reclamation. */
 async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
   mkdirSync(scratch, { recursive: true })
-  const lockPath = join(scratch, 'valet-podium.lock')
+  const lockDir = join(scratch, 'valet-podium.lock.d')
+  const ownerFile = join(lockDir, 'owner.pid')
   const deadline = Date.now() + timeoutMs
-  let fd = null
-  while (fd === null) {
+  let acquired = false
+  while (!acquired) {
     try {
-      fd = openSync(lockPath, 'wx')
-      writeFileSync(fd, `${process.pid}\n`)
+      mkdirSync(lockDir)
+      try {
+        writeFileSync(ownerFile, `${process.pid}\n`)
+      } catch (e) {
+        rmSync(lockDir, { recursive: true, force: true })
+        throw e
+      }
+      acquired = true
     } catch (e) {
       if (e?.code !== 'EEXIST') throw e
-      const ownerPid = (() => { try { return Number(readFileSync(lockPath, 'utf8').trim()) } catch { return 0 } })()
-      if (ownerPid && !pidAlive(ownerPid)) {
-        rmSync(lockPath, { force: true })
-        continue
+      const ownerRaw = (() => { try { return readFileSync(ownerFile, 'utf8').trim() } catch { return null } })()
+      const ownerPid = ownerRaw ? Number(ownerRaw) : 0
+      const lockAgeMs = (() => { try { return Date.now() - statSync(lockDir).mtimeMs } catch { return 0 } })()
+      const deadOwner = ownerPid > 0 && !pidAlive(ownerPid)
+      const emptyStale = (!ownerRaw || !Number.isInteger(ownerPid) || ownerPid <= 0) && lockAgeMs > 5_000
+      if (deadOwner || emptyStale) {
+        const reclaiming = join(scratch, `valet-podium.reclaim-${process.pid}-${Date.now()}`)
+        try {
+          renameSync(lockDir, reclaiming)
+          rmSync(reclaiming, { recursive: true, force: true })
+          continue
+        } catch { /* another contender won reclamation or lock changed */ }
       }
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath} (held by pid ${ownerPid || 'unknown'})`)
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockDir} (held by pid ${ownerPid || 'unknown'})`)
       await new Promise((r) => setTimeout(r, 200))
     }
   }
   try {
     return await fn()
   } finally {
-    try { closeSync(fd) } catch { /* ignore */ }
-    rmSync(lockPath, { force: true })
+    rmSync(lockDir, { recursive: true, force: true })
   }
 }
 
-function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
+function photograph(id, { target, explicitWheel, outDir, rolesOutDir, tmp, encoder }) {
   const isHusk = target.kind === 'husk'
-  if (isHusk) wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []))
+  if (isHusk) wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(explicitWheel ? ['--wheel', explicitWheel] : []))
   else wb('load', target.path, '--id', id, '--variant', 'white')
   const shotView = isHusk ? huskView : view
   // The shader's knobs as they ship, whatever a tuning session left on this daemon.
@@ -246,12 +261,12 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const opts = parseValetPodiumArgs(process.argv.slice(2))
   const requestedIds = opts.ids.length ? opts.ids : [...meshFleet]
+  if (opts.explicitHusk && requestedIds.length !== 1) throw new Error('--husk applies to one vehicle id')
   let ids = requestedIds
   if (opts.missing) {
     const missing = findMissingValetPortraits({ models: ids, mesh: ids, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir })
     ids = missing.missingMeshIds
   }
-  if (opts.explicitHusk && ids.length !== 1) throw new Error('--husk applies to one vehicle id')
   if (!ids.length) {
     console.log('valet-podium: all mesh car portraits and role fixtures are present')
   } else {
@@ -267,7 +282,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
           wb('serve', '--detached')
           startedDaemon = true
         }
-        for (const { id, target } of targets) photograph(id, { target, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir, tmp, encoder })
+        for (const { id, target } of targets) photograph(id, { target, explicitWheel: opts.explicitWheel, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir, tmp, encoder })
       } finally {
         if (startedDaemon) try { wb('stop') } catch { /* ignore stop errors */ }
         rmSync(tmp, { recursive: true, force: true })

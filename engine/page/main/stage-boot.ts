@@ -367,7 +367,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         getHuskDisplay: () => huskOn,
         getHuskName: () => huskName,
         setHuskDisplay,
-        setHuskPaint: (paint: { color: readonly [number, number, number] } | null) => {
+        setHuskPaint: (paint: import('../husk-materials.ts').HuskPaintOverride | null) => {
           if (!huskView) return false
           huskView.setPaint(paint)
           return true

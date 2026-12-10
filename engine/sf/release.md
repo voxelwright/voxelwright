@@ -89,7 +89,7 @@ To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of 
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --baked GLB_DIR --add steiner --pin
 ```
 
-If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--husk-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own `cars/` (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
+If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--portraits --husk-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own `cars/` (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
 
 A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.png` its record names) as objects of the release. A restock checks the base manifest against its digest and stages the changed library in its own directory. macOS clones files on APFS and Linux copies them. A successful restock prints the new digest. It keeps the base tiles and can reuse their panel.
 

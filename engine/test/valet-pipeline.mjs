@@ -6,6 +6,7 @@
 //   - page/oracle-glb.ts & page/husk-view.ts & page/main/frame-overlays.ts: ROLE_DEBUG + debug forwarding wired
 //   - Repo completeness: every (model, colour) in carModels x carColors and every meshFleet role fixture is present
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,8 +24,10 @@ import {
 import { parseValetFleetArgs } from '../sf/valet-fleet.mjs'
 import { planShipValet } from '../sf/ship-cars.mjs'
 import { buildHuskStageCore, parseLamps } from '../sf/workbench.mjs'
+import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
+import { unrunCells } from '../page/workbench.ts'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const engineRoot = join(here, '..')
@@ -86,12 +89,14 @@ try {
   assert.equal(scooterTarget.corePath, null)
   assert.throws(() => resolvePortraitTarget('missing', { assets }), /no baked missing/)
 
-  // 4. buildHuskStageCore derives valid vehicle core dimensions & 4 feet from an HSK1 container.
+  // 4. buildHuskStageCore derives valid vehicle core dimensions, 4 feet, and decodable RLE body runs.
   const core = buildHuskStageCore(join(assets, 'scooter.bin'), 'scooter')
   assert.deepEqual(core.size, [42, 14, 18])
   assert.equal(core.controls, 'drive')
   assert.equal(core.motor.feet.length, 4)
   assert.equal(core.motor.feet.filter((f) => f.steers).length, 2)
+  const decodedCore = unrunCells(core.body, core.size[0] * core.size[1] * core.size[2], Int32Array)
+  assert.equal(decodedCore.length, 42 * 14 * 18)
 
   // 5. CLI arg parsers & parseLamps / valetTint / portraitCrop.
   const pArgs = parseValetPodiumArgs(['--assets', assets, '--husk-dir', huskDir, '--missing', '--check', 'paymo'])
@@ -142,13 +147,26 @@ try {
   assert.ok(huskViewSrc.includes("input.debug === 'role'"), 'husk-view enables ROLE_DEBUG pipeline on role mode')
   assert.ok(overlaysSrc.includes('sourceDisplayInputScratch.debug ='), 'frame-overlays passes debug mode to sourceDisplay')
   assert.ok(podiumSrc.includes("'check', '--no-start'"), 'valet-podium probes workbench daemon without auto-starting one')
-  assert.ok(podiumSrc.includes('valet-podium.lock'), 'valet-podium serializes shared daemon captures via lockfile')
+  assert.ok(podiumSrc.includes('valet-podium.lock.d') && podiumSrc.includes('renameSync'), 'valet-podium serializes captures via atomic lock-dir')
   assert.ok(podiumSrc.includes("'--ids'"), 'valet-podium forwards target ids to valet-portraits check')
   assert.ok(wbSrc.includes("hasFlag('no-start')"), 'workbench check honors --no-start')
   assert.ok(wbSrc.includes('st.lastLoad.husk') && wbSrc.includes("action: 'setHuskDisplay'"), 'workbench reload --restore restores HSK1 display')
+  assert.ok(wbSrc.includes("renderer === 'husk'") && wbSrc.includes('explicitWheel'), 'workbench stages wheel packs and resets husk lamps deterministically')
   assert.ok(shipSrc.includes("'engine/sf/build.mjs', ...huskDirs"), 'ship-cars forwards --husk-dir to sf/build.mjs')
   assert.ok(fleetSrc.includes('existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`))'), 'valet-fleet requires <cars>/scooter.json before promoting fallback scooter to meshFleet')
+  assert.ok(fleetSrc.includes('opts.assets ?? opts.cars'), 'valet-fleet passes --assets to valet-podium')
+  assert.ok(huskViewSrc.includes('Number.isFinite(budgetBytes)'), 'husk-view step() avoids Infinity & ~3 == 0')
   assert.ok(portraitsCheckSrc.includes("indexOf('--ids')"), 'valet-portraits accepts --ids for standalone Factory vehicle verification')
+  const shipChecks = covering(['engine/sf/ship-cars.mjs']).names
+  assert.ok(shipChecks.has('ship-cars') && shipChecks.has('valet-pipeline'), 'changed.mjs runs both ship-cars and valet-pipeline when ship-cars.mjs changes')
+
+  // 8. CLI negative checks: invalid --portraits mode, empty --ids, and --husk with --missing complete portraits.
+  const badPortraits = spawnSync(process.execPath, [join(engineRoot, 'sf/ship-cars.mjs'), '--portraits=missng'], { encoding: 'utf8' })
+  assert.notEqual(badPortraits.status, 0, 'ship-cars rejects invalid --portraits value')
+  assert.match(badPortraits.stderr, /must be "all" or "missing"/)
+  const emptyIds = spawnSync(process.execPath, [join(engineRoot, 'test/valet-portraits.mjs'), '--ids', ','], { encoding: 'utf8' })
+  assert.notEqual(emptyIds.status, 0, 'valet-portraits rejects empty --ids')
+  assert.match(emptyIds.stderr, /--ids requires/)
 
   console.log('valet-pipeline: all systemic Valet portrait pipeline checks passed')
 } finally {

@@ -1346,6 +1346,19 @@ async function cmdBake(opts = {}) {
 }
 
 /** Minimal vehicle core record derived from an HSK1 `.bin` header so the workbench stages its dimensions and presets. */
+function encodeUniformRuns(cellCount) {
+  const bytes = []
+  let v = cellCount >>> 0
+  do {
+    let b = v & 127
+    v >>>= 7
+    if (v) b |= 128
+    bytes.push(b)
+  } while (v)
+  bytes.push(0)
+  return Buffer.from(bytes).toString('base64')
+}
+
 export function buildHuskStageCore(binPath, id = 'husk') {
   const { header } = readContainer(readFileSync(binPath), HUSK_MAGIC)
   const body = Array.isArray(header.bindings?.body) && header.bindings.body.length === 3 ? header.bindings.body.map(Number) : null
@@ -1371,7 +1384,7 @@ export function buildHuskStageCore(binPath, id = 'husk') {
     motor: { front: 0, grip: 1.3, power: 110, top: 480, steer: 0.56, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420, feet },
     seats: [[len * 0.5, tall * 0.4, wide * 0.32]],
     eye: [len * 0.5, tall * 0.72, wide * 0.32],
-    body: { palette: [0], runs: '' },
+    body: { palette: [0], runs: encodeUniformRuns(len * tall * wide) },
   }
 }
 
@@ -1394,6 +1407,28 @@ async function cmdLoad(opts = {}) {
     const coreDest = join(wbDir, `${huskName}.json`)
     if (sideCore) copyFileSync(resolve(sideCore), coreDest)
     else writeFileSync(coreDest, JSON.stringify(buildHuskStageCore(absBin, huskName)))
+    const wheelId = (() => {
+      try {
+        const coreJson = JSON.parse(readFileSync(coreDest, 'utf8'))
+        if (coreJson?.motor?.wheels?.wheelId) return String(coreJson.motor.wheels.wheelId)
+      } catch { /* ignore invalid core json */ }
+      try {
+        const { header } = readContainer(readFileSync(absBin), HUSK_MAGIC)
+        if (header?.wheelId) return String(header.wheelId)
+      } catch { /* ignore unreadable header */ }
+      return null
+    })()
+    const explicitWheel = opts.wheel ?? flag('wheel')
+    const wheelSrc = [
+      explicitWheel,
+      wheelId ? join(dirname(absBin), `${wheelId}.wheel.bin`) : null,
+      wheelId ? join(dirname(absBin), 'wheels', `${wheelId}.bin`) : null,
+      wheelId ? join(dirname(absBin), '..', 'wheels', `${wheelId}.bin`) : null,
+    ].filter(Boolean).find((p) => existsSync(p))
+    if (wheelSrc && wheelId) {
+      mkdirSync(join(wbDir, 'wheels'), { recursive: true })
+      copyFileSync(resolve(wheelSrc), join(wbDir, 'wheels', `${wheelId}.bin`))
+    }
     const out = await invokeTool(st, 'game_ext_workbench_load', {
       url: `/workbench/asset/${huskName}.json?t=${Date.now()}`,
       type: 'vehicle',
@@ -1705,13 +1740,13 @@ async function cmdShot(opts = {}) {
   if (opts.lamps === undefined && hasFlag('lamps') && flag('lamps') === undefined) throw new Error('--lamps needs head[,brake]')
   const lamps = parseLamps(opts.lamps ?? flag('lamps'))
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
-  const renderer = paint ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
+  const renderer = paint && lamps ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
   if (paint || renderer === 'hero-mesh' || renderer === 'husk') {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
   }
-  if (lamps) {
-    await invokeTool(st, 'game_ext_workbench_action', { action: 'setLamps', params: lamps })
+  if (lamps || renderer === 'husk') {
+    await invokeTool(st, 'game_ext_workbench_action', { action: 'setLamps', params: lamps ?? { head: 0, brake: 0 } })
   }
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')
@@ -1977,7 +2012,7 @@ async function cmdCheck() {
     })
   const health = await checkSessionHealth(st, 'check')
   const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
-  if (asset?.heroMesh && asset.renderer !== 'hero-mesh') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
+  if (asset?.heroMesh && asset.renderer !== 'hero-mesh' && asset.renderer !== 'husk') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
 
   let staticChecks = null
   if (hasFlag('static')) {

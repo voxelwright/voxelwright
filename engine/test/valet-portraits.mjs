@@ -28,8 +28,14 @@ const dir = at >= 0 ? process.argv[at + 1] : fileURLToPath(new URL('../page/vale
 const rolesAt = process.argv.indexOf('--roles-dir')
 const rolesDir = rolesAt >= 0 ? process.argv[rolesAt + 1] : fileURLToPath(new URL('./fixtures/valet-roles/', import.meta.url))
 const idsAt = process.argv.indexOf('--ids')
-const targetIds = idsAt >= 0 ? process.argv[idsAt + 1].split(',').map((s) => s.trim()).filter(Boolean) : [...meshFleet]
+let targetIds = [...meshFleet]
 const checkCellModels = idsAt < 0
+if (idsAt >= 0) {
+  const rawIds = process.argv[idsAt + 1]
+  if (!rawIds || rawIds.startsWith('--')) throw new Error('--ids requires a comma-separated list of model ids')
+  targetIds = rawIds.split(',').map((s) => s.trim()).filter(Boolean)
+  if (!targetIds.length) throw new Error('--ids requires at least one non-empty model id')
+}
 
 /** The role a role-frame pixel is drawn in (sf/valet-podium.mjs), by its flat colour; null for the podium or a tyre. */
 export function roleOf(r, g, b) {

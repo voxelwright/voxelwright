@@ -10,6 +10,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
+import { HUSK_PAINT_FINISHES, type HuskPaintOverride } from './husk-materials.ts'
 import { lookAtCamera, presetCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
 import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
@@ -334,7 +335,7 @@ export interface AssetWorkbench {
   getHuskName?(): string
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
-  setHuskPaint?(paint: { color: readonly [number, number, number] } | null): boolean
+  setHuskPaint?(paint: HuskPaintOverride | null): boolean
   setHuskLamps?(head: number, brake: number): boolean
 }
 
@@ -1566,6 +1567,16 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     return res
   }
 
+  let huskPaintColor: readonly [number, number, number] | null = null
+  let huskPaintFinish: HuskPaintOverride['finish'] | null = null
+  const huskFinishById = (id: unknown): HuskPaintOverride['finish'] | null => {
+    if (id === 0) return HUSK_PAINT_FINISHES.metallicFlake
+    if (id === 1) return HUSK_PAINT_FINISHES.pearlFlake
+    if (id === 2) return HUSK_PAINT_FINISHES.satinWrap
+    if (id === 3) return { roughness: 0.30, metallic: 0.92, clearcoat: 0.15, flake: 0.30 }
+    if (id === 4) return HUSK_PAINT_FINISHES.solidGloss
+    return null
+  }
   const workbench: AssetWorkbench = {
     registerAdapter(adapter) {
       adapters.set(adapter.type, adapter)
@@ -1860,14 +1871,41 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     async action(name, params = {}) {
       if (workbench.getHuskDisplay?.()) {
         if (name === 'setPaint') {
-          const reset = Boolean(params.reset)
-          const raw = !reset && Array.isArray(params.colour) ? params.colour.map(Number) : null
-          if (!reset && params.colour !== undefined && params.colour !== null && (!raw || raw.length !== 3 || raw.some((v) => !Number.isFinite(v)))) {
-            throw new Error('setPaint colour must be [r,g,b]')
+          if (params.reset) {
+            huskPaintColor = null
+            huskPaintFinish = null
+            const ok = workbench.setHuskPaint?.(null) ?? false
+            await nextFrames(2)
+            return { ok, painted: 0, husk: true }
           }
-          const ok = workbench.setHuskPaint?.(raw ? { color: [raw[0], raw[1], raw[2]] } : null) ?? false
+          if ('colour' in params) {
+            if (params.colour === null) {
+              huskPaintColor = null
+            } else {
+              const raw = Array.isArray(params.colour) ? params.colour.map(Number) : null
+              if (!raw || raw.length !== 3 || raw.some((v) => !Number.isFinite(v))) {
+                throw new Error('setPaint colour must be [r,g,b]')
+              }
+              huskPaintColor = [raw[0], raw[1], raw[2]]
+            }
+          }
+          if ('material' in params) {
+            if (params.material === null) {
+              huskPaintFinish = null
+            } else {
+              const nextFinish = huskFinishById(params.material)
+              if (!nextFinish) throw new Error(`unknown setPaint material "${String(params.material)}"`)
+              huskPaintFinish = nextFinish
+            }
+          }
+          if (!huskPaintColor && huskPaintFinish) {
+            throw new Error('HSK1 finish override requires a custom colour')
+          }
+          const ok = workbench.setHuskPaint?.(
+            huskPaintColor ? { color: huskPaintColor, ...(huskPaintFinish ? { finish: huskPaintFinish } : {}) } : null,
+          ) ?? false
           await nextFrames(2)
-          return { ok, painted: ok ? 1 : 0, husk: true }
+          return { ok, painted: ok && huskPaintColor ? 1 : 0, husk: true }
         }
         if (name === 'setLamps') {
           const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0)

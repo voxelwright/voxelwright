@@ -112,7 +112,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (meshTodo.length) {
       const podiumArgs = [
         join(here, 'valet-podium.mjs'),
-        ...(opts.assets ? ['--assets', opts.assets] : []),
+        '--assets', opts.assets ?? opts.cars,
         ...opts.huskDirs.flatMap((d) => ['--husk-dir', d]),
         ...meshTodo,
       ]

@@ -21,7 +21,7 @@ export const RULES = [
   [/^engine\/test\/fixtures\/factory\//, "the Car Factory check's workflow and stand-in stage (#1028)", ['factory']],
   [/^engine\/(sf\/assemble\/mat(map|gate)\.py|test\/matmap\.mjs)$/, "the uncut car's material map and its gate (#961)", ['matmap', 'car-assembler']],
   [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
-  [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|sf\/ship-cars\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
+  [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
@@ -36,7 +36,7 @@ export const RULES = [
   // The registry is what every gate's test reads (wheels, parts, limits): a car's entry moving a gate's reading must run them.
   [/^engine\/sf\/(coarse-core|core-gate|husk-read)\.mjs$/, "direct 10 cm coarse-core builder and output gate (#1213)", ['coarse-core', 'hero-mesh', 'car-assembler-nodes', 'factory']],
   [/^engine\/sf\/(hero-vehicles|hero-atlas|hero-bake)\.mjs$|^engine\/sf\/cars\/[^/]+-cuts\.mjs$/, "the mesh cars' registry and bake, which the gates and hero checks read (#584)", ['types', 'coarse-core', 'hero-mesh', 'hero-modules', 'bake-mesh', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
-  [/^engine\/sf\/ship-cars\.mjs$/, "restocking and pinning mesh cars into an SF release (#584, #1214)", ['ship-cars']],
+  [/^engine\/sf\/ship-cars\.mjs$/, "restocking and pinning mesh cars into an SF release (#584, #1214, #1260)", ['ship-cars', 'valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(sf\/husk-pack\.mjs|page\/(husk-car|husk-materials|husk-street|husk-view)\.ts)$/, "the mesh car pack and its street and workbench views, PBR materials, envProbe reflections, and lamps (#961)", ['types', 'husk-pack', 'husk-car', 'husk-lamps', 'husk-materials']],
   [/^engine\/(sf\/character-(pack|facets|render|ao)\.mjs|page\/(character-format|character-anim|characters|avatar-ctrl)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-gpu', 'character-shadow', 'people', 'person']],

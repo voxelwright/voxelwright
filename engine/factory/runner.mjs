@@ -10,7 +10,7 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
 import { EXT, newJobId, slug, sniff } from './store.mjs'
@@ -681,6 +681,12 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     }
     const args = [join(REPO, 'engine/sf/valet-podium.mjs'), '--husk', job.car.pack]
     if (job.car.core && existsSync(job.car.core)) args.push('--core', job.car.core)
+    if (job.car.wheelId) {
+      const carWheel = join(job.car.dir ?? dirname(job.car.pack), `${job.car.wheelId}.wheel.bin`)
+      const wbWheel = config.workbenchDir ? join(config.workbenchDir, 'wheels', `${job.car.wheelId}.bin`) : null
+      const wheelPath = existsSync(carWheel) ? carWheel : (wbWheel && existsSync(wbWheel) ? wbWheel : null)
+      if (wheelPath) args.push('--wheel', wheelPath)
+    }
     if (opts.outDir) args.push('--out', resolve(opts.outDir))
     if (opts.rolesDir) args.push('--roles-dir', resolve(opts.rolesDir))
     if (opts.check) args.push('--check')

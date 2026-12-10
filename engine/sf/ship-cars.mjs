@@ -125,7 +125,13 @@ function main(argv) {
   const baked = arg('baked')
   if (add.length && !baked) throw new Error('--add needs --baked <glb dir>')
   const huskDirs = argsAll('husk-dir')
-  const portraitsArg = argv.includes('--portraits') ? 'all' : argv.find((a) => a.startsWith('--portraits='))?.slice('--portraits='.length) ?? null
+  const portraitsFlag = argv.find((a) => a === '--portraits' || a.startsWith('--portraits='))
+  const portraitsArg = portraitsFlag === '--portraits' ? 'all'
+    : portraitsFlag ? portraitsFlag.slice('--portraits='.length)
+      : null
+  if (portraitsArg !== null && portraitsArg !== 'all' && portraitsArg !== 'missing') {
+    throw new Error(`--portraits must be "all" or "missing" (got "${portraitsArg}")`)
+  }
   const skipPortraits = argv.includes('--skip-portraits')
   const skipValet = argv.includes('--no-valet')
   const doPin = argv.includes('--pin')
