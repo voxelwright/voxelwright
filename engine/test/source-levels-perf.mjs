@@ -41,7 +41,7 @@ if (prefs !== 'auto' && !TIERS.includes(prefs)) { console.error(`--prefs is auto
 if (levels.some((l) => !LEVELS.includes(l))) { console.error(`--levels are of ${LEVELS.join(', ')}`); process.exit(1) }
 if (pinScale !== null && !(pinScale > 0 && pinScale <= 1)) { console.error('--scale is a number in (0, 1] or free'); process.exit(1) }
 if (!(seconds > 0 && seconds <= 60)) { console.error('--seconds is a number in (0, 60]'); process.exit(1) }
-if (!(waitS >= 0)) { console.error('--wait is a number of seconds, 0 or more'); process.exit(1) }
+if (!(waitS >= 0 && Number.isFinite(waitS * 1000))) { console.error('--wait is a finite number of seconds, 0 or more'); process.exit(1) }
 
 // The copies are on this machine or not at all: say which, and skip rather than fail where they are not.
 const { heroVehicle } = await import('../sf/hero-vehicles.mjs')
