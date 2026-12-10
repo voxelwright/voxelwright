@@ -4239,9 +4239,15 @@ export function street(o: {
     const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
-    const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus'
+    const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus' || c.model.kind === 'trolley'
+    const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
+    // Prewarm hero-mesh skins & paint ahead of the draw horizon (including on phones, where model-wide prewarming is
+    // off and `meshCars` only sees `drawn`) so incoming cars never flash voxels while loading.
+    if (streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < meshMaxDist * 1.4 && (!c.thing || c.landing)) {
+      streetMesh.warm(c.model, c.paint)
+    }
     const heroHorizon = c.model.heroMesh && streetMeshOn()
-      ? (DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST) * (c.piece?.meshDrawn ? STREET_MESH_HYSTERESIS : 1)
+      ? meshMaxDist * (c.piece?.meshDrawn ? STREET_MESH_HYSTERESIS : 1)
       : CAR_DRAWN
     const classMax = isTransit ? TRANSIT_DRAWN : heroHorizon
     const maxDraw = Math.min(isMoving ? TRAFFIC_DRAWN : DRAWN, classMax)

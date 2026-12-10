@@ -111,7 +111,7 @@ console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
   check(
     /skin\.hasGlass !== false/.test(src)
     && !/label:\s*'overlay-voxel-glass'/.test(src)
-    && /const inlineHeroGlass = Boolean\(hasHeroGlass && !podiumActive && !activeProbe\)/.test(src)
+    && /const inlineHeroGlass = Boolean\(hasHeroGlass && !podiumActive && !activeProbe && !runOverlayAux\)/.test(src)
     && /const heroGlassPasses = hasHeroGlass && mainHero && !inlineHeroGlass/.test(src)
     && /override GLASS_BLEND: bool = false;/.test(heroSrc)
     && /if \(!GLASS_BLEND\)/.test(heroSrc)

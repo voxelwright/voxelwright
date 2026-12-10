@@ -1450,9 +1450,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
       const hasHeroGlass = Boolean(mainHero && mainHero.glassSkins.length > 0 && !off.has('heroGlass'))
       // Street play composites hero glass directly inside overlay-tbdr via premultiplied hardware blending (#1155),
-      // eliminating 2 full-screen opaqueScene copies + 2 extra TBDR render passes. Podium and shader probe keep the
-      // behind-pane copy pass (`recordHeroGlass`).
-      const inlineHeroGlass = Boolean(hasHeroGlass && !podiumActive && !activeProbe)
+      // eliminating 2 full-screen opaqueScene copies + 2 extra TBDR render passes. Podium, shader probe, and
+      // overlay-aux passes (stylized looks / Photo Mode DoF, which need glass depth for equal-depth recordAux)
+      // keep the depth-writing behind-pane copy pass (`recordHeroGlass`).
+      const inlineHeroGlass = Boolean(hasHeroGlass && !podiumActive && !activeProbe && !runOverlayAux)
       const heroGlassPasses = hasHeroGlass && mainHero && !inlineHeroGlass ? (activeProbe ? 2 * mainHero.glassSkins.length : 2) : 0
       const inlineCarplay = Boolean(overlayMask && !indoors && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + heroGlassPasses + ((mainHero || drawSource) && runOverlayAux ? 1 : 0) + (drawHusk && runOverlayAux ? 1 : 0) + (drawPeople && folk?.hasSkinned && runOverlayAux ? 1 : 0)

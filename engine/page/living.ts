@@ -2743,7 +2743,7 @@ export function living(o: {
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
       const distSq = body ? (body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2 : 0
-      const hasHeroOrHusk = Boolean(worn[0]?.piece.hero || worn[0]?.coarseHero || worn[0]?.coarseHusk)
+      const hasHeroOrHusk = Boolean(worn[0]?.piece.hero || worn[0]?.coarseHero || worn[0]?.coarseHusk || thing.husk)
       // Non-hero living vehicles (e.g. sculpted 2.5 cm coupes or legacy voxel sedans) fall back to their lightweight
       // 10 cm coarse body beyond 60 m (58 m / 62 m hysteresis) so distant cars never submit 40k–290k fine faces (#957).
       const wasFineHidden = Boolean(worn[0] && worn[0].piece.cell === 0)
