@@ -187,3 +187,31 @@ export function upscaleJitterNdc(
   const h = Math.max(1, renderHeight)
   return [(2 * jx) / w, (-2 * jy) / h]
 }
+
+export interface NativeDemodParams {
+  readonly depthHistory: boolean
+  readonly hasSurfAux: boolean
+  readonly hasVis: boolean
+  readonly mode: UpscaleMode
+  readonly renderW: number
+  readonly renderH: number
+  readonly outW: number
+  readonly outH: number
+  readonly jitter: readonly [number, number]
+  readonly disableDemod?: boolean
+}
+
+/**
+ * Single owner of whether 1:1 irradiance demodulation (`demodMode`) runs for a frame (#1129).
+ *
+ * Remodulation (`cs_sharpen` `loadFinal`) multiplies temporally accumulated irradiance by this
+ * frame's single-sample `surfaceAuxTex[px]` gated on `isMarchedDepth(depth[px], vis1[px])`.
+ * When camera jitter is active (every live TSR frame), albedo and depth boundaries shift across
+ * Halton phases and bypass temporal anti-aliasing completely, causing intense frame-to-frame
+ * edge dithering on checkered floors and brick mortar. Only unjittered 1:1 resolves demodulate.
+ */
+export function usesNativeDemod(opts: NativeDemodParams): boolean {
+  if (!opts.depthHistory || !opts.hasSurfAux || !opts.hasVis || opts.mode !== 'tsr') return false
+  if (opts.renderW !== opts.outW || opts.renderH !== opts.outH || opts.disableDemod) return false
+  return Math.abs(opts.jitter[0]) <= 1e-4 && Math.abs(opts.jitter[1]) <= 1e-4
+}
