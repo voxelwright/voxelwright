@@ -17,6 +17,7 @@ import { chance, residents, type Land, type Resident, type Shock } from './resid
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './characters.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
+import { WEAPON_VERTEX_FLOATS, type WeaponMesh, type WeaponMount } from './weapon-mesh.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -264,6 +265,8 @@ export interface Person {
   cabinHalfW?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
+  /** Built-in combat prop attached to the same frame used for the muzzle and combat effects. */
+  weaponMesh?: WeaponMesh
   /** Optional skinned character avatar id (`characters.ts`): draws the rigged mesh in place of procedural voxel boxes. */
   avatar?: string
   /** True while airborne / jumping (`person.ts` `off`), used by skinned character animation state selection. */
@@ -539,6 +542,55 @@ fn evalBody(in: Out) -> BodyEval {
     }
   }
   return LitVel(res.lit.colour, vel, res.lit.depth);
+}
+
+// Opaque weapon triangles in the people pass share scene depth, sun, lamps and window tint.
+struct WeaponOut {
+  @builtin(position) pos: vec4f,
+  @location(0) seen: vec3f,
+  @location(1) @interpolate(flat) normal: vec3f,
+  @location(2) @interpolate(flat) finish: vec4f,
+}
+@vertex fn weaponVs(
+  @location(0) local: vec3f, @location(1) normal: vec3f, @location(2) finish: vec4f,
+  @location(3) x: vec4f, @location(4) y: vec4f, @location(5) z: vec4f,
+) -> WeaponOut {
+  let axes = mat3x3f(x.xyz, y.xyz, z.xyz);
+  let seen = axes * local + vec3f(x.w, y.w, z.w) - u.eye;
+  let clip = project(seen);
+  return WeaponOut(vec4f(clip.xy - u.ndcJitter * clip.w, clip.zw), seen, normalize(axes * normal), finish);
+}
+fn weaponLight(in: WeaponOut) -> vec4f {
+  let at = in.seen + u.eye;
+  let n = in.normal;
+  let rd = normalize(in.seen);
+  let albedo = in.finish.rgb;
+  let rough = in.finish.a;
+  var direct = max(dot(n, g.sun), 0.0);
+  if (direct > 0.0) {
+    let sunny = sunlit(at, n, 0u);
+    if (sunny >= 0.0) { direct *= sunny; }
+  }
+  let open = 0.78 + 0.18 * n.y;
+  var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
+  if (localLights.info.x > 0u) {
+    col += evalLocalLights(at, n, rd, albedo, rough, 0.0, 0.0);
+  }
+  if (g.weather.z > 0.0 && u.lamps > 0.0) {
+    col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(at, n, at.y - 10.0), 1.3) * g.weather.z * 1.5;
+  }
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  let toEye = max(dot(n, -rd), 0.0);
+  col += albedo * PEOPLE_NIGHT_FILL * (0.13 + 0.24 * toEye) * night;
+  col += PEOPLE_NIGHT_EDGE * pow(1.0 - toEye, 2.0) * night;
+  let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
+  return vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(in.seen) > pane.a), 1.0);
+}
+@fragment fn weaponFs(in: WeaponOut) -> @location(0) vec4f { return weaponLight(in); }
+struct WeaponVel { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn weaponFsVel(in: WeaponOut) -> WeaponVel {
+  // The hand moves independently of the body. Mark these pixels invalid for temporal history.
+  return WeaponVel(weaponLight(in), vec2f(2.0));
 }
 
 // The shadow a figure lays on the ground: a patch from the feet away from the sun, as long as the sun is low,
@@ -882,7 +934,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       if (!inCar) put(w)
     }
     if (!inCar) {
-      if (typeof chosen.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (chosen.carry) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+      if (!p.weaponMesh && typeof chosen.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (!p.weaponMesh && Array.isArray(chosen.carry)) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
       if (chosen.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
     }
     if (extras !== NO_EXTRAS) {
@@ -1443,24 +1495,40 @@ export function stabilizeWeaponHandFrame(p: Person, h: Float64Array): boolean {
   return true
 }
 
-/**
- * Packs right-hand carried props (`WEAPON_CARRY`, picked-up `gripR`/`handR` items) onto a skinned character's
- * animated `p.handR` bone frame so equipped firearms, sabers and tools stay rendered in hand when `figure()` is skipped.
- */
-export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: V3): number {
-  if (p.inCar) return at
+/** The visible hand frame for a carried prop, including character draw and holster timing. */
+function carryHand(p: Pick<Person, 'inCar' | 'handR' | 'weaponAnim'>): Float64Array | null {
+  if (p.inCar) return null
   const h = p.handR
-  if (!h || h.length < 12) return at
-  const rLenSq = h[0] * h[0] + h[1] * h[1] + h[2] * h[2]
-  if (rLenSq < 0.25) return at
+  if (!h || h.length < 12 || !(h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25)) return null
   const tr = p.weaponAnim?.transition
   if (tr && tr.t < tr.duration) {
     const frac = tr.t / Math.max(0.05, tr.duration)
-    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw') && frac < 0.28) return at
-    if ((tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') && frac >= 0.62) return at
+    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw') && frac < 0.28) return null
+    if ((tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') && frac >= 0.62) return null
   }
+  return h
+}
+
+/** Packs the same hand frame used by gameplay into the mesh shader's instance layout. */
+export function packWeaponFrame(p: Pick<Person, 'weaponMesh' | 'handR' | 'inCar' | 'weaponAnim'>, out: Float32Array, at: number, anchor: V3): boolean {
+  if (!p.weaponMesh) return false
+  const h = carryHand(p)
+  if (!h) return false
+  for (let axis = 0; axis < 3; axis++) {
+    out[at + axis * 4] = h[axis * 3]
+    out[at + axis * 4 + 1] = h[axis * 3 + 1]
+    out[at + axis * 4 + 2] = h[axis * 3 + 2]
+    out[at + axis * 4 + 3] = h[9 + axis] - anchor[axis]
+  }
+  return true
+}
+
+/** Draws rule-supplied and picked-up props when the person is a skinned character. */
+export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: V3): number {
   const chosen = p.look
-  if (!chosen?.carry) return at
+  if (!chosen?.carry || p.weaponMesh) return at
+  const h = carryHand(p)
+  if (!h) return at
   let carryBoxes: readonly Extra[] | null = null
   if (typeof chosen.carry === 'string') {
     const c = named(CARRIED, chosen.carry)
@@ -1503,6 +1571,7 @@ export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: 
 export interface People {
   /** Who is drawn, until told otherwise. Asked afresh each frame, with the view, so that whoever gives them can leave out those out of sight. */
   from: ((view: View, seconds: number) => readonly Person[])[]
+  viewWeapon?: () => WeaponMount | null
   /** Packs visible figures, shadows and speech boards and uploads buffers before a render pass begins; returns true when at least one person will draw. */
   prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean, temporal?: OverlayTemporal): boolean
   /** Records the prepared shadows, bodies and speech boards into an active `(to.color, to.depth)` render pass. */
@@ -1548,6 +1617,29 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
     { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
   ]
+  const weaponBuffers: GPUVertexBufferLayout[] = [
+    { arrayStride: WEAPON_VERTEX_FLOATS * 4, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x4' },
+    ] },
+    { arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0).map((a) => ({ ...a, shaderLocation: a.shaderLocation + 3 })) },
+  ]
+  // The local player plus the on-foot police response easily fit within 64 visible weapon instances.
+  const weaponFrames = new Float32Array(64 * 12)
+  const drawnWeapons: WeaponMesh[] = []
+  const weaponsVbo = new WeakMap<WeaponMesh, GPUBuffer>()
+  const weaponInstanceBuffer = device.createBuffer({ label: 'weapon hand frames', size: weaponFrames.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const prepareWeapon = (p: Person | WeaponMount, anchor: V3) => {
+    const mesh = p.weaponMesh
+    if (!mesh || drawnWeapons.length >= weaponFrames.length / 12 || !packWeaponFrame(p, weaponFrames, drawnWeapons.length * 12, anchor)) return
+    if (!weaponsVbo.has(mesh)) {
+      const buffer = device.createBuffer({ label: 'weapon mesh', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(buffer, 0, mesh.vertices)
+      weaponsVbo.set(mesh, buffer)
+    }
+    drawnWeapons.push(mesh)
+  }
   const shadowBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }]
   const shadowBlend: GPUBlendState = {
     color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
@@ -1560,16 +1652,19 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
   let bodies: GPURenderPipeline | null = null
   let bodiesVel: GPURenderPipeline | null = null
+  let weapons: GPURenderPipeline | null = null
+  let weaponsVel: GPURenderPipeline | null = null
   let shadows: GPURenderPipeline | null = null
   let shadowsVel: GPURenderPipeline | null = null
   let signed: GPURenderPipeline | null = null
   let signedVel: GPURenderPipeline | null = null
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
-    if (bodies && bodiesVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
+    if (bodies && bodiesVel && weapons && weaponsVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
     return (warming ??= Promise.all([
       shader(device, 'people', CODE).then((module) => {
         const bodyVertex: GPUVertexState = { module, entryPoint: 'vs', buffers: bodyBuffers }
+        const weaponVertex: GPUVertexState = { module, entryPoint: 'weaponVs', buffers: weaponBuffers }
         const shadowVertex: GPUVertexState = { module, entryPoint: 'shadowVs', buffers: shadowBuffers }
         return Promise.all([
           device.createRenderPipelineAsync({
@@ -1583,6 +1678,20 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             label: 'people-vel', layout,
             vertex: bodyVertex,
             fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'held weapon meshes', layout,
+            vertex: weaponVertex,
+            fragment: { module, entryPoint: 'weaponFs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'held weapon meshes-vel', layout,
+            vertex: weaponVertex,
+            fragment: { module, entryPoint: 'weaponFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
           }),
@@ -1622,8 +1731,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         ])
       }),
     ]).then(
-      ([[b, bv, sh, shv], [sg, sgv]]) => {
-        bodies = b; bodiesVel = bv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
+      ([[b, bv, w, wv, sh, shv], [sg, sgv]]) => {
+        bodies = b; bodiesVel = bv; weapons = w; weaponsVel = wv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
       },
       (e) => { warming = null; console.error('people pipeline failed', e) },
     ))
@@ -1695,7 +1804,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     characters: null,
     get hasSkinned() { return preparedSkinned },
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
-      if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
+      drawnWeapons.length = 0
+      if (!self.from.length || !bodies || !bodiesVel || !weapons || !weaponsVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
         preparedSkinned = false
         if (self.from.length) void warm()
@@ -1711,6 +1821,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       ANCHOR_SCRATCH[1] = Math.floor(view.eye[1] / 64) * 64
       ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
       const anchor: V3 = ANCHOR_SCRATCH
+      const viewWeapon = self.viewWeapon?.()
+      if (viewWeapon) prepareWeapon(viewWeapon, anchor)
       const chars = self.characters ?? null
       chars?.beginFrame(anchor, seconds, view.tanHalf)
       const sun = march.sun.s
@@ -1754,7 +1866,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
         if (p.own && self.hideOwn) continue
         // If a skinned character avatar claims this person, skip procedural voxel body boxes while keeping
-        // their right-hand carried weapon/item boxes, ground shadow, dynamic sun shadow caster, and nameplate.
+        // their right-hand props, ground shadow, dynamic sun shadow caster, and nameplate.
         // Someone with a character the renderer leaves out this frame (range, crowd budget, still loading) is not drawn
         // at all, shadow, name and all: never as the voxel figure (#1097).
         const placed = chars ? chars.claim(p, off) : 'figure'
@@ -1768,6 +1880,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           if (p.handR) stabilizeWeaponHandFrame(p, p.handR)
           n = drawHandCarry(p, packed, n, anchor)
         }
+        if (p.weaponMesh) prepareWeapon(p, anchor)
         const boxAfter = n / EACH
         if (boxAfter > boxBefore) {
           const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
@@ -1835,7 +1948,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       }
       preparedSkinned = Boolean(chars?.prepare(to as Parameters<CharacterRenderer['prepare']>[0], view, temporal))
       drawn.people = count; drawn.boxes = n / EACH
-      if (!count && !preparedSkinned) {
+      if (!count && !preparedSkinned && !drawnWeapons.length) {
         preparedBoxes = 0; preparedLies = 0; preparedNamed = 0
         drawn.ms += (performance.now() - began - drawn.ms) * 0.05
         return false
@@ -1845,6 +1958,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (n) device.queue.writeBuffer(boxes, 0, packed, 0, n)
       if (boxCount) device.queue.writeBuffer(boxPersonBuf, 0, boxPersonData, 0, boxCount)
       if (uploadedPeople && boxCount) device.queue.writeBuffer(personPrevBuf, 0, personPrevData, 0, uploadedPeople * 8)
+      if (drawnWeapons.length) device.queue.writeBuffer(weaponInstanceBuffer, 0, weaponFrames, 0, drawnWeapons.length * 12)
       if (lies) device.queue.writeBuffer(lain, 0, shade, 0, lies * 8)
       if (named) device.queue.writeBuffer(boards, 0, board, 0, named * 12)
       const wrap = (v: number, by: number) => ((v % by) + by) % by
@@ -1881,9 +1995,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       return true
     },
     record(pass) {
-      if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed) || !preparedPanes) return
-      if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
-      if (preparedLies || preparedBoxes) {
+      if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed && !drawnWeapons.length) || !preparedPanes) return
+      if (!bodies || !bodiesVel || !weapons || !weaponsVel || !shadows || !shadowsVel || !signed || !signedVel) return
+      if (preparedLies || preparedBoxes || drawnWeapons.length) {
         pass.setBindGroup(0, view0)
         pass.setBindGroup(1, litFor(preparedPanes))
         if (preparedLies) {
@@ -1896,6 +2010,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           pass.setVertexBuffer(0, boxes)
           pass.setVertexBuffer(1, boxPersonBuf)
           pass.draw(36, preparedBoxes)
+        }
+        if (drawnWeapons.length) {
+          pass.setPipeline(preparedWriteVel ? weaponsVel : weapons)
+          pass.setVertexBuffer(1, weaponInstanceBuffer)
+          for (let i = 0; i < drawnWeapons.length; i++) {
+            const mesh = drawnWeapons[i]
+            pass.setVertexBuffer(0, weaponsVbo.get(mesh)!)
+            pass.draw(mesh.vertices.length / WEAPON_VERTEX_FLOATS, 1, 0, i)
+          }
         }
       }
       if (preparedSkinned && self.characters) {
