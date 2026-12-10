@@ -524,8 +524,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const pos = []
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--phone') variant = 'phone'
-    else if (args[i] === '--body-size' && args[i + 1]) {
-      bodySize = args[++i].split(/[x,]/).map(Number)
+    else if (args[i] === '--body-size') {
+      bodySize = String(args[++i] ?? '').split(/[x,]/).map(Number)
       if (bodySize.length !== 3 || !bodySize.every((n) => Number.isInteger(n) && n > 0)) { console.error('--body-size wants the record\'s size in 10 cm cells, as 47x18x24'); process.exit(2) }
     }
     else if (args[i] === '--variant' && args[i + 1]) { variant = args[++i] }

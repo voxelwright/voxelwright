@@ -408,7 +408,11 @@ const bindingFaults = (pack, { panes: wantPanes = 0, glass = null } = {}) => {
     if (L === top) {
       for (const id of paneIds) if (!seenPanes.has(id)) out.push(`L${L.level}: pane ${id} has no triangles`)
       for (const [k, a] of panelArea) topArea.set(k, a)
-    } else if (L.level <= 3) {
+    } else if (L.level <= 2) {
+      // L1 and L2 still draw glass: every pane whose part is at the level keeps its triangles there.
+      for (const pn of b.panes) if (L.parts.some((p) => p.name === pn.part) && !seenPanes.has(pn.id)) out.push(`L${L.level}: pane ${pn.id} has no triangles`)
+    }
+    if (L !== top && L.level <= 3) {
       // What the top level can drop, every level that still has a body must drop too.
       // L1 keeps half; the far levels (4,000 and 1,200 triangles a body) a quarter: car2nb's small trunk keeps 44 % at L2.
       const keep = L.level >= 2 ? 0.25 : 0.5
@@ -506,11 +510,13 @@ const faceSet = (index) => {
   assert.ok(bindingFaults(panesSwapped, want).some((f) => /pane [23] \((left|right)\) is not where/.test(f)), 'left and right panes swapped in every range fail')
   const flatL1 = edit((c) => { for (const r of c.levels[1].parts[0].ranges) { r[0] = BODY; r[1] = -1 } })
   assert.ok(bindingFaults(flatL1, want).some((f) => /^L1: panel \d has 0 %/.test(f)), 'a level with its panels dropped fails')
+  const lostL1 = edit((c) => { for (const r of c.levels[1].parts[0].ranges) if (r[1] === 2) { r[0] = BODY; r[1] = -1 } })
+  assert.ok(bindingFaults(lostL1, want).some((f) => /^L1: pane 2 has no triangles/.test(f)), 'a pane lost at L1 only fails')
   const lost = edit((c) => { for (const r of c.levels[0].parts[0].ranges) if (r[1] === 2) { r[0] = BODY; r[1] = -1 } })
   assert.ok(bindingFaults(lost, want).some((f) => /pane 2 has no triangles/.test(f)), 'a pane with no triangles fails')
   const thin = decodeHuskPack(packHusk(read.map((p) => ({ ...p, maskPng: null })), manifest))
   assert.ok(bindingFaults(thin, want).some((f) => /0 panes|no mask map/.test(f)), 'a body with no mask map has no panes and fails')
-  ok('a pack with no bindings, a gap, swapped doors, swapped panes, a level with no panels, a lost pane and an unmasked body all fail')
+  ok('a pack with no bindings, a gap, swapped doors, swapped panes, a level with no panels, a pane lost at the top or at L1 and an unmasked body all fail')
 
   // A cut-pane car: each pane_* node is one pane of its own zone; its panels bind as the uncut body's do.
   const tint = [0.02, 0.025, 0.03, 0.75], at = (name, shape) => grid(name, 20, 20, shape, { uvs: null, tint })
@@ -587,7 +593,7 @@ const faceSet = (index) => {
 // ── Real packs (local only) ──
 {
   const dir = join(process.env.VW_WORKBENCH_DIR || join(tmpdir(), 'vw-workbench'), 'husk')
-  const packs = existsSync(dir) ? readdirSync(dir).filter((f) => /^[a-z0-9_-]+\.bin$/i.test(f)) : []
+  const packs = existsSync(dir) ? readdirSync(dir).filter((f) => /^[a-z0-9_-]+(\.phone)?\.bin$/i.test(f)) : []
   if (packs.length === 0) console.log(`  skip real packs (none in ${dir}: node sf/husk-pack.mjs <car.glb> <car.json> ${dir}/<name>.bin)`)
   for (const file of packs.sort()) {
     const pack = decodeHuskPack(readFileSync(join(dir, file)))
