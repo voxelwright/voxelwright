@@ -1504,6 +1504,12 @@ pub extern "C" fn bodies_last_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
 }
 
+/// Number of rigid-body substeps actually taken by the latest advance.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_steps() -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().filter(|b| b.last_dt > 0.0).map_or(0, |b| b.steps))
+}
+
 /// Sets alight what can burn within `radius` cells of a point. Returns how many cells caught.
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_ignite(x: i32, y: i32, z: i32, radius: i32) -> usize {
@@ -2015,6 +2021,34 @@ pub extern "C" fn living_traits(id: u32, sport: f32, heavy: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_traits(id, sport, heavy) as u32)
 }
 
+/// Tells a whole living vehicle its intact mass (kg), middle of mass (in its grid's cells, as its feet are) and the
+/// moment about each of its own axes through that middle (kg·m²), #1149. A mass or moment of 0 or less, or a middle
+/// with any coordinate not finite, is left as its cells give it. They are fitted as a weight over its cells
+/// (`bodies::ballast`), so a cut still shifts its middle by what it took. Returns 1 if it took them.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_mass(id: u32, mass: f32, cx: f32, cy: f32, cz: f32, ix: f32, iy: f32, iz: f32) -> u32 {
+    let given = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
+    let spec = bodies::ballast::MassSpec {
+        mass: given(mass),
+        com: [cx, cy, cz].iter().all(|v| v.is_finite()).then_some([cx, cy, cz]),
+        moments: [ix, iy, iz].iter().any(|&v| given(v).is_some()).then(|| [ix, iy, iz].map(|v| given(v).unwrap_or(f32::NAN))),
+    };
+    // The `BORN` it tells is kept for the next delivery, as `bodies_hang_tick`'s records are.
+    INSTANCE.with_borrow_mut(|i| {
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let before = b.out.len();
+        let took = b.set_mass_spec(id, spec);
+        if b.out.len() > before {
+            i.out_pending = true;
+        }
+        took as u32
+    })
+}
+
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,
 /// whether to roll over once and whether to jump. Returns 1 if there is such a thing.
 #[unsafe(no_mangle)]
@@ -2066,6 +2100,76 @@ pub extern "C" fn living_follow(id: u32, lead: u32, gap: f32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn living_wear(id: u32, wear: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_wear(id, wear) as u32)
+}
+
+thread_local! {
+    static LIVING_DAMAGE_OUT: RefCell<[u32; bodies::LIVING_DAMAGE_WORDS]> =
+        const { RefCell::new([0u32; bodies::LIVING_DAMAGE_WORDS]) };
+}
+
+/// Reads a rolling vehicle's physical damage snapshot (`LIVING_DAMAGE_WORDS` u32 words) into `living_damage_ptr()`.
+/// Returns `LIVING_DAMAGE_WORDS` if found, 0 otherwise (#1151).
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_get(id: u32) -> u32 {
+    let Some(words) = INSTANCE.with_borrow_mut(|i| moving(i).damage_snapshot(id)) else {
+        return 0;
+    };
+    LIVING_DAMAGE_OUT.with_borrow_mut(|out| *out = words);
+    bodies::LIVING_DAMAGE_WORDS as u32
+}
+
+/// Pointer to the `LIVING_DAMAGE_WORDS` u32 words written by the last `living_damage_get`.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_ptr() -> *const u32 {
+    LIVING_DAMAGE_OUT.with_borrow(|out| out.as_ptr())
+}
+
+/// Restores a rolling vehicle's physical damage snapshot from `count` u32 words written into `edits_room` (#1151).
+/// Returns 1 on success, 0 if invalid or not a rolling vehicle.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_set(id: u32, count: usize) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let words: Vec<u32> = i.edits.iter().take(count).map(|&w| w as u32).collect();
+        reclaim_edits_scratch(&mut i.edits);
+        if words.len() != count {
+            return 0;
+        }
+        let clear = !i.out_pending;
+        let (ok, grew) = {
+            let b = moving(i);
+            if clear {
+                b.out.clear();
+            }
+            let len_before = b.out.len();
+            let ok = b.restore_damage(id, &words);
+            (ok, b.out.len() > len_before)
+        };
+        if grew {
+            i.out_pending = true;
+        }
+        ok as u32
+    })
+}
+
+/// Replays a durable structural cut (`cut_kind` 1=sphere, 2=plane, 3=capsule) on a rolling vehicle using 8 f32
+/// parameters written into `edits_room` in `orig_born` local coarse coordinates, without spawning duplicate debris (#1151).
+/// Returns how many words were emitted into `bodies_words` (`BORN` + `SKIN_CLIP`), or 0 if nothing was cut.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_restore_cut(id: u32, cut_kind: u32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.edits.len() < 8 {
+            reclaim_edits_scratch(&mut i.edits);
+            return 0;
+        }
+        let mut params = [0.0f32; 8];
+        for (slot, &w) in params.iter_mut().zip(i.edits.iter().take(8)) {
+            *slot = f32::from_bits(w as u32);
+        }
+        reclaim_edits_scratch(&mut i.edits);
+        let b = begin_out(i);
+        b.restore_cut(id, cut_kind, params);
+        b.out.len()
+    })
 }
 
 /// A living thing lives no more: it is a loose body, and cells again where it comes to lie. Returns 1 if there was one.
@@ -5658,6 +5762,19 @@ mod tests {
     }
 
     #[test]
+    fn mover_reports_executed_rigid_body_substeps() {
+        world_forget();
+        let _ = living_figure(700, ground_at(700, 4070) + 30, 4070, 4, 14, 3);
+        let _ = bodies_advance(bodies::STEP * 0.5);
+        assert_eq!(bodies_last_steps(), 0);
+        let _ = bodies_advance(bodies::STEP * 1.75);
+        assert_eq!(bodies_last_steps(), 2);
+        let _ = bodies_flush();
+        assert_eq!(bodies_last_steps(), 0);
+        world_forget();
+    }
+
+    #[test]
     fn wasm_hang_tick_preserves_words_across_flush_and_reports_last_dt() {
         world_forget();
         let g = ground_at(700, 4070);
@@ -6504,6 +6621,51 @@ mod tests {
             i.budget = None;
             i.keep_limit = None;
         });
+    }
+
+    /// #1149 review: the `BORN` a car told its weight is re-announced with rides out on the next delivery, and is not
+    /// cleared by the step that follows before the page has read it.
+    #[test]
+    fn a_car_told_its_weight_is_born_again_in_the_next_delivery() {
+        world_forget();
+        let id = INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            let size = [20usize, 8, 10];
+            let mut cells = vec![0; size[0] * size[1] * size[2]];
+            for y in 1..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        if x == 0 || y == 1 || z == 0 || x == size[0] - 1 || y == size[1] - 1 || z == size[2] - 1 {
+                            cells[x + size[0] * (z + size[2] * y)] = kinds::kind(kinds::STEEL, kinds::OWN);
+                        }
+                    }
+                }
+            }
+            let ground = ground_at(60, 1820);
+            let id = b.spawn(cells, size, [60, ground + 2, 1820], false);
+            let mut motor = vec![0.0, 1.0, 50.0, 200.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0];
+            for (x, z, front) in [(4.0, 1.0, false), (4.0, 9.0, false), (16.0, 1.0, true), (16.0, 9.0, true)] {
+                motor.extend([x, 2.0, z, 4.0, front as u32 as f32, !front as u32 as f32]);
+            }
+            assert!(b.motor(id, &motor));
+            id
+        });
+        let _ = bodies_advance(1.0 / 60.0);
+        assert_eq!(living_mass(id, 900.0, 11.0, 3.0, 5.0, 0.0, 0.0, 0.0), 1);
+        let _ = bodies_advance(1.0 / 60.0);
+        INSTANCE.with_borrow(|i| {
+            let out = &i.bodies.as_ref().unwrap().out;
+            let (mut k, mut told) = (0, None);
+            while k + 1 < out.len() {
+                if out[k] == bodies::BORN && out[k + 2] == id {
+                    told = Some(f32::from_bits(out[k + 2 + 5]));
+                }
+                k += 2 + out[k + 1] as usize;
+            }
+            let x = told.expect("the step after living_mass delivers its BORN");
+            assert!((x - 11.0).abs() < 0.05, "told its new middle: {x}");
+        });
+        world_forget();
     }
 
     #[test]

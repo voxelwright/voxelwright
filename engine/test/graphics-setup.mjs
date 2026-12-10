@@ -314,15 +314,30 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(pacing.rate, 60)
   assert.equal(savedUltra.choice.loweredRate, null)
 
-  // Session-only lowerRate(30) locks pacing to 30 without persisting or mutating the kept limit.
+  // Session-only lowerRate(30) locks pacing to 30 while keeping governor in `drive` role at its floor (never jumping scale up to Quality guard ceiling, #941).
   savedUltra.choice.lower('min')
   savedUltra.choice.lowerRate(30)
   assert.equal(pacing.rate, 30)
+  assert.equal(pacing.governor.role, 'drive', 'fallback locked 30 keeps governor in drive role')
+  assert.equal(pacing.governor.scale, pacing.governor.floor, 'fallback locked 30 starts cleanly at the floor')
   assert.equal(savedUltra.choice.loweredRate, 30)
   assert.equal(savedUltra.picture.kept, 0)
   assert.deepEqual(savedUltra.choice.kept(), { v: 4, setup: 'ultra', autoDetect: false })
 
-  // Leaving via choose('med') restores pacing.rate to 60; leaving via custom() also restores 60.
+  // Leaving fallback 30 via setLimit(30) or pacing.setMode('quality') restores normal Quality guard mode.
+  savedUltra.choice.setLimit({ fps: 30 }, false)
+  assert.equal(savedUltra.choice.loweredRate, null)
+  assert.equal(pacing.rate, 30)
+  assert.equal(pacing.governor.role, 'guard', 'explicit 30 fps limit returns governor to Quality guard role')
+  savedUltra.choice.choose('med')
+  assert.equal(pacing.governor.role, 'guard')
+  savedUltra.choice.setLimit({ fps: 60, from: 'performance' }, false)
+  assert.equal(pacing.rate, 60)
+  assert.equal(pacing.governor.role, 'drive')
+  savedUltra.choice.lowerRate(30)
+  assert.equal(pacing.governor.role, 'drive')
+  pacing.setMode('quality')
+  assert.equal(pacing.governor.role, 'guard', 'setMode(quality) clears keepDrivingRole and restores guard')
   savedUltra.choice.choose('med')
   assert.equal(savedUltra.choice.loweredRate, null)
   assert.equal(pacing.rate, 60)
@@ -336,8 +351,10 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(savedUltra.choice.loweredRate, null)
   assert.equal(pacing.rate, 60)
 
-  // Min tier emergency scale floor & far detail cutoff: respects each hardware budget (igpu/desktop 0.35, phone/tablet 0.5, xr 0.6).
+  // Min tier emergency scale floor & far detail cutoff: min/fastShade reaches 0.35 on igpu/desktop/phone/tablet (never XR), while non-min phone stays 0.5 (#941).
   assert.equal(QUALITY_SPECS.min.farDetail, 2.0)
+  assert.equal(QUALITY_SPECS.min.marchDetail, 2.25)
+  assert.equal(QUALITY_SPECS.min.maxCanvasPixels, 480_000)
   assert.equal(QUALITY_SPECS.med.farDetail, 0.75)
   assert.equal(BUDGETS.igpu.driveMinRenderScale, 0.35)
   setBudgetTier('igpu')
@@ -345,10 +362,13 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
   assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
   setBudgetTier('phone')
-  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, 0.5)
-  assert.equal(scaleRangeFor('tsr', 'min', true, true).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, true).min, 0.35)
+  assert.equal(scaleRangeFor('off', 'min', true, true).driveMin, 0.35)
+  assert.equal(scaleRangeFor('tsr', 'med', false, true).driveMin, 0.5)
+  assert.equal(scaleRangeFor('tsr', 'ultra', false, true).driveMin, 0.5)
   setBudgetTier('tablet')
-  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.5)
+  assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.35)
+  assert.equal(scaleRangeFor('off', 'med', false, false).driveMin, 0.5)
   setBudgetTier('xr')
   assert.equal(scaleRangeFor('off', 'min', true, false).min, 0.6)
   assert.equal(scaleRangeFor('off', 'min', true, false).driveMin, 0.6)

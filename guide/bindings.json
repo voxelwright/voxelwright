@@ -528,6 +528,9 @@
   "engine/sound/packs/README.md": {
     "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
     "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
+    "engine/sound/packs/build-world.mjs": "file",
+    "engine/sound/packs/game-bank.mjs": "file",
+    "engine/sound/bank-write.mjs": "file",
     "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
   },
   "engine/studio/README.md": {
@@ -624,6 +627,8 @@
     "deploy/ship.mjs": "lines:const known =|steps.push|fetch\\('https",
     "deploy/data.mjs": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
     "deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
+    "engine/sf/build.mjs": "lines:pointer\\.manifest",
+    "engine/page/stored.ts": "lines:GIVE_UP|let decoder|decoder = 'none'|\\.br`",
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
     ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.mjs",
     "deploy/zahynailo-realm-rule-a.json": [
@@ -641,12 +646,14 @@
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
+    "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =",
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
     "engine/core/.cargo/config.toml": "file",
-    "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)"
+    "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)",
+    "engine/core/src/bodies/ballast.rs": "lines:^(pub )?const |fn (fit|weigh|weight_at)\\(|mass_scale = |turn_scale\\[a\\] = |b\\.grad = |heaviest > HEAVIEST|inertia\\[a\\]\\[c\\] \\*="
   },
   "guide/engine-looks.md": {
     "engine/page/looks.ts": "lines:^export (const (LOOK_THEME_IDS|LOOK_THEMES|MOTION_TILE_K)|function (getLookTheme|isLookThemeId|loadSavedLookTheme|saveLookTheme|prefersReducedMotion|isMotionBlurActive|isDofActive|isLookCompositeActive|packLookUniforms)|interface (LookThemeSpec|LookBuffers|DofSettings|GlowLookInput))",
@@ -685,7 +692,7 @@
     "engine/page/volumetric-clouds.ts": "lines:^fn (cs_cloud_occupancy|cloudOccupiedInterval)",
     "engine/probe/gpu.ts": "lines:^export function (attachGpuLedger|estimateTextureBytes)|^export interface GpuLedger",
     "engine/page/recorder.ts": "lines:^export const CRASH_",
-    "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^export function shouldDefaultTo30Fps|^const gpuLonger|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
+    "engine/page/auto-detect.ts": "lines:^(warmupMs|floorDwellMs|catastrophicDwellMs|shedTrigger|cpuBoundShare|cooldownMs|maxDownshifts): |^export const MIN_QUALITY_MAX_CANVAS_PIXELS|^export function shouldDefaultTo30Fps|^const gpuLonger|^const (rescueBudget|catastrophic|catastrophicNeed)|s\\.totalGpuMs > rescueBudget|winMeanMs > rescueBudget|^if \\(\\(atFloor && gpuExhausted\\) \\|\\| s\\.given\\)|^if \\(!s\\.whole\\)|^if \\(s\\.tier !== lastTier\\)",
     "engine/page/graphics-setup.ts": "lines:^lower\\(tier\\)|^lowerRate\\(fps\\)|^const from = autoDetected|^setup: chosen \\?\\? setup",
     "engine/page/main/graphics-settings.ts": "lines:if \\(lowering\\) \\{|choice\\.lower\\(tier\\)|^pacing\\.governor\\.setRange\\(scaleRangeFor\\(upscaleMode, tier"
   },
@@ -890,7 +897,7 @@
     "engine/door.mjs": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
     "engine/page/wire.ts": "lines:^export const|setTimeout\\(end",
     "engine/page/door.ts": "lines:namedCurve|indexedDB\\.open|createDataChannel\\('|^const (OPEN_WAIT|SILENT)",
-    "engine/serve.mjs": "lines:^const (LOG_MOST|SIDE_MOST|STRANGER_RECORD_MOST) ",
+    "engine/serve.mjs": "lines:^const (LOG_MOST|SIDE_MOST|STRANGER_RECORD_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST) ",
     "engine/page/local.ts": "lines:^lobbies\\?:",
     "engine/sf/realm.json": [
       "rules.lobbies"
@@ -963,6 +970,7 @@
     "site/generator/kit.mjs": "lines:^export const PARTS"
   },
   "guide/sound.md": {
+    "engine/page/sound/environment.ts": "file",
     "engine/page/sound/patch.ts": "lines:^export const (HOWS|ROLES|MODES_MOST)|^(bar|plate|bell|skin|string|tube|pipe|hollow|lump|cup): \\[|^for \\(const \\[key, lo, hi\\]|^if \\(!Array\\.isArray\\(m\\) \\|\\||^if \\(!Number\\.isInteger\\(p\\.count\\)|^if \\(!num\\(a\\.from|^how: How;|^pieces\\?: \\{|^air\\?: \\{",
     "engine/page/sound/surface.ts": "types:Part,Surface",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET|BUS)|^const (MV|LEAST)|^registerProcessor|^(glide|place|release)\\(id",

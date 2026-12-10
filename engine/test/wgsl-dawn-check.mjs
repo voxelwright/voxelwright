@@ -32,7 +32,7 @@ try {
       { MARK_RAIN_WGSL, MARKS },
       { ASPHALT_LOOK_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
-      { LIT_WGSL, LIT_NO_WORLD_WGSL },
+      { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
       { HUSK_WORLD_WGSL, GLASS_WGSL },
       { WHEELS_WGSL },
     ] = await Promise.all([
@@ -70,6 +70,7 @@ try {
       // The source view's lit shader without a world, and the street's mesh car with the world's light (#948).
       ORACLE_LIT: LIT_WGSL + LIT_NO_WORLD_WGSL,
       HUSK_LIT: LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL,
+      HUSK_LIT_INSTANCED: LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL,
       // The wheels with the world's sun maps (#948).
       WHEELS: WHEELS_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).

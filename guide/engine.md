@@ -91,7 +91,7 @@ A released city's first frames can show opaque glass while the GPU compiles the 
 
 ## A shared world
 
-`node serve.mjs --world FILE` (in `engine/`) keeps one world in a file and runs `world.mjs` behind the server. Pages open it with `/city?shared=1`. The page then uses `engine/page/link.ts` in place of the mover. The world process applies each ask, then sends the result down `GET /world/stream` as binary frames. Each frame has a 12-byte header (kind, number, length). The kinds are the constants in `engine/page/frames.ts`. A page applies only what the stream says, in the stream's order.
+`node serve.mjs --world FILE` (in `engine/`) keeps one world in a file and runs `world.mjs` behind the server. Pages open it with `/city?shared=1`. The page then uses `engine/page/link.ts` in place of the mover. The world process applies each ask, then sends the result down `GET /world/stream` as binary frames. Each frame has a 12-byte header (kind, number, length). The kinds are the constants in `engine/page/frames.ts`. A page applies only what the stream says, in the stream's order. Living vehicles also persist compact durable damage snapshots (`controls.damage`: revisioned pose-independent `impacts`, `partMask`, `wheel_health`, `charred`, `glassCrack`, `planes`, physical hull crush/wear/panel state, and structural `cuts`) and portable HMS1/HSK1 mesh descriptors (`controls.hero`, `controls.husk`) in their echoed world records so slow/late clients, sleep/wake cycles, and full server restarts rebuild identical visual and physical state without falling back to coarse or fine voxel references (`engine/test/vehicle-damage-snapshot.mjs`, `engine/test/shared-sf-slow.mjs`).
 
 ### Anchor zones
 

@@ -157,6 +157,8 @@ export interface SocialOptions {
   onEscalateToMind?: (target: SocialTarget, result: SocialResult) => void
   /** Invoked when the player clicks the `[↵] Talk` nudge to open/focus the Talk input. */
   openTalk?: (target: SocialTarget, result: SocialResult | null) => void
+  /** A confirmed bark that explicitly laughs, at the speaker's feet in cells. */
+  onLaugh?: (at: readonly [number, number, number]) => void
   /** Optional clock override (ms) for deterministic tests. */
   now?: () => number
   /** Polling interval override (ms). Defaults to `SOCIAL_POLL_MS` (2500 ms). */
@@ -1512,6 +1514,7 @@ export function createSocial(opts: SocialOptions): SocialController {
 
       // 2. If offline or targeting a local SF pedestrian, we're done in 0 ms!
       if (!opts.world || !c.remote) {
+        if (/\b(?:ha(?:ha)+|heh)\b/i.test(localRes.bark.text)) opts.onLaugh?.(c.at)
         if (localOutcome.escalateToMind) {
           opts.onEscalateToMind?.(locked, localOutcome)
         }
@@ -1558,6 +1561,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         }
         lastResult = authResult
         showBarkLine(authResult.name, authBark.text, authResult.mood, c.seed, clock())
+        if (/\b(?:ha(?:ha)+|heh)\b/i.test(authBark.text)) opts.onLaugh?.(c.at)
         if (authResult.intercepted) {
           witnessSet.delete(c.id)
           status = {

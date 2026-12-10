@@ -21,9 +21,15 @@ use crate::{Edit, SETTLE, WIDE, city, fill_of};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+pub mod ballast;
 pub mod carve;
 mod hull;
 mod living;
+pub use living::{
+    LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
+    LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH, LIVING_DAMAGE_WEAR,
+    LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
+};
 mod pilot;
 mod sleep;
 #[cfg(test)]
@@ -579,6 +585,8 @@ pub struct Body {
     /// Original uncropped low corner (`born` on spawn) kept across repeated carves/splits so `SKIN_CLIP`
     /// offsets and cut primitives always live in the original vehicle's 10 cm local frame (#584).
     pub orig_born: [i32; 3],
+    /// Uncropped coarse dimensions at birth so panel cutouts stay anchored across structural cuts (#1151).
+    pub orig_size: [usize; 3],
     /// Root skinned vehicle id (`0` for non-skinned bodies; parent vehicle id on carved/detached vehicle pieces, #584).
     pub skin_parent: u32,
     /// What makes it a living thing (living.rs), if it is one: it is then never put down as cells for lying still.
@@ -594,6 +602,9 @@ pub struct Body {
     pub(crate) touched: u32,
     /// What holds it up (sleep.rs).
     pub(crate) hold: sleep::Hold,
+    /// A car's weight over its cells, fitted to the mass, middle and moments its maker told it (ballast.rs, #1149):
+    /// its cells are weighed with it whenever they are weighed again, and a piece cut from it keeps it.
+    pub(crate) ballast: Option<Box<ballast::Ballast>>,
 }
 
 impl Body {
@@ -656,7 +667,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;

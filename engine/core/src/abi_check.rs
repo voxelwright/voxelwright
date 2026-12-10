@@ -226,6 +226,28 @@ fn path_json(s: &mut String) {
     );
 }
 
+fn living_damage_json(s: &mut String) {
+    use crate::bodies::{
+        LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
+        LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH, LIVING_DAMAGE_WEAR,
+        LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
+    };
+    let _ = write!(
+        s,
+        "\"LivingDamage\":{{\"size\":{},\"floats\":{},\"offsets\":{{\"wear\":{},\"flags\":{},\"detached_wheels\":{},\"carved_wheels\":{},\"detached_panels\":{},\"wheel_health\":{},\"panel_health\":{},\"hull_crush\":{}}}}},",
+        LIVING_DAMAGE_WORDS * 4,
+        LIVING_DAMAGE_WORDS,
+        LIVING_DAMAGE_WEAR * 4,
+        LIVING_DAMAGE_FLAGS * 4,
+        LIVING_DAMAGE_DETACHED_WHEELS * 4,
+        LIVING_DAMAGE_CARVED_WHEELS * 4,
+        LIVING_DAMAGE_DETACHED_PANELS * 4,
+        LIVING_DAMAGE_WHEEL_HEALTH * 4,
+        LIVING_DAMAGE_PANEL_HEALTH * 4,
+        LIVING_DAMAGE_HULL_CRUSH * 4,
+    );
+}
+
 /// The whole table as JSON text.
 pub fn layout_json() -> String {
     let mut s = String::from("{\"version\":1,\"structs\":{");
@@ -234,6 +256,7 @@ pub fn layout_json() -> String {
     crash_impact_json(&mut s);
     crash_wheel_json(&mut s);
     crash_rig_json(&mut s);
+    living_damage_json(&mut s);
     layout!(s, Deform, status, pos_r, dir_d);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);

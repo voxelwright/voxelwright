@@ -194,6 +194,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     wake,
     piece: (id) => moving.get(id),
     look: (kinds, size, opts) => {
+      if (opts?.meshOnly) {
+        const piece = falling.add({
+          id: 0, cells: 0, low: [0, 0, 0], size: [size[0], size[1], size[2]], com: [0, 0, 0],
+          faces: new Uint32Array(0),
+        })
+        piece.meshDrawn = true
+        return piece
+      }
       const key = size.join()
       let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map())
       let born = by.get(key)
@@ -280,7 +288,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         if (garagesFeat && (['arriving', 'repair'].includes(garagesFeat.phase) || isBeforeGarageDoor(at[0] / M, at[2] / M, 20, 14))) return
         const hero = source?.hero
         const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
-          bodyLength: Math.max(hero.original.size[0], hero.original.size[2]) } : undefined
+          bodyLength: Math.max(hero.skin.heat.restSize[0], hero.skin.heat.restSize[2]) } : undefined
         // A burned-out hulk burns from its engine bay (the bonnet point over it), not from the nose face a crash vents through.
         if (source) smoke.engine((source.charred ?? 0) >= 0.9 ? at : engineVent(source, at), level, dt, engineOut(source), thermal)
         else smoke.engine(at, level, dt)
@@ -335,10 +343,11 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const q = p.rot
       const cell = p.cell > 0 ? p.cell : 1 / Math.max(1, ch.per)
       const hx = (ch.size[0] * cell) * 0.5, hy = (ch.size[1] * cell) * 0.5, hz = (ch.size[2] * cell) * 0.5
-      // World-space OBB center = p.pos + rot * ((boxCenter - born.com) * cell).
-      const lx = (ch.size[0] * 0.5 - p.born.com[0]) * cell
-      const ly = (ch.size[1] * 0.5 - p.born.com[1]) * cell
-      const lz = (ch.size[2] * 0.5 - p.born.com[2]) * cell
+      // World-space OBB center = p.pos + rot * ((boxOff + boxCenter - born.com) * cell).
+      const ox = ch.boxOff?.[0] ?? 0, oy = ch.boxOff?.[1] ?? 0, oz = ch.boxOff?.[2] ?? 0
+      const lx = (ox + ch.size[0] * 0.5 - p.born.com[0]) * cell
+      const ly = (oy + ch.size[1] * 0.5 - p.born.com[1]) * cell
+      const lz = (oz + ch.size[2] * 0.5 - p.born.com[2]) * cell
       const [qx, qy, qz, qw] = q
       const r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qz * qw), r02 = 2 * (qx * qz + qy * qw)
       const r10 = 2 * (qx * qy + qz * qw), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qx * qw)
@@ -379,12 +388,12 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const st = !active && t.state ? t.state : null
       const stBrake = st && ((st.go < -0.1 && st.speed > 8) || (st.go > 0.1 && st.speed < -8)) ? Math.min(1, Math.abs(st.go)) : 0
       const deform = alive.damage(t)
-      const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0]) : undefined
+      const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
       out.push({
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
-        front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? 0,
-        feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length), profile: t.wheelProfile,
+        front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? t.state?.detachedWheels ?? 0,
+        feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length || t.hero || t.coarseMesh), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),
       })

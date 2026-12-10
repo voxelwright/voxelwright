@@ -13,6 +13,7 @@ import * as editsMod from '../page/edits.ts'
 import * as toldMod from '../page/told.ts'
 import { car, living, setFineCarLoader } from '../page/living.ts'
 import { person } from '../page/person.ts'
+import { things } from '../page/things.ts'
 
 const { fits, read } = toldMod
 
@@ -1118,7 +1119,9 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     const controls = { scheme: 'drive', motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: [] }, seats: [[19.5, -2.2, 5.5]], size: [42, 10, 18], eye: [19, 10, 5.5], bare: { seats: [[19.5, -5.2, 5.5]], eye: [19, 7, 5.5] }, fine: [{ size: [2, 2, 2], per: 4, low: [0, 0, 0], kept: 'a'.repeat(64) }] }
     let onliving = null
     const world = { base: '', fetch: async () => { lookFetches++; return { ok: true, arrayBuffer: async () => new Uint16Array(8).fill(12).buffer } }, drive() {}, ride() {}, set onliving(f) { onliving = f } }
-    const joiner = living(needs({ world, made: () => ({ all: new Map([['car-1', { name: 'car', box: [690, 155, 4050, 732, 165, 4068], controls }]]) }) }))
+    const records = things()
+    records.heard({ thing: { id: 'car-1', name: 'car', controls }, box: [690, 155, 4050, 732, 165, 4068], edit: [1, 0] }, false)
+    const joiner = living(needs({ world, made: () => records }))
     pieces.set(21, piece(21, 640))
     joiner.heard({ words: new Uint32Array(0) }, told({ born: [born(21, 900, false), born(21, 640, true)] }))
     onliving({ thing: 'car-1', body: 21 })

@@ -195,17 +195,20 @@
       "label": "v1:sound",
       "targetLevel": "L2",
       "currentLevel": "L1",
-      "summary": "Every player/world action has at least one passable SFX; volume sliders, mute, tab-blur silence, iOS unlock, zero clipping.",
+      "summary": "Player and world actions have passable sampled audio from the game build, alongside volume sliders, mute, tab-blur silence, iOS unlock and zero clipping.",
       "gates": [
         "node engine/test/sound.mjs",
         "node engine/test/sound-combat.mjs",
-        "node engine/test/sounded.mjs"
+        "node engine/test/sounded.mjs",
+        "node engine/test/ai-audio.mjs --local-packs"
       ],
       "watchedPaths": [
-        "engine/page/sound/"
+        "engine/page/sound/",
+        "engine/sound/packs/"
       ],
       "subchecks": [
-        { "id": "sound-coverage", "text": "Action SFX audit: every player & world action has passable audio", "done": false },
+        { "id": "sound-coverage", "text": "Every player and world action has passable sampled audio. Synthesized stand-ins count as gaps.", "done": false },
+        { "id": "sound-shipped-recordings", "text": "The player build plays the Sonniss city day and night beds, passing vehicles, thunder, concrete and steel impacts, and broken glass.", "done": false },
         { "id": "sound-hygiene", "text": "Master/SFX/Music sliders, mute toggle, tab-blur mute & iOS unlock verified", "done": false }
       ],
       "signoffs": []

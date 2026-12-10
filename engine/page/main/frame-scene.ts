@@ -372,6 +372,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     lightsBudget: false,
     restirOff: false,
     giOff: false,
+    fastShade: false,
   }
   const cloudPosKmScratch: [number, number, number] = [0, 0, 0]
   const cloudSunDirScratch: [number, number, number] = [0, 0, 0]
@@ -789,6 +790,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       lightStepsScratch.lightsBudget = shedding('lightsBudget')
       lightStepsScratch.restirOff = shedding('restirOff')
       lightStepsScratch.giOff = shedding('giOff')
+      lightStepsScratch.fastShade = activeFeatures.fastShade
       const lit = lightBudgetFor(lightStepsScratch); setLightBudget(lit)
       const giActive = Boolean(!podiumActive && giPass && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) state.volCloudsNeedsReset = true
@@ -1103,7 +1105,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
       if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
-      if (grass && ph && !podiumActive && !indoors && !off.has('grass')) {
+      // Skipped on `min` (`fastShade`) to save 400K blade vertices + a full target load/store pass on integrated GPUs (#941).
+      if (grass && ph && !activeFeatures.fastShade && !podiumActive && !indoors && !off.has('grass')) {
         grassUpdateScratch.dt = dt * worldRate
         grassUpdateScratch.pushPos = ph.me.feet?.at ?? null
         grassUpdateScratch.forceRefresh = state.grassNeedsRefresh

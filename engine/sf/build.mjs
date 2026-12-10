@@ -51,6 +51,7 @@ import { bundlePage } from './bundle.mjs'
 import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
+import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -191,11 +192,7 @@ if (esbuild) {
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
 if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads /page/main.ts: change the build')
 
-// Copy pre-generated Google AI audio pack (page/sound/ai/) when present so static builds serve it at /page/sound/ai/.
-const aiSoundDir = join(root, 'page/sound/ai')
-if (existsSync(join(aiSoundDir, 'manifest.json'))) {
-  cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
-}
+copyGameAudioBank(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'))
 // Copy shipped animated characters (`sf/characters/`) when present so static builds serve them at `/characters/`.
 const shippedCharsDir = join(root, 'sf/characters')
 if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.endsWith('.chr') || f === 'manifest.json')) {
@@ -447,7 +444,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
-  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin fetchpriority="low">`,
+  `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,
 ].join('')
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')

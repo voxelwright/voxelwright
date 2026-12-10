@@ -18,6 +18,7 @@ import { RADIO_PATCHES } from '../page/sound/radio.ts'
 import { DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND } from '../page/garages.ts'
 import { AUDIO_PREFS_KEY, DEFAULT_AUDIO_PREFS, clampAudioGain, loadAudioPrefs, sanitizeAudioPrefs, saveAudioPrefs } from '../page/sound/audio-prefs.ts'
 import { createAiAudio } from '../page/sound/ai.ts'
+import { person } from '../page/person.ts'
 import { PREFS } from '../page/save.ts'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -158,6 +159,7 @@ globalThis.window = {
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   dispatchEvent: () => true,
 }
+globalThis.matchMedia = globalThis.window.matchMedia
 globalThis.addEventListener = winEmitter.addEventListener
 globalThis.removeEventListener = winEmitter.removeEventListener
 globalThis.document = {
@@ -268,9 +270,7 @@ const ears = hearing(v, {
   hour: () => 14,
   making: () => false,
   kind: () => 7,
-  onFoot: () => footStub,
 }, { music: false })
-let footStub = { grounded: true, walking: true, crouch: false }
 
 // When FM radio is off, changing Music slider must not overwrite active instrument ducking on SET.music
 v.set(SET.music, 0.2)
@@ -316,6 +316,12 @@ console.log('4. Footsteps (elevated/flying/landing), water plunge, sirens & paus
 // Elevated bridge footsteps (eye at y=600 above ground=0)
 postedWorklet.length = 0
 let underWater = false
+let worldSamples = 0
+const playBefore = v.play
+v.play = (patch, how) => {
+  if (how?.sampleOnly) worldSamples++
+  return playBefore(patch, how)
+}
 const sceneWorld = hearing(v, {
   ground: () => 0,
   paving: () => 8,
@@ -326,81 +332,112 @@ const sceneWorld = hearing(v, {
   hour: () => 14,
   making: () => false,
   kind: () => 7,
-  onFoot: () => footStub,
+  afoot: () => walker.on,
 }, { music: false })
 const noteCount = () => postedWorklet.reduce((n, m) => n + (m.notes ? m.notes.length / 12 : 0), 0)
 
-// Orbiting camera with stationary feet must stay silent
-footStub = { grounded: true, at: [0, 600, 0], walking: false }
+const walker = person({
+  send() {}, wake() {}, own: false, kind: () => 0,
+  input: { push: () => () => {}, turn: () => [0, 0], stick: [0, 0], held: () => false },
+  pose: { x: 0, y: 60, z: 0, yaw: 0, pitch: 0 }, folk: { from: [] }, seed: 1,
+  onFoot: (event) => {
+    if (event.kind === 'land') impactSpeed = event.speed
+    sceneWorld.environment.feet(event)
+  },
+})
+let impactSpeed = 0
+function bodyFrame(x, y, feet, dt = 0.008, draw = true, steps = Math.round(dt * 120)) {
+  walker.heard({ figure: 1, bodies: 1, steppedSeconds: dt, steps }, {
+    figures: [{ id: 1, com: [2, 7, 1.5] }],
+    moves: [{ id: 1, pos: [x, y, 0] }],
+    live: [{ id: 1, frame: [0, 0, 0, 1], feet, aloft: false }],
+  })
+  if (draw) walker.frame(dt)
+}
+
+// Orbiting camera with stationary feet must stay silent.
+walker.walk(true)
+bodyFrame(0, 600, 2)
 sceneWorld.frame([0, 600, 0], 0, 0.05)
 postedWorklet.length = 0
 sceneWorld.frame([25, 600, 0], 1.2, 0.2)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'turning camera while body is stationary produces zero footsteps')
+check(worldSamples === 0, 'turning camera while body is stationary produces zero footsteps')
 
-footStub = { grounded: true, at: [10, 600, 0], walking: true }
 postedWorklet.length = 0
-sceneWorld.frame([10, 600, 0], 0, 0.2) // +1.0 m at y=60 m above terrain -> must play step!
+bodyFrame(10, 600, 2, 0.2)
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'elevated walkway/bridge footsteps sound when grounded on foot (y=60m)')
+check(worldSamples >= 1 && noteCount() === 0, 'an elevated walkway requests footstep samples without a synthesized stand-in')
 
-// 120 Hz render with 60 Hz unchanged solver samples must retain stride accumulation instead of resetting
+// 120 Hz render with a repeated 60 Hz solver sample retains stride accumulation.
 postedWorklet.length = 0
-footStub = { grounded: true, at: [10, 600, 0], walking: true }
-sceneWorld.frame([10, 600, 0], 0, 0.008)
-for (let i = 1; i <= 20; i++) {
-  const x = 10 + i * 0.5 // +0.05 m over 0.016 s (~3.1 m/s walking)
-  footStub = { grounded: true, at: [x, 600, 0], walking: true }
-  sceneWorld.frame([x, 600, 0], 0, 0.008)
-  sceneWorld.frame([x, 600, 0], 0, 0.008) // unchanged 120 Hz sub-frame
+worldSamples = 0
+for (let i = 1; i <= 25; i++) {
+  bodyFrame(10 + i * 0.5, 600, 2)
+  walker.frame(0.008)
 }
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'footstep stride accumulates across unchanged 120 Hz sub-frames when grounded and walking')
+check(worldSamples >= 1, 'footstep stride accumulates across unchanged 120 Hz sub-frames when grounded and walking')
 
-// Pending multi-frame movement interval (7 frames @ 120 Hz -> 0.175 m displacement) must use elapsed sample dt
 postedWorklet.length = 0
-footStub = { grounded: true, at: [20, 600, 0], walking: true }
-sceneWorld.frame([20, 600, 0], 0, 0.008)
-for (let step = 1; step <= 10; step++) {
-  const x = 20 + step * 1.75 // 0.175 m every 7 frames (~3.1 m/s)
-  for (let f = 0; f < 6; f++) sceneWorld.frame([20 + (step - 1) * 1.75, 600, 0], 0, 0.008)
-  footStub = { grounded: true, at: [x, 600, 0], walking: true }
-  sceneWorld.frame([x, 600, 0], 0, 0.008)
+worldSamples = 0
+for (let i = 1; i <= 10; i++) {
+  for (let f = 0; f < 6; f++) walker.frame(0.008)
+  bodyFrame(22.5 + i * 1.75, 600, 2)
 }
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'footstep stride triggers cleanly when movement updates span multiple 120 Hz render frames')
+check(worldSamples >= 1, 'footstep stride triggers when body updates span multiple 120 Hz render frames')
 
-// Flying noclip near ground must stay silent
-footStub = null
+// At 10 Hz a road jump can regain foot contact while its measured descent is only 15 cells/s.
+// Descent and contact can both arrive between draws.
+postedWorklet.length = 0
+worldSamples = 0
+bodyFrame(40, 604, 0, 0.1)
+bodyFrame(40, 603, 0, 0.1, false)
+bodyFrame(40, 601.5, 0, 0.1, false)
+bodyFrame(40, 600, 2, 0.1)
+bodyFrame(40, 600, 2)
+sceneWorld.voice.flush()
+check(worldSamples === 1, 'a low-rate road jump requests one landing when descent and contact arrive between draws')
+
+// A 90 Hz mover reply can cover two fixed steps. Their actual duration sets impact speed.
+bodyFrame(40, 612, 0, 1 / 90, false, 1)
+for (let i = 1; i <= 12; i++) bodyFrame(40, 612 - i, 0, 1 / 90, false, 2)
+bodyFrame(40, 600, 2, 1 / 90, true, 1)
+check(impactSpeed === 60, 'landing speed uses the executed substeps instead of inflating a 60 cells/s descent to 90')
+
+postedWorklet.length = 0
+worldSamples = 0
+bodyFrame(40, 600.3, 0)
+bodyFrame(40, 600, 2)
+sceneWorld.voice.flush()
+check(worldSamples === 0, 'brief contact loss over a road seam produces no landing')
+
+// Flying noclip near ground must stay silent.
+walker.walk(false)
 postedWorklet.length = 0
 sceneWorld.frame([10, 15, 0], 0, 0.1)
 sceneWorld.frame([22, 15, 0], 0, 0.25)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'flying noclip near ground produces zero walking footsteps')
+check(worldSamples === 0, 'flying noclip near ground produces zero walking footsteps')
 
-// Jump takeoff -> landing thud
-footStub = { grounded: false, at: [22, 45, 0], walking: false }
-sceneWorld.frame([22, 45, 0], 0, 0.1)
-footStub = { grounded: true, at: [22, 15, 0], walking: false }
-postedWorklet.length = 0
-sceneWorld.frame([22, 15, 0], 0, 0.1) // -3.0 m in 0.1 s = -30 m/s -> landing thud
-sceneWorld.voice.flush()
-check(noteCount() >= 1, 'on-foot landing triggers step thud')
-
-// Water plunge splash + hysteresis cooldown against bobbing
+// Water plunge splash + hysteresis cooldown against bobbing.
+walker.walk(true)
 underWater = true
 postedWorklet.length = 0
-sceneWorld.frame([22, 10, 0], 0, 0.1)
+sceneWorld.frame([22, 10, 0], 0, 0.08)
+sceneWorld.frame([22, 10, 0], 0, 0.08)
 sceneWorld.voice.flush()
-check(noteCount() >= 1, 'entering water triggers water splash SFX')
+check(worldSamples === 1, 'entering water requests one splash once the crossing settles')
 underWater = false
 sceneWorld.frame([22, 11, 0], 0, 0.1)
 underWater = true
 postedWorklet.length = 0
 sceneWorld.frame([22, 10, 0], 0, 0.1)
 sceneWorld.voice.flush()
-check(noteCount() === 0, 'bobbing across waterline within 1s cooldown does not spam water splashes')
+check(worldSamples === 1, 'bobbing across the waterline does not spam water splashes')
 underWater = false
+v.play = playBefore
 
 // Siren arbitration: street siren works when police feature is null; player overrides; clearing restores
 postedWorklet.length = 0
@@ -524,6 +561,7 @@ check(/subscribeAudioPrefs/.test(eggsSrc) && /syncEggMediaVolume/.test(eggsSrc),
 
 // Regression guard: initial ActiveBed.lastGain=NaN must not swallow the first non-zero bed gain in ai.ts
 const origFetch = globalThis.fetch
+const sfxFetches = new Set()
 globalThis.fetch = async (url) => {
   const s = String(url)
   if (s.endsWith('manifest.json')) {
@@ -535,10 +573,11 @@ globalThis.fetch = async (url) => {
         radio: {},
         stations: [],
         beds: { rain: { file: 'beds/rain.mp3' } },
-        sfx: {},
+        sfx: { world_step_soft: { files: ['sfx/step_0.mp3', 'sfx/step_1.mp3'] } },
       }),
     }
   }
+  if (s.includes('/sfx/')) sfxFetches.add(new URL(s).pathname)
   return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) }
 }
 try {
@@ -548,6 +587,13 @@ try {
   await ai.ready
   ai.warmup()
   await new Promise((r) => setTimeout(r, 15))
+  const warmStart = ai.hasSample('world_step_soft') && !sfxFetches.has('/ai/sfx/step_1.mp3')
+  const random = Math.random
+  Math.random = () => 0.75
+  try {
+    const played = ai.playSfx('world_step_soft', { gain: 1, pan: 0, lp: 20000, when: 0, bus: BUS.world, size: 1, force: 1 })
+    check(warmStart && played && sfxFetches.has('/ai/sfx/step_1.mp3'), 'a warmed footstep plays immediately while its selected alternate loads')
+  } finally { Math.random = random }
   const gainsBefore = aiCtx.gains.length
   ai.set(SET.rain, 1)
   await new Promise((r) => setTimeout(r, 15))

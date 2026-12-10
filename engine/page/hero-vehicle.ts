@@ -3,7 +3,7 @@ import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
 import { parseHeroLamps, parseHeroLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'
-import { CUT_PLANE } from './skin-clip.ts'
+import { coarsePlaneFromSkinClip, coarsePlaneToHeroPlane, detachedPanelsPartMask, PANEL_PART_MASKS, panelPartMask } from './vehicle-damage.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
 import type { FootProfile, WheelProfile } from './wheel-carve.ts'
@@ -83,6 +83,12 @@ export interface VehicleHero {
   lod1Charts?: readonly HeroChart[]
   /** The LOD0's per-pixel paint/trim, shut-line and gloss-trim mask (`record.heroSurfaceMask`). */
   surfaceMask?: HeroSurfaceMaskDescriptor
+  /** HMS1 rest-grid dimensions (`size`, `per`, `low`) read from record metadata without decoding 2.5 cm fine voxel runs (#1141). */
+  restBox?: { readonly size: [number, number, number]; readonly per: number; readonly low: [number, number, number] }
+  /** Authored fine-rest subdivision per coarse cell (default 4), preserved across shared spawn fallback (#1151). */
+  finePer?: number
+  /** Authored fine-rest origin offset in coarse cells (default `[0, 0, 0]`), preserved across shared spawn fallback (#1151). */
+  fineLow?: readonly [number, number, number]
 }
 
 const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
@@ -234,10 +240,28 @@ export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x
     throw new Error('Invalid hero mechanical ownership')
   }
   const stride = Math.ceil(size[2] / 8)
+  const expected = size[0] * size[1] * stride
   const encoded = Uint8Array.from(atob(bits), c => c.charCodeAt(0))
-  const decoded = new Uint8Array(await new Response(new Blob([encoded]).stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())
-  if (decoded.length !== size[0] * size[1] * stride) throw new Error('Invalid hero mechanical bitset length')
+  const reader = new Blob([encoded]).stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'))
+    .getReader()
+  const decoded = new Uint8Array(expected)
+  let offset = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (offset + value.byteLength > expected) {
+        await reader.cancel().catch(() => {})
+        throw new Error('Invalid hero mechanical bitset length')
+      }
+      decoded.set(value, offset)
+      offset += value.byteLength
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  if (offset !== expected) throw new Error('Invalid hero mechanical bitset length')
   return (x, y, z) => {
     x -= low[0]; y -= low[1]; z -= low[2]
     return x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]
@@ -253,27 +277,7 @@ export interface HeroOwnership {
   readonly mechanical: (x: number, y: number, z: number) => boolean
 }
 
-/** Map breakaway `panelIdx` (0..5 in `skin-clip.ts`) to `HERO_PART_ID` bitmasks. */
-export const PANEL_PART_MASKS = [
-  1 << HERO_PART_ID.FRONT_BUMPER,                                // 0: frontBumper
-  1 << HERO_PART_ID.REAR_BUMPER,                                 // 1: rearBumper
-  1 << HERO_PART_ID.HOOD,                                        // 2: hood
-  1 << HERO_PART_ID.TAILGATE,                                    // 3: trunk / tailgate
-  (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_RL),     // 4: doorL
-  (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RR),     // 5: doorR
-] as const
-
-export function panelPartMask(panelIdx: number): number {
-  return PANEL_PART_MASKS[panelIdx] ?? 0
-}
-
-export function detachedPanelsPartMask(detachedBits: number): number {
-  let mask = 0
-  for (let p = 0; p < PANEL_PART_MASKS.length; p++) {
-    if ((detachedBits & (1 << p)) !== 0) mask |= PANEL_PART_MASKS[p]
-  }
-  return mask >>> 0
-}
+export { detachedPanelsPartMask, PANEL_PART_MASKS, panelPartMask }
 
 /** A sub-mesh skin forked for one piece, beside the piece's exterior skin. */
 export interface WornHeroSub {
@@ -356,32 +360,8 @@ export function selectHeroSkin(hero: Pick<WornHero, 'skin' | 'lod1' | 'hulk' | '
 
 /** Convert an island's coarse slit to an inward plane in the original fine rest grid. */
 export function clipHeroPlane(clip: SkinClip, shift: V3, per: number): HeroPlane | undefined {
-  if (clip.cutKind !== CUT_PLANE) return undefined
-  const [x, y, z, nx, ny, nz] = clip.params
-  const length = Math.hypot(nx, ny, nz)
-  if (!Number.isFinite(x + y + z + length) || length <= 1e-8) return undefined
-  const ux = nx / length, uy = ny / length, uz = nz / length
-  const half = Math.max(0, clip.params[6] ?? 0)
-  let side = 1
-  if (half > 0) {
-    // An oblique cut can leave an island whose bounding box straddles
-    // the slit. Use occupied coarse cell centers to find its side.
-    const [w, , d] = clip.size
-    const [ox, oy, oz] = clip.off
-    const offset = (ox + .5 - x)*ux + (oy + .5 - y)*uy + (oz + .5 - z)*uz
-    let signedSum = 0
-    for (let word = 0; word < clip.mask.length; word++) {
-      let bits = clip.mask[word]
-      while (bits !== 0) {
-        const i = word * 32 + 31 - Math.clz32(bits & -bits)
-        signedSum += offset + (i % w)*ux + Math.floor(i / (w*d))*uy + (Math.floor(i/w) % d)*uz
-        bits &= bits - 1
-      }
-    }
-    if (signedSum < 0) side = -1
-  }
-  return [side*ux, side*uy, side*uz,
-    -per * (side * ((x-shift[0])*ux + (y-shift[1])*uy + (z-shift[2])*uz) + half)]
+  const coarse = coarsePlaneFromSkinClip(clip)
+  return coarse ? coarsePlaneToHeroPlane(coarse, shift, per) : undefined
 }
 
 export interface HeroFaceCoverer {
@@ -492,25 +472,49 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
 }
 
+/** Unpack a coarse 10 cm `SKIN_CLIP` bitmask into a byte occupancy array (`0` or `1`) in O(coarseCells) (#1141). */
+export function unpackCoarseMask(maskBits: Uint32Array, size: V3): Uint8Array<ArrayBuffer> {
+  const n = size[0] * size[1] * size[2]
+  const out = new Uint8Array(n)
+  for (let word = 0; word < maskBits.length; word++) {
+    let bits = maskBits[word]
+    const base = word * 32
+    while (bits !== 0) {
+      const bit = 31 - Math.clz32(bits & -bits)
+      const i = base + bit
+      if (i < n) out[i] = 1
+      bits &= bits - 1
+    }
+  }
+  return out
+}
+
 /**
- * The piece's hero occupancy is now `kinds`. `from` is the array `knownDirty` was measured from: on a first revision
- * cut from the intact kinds (`hero.original.kinds`, uncropped), the box goes with it as `base`, so a renderer that
- * filled those kinds ahead (`HeroRenderer.warmLive`) sends only the box (#958).
+ * The piece's hero occupancy is now `kinds`. Supports both coarse 10 cm occupancy (`scale = 1 / per`,
+ * `originOverride = clip.off - shift`, #1141) and legacy 1:1 occupancy grids.
  */
-export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, knownDirty?: HeroCrop['dirty'], from?: ArrayLike<number>) {
+export function updateHeroOccupancy(
+  piece: Piece,
+  kinds: ArrayLike<number>,
+  size: V3,
+  knownDirty?: HeroCrop['dirty'],
+  from?: ArrayLike<number>,
+  scale?: number,
+  originOverride?: V3,
+) {
   const hero = piece.hero
   if (!hero || (!hero.live && kinds === hero.original.kinds)) return
-  const origin = piece.texOffset ?? [0, 0, 0]
+  const origin: V3 = originOverride ?? piece.texOffset ?? [0, 0, 0]
   const prev = hero.live
-  if (prev?.kinds === kinds && prev.origin === origin) return
+  if (prev?.kinds === kinds && prev.origin.every((n, i) => n === origin[i]) && prev.scale === scale) return
   let dirty: HeroCrop['dirty']
   if (!prev && knownDirty && from === hero.original.kinds && origin.every(n => n === 0)
       && size.every((n, i) => n === hero.original.size[i])) {
-    hero.live = { kinds, size, origin, revision: 1, dirty: knownDirty, base: from }
+    hero.live = { kinds, size, origin, ...(scale !== undefined ? { scale } : {}), revision: 1, dirty: knownDirty, base: from }
     return
   }
   const before = prev?.kinds
-  if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i])) {
+  if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i]) && prev.scale === scale) {
     if (knownDirty) {
       dirty = knownDirty
     } else {
@@ -526,7 +530,7 @@ export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, 
       dirty = { low, size: [high[0] - low[0] + 1, high[1] - low[1] + 1, high[2] - low[2] + 1] }
     }
   }
-  hero.live = { kinds, size, origin, revision: (prev?.revision ?? 0) + 1, dirty }
+  hero.live = { kinds, size, origin, ...(scale !== undefined ? { scale } : {}), revision: (prev?.revision ?? 0) + 1, dirty }
 }
 
 /**

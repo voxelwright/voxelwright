@@ -62,6 +62,7 @@ interface Core {
   bodies_blast(x: number, y: number, z: number, radius: number, after: number, spark: number): number
   bodies_advance(dt: number): number
   bodies_last_dt?(): number
+  bodies_last_steps?(): number
   bodies_flush?(): number
   bodies_words(): number
   bodies_count(): number
@@ -83,6 +84,8 @@ interface Core {
   living_last(): number
   living_motor(id: number, count: number): number
   living_traits?(id: number, sport: number, heavy: number): number
+  /** A whole car's mass (kg), middle of mass (its grid's cells) and moments (kg·m²), #1149: a mass or moment of 0, or a middle not finite, keeps what its cells give. */
+  living_mass?(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
   living_repair(id: number): number
@@ -432,8 +435,7 @@ async function handle(data: Ask): Promise<void> {
     // The call first, then the memory: making bodies may have grown it.
     const at = core.bodies_words()
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
-    const stepDt = isStep ? (typeof steppedSeconds === 'number' && Number.isFinite(steppedSeconds) ? steppedSeconds : (ask.tick !== undefined && ask.tick > 0 ? ask.tick : 0)) : 0
-    const steps = isStep ? (stepDt > 0 ? Math.max(1, Math.round(stepDt * 120)) : 0) : undefined
+    const steps = isStep ? core.bodies_last_steps?.() : undefined
     post({ words: wasmView(Uint32Array, core.memory, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(isStep ? { step: true as const, steppedSeconds, steps } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.

@@ -460,6 +460,20 @@ pub fn carve_sphere_with(
         return CarveReport::empty();
     }
     let local = sphere_to_local(body, world_center, radius);
+    carve_sphere_local(body, local, opts, next_id)
+}
+
+/// Carves a body-local sphere directly in `body`'s grid without a world-space float round-trip (#1151).
+pub fn carve_sphere_local(
+    body: &mut Body,
+    local: LocalSphere,
+    opts: CarveOptions,
+    next_id: &mut u32,
+) -> CarveReport {
+    let radius = local.radius;
+    if body.count == 0 || !finite_v(local.center) || !radius.is_finite() || radius <= 0.0 {
+        return CarveReport::empty();
+    }
     // GLASS has the largest `gives` factor: 44/16 = 2.75.
     let max_r = if opts.respect_gives { radius * (44.0 / 16.0) } else { radius };
     let Some((lo, hi)) = clamp_aabb(
@@ -547,6 +561,25 @@ pub fn carve_capsule_with(
         return CarveReport::empty();
     }
     let cap = capsule_to_local(body, world_a, world_b, radius);
+    carve_capsule_local(body, cap, opts, next_id)
+}
+
+/// Carves a body-local capsule directly in `body`'s grid without a world-space float round-trip (#1151).
+pub fn carve_capsule_local(
+    body: &mut Body,
+    cap: LocalCapsule,
+    opts: CarveOptions,
+    next_id: &mut u32,
+) -> CarveReport {
+    let radius = cap.radius;
+    if body.count == 0
+        || !finite_v(cap.a)
+        || !finite_v(cap.b)
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return CarveReport::empty();
+    }
     let max_r = if opts.respect_gives { radius * (44.0 / 16.0) } else { radius };
     let min_p = [cap.a[0].min(cap.b[0]) - max_r, cap.a[1].min(cap.b[1]) - max_r, cap.a[2].min(cap.b[2]) - max_r];
     let max_p = [cap.a[0].max(cap.b[0]) + max_r, cap.a[1].max(cap.b[1]) + max_r, cap.a[2].max(cap.b[2]) + max_r];
@@ -619,6 +652,32 @@ pub fn carve_plane(
     }
     let Some(plane) = plane_to_local(body, world_point, world_normal, thickness * 0.5) else {
         return CarveReport::empty();
+    };
+    carve_plane_local(body, plane, next_id)
+}
+
+/// Slices `body` along a body-local plane directly in `body`'s grid without a world-space float round-trip (#1151).
+pub fn carve_plane_local(
+    body: &mut Body,
+    plane: LocalPlane,
+    next_id: &mut u32,
+) -> CarveReport {
+    if body.count == 0
+        || !finite_v(plane.point)
+        || !finite_v(plane.normal)
+        || !plane.half_thickness.is_finite()
+        || plane.half_thickness <= 0.0
+    {
+        return CarveReport::empty();
+    }
+    let n2 = dot(plane.normal, plane.normal);
+    if n2 < 1e-12 {
+        return CarveReport::empty();
+    }
+    let plane = LocalPlane {
+        point: plane.point,
+        normal: scale(plane.normal, 1.0 / n2.sqrt()),
+        half_thickness: plane.half_thickness,
     };
 
     let [sx, sy, sz] = body.size;
@@ -737,6 +796,7 @@ fn finalize_carve(
     let old_hull = crushed_hull(body);
     let feet_held = feet_held(body, &removed_cells);
     let old_orig_born = body.orig_born;
+    let old_orig_size = body.orig_size;
     let effective_skin_parent = if body.skin_parent != 0 {
         body.skin_parent
     } else if body.live.as_ref().is_some_and(|l| l.rides()) {
@@ -856,6 +916,7 @@ fn finalize_carve(
         }
 
         let old_cells = std::mem::take(&mut body.cells);
+        let old_ballast = body.ballast.clone();
         let mut split_bodies = Vec::with_capacity(s.comps.len() - 1);
 
         for idx_c in 0..s.comps.len() {
@@ -925,6 +986,7 @@ fn finalize_carve(
                     passing: old_passing,
                     born: new_born,
                     orig_born: if effective_skin_parent != 0 { old_orig_born } else { new_born },
+                    orig_size: if effective_skin_parent != 0 { old_orig_size } else { [sx, sy, sz] },
                     skin_parent: effective_skin_parent,
                     live: None,
                     asleep: false,
@@ -932,6 +994,7 @@ fn finalize_carve(
                     island_id: 0,
                     touched: 0,
                     hold: Default::default(),
+                    ballast: old_ballast.clone(),
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [
@@ -1175,9 +1238,9 @@ fn copy_component_wide(
     }
 }
 
-/// Recomputes `count`, `stuff`, `com`, `inv_mass`, `inv_inertia`, `points`, `turned`, and `radius`
-/// from `body.cells`, `body.size`, and `body.rot`.
-fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
+/// Passes 1 and 2 of `rebuild_physics` for a body weighed by its materials alone: count, materials, mass, middle of
+/// mass and inertia about it.
+fn weigh_plain(body: &mut Body) {
     let [sx, sy, sz] = body.size;
     let stride_y = sx * sz;
     let cells = &body.cells;
@@ -1249,6 +1312,27 @@ fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
     }
     let inertia = [[i_xx, i_xy, i_xz], [i_xy, i_yy, i_yz], [i_xz, i_yz, i_zz]];
     body.inv_inertia = invert(&inertia);
+}
+
+/// Recomputes `count`, `stuff`, `com`, `inv_mass`, `inv_inertia`, `points`, `turned`, and `radius`
+/// from `body.cells`, `body.size`, `body.rot` and a car's `body.ballast`.
+fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
+    let [sx, sy, sz] = body.size;
+    let stride_y = sx * sz;
+
+    if let Some(ballast) = body.ballast.as_deref() {
+        // A car told its weight (ballast.rs): its cells weighed with it.
+        let w = super::ballast::weigh(&body.cells, body.size, body.born, Some(ballast));
+        body.count = w.count;
+        body.stuff = super::made_of(&w.mats);
+        body.com = w.com;
+        body.inv_mass = if w.mass > 0.0 { 1.0 / w.mass } else { 0.0 };
+        body.inv_inertia = invert(&w.inertia);
+    } else {
+        weigh_plain(body);
+    }
+    let com = body.com;
+    let cells = &body.cells;
 
     rebuild_surface_points(body, sharp, flat);
 }

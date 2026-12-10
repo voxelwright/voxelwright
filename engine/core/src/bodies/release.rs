@@ -109,6 +109,97 @@ impl Bodies {
         self.carve_body(body_id, |body, next| carve::carve_plane(body, point, normal, thickness, next))
     }
 
+    /// Replays a durable cut (`SKIN_CUT_SPHERE = 1`, `SKIN_CUT_PLANE = 2`, `SKIN_CUT_CAPSULE = 3`) in the vehicle's
+    /// original uncropped coarse grid frame (`orig_born`), without spawning duplicate debris chunks or dust (#1151).
+    /// Updates the surviving body in place and emits its `BORN` + `SKIN_CLIP` records. Returns removed cell count.
+    pub fn restore_cut(&mut self, body_id: u32, cut_kind: u32, orig_params: [f32; 8]) -> usize {
+        if orig_params.iter().any(|v| !v.is_finite()) {
+            return 0;
+        }
+        let Some(idx) = self.list.iter().position(|b| b.id == body_id) else {
+            return 0;
+        };
+        if self.list[idx].live.as_ref().is_none_or(|l| !l.rides() || l.figure || l.ghost) {
+            return 0;
+        }
+        let (old_born, orig_born, old_com, skin_parent) = {
+            let b = &self.list[idx];
+            let sp = if b.skin_parent != 0 { b.skin_parent } else { b.id };
+            (b.born, b.orig_born, b.com, sp)
+        };
+        let pre_off = [
+            old_born[0].wrapping_sub(orig_born[0]) as f32,
+            old_born[1].wrapping_sub(orig_born[1]) as f32,
+            old_born[2].wrapping_sub(orig_born[2]) as f32,
+        ];
+        // Translate saved `orig_born` local coordinates directly into the current local grid (zero world-space float round-trip).
+        let to_cur_local = |p_orig: [f32; 3]| -> V {
+            [p_orig[0] - pre_off[0], p_orig[1] - pre_off[1], p_orig[2] - pre_off[2]]
+        };
+        let mut next = self.next;
+        let report = match cut_kind {
+            SKIN_CUT_SPHERE => {
+                let r = orig_params[3];
+                if !(r > 0.0) {
+                    return 0;
+                }
+                let local = carve::LocalSphere { center: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]), radius: r };
+                carve::carve_sphere_local(&mut self.list[idx], local, carve::CarveOptions::HARD, &mut next)
+            }
+            SKIN_CUT_PLANE => {
+                let half = orig_params[6];
+                if !(half > 0.0) {
+                    return 0;
+                }
+                let local = carve::LocalPlane {
+                    point: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]),
+                    normal: [orig_params[3], orig_params[4], orig_params[5]],
+                    half_thickness: half,
+                };
+                carve::carve_plane_local(&mut self.list[idx], local, &mut next)
+            }
+            SKIN_CUT_CAPSULE => {
+                let r = orig_params[6];
+                if !(r > 0.0) {
+                    return 0;
+                }
+                let local = carve::LocalCapsule {
+                    a: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]),
+                    b: to_cur_local([orig_params[3], orig_params[4], orig_params[5]]),
+                    radius: r,
+                };
+                carve::carve_capsule_local(&mut self.list[idx], local, carve::CarveOptions::HARD, &mut next)
+            }
+            _ => return 0,
+        };
+        if report.destroyed {
+            let body = self.take_out(idx, false);
+            self.detach_removed_body(body.id);
+            self.broadphase_stale = true;
+            self.record(BROKE, &[body.id]);
+            return report.removed;
+        }
+        if report.removed == 0 {
+            return 0;
+        }
+        self.broadphase_stale = true;
+        self.list[idx].rouse();
+        if let Some(live) = self.list[idx].live.as_mut() {
+            live.carved = true;
+        }
+        self.keep_joints_on(idx, old_born, old_com);
+        let (id, count, size, com, born, faces, skin_words) = {
+            let b = &self.list[idx];
+            let sw = build_skin_clip_words(b, skin_parent, cut_kind, orig_params);
+            (b.id, b.count, b.size, b.com, b.born, carve::rebuild_faces(b), sw)
+        };
+        self.emit_born(id, count, size, com, born, faces);
+        if let Some(words) = skin_words {
+            self.record(SKIN_CLIP, &words);
+        }
+        report.removed
+    }
+
     pub(super) fn carve_body(&mut self, body_id: u32, f: impl FnOnce(&mut Body, &mut u32) -> carve::CarveReport) -> usize {
         let Some(idx) = self.list.iter().position(|b| b.id == body_id) else {
             return 0;

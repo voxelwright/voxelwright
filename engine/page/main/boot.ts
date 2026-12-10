@@ -74,13 +74,15 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
 
-/** The governor's range for an upscaler and quality tier: Performance goes below `min` with TSR (#704), and `min`/`fastShade` on non-phone tiers uses `BUDGET.driveMinRenderScale` even in Quality/guard mode (#941). */
+/** The governor's range for an upscaler and quality tier: Performance goes below `min` with TSR (#704), and `min`/`fastShade` (on desktop, iGPU, and phone, never XR) allows an emergency 0.35 floor (#941). */
 export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean, phone = DEVICE === 'phone') {
   const ultraFloor = tier === 'ultra' && !fastShade && !phone
   const baseMin = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
-  const min = fastShade && !phone ? Math.min(baseMin, BUDGET.driveMinRenderScale) : baseMin
-  const lowFloor = !ultraFloor && (mode === 'tsr' || (fastShade && !phone))
-  const driveMin = lowFloor ? Math.min(min, BUDGET.driveMinRenderScale) : min
+  const canFastFloor = fastShade && BUDGET.minRenderScale <= 0.5
+  const fastFloor = canFastFloor ? Math.min(BUDGET.driveMinRenderScale, 0.35) : BUDGET.driveMinRenderScale
+  const min = canFastFloor ? Math.min(baseMin, fastFloor) : baseMin
+  const lowFloor = !ultraFloor && (mode === 'tsr' || canFastFloor)
+  const driveMin = lowFloor ? Math.min(min, fastFloor) : min
   return {
     min,
     max: BUDGET.maxRenderScale,

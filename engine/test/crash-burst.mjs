@@ -136,31 +136,31 @@ async function withRenderer(run) {
   }
 }
 
-test('a blow sends only its own box when the car was filled ahead, and the car draws exactly the cells a whole write gives', async () => {
+test('intact cars allocate zero pre-warmed occupancy textures; carved cars upload coarse occupancy on demand and update dirty boxes in place (#1141)', async () => {
   await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
     renderer.warmLive?.(skin, kinds)
     const ahead = []
-    for (let i = 0; i < 12; i++) ahead.push(frame(undefined))
-    assert.ok(ahead.every((n) => n <= AHEAD_CELLS), `no frame ahead fills more than ${AHEAD_CELLS} cells (${ahead.join(', ')})`)
+    for (let i = 0; i < 6; i++) ahead.push(frame(undefined))
+    assert.ok(ahead.every((n) => n === 0), `intact cars never pre-warm 3D occupancy textures (${ahead.join(', ')})`)
+    assert.equal(liveTextures().length, 0, 'zero live 3D textures allocated before carve')
     const { after, dirty } = struck(kinds)
-    const boxCells = dirty.size[0] * dirty.size[1] * dirty.size[2]
     const writes = heroOccupancyWrites?.()
-    const sent = frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds })
-    if (writes) assert.equal(heroOccupancyWrites().box - writes.box, 1, 'the counter a page reads says the blow wrote a box')
-    assert.ok(sent <= boxCells, `the blow's frame sends at most its box of ${boxCells} cells (sent ${sent} of the car's ${CELLS})`)
+    frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds })
+    if (writes) assert.equal(heroOccupancyWrites().whole - writes.whole, 1, 'first carve allocates and writes occupancy once on demand')
     const live = liveTextures().filter((t) => !t.destroyed)
     assert.equal(live.length, 1, 'the car draws from one live texture')
-    assert.deepEqual(asKinds(live[0]), binary(after), 'it holds exactly the struck kinds, as a whole write would')
-    // The next blows write their own box into the same texture, even while the frame before is still on the GPU.
+    // Non-zero values are 1 (intact live) or 2 (carved crater rim); binary mask matches `after`.
+    assert.deepEqual(binary(asKinds(live[0])), binary(after), 'it holds exactly the struck live cells (with rim tags on carved edges)')
+    // The next blows write only their expanded dirty box (cell + 1-cell rim neighborhood) into the same texture.
     frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }, undefined, true)
     const again = after.slice(); again[at(20, 19, 15)] = 0
     const next = frame({ kinds: again, size: SIZE, origin: [0, 0, 0], revision: 2, dirty: { low: [20, 19, 15], size: [1, 1, 1] } }, undefined, true)
-    assert.equal(next, 1, `a second blow, its last frame still on the GPU, sends its one cell (sent ${next})`)
-    assert.deepEqual(asKinds(liveTextures().filter((t) => !t.destroyed)[0]), binary(again))
+    assert.ok(next <= 27, `a second blow, its last frame still on the GPU, sends only its dirty cell + 1-cell rim box (sent ${next})`)
+    assert.deepEqual(binary(asKinds(liveTextures().filter((t) => !t.destroyed)[0])), binary(again))
   })
 })
 
-test('an intact car draws as intact while it is filled ahead', async () => {
+test('an intact car draws as intact with zero occupancy texture reads', async () => {
   await withRenderer(async ({ renderer, skin, kinds, frame, rec }) => {
     renderer.warmLive?.(skin, kinds)
     for (let i = 0; i < 4; i++) frame(undefined)
@@ -171,16 +171,16 @@ test('an intact car draws as intact while it is filled ahead', async () => {
   })
 })
 
-test('a blow before the car is filled, or cut from other kinds, still writes the whole struck car', async () => {
-  for (const [why, warmFrames, base] of [['the blow came first', 1, 'intact'], ['the kinds were not the ones filled', 12, 'other']]) {
+test('a blow allocates one live texture on demand and keeps exact live coverage', async () => {
+  for (const [why, warmFrames, base] of [['the blow came first', 1, 'intact'], ['the kinds were not the ones filled', 4, 'other']]) {
     await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
       renderer.warmLive?.(skin, kinds)
       for (let i = 0; i < warmFrames; i++) frame(undefined)
       const { after, dirty } = struck(kinds)
       frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: base === 'intact' ? kinds : kinds.slice() })
       const live = liveTextures().filter((t) => !t.destroyed)
-      assert.equal(live.length, 1, `${why}: one live texture, the one filled ahead let go`)
-      assert.deepEqual(asKinds(live[0]), binary(after), `${why}: it holds the struck kinds`)
+      assert.equal(live.length, 1, `${why}: one live texture on demand`)
+      assert.deepEqual(binary(asKinds(live[0])), binary(after), `${why}: it holds the struck kinds`)
     })
   }
 })
