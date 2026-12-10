@@ -11,7 +11,13 @@
 // - Integrated with core fleet: free Valet Delivery Scooter + delivery-specific upgrades for any vehicle + unified save.ts money
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
-import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
+import {
+  isCoffeeVenueCategory,
+  SF_SPECIALIST_SKINS,
+  sfRoleForInteriorNpc,
+  sfSpecialistForVenueWorker,
+  type SfSpecialistSkin,
+} from './sf-resident-roster.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
 import { WORLD } from './sound/kinds.ts'
 import { BUS } from './sound/sound.ts'
@@ -60,8 +66,8 @@ const STORAGE_KEY = 'vw.doorsmash.v1'
 const MAX_ACTIVE_ORDERS = 4
 const MAX_OFFERS = 4
 const FOOD_CATEGORIES = new Set([
-  'pizza', 'burger', 'coffee', 'bakery', 'restaurant', 'ice_cream', 'bar',
-  'supermarket', 'grocery', 'corner_store', 'market',
+  'pizza', 'burger', 'coffee', 'cafe', 'bakery', 'restaurant', 'deli', 'ice_cream', 'bar',
+  'supermarket', 'grocery', 'corner_store', 'bodega', 'convenience_store', 'market',
 ])
 
 export const hasStoreInterior = (category: string): boolean => FOOD_CATEGORIES.has(category)
@@ -617,6 +623,34 @@ export function doorwayWalkIn(store: Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz
   return { nx, nz, out: d, lateral: 0 }
 }
 
+/** Enriches a walk-in interior NPC person with its contextual specialist skin or resident flag. */
+export function enrichWalkInPerson(
+  wp: Person,
+  seedRoles: ReadonlyMap<number, { sfSpecialist?: SfSpecialistSkin; sfResident?: true }>,
+  nearbyStores: readonly Pick<StorePlaceMeta, 'x' | 'z' | 'category'>[],
+): Person {
+  if (wp.sfSpecialist || wp.sfResident) return wp
+  const bySeed = seedRoles.get(wp.seed)
+  if (bySeed) return { ...wp, ...bySeed }
+  const wear = wp.look?.wear
+  if (wp.look?.carry === 'phone' || wear?.some((w) => w.startsWith('helmet'))) {
+    return { ...wp, sfSpecialist: SF_SPECIALIST_SKINS.courier }
+  }
+  if (wear?.some((w) => w.startsWith('apron'))) {
+    const wxM = wp.at[0] / M, wzM = wp.at[2] / M
+    let best: Pick<StorePlaceMeta, 'x' | 'z' | 'category'> | null = null
+    let bestD2 = 40 * 40
+    for (let i = 0; i < nearbyStores.length; i++) {
+      const st = nearbyStores[i]
+      const dx = st.x - wxM, dz = st.z - wzM
+      const d2 = dx * dx + dz * dz
+      if (d2 < bestD2) { bestD2 = d2; best = st }
+    }
+    return { ...wp, sfSpecialist: sfSpecialistForVenueWorker(best?.category ?? 'restaurant') }
+  }
+  return { ...wp, sfResident: true }
+}
+
 /** Yaw that faces along the outward normal `(nx, nz)` (forward is `(sin yaw, -cos yaw)`). */
 export function yawFacingOut(nx: number, nz: number): number {
   return Math.atan2(nx, -nz)
@@ -777,7 +811,7 @@ function buildMenuSpecs(category: string, rng: () => number, forceOpts?: { pizza
       shoppingList: [],
     }
   }
-  if (category === 'coffee' || category === 'bakery') {
+  if (isCoffeeVenueCategory(category) || category === 'bakery') {
     return {
       items: [
         { name: 'Hot Oat Latte', emoji: '☕', kind: 'drink', baseW: 1, baseH: 1, weight: 1, fragile: false, isLiquid: true, hot: true, cold: false },
@@ -918,6 +952,32 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   const beaconPieces = new Map<string, Piece>()
   const hangoutPieces = new Map<string, Piece[]>()
   const folkBuf: Person[] = []
+  let walkInRoleKey = ''
+  const walkInSeedRoles = new Map<number, { sfSpecialist?: SfSpecialistSkin; sfResident?: true }>()
+  const syncWalkInRoles = () => {
+    if (!opts.walkIn) return
+    const readyPlaces: StorePlaceMeta[] = []
+    const seenIds = new Set<string>()
+    const consider = (pl: StorePlaceMeta | null | undefined) => {
+      if (!pl || seenIds.has(pl.id) || !opts.walkIn!.isWalkInReady(pl.id)) return
+      seenIds.add(pl.id)
+      readyPlaces.push(pl)
+    }
+    consider(opts.walkIn.currentPlace)
+    for (const c of walkInCandidates) consider(c)
+    for (const ord of activeOrders) consider(ord.store)
+    readyPlaces.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    const nextKey = readyPlaces.map((pl) => pl.id).join('|')
+    if (nextKey === walkInRoleKey) return
+    walkInRoleKey = nextKey
+    walkInSeedRoles.clear()
+    for (const pl of readyPlaces) {
+      const bp = opts.interiors.blueprintFor(pl, 2)
+      for (const npc of bp.npcs) {
+        walkInSeedRoles.set(npc.seed, sfRoleForInteriorNpc(npc, bp.category, bp.archetype))
+      }
+    }
+  }
 
   // Local deterministic-friendly RNG
   let rngState = 0x2f6e2b1 ^ (Date.now() & 0xffff)
@@ -2498,7 +2558,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (!opts.engaged()) return folkBuf
     if (opts.interiors.active) return opts.interiors.folk(view, seconds)
     if (opts.walkIn) {
-      for (const wp of opts.walkIn.folk(view, seconds)) folkBuf.push(wp)
+      const walkPeople = opts.walkIn.folk(view, seconds)
+      if (walkPeople.length) {
+        syncWalkInRoles()
+        for (const wp of walkPeople) folkBuf.push(enrichWalkInPerson(wp, walkInSeedRoles, walkInCandidates))
+      }
     }
     const eyeXM = view.eye[0] / M, eyeZM = view.eye[2] / M
 
