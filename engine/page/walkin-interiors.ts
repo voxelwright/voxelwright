@@ -149,6 +149,8 @@ export interface WalkInManager {
   prepareSigns(to: Target, view: View, sun: readonly [number, number, number], day: number, dull: number, temporal?: OverlayTemporal): boolean
   recordSigns(pass: GPURenderPassEncoder): void
   folk(view: View, seconds: number): readonly Person[]
+  /** Rooms made so far. It moves when a store is made again, so a caller knows to re-read what it took from the old one. */
+  readonly builds: number
   /** The room-making work of the last `frame` (#958): cells of a shell walked, shells laid, rooms furnished. */
   work(): { readonly cells: number; readonly laid: number; readonly furnished: number }
   /** Clears carved caches and destroys all hydrated pieces/signs (call on world reset). */
@@ -830,6 +832,7 @@ interface HydratedShop {
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
+  let builds = 0
   const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; editIndex: number }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
@@ -1187,6 +1190,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     syncShopBeacons(shop)
     hydrated.set(place.id, shop)
+    builds++
     syncAllSigns()
     return shop
   }
@@ -1699,6 +1703,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       signsPass.record(pass)
     },
     folk,
+    get builds() { return builds },
     work: () => lastWork,
     reset() {
       for (const shop of hydrated.values()) destroyShop(shop)

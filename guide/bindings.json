@@ -700,6 +700,9 @@
     "engine/page/neighborhood.ts": "file",
     "engine/page/walkin-interiors.ts": "lines:^(export )?const (SHELL_CELLS_PER_FRAME|FURNITURE_BYTES_PER_FRAME|FURNITURE_MODULES_PER_FRAME)|^const frontOut = |^\\[lo, hi, 7, doorH \\+ 1,|^\\[d0, d1, 1, doorH \\+ 1,|^\\[d0 - 1, d1 \\+ 1, 0, 1,|^\\[d1, d1 \\+ 1,",
     "engine/page/neighborhood-props.ts": "lines:^const groceryCrates =|^const x0 = 0\\.06|^halfWidth: \\(g\\.c|^halfDepth: \\(g\\.c|^height: g\\.c\\(top\\)",
+    "engine/page/sf-resident-roster.ts": "file",
+    "engine/page/delivery.ts": "lines:^export function enrichWalkInPerson|sfSpecialist: SF_SPECIALIST_SKINS|walkInSeedRoles\\.set\\(|^const FOOD_CATEGORIES|^('[a-z_]+', ?)+$|^export const hasStoreInterior",
+    "engine/page/interiors.ts": "lines:sfRoleForInteriorNpc\\(|roleSpec\\.sf(Specialist|Resident)",
     "engine/page/main/boot.ts": "lines:query\\.get\\('(pool|levels)'\\)|numbers\\(query, 'grid'",
     "engine/package.json": [
       "scripts.serve",
