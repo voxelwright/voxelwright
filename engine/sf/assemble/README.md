@@ -65,7 +65,7 @@ Paint reflection on the uncut cars (stripe-edge p95, mm, side / front34; limit 1
 
 | File | What it is |
 | --- | --- |
-| `<out>/car.glb` | The game car: nodes `outside` (paint, about 60K triangles, 2048 px colour and normal maps), `cabin` (8K, 1024 px) and one `pane_*` node for each window. |
+| `<out>/car.glb` | The game car: nodes `outside` (paint, about 60K triangles, 2048 px colour and normal maps), `cabin` (8K, 1024 px) and one `pane_*` node for each window. The normal map may be an 8- or 16-bit PNG: `engine/sf/husk-pack.mjs` keeps it as octahedral 12-bit either way (#976, `engine/page/normal-oct.ts`), so a 16-bit map reaches the game at full precision. |
 | `<out>/car.json` | The manifest: length, nodes, panes, wheels (default and range), split, and seconds per stage. |
 | `<out>/car-core.json` | The fine-skin-free 10 cm coarse core record (`Body.cells`, `motor`, `seats`, `eye`, `wheelProfile`, `looks: []`) derived directly from `car.glb` + `car.json` (#1213). |
 | `<out>/gates/coregate.json` | The coarse-core gate report (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`) read from `<out>/car-core.json` and `car.glb` (#1213); the report-only `skin_backing` row (#1148) runs on baked HMS1 cars only, not here. |

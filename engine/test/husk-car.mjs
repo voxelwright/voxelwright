@@ -393,15 +393,23 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createShaderModule: () => ({}),
-      createRenderPipeline: (d) => ({ label: d.label }),
+      createRenderPipeline: (d) => ({ label: d.label, getBindGroupLayout: () => ({}) }),
+      // The normal map's convert and mip passes (#976, page/normal-oct.ts).
+      createRenderPipelineAsync: async (d) => ({ label: d.label, getBindGroupLayout: () => ({}) }),
+      createCommandEncoder: () => ({ beginRenderPass: () => ({ setPipeline() {}, setBindGroup() {}, draw() {}, end() {} }), finish: () => ({}) }),
       createBindGroup: (d) => ({ label: d.label }),
       createBuffer: (d) => ({ label: d.label, size: d.size, destroyed: false, destroy() { this.destroyed = true; destroyed.push(d.label) } }),
-      createTexture: (d) => ({ label: d.label, size: d.size, width: d.size[0], height: d.size[1], destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
+      createTexture: (d) => ({ label: d.label, size: d.size, width: d.size[0], height: d.size[1], format: d.format, mipLevelCount: d.mipLevelCount ?? 1, destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
       pushErrorScope: () => {},
       popErrorScope: async () => null,
       queue: {
         writeBuffer: (buf) => { if (/^husk-(vertex|frame|index)$/.test(buf.label)) uploadCallsThisFrame++ },
-        writeTexture: (dst, data, layout, size) => { texWrites.push({ label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data), layout, size }) },
+        writeTexture: (dst, data, layout, size) => {
+          // A normal map's band of rows into its staging texture is an upload like a colour map's copy.
+          if (/-oct-staging$/.test(dst.texture.label)) uploadCallsThisFrame++
+          texWrites.push({ label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength), layout, size })
+        },
+        submit: () => {},
         copyExternalImageToTexture: () => { uploadCallsThisFrame++ },
         onSubmittedWorkDone: async () => {},
       },

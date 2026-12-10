@@ -806,7 +806,7 @@ export function createHuskGpu(device: GPUDevice) {
           // Level 2 and below take the 512 px mips and go on; levels 0 and 1 wait for the whole chain.
           if (u.lowOnly ? j.low : j.full) continue
           if (j.state === 'idle') void decode(j)
-          else if (j.queue.length) { copyOne(j); copied = true; break }
+          else if (j.queue.length || (j.state === 'copying' && j.normal?.upload)) { copyOne(j); copied = true; break }
         }
         if (copied) { worked = true; break }
         if (failed) break
