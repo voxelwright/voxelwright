@@ -63,6 +63,8 @@ export const ELBOW_SOFT_OUT = 0.9
 const ELBOW_OUT_KEEP = 0.2
 /** On the phone, each hand within this many cells of the body's middle (the phone is held in both). */
 const PHONE_HAND_HALF = 1.4
+/** ... and no less than this far in front of the hips (cells): late in the lent clip a hand sank back into the belly. */
+const PHONE_HAND_FRONT = 1.2
 
 /** Gameplay end-clamp fractions for non-looping Mixamo clips that loop back to their start pose at the very end. */
 const VAULT_END_FRAC = 0.68
@@ -160,6 +162,8 @@ export interface CharacterAnimInstance {
   prevLoop: boolean
   prevMaxTime: number
   prevPinHipsXZ: boolean
+  /** The clip blending out is held in step with the one blending in: a gait change that matched their stride. */
+  prevInStep: boolean
   blendElapsed: number
   blendDuration: number
   // Upper-body layer state (combat weapons, swaps, hit reactions, emotes while walking/running)
@@ -276,6 +280,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     prevLoop: true,
     prevMaxTime: Infinity,
     prevPinHipsXZ: false,
+    prevInStep: false,
     blendElapsed: CLIP_BLEND_SECONDS,
     blendDuration: CLIP_BLEND_SECONDS,
     upperClip: -1,
@@ -1170,7 +1175,8 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
       rotateNodeModelAxis(asset, wm, inst.localR, a, 0, 0, side, -swing)
       rotateNodeModelAxis(asset, wm, inst.localR, c, 0, 0, side, swing)
     }
-    // On the phone both hands hold it: a hand further than PHONE_HAND_HALF from the middle comes in, bending the elbow.
+    // On the phone both hands hold it: a hand further than PHONE_HAND_HALF from the middle comes in, and one not
+    // PHONE_HAND_FRONT ahead of the hips comes forward, bending the elbow.
     if (plan.base.clip === asset.clipAliases.phoneRead) {
       forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
       const mid = wm[chest * 16 + 12]
@@ -1179,8 +1185,9 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
         const [a, b, c] = arm
         const side = Math.sign(wm[a * 16 + 12] - mid) || 1
         const off = (wm[c * 16 + 12] - mid) * side
-        if (off <= PHONE_HAND_HALF) continue
-        solveTwoBone(asset, wm, inst.localR, arm, mid + side * PHONE_HAND_HALF, wm[c * 16 + 13], wm[c * 16 + 14],
+        const front = wm[rig.hips * 16 + 14] - PHONE_HAND_FRONT // forward is -Z
+        if (off <= PHONE_HAND_HALF && wm[c * 16 + 14] <= front) continue
+        solveTwoBone(asset, wm, inst.localR, arm, mid + side * Math.min(off, PHONE_HAND_HALF), wm[c * 16 + 13], Math.min(wm[c * 16 + 14], front),
           wm[b * 16 + 12] - wm[a * 16 + 12], wm[b * 16 + 13] - wm[a * 16 + 13], wm[b * 16 + 14] - wm[a * 16 + 14], 1)
       }
     }
@@ -1244,9 +1251,11 @@ export function stepCharacterAnim(
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
   const armed = Boolean(p.weaponAnim?.tool)
   const speedH = Math.hypot(inst.velX, inst.velZ)
-  const directional = armed && !p.inCar && !p.ragdollPose?.limbs?.length && !p.crouching && (p.walking ?? 0) > 0.12 && speedH > 2 && !override?.clip
+  const steering = armed && !p.inCar && !p.ragdollPose?.limbs?.length && (p.walking ?? 0) > 0.12 && speedH > 2 && !override?.clip
+  // Crouched, the cycle plays in reverse like any other, but the legs are not turned to the way they go.
+  const directional = steering && !p.crouching
   let relMove = 0
-  if (directional) {
+  if (steering) {
     const fx = Math.sin(targetYaw), fz = -Math.cos(targetYaw), rx = Math.cos(targetYaw), rz = Math.sin(targetYaw)
     relMove = Math.atan2(inst.velX * rx + inst.velZ * rz, inst.velX * fx + inst.velZ * fz)
     const a = Math.abs(relMove)
@@ -1280,6 +1289,7 @@ export function stepCharacterAnim(
       inst.prevMaxTime = inst.activeMaxTime
       inst.prevPinHipsXZ = inst.activePinHipsXZ
       inst.prevRate = inst.activeRate
+      inst.prevInStep = stride >= 0
       inst.blendElapsed = 0
       inst.blendDuration = want.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : CLIP_BLEND_SECONDS
     }
@@ -1325,8 +1335,9 @@ export function stepCharacterAnim(
     blendAlpha = Math.min(1, inst.blendElapsed / Math.max(1e-4, inst.blendDuration))
     const prevClipObj = asset.clips[inst.prevClip]
     if (prevClipObj && !override?.paused) {
-      // Two gait cycles blending stay in step; anything else blends out at the rate it was playing.
-      inst.prevTime = isGaitClip(asset, inst.prevClip) && isGaitClip(asset, inst.activeClip)
+      // Two gait cycles blending stay in step; anything else (a clip an override started from its beginning too)
+      // blends out at the rate it was playing.
+      inst.prevTime = inst.prevInStep
         ? timeAtGaitPhase(asset, inst.prevClip, gaitPhase(asset, inst.activeClip, inst.activeTime))
         : wrapTime(inst.prevTime + dt * inst.prevRate, prevClipObj.duration, inst.prevLoop, inst.prevMaxTime)
     }
@@ -1472,6 +1483,9 @@ export function stepCharacterAnim(
     const w = a * a * (3 - 2 * a)
     blendTrsInPlace(nNodes, inst.snapT, inst.snapR, inst.snapS, inst.localT, inst.localR, inst.localS, w, inst.snapMask)
     if (inst.snapMask === null) {
+      // Aiming, the body stands where it aims now: what the snapshot remembers of where it stood is dropped, or the
+      // blend turned it back toward the old facing.
+      if (aiming) { inst.snapModel.set(inst.model); inst.snapAnchor[0] = anchor[0]; inst.snapAnchor[1] = anchor[1]; inst.snapAnchor[2] = anchor[2] }
       SNAP_MODEL_SCRATCH.set(inst.snapModel)
       SNAP_MODEL_SCRATCH[12] += inst.snapAnchor[0] - anchor[0]
       SNAP_MODEL_SCRATCH[13] += inst.snapAnchor[1] - anchor[1]

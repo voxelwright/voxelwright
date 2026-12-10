@@ -220,19 +220,20 @@ export function rotateNodeModelAxis(asset: CharacterAsset, wm: Float32Array, loc
 }
 const AX = new Float64Array(4)
 
-const V3 = new Float64Array(3)
 
 /** Moves `node` by a model-space offset (cells), whatever its parent's turn and scale. */
 export function translateNodeModel(asset: CharacterAsset, wm: Float32Array, localT: Float32Array, node: number, dx: number, dy: number, dz: number): void {
   if (node < 0) return
   const p = asset.nodes[node].parent
   const m = p >= 0 ? wm : asset.rootNorm, o = p >= 0 ? p * 16 : 0
-  const s = Math.hypot(m[o], m[o + 1], m[o + 2]) || 1
-  parentWorldQuat(asset, wm, node, PW)
-  qrot([-PW[0], -PW[1], -PW[2], PW[3]], 0, dx, dy, dz, V3)
-  localT[node * 3] += V3[0] / s
-  localT[node * 3 + 1] += V3[1] / s
-  localT[node * 3 + 2] += V3[2] / s
+  // The offset through the inverse of the parent's 3x3 (columns a, b, c): its scale need not be the same on each axis.
+  const ax = m[o], ay = m[o + 1], az = m[o + 2], bx = m[o + 4], by = m[o + 5], bz = m[o + 6], cx = m[o + 8], cy = m[o + 9], cz = m[o + 10]
+  const ux = by * cz - bz * cy, uy = bz * cx - bx * cz, uz = bx * cy - by * cx
+  const det = ax * ux + ay * uy + az * uz
+  if (!(Math.abs(det) > 1e-12)) return
+  localT[node * 3] += (dx * ux + dy * uy + dz * uz) / det
+  localT[node * 3 + 1] += (dx * (cy * az - cz * ay) + dy * (cz * ax - cx * az) + dz * (cx * ay - cy * ax)) / det
+  localT[node * 3 + 2] += (dx * (ay * bz - az * by) + dy * (az * bx - ax * bz) + dz * (ax * by - ay * bx)) / det
 }
 
 const WA = new Float64Array(4), WB = new Float64Array(4), WC = new Float64Array(4)
@@ -281,7 +282,14 @@ export function solveTwoBone(
     vx -= ux * along; vy -= uy * along; vz -= uz * along
     vl = Math.hypot(vx, vy, vz)
   }
-  if (vl < 1e-6) { vx = 0; vy = 0; vz = 0 } else { vx /= vl; vy /= vl; vz /= vl }
+  if (vl < 1e-6) {
+    // Pole and limb both lie along the reach: any way across it will do, taken from the axis least along it.
+    const least = Math.abs(ux) <= Math.abs(uy) && Math.abs(ux) <= Math.abs(uz) ? 0 : Math.abs(uy) <= Math.abs(uz) ? 1 : 2
+    along = least === 0 ? ux : least === 1 ? uy : uz
+    vx = (least === 0 ? 1 : 0) - ux * along; vy = (least === 1 ? 1 : 0) - uy * along; vz = (least === 2 ? 1 : 0) - uz * along
+    vl = Math.hypot(vx, vy, vz)
+  }
+  vx /= vl; vy /= vl; vz /= vl
   const nbx = ax + l1 * (ux * cosA + vx * sinA), nby = ay + l1 * (uy * cosA + vy * sinA), nbz = az + l1 * (uz * cosA + vz * sinA)
 
   quatFromMat(wm, a * 16, WA, 0)

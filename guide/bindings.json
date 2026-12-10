@@ -672,6 +672,9 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_",
+    "engine/page/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(",
+    "engine/test/character-motion.mjs": "lines:^ok\\(",
     "scripts/race-pilot.mjs": "file",
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/world.ts": "lines:^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(",

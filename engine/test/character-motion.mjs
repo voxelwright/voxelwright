@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.ts'
 import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../page/character-anim.ts'
 import { borrowClips } from '../page/character-borrow.ts'
-import { limbRigFor } from '../page/character-ik.ts'
+import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
 
 const DIR = new URL('../sf/characters/', import.meta.url).pathname
 let passed = 0
@@ -59,6 +59,40 @@ const norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / 
 const drawnYaw = (inst) => Math.atan2(-inst.model[8], inst.model[10])
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
 
+/** The joint palette of the pack at rest: every node's own transform, no clip over it. */
+function bindJoints(asset) {
+  const n = asset.nodes.length
+  const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
+  asset.nodes.forEach((node, i) => { t.set(node.translation, i * 3); r.set(node.rotation, i * 4); s.set(node.scale, i * 3) })
+  forwardKinematics(asset, t, r, s, wm)
+  const J = new Float32Array(asset.jointNodes.length * 16), ibm = asset.inverseBindMatrices
+  asset.jointNodes.forEach((node, j) => {
+    for (let c = 0; c < 4; c++) for (let row = 0; row < 4; row++) {
+      let v = 0
+      for (let k = 0; k < 4; k++) v += wm[node * 16 + k * 4 + row] * ibm[j * 16 + c * 4 + k]
+      J[j * 16 + c * 4 + row] = v
+    }
+  })
+  return J
+}
+
+/**
+ * Drives a standing person as the street does (no override) until their loop has gone right round, in steps under the
+ * animator's cap of 0.1 s a frame (longer ones are cut short, and the end of a long clip was never looked at).
+ */
+function wholeLoop(inst, person, look) {
+  const STEP = 0.05
+  let last = null, gone = 0, duration = Infinity
+  for (let i = 0; i < 2000 && gone < duration; i++) {
+    const pose = stepCharacterAnim(inst, person, [0, 0, 0], i * STEP)
+    duration = inst.asset.clips[pose.activeClipIndex].duration
+    if (last !== null) gone += (pose.activeTime - last + duration) % duration
+    last = pose.activeTime
+    look()
+  }
+  assert.ok(gone >= duration, `${inst.asset.name}: the standing loop was seen round once (${gone.toFixed(1)} of ${duration.toFixed(1)} s)`)
+}
+
 // ── #1078: soles on the ground ──
 check(() => {
   const HALF_CELL = 0.5
@@ -68,10 +102,12 @@ check(() => {
     assert.ok(footJoints.size >= 2, `${asset.name}: has foot joints`)
     const inst = createAnimInstance(asset)
     const idle = asset.clipAliases.idle
-    const times = idle === undefined ? [0] : [0, 0.25, 0.5, 0.75].map((f) => f * asset.clips[idle].duration)
+    // The bind pose (every node at rest, no clip), then the idle at four times round.
+    const times = [null, ...(idle === undefined ? [] : [0, 0.25, 0.5, 0.75].map((f) => f * asset.clips[idle].duration))]
     for (const t of times) {
-      stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], t, { clip: 'idle', time: t })
-      const J = inst.currJoints, V = asset.staticVertices
+      const pose = t === null ? 'bind' : `idle t=${t.toFixed(2)}`
+      if (t !== null) stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], t, { clip: 'idle', time: t })
+      const J = t === null ? bindJoints(asset) : inst.currJoints, V = asset.staticVertices
       let sole = Infinity, lowest = Infinity
       for (let v = 0; v < asset.vertexCount; v++) {
         const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
@@ -86,11 +122,11 @@ check(() => {
         if (wy < lowest) lowest = wy
         if (foot > 0.5 && wy < sole) sole = wy
       }
-      assert.ok(Math.abs(sole) <= HALF_CELL, `${asset.name}: idle t=${t.toFixed(2)} sole at ${sole.toFixed(2)} cells, not within half a cell of the road`)
-      assert.ok(lowest >= -HALF_CELL, `${asset.name}: idle t=${t.toFixed(2)} lowest vertex ${lowest.toFixed(2)} cells sinks below the road`)
+      assert.ok(Math.abs(sole) <= HALF_CELL, `${asset.name}: ${pose} sole at ${sole.toFixed(2)} cells, not within half a cell of the road`)
+      assert.ok(lowest >= -HALF_CELL, `${asset.name}: ${pose} lowest vertex ${lowest.toFixed(2)} cells sinks below the road`)
     }
   }
-  ok(`#1078 every pack's soles sit within half a cell of Y=0 through its idle (${raw.length} packs)`)
+  ok(`#1078 every pack's soles sit within half a cell of Y=0 in the bind pose and through its idle (${raw.length} packs)`)
 })
 
 // ── #1083: gait changes keep the feet in step; boundaries do not flip; facing turns smoothly ──
@@ -232,6 +268,74 @@ check(() => {
   ok(`#1083 a quarter turn is drawn over about 0.2 s (${deg(oneFrame).toFixed(0)} deg left after one frame, same at 60 and 144 fps), at once when aiming`)
 })
 
+check(() => {
+  // Crouched and armed, backing off: the crouched cycle plays in reverse too.
+  const inst = createAnimInstance(player)
+  let z = 0, last = null, back = 0, n = 0
+  for (let i = 0; i < 90; i++) {
+    z += 10 * DT
+    const pose = stepCharacterAnim(inst, { at: [0, 0, z], yaw: 0, seed: 1, walking: 1, pace: 10, crouching: true, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }, [0, 0, 0], i * DT)
+    if (i > 30 && Math.abs(pose.activeTime - last) < 0.3) { n++; if (pose.activeTime < last) back++ }
+    last = pose.activeTime
+  }
+  assert.ok(back / n > 0.9, `crouched and moving backwards, the cycle plays in reverse (${((back / n) * 100).toFixed(0)}% of frames)`)
+  ok('#1083 crouched, backing off plays the crouched cycle in reverse')
+})
+check(() => {
+  // A developer's override puts Run over a walk half way through its stride: the walk blends out from where it was,
+  // not jumped to the phase of a clip that starts at its beginning.
+  const inst = createAnimInstance(player)
+  const walking = { at: [0, 0, 0], yaw: 0, seed: 1, walking: 1, pace: 14 }
+  let z = 0, pose
+  for (let i = 0; i < 50; i++) { z -= 14 * DT; pose = stepCharacterAnim(inst, { ...walking, at: [0, 0, z] }, [0, 0, 0], i * DT) }
+  const run = player.clips[player.clipAliases.run].name, was = pose.activeTime, duration = player.clips[pose.activeClipIndex].duration
+  stepCharacterAnim(inst, { ...walking, at: [0, 0, z] }, [0, 0, 0], 50 * DT, { clip: run })
+  const moved = Math.abs(((inst.prevTime - was + duration * 1.5) % duration) - duration * 0.5)
+  assert.ok(moved < 0.05, `the walk blending out jumped ${moved.toFixed(2)} s when the override came on`)
+  ok('#1083 a clip put on by an override leaves the one blending out where it was')
+})
+check(() => {
+  // A turn, two changes of clip close together (so the blend is from a snapshot), then the sights come up.
+  const inst = createAnimInstance(player)
+  const gun = (ads) => ({ tool: 'ak47', ads, fireAge: Infinity })
+  let t = 0
+  const step = (p) => { stepCharacterAnim(inst, { at: [0, 0, 0], seed: 1, ...p }, [0, 0, 0], t); t += DT }
+  for (let i = 0; i < 30; i++) step({ yaw: 0, weaponAnim: gun(false) })
+  step({ yaw: Math.PI / 2, walking: 1, pace: 14, weaponAnim: gun(false) })
+  step({ yaw: Math.PI / 2, weaponAnim: gun(false) })
+  assert.ok(inst.snapElapsed < inst.snapDuration, 'the second change blends from a snapshot')
+  step({ yaw: Math.PI / 2, weaponAnim: gun(true) })
+  const left = Math.abs(wrap(drawnYaw(inst) - Math.PI / 2))
+  assert.ok(left < 1e-3, `aiming in the middle of a blend, the body faces the aim at once (${deg(left).toFixed(1)} deg left)`)
+  ok('#1083 aiming in the middle of a clip blend turns the drawn body at once')
+})
+check(() => {
+  // A bare three-joint limb, for the two solves the shipped rigs do not reach.
+  const rig = (translations) => {
+    const nodes = translations.map((translation, i) => ({ name: `n${i}`, parent: i - 1, translation, rotation: [0, 0, 0, 1], scale: [1, 1, 1] }))
+    const asset = { nodes, evalOrder: nodes.map((_, i) => i), rootNorm: Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1) }
+    const t = Float32Array.from(translations.flat()), r = Float32Array.from(nodes.flatMap((n) => n.rotation)), s = new Float32Array(nodes.length * 3).fill(1), wm = new Float32Array(nodes.length * 16)
+    return { asset, t, r, s, wm, pose: () => forwardKinematics(asset, t, r, s, wm), at: (i) => [wm[i * 16 + 12], wm[i * 16 + 13], wm[i * 16 + 14]] }
+  }
+  // A limb lying along +X, asked to reach a point on it, with the pole along it too: it still has to bend and get there.
+  const limb = rig([[0, 0, 0], [1, 0, 0], [1, 0, 0]])
+  limb.pose()
+  solveTwoBone(limb.asset, limb.wm, limb.r, [0, 1, 2], 0.5, 0, 0, 1, 0, 0, 1)
+  limb.pose()
+  const miss = Math.hypot(...sub(limb.at(2), [0.5, 0, 0]))
+  assert.ok(miss < 0.01, `a straight limb with its pole along the reach ends ${miss.toFixed(2)} cells from its target`)
+  // A parent twice as tall as it is wide: moving the child down one cell moves it one cell.
+  const hips = rig([[0, 0, 0], [0, 3, 0]])
+  hips.s[1] = 2
+  hips.pose()
+  const before = hips.at(1)
+  translateNodeModel(hips.asset, hips.wm, hips.t, 1, 0, -1, 0)
+  hips.pose()
+  const dropped = before[1] - hips.at(1)[1]
+  assert.ok(Math.abs(dropped - 1) < 1e-5, `under a parent scaled 1 x 2 x 1, a drop of one cell moved ${dropped.toFixed(2)}`)
+  ok('#1176 the limb solver bends when its pole gives no side, and a drop in model space is true under uneven scale')
+})
+
 // ── #1130: elbows in, hands kept, no common beat ──
 check(() => {
   const ELBOW_MAX = 1.5 // cells: 15 cm out from the shoulder, the most a relaxed standing arm shows on these packs
@@ -246,18 +350,14 @@ check(() => {
       const clip = asset.clips[ci]
       const inst = createAnimInstance(asset, crowdVariety(5, asset.name))
       const reading = key === 'phoneRead' ? 0.9 : 0
-      // Drive it as the street does (no override): sample over one loop.
-      let t = 0
-      for (let i = 0; i <= 24; i++) {
-        stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 5, reading }, [0, 0, 0], t)
-        t += clip.duration / 24
+      wholeLoop(inst, { at: [0, 0, 0], yaw: 0, seed: 5, reading }, () => {
         for (const arm of [rig.armL, rig.armR]) {
           const side = Math.sign(local(inst, arm[0])[0] - local(inst, chest)[0]) || 1
           const out = (local(inst, arm[1])[0] - local(inst, arm[0])[0]) * side
           if (out > worst) { worst = out; worstAt = `${asset.name} ${key} (${clip.name})` }
         }
         checked++
-      }
+      })
     }
   }
   assert.ok(worst <= ELBOW_MAX, `an elbow stands ${(worst * 10).toFixed(0)} cm out from its shoulder in ${worstAt} (at most ${ELBOW_MAX * 10} cm)`)
@@ -274,12 +374,8 @@ check(() => {
     const rig = limbRigFor(asset)
     if (!rig.armL || !rig.armR || asset.clipAliases.phoneRead === undefined || LENT_PHONE_BROKEN.has(asset.name)) continue
     const chest = rig.spine[rig.spine.length - 1]
-    const clip = asset.clips[asset.clipAliases.phoneRead]
     const inst = createAnimInstance(asset)
-    let t = 0
-    for (let i = 0; i <= 12; i++) {
-      stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1, reading: 0.9 }, [0, 0, 0], t)
-      t += clip.duration / 12
+    wholeLoop(inst, { at: [0, 0, 0], yaw: 0, seed: 1, reading: 0.9 }, () => {
       const hips = local(inst, rig.hips), top = local(inst, chest)
       const l = local(inst, rig.armL[2]), r = local(inst, rig.armR[2])
       worstFront = Math.max(worstFront, l[2] - hips[2], r[2] - hips[2])
@@ -287,7 +383,7 @@ check(() => {
       worstLow = Math.min(worstLow, l[1] - hips[1], r[1] - hips[1])
       worstHigh = Math.max(worstHigh, l[1] - top[1], r[1] - top[1])
       n++
-    }
+    })
   }
   assert.ok(worstFront < -1, `on the phone, a hand is only ${(-worstFront).toFixed(1)} cells in front of the hips`)
   assert.ok(worstApart < 4, `on the phone, the hands are ${(worstApart * 10).toFixed(0)} cm apart`)
@@ -341,12 +437,17 @@ check(() => {
     const rig = limbRigFor(asset)
     const chest = rig.spine[rig.spine.length - 1]
     for (const way of [[0, 0, 1], [0, 0, -1], [1, 0, 0], [-0.7, 0, 0.7]]) {
-      const inst = createAnimInstance(asset)
-      let t = 0
+      const inst = createAnimInstance(asset), unpushed = createAnimInstance(asset)
+      const toward = norm(way)
+      let t = 0, mostLean = 0, lean = 0
       for (let i = 0; i < 70; i++) {
         const st = i * DT
         stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1, struck: { t: st, way } }, [0, 0, 0], t)
+        stepCharacterAnim(unpushed, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], t)
         t += DT
+        // How much further the chest tips the way of the push than it would have (radians, near enough).
+        lean = dot(sub(axisOf(inst, chest, 1), axisOf(unpushed, chest, 1)), toward)
+        mostLean = Math.max(mostLean, lean)
         const neck = world(inst, rig.neck)
         for (const arm of [rig.armL, rig.armR]) {
           const hand = world(inst, arm[2])
@@ -356,11 +457,13 @@ check(() => {
         const bend = Math.acos(Math.max(-1, Math.min(1, dot(axisOf(inst, rig.head, 1), axisOf(inst, chest, 1)))))
         worstNeck = Math.max(worstNeck, bend)
       }
+      assert.ok(mostLean > 0.05 && mostLean < 0.5, `${name} way ${way}: pushed, the chest tips ${deg(mostLean).toFixed(1)} deg that way (a small lean)`)
+      assert.ok(Math.abs(lean) < 0.02, `${name} way ${way}: a second on, the chest is back (${deg(lean).toFixed(1)} deg off)`)
     }
   }
   assert.ok(worstHand <= 0, `pushed, a hand came ${worstHand.toFixed(2)} cells above the chin line (${where})`)
   assert.ok(worstNeck < (30 * Math.PI) / 180, `pushed, the neck bent ${deg(worstNeck).toFixed(0)} deg from the chest`)
-  ok(`#1131 a push reels the body with the hands below the chin and the head within ${deg(worstNeck).toFixed(0)} deg of the chest`)
+  ok(`#1131 a push leans the chest that way and lets it back, with the hands below the chin and the head within ${deg(worstNeck).toFixed(0)} deg of the chest`)
 })
 
 // ── #1176: running armed up and down a stepped slope ──
@@ -394,10 +497,14 @@ check(() => {
       leanWorst = Math.max(leanWorst, Math.acos(Math.max(-1, Math.min(1, up[1]))))
       for (const v of inst.worldMats) assert.ok(Number.isFinite(v), 'every joint is finite')
       assert.ok([...handR].every(Number.isFinite), 'the weapon hand frame is finite')
+      // The rifle as it is handed to the drawing: its barrel (the frame's -u) a unit vector from the grip to the other hand.
+      const barrel = [-handR[3], -handR[4], -handR[5]], grip = [handR[9], handR[10], handR[11]]
+      assert.ok(Math.abs(Math.hypot(...barrel) - 1) < 1e-6, `the barrel axis is a unit vector (${Math.hypot(...barrel).toFixed(3)})`)
+      aimWorst = Math.min(aimWorst, dot(barrel, norm(sub(world(inst, player.bones.leftHand), grip))))
       const lh = world(inst, player.bones.leftHand), rh = world(inst, player.bones.rightHand)
       handWorst = Math.max(handWorst, Math.hypot(...sub(lh, rh)))
     }
-    return { changes, jumped, sinkWorst, leanWorst, handWorst }
+    return { changes, jumped, sinkWorst, leanWorst, aimWorst, handWorst }
   }
   // The same run on the flat gives each ankle's own lowest height over the ground.
   const flat = runSlope(0, -1)
@@ -408,6 +515,7 @@ check(() => {
     assert.ok(r.sinkWorst >= flat.sinkWorst - 0.6, `${label}: an ankle sinks ${(flat.sinkWorst - r.sinkWorst).toFixed(2)} cells further into the slope than on the flat`)
     assert.ok(r.leanWorst < (25 * Math.PI) / 180, `${label}: the chest leans ${deg(r.leanWorst).toFixed(0)} deg`)
     assert.ok(r.handWorst < 8.5, `${label}: the hands part ${r.handWorst.toFixed(1)} cells (the rifle needs both)`)
+    assert.ok(r.aimWorst > 0.99, `${label}: the barrel runs from the grip to the other hand (dot ${r.aimWorst.toFixed(3)})`)
   }
   ok(`#1176 armed runs up and down a ${GRADE * 100}% stepped slope keep one gait, no jump clip, ankles no deeper in the slope than on the flat, the chest within 25 deg, the rifle in both hands`)
 })
