@@ -2,8 +2,8 @@
 # (panel gaps, character lines, lamp and trim borders), directly from the faired high-resolution source mesh.
 #   python -I seamfair.py <in.glb> <out.glb> [--high <body-faired.glb>] [--packed-normal <outside-normal.png>]
 #                         [--along-mm 10] [--across-mm 3] [--no-colour] [--route uncut|twomesh]
-# Runs by default on the uncut route (set VW_SEAMFAIR=off to copy through; pass --force with the runner, whose freshness
-# does not see env vars). The two-mesh route was not measured and is always copied through.
+# Runs by default on the uncut route (set VW_SEAMFAIR=off to copy through; run.mjs tracks the toggle in seamfair-mode.txt
+# so switching it reruns seamfair and downstream nodes). The two-mesh route was not measured and is always copied through.
 #
 # Why high-mesh anisotropic resampling + extrapolated seam gutters (#951 Round 7-8):
 # 1. Round 7 proved that a sub-texel panel groove (walls ~1.83 mm out) point-sampled onto a 3.65 mm 2048 px map aliases
@@ -45,7 +45,7 @@ Image.MAX_IMAGE_PIXELS = None
 CAR_MM = float(os.environ['CAR_MM'])
 GRAD_MM, DIR_MM, SAME_SIDE = 6.0, 14.0, 0.75
 MIN_DEG_PER_MM, EXPAND_MM, GUTTER_PX = 1.5, 8.5, 2.5
-CAGE, RAY, AGREE = 0.004, 0.015, 0.15   # AGREE=0.15 (81 deg) keeps steep panel-gap walls while rejecting opposite shells
+CAGE_MM, RAY_MM, AGREE = 18.5, 69.0, 0.15   # physical mm limits; AGREE=0.15 (81 deg) keeps steep gap walls while rejecting opposite shells
 TARGET_ENERGY, MAX_GAIN = 0.95, 2.3
 
 def unit(v): return v / np.linalg.norm(v, axis=-1, keepdims=True).clip(1e-12)
@@ -118,6 +118,7 @@ def extrap_bary(uv_tri, pt_uv):
 
 def run_surface_only(inp, outp, along_mm=6.0, colour=True):
     """Single-GLB fallback when --high is not given (used by synthetic self-tests)."""
+    if not (np.isfinite(along_mm) and along_mm > 0): sys.exit(f'seamfair: --along-mm must be finite and > 0 (got {along_mm})')
     t0 = time.time(); J, B = glbw.load(inp); parts = glbx.read(inp)
     body = next((p for p in parts if p.get('nmap') is not None), None)
     if body is None: sys.exit(f'seamfair: {inp} has no part with a normal map')
@@ -138,7 +139,9 @@ def run_surface_only(inp, outp, along_mm=6.0, colour=True):
     C = col[cov].astype(np.float64); lum = C @ np.array([0.2126, 0.7152, 0.0722])
     dist_g, idx_g = ndimage.distance_transform_edt(~cov, return_indices=True)
     lum_2d = np.zeros((H, W), np.float32); lum_2d[cov] = lum; lum_f = lum_2d[idx_g[0], idx_g[1]]
-    valley = np.clip(ndimage.grey_closing(lum_f, size=(7, 7))[cov] - lum, 0, 1)
+    dp_2d = np.zeros((H, W, 3), np.float32); dp_2d[cov] = D; dp_f = dp_2d[idx_g[0], idx_g[1]]
+    d_nm_cov = np.sqrt(sum((ndimage.maximum_filter(dp_f[..., c], 5) - ndimage.minimum_filter(dp_f[..., c], 5)) ** 2 for c in range(3)))[cov]
+    valley = np.where(d_nm_cov >= 0.05, np.clip(ndimage.grey_closing(lum_f, size=(7, 7))[cov] - lum, 0, 1), 0.0)
     tree = cKDTree(P); all_idx = np.arange(len(P))
     S = average_subset(tree, P, tensor_subset(tree, P, np.concatenate([D, valley[:, None] * 0.6], 1), nv, all_idx), nv, all_idx, dir_mm=10.0)
     ev, evec = tangent_eig(S, nv); l1, l2 = ev[..., 2].clip(0), ev[..., 1].clip(0)
@@ -176,9 +179,18 @@ def run_surface_only(inp, outp, along_mm=6.0, colour=True):
     return rep
 
 def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3.0, colour=True):
+    if not (np.isfinite(along_mm) and along_mm > 0): sys.exit(f'seamfair: --along-mm must be finite and > 0 (got {along_mm})')
+    if not (np.isfinite(across_mm) and across_mm > 0): sys.exit(f'seamfair: --across-mm must be finite and > 0 (got {across_mm})')
     if not high_glb: return run_surface_only(inp, outp, along_mm=min(along_mm, 6.0), colour=colour)
     import open3d as o3d, glbio
     O = o3d.core.Tensor; t0 = time.time()
+    # Validate explicit --high upfront so missing or malformed high meshes fail fast even on seamless panels
+    if not os.path.isfile(high_glb): sys.exit(f'seamfair: --high {high_glb} does not exist')
+    hm = glbio.read(high_glb, want_image=True, want_normal=True)
+    hp, hn, hix = hm.get('pos'), hm.get('nrm'), hm.get('idx')
+    if hp is None or hn is None or hix is None or not len(hp) or not len(hix):
+        sys.exit(f'seamfair: --high {high_glb} missing required position, normal, or index data')
+    huv, hcol, hnmp = hm.get('uv'), hm.get('img'), hm.get('nimg')
     J, B = glbw.load(inp); parts = glbx.read(inp)
     body = next((p for p in parts if p.get('nmap') is not None), None)
     if body is None: sys.exit(f'seamfair: {inp} has no part with a normal map')
@@ -210,13 +222,14 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
     if col.shape[:2] != (H, W): col = np.asarray(Image.fromarray((col * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR), np.float32) / 255.0
     C_sm = col[cov].astype(np.float64); lum = C_sm @ np.array([0.2126, 0.7152, 0.0722])
 
-    # Black top-hat dark-valley cue (>0 only on thin dark panel gaps, 0 on flat livery steps) + UV pre-screen
+    # Black top-hat dark-valley cue gated by local normal turn (d_nm >= 0.05) so thin painted pinstripes on flat paint
+    # are never mistaken for recessed panel gaps, while genuine dark grooves keep full valley weight.
     dist_g, idx_g = ndimage.distance_transform_edt(~cov, return_indices=True)
     lum_2d = np.zeros((H, W), np.float32); lum_2d[cov] = lum; lum_filled = lum_2d[idx_g[0], idx_g[1]]
-    valley = np.clip(ndimage.grey_closing(lum_filled, size=(7, 7))[cov] - lum, 0, 1)
 
     dp_2d = np.zeros((H, W, 3), np.float32); dp_2d[cov] = D_pack; dp_f = dp_2d[idx_g[0], idx_g[1]]
     d_nm = np.sqrt(sum((ndimage.maximum_filter(dp_f[..., c], 5) - ndimage.minimum_filter(dp_f[..., c], 5)) ** 2 for c in range(3)))
+    valley = np.where(d_nm[cov] >= 0.05, np.clip(ndimage.grey_closing(lum_filled, size=(7, 7))[cov] - lum, 0, 1), 0.0)
     d_lu = ndimage.maximum_filter(lum_filled, 5) - ndimage.minimum_filter(lum_filled, 5)
     cand_2d = cov & ((d_nm > 0.05) | (d_lu > 0.06) | ndimage.binary_dilation(~cov, iterations=3))
     cand_idx = cov_idx_map[cand_2d]
@@ -316,15 +329,11 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
             spine_P[:, idx_k] = nxt_P; spine_a[:, idx_k] = unit(np.cross(new_n, new_t * sign)); spine_n[:, idx_k] = new_n
             cur_P, cur_t, cur_n = nxt_P, new_t, new_n
 
-    # Load high-res faired source mesh and resample the anisotropic stencil directly in 3D world space
-    hm = glbio.read(high_glb, want_image=True, want_normal=True)
-    hp, hn, hix = hm.get('pos'), hm.get('nrm'), hm.get('idx')
-    if hp is None or hn is None or hix is None:
-        sys.exit(f'seamfair: --high {high_glb} missing required position, normal, or index data')
-    huv, hcol, hnmp = hm.get('uv'), hm.get('img'), hm.get('nimg')
+    # Build Embree raycasting scene from the already-validated high-res faired source mesh
     hnu = unit(hn.astype(np.float64))
     hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(O(hp.astype(np.float32)), O(hix.astype(np.uint32)))
     vt_hi, vs_hi = high_tangents(hp, hix, huv, hnu) if (hnmp is not None and huv is not None) else (None, None)
+    cage_u, ray_u = CAGE_MM / MM, RAY_MM / MM
 
     def cast_batch(org_mm, dir_n):
         org = (org_mm / MM).astype(np.float64)
@@ -344,7 +353,7 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
                 again = hit & ~good; a2 = act[again]; step = th[again] + 1e-6
                 o[a2] = o[a2] + dirs[a2] * step[:, None]; base[a2] += step; act = a2
             return T_, F_, B_
-        tO, fO, bO = cast1(org, dir_n, CAGE); tI, fI, bI = cast1(org, -dir_n, RAY)
+        tO, fO, bO = cast1(org, dir_n, cage_u); tI, fI, bI = cast1(org, -dir_n, ray_u)
         useI = tI <= tO; return np.isfinite(np.minimum(tI, tO)), np.where(useI, fI, fO), np.where(useI[:, None], bI, bO)
 
     L_ac = len(u_vals)
@@ -394,7 +403,7 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
     C_band = (C_p * w_eff_c[..., None]).sum(1) / w_eff_c.sum(1).clip(1e-9)[:, None]
 
     # Never overwrite texels where the central profile missed the high mesh: keep N_sm and C_sm intact
-    hit_ok = valid_p[:, inner].any(1) & (w_eff_n.sum(1) >= 0.25)
+    hit_ok = valid_p[:, K_ac] & (w_eff_n.sum(1) >= 0.25)
     has_hcol = colour and hcol is not None and huv is not None
     ws_cov = (w_seam[sel] * hit_ok[:n_cov])[:, None]
     N_cov_out = N_sm.copy(); N_cov_out[sel] = unit(N_sm[sel] * (1 - ws_cov) + N_new_all[:n_cov] * ws_cov)
@@ -408,10 +417,11 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
         out = img.copy(); out[cov] = vals; out[near_g & ~cov] = out[idx_g[0][near_g & ~cov], idx_g[1][near_g & ~cov]]; return out
 
     nm2 = fill_base(nm_smooth, (tn_cov + 1) / 2)
-    if n_gut:
-        ws_gut = (w_gut * hit_ok[n_cov:])[:, None]; N_gut_out = unit(N_sm[g_src_cov] * (1 - ws_gut) + N_new_all[n_cov:] * ws_gut)
-        tn_gut = np.stack([(N_gut_out * t_gut).sum(1), (N_gut_out * bt_gut).sum(1), (N_gut_out * nv_gut).sum(1)], 1)
-        nm2[gy, gx] = (tn_gut + 1) / 2
+    g_hit = hit_ok[n_cov:] if n_gut else np.zeros(0, bool)
+    if g_hit.any():
+        ws_gut = w_gut[g_hit, None]; N_gut_out = unit(N_sm[g_src_cov[g_hit]] * (1 - ws_gut) + N_new_all[n_cov:][g_hit] * ws_gut)
+        tn_gut = np.stack([(N_gut_out * t_gut[g_hit]).sum(1), (N_gut_out * bt_gut[g_hit]).sum(1), (N_gut_out * nv_gut[g_hit]).sum(1)], 1)
+        nm2[gy[g_hit], gx[g_hit]] = (tn_gut + 1) / 2
 
     replace = {}
     def put(img_i, arr):
@@ -420,15 +430,16 @@ def run(inp, outp, high_glb=None, packed_normal=None, along_mm=10.0, across_mm=3
     put(nm_i, nm2)
     if has_hcol:
         col2 = fill_base(col.astype(np.float64), C_cov_out)
-        if n_gut:
-            wc_gut = (w_col_all[n_cov:] * hit_ok[n_cov:])[:, None]; col2[gy, gx] = C_sm[g_src_cov] * (1 - wc_gut) + C_band[n_cov:] * wc_gut
+        if g_hit.any():
+            wc_gut = w_col_all[n_cov:][g_hit, None]; col2[gy[g_hit], gx[g_hit]] = C_sm[g_src_cov[g_hit]] * (1 - wc_gut) + C_band[n_cov:][g_hit] * wc_gut
         if body['col'].shape[:2] != (H, W):
             col2 = np.asarray(Image.fromarray(np.clip(np.round(col2 * 255), 0, 255).astype(np.uint8)).resize(body['col'].shape[1::-1], Image.BILINEAR), np.float32) / 255.0
         put(col_i, col2)
 
     glbw.save(outp, J, B, replace)
     rep = {'in': inp, 'out': outp, 'mode': 'high', 'high': high_glb, 'along_mm': along_mm, 'across_mm': across_mm, 'colour': colour,
-           'texels': int(cov.sum()), 'texels_faired': int(n_cov), 'gutters_faired': int(n_gut), 'high_hit_rate': round(hit_rate, 4),
+           'texels': int(cov.sum()), 'texels_faired': int(hit_ok[:n_cov].sum()), 'gutters_faired': int(g_hit.sum()),
+           'high_hit_rate': round(hit_rate, 4),
            'mm_per_texel': round(float(np.median(tree.query(P[:20000], k=2)[0][:, 1])), 2), 'seconds': round(time.time() - t0, 1)}
     json.dump(rep, open(side(outp), 'w'), indent=1); print(json.dumps(rep))
     return rep

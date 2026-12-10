@@ -497,7 +497,7 @@ def seam_fair(bad):
     # seamfair.py (#951) on groove_glb: the wobble along the gap (each row's wall tilt minus its own 8-texel running mean along the gap, RMS over
     # the rows beside the centre) must fall to under half, while the gap keeps at least 70% of its turn across (max minus min tilt per column).
     import glbx
-    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}
+    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}; env.pop('VW_SEAMFAIR', None)
     groove_glb(f'{d}/gap.glb')
     r = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/gap.glb', f'{d}/faired.glb'], capture_output=True, text=True, env=env)
     if r.returncode: bad.append(f'seamfair on a synthetic gap exited {r.returncode}: {r.stderr[-400:]}'); return
@@ -598,7 +598,7 @@ def seam_fair_high(bad):
     # (4) a misaligned --high mesh exits non-zero instead of silently erasing seams.
     import io
     os.environ.setdefault('CAR_MM', '1000'); import seamgate, glbx
-    d = tempfile.mkdtemp(prefix='vw-seamhigh-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}
+    d = tempfile.mkdtemp(prefix='vw-seamhigh-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}; env.pop('VW_SEAMFAIR', None)
     q = lambda a: (lambda b: (Image.fromarray(np.clip(np.round(a * 255), 0, 255).astype(np.uint8)).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
     def write_panel(path, pos, uv, idx, col_img, nm_img):
         pos = np.asarray(pos, np.float32); uvs = np.asarray(uv, np.float32); idx = np.asarray(idx, np.uint32).ravel()
@@ -692,11 +692,13 @@ def seam_fair_high(bad):
     if not (gut_delta > 2.0 and err_gut < err_clamp * 0.7):
         bad.append(f'seamfair extrapolated UV gutter failed: gutter-vs-edge diff {gut_delta:.2f} deg, err {err_gut:.2f} vs clamp {err_clamp:.2f} deg')
     else: print(f'  ok   seamfair extrapolated UV seam gutter tracks groove across chart slit (err {err_clamp:.2f} -> {err_gut:.2f} deg, delta {gut_delta:.2f} deg)')
-    # (3) Livery guard with active fairing: panel has a real groove on the left (x < -200 mm) AND a crisp black/white flat livery stripe on the right (x = +150 mm)
+    # (3) Livery guard with active fairing: panel has a real groove on the left (x < -200 mm), a crisp black/white step at
+    # x = +150 mm, AND a 1-texel dark painted pinstripe on flat light paint at x = +300 mm (zero normal turn -> must stay crisp)
     x_f = (lx + 0.5) / Sl_x * W_MM - W_MM / 2; y_f = H_MM / 2 - (ly + 0.5) / Sl_y * H_MM
     u_left = (x_f + 300.0) / 2.5; th_l = np.radians(22.0) * u_left * np.exp(0.5 - 0.5 * u_left * u_left)
     liv_nm = np.stack([0.5 - 0.5 * np.sin(th_l), np.full((Sl_y, Sl_x), 0.5), 0.5 + 0.5 * np.cos(th_l)], -1).astype(np.float32)
     liv_col = np.full((Sl_y, Sl_x, 3), 0.06, np.float32); liv_col[:, x_f[0] >= 150.0] = 0.90
+    pin_col = int(np.argmin(np.abs(x_f[0] - 300.0))); liv_col[:, pin_col] = 0.06   # 1-texel dark pinstripe on flat light paint
     write_panel(f'{d}/liv.glb', h_pos, h_uv, h_idx, liv_col, liv_nm)
     Image.fromarray(np.clip(np.round(liv_nm * 255), 0, 255).astype(np.uint8)).save(f'{d}/liv-nm.png')
     r2 = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/liv.glb', f'{d}/liv-out.glb',
@@ -707,15 +709,15 @@ def seam_fair_high(bad):
     diff = float(np.abs(c_out[:, right] - liv_col[:, right]).max())
     if rep2.get('texels_faired', 0) == 0 or diff > 0.01:
         bad.append(f'seamfair livery guard: texels_faired={rep2.get("texels_faired")}, right-half max colour change {diff:.3f}')
-    else: print(f'  ok   seamfair leaves flat livery untouched while fairing {rep2["texels_faired"]} groove texels (max livery diff {diff:.4f})')
-    # (4) Misaligned --high mesh must exit non-zero instead of silently erasing seams
+    else: print(f'  ok   seamfair leaves flat livery and 1-texel dark pinstripe untouched while fairing {rep2["texels_faired"]} groove texels (max livery diff {diff:.4f})')
+    # (4) Misaligned --high mesh must exit non-zero with hit-rate diagnostic instead of silently erasing seams
     h_shift = [[p[0], p[1], p[2] + 0.10] for p in h_pos]
     write_panel(f'{d}/high-shift.glb', h_shift, h_uv, h_idx, h_col, h_nm)
     r3 = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/low.glb', f'{d}/shift-out.glb',
                          '--high', f'{d}/high-shift.glb', '--packed-normal', f'{d}/packed-nm.png', '--route', 'uncut'], capture_output=True, text=True, env=env)
-    if r3.returncode == 0 or os.path.exists(f'{d}/shift-out.glb'):
-        bad.append(f'seamfair accepted a 100 mm misaligned --high mesh (exit {r3.returncode})')
-    else: print('  ok   seamfair refuses a 100 mm misaligned --high mesh instead of erasing seams')
+    if r3.returncode == 0 or os.path.exists(f'{d}/shift-out.glb') or 'hit rate' not in r3.stderr:
+        bad.append(f'seamfair misaligned --high: exit {r3.returncode}, exists={os.path.exists(f"{d}/shift-out.glb")}, stderr={r3.stderr[-200:]!r}')
+    else: print('  ok   seamfair refuses a 100 mm misaligned --high mesh with hit-rate diagnostic')
 
 def main():
     import subprocess
