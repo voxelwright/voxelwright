@@ -926,7 +926,7 @@ export function living(o: {
   /** Driving audio hooks: continuous engine/motor/tire/road beds, powertrain-aware one-shot events, horn/bell, and car radio. */
   audio?: {
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain; car?: string } | null): void
-    event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force?: number, powertrain?: Powertrain): void
+    event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit' | 'handbrake' | 'stop' | 'window' | 'seatbelt' | 'trunk' | 'wiper', force?: number, powertrain?: Powertrain): void
     horn(on: boolean, powertrain?: Powertrain): void
     siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit', car?: { carId?: number; ambient?: boolean }): void
@@ -979,7 +979,7 @@ export function living(o: {
   const selfSkinClipsScratch = new Map<number, SkinClip>()
   const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
@@ -1015,7 +1015,7 @@ export function living(o: {
     clearTimeout(camToastTimer)
     dhCam.hidden = true
     prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
-    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -1678,7 +1678,14 @@ export function living(o: {
     if (thing === riding) syncRepairBtn()
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
-  const repairByHand = () => { if (riding && !race.keep) repairCar(riding) }
+  const repairByHand = () => {
+    if (!riding || race.keep) return
+    const pt = powertrainOf(riding)
+    if ((riding.controls ?? 'drive') === 'drive' && pt !== 'scooter') {
+      o.audio?.event('trunk', 0.72, pt)
+    }
+    repairCar(riding)
+  }
   /** What the core says of how near the driven car is to breaking (#704): its look's health falls to nothing over a
    * few contacts the chassis shrugs off, and the core's wear is what breaks it. A car the page struck while parked
    * has no such word, and its look's health stands in (deform.ts `engineLevel`). */
@@ -2822,7 +2829,7 @@ export function living(o: {
   const offered = () => !!o.seat && !upright.matches
   upright.addEventListener('change', () => {
     if (seat) seat.hidden = !offered()
-    if (!offered() && inside) { view(false); refreshCard?.() }
+    if (!offered() && inside) { view(false, undefined, true); refreshCard?.() }
   })
   const head = [0, 0]
   /** Where the driver's eye is in a thing's own cells: its `eye`, else its first seat with a sitting person's eye over it, else over its middle. */
@@ -2841,12 +2848,21 @@ export function living(o: {
     if (cue) { cue.remove(); cue = null }
     refreshCard?.()
   })
-  const view = (on: boolean, next?: DriveCamMode) => {
+  let lastWindowAt = -Infinity
+  const view = (on: boolean, next?: DriveCamMode, silent = false) => {
     if (on && !offered()) return
     if (on === inside) return
     inside = on && !!riding
     seat?.setAttribute('aria-pressed', String(inside))
     const isDrive = !!riding && (riding.controls ?? 'drive') === 'drive'
+    if (!silent && isDrive && riding) {
+      const now = performance.now()
+      const pt = powertrainOf(riding)
+      if (pt !== 'scooter' && now - lastWindowAt >= 800) {
+        lastWindowAt = now
+        o.audio?.event('window', 0.62, pt)
+      }
+    }
     if (inside && riding) {
       if (isDrive && cam.mode !== 'seat') { outside = cam.mode; cam.setMode('seat') }
       cabin.reset(); head[0] = 0; head[1] = -0.08; o.lens?.(0, 0, 0)
@@ -3020,7 +3036,7 @@ export function living(o: {
       if ((was.controls ?? 'drive') === 'drive') { was.parked = true; was.strobes = false }
       setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
     }
-    view(false)
+    view(false, undefined, true)
     riding = thing?.alive ? thing : null
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
@@ -3046,7 +3062,12 @@ export function living(o: {
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) {
         leave?.(); leave = null
-        if (!suppress && was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('exit', 0.65, powertrainOf(was)) }
+        if (!suppress && was && (was.controls ?? 'drive') === 'drive') {
+          const pt = powertrainOf(was)
+          o.audio?.radio?.('exit')
+          if (pt === 'combustion') o.audio?.event('stop', 0.78, pt)
+          o.audio?.event('exit', 0.65, pt)
+        }
       } else if (was && (was.controls ?? 'drive') === 'drive' && (riding.controls ?? 'drive') !== 'drive') {
         o.audio?.radio?.('exit')
       }
@@ -3074,6 +3095,7 @@ export function living(o: {
         if (pt !== 'scooter') o.audio?.radio?.('enter', { carId: mounted.id, ambient: !!mounted.ambient })
         o.audio?.event('door', 0.72, pt)
         setTimeout(() => { if (riding === mounted) o.audio?.event('start', 0.85, pt) }, pt === 'scooter' ? 40 : 140)
+        if (pt !== 'scooter') setTimeout(() => { if (riding === mounted) o.audio?.event('seatbelt', 0.68, pt) }, 340)
       }
     }
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
@@ -4221,6 +4243,12 @@ export function living(o: {
           }
         }
         const handbraking = axes.rise > 0.1
+        handbrakeCool = Math.max(0, handbrakeCool - dt)
+        if (handbraking && !wasHandbraking && handbrakeCool <= 0 && !race.hold && pt !== 'scooter') {
+          handbrakeCool = 0.35
+          o.audio?.event('handbrake', 0.68 + Math.min(0.28, horizSpeed / 120), pt)
+        }
+        wasHandbraking = handbraking
         const braking = (axes.go < -0.1 && fwdSpeed > 8) || (axes.go > 0.1 && fwdSpeed < -8)
         const slipAngle = horizSpeed > 18 ? Math.abs(Math.atan2(latSpeed, Math.abs(fwdSpeed) + 8)) : 0
         drifting = grounded && horizSpeed > 26 && (slipAngle > 0.17 || (handbraking && Math.abs(axes.turn) > 0.15 && horizSpeed > 28))
@@ -4442,6 +4470,9 @@ export function living(o: {
           rain: o.fx ? o.fx.rain() : 0, day: o.fx ? o.fx.day() : 1, rpm, drifting,
           reducedMotion: reducedMotion.matches, isDrive, topSpeed: Math.max(120, riding.motor.top),
         })
+        if (g.wiperStarted && isDrive && powertrainOf(riding) !== 'scooter') {
+          o.audio?.event('wiper', 0.45 + 0.35 * Math.min(1, o.fx ? o.fx.rain() : 0.5), powertrainOf(riding))
+        }
         const baseEye = eyeOf(riding), f = FRONTS[riding.motor.front], r = [-f[2], 0, f[0]]
         const sitting = placeOf(riding, [baseEye[0] + f[0] * g.fwd + r[0] * g.lat, baseEye[1] + g.up, baseEye[2] + f[2] * g.fwd + r[2] * g.lat])
         if (sitting) {

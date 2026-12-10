@@ -195,7 +195,7 @@ async function render(row, work, downloads) {
     const locator = source.pack === 'sonniss' ? { crc: source.crc, bytes: source.bytes } : source.entry
     extractZipEntry(join(downloads, source.archive), locator, wav)
     const windows = recipe.hits
-      ? await scanWorldHits(wav, { ...recipe, swell: cue === 'world_pass' })
+      ? await scanWorldHits(wav, { ...recipe, swell: recipe.swell ?? cue.startsWith('world_pass') })
       : [recipe.start ?? 0]
     for (const startSec of windows) {
       const pcm = decodeStereoPcm(wav, { startSec, readDurSec: recipe.duration + (kind === 'beds' ? 1.25 : 0.1) })

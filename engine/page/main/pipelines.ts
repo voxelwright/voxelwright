@@ -1,7 +1,7 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, type Source } from '../bay.ts'
+import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
@@ -39,6 +39,7 @@ import type { Sound } from '../sound/sound.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from '../sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Space } from '../space.ts'
+import type { Street } from '../street.ts'
 import type { TaaPass } from '../taa.ts'
 import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
@@ -128,6 +129,7 @@ export interface PipelinesDeps {
   readonly getFlames: () => Float32Array
   readonly getBodies: () => number
   readonly getPlayHooks: () => PlayHooks | null
+  readonly getStreetLife?: () => Pick<Street, 'people'> | null
   readonly getPillars: () => PillarsLoop | null
   readonly getFirst: () => First | null
   readonly getSyncRadioTriggers: () => ((st: RadioState) => void) | null
@@ -1124,6 +1126,23 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           carId: 0,
           ambient: false,
         }
+        const sfPiers: readonly (readonly [number, number, number])[] = BAY_ON
+          ? [
+              [37.79553, -122.39344], // Ferry Building
+              [37.79753, -122.39572], // Pier 1.5
+              [37.79829, -122.39641], // Pier 3
+              [37.80580, -122.40180], // Pier 27
+              [37.80670, -122.40480], // Pier 33 / Pier 35
+              [37.80867, -122.40982], // Pier 39
+              [37.80850, -122.41850], // Fisherman's Wharf / Pier 45
+              [37.80890, -122.42120], // Hyde St Pier
+              [37.80680, -122.43750], // Marina Harbor
+              [37.78150, -122.38720], // South Beach Harbor / Pier 40
+            ].map(([lat, lon]) => {
+              const p = place(lat, lon)
+              return [p.x, 25, p.z] as const
+            })
+          : []
         const h = rawHearing(voice, {
           // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
           get acoustics() { return deps.getPillars()?.acoustics ?? null },
@@ -1131,6 +1150,18 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           top: core.top_at,
           afoot: () => deps.getPlayHooks()?.me.on === true,
           falls: () => ctrl.water?.landings ?? [],
+          piers: () => sfPiers,
+          crowd: (at) => {
+            const folk = deps.getStreetLife?.()?.people
+            if (!folk?.length) return 0
+            let n = 0
+            for (let i = 0; i < folk.length; i++) {
+              const p = folk[i].at
+              const dx = p[0] - at[0], dz = p[2] - at[2]
+              if (dx * dx + dz * dz <= 450 * 450) n++
+            }
+            return n
+          },
           paving: core.paving_at,
           rain: () => march.rain,
           under: () => march.under,

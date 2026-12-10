@@ -1787,6 +1787,78 @@
         "b520277f",
         "205b17d7"
       ]
+    },
+    "world_car_stop": {
+      "files": [
+        "sfx/world_car_stop_0-1e63ece2ce135bf7.mp3"
+      ],
+      "duration": 1.4,
+      "source": "nox",
+      "packTakes": [
+        "bda11fe4"
+      ]
+    },
+    "world_car_handbrake": {
+      "files": [
+        "sfx/world_car_handbrake_0-166b1f706c02d3c9.mp3",
+        "sfx/world_car_handbrake_1-6116273585612d6f.mp3",
+        "sfx/world_car_handbrake_2-846b3e41c7c81721.mp3"
+      ],
+      "duration": 0.38,
+      "source": "nox",
+      "packTakes": [
+        "c5b48f8c",
+        "868c3130",
+        "ad35d560"
+      ]
+    },
+    "world_car_window": {
+      "files": [
+        "sfx/world_car_window_0-cdc86f87dba7f8d0.mp3",
+        "sfx/world_car_window_1-47b0ebad13883ad2.mp3"
+      ],
+      "duration": 1.1,
+      "source": "nox",
+      "packTakes": [
+        "fb2ee6e5",
+        "14f8ace7"
+      ]
+    },
+    "world_car_seatbelt": {
+      "files": [
+        "sfx/world_car_seatbelt_0-333adae7f58e3fbe.mp3",
+        "sfx/world_car_seatbelt_1-d5f5e0ab1eb11028.mp3"
+      ],
+      "duration": 0.38,
+      "source": "nox",
+      "packTakes": [
+        "f12fab3d",
+        "eb59c3f9"
+      ]
+    },
+    "world_car_trunk": {
+      "files": [
+        "sfx/world_car_trunk_0-3569715b00ec1ff1.mp3",
+        "sfx/world_car_trunk_1-b80816df3d646544.mp3",
+        "sfx/world_car_trunk_2-71961a16a3fb1eee.mp3"
+      ],
+      "duration": 0.55,
+      "source": "nox",
+      "packTakes": [
+        "bf02a253",
+        "fca77da0",
+        "e666d609"
+      ]
+    },
+    "world_car_wiper": {
+      "files": [
+        "sfx/world_car_wiper_0-f42da2bdd724c7e6.mp3"
+      ],
+      "duration": 1.1,
+      "source": "nox",
+      "packTakes": [
+        "b07fa359"
+      ]
     }
   },
   "stations": [

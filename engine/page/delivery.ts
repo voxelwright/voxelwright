@@ -13,6 +13,8 @@ import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } f
 import { actions } from './actions.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { playDeliverySfx, type DeliverySfx } from './delivery-sound.ts'
+import { WORLD } from './sound/kinds.ts'
+import { BUS } from './sound/sound.ts'
 import {
   buildDeliveryVehicle,
   DELIVERY_LIGHTING,
@@ -1482,6 +1484,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       durationMs: 3800,
     })
     sfx('cash')
+    if (!opts.interiors.active && !opts.walkIn?.inside && getVehicleDef(profile.activeVehicle).cargoZone === 'trunk') {
+      const p = opts.player()
+      opts.sound()?.play(WORLD.carTrunk, { at: [p.x, p.y, p.z], force: 0.68, gain: 0.7, bus: BUS.impact })
+    }
     if (opts.interiors.active) opts.interiors.updatePickup(undefined)
     opts.walkIn?.setTask(null)
     emit()
@@ -1670,6 +1676,10 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
     sfx(likesEarned > 0 ? 'likes' : 'finger')
     if (totalPay > 0) sfx('cash')
+    if (!opts.interiors.active && !opts.walkIn?.inside && getVehicleDef(profile.activeVehicle).cargoZone === 'trunk') {
+      const p = opts.player()
+      opts.sound()?.play(WORLD.carTrunk, { at: [p.x, p.y, p.z], force: 0.68, gain: 0.7, bus: BUS.impact })
+    }
     notifyDriver({
       appId: 'doorsmash',
       title: `Delivered! +$${totalPay.toFixed(2)} · ${starsEarned.toFixed(1)}★`,

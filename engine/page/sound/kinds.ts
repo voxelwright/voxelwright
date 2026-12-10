@@ -63,6 +63,12 @@ export const WORLD: Record<string, Patch> = {
   // Driven vehicle foley: door thump, ignition bark, upshift burble, exhaust overrun pop, suspension landing thud, dual-tone horn.
   carDoor: { how: 'struck', hard: 0.35, rough: 0.4, shape: 'lump', pitch: 72, ring: 0.09, damp: 0.9, air: { from: 420, to: 110, for: 0.08, gain: 0.45, q: 0.8 }, gain: 0.75 },
   carStart: { how: 'struck', hard: 0.4, rough: 0.85, shape: 'skin', pitch: 58, ring: 0.32, damp: 0.75, bend: 0.65, air: { from: 260, to: 900, for: 0.28, gain: 0.65, q: 1.1 }, gain: 0.8 },
+  carStop: { how: 'struck', hard: 0.25, rough: 0.7, shape: 'skin', pitch: 64, ring: 0.36, damp: 0.8, bend: -0.7, air: { from: 520, to: 95, for: 0.42, gain: 0.45, q: 0.9 }, gain: 0.7 },
+  carHandbrake: { how: 'struck', hard: 0.8, rough: 0.45, shape: 'bar', pitch: 440, ring: 0.08, damp: 0.82, pieces: { count: 4, over: 0.14, spread: 0.35 }, gain: 0.65 },
+  carWindow: { how: 'rubbed', hard: 0.2, rough: 0.35, shape: 'hollow', pitch: 230, ring: 0.22, damp: 0.75, gain: 0.55 },
+  carSeatbelt: { how: 'struck', hard: 0.9, rough: 0.2, shape: 'bar', pitch: 1180, ring: 0.07, damp: 0.68, gain: 0.68 },
+  carTrunk: { how: 'struck', hard: 0.45, rough: 0.45, shape: 'lump', pitch: 68, ring: 0.12, damp: 0.9, air: { from: 480, to: 105, for: 0.11, gain: 0.45, q: 0.8 }, gain: 0.78 },
+  carWiper: { how: 'rubbed', hard: 0.12, rough: 0.85, shape: 'lump', pitch: 175, ring: 0.12, damp: 0.92, air: { from: 900, to: 320, for: 0.35, gain: 0.45, q: 0.8 }, gain: 0.5 },
   carShift: { how: 'struck', hard: 0.45, rough: 0.8, shape: 'skin', pitch: 76, ring: 0.14, damp: 0.85, bend: -0.35, air: { from: 700, to: 180, for: 0.12, gain: 0.55, q: 0.7 }, gain: 0.65 },
   carPop: { how: 'struck', hard: 0.85, rough: 1, shape: 'lump', pitch: 140, ring: 0.05, damp: 0.9, air: { from: 1900, to: 260, for: 0.09, gain: 0.75, q: 0.8 }, gain: 0.7 },
   carThump: { how: 'struck', hard: 0.2, rough: 0.5, shape: 'skin', pitch: 54, ring: 0.18, damp: 0.92, bend: -0.25, air: { from: 320, to: 85, for: 0.14, gain: 0.55, q: 0.6 }, gain: 0.85 },

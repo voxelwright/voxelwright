@@ -396,13 +396,14 @@ try {
     check(longHits.length === 2 && Math.abs(longHits[0] - 1) < 0.06 && Math.abs(longHits[1] - 201) < 0.06,
       'the streaming scanner finds late hits after decoding more than 64 MiB of PCM')
     const sounds = []
-    let material = 10, riding = false, under = false, hour = 12, afoot = true, ambience
+    let material = 10, riding = false, under = false, hour = 12, afoot = true, crowdCount = 0, pierList = [], ambience
     const env = environmentSound({
       play: (p) => sounds.push(cueOf(p)),
       ai: { setAmbience: (levels) => { ambience = { ...levels } }, hasSample: () => true },
     }, {
       riding: () => riding, under: () => under, afoot: () => afoot, kind: (_x, y) => y === -1 ? material : 0,
       rain: () => 0, top: () => material, paving: () => 0, hour: () => hour, falls: () => [],
+      crowd: () => crowdCount, piers: () => pierList,
     })
     const at = [0, 0, 0]
     env.feet({ kind: 'step', at, speed: 15 })
@@ -416,20 +417,33 @@ try {
     env.pass([4, 1, 9], 35)
     env.pass([4, 1, 9], 35)
     env.laugh(at)
+    env.frame(at, 2.0, under, false, 1, 2)
+    env.pass([4, 1, 9], 28, 'tram')
+    env.frame(at, 2.0, under, false, 1, 2)
+    env.pass([4, 1, 9], 45, 'train')
+    env.frame(at, 2.0, under, false, 1, 2)
+    env.pass([4, 1, 9], 38, 'truck')
+    env.bark([12, 0, 0])
     material = 3
+    crowdCount = 16
+    pierList = [[200, 0, 0]]
     env.frame(at, 0.5, under, false, 1, 2)
-    const day = ambience
+    const day = { ...ambience }
+    crowdCount = 0
+    env.frame(at, 0.5, under, false, 1, 2)
+    const emptyHill = { ...ambience }
     hour = 2
+    pierList = []
     env.frame(at, 0.5, under, false, 1, 2)
     const night = ambience
     under = true
     env.frame(at, 0.05, under, false, 1, 2)
     env.frame(at, 0.1, under, false, 1, 2)
     env.frame(at, 0.5, under, false, 1, 2)
-    check(sounds.join(',') === 'world_step_wood,world_land_wood,world_land_wood,world_land_metal,world_pass,world_npc_laugh,world_splash',
-      'wood landings sound when the foot ray first reaches wood and after settling, with material and environment cues preserved')
-    check(day.amb_park > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && Object.values(ambience).every((v) => v === 0),
-      'daytime park crossfades to night and surface ambience falls silent underwater')
+    check(sounds.join(',') === 'world_step_wood,world_land_wood,world_land_wood,world_land_metal,world_pass,world_npc_laugh,world_pass_tram,world_pass_train,world_pass_truck,world_dog_bark,world_splash',
+      'wood landings, transit/truck pass-bys, dog barks, and environment cues stay intact')
+    check(day.amb_park > 0 && day.amb_playground > 0 && emptyHill.amb_playground === 0 && day.amb_crowd > 0 && day.amb_boat > 0 && day.amb_night === 0 && night.amb_night > 0 && night.amb_park === 0 && night.amb_playground === 0 && Object.values(ambience).every((v) => v === 0),
+      'daytime park, playground, crowd, and pier boat crossfade cleanly and stay silent on empty hills and underwater')
 
     const originalMatchMedia = globalThis.matchMedia
     globalThis.matchMedia = () => ({ matches: false })
@@ -675,21 +689,30 @@ try {
         const legacyImpact = offline.play(HIT.concrete)
         await offline.context.close()
         const coldIsQuiet = !voice.play(ENVIRONMENT_SFX.pass, { sampleOnly: true })
-        let hour = 12, top = 3, rain = 0
+        let hour = 12, top = 3, rain = 0, crowdN = 0, pierAt = []
         const realm = hearing(voice, {
           ground: () => 0, top: () => top, kind: (_x, y) => y === -1 ? 10 : 0, paving: () => 0,
           under: () => false, afoot: () => true, rain: () => rain, hour: () => hour, making: () => false,
           flames: () => new Float32Array(), bodies: () => 0,
+          crowd: () => crowdN, piers: () => pierAt,
         }, { music: false })
         const near = [0, 20, 0], foot = [0, 0, 0]
         realm.frame(near, 0, 0.5)
+        const noxVehicleCues = [
+          'world_step_wood', 'world_land_wood',
+          'world_car_handbrake', 'world_car_stop', 'world_car_window',
+          'world_car_seatbelt', 'world_car_trunk', 'world_car_wiper',
+        ]
         const until = Date.now() + 8000
-        while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_park') && voice.ai.hasSample('world_step_wood') && voice.ai.hasSample('world_land_wood'))) {
+        while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_park') && noxVehicleCues.every((c) => voice.ai.hasSample(c)))) {
           await new Promise((r) => setTimeout(r, 50))
         }
         const before = voice.ai.stats.sfxPlayed
         realm.environment.feet({ kind: 'step', at: foot, speed: 15 })
         realm.environment.feet({ kind: 'land', at: foot, speed: 45 })
+        for (const ev of ['handbrake', 'stop', 'window', 'seatbelt', 'trunk', 'wiper']) {
+          realm.carEvent(ev, 0.75, 'combustion')
+        }
         voice.flush()
         const played = voice.ai.stats.sfxPlayed - before
         const park = voice.ai.stats.activeBeds.includes('amb_park')
@@ -704,24 +727,51 @@ try {
         if (gameManifest) {
           hour = 12
           top = 6
+          crowdN = 16
+          pierAt = [[100, 20, 0]]
+          realm.drive({ rpm: 0.5, load: 0.6, tone: 0.3, slip: 0.85, roll: 0.4, rough: 0.9, kind: 'combustion', car: 'test' })
           realm.frame(near, 0, 0.5)
-          const until = Date.now() + 4000
-          const cues = ['world_pass', 'world_thunder', 'hit_concrete', 'hit_steel', 'break_glass']
-          while (Date.now() < until && !(voice.ai.stats.activeBeds.includes('amb_city') && cues.map((cue) => voice.ai.hasSample(cue)).every(Boolean))) {
+          const until = Date.now() + 5000
+          const cues = ['world_pass', 'world_pass_tram', 'world_pass_train', 'world_pass_truck', 'world_dog_bark', 'world_thunder', 'hit_concrete', 'hit_steel', 'break_glass']
+          const beds = ['amb_city', 'amb_crowd', 'amb_boat', 'tire_gravel']
+          while (Date.now() < until && !(beds.every((b) => voice.ai.stats.activeBeds.includes(b)) && cues.every((cue) => voice.ai.hasSample(cue)))) {
             await new Promise((r) => setTimeout(r, 50))
             realm.frame(near, 0, 0.05)
           }
           const before = voice.ai.stats.sfxPlayed
-          realm.environment.pass([40, 10, 60], 38)
+          realm.environment.pass([40, 10, 60], 38, 'car')
+          realm.frame(near, 0, 2.0)
+          realm.environment.pass([40, 10, 60], 26, 'tram')
+          realm.frame(near, 0, 2.0)
+          realm.environment.pass([40, 10, 60], 45, 'train')
+          realm.frame(near, 0, 2.0)
+          realm.environment.pass([40, 10, 60], 38, 'truck')
+          realm.environment.bark([15, 20, 15])
           const afterPass = voice.ai.stats.sfxPlayed
           rain = 0.9
           for (let i = 0; i < 125 && voice.ai.stats.sfxPlayed === afterPass; i++) realm.frame(near, 0, 0.5)
+          const afterThunder = voice.ai.stats.sfxPlayed
+          top = 3
+          rain = 0
+          realm.frame(near, 0, 0.5)
+          const playDeadline = Date.now() + 4000
+          while (Date.now() < playDeadline && !voice.ai.stats.activeBeds.includes('amb_playground')) {
+            await new Promise((r) => setTimeout(r, 50))
+          }
           shipped = {
             city: voice.ai.stats.activeBeds.includes('amb_city'),
-            pass: afterPass === before + 1,
-            thunder: voice.ai.stats.sfxPlayed === afterPass + 1,
+            crowd: voice.ai.stats.activeBeds.includes('amb_crowd'),
+            boat: voice.ai.stats.activeBeds.includes('amb_boat'),
+            playground: voice.ai.stats.activeBeds.includes('amb_playground'),
+            gravel: voice.ai.stats.activeBeds.includes('tire_gravel'),
+            pass: afterPass === before + 5,
+            thunder: afterThunder === afterPass + 1,
             materials: [HIT.concrete, HIT.steel, BREAK.glass].every((patch) => voice.play(patch)),
           }
+          realm.drive(null)
+          crowdN = 0
+          pierAt = []
+          top = 6
           hour = 2
           realm.frame(near, 0, 0.5)
           const cityNightDeadline = Date.now() + 4000
@@ -740,11 +790,11 @@ try {
       check(recorded.legacyImpact, 'legacy impacts still play if the sample manifest is unavailable')
       if (localPacks) {
         check(recordingRequests === 2 && recorded.shipped && Object.values(recorded.shipped).every(Boolean),
-          `the packaged game recovers from an initial fetch failure and plays all seven Sonniss cues (${JSON.stringify(recorded.shipped)})`)
-        check(woodRequests >= 2 && recorded.played === 2, 'an individual footstep download retries after a transient failure')
+          `the packaged game recovers from an initial fetch failure and plays all Sonniss cues and beds (${JSON.stringify(recorded.shipped)})`)
+        check(woodRequests >= 2 && recorded.played === 8, `wood step, landing, and 6 Nox vehicle foley cues play in Chrome (${recorded.played}/8)`)
       }
-      check(recorded.played === 2 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
-        `wood step and landing play in Chrome (${recorded.played}/2), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)
+      check(recorded.played === 8 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
+        `wood step, landing, and Nox vehicle foley play in Chrome (${recorded.played}/8), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)
 
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {
