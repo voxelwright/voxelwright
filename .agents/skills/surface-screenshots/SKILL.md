@@ -31,7 +31,7 @@ node .agents/skills/surface-screenshots/scripts/capture-pack.mjs \
 ```
 
 - Pass `--only game` or `--only studio`, or `--viewports desktop` (comma-separated from `desktop,mobile-portrait,mobile-landscape`), to refresh a subset quickly.
-- Pass `--no-compress` / `--no-zip` to keep only raw lossless PNGs (`~105 MB` uncompressed across all 129 shots). With compression enabled (requires `magick` and `zip`), the full 129-shot pack lands at **~17 MB** (`WebP quality 92`, full native resolution) in a single zip well under a 50 MB upload cap.
+- Pass `--no-zip` to retain WebP Q92 conversion and the WebP HTML gallery while skipping `.zip` creation; pass `--no-compress` to keep only raw lossless PNGs (`~105 MB` across ~126–129 shots) and skip both conversion and archiving. With default compression (requires `magick`, `python3` with stdlib `zipfile`, and `unzip` for `-tq` integrity checks), a fresh **126-shot** pack (`76` Game + `50` Studio when all optional inputs exist) samples around **~17 MB** (`WebP quality 92`, full native resolution), verified against a `50 MiB` archive cap.
 
 ## Viewport matrix
 
@@ -62,5 +62,5 @@ Use Chrome DevTools Protocol `Emulation.setSafeAreaInsetsOverride` on touch cont
 
 ## Compression & verification rules
 
-- **Format choice for `<50 MB` packs:** Prefer `magick <in.png> -strip -quality 92 -define webp:method=6 -define webp:use-sharp-yuv=1 <out.webp>` over 256-color quantized PNGs (`PNG8`). `use-sharp-yuv=1` keeps HUD borders and crisp pixel text legible without gradients banding in sky/bloom passes, shrinking `129` full-resolution PNGs from `~105.9 MB` to `~17.1 MB` (`~16%`).
+- **Format choice for `<50 MiB` packs:** Prefer `magick <in.png> -strip -quality 92 -define webp:method=6 -define webp:use-sharp-yuv=1 <out.webp>` over 256-color quantized PNGs (`PNG8`). `use-sharp-yuv=1` keeps HUD borders and crisp pixel text legible without gradients banding in sky/bloom passes, shrinking `129` sampled full-resolution PNGs from `~105.9 MB` to `~17.1 MB` (`~16%`).
 - **Verify every pass with eyes before handoff:** Never assume a filename matches what appeared on screen. Spot-check the rendered PNG/WebP files across every surface group (`09-awp-scope`, `28-hud-flying`, `34-garage-bay-respray`, `35-racing-live-hud`, Studio tabs, Workbench, Podium, Audio Studio, Car Factory), verify `unzip -tq <zip>`, and confirm `git status --short` is clean before finishing.

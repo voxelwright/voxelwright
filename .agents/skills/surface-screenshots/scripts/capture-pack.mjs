@@ -970,6 +970,12 @@ with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6
 print('ZIP:', out, out.stat().st_size, 'bytes')
 `], { stdio: 'inherit' })
     execFileSync('unzip', ['-tq', zipPath], { stdio: 'inherit' })
+    const MAX_ZIP_BYTES = 50 * 1024 * 1024
+    const zipBytes = statSync(zipPath).size
+    if (zipBytes > MAX_ZIP_BYTES) {
+      console.error(`Archive exceeds 50 MiB cap (${zipBytes} > ${MAX_ZIP_BYTES} bytes): ${zipPath}`)
+      process.exitCode = 1
+    }
   }
 }
 
