@@ -161,6 +161,8 @@ const wrap = (a: number): number => {
 export const fmtScore = (n: number): string => {
   const v = Math.max(0, Math.round(n))
   if (!Number.isFinite(v)) return '0'
+  // From 1e21 `String` writes an exponent; no score gets there, so the formatter is only loaded for one that does.
+  if (v >= 1e21) return v.toLocaleString('en-US')
   return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 

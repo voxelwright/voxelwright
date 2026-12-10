@@ -740,10 +740,10 @@ console.log('13. Delivery: browsing upgrades while driving never shrinks CargoBa
 // 13. The combo HUD's score is written every frame a combo runs: `toLocaleString` loaded the browser's number formats
 // on its first call, 9 ms on the page's thread in a traced chase (#958). Same text, without Intl.
 {
-  const cases = [0, 7, 999, 1000, 12345, 999999, 1000000, 1234567.4, 98765432, -5, 2.5]
+  const cases = [0, 7, 999, 1000, 12345, 999999, 1000000, 1234567.4, 98765432, 999999999999999999999, 1e21, 1.5e23, -5, 2.5]
   const want = (n) => Math.max(0, Math.round(n)).toLocaleString('en-US')
   ok(cases.every((n) => fmtScore(n) === want(n)), `stunt scores read as en-US writes them (${cases.map(fmtScore).join(' ')})`)
-  ok(!/Intl|toLocaleString/.test(String(fmtScore)), 'and the score is written without Intl')
+  ok(!/Intl/.test(String(fmtScore)) && String(fmtScore).indexOf('toLocaleString') > String(fmtScore).indexOf('1e21'), 'and a score under 1e21 is written without Intl')
 }
 
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)
