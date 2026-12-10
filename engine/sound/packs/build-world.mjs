@@ -128,7 +128,7 @@ function cutShot(pcm, recipe) {
  * the take finish. `loop` is a whole number of repeats with one spare on each side, so a decoder that shifts the clip by
  * a few milliseconds still loops cleanly.
  */
-export function sustainWorldTone(pcm, { from, to, seconds }) {
+export function sustainWorldTone(pcm, { from, to, seconds, fade: fadeSeconds = 0.004 }) {
   const start = Math.round(from * SAMPLE_RATE)
   const window = Math.round(0.02 * SAMPLE_RATE)
   const shortest = Math.round(0.06 * SAMPLE_RATE)
@@ -146,7 +146,7 @@ export function sustainWorldTone(pcm, { from, to, seconds }) {
   }
   if (best < 0.9) throw new Error(`no steady stretch to sustain (best match ${best.toFixed(2)})`)
   const cycle = pcm.slice(start * 2, (start + period) * 2)
-  const fade = Math.round(0.004 * SAMPLE_RATE)
+  const fade = Math.min(period, Math.round(fadeSeconds * SAMPLE_RATE))
   for (let i = 0; i < fade; i++) {
     const t = i / fade
     for (let ch = 0; ch < 2; ch++) cycle[i * 2 + ch] = pcm[(start + period + i) * 2 + ch] * (1 - t) + pcm[(start + i) * 2 + ch] * t

@@ -782,12 +782,34 @@ try {
         }
         const held = blocks(from + 0.2, let_go - 0.05), after = blocks(let_go + 0.4, let_go + 0.6)
         const played = voice.ai.stats.sfxPlayed - before
+        // Traffic's honks, through real sample playback: one, then two when annoyed.
+        const honks = voice.ai.stats.sfxPlayed
+        ears.trafficHorn([0, 0, -40], false)
+        const single = voice.ai.stats.sfxPlayed - honks
+        ears.trafficHorn([0, 0, -40], true)
+        const annoyed = voice.ai.stats.sfxPlayed - honks - single
+        await new Promise((r) => setTimeout(r, 900))
+        // The synth pair this replaces, held the same way, for loudness.
+        voice.ai.mode = 'synth'
+        const synthFrom = voice.context.currentTime
+        ears.horn(true)
+        voice.flush() // synth notes wait for a frame
+        await new Promise((r) => setTimeout(r, 1200))
+        const synthTo = voice.context.currentTime
+        ears.horn(false)
+        await new Promise((r) => setTimeout(r, 200))
+        const rms = (xs) => Math.sqrt(xs.reduce((sum, x) => sum + x * x, 0) / xs.length)
+        const synth = rms(blocks(synthFrom + 0.3, synthTo - 0.05))
         await voice.context.close()
         const sorted = [...held].sort((a, b) => a - b)
-        return { played, seconds: let_go - from, min: sorted[0], mid: sorted[sorted.length >> 1], max: sorted.at(-1), after: Math.max(...after) }
+        return { played, single, annoyed, synth, level: rms(held), seconds: let_go - from, min: sorted[0], mid: sorted[sorted.length >> 1], max: sorted.at(-1), after: Math.max(...after) }
       })
-      check(horn.played === 1 && horn.mid > 0.02 && horn.min > horn.mid * 0.6 && horn.max < horn.mid * 1.6 && horn.after < horn.mid * 0.05,
+      // 1 dB is about the smallest change in a steady tone's level that a listener notices.
+      check(horn.played === 1 && horn.mid > 0.02 && horn.min > horn.mid * 0.89 && horn.max < horn.mid * 1.12 && horn.after < horn.mid * 0.05,
         `the recorded horn holds steady for ${horn.seconds.toFixed(1)} s (20 ms blocks ${horn.min.toFixed(3)}–${horn.max.toFixed(3)}, middle ${horn.mid.toFixed(3)}) and stops when let go (${horn.after.toFixed(4)})`)
+      const against = 20 * Math.log10(horn.level / horn.synth)
+      check(horn.single === 1 && horn.annoyed === 2, `traffic honks play the recording once, or twice when annoyed (${horn.single}/${horn.annoyed})`)
+      check(Math.abs(against) < 3, `the recorded horn is about as loud as the synth horn it replaces (${against.toFixed(1)} dB)`)
 
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {

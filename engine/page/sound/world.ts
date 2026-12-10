@@ -82,8 +82,9 @@ export const HORN_TONES = [
   { pitch: 523, force: 0.7, gain: 0.48 },
 ] as const
 
-/** How hard the recorded horn is played, for the player's and the traffic's. */
-const HORN_SAMPLE = { gain: 1, force: 0.75 } as const
+/** How hard the recorded horn is played, the player's and the traffic's: matched by measurement to the synth pair
+ * (`test/ai-audio.mjs`). A sound with a place takes its gain from the distance, so the level is set through `force`. */
+const HORN_SAMPLE = { gain: 1, force: 0.41 } as const
 
 const M = 10, G = 98
 
