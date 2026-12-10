@@ -154,7 +154,11 @@ const HARNESS = `<!doctype html>
     onExperimentalTools: (enabled) => {
       hud.setExperimental(enabled)
     },
+    onExperimentalDriverCam: (enabled) => {
+      window.__driverCamEnabled = enabled
+    },
   })
+  window.__driverCamEnabled = ui.experimentalDriverCam
   ui.root.querySelector('.act .up')?.before(Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' }))
   const hud = playHud({
     ui,
@@ -489,28 +493,52 @@ try {
   const wheelPicked = await page.evaluate(() => ({ choosing: window.__hud.choosing, tool: window.__tool() }))
   check(!wheelPicked.choosing && wheelPicked.tool >= 0, `radial wheel digit hotkey picks cleanly (${JSON.stringify(wheelPicked)})`)
 
-  // Verify Experimental tools (opt-in in Settings, saved for the user) adds/removes Experimental slot cleanly
+  // Verify Experimental section (weapons/tools + behind-the-wheel camera, both off by default, saved for the user)
   const expDefault = await page.evaluate(() => ({
     enabled: window.__hud.experimentalEnabled,
     ui: window.__ui.experimentalTools,
+    driverCamUi: window.__ui.experimentalDriverCam,
+    driverCamCb: window.__driverCamEnabled,
+    sectionTitle: document.querySelector('#esc-pane-controls .esc-experimental h2')?.textContent?.trim() ?? '',
+    hasToolsInExp: Boolean(document.querySelector('#esc-pane-controls .esc-experimental input.acc-experimental-tools')),
+    hasDriverCamInExp: Boolean(document.querySelector('#esc-pane-controls .esc-experimental input.acc-experimental-driver-cam')),
     slots: [...document.querySelectorAll('#realm .wheel.had .slot .name')].map((el) => el.textContent.trim()),
   }))
   check(
-    !expDefault.enabled && !expDefault.ui && !expDefault.slots.includes('Tennis') && !expDefault.slots.includes('Torch'),
-    `Experimental tools are off by default (${JSON.stringify(expDefault)})`,
+    !expDefault.enabled && !expDefault.ui && !expDefault.driverCamUi && !expDefault.driverCamCb &&
+      expDefault.sectionTitle === 'Experimental' && expDefault.hasToolsInExp && expDefault.hasDriverCamInExp &&
+      !expDefault.slots.includes('Tennis') && !expDefault.slots.includes('Torch'),
+    `Experimental section exposes both toggles off by default (${JSON.stringify(expDefault)})`,
   )
   await page.evaluate(() => window.__ui.fold(false))
   await page.click('#esc-tab-controls')
   await page.click('label:has(input.acc-experimental-tools)')
+  await page.click('label:has(input.acc-experimental-driver-cam)')
   await page.evaluate(() => window.__ui.fold(true))
   const expEnabled = await page.evaluate(() => ({
     enabled: window.__hud.experimentalEnabled,
     ui: window.__ui.experimentalTools,
+    driverCamUi: window.__ui.experimentalDriverCam,
+    driverCamCb: window.__driverCamEnabled,
     slots: [...document.querySelectorAll('#realm .wheel.had .slot .name')].map((el) => el.textContent.trim()),
   }))
   check(
-    expEnabled.enabled && expEnabled.ui && expEnabled.slots.includes('Torch'),
-    `Enabling Experimental tools in Settings adds Experimental slot to wheel (${JSON.stringify(expEnabled)})`,
+    expEnabled.enabled && expEnabled.ui && expEnabled.driverCamUi && expEnabled.driverCamCb && expEnabled.slots.includes('Torch'),
+    `Enabling Experimental toggles in Settings updates tools wheel and driver camera (${JSON.stringify(expEnabled)})`,
+  )
+
+  // Verify Experimental toggles persist across reload
+  await page.waitForTimeout(2100)
+  await page.reload()
+  await page.waitForFunction(() => window.__ready === true)
+  const expReloaded = await page.evaluate(() => ({
+    tools: window.__ui.experimentalTools,
+    driverCam: window.__ui.experimentalDriverCam,
+    driverCamCb: window.__driverCamEnabled,
+  }))
+  check(
+    expReloaded.tools && expReloaded.driverCam && expReloaded.driverCamCb,
+    `Experimental toggles persist across reload (${JSON.stringify(expReloaded)})`,
   )
 
   check(errors.length === 0, `zero page errors (${errors.join('; ')})`)
