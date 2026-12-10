@@ -525,11 +525,11 @@ In solo San Francisco free roam (`engine/page/police.ts`, `engine/page/police-ui
 
 Your body has 100 health on foot and in a vehicle. The bar sits beneath the minimap in San Francisco free roam. Long falls, hard collisions, nearby explosions and officer fire all draw from the same health. Shared worlds also report hits from other players' cannon shots and thrown objects, along with projectiles and blasts from rules. Scripted pushes move you without taking health, and a jump powered by a rule is safe when you land at its starting height. Health starts regenerating six seconds after the last hit.
 
-At zero health, you return on foot with full health at a clear spot by the hospital nearest where you died. The fatal hit fixes that location even if the map or ground is still loading. Every death shows **Wasted** and clears all your wanted stars. Further hits cannot hurt you while recovery is pending or underway. Worlds without hospitals fall back to safe ground.
+At zero health, you return on foot with full health at a clear spot by the hospital nearest where you died. The fatal hit fixes that location even if the map or ground is still loading. Every death shows **Wasted** and clears all your wanted stars. Further hits cannot hurt you while recovery is pending or underway. Worlds without hospitals fall back to safe ground. A recovery never leaves you facing a wall: you arrive on a spot that opens onto at least 8 m of clear street, turned toward it, instead of keeping the heading you died with.
 
 ## Getting back to dry ground
 
-In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
+In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. A car comes back facing away from the water, so holding the throttle does not drive you straight back in. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
 
 If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The keyboard shortcut defaults to Backslash when that key is available. The prompt shows your current shortcut, which you can change in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it. If no nearby spot fits, you stay where you are and see a notice.
 

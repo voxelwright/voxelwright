@@ -14,7 +14,7 @@ const { createRecovery, RECOVERY_EDGES } = await import('../page/main/recovery.t
 const { actions } = await import('../page/actions.ts')
 const { policeFeature } = await import('../page/features/police.ts')
 const { jumpSpeedOf } = await import('../page/person.ts')
-const { facilityNear, findLanding, landingAt, nearestPlace, ON_FOOT_LANDING, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
+const { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, landingAt, nearestPlace, ON_FOOT_LANDING, openHeading, opensOnto, shoreNear, stuckDetector, tipped } = await import('../page/player-recovery.ts')
 delete globalThis.location
 
 const flat = {
@@ -24,6 +24,41 @@ const flat = {
   kind: (_x, y) => y <= 10 ? 7 : 0,
   occupied: () => false,
 }
+
+// Flat ground at 1.1 m with a wall of solid cells at z <= wallZ (so the player looks at it facing -z), and water at x >= waterX.
+const room = ({ wallZ = -Infinity, waterX = Infinity } = {}) => ({
+  ...flat,
+  feet: (x) => x >= waterX ? 0 : 11,
+  kind: (x, y, z) => z <= wallZ ? 7 : x >= waterX ? (y <= 0 ? 5 : 0) : y <= 10 ? 7 : 0,
+})
+
+test('a body facing a wall turns to face open ground, and one already facing open ground keeps its heading', () => {
+  const land = { x: 0, y: 11, z: 0 }, wall = room({ wallZ: -20 })
+  ok(clearAhead(wall, land, 0, ON_FOOT_LANDING, false) < CLEAR_AHEAD, 'yaw 0 faces -z, into the wall')
+  ok(clearAhead(wall, land, Math.PI, ON_FOOT_LANDING, false) >= CLEAR_AHEAD, 'yaw pi faces +z, away from it')
+  for (const before of [0, 0.4, -0.4]) ok(clearAhead(wall, land, openHeading(wall, land, before, ON_FOOT_LANDING, false), ON_FOOT_LANDING, false) >= CLEAR_AHEAD)
+  equal(openHeading(wall, land, Math.PI, ON_FOOT_LANDING, false), Math.PI)
+  equal(openHeading(flat, land, 1.234, ON_FOOT_LANDING, false), 1.234)
+})
+
+test('a car put back on a shore does not face the water it came out of', () => {
+  const car = { radius: 34, height: 28, rise: 5 }, bank = room({ waterX: 40 }), land = { x: 0, y: 11, z: 0 }
+  const intoWater = Math.PI / 2
+  ok(clearAhead(bank, land, intoWater, car, true) < CLEAR_AHEAD, 'water ahead is not open ground')
+  const yaw = openHeading(bank, land, intoWater, car, true)
+  ok(clearAhead(bank, land, yaw, car, true) >= CLEAR_AHEAD)
+  ok(Math.sin(yaw) < 0.5, 'the new heading does not point at the water')
+})
+
+test('a landing in a walled pocket loses to one that opens onto clear ground', () => {
+  // A pocket 2.4 m wide and 2.5 m deep, walled on every side. Beyond its walls the street is open.
+  const pocket = (x, z) => (Math.abs(x) > 12 && z <= 10 && z >= -30) || z < -30 || (z > -5 && z <= 0 && Math.abs(x) <= 12)
+  const alley = { ...flat, kind: (x, y, z) => y <= 10 ? 7 : pocket(x, z) ? 7 : 0 }
+  const inside = { x: 0, y: 11, z: -20 }
+  ok(!opensOnto(alley, inside, ON_FOOT_LANDING, false), 'the pocket is a dead end in every direction')
+  const land = findOpenLanding(alley, inside, inside, ON_FOOT_LANDING, false)
+  ok(land && opensOnto(alley, land, ON_FOOT_LANDING, false), 'the search moved on to a landing with room')
+})
 
 test('combat respawn chooses the nearest hospital in world metres', () => {
   const sites = [

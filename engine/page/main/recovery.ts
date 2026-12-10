@@ -8,7 +8,7 @@ import type { MapData } from '../nav-data.ts'
 import type { Me } from '../person.ts'
 import type { PlayerDeath } from '../player-health.ts'
 import {
-  facilityNear, findLanding, landingAt, LANDING_REACH, LEVEL_BAND, ON_FOOT_LANDING, SEABED_DEPTH, shoreNear, stuckDetector, tipped, WATERLINE,
+  facilityNear, findLanding, findOpenLanding, landingAt, LANDING_REACH, LEVEL_BAND, ON_FOOT_LANDING, openHeading, SEABED_DEPTH, shoreNear, stuckDetector, tipped, WATERLINE,
   type Column, type Footprint, type Landing, type RecoveryGround,
 } from '../player-recovery.ts'
 import type { Pose } from '../realms.ts'
@@ -96,7 +96,6 @@ interface Job {
   seated: ReturnType<Living['where']> | null
   at: ReadonlyArray<number> | undefined
   yaw: number
-  rotation: ReturnType<typeof headingQuat> | null
   body: Footprint
   ground: RecoveryGround
   footGround: RecoveryGround
@@ -389,7 +388,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     })
     const ground = groundFor(car)
     job = {
-      reason, from, car, seated, at, yaw, rotation, body, ground, footGround: car ? groundFor(null) : ground,
+      reason, from, car, seated, at, yaw, body, ground, footGround: car ? groundFor(null) : ground,
       choice: null, confirmed: null, attempt: 0, deferred: null, releaseInput: null, releaseGround: null,
     }
     go('fading')
@@ -401,7 +400,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       // The landing probe only needs its search disc. Loading the full view while black delays the move unnecessarily.
       await tiles.need(o.inner(), x - r, z - r, x + r + 1, z + r + 1, 1, 2500, 'staged')
     }
-    return current(move) ? findLanding(move.ground, center, nearest, move.body, BAY_ON) : null
+    return current(move) ? findOpenLanding(move.ground, center, nearest, move.body, BAY_ON) : null
   }
   /** The arrest or death goes to the nearest map place of its kind. Its tiles may still be loading, and then the move waits for them. */
   const landingAtFacility = async (move: Job, center: Column) => {
@@ -436,10 +435,10 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
           if (land) level = floor
         }
       }
-      land ??= findLanding(ground, from, from, body, BAY_ON, min)
+      land ??= findOpenLanding(ground, from, from, body, BAY_ON, min)
       // A narrow bank may fit a person even when the car cannot land there.
       if (!land && reason === 'shore' && car) {
-        land = findLanding(move.footGround, from, from, ON_FOOT_LANDING, BAY_ON)
+        land = findOpenLanding(move.footGround, from, from, ON_FOOT_LANDING, BAY_ON)
         if (land) keepCar = false
       }
       if (!land && reason === 'shore') {
@@ -449,7 +448,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
           land = await searchThere(move, shore, from)
           // A seawall or pier may have room to stand but no room to park the vehicle.
           if (!land && car && current(move)) {
-            land = findLanding(move.footGround, shore, from, ON_FOOT_LANDING, BAY_ON)
+            land = findOpenLanding(move.footGround, shore, from, ON_FOOT_LANDING, BAY_ON)
             if (land) keepCar = false
           }
         }
@@ -467,10 +466,15 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   const place = (move: Job) => {
     const { x, y, z } = move.confirmed!
     const { destination, keepCar } = move.choice!
-    const { car, seated, rotation, reason, yaw } = move
-    if (keepCar && car?.alive && alive.riding === car && seated && rotation) {
+    const { car, seated, reason } = move
+    const moving = keepCar && car?.alive && alive.riding === car && seated
+    // Arrive facing open ground. The heading the player had can point at a wall, or at the water they just left.
+    // A landing on a deck or in a tunnel keeps its heading: the street-level ground query cannot judge it.
+    const body = moving ? move.body : ON_FOOT_LANDING
+    const yaw = move.choice!.level === undefined ? openHeading(moving ? move.ground : move.footGround, move.confirmed!, move.yaw, body, BAY_ON) : move.yaw
+    if (moving) {
       // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
-      alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], rotation)
+      alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
     } else {
       me.walk(false)
       me.down(0)
