@@ -144,6 +144,7 @@ interface MutableOverlayFrameInput {
   taaReset: boolean
   upscaleActive: boolean
   upscaleMode: UpscaleMode
+  jitter: readonly [number, number]
   fogLvl: number
   overcast: number
   goldenHaze: number
@@ -581,6 +582,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     taaReset: false,
     upscaleActive: false,
     upscaleMode: 'tsr',
+    jitter: [0, 0] as readonly [number, number],
     fogLvl: 0,
     overcast: 0,
     goldenHaze: 0,
@@ -1040,6 +1042,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.taaReset = sceneOut.taaReset
         overlayInputScratch.upscaleActive = sceneOut.upscaleActive
         overlayInputScratch.upscaleMode = upscaleMode
+        overlayInputScratch.jitter = sceneOut.jitter
         overlayInputScratch.fogLvl = sceneOut.fogLvl
         overlayInputScratch.overcast = sceneOut.overcast
         overlayInputScratch.goldenHaze = sceneOut.goldenHaze

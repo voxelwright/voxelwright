@@ -37,7 +37,7 @@ import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { TaaPass } from '../taa.ts'
-import type { UpscaleMode } from '../taa-config.ts'
+import { usesNativeDemod, type UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
 import type { Under } from '../under.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
@@ -728,6 +728,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         taaReset,
         upscaleActive,
         upscaleMode,
+        jitter,
         fogLvl,
         overcast,
         goldenHaze,
@@ -1516,9 +1517,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           fogCarried = 0
           fogCarriedDt = 0
         }
-        // In 1:1 TSR Native with depth history + surfaceAux, composite froxel fog onto TSR's post-remodulate output
-        // so TSR accumulates clean albedo-demodulated irradiance even while volumetric fog is active.
-        const deferFroxelAfterTaa = upscaleActive && !!taaPass && upscaleMode === 'tsr' && to.size[0] === canvas.width && to.size[1] === canvas.height && Boolean(march.vis0View && march.vis1View && march.surfaceAuxView) && taaPass.stats().depthHistory && !activeProbe
+        // Defer froxel fog after TSR only when 1:1 irradiance demodulation is active (`usesNativeDemod`, #1129);
+        // jittered TSR Native resolves through the standard prepared path with froxel fog composited pre-TAA.
+        const deferFroxelAfterTaa = upscaleActive && !!taaPass && !activeProbe && usesNativeDemod({
+          depthHistory: taaPass.stats().depthHistory,
+          hasSurfAux: Boolean(march.surfaceAuxView),
+          hasVis: Boolean(march.vis0View && march.vis1View),
+          mode: upscaleMode,
+          renderW: to.size[0],
+          renderH: to.size[1],
+          outW: canvas.width,
+          outH: canvas.height,
+          jitter,
+        })
         if (deferFroxelAfterTaa) {
           deferredFroxelSkyWeight = fogSkyWeight
         } else {

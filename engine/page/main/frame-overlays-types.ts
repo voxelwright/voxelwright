@@ -87,6 +87,8 @@ export interface OverlayFrameInput {
   readonly taaReset: boolean
   readonly upscaleActive: boolean
   readonly upscaleMode: UpscaleMode
+  /** Frame pixel jitter `[jx, jy]` in render-resolution pixels (`[-0.5, 0.5]`, not NDC jitter). */
+  readonly jitter: readonly [number, number]
   readonly fogLvl: number
   readonly overcast: number
   readonly goldenHaze: number
