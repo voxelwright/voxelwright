@@ -30,9 +30,18 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const here = new URL('..', import.meta.url).pathname
-const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+/** An option's value; an option given with no value after it (the end, or another `--option`) is an error. */
+const arg = (name, fallback) => {
+  const at = process.argv.indexOf(`--${name}`)
+  if (at < 0) return fallback
+  const v = process.argv[at + 1]
+  if (v == null || v.startsWith('--')) throw Error(`--${name} takes a value`)
+  return v
+}
 const dist = resolve(here, arg('dist', 'dist-sf'))
-const box = arg('box', null)?.split(',').map(Number) ?? null
+const boxText = arg('box', null)
+if (boxText != null && !/^-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}$/.test(boxText)) throw Error('--box takes x0,z0,x1,z1 in cells, x1 > x0 and z1 > z0')
+const box = boxText?.split(',').map(Number) ?? null
 const every = Number(arg('every', '24'))
 const listN = Number(arg('list', '20'))
 if (!Number.isInteger(every) || every < 1) throw Error(`--every takes a whole number of 1 or more, not ${arg('every')}`)
