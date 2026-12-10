@@ -135,9 +135,9 @@ check('effectiveDisplayPixels clamps dpr to 2 and caps constrained iPad Pro G-bu
   // 13" iPad Pro 1376x1032 at dpr=2 (5.68 MP) capped to 2,073,600 px on constrained memory
   const ipadPx = effectiveDisplayPixels({ cssWidth: 1376, cssHeight: 1032, dpr: 2 }, 'med', 'constrained')
   assert.equal(ipadPx, CONSTRAINED_MAX_CANVAS_PIXELS)
-  // Min quality caps desktop 4K to 921,600 px (720p)
+  // Min quality caps desktop 4K to MIN_QUALITY_MAX_CANVAS_PIXELS (480,000 px / 800x600, #941)
   const min4k = effectiveDisplayPixels({ cssWidth: 3840, cssHeight: 2160, dpr: 1 }, 'min', 'standard')
-  assert.equal(min4k, 921_600)
+  assert.equal(min4k, 480_000)
 })
 
 check('targetFrameMs matches refreshesPerFrame on 60/120/144/165/75 Hz and XR', () => {
@@ -363,12 +363,152 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
     phoneGentle = sPhoneMild.update({ ...play, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5, shed: 0, lateShare: 0.40 })
   }
   assert.equal(phoneGentle, 'high', 'moderately late unclocked phone at ultra steps to high')
+
+  // Catastrophic overload rescue (#941): saved Ultra on an iGPU (>3x whole GPU budget) jumps directly to detectedTier
+  // (`min`) + immediate `locked30` in ~0.9 s without waiting for warmup or stepping through unplayable intermediate tiers.
+  const sCat = createAutoSettler()
+  let catNext = null
+  for (let i = 0; i < 12 && !catNext; i++) {
+    catNext = sCat.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 85, budgetMs: 16.67, canLock30: true,
+      detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(catNext, 'min', 'catastrophic whole-cost overload rescues straight to detectedTier (min)')
+  assert.equal(sCat.locked30, true, 'catastrophic rescue to min immediately engages locked30 when defaultLock30 is true')
+
+  // Unclocked phone swapchain burst ([16.7, 16.7, 166.7] ms -> ~66.7 ms avg = 15 fps) also rescues straight to min + lock30.
+  const sBurst = createAutoSettler()
+  let burstNext = null
+  const burstDts = [16.7, 16.7, 166.7]
+  for (let i = 0; i < 30 && !burstNext; i++) {
+    burstNext = sBurst.update({
+      ...play, dtMs: burstDts[i % 3], tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 7, lateShare: 0.40, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(burstNext, 'min', 'unclocked swapchain-burst slideshow rescues straight to detectedTier (min)')
+  assert.equal(sBurst.locked30, true)
+
+  // Mild overload on a fast GPU (22 ms vs 16.67 ms = 1.3x) does NOT trigger catastrophic rescue even with detectedTier='min'.
+  const sNotCat = createAutoSettler()
+  for (let i = 0; i < 20; i++) {
+    assert.equal(sNotCat.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 22, budgetMs: 16.67, canLock30: true,
+      detectedTier: 'min', defaultLock30: true,
+    }), null, '1.3x over-budget does not trigger catastrophic rescue before warmup')
+  }
+
+  // High-refresh display (240 Hz, budget = 4.17 ms): healthy 77 fps (13 ms GPU) or 80 fps unclocked must NOT trigger catastrophic rescue.
+  const s240 = createAutoSettler()
+  for (let i = 0; i < 20; i++) {
+    assert.equal(s240.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 13, budgetMs: 1000 / 240, canLock30: true,
+      detectedTier: 'high', defaultLock30: false,
+    }), null, 'healthy 77 fps on 240 Hz must not trigger catastrophic rescue')
+  }
+  const s240Unclocked = createAutoSettler()
+  for (let i = 0; i < 120; i++) {
+    assert.equal(s240Unclocked.update({
+      ...play, dtMs: 12.5, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.5, budgetMs: 1000 / 240, canLock30: true, detectedTier: 'high', defaultLock30: false,
+    }), null, 'healthy 80 fps unclocked on 240 Hz must not trigger catastrophic rescue')
+  }
+
+  // Discontinuity spikes (>500 ms tab-switch/GC hitches) are ignored and never rescue a healthy 60 fps device to Min at 30 fps.
+  const sHitch = createAutoSettler()
+  for (let i = 0; i < 10; i++) {
+    sHitch.update({
+      ...play, dtMs: 16.7, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.1, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(sHitch.update({
+    ...play, dtMs: 600, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+    shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+  }), null)
+  assert.equal(sHitch.update({
+    ...play, dtMs: 4000, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+    shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+  }), null)
+  assert.equal(sHitch.locked30, false, 'two >500 ms discontinuity hitches must not trigger catastrophic rescue')
+
+  // Sustained >500 ms frames (real <2 fps GPU overload) must still advance both catastrophic and ordinary dwells (#941).
+  const sSlowCat = createAutoSettler()
+  let slowCatTier = null
+  for (let i = 0; i < 12 && !slowCatTier; i++) {
+    slowCatTier = sSlowCat.update({
+      ...play, dtMs: 650, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.9, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(slowCatTier, 'min', 'sustained >500 ms overload must still trigger catastrophic rescue')
+  assert.equal(sSlowCat.locked30, true)
+
+  const sSlowFloor = createAutoSettler({ warmupMs: 200, floorDwellMs: 300, lock30DwellMs: 300 })
+  for (let i = 0; i < 12 && !sSlowFloor.locked30; i++) {
+    sSlowFloor.update({
+      ...play, dtMs: 650, tier: 'min', whole: false, clocked: false, scale: 0.35, floor: 0.35,
+      shed: 4, lateShare: 0.9, budgetMs: 16.67, canLock30: true,
+    })
+  }
+  assert.equal(sSlowFloor.locked30, true, 'sustained >500 ms overload at min must still trigger locked-30 fallback')
+
+  // Periodic isolated peaks on an unclocked 120 Hz device (ten 8.33 ms frames + one 200 ms frame = 38.8 fps mean)
+  // must NOT accumulate catastrophic dwell or rescue (#941).
+  const sPeak120 = createAutoSettler()
+  for (let cycle = 0; cycle < 40; cycle++) {
+    for (let j = 0; j < 10; j++) {
+      assert.equal(sPeak120.update({
+        ...play, dtMs: 8.33, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+        shed: 0, lateShare: 0.1, budgetMs: 8.33, canLock30: true, detectedTier: 'min', defaultLock30: true,
+      }), null)
+    }
+    assert.equal(sPeak120.update({
+      ...play, dtMs: 200, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.1, budgetMs: 8.33, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null, 'periodic 200 ms spikes inside 38.8 fps throughput must not trigger catastrophic rescue')
+  }
+  assert.equal(sPeak120.locked30, false)
+
+  // Unclocked phone GPU stall with a 15 ms CPU spike inside a 200 ms stall + brief cold-shader pause still rescues cleanly,
+  // while genuine CPU-bound overload (50 ms CPU inside 66.7 ms frames) does NOT trigger GPU rescue.
+  const sPhoneSpike = createAutoSettler()
+  let phoneSpikeTier = null
+  const spikeBurstDts = [16.7, 16.7, 200]
+  for (let i = 0; i < 18 && !phoneSpikeTier; i++) {
+    if (i === 5) {
+      // Brief cold-shader compile frame pauses without wiping accumulated catastrophic progress.
+      sPhoneSpike.update({
+        ...play, eligible: false, dtMs: 200, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+        shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+      })
+      continue
+    }
+    const dtMs = spikeBurstDts[i % 3]
+    phoneSpikeTier = sPhoneSpike.update({
+      ...play, dtMs, workCpuMs: dtMs > 100 ? 15.7 : 3, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.35, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(phoneSpikeTier, 'min', '15 ms CPU inside a 200 ms unclocked GPU stall must not wipe catastrophic rescue')
+  assert.equal(sPhoneSpike.locked30, true)
+
+  const sTrueCpu = createAutoSettler()
+  for (let i = 0; i < 30; i++) {
+    assert.equal(sTrueCpu.update({
+      ...play, dtMs: 66.7, workCpuMs: 50, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.9, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null, 'genuine CPU-bound 15 fps frames must not trigger GPU catastrophic rescue')
+  }
 })
 
 check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min while keeping fast GPUs and XR at 60+', () => {
   const uw = { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }
   const uhd = priorRatesFor({ vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770' }, 'standard')
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'min'), true)
+  // Even on a warm/fast probe reading of Intel UHD 770, min still boots deterministically at 30 fps (#941).
+  assert.equal(shouldDefaultTo30Fps({ marchMpMs: 4.0, bwMpMs: 1.8, source: 'probe' }, uw, 'standard', 'min'), true)
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'med'), false, 'only applies when tier is min')
   assert.equal(shouldDefaultTo30Fps(uhd, { ...uw, xr: true }, 'standard', 'min'), false, 'never locks XR to 30')
   const fastApu = { marchMpMs: 1.15, bwMpMs: 0.65, source: 'probe' }
@@ -585,6 +725,73 @@ await (async () => {
     assert.equal(locked30Calls, 1)
     assert.equal(notices.at(-1), 'Locked to 30 fps for smoother play')
     assert.ok(tele.some((e) => e.event === 'auto_rate_locked' && e.data.rate === 30))
+
+    // Catastrophic rescue through createAutoDetectController applies tier BEFORE applyLock30 so the lock survives, and notifies "(30 fps)".
+    const catOrder = []
+    const catNotices = []
+    let resolveCat = null
+    const catCtrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard', fingerprint: 'uhd-cat',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(), probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      applyAutoTier: (t) => { catOrder.push(`tier:${t}`); return new Promise((r) => { resolveCat = r }) },
+      applyLock30: () => { catOrder.push('lock30') },
+      notify: (msg) => catNotices.push(msg),
+    })
+    let catTier = null
+    for (let i = 0; i < 12 && !catTier; i++) {
+      catTier = catCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67,
+        shed: 7, clocked: true, totalGpuMs: 85, budgetMs: 16.67, lateShare: 0.9, workCpuMs: 4, whole: true, canLock30: true,
+      })
+    }
+    assert.equal(catTier, 'min')
+    assert.deepEqual(catOrder, ['tier:min', 'lock30'], 'applyAutoTier must run before applyLock30 so lower() does not clear the 30 lock')
+    resolveCat('ok')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.deepEqual(catNotices, ['Adjusted graphics to Min (30 fps) for smoother play'])
+
+    // If the player clears the 30 fps fallback (e.g. selects 60 fps limit) while tier apply is pending, completion omits "(30 fps)" and rate: 30.
+    const clearedNotices = []
+    const clearedTele = []
+    let resolveCleared = null
+    let sessionRate = null
+    const clearedCtrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard', fingerprint: 'uhd-cat-cleared',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(), probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      applyAutoTier: () => new Promise((r) => { resolveCleared = r }),
+      applyLock30: () => { sessionRate = 30 },
+      getSessionRate: () => sessionRate,
+      notify: (msg) => clearedNotices.push(msg),
+      telemetry: (event, data) => clearedTele.push({ event, data }),
+    })
+    let clearedTier = null
+    for (let i = 0; i < 12 && !clearedTier; i++) {
+      clearedTier = clearedCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67,
+        shed: 7, clocked: true, totalGpuMs: 85, budgetMs: 16.67, lateShare: 0.9, workCpuMs: 4, whole: true, canLock30: true,
+      })
+    }
+    assert.equal(clearedTier, 'min')
+    assert.equal(sessionRate, 30)
+    sessionRate = null // simulates choice.setLimit(60) while applyAutoTier is pending
+    resolveCleared('ok')
+    await new Promise((r) => setTimeout(r, 0))
+    assert.deepEqual(clearedNotices, ['Adjusted graphics to Min for smoother play'])
+    const settledEvt = clearedTele.find((e) => e.event === 'auto_tier_settled')
+    assert.ok(settledEvt)
+    assert.equal('rate' in settledEvt.data, false, 'stale rate: 30 must not be emitted once sessionRate was cleared')
 
     // Superseded, rejected, and synchronously throwing applies never flash "Adjusted graphics".
     for (const kind of ['superseded', 'reject', 'throw']) {

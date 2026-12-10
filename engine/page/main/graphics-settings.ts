@@ -805,6 +805,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       return lastApply ?? undefined
     },
     applyLock30: () => { choice.lowerRate(30) },
+    getSessionRate: () => choice.loweredRate,
     notify: (msg) => over.notice(msg, 4500),
     telemetry: (event, data) => getTelemetry()?.event(event, data),
   })

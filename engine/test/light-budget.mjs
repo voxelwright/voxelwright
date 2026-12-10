@@ -169,5 +169,14 @@ await ok('nothing shed is the full budget, one object a set of steps', () => {
   assert.equal(lightBudgetFor({ ...none, giFarLean: true }), lightBudgetFor({ ...none, giFarLean: true }))
 })
 
+await ok('fastShade: caps clustered lights to LEAN.fastShadeClusterLights (20) on min (#941)', () => {
+  const b = lightBudgetFor({ ...none, lightsBudget: true, fastShade: true })
+  assert.equal(b.clusterLights, LEAN.fastShadeClusterLights)
+  assert.equal(b.clusterLights, 20)
+  setLightBudget(b)
+  const fast = street()
+  assert.equal(fast.count, LEAN.fastShadeClusterLights)
+})
+
 if (failed.length) { console.log(`light-budget: ${failed.length} of ${n} checks failed`); process.exit(1) }
 console.log(`light-budget: ${n} checks passed`)
