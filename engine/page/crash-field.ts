@@ -1,18 +1,265 @@
-// The crash displacement field (#584, proposal 3A): a crashed vehicle's shape as a 10 cm grid the core builds from the
-// impact list `deform.ts` keeps (`DeformState.impacts`) and the wheel envelopes it keeps clear of
-// (`DeformState.wheels`), drawn by `hero-mesh.ts` (`crashGrid`). Pages share the impacts, never the grid. This module owns the switch between it and the six analytic dents (`legacy`), the phone
-// settings, the one call into `core.wasm` (`engine/core/src/crash_field.rs`), and the CPU's reading of the grid on
-// screen (`crashGridShown`, `crashPointCpu`): wheels, picking and the engine vent move with the same grid the car is
-// drawn with (#1147), and with the six dents only where the renderer draws those.
+// The crash displacement field (#584, #1147): one vehicle's crushed shape as a 10 cm grid built by Rust/Wasm
+// (`engine/core/src/crash_field.rs`) from its impact list (`DeformState.impacts`) and wheel envelopes
+// (`DeformState.wheels`). Pages share only the impacts, never the grid.
+//
+// Single owner of vehicle impact tracking (`VehicleDeformation`), engine fire/smoke thresholds (`engineLevel`),
+// `core.wasm` crash-field builds (`buildCrashField`), the CPU grid mirror (`showCrashGrid`, `crashGridShown`,
+// `sampleCrashGrid`, `crashPointCpu`), and the shared WGSL damage-shading helpers (`CRASH_SHADING_WGSL`).
+// The legacy 6-analytic-sphere evaluator (`deform.ts`) is retired (#1147).
 
-import { CRASH_IMPACT_FLOATS, CRASH_MAX_WHEELS, CRASH_WHEEL_FLOATS, deformPointCpu, type DeformState, type DeformVec3 } from './deform.ts'
 import { getFineCore } from './fine-core.ts'
 import { wasmPtr, wasmView } from './wasm.ts'
 
-export type CrashMode = 'legacy' | 'field'
-export const CRASH_MODES: readonly CrashMode[] = ['legacy', 'field']
+/** 0..1 for how hard a hit was, from closing speed (cells/s) and impulse. Matches `bodies/living.rs` `impact_severity`. */
+export const impactSeverity = (closingSpeed: number, push: number): number =>
+  Math.min(1, Math.max(0, (closingSpeed - 18) / 110)) * (0.85 + 0.15 * push / (push + 8000))
+
+export type DeformVec3 = readonly [number, number, number]
+export interface BodyState {
+  pos: DeformVec3
+  rot: readonly [number, number, number, number]
+  cell: number
+  born: { com: DeformVec3; size: DeformVec3 }
+  /** motor.front: +x, -x, +z, -z; defaults to +x, NOT the lamp's one-based axis. */
+  front?: 0 | 1 | 2 | 3
+  maxCrushCells?: number
+}
+export interface CabinBox { min: DeformVec3; max: DeformVec3 }
+
+/** `hoodDamage` at which a struck engine burns (#37, #584): below it the bonnet steams or smokes and nothing chars. */
+export const ENGINE_FIRE = 0.78
+/** Chassis wear (the core's crumple reserve spent, LIVE's top bits) from which a struck engine may burn (#704): a
+ * substantial blow or two from breaking. Below it a struck engine steams or smokes, however often its front was hit. */
+export const NEAR_WRECK_WEAR = 0.75
+/** The heaviest a struck engine steams with its chassis whole: the front's damage alone never brings smoke (#704). */
+const STEAM_MOST = 0.5
+
+/**
+ * How a struck engine shows (#37, #584, #704), as the level `puffs.ts` `engine` reads: steam from 0.25, smoke from
+ * 0.52, fire from ENGINE_FIRE. `hoodDamage` (the look's) says how hard the front was struck; how near the car is to
+ * breaking decides how far it may go: `chassis` is what the core says (`told.ts` LIVE `wear`, and `wrecked` for a
+ * raced car kept whole); without a word from the core (a parked car the page struck), the look's own `health` stands
+ * in for the wear. Fire is a near-wreck state only; below it the steam turns to smoke as the wear grows.
+ */
+export function engineLevel(hoodDamage: number, chassis: { readonly wear?: number; readonly wrecked?: boolean } | undefined, health: number): number {
+  if (!(hoodDamage > 0)) return 0
+  const told = chassis && Number.isFinite(chassis.wear)
+  const wear = Math.max(0, Math.min(1, told ? chassis.wear! : 1 - (Number.isFinite(health) ? health : 1)))
+  if (chassis?.wrecked || wear >= NEAR_WRECK_WEAR) return Math.min(1, hoodDamage)
+  const most = STEAM_MOST + (ENGINE_FIRE - 0.001 - STEAM_MOST) * (wear / NEAR_WRECK_WEAR)
+  return Math.min(hoodDamage, most)
+}
+
+/** Floats in one impact record: core `crash_field.rs` `IMPACT_FLOATS`. */
+export const CRASH_IMPACT_FLOATS = 8
+/** Where each field of an impact record starts, in floats (`test/ffi-abi.mjs` holds these against the core's reader). */
+export const CRASH_IMPACT_LANES = { point: 0, inward: 3, closingSpeed: 6, impulse: 7 } as const
+/** Floats in one wheel envelope record: core `crash_field.rs` `WHEEL_FLOATS`. */
+export const CRASH_WHEEL_FLOATS = 6
+/** Where each field of a wheel record starts, in floats (`test/ffi-abi.mjs` holds these against `Wheel::read`). */
+export const CRASH_WHEEL_LANES = { center: 0, radius: 3, halfWidth: 4, axis: 5 } as const
+/** Most wheel envelopes the core reads (`MAX_WHEELS`). */
+export const CRASH_MAX_WHEELS = 16
+
+/** One tyre's envelope in the struck mesh's fine cells: a cylinder round its axle (`axis` 0, 1 or 2), clearance included. */
+export interface CrashWheel { readonly center: DeformVec3; readonly radius: number; readonly halfWidth: number; readonly axis: 0 | 1 | 2 }
+
+export interface DeformState {
+  /** Changes on impact, reframe, or repair so attached effects and GPU grids know when to rebuild. */
+  revision: number
+  front: 0 | 1 | 2 | 3
+  health: number
+  hoodDamage: number
+  /** Front, rear, left, right (relative to motor.front). */
+  readonly glassCrack: Float64Array
+  /** Per-corner damage intensity [FL, FR, RL, RR] in 0..1 (relative to motor.front). */
+  readonly cornerDamage: Float32Array
+  scuff: number
+  /** Persistent union of supplied survival boxes; do not modify externally. */
+  readonly cabin: Float64Array
+  /** Every accepted blow in order (#584 crash field), CRASH_IMPACT_FLOATS each: local fine point, inward direction,
+   * closing speed, impulse. Never merges or drops one; `buildCrashField` feeds this to `crash_field.rs`. */
+  impacts: Float32Array
+  impactCount: number
+  /** The tyres the crash field keeps the skin clear of (#584), CRASH_WHEEL_FLOATS each in the struck mesh's fine
+   * cells, as the last impact gave them. Derived from the look every page has, never shared. */
+  wheels?: Float32Array
+  wheelCount?: number
+  /** The struck mesh's fine extent and fine cells per 10 cm body cell, as the last impact gave them. */
+  readonly fineSize: Float64Array
+  per: number
+}
+
+const clamp = (v: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v))
+const finite3 = (v: ArrayLike<number>) => Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
+
+function fresh(): DeformState {
+  return {
+    revision: 0,
+    front: 0,
+    health: 1,
+    hoodDamage: 0,
+    glassCrack: new Float64Array(4),
+    cornerDamage: new Float32Array(4),
+    scuff: 0,
+    cabin: new Float64Array(6),
+    impacts: new Float32Array(CRASH_IMPACT_FLOATS * 8),
+    impactCount: 0,
+    fineSize: new Float64Array(3),
+    per: 0,
+  }
+}
+
+/** Appends one local-space crash impact record to `s.impacts`, growing the backing buffer as needed. */
+export function pushCrashImpact(s: DeformState, point: DeformVec3, inward: DeformVec3, closingSpeed: number, impulse: number): void {
+  const count = s.impactCount
+  let list = s.impacts
+  if ((count + 1) * CRASH_IMPACT_FLOATS > list.length) {
+    const grown = new Float32Array(Math.max(CRASH_IMPACT_FLOATS * 8, list.length * 2))
+    grown.set(list)
+    list = grown
+  }
+  const r = count * CRASH_IMPACT_FLOATS, L = CRASH_IMPACT_LANES
+  list.set(point, r + L.point)
+  list.set(inward, r + L.inward)
+  list[r + L.closingSpeed] = closingSpeed
+  list[r + L.impulse] = impulse
+  s.impacts = list
+  s.impactCount = count + 1
+}
+
+/** Keeps the latest wheel envelopes; a malformed one is left out (the core would refuse the whole build). */
+function setWheels(s: DeformState, wheels: readonly CrashWheel[]) {
+  const list = s.wheels ?? new Float32Array(CRASH_WHEEL_FLOATS * 4)
+  let count = 0, out = list
+  for (const w of wheels) {
+    if (count >= CRASH_MAX_WHEELS) break
+    if (!finite3(w.center) || !(w.radius > 0) || !(w.halfWidth > 0) || !Number.isFinite(w.radius + w.halfWidth) || (w.axis !== 0 && w.axis !== 1 && w.axis !== 2)) continue
+    if ((count + 1) * CRASH_WHEEL_FLOATS > out.length) { const grown = new Float32Array(out.length * 2); grown.set(out); out = grown }
+    const r = count * CRASH_WHEEL_FLOATS, L = CRASH_WHEEL_LANES
+    out.set(w.center, r + L.center)
+    out[r + L.radius] = w.radius
+    out[r + L.halfWidth] = w.halfWidth
+    out[r + L.axis] = w.axis
+    count++
+  }
+  s.wheels = out
+  s.wheelCount = count
+}
+
+export class VehicleDeformation {
+  private readonly vehicles = new Map<number, DeformState>()
+  get(id: number): DeformState | undefined { return this.vehicles.get(id) }
+  clearVehicle(id: number): void { this.vehicles.delete(id) }
+  repairVehicle(id: number): void {
+    const s = this.vehicles.get(id)
+    if (!s) return
+    s.revision++
+    s.impactCount = 0
+    s.wheelCount = 0
+    s.health = 1
+    s.hoodDamage = 0
+    s.scuff = 0
+    s.glassCrack.fill(0)
+    s.cornerDamage.fill(0)
+    s.cabin.fill(0)
+    shown.delete(s)
+  }
+  /** Moves impacts, wheel envelopes and cabin bounds from an earlier grid into the surviving grid's coordinates. */
+  reframeVehicle(id: number, scale: number, offset: DeformVec3): void {
+    const s = this.vehicles.get(id)
+    if (!s || !s.impactCount || (scale === 1 && offset.every(v => v === 0))) return
+    for (let a = 0; a < s.cabin.length; a++) s.cabin[a] = s.cabin[a] * scale + offset[a % 3]
+    const list = s.impacts
+    for (let i = 0; i < s.impactCount; i++) {
+      const r = i * CRASH_IMPACT_FLOATS
+      for (let a = 0; a < 3; a++) list[r + a] = list[r + a] * scale + offset[a]
+    }
+    const wheels = s.wheels
+    if (wheels) for (let i = 0; i < (s.wheelCount ?? 0); i++) {
+      const r = i * CRASH_WHEEL_FLOATS, L = CRASH_WHEEL_LANES
+      for (let a = 0; a < 3; a++) wheels[r + L.center + a] = wheels[r + L.center + a] * scale + offset[a]
+      wheels[r + L.radius] *= scale
+      wheels[r + L.halfWidth] *= scale
+    }
+    for (let a = 0; a < 3; a++) s.fineSize[a] *= scale
+    if (s.per) s.per *= scale
+    s.revision++
+  }
+  /** Allocates on the first accepted impact for an ID, and doubles the impact list past each 8, 16, 32 ... blows.
+   * Invalid input is rejected without changing damage; gentle rubs (< 18 cells/s) create no state.
+   * Call reframeVehicle when the grid corner or cell size changes (pose alone needs no update).
+   */
+  recordImpact(id: number, body: BodyState, worldHit: DeformVec3, worldNormal: DeformVec3, closingSpeed: number, push: number, cabinBox?: CabinBox, wheels?: readonly CrashWheel[]): DeformState | undefined {
+    const old = this.vehicles.get(id), size = body.born.size, q = body.rot
+    if (!Number.isFinite(closingSpeed) || closingSpeed < 18 || !Number.isFinite(push) || push < 0 ||
+        !Number.isSafeInteger(id) || id < 0 || !finite3(body.pos) || !finite3(body.born.com) || !finite3(size) ||
+        Math.min(size[0], size[1], size[2]) <= 0 || !finite3(worldHit) || !finite3(worldNormal) ||
+        !finite3(q) || !Number.isFinite(q[3]) || !Number.isFinite(body.cell) || body.cell <= 0 ||
+        (body.maxCrushCells !== undefined && (!Number.isFinite(body.maxCrushCells) || body.maxCrushCells < 0)) ||
+        (body.front !== undefined && (!Number.isInteger(body.front) || body.front < 0 || body.front > 3))) return old
+    if (cabinBox && (!finite3(cabinBox.min) || !finite3(cabinBox.max) || cabinBox.min[0] > cabinBox.max[0] || cabinBox.min[1] > cabinBox.max[1] || cabinBox.min[2] > cabinBox.max[2])) return old
+    const qlen = Math.hypot(q[0], q[1], q[2], q[3]), nlen = Math.hypot(worldNormal[0], worldNormal[1], worldNormal[2])
+    if (qlen < 1e-8 || nlen < 1e-8) return old
+    const x = -q[0] / qlen, y = -q[1] / qlen, z = -q[2] / qlen, w = q[3] / qlen
+    const hx = worldHit[0] - body.pos[0], hy = worldHit[1] - body.pos[1], hz = worldHit[2] - body.pos[2]
+    const tx = 2 * (y * hz - z * hy), ty = 2 * (z * hx - x * hz), tz = 2 * (x * hy - y * hx)
+    const px = (hx + w * tx + y * tz - z * ty) / body.cell + body.born.com[0]
+    const py = (hy + w * ty + z * tx - x * tz) / body.cell + body.born.com[1]
+    const pz = (hz + w * tz + x * ty - y * tx) / body.cell + body.born.com[2]
+    const nx = -worldNormal[0] / nlen, ny = -worldNormal[1] / nlen, nz = -worldNormal[2] / nlen
+    const ux = 2 * (y * nz - z * ny), uy = 2 * (z * nx - x * nz), uz = 2 * (x * ny - y * nx)
+    const dx = nx + w * ux + y * uz - z * uy, dy = ny + w * uy + z * ux - x * uz, dz = nz + w * uz + x * uy - y * ux
+    if (!Number.isFinite(px + py + pz + dx + dy + dz)) return old
+    const s = old ?? fresh(), initial = s.impactCount === 0
+    // Keep any previous protection if a caller enlarges/moves the camera envelope.
+    for (let a = 0; a < 3; a++) {
+      const lo = cabinBox ? cabinBox.min[a] : size[a] * (a === 1 ? 0.35 : 0.15)
+      const hi = cabinBox ? cabinBox.max[a] : size[a] * (a === 1 ? 1.5 : 0.85)
+      s.cabin[a] = initial ? lo : Math.min(s.cabin[a], lo)
+      s.cabin[a + 3] = initial ? hi : Math.max(s.cabin[a + 3], hi)
+    }
+    const severity = impactSeverity(closingSpeed, push)
+    pushCrashImpact(s, [px, py, pz], [dx, dy, dz], closingSpeed, push)
+    if (wheels) setWheels(s, wheels)
+    for (let a = 0; a < 3; a++) s.fineSize[a] = size[a]
+    s.per = 1 / body.cell
+    s.health = Math.max(0, s.health - (0.002 + severity * severity * 0.3))
+    s.scuff = clamp(s.scuff + 0.04 + severity * 0.5)
+    const front = body.front ?? 0, axis = front < 2 ? 0 : 2, sign = front % 2 === 0 ? 1 : -1
+    s.front = front
+    const along = ((axis === 0 ? px : pz) / size[axis] - 0.5) * 2 * sign
+    const across = ((axis === 0 ? pz / size[2] : -px / size[0]) - (axis === 0 ? 0.5 : -0.5)) * 2 * sign
+    s.hoodDamage = clamp(s.hoodDamage + severity * severity * 0.45 * clamp((along + 0.1) / 0.8))
+    // Per-corner damage [FL, FR, RL, RR]: corner hits isolate the struck lamp; central hits split across both lamps on that end.
+    const cornerHit = severity * (0.35 + 0.65 * severity)
+    const frontW = clamp((along - 0.1) / 0.6)
+    const rearW = clamp((-along - 0.1) / 0.6)
+    const leftW = clamp(0.5 - across * 0.85)
+    const rightW = clamp(0.5 + across * 0.85)
+    s.cornerDamage[0] = clamp(s.cornerDamage[0] + cornerHit * frontW * leftW)
+    s.cornerDamage[1] = clamp(s.cornerDamage[1] + cornerHit * frontW * rightW)
+    s.cornerDamage[2] = clamp(s.cornerDamage[2] + cornerHit * rearW * leftW)
+    s.cornerDamage[3] = clamp(s.cornerDamage[3] + cornerHit * rearW * rightW)
+    const glass = clamp((severity - 0.2) / 0.8) * clamp(py / size[1] * 2) * 0.55
+    const zone = Math.abs(along) >= Math.abs(across) ? (along >= 0 ? 0 : 1) : (across >= 0 ? 3 : 2)
+    s.glassCrack[zone] = clamp(s.glassCrack[zone] + glass)
+    s.revision++
+    if (!old) this.vehicles.set(id, s)
+    return s
+  }
+}
+
+const defaultTracker = new VehicleDeformation()
+export const recordImpact = defaultTracker.recordImpact.bind(defaultTracker)
+export const clearVehicle = defaultTracker.clearVehicle.bind(defaultTracker)
+export const repairVehicle = defaultTracker.repairVehicle.bind(defaultTracker)
+export const getVehicleDamage = defaultTracker.get.bind(defaultTracker)
+
+export type CrashMode = 'field'
+export const CRASH_MODES: readonly CrashMode[] = ['field']
 export interface CrashSettings {
-  /** `field` draws the grid; `legacy` the six analytic dents. A field that cannot be built falls back to the dents. */
+  /** Always `field` (the 10 cm Rust/Wasm crash displacement field; legacy 6-dent mode retired in #1147). */
   readonly mode: CrashMode
   /** Half the texels on each axis (a phone): about 25 kB a car instead of 155 kB. */
   readonly halfRes: boolean
@@ -25,8 +272,7 @@ export const crashSettings = (): CrashSettings => settings
 /** Changes whenever the settings do, so a renderer knows to rebuild its grids. */
 export const crashSettingsRevision = (): number => revision
 export function setCrashMode(mode: string): CrashMode {
-  if (!CRASH_MODES.includes(mode as CrashMode)) throw new RangeError(`crash mode must be legacy or field (got ${mode})`)
-  if (settings.mode !== mode) { settings = { ...settings, mode: mode as CrashMode }; revision++ }
+  if (!CRASH_MODES.includes(mode as CrashMode)) throw new RangeError(`crash mode must be field (legacy 6-dent mode was removed in #1147; got ${mode})`)
   return settings.mode
 }
 /** A phone builds half-resolution grids and draws no wrinkle or scratch noise. */
@@ -82,11 +328,11 @@ let last: CrashBuildRecord | null = null
 export const crashFieldStatus = (): { mode: CrashMode; halfRes: boolean; impacts: number; last: CrashBuildRecord | null } =>
   ({ mode: settings.mode, halfRes: settings.halfRes, impacts: last?.impacts ?? 0, last })
 
-/** Builds `state`'s grid in the core. Null when there is nothing to build or the core refused it (the caller draws the
- * dents instead). Upload `view` before anything else calls the core. `rig` (`CRASH_RIG_IN_FLOATS`, the field's fine
+/** Builds `state`'s grid in the core. Null when there is nothing to build or the core refused it.
+ * Upload `view` before anything else calls the core. `rig` (`CRASH_RIG_IN_FLOATS`, the field's fine
  * cells) asks for the rigid parts, hood and seams read from the same grid. */
 export function buildCrashField(state: DeformState, halfRes: boolean, rig?: ArrayLike<number> | null): CrashBuild | null {
-  const count = state.impactCount ?? 0, impacts = state.impacts, size = state.fineSize, per = state.per ?? 0
+  const count = state.impactCount, impacts = state.impacts, size = state.fineSize, per = state.per
   const fail = (why: string) => { last = { halfRes, impacts: count, dims: null, failed: why }; return null }
   if (!count || !impacts || !size || !(per > 0)) return null
   const core = crashCore()
@@ -140,16 +386,15 @@ export function showCrashGrid(state: DeformState, built: CrashBuild): CrashGridS
   shown.set(state, g)
   return g
 }
-/** The renderer dropped its grid `g` for a state, or the core refused a rebuild of it: the CPU reads the dents again,
- * unless another renderer (a replacement after a lost device) has shown a newer grid since. */
+/** The renderer dropped its grid `g` for a state, or the core refused a rebuild of it, unless another renderer
+ * (a replacement after a lost device) has shown a newer grid since. */
 export function hideCrashGrid(state: DeformState, g: CrashGridShown | null): void {
   if (g && shown.get(state) === g) shown.delete(state)
 }
-/** The grid drawn for `state`, under the renderer's own rule (`hero-mesh.ts` `crashGridFor` and the shader's
- * `crashActive`): field mode, some impacts, and a grid built more than one texel wide. Undefined means the renderer
- * draws the six dents. */
+/** The grid drawn for `state`, under the renderer's own rule (`crashActive`): some impacts, and a grid built more than
+ * one texel wide. Undefined means the car is currently drawn undeformed. */
 export function crashGridShown(state: DeformState | undefined): CrashGridShown | undefined {
-  if (!state || !(state.impactCount ?? 0) || settings.mode !== 'field') return undefined
+  if (!state || !state.impactCount) return undefined
   const g = shown.get(state)
   return g && g.dims[0] > 1 ? g : undefined
 }
@@ -159,7 +404,7 @@ for (let h = 0; h < halfTable.length; h++) {
   const e = (h >> 10) & 31, f = h & 1023, sign = h & 0x8000 ? -1 : 1
   halfTable[h] = e === 0 ? sign * f * 2 ** -24 : e === 31 ? (f ? NaN : sign * Infinity) : sign * (1 + f / 1024) * 2 ** (e - 15)
 }
-/** The grid's trilinear `(dx, dy, dz, strain)` at a fine-cell point, as the hero shader's `crashAt` samples it (texel
+/** The grid's trilinear `(dx, dy, dz, strain)` at a fine-cell point, as the shader's `crashAt` samples it (texel
  * centres at `(i + 0.5) * texel`, clamped to the edge), into `out`. */
 export function sampleCrashGrid(g: CrashGridShown, p: ArrayLike<number>, out: Float64Array | number[] = [0, 0, 0, 0]): Float64Array | number[] {
   const [nx, ny, nz] = g.dims
@@ -176,12 +421,12 @@ export function sampleCrashGrid(g: CrashGridShown, p: ArrayLike<number>, out: Fl
   }
   return out
 }
-/** How the CPU moved its crash points since the page loaded: by the grid, or by the six dents (`test/crash-cpu.mjs`). */
+
+/** How the CPU moved its crash points since the page loaded (`test/crash-cpu.mjs`). `dents` stays 0 forever (#1147). */
 export const crashCpuCounts = { field: 0, dents: 0 }
 const scratch = [0, 0, 0, 0]
 /** Where a fine-cell rest point of `state`'s vehicle is drawn, without the hero rig's part rules (wheels, the engine
- * vent): the grid on screen when there is one, else the six dents, as the renderer chooses. `norm` is the dents'
- * bent normal, or `n` unchanged under the grid. */
+ * vent): the crash grid on screen when there is one, else rest `p` unchanged (matching every renderer, #1147). */
 export function crashPointCpu(state: DeformState | undefined, p: DeformVec3, n: DeformVec3): { pos: [number, number, number]; norm: [number, number, number] } {
   const g = crashGridShown(state)
   if (g) {
@@ -189,6 +434,63 @@ export function crashPointCpu(state: DeformState | undefined, p: DeformVec3, n: 
     const d = sampleCrashGrid(g, p, scratch)
     return { pos: [p[0] + d[0], p[1] + d[1], p[2] + d[2]], norm: [n[0], n[1], n[2]] }
   }
-  if (state?.dentCount) crashCpuCounts.dents++
-  return deformPointCpu(p, n, state)
+  return { pos: [p[0], p[1], p[2]], norm: [n[0], n[1], n[2]] }
 }
+
+/** Shared WGSL damage-shading helpers (paint scuff/crease, broken lamps, glass cracks, noise); zero 6-dent vertex math. */
+export const CRASH_SHADING_WGSL = /* wgsl */ `
+struct DeformResult { pos: vec3f, norm: vec3f, scuff: f32, crease: f32 }
+struct DeformPaint { albedo: vec3f, roughBoost: f32, clearcoatKeep: f32 }
+fn deformHash(p: vec3f) -> f32 { return fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453); }
+fn deformNoise(p: vec3f) -> f32 {
+  let c = floor(p);
+  let f = fract(p);
+  let e = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(deformHash(c), deformHash(c + vec3f(1.0, 0.0, 0.0)), e.x),
+        mix(deformHash(c + vec3f(0.0, 1.0, 0.0)), deformHash(c + vec3f(1.0, 1.0, 0.0)), e.x), e.y),
+    mix(mix(deformHash(c + vec3f(0.0, 0.0, 1.0)), deformHash(c + vec3f(1.0, 0.0, 1.0)), e.x),
+        mix(deformHash(c + vec3f(0.0, 1.0, 1.0)), deformHash(c + vec3f(1.0, 1.0, 1.0)), e.x), e.y),
+    e.z,
+  );
+}
+fn deformPaint(albedo: vec3f, scuff: f32, crease: f32, p: vec3f) -> DeformPaint { return deformPaintSeen(albedo, scuff, crease, p, 1.0); }
+// At the crushed centre a lamp loses its light. A lamp on the shoulder stays lit.
+fn deformLamp(scuff: f32) -> f32 { return smoothstep(0.58, 0.88, scuff); }
+// A crushed paint edge lifts in a short, irregular patch. Only its deepest chips expose metal.
+fn deformPaintSeen(albedo: vec3f, scuff: f32, crease: f32, p: vec3f, detail: f32) -> DeformPaint {
+  if (scuff <= 0.0 && crease <= 0.0) { return DeformPaint(albedo, 0.0, 1.0); }
+  let x = (p.x + 0.35) / 3.25;
+  let tip = max(0.0, 1.0 - x*x);
+  let grain = deformNoise(p * vec3f(2.8,5.3,2.2));
+  let flake = deformNoise(p * vec3f(1.1,1.9,1.1) + vec3f(9.4,2.5,0.3));
+  let path = 0.11*x - 0.10*x*x + 0.25*(flake - 0.5);
+  let edge = abs(p.y - path) - tip * (0.13 + 0.26*(1.0 - smoothstep(-0.65,0.66,x)) + 0.32*(flake - 0.5));
+  let scar = tip * (1.0 - smoothstep(-0.06,0.06,edge + 0.15*(grain-0.5)));
+  let rubbed = smoothstep(0.10, 0.46, scuff) * scar * detail;
+  // Crisp sheet-metal buckle fold contrast: inside the contact strip expose dark primer & scraped bare steel;
+  // across the wider fold crease craze roughness and strip factory clearcoat without staining paint outside contact.
+  let foldCrease = smoothstep(0.32, 0.84, crease) * detail;
+  let scratchLine = smoothstep(0.54, 0.82, deformNoise(p * vec3f(7.5, 1.8, 7.5) + vec3f(2.1, 0.4, 5.8))) * foldCrease;
+  let steel = max(smoothstep(0.52, 0.76, grain) * smoothstep(0.24, 0.66, scuff), scratchLine * 0.92);
+  let primer = mix(vec3f(0.14, 0.13, 0.12), albedo, 0.14);
+  let bareSteel = vec3f(0.46, 0.48, 0.52);
+  let colour = mix(albedo, mix(primer, bareSteel, steel), rubbed);
+  // A crushed coat crazes on both flanks; bare-steel scratches stay subtly metallic while primer/creases turn matte.
+  let crazed = smoothstep(0.10, 0.65, scuff) * (0.50 + 0.50 * crease);
+  let rough = min(0.92, scuff * 0.02 + crazed * 0.54 + rubbed * 0.62 - scratchLine * rubbed * 0.24);
+  return DeformPaint(colour, max(0.0, rough), (1.0 - crazed * 0.88) * (1.0 - rubbed * 0.98) * (1.0 - foldCrease * 0.55));
+}
+// p is window-local, relative to the impact center, in the same fine cells as scuff.
+fn deformGlass(crack: f32, scuff: f32, p: vec3f) -> f32 {
+  if (crack <= 0.0 || scuff <= 0.0) { return 0.0; }
+  let radial = length(p);
+  let angle = atan2(p.y + p.z * 0.37, p.x + 0.0001);
+  let jag = (deformNoise(p * 0.45 + vec3f(2.3, 5.1, 1.7)) - 0.5) * 0.55;
+  let spokes = 1.0 - smoothstep(0.015, 0.095, abs(sin(angle * 7.0 + jag + sin(radial * 0.55) * 0.22)));
+  let sector = floor((angle + 3.14159) * 2.23);
+  let ringShift = deformHash(vec3f(sector, 1.0, 4.0)) * 3.14;
+  let rings = 1.0 - smoothstep(0.02, 0.12, abs(sin(radial * 1.45 + ringShift + sin(angle * 5.0) * 0.35)));
+  return clamp(crack, 0.0, 1.0) * clamp(scuff, 0.0, 1.0) * clamp(max(spokes, rings * 0.72) + crack * 0.12, 0.0, 1.0);
+}
+`

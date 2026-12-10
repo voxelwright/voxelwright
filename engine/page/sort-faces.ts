@@ -1,7 +1,7 @@
 // A look's faces sorted the way the GPU takes them (pieces.ts draws them): its own module so the worker that makes
 // a car's smooth faces (streetfaces.ts) can sort them too, off the page's thread (#958), without pieces.ts's GPU code.
 import type { CrashOpening } from './crash-opening.ts'
-import type { DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, impactSeverity, type DeformState } from './crash-field.ts'
 import type { HeroFaceCoverer } from './hero-vehicle.ts'
 import type { Born } from './told.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -29,13 +29,16 @@ export interface SortFacesScratch {
 export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
   const spheres: number[] = []
-  if (deform?.dentCount) {
-    const n = Math.min(deform.dentCount, deform.dents.length)
+  if (deform?.impactCount && deform.impacts) {
+    const per = deform.per > 0 ? deform.per : 1
+    const maxSpan = deform.fineSize ? Math.max(deform.fineSize[0], deform.fineSize[2]) : 200
+    const n = deform.impactCount
     for (let i = 0; i < n; i++) {
-      const d = deform.dents[i]
-      if (d.radius <= 0.0001) continue
-      const r = d.radius + 1.2 * d.depth + 2.0
-      spheres.push(d.center[0], d.center[1], d.center[2], r * r)
+      const o = i * CRASH_IMPACT_FLOATS
+      const sev = impactSeverity(deform.impacts[o + CRASH_IMPACT_LANES.closingSpeed], deform.impacts[o + CRASH_IMPACT_LANES.impulse])
+      const reach = Math.min((2.5 + 10.5 * Math.sqrt(sev)) * per, maxSpan * 0.45)
+      const r = reach * 1.15 + 3.0 * per
+      spheres.push(deform.impacts[o], deform.impacts[o + 1], deform.impacts[o + 2], r * r)
     }
   }
   const boxes: number[] = []

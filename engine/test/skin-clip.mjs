@@ -1,7 +1,7 @@
 // #584 Lane 3 verification: fine-skin clipping (2.5 cm precision, crop + surface remap),
 // exterior panel stripping (inner chassis preservation & minPaintGuard), window glass shattering
 // (all 4 zones, all 4 fronts, real sculpted coupe, accurate centroids), longitudinal hood V-buckling &
-// lower bumper drop + cornerDamage in deform.ts, per-corner lampMask in lights.ts, and 3-stage engine
+// lower bumper drop + cornerDamage in crash-field.ts, per-corner lampMask in lights.ts, and 3-stage engine
 // steam/smoke/fire in puffs.ts.
 //
 //   npm --prefix engine run core && node engine/test/skin-clip.mjs
@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { GT_COUPE, sculptCoupeScript } from '../page/car-sculpt.ts'
-import { DEFORM_BYTES, VehicleDeformation, deformPointCpu, packDeformUniforms } from '../page/deform.ts'
+import { buildCrashField, crashPointCpu, showCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
 import { heroBackingStep, heroSupportCovered, heroSurfaceOccupancy } from '../page/hero-mesh.ts'
 import { clipHeroPlane, heroInstance, remapCoarseClip } from '../page/hero-vehicle.ts'
 import { createLocalLights } from '../page/lights.ts'
@@ -304,64 +304,29 @@ console.log('\n3. stripWindowGlass & stripAllGlass (zone isolation, all 4 fronts
   )
 }
 
-console.log('\n4. deform.ts (hood V-buckling, lower bumper drop, protect() safety, cornerDamage):')
+console.log('\n4. crash-field.ts (crash_field.rs buckling, cabin safety, cornerDamage, repair):')
 {
-  check(DEFORM_BYTES === 16 * 13, 'DEFORM_BYTES stays 208 bytes (52 floats)')
   const tracker = new VehicleDeformation()
   const body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [80, 24, 40] }, front: 0 }
   const cabin = { min: [20, 8, 8], max: [45, 32, 32] }
 
-  // 4a. Longitudinal front strike -> hood V-buckling (dot(v, up) > 0.12) & lower bumper drop (dot(v, up) < -0.15).
-  const frontal = tracker.recordImpact(1, body, [68, 12, 20], [1, 0, 0], 140, 10000, cabin)
-  const dent = frontal.dents[0]
-  // Upper hood buckle crest behind the nose tuck (vDir = +0.42, vUp = +0.42, vSide = 0):
-  const hoodPt = [dent.center[0] - 0.42 * dent.radius, dent.center[1] + 0.42 * dent.radius, dent.center[2]]
-  const hoodBent = deformPointCpu(hoodPt, [0, 1, 0], frontal)
-  check(
-    hoodBent.pos[1] - hoodPt[1] > 0.08 * dent.depth,
-    `longitudinal hit buckles upper hood upward (+${((hoodBent.pos[1] - hoodPt[1]) / dent.depth).toFixed(3)} * depth)`,
-  )
-  // Lower bumper apron point (vUp = -0.42):
-  const bumperPt = [dent.center[0], dent.center[1] - 0.42 * dent.radius, dent.center[2]]
-  const bumperBent = deformPointCpu(bumperPt, [1, 0, 0], frontal)
-  check(
-    bumperBent.pos[1] - bumperPt[1] < -0.08 * dent.depth,
-    `longitudinal hit droops lower bumper apron downward (${((bumperBent.pos[1] - bumperPt[1]) / dent.depth).toFixed(3)} * depth)`,
-  )
-  // Finite-difference normal verification at both hood buckle and bumper drop points!
-  for (const [label, pt] of [['hood V-buckle', hoodPt], ['bumper corner-drop', bumperPt]]) {
-    const got = deformPointCpu(pt, [0, 1, 0], frontal)
-    const e = 1e-4
-    const xp = deformPointCpu([pt[0] + e, pt[1], pt[2]], [0, 1, 0], frontal).pos
-    const xm = deformPointCpu([pt[0] - e, pt[1], pt[2]], [0, 1, 0], frontal).pos
-    const zp = deformPointCpu([pt[0], pt[1], pt[2] + e], [0, 1, 0], frontal).pos
-    const zm = deformPointCpu([pt[0], pt[1], pt[2] - e], [0, 1, 0], frontal).pos
-    const tx = [xp[0] - xm[0], xp[1] - xm[1], xp[2] - xm[2]]
-    const tz = [zp[0] - zm[0], zp[1] - zm[1], zp[2] - zm[2]]
-    const n = [tz[1] * tx[2] - tz[2] * tx[1], tz[2] * tx[0] - tz[0] * tx[2], tz[0] * tx[1] - tz[1] * tx[0]]
-    const nl = Math.hypot(...n)
-    const err = Math.hypot(got.norm[0] - n[0] / nl, got.norm[1] - n[1] / nl, got.norm[2] - n[2] / nl)
-    check(err < 1e-5, `analytical normal matches finite-difference normal at ${label} (err=${err.toExponential(2)})`)
-  }
-  // Survival envelope & zero cabin penetration across the entire dent ball!
+  // 4a. Longitudinal front strike builds a valid crash_field.rs grid with inward crush and zero cabin penetration.
+  const frontal = tracker.recordImpact(1, body, [78, 12, 20], [1, 0, 0], 140, 10000, cabin)
+  const built = buildCrashField(frontal, false)
+  assert.ok(built, 'crash_field.rs builds grid for longitudinal impact')
+  showCrashGrid(frontal, built)
+  const nosePt = [76, 12, 20]
+  const noseBent = crashPointCpu(frontal, nosePt, [1, 0, 0])
+  check(noseBent.pos[0] < nosePt[0] - 1.0, `longitudinal front hit crushes nose inward (${(noseBent.pos[0] - nosePt[0]).toFixed(2)} cells)`)
+  // Survival envelope & zero cabin penetration across the grid!
   const distBox = (p, b) => Math.hypot(Math.max(b[0] - p[0], 0, p[0] - b[3]), Math.max(b[1] - p[1], 0, p[1] - b[4]), Math.max(b[2] - p[2], 0, p[2] - b[5]))
-  let maxDisp = 0, cabinHits = 0
-  for (let ix = -5; ix <= 5; ix++) for (let iy = -5; iy <= 5; iy++) for (let iz = -5; iz <= 5; iz++) {
-    const p = [dent.center[0] + (ix / 5) * dent.radius, dent.center[1] + (iy / 5) * dent.radius, dent.center[2] + (iz / 5) * dent.radius]
-    const q = deformPointCpu(p, [0, 1, 0], frontal).pos
-    const disp = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2])
-    if (disp > maxDisp) maxDisp = disp
+  let cabinHits = 0
+  for (let x = 2; x < 78; x += 4) for (let y = 2; y < 22; y += 4) for (let z = 2; z < 38; z += 4) {
+    const p = [x, y, z]
+    const q = crashPointCpu(frontal, p, [0, 1, 0]).pos
     if (distBox(p, frontal.cabin) > 0 && distBox(q, frontal.cabin) <= 0) cabinHits++
   }
-  check(maxDisp <= 1.18 * dent.depth && cabinHits === 0, `longitudinal crumple stays inside 1.18*depth envelope (${(maxDisp / dent.depth).toFixed(3)}x) with zero cabin penetration`)
-
-  // 4b. Side strike (sideWeight = 1 >= 0.35) does NOT apply lower bumper corner-drop at vUp = -0.46 (where tuck top=0).
-  const broadside = tracker.recordImpact(2, body, [40, 12, 0], [0, 0, -1], 140, 10000, { min: [25, 16, 14], max: [55, 30, 26] })
-  const bd = broadside.dents[0]
-  const lowSidePt = [bd.center[0], bd.center[1] - 0.5 * bd.radius, bd.center[2]]
-  const lowSideBent = deformPointCpu(lowSidePt, [0, 0, -1], broadside)
-  near(lowSideBent.pos[1], lowSidePt[1], 1e-6, 'broadside hit does not trigger longitudinal bumper drop')
-  check(true, 'broadside hit skips longitudinal bumper corner-drop')
+  check(cabinHits === 0, 'crash_field.rs keeps zero cabin penetration across the entire vehicle')
 
   // 4c. cornerDamage [FL, FR, RL, RR] across all 4 corners, central split, all 4 fronts, and repairVehicle().
   const fl = tracker.recordImpact(10, body, [76, 10, 4], [1, 0, 0], 100, 8000, cabin)
@@ -385,12 +350,8 @@ console.log('\n4. deform.ts (hood V-buckling, lower bumper drop, protect() safet
   near(centerRear.cornerDamage[2], centerRear.cornerDamage[3], 1e-6, 'center rear hit splits evenly across RL & RR')
   check(centerRear.cornerDamage[2] > 0.15 && centerRear.cornerDamage[0] === 0 && centerRear.cornerDamage[1] === 0, 'center rear hit splits cleanly across RL & RR only')
 
-  // Uniform packing untouched (52 floats) and repairVehicle zeroes cornerDamage.
-  const uBuf = new Float32Array(52)
-  packDeformUniforms(fl, uBuf, 0)
-  check(uBuf[0] === 1, 'packDeformUniforms packs 52 floats unchanged')
   tracker.repairVehicle(10)
-  check(fl.cornerDamage.every((v) => v === 0), 'repairVehicle zeroes cornerDamage in place')
+  check(fl.cornerDamage.every((v) => v === 0) && fl.impactCount === 0, 'repairVehicle zeroes cornerDamage and impactCount in place')
 }
 
 console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):')
@@ -742,19 +703,22 @@ console.log('\n7. Two intersecting cuts through a dented, already-cropped car (c
 
     // Dent the front-right quadrant (kept by both Cut 1 X>=14 and Cut 2 Z>=8) BEFORE cutting.
     const deformTracker = new VehicleDeformation()
-    const bodyForDeform = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: restSize }, front: 0 }
-    const deformHitRest = [(36 - shift[0]) * per, (4 - shift[1]) * per, (14 - shift[2]) * per]
+    const bodyForDeform = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1 / per, born: { com: [0, 0, 0], size: restSize }, front: 0 }
+    const deformHitRest = [36 - shift[0], 4 - shift[1], 14 - shift[2]]
     const deform = deformTracker.recordImpact(id, bodyForDeform, deformHitRest, [1, 0, 0], 140, 12000, {
       min: [(12 - shift[0]) * per, (6 - shift[1]) * per, (4 - shift[2]) * per],
       max: [(28 - shift[0]) * per, (10 - shift[1]) * per, (14 - shift[2]) * per],
     })
-    assert.ok(deform && deform.dentCount >= 1, 'pre-cut crash dent recorded')
+    assert.ok(deform && deform.impactCount >= 1, 'pre-cut crash impact recorded')
+    const builtPreCut = buildCrashField(deform, false)
+    assert.ok(builtPreCut, 'crash_field.rs built pre-cut field')
+    showCrashGrid(deform, builtPreCut)
     const dentedProbes = probes.filter((p) => p.ox >= 14 && p.oz >= 8 && Math.hypot(
-      deformPointCpu(p.rest, p.n, deform).pos[0] - p.rest[0],
-      deformPointCpu(p.rest, p.n, deform).pos[1] - p.rest[1],
-      deformPointCpu(p.rest, p.n, deform).pos[2] - p.rest[2],
+      crashPointCpu(deform, p.rest, p.n).pos[0] - p.rest[0],
+      crashPointCpu(deform, p.rest, p.n).pos[1] - p.rest[1],
+      crashPointCpu(deform, p.rest, p.n).pos[2] - p.rest[2],
     ) > 0.5)
-    check(dentedProbes.length > 20, `shift=[${shift.join(',')}] pre-cut dent displaces ${dentedProbes.length} surviving-quadrant probes`)
+    check(dentedProbes.length > 20, `shift=[${shift.join(',')}] pre-cut crash field displaces ${dentedProbes.length} surviving-quadrant probes`)
 
     // Cut 1: X=12 plane (thickness=2.0) removes low-X tail so surviving car crops with off1[0] >= 12.
     const cut1World = localToWorld(pose, [12, 5, 9])
@@ -942,7 +906,7 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   const vanished = []
   const makePiece = (b, extra = {}) => ({
     id: b.id,
-    born: { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells },
+    born: { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells, faces: b.faces ?? new Uint32Array(0) },
     pos: [b.low[0] + b.com[0], b.low[1] + b.com[1], b.low[2] + b.com[2]],
     rot: [0, 0, 0, 1],
     cell: 1,
@@ -956,7 +920,7 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
     for (const b of told.born) {
       const cur = moving.get(b.id)
       if (cur) {
-        cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells }
+        cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells, faces: b.faces ?? new Uint32Array(0) }
       } else {
         moving.set(b.id, makePiece(b))
       }
@@ -1066,11 +1030,10 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   alive.heard({}, { born: [], gone: [], broke: [], moves: [], dust: [], live: [], figures: [], poses: [], skinClips: [], struck: [{ a: carThing.id, b: 0, at: hitWorld, speed: 120, push: 11000, kindA: MAT_STEEL, kindB: 1, flags: 0 }] })
   alive.frame(1 / 60)
   const preDent = alive.damage(carThing)
-  assert.ok(preDent && preDent.dentCount >= 1 && (preDent.impactCount ?? 0) >= 1, 'living.ts coarseHero recorded pre-cut dent and crash-field impact')
-  const preDentCount = preDent.dentCount
+  assert.ok(preDent && preDent.impactCount >= 1, 'living.ts coarseHero recorded pre-cut crash-field impact')
   const preImpactCount = preDent.impactCount
-  const preDentCenter = [preDent.dents[0].center[0], preDent.dents[0].center[1], preDent.dents[0].center[2]]
-  check(true, `living.ts coarseHero recorded pre-cut dent (dentCount=${preDentCount}, impactCount=${preImpactCount})`)
+  const preImpactPt = [preDent.impacts[0], preDent.impacts[1], preDent.impacts[2]]
+  check(true, `living.ts coarseHero recorded pre-cut impact (impactCount=${preImpactCount})`)
 
   const quatRotate = (q, v) => {
     const [qx, qy, qz, qw] = q
@@ -1113,8 +1076,8 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   assertLiveMaterialParity(carLookPiece.hero.live, clip1Self, 'Cut 1 surviving car')
   const c1Solid = assertLiveMaterialParity(chunk1.piece.hero?.live, clip1Isl, 'Cut 1 split chunk1')
   check(
-    Boolean(chunk1.piece.deform && chunk1.piece.deform.dentCount === preDentCount && chunk1.piece.deform.impactCount === preImpactCount && chunk1.piece.deform.per === per),
-    `Cut 1 split chunk1 matched ${c1Solid} exact cells and inherited dents + crash-field impacts`,
+    Boolean(chunk1.piece.deform && chunk1.piece.deform.impactCount === preImpactCount && chunk1.piece.deform.per === per),
+    `Cut 1 split chunk1 matched ${c1Solid} exact cells and inherited crash-field impacts`,
   )
   // Verify surviving car piece.pos stays anchored at the uncropped restBox.low world coordinate!
   const expectedRestOrigin1 = worldAtOrig(moving.get(carThing.id), restLow)
@@ -1135,7 +1098,7 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   const toldBatch = readTold(combined)
   for (const b of toldBatch.born) {
     const cur = moving.get(b.id)
-    if (cur) cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells }
+    if (cur) cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells, faces: b.faces ?? new Uint32Array(0) }
     else moving.set(b.id, makePiece(b))
   }
   for (const mv of toldBatch.moves) {
@@ -1146,9 +1109,9 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   alive.frame(1 / 60)
 
   const postDent = alive.damage(carThing)
-  check(postDent && postDent.dentCount === preDentCount && postDent.impactCount === preImpactCount, 'surviving car keeps snapshotted pre-cut dents un-reframed across 2 intersecting cuts')
-  near(postDent.dents[0].center[0], preDentCenter[0], 1e-6, 'dent center X matches pre-cut snapshot after 2 crops')
-  near(postDent.dents[0].center[2], preDentCenter[2], 1e-6, 'dent center Z matches pre-cut snapshot after 2 crops')
+  check(postDent && postDent.impactCount === preImpactCount, 'surviving car keeps snapshotted pre-cut impacts un-reframed across 2 intersecting cuts')
+  near(postDent.impacts[0], preImpactPt[0], 1e-6, 'impact point X matches pre-cut snapshot after 2 crops')
+  near(postDent.impacts[2], preImpactPt[2], 1e-6, 'impact point Z matches pre-cut snapshot after 2 crops')
   const expectedRestOrigin2 = worldAtOrig(moving.get(carThing.id), restLow)
   for (let a = 0; a < 3; a++) near(carLookPiece.pos[a], expectedRestOrigin2[a], 1e-4, `Cut 2 surviving car rest origin axis ${a}`)
 
@@ -1173,8 +1136,8 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   check(carLookPiece.hero.planes.length === 2, `Cut 2 surviving car holds both intersecting cleave planes (${carLookPiece.hero.planes.length})`)
   check(chunk2.piece.hero.planes.length === 2, `Cut 2 split chunk inherited Cut 1 plane + got Cut 2 plane (${chunk2.piece.hero.planes.length})`)
   check(
-    Boolean(chunk2.piece.deform && chunk2.piece.deform.dentCount === preDentCount && chunk2.piece.deform.impactCount === preImpactCount),
-    'Cut 2 split chunk inherited both analytic dents and crash-field impacts',
+    Boolean(chunk2.piece.deform && chunk2.piece.deform.impactCount === preImpactCount),
+    'Cut 2 split chunk inherited crash-field impacts',
   )
 
   // Verify live `hero.live` populated by `living.ts` directly via `heroSupportCovered` on kept vs island2 rest points!
@@ -1199,8 +1162,8 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   check(!vanished.includes(grandClip.childId), `grandchild chunk id=${grandClip.childId} survived via activeCoarseSource`)
   check(grandChunk.piece.hero?.planes.length === 2, `grandchild chunk inherited Cut 1 plane + got Cut 3 plane (${grandChunk.piece.hero?.planes.length})`)
   check(
-    Boolean(grandChunk.piece.deform && grandChunk.piece.deform.dentCount === preDentCount && grandChunk.piece.deform.impactCount === preImpactCount),
-    'grandchild chunk preserved analytic dents + crash-field impacts across 2 splits',
+    Boolean(grandChunk.piece.deform && grandChunk.piece.deform.impactCount === preImpactCount),
+    'grandchild chunk preserved crash-field impacts across 2 splits',
   )
 
   // Undented-chunk isolation check: clear chunk2's deform (simulating a chunk cut before the car crashed),

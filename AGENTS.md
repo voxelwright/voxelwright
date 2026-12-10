@@ -255,7 +255,7 @@ Before building or changing UI, read [DESIGN.md](DESIGN.md).
   - Deterministic world generation, octree encoding, structural support, and
     physics shared across workers and Node.
 - No new dual-language mirrors: logic that lives in Rust/Wasm stays there, and TypeScript calls the export instead of
-  porting it. The two that exist (`car-sculpt.ts`/`fine.rs`, `deform.ts`/`living.rs`) are held by `engine/test/wasm-parity.mjs`,
+  porting it. The one that remains (`car-sculpt.ts`/`fine.rs`; the legacy 6-dent mirror against `living.rs` was retired in #1147) is held by `engine/test/wasm-parity.mjs`,
   and every struct shared with the page by `engine/core/src/abi_check.rs` and `engine/test/ffi-abi.mjs`: change both sides together.
 - Keep AudioWorklet DSP (`engine/page/sound/dsp.ts`, zero-import single-module
   requirement), WebGPU/DOM orchestration, and short off-thread JS searches

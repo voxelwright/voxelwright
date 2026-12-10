@@ -24,7 +24,7 @@ export function detachedPanelsPartMask(detachedBits: number): number {
   }
   return mask >>> 0
 }
-import { impactSeverity } from './deform.ts'
+import { impactSeverity } from './crash-field.ts'
 import { LAMP_HEAD, LAMP_TAIL, LIVERY_GRILLE, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import type { HeroChart, HeroDescriptor, HeroPlane, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
 import type { CockpitQuadAnchor, HeroCockpitAnchors, HeroSubMeshDescriptor, HeroSubMeshSlot, HeroSubMeshVisibility, VehicleHero } from './hero-vehicle.ts'
@@ -291,7 +291,7 @@ export function damageOf(raw: unknown): VehicleDamageSnapshot | null {
 /**
  * Converts a world-space hit point (10 cm cells) into the vehicle's original uncropped box-local coarse frame.
  * Matches `living.ts` `partAt` / `placeOf` algebra so replaying on any client or after any pose/carve change
- * produces identical `deform.ts` local coordinates.
+ * produces identical `crash-field.ts` local coordinates.
  */
 export function worldHitToVehicleLocal(
   worldHit: readonly [number, number, number],
@@ -315,7 +315,7 @@ export function worldHitToVehicleLocal(
   ]
 }
 
-/** Accumulates glass crack `[front, rear, left, right]` using the exact curve in `deform.ts:292-309`. */
+/** Accumulates glass crack `[front, rear, left, right]` using the exact curve in `crash-field.ts`. */
 export function accumulateGlassCrack(
   glassCrack: [number, number, number, number],
   localBox: readonly [number, number, number],

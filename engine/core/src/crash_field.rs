@@ -92,7 +92,7 @@ pub struct Impact {
 }
 
 impl Impact {
-    /// One record as the page writes it (`deform.ts` `CRASH_IMPACT_LANES`); `abi_check.rs` measures these lanes.
+    /// One record as the page writes it (`crash-field.ts` `CRASH_IMPACT_LANES`); `abi_check.rs` measures these lanes.
     pub fn read(r: &[f32; IMPACT_FLOATS]) -> Impact {
         Impact { point: [r[0], r[1], r[2]], inward: [r[3], r[4], r[5]], closing_speed: r[6], impulse: r[7] }
     }
@@ -109,7 +109,7 @@ pub struct Wheel {
 }
 
 impl Wheel {
-    /// One record as the page writes it (`deform.ts` `CRASH_WHEEL_LANES`); `abi_check.rs` measures these lanes. None
+    /// One record as the page writes it (`crash-field.ts` `CRASH_WHEEL_LANES`); `abi_check.rs` measures these lanes. None
     /// when it is not a wheel.
     pub fn read(r: &[f32; WHEEL_FLOATS]) -> Option<Wheel> {
         let axis = r[5];
@@ -304,7 +304,7 @@ impl Field {
         let inv = 1.0 / dot(hit.inward, hit.inward).sqrt();
         let d = hit.inward.map(|v| v * inv);
         let severity = impact_severity(hit.closing_speed, hit.impulse);
-        // deform.ts `crushDepthForImpact`, in fine cells, and its dent radius as the contact footprint.
+        // Core `crush_cells`, in fine cells, and its contact footprint reach.
         let depth = crush_cells(hit.closing_speed, hit.impulse) * per;
         let reach = ((2.5 + 10.5 * severity.sqrt()) * per).min(0.45 * size[0].max(size[2]));
         // Start from where earlier blows left the skin here; never crush past half the car's least extent.
@@ -464,6 +464,7 @@ impl Field {
 
     fn clamp_clear(&mut self, spec: &Spec) {
         let margin = SQRT3 * self.step;
+        let has_cabin = (0..3).any(|a| spec.cabin_max[a] > spec.cabin_min[a]);
         for z in 0..self.dims[2] {
             let cz = self.centre(z);
             for y in 0..self.dims[1] {
@@ -475,11 +476,13 @@ impl Field {
                         continue;
                     }
                     let c = [self.centre(x), cy, cz];
-                    // The survival box holds the whole move, whichever way it goes.
-                    let len = dot(u, u).sqrt();
-                    let kept = ease(len, self.cabin_room(spec, c));
-                    if kept < len {
-                        u = u.map(|v| v * kept / len);
+                    // The survival box holds the whole move, whichever way it goes (skipped for zero-volume burned hulks).
+                    if has_cabin {
+                        let len = dot(u, u).sqrt();
+                        let kept = ease(len, self.cabin_room(spec, c));
+                        if kept < len {
+                            u = u.map(|v| v * kept / len);
+                        }
                     }
                     // A tyre holds the part of the move towards it to the same room, and the rest (along it, or away)
                     // to a half again as much: the crush folds and bulges round the arch instead of shrinking whole, but
@@ -1797,5 +1800,22 @@ mod tests {
             }
         }
         assert!(worst < DOOR_STILL.1 * 4.0, "the unstruck door moves {worst} fine cells");
+    }
+
+    #[test]
+    fn zero_volume_cabin_allows_hulk_roof_buckling() {
+        // A burned hulk has no driver survival box (`cabin_min == cabin_max == [0,0,0]`): roof blast impacts buckle the
+        // greenhouse inward without being clamped to zero.
+        let mut hulk_spec = car(false);
+        hulk_spec.cabin_min = [0.0; 3];
+        hulk_spec.cabin_max = [0.0; 3];
+        let blast = [
+            Impact { point: [105.0, 68.0, 33.0], inward: [0.12, -0.96, 0.24], closing_speed: 38.0, impulse: 4000.0 },
+            Impact { point: [52.0, 65.0, 62.0], inward: [-0.14, -0.92, -0.34], closing_speed: 38.0, impulse: 4000.0 },
+        ];
+        let mut f = Field::default();
+        f.build(&hulk_spec, &blast).unwrap();
+        let roof = f.sample([105.0, 68.0, 33.0]);
+        assert!(roof[1] < -0.5, "hulk roof should buckle downward, got {:?}", roof);
     }
 }

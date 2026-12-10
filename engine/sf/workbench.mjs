@@ -119,7 +119,7 @@ export function formatUsage() {
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap] [--offline] [--out-dir <dir>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode legacy|field] [--no-surface-mask] [--strobe off|red|blue|both] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -1588,7 +1588,7 @@ async function cmdShot(opts = {}) {
   }
   // Crash shape (#584): set on every shot, so a warm page never carries the last shot's mode into an A/B.
   const crashMode = String(opts.crashMode ?? flag('crash-mode') ?? 'field')
-  if (crashMode !== 'legacy' && crashMode !== 'field') throw new Error(`--crash-mode must be legacy or field (got ${crashMode})`)
+  if (crashMode !== 'field') throw new Error(`--crash-mode must be field (legacy 6-dent mode removed in #1147; got ${crashMode})`)
   const crashSet = await invokeOp(st, 'eval', { expression: `engine.setCrashMode(${JSON.stringify(crashMode)})` }, 'act')
   if (crashSet?.value !== crashMode) throw new Error(`engine.setCrashMode(${crashMode}) returned ${JSON.stringify(crashSet?.value)} (reload the page?)`)
   // The hero's per-pixel paint/trim mask (#584), likewise set on every shot: an A/B without it never sticks.

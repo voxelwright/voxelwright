@@ -11,7 +11,7 @@ import { heroInstance, heroSubMeshInstances } from './hero-vehicle.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import type { Piece } from './pieces.ts'
 import { VEHICLE_LAMP_GLOW_WGSL } from './lights.ts'
-import { DEFORM_SMOOTH_WGSL, DEFORM_STRUCT, DEFORM_WGSL } from './deform.ts'
+import { CRASH_SHADING_WGSL } from './crash-field.ts'
 import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL } from './husk-materials.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
@@ -183,9 +183,7 @@ fn carBoxOffset(i: u32) -> vec4f { return vec4f(0.0); }
 fn carPlane(i: u32, k: i32) -> vec4f { return vec4f(0.0); }
 fn carOccOrigin(i: u32) -> vec4f { return vec4f(0.0, 0.0, 0.0, 0.25); }
 fn carHasDeform(i: u32) -> bool { return false; }
-fn carDeform(i: u32) -> Deform {
-  return Deform(vec4f(0.0), array<vec4f, 6>(), array<vec4f, 6>());
-}
+fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult { return DeformResult(p, n, 0.0, 0.0); }
 `
 export const CAR_REC_STRUCT_WGSL = /* wgsl */ `
 struct CarRec {
@@ -198,12 +196,14 @@ struct CarRec {
   boxOffset: vec4f,
   planes: array<vec4f, 4>,
   occOrigin: vec4f,
-  deform: Deform,
+  crashInfo: vec4f,
 }
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
 ${CAR_REC_STRUCT_WGSL}
 @group(0) @binding(7) var<storage, read> cars: array<CarRec>;
+@group(0) @binding(10) var crashGrid: texture_3d<f32>;
+@group(0) @binding(11) var crashSampler: sampler;
 fn carWorld(i: u32) -> mat4x4f { return cars[i].world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return cars[i].prevWorld; }
 fn carLamps(i: u32) -> vec2f { return cars[i].lamps.xy; }
@@ -215,16 +215,35 @@ fn carDamage(i: u32) -> vec4f { return cars[i].damage; }
 fn carBoxOffset(i: u32) -> vec4f { return cars[i].boxOffset; }
 fn carPlane(i: u32, k: i32) -> vec4f { return cars[i].planes[k]; }
 fn carOccOrigin(i: u32) -> vec4f { return cars[i].occOrigin; }
-fn carHasDeform(i: u32) -> bool { return cars[i].deform.status.x > 0.5; }
-fn carDeform(i: u32) -> Deform { return cars[i].deform; }
+fn carHasDeform(i: u32) -> bool { return cars[i].crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u; }
+fn carCrashAt(q: vec3f, texel: f32) -> vec4f {
+  let dim = vec3f(textureDimensions(crashGrid));
+  return textureSampleLevel(crashGrid, crashSampler, q / (dim * texel), 0.0);
+}
+fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult {
+  let texel = cars[i].crashInfo.x;
+  let here = carCrashAt(p, texel);
+  let h = max(texel * 0.5, 0.5);
+  let dx = (carCrashAt(p + vec3f(h, 0.0, 0.0), texel).xyz - carCrashAt(p - vec3f(h, 0.0, 0.0), texel).xyz) / (2.0 * h);
+  let dy = (carCrashAt(p + vec3f(0.0, h, 0.0), texel).xyz - carCrashAt(p - vec3f(0.0, h, 0.0), texel).xyz) / (2.0 * h);
+  let dz = (carCrashAt(p + vec3f(0.0, 0.0, h), texel).xyz - carCrashAt(p - vec3f(0.0, 0.0, h), texel).xyz) / (2.0 * h);
+  let fx = vec3f(1.0, 0.0, 0.0) + dx;
+  let fy = vec3f(0.0, 1.0, 0.0) + dy;
+  let fz = vec3f(0.0, 0.0, 1.0) + dz;
+  let cof = mat3x3f(cross(fy, fz), cross(fz, fx), cross(fx, fy));
+  let raw = cof * n;
+  let norm = select(n, normalize(raw), dot(raw, raw) > 1e-8);
+  let strain = clamp(here.w, 0.0, 1.0);
+  return DeformResult(p + here.xyz, norm, strain, strain);
+}
 `
-/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, and 52-float Deform (#1141). */
-export const CAR_REC_WORDS = 124
+/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, and crashInfo (#1141, #1147). */
+export const CAR_REC_WORDS = 76
 export const CAR_REC_DAMAGE_OFFSET = 44
 export const CAR_REC_BOX_OFFSET = 48
 export const CAR_REC_PLANES_OFFSET = 52
 export const CAR_REC_OCC_OFFSET = 68
-export const CAR_REC_DEFORM_OFFSET = 72
+export const CAR_REC_CRASH_OFFSET = 72
 
 export const litWgsl = (instanced: boolean) => /* wgsl */ `
 const PI = 3.14159265;
@@ -234,9 +253,7 @@ ${TUBE_LIGHTS_EVAL_WGSL}
 ${WORKBENCH_KNOBS_STRUCT}
 ${VEHICLE_LAMP_GLOW_WGSL}
 ${HUSK_PBR_WGSL}
-${DEFORM_STRUCT}
-${DEFORM_WGSL}
-${DEFORM_SMOOTH_WGSL}
+${CRASH_SHADING_WGSL}
 ${NORMAL_OCT_WGSL}
 
 struct LitU {
@@ -301,7 +318,7 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   var scuff = 0.0;
   var crease = 0.0;
   if (carHasDeform(inst)) {
-    let bent = deformSmooth(restP, n, carDeform(inst), boxOff.w > 0.5);
+    let bent = carCrashBend(restP, n, inst);
     pOut = bent.pos - boxOff.xyz;
     nOut = bent.norm;
     scuff = bent.scuff;

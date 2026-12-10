@@ -36,7 +36,7 @@ function page() {
     send: (ask) => {
       if (!ask.spawn) return
       const id = next++, { size, low } = ask.spawn
-      bodies.set(id, { pos: [low[0] + size[0] / 2, low[1] + size[1] / 2, low[2] + size[2] / 2], rot: [0, 0, 0, 1], cell: 1, destroy() {}, born: { low: [...low], com: [size[0] / 2, size[1] / 2, size[2] / 2], size } })
+      bodies.set(id, { pos: [low[0] + size[0] / 2, low[1] + size[1] / 2, low[2] + size[2] / 2], rot: [0, 0, 0, 1], cell: 1, destroy() {}, born: { low: [...low], com: [size[0] / 2, size[1] / 2, size[2] / 2], size, faces: new Uint32Array(0) } })
       const { told } = createToldScratch()
       told.born.push({ id, cells: 100, low, size, com: [size[0] / 2, size[1] / 2, size[2] / 2], faces: new Uint32Array(0) })
       queueMicrotask(() => sys.heard({ spawned: id }, told))
@@ -82,7 +82,7 @@ const SPEED = 200
 // `applyDent` blow by blow; made by #1000's `--reference` there), so no code of this change makes what it is held to.
 const REFERENCE = { cells: '824f788efc90e995', surface: 'cb08fdfeef8c514f', dents: '88226ccf9b05a4e4', cracks: 'a1a65103df8730e2', shards: '91e5ef9933da5af4', refits: 3, shardCount: 5 }
 const hash = (x) => createHash('sha256').update(x instanceof Uint16Array || x instanceof Uint32Array ? Buffer.from(x.buffer, x.byteOffset, x.byteLength) : JSON.stringify(x)).digest('hex').slice(0, 16)
-const dentsOf = (sys, t) => { const s = sys.damage(t); return s && { ...s, dents: s.dents.map((x) => ({ ...x, center: [...x.center], dir: [...x.dir] })), glassCrack: [...s.glassCrack], cornerDamage: [...s.cornerDamage], cabin: [...s.cabin] } }
+const dentsOf = (sys, t) => { const s = sys.damage(t); return s && { impactCount: s.impactCount, impacts: [...s.impacts.subarray(0, s.impactCount * 8)], health: s.health, hoodDamage: s.hoodDamage, scuff: s.scuff, front: s.front, revision: s.revision, glassCrack: [...s.glassCrack], cornerDamage: [...s.cornerDamage], cabin: [...s.cabin] } }
 const sortedShards = (x) => [...x].sort((a, b) => a.join() < b.join() ? -1 : 1)
 const digest = (p, t) => {
   const last = p.refits.at(-1)
@@ -90,6 +90,7 @@ const digest = (p, t) => {
 }
 
 // 1. Without a kit, as main: worn first and struck one by one after, the look made again a window at a time.
+let firstDigest
 {
   const first = page()
   const B = await first.sys.spawn(making(null))
@@ -100,7 +101,7 @@ const digest = (p, t) => {
   const perFrame = [first.refits.length]
   for (let f = 0; f < 6; f++) { first.sys.frame(1 / 60); perFrame.push(first.refits.length - perFrame.reduce((a, b) => a + b, 0)) }
   check(perFrame.every((n) => n <= 1), `no more than one window is taken on a frame (${perFrame.join(', ')})`)
-  const got = digest(first, B)
+  const got = firstDigest = digest(first, B)
   check(first.sys.arrivals.worn.at(-1)?.kit === false, 'a look worn with no kit says so')
   check(got.refits === REFERENCE.refits && got.cells === REFERENCE.cells && got.surface === REFERENCE.surface, `struck after it is worn, as main: ${got.refits} remeshes, the same cells and surface`)
   check(scans() > before || first.sys.arrivals.worn.at(-1).scans > 0, 'without a kit its cells are scanned on the page\'s thread')
@@ -123,7 +124,8 @@ check(late.made.length === 1, `its look made once (${late.made.length})`)
 check(late.refits.length === 1, `its waiting blows' windows taken in one remesh, not one each (${late.refits.length}, against ${REFERENCE.refits} struck one by one)`)
 check(stat.windows >= 2, `the blows broke windows (${stat.windows})`)
 const got = digest(late, A)
-for (const k of ['cells', 'surface', 'dents', 'cracks', 'shards']) check(got[k] === REFERENCE[k], `the same ${k} as main's look worn first and struck after (${got[k]})`)
+for (const k of ['cells', 'surface', 'cracks', 'shards']) check(got[k] === REFERENCE[k], `the same ${k} as main's look worn first and struck after (${got[k]})`)
+check(got.dents === firstDigest.dents, `the same crash-field damage state as worn first and struck after (${got.dents})`)
 check(got.shardCount === REFERENCE.shardCount, `as many shards (${got.shardCount})`)
 // A live blow on it afterwards finds its windows in its kit too: nothing scanned.
 const live = scans()

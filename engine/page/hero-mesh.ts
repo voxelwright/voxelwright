@@ -2,7 +2,6 @@
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLE_WGSL, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
-import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL, deformPointCpu, packRestDeform, type DeformState, type DeformVec3 } from './deform.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
@@ -12,11 +11,11 @@ import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_B
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
 import { DYN_SHADOW_STRUCTS_WGSL } from './march-shade-wgsl.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
-import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashCpuCounts, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, sampleCrashGrid, showCrashGrid, type CrashGridShown } from './crash-field.ts'
+import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, CRASH_SHADING_WGSL, crashCpuCounts, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, sampleCrashGrid, showCrashGrid, type CrashGridShown, type DeformState, type DeformVec3 } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
-export const HERO_INSTANCE_BYTES = 1216
-export const HERO_SHADOW_BYTES = 832
+export const HERO_INSTANCE_BYTES = 800
+export const HERO_SHADOW_BYTES = 624
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
 import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
@@ -1819,19 +1818,15 @@ export function heroCrashMovePos(g: CrashGridShown, p: V3, layer: number, subrol
   return bent
 }
 /** Where picking finds a vertex at rest point `p` (rest space), as the renderer draws it: `heroCrashMovePos` on the grid
- * on screen, else the six dents. */
+ * on screen, else rest `p` unchanged (zero legacy 6-dent fallback, #1147). */
 export function heroPickMove(deform: DeformState | undefined, p: V3, layer: number, subrole: number, part: number, origin: V3, scale: number): V3 {
   const g = crashGridShown(deform)
   if (g) { crashCpuCounts.field++; return heroCrashMovePos(g, p, layer, subrole, part, origin, scale) }
-  if (deform?.dentCount) crashCpuCounts.dents++
-  const warped = deformPointCpu(mul(add(p, origin, -1), 1 / scale), [0, 1, 0], deform).pos
-  return add(origin, warped, scale)
+  return [p[0], p[1], p[2]]
 }
 
 export const HERO_SHADER = /* wgsl */ `
-${DEFORM_STRUCT}
-${DEFORM_WGSL}
-${DEFORM_SMOOTH_WGSL}
+${CRASH_SHADING_WGSL}
 ${TUBE_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_EVAL_WGSL}
 ${WORKBENCH_KNOBS_STRUCT}
@@ -1848,7 +1843,7 @@ struct View {
 }
 struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
-  deform: Deform, prevDeform: Deform, paintTint: vec4f, lampMask: vec4f, state: vec4f,
+  paintTint: vec4f, lampMask: vec4f, state: vec4f,
   crop: vec4i, sizeMode: vec4u, crackCenter: vec4f, parts: vec4u,
   // #584 crash field: rest = local*crash.w + crash.xyz; crashInfo = (fine cells a texel, grid on, noise detail on, 0).
   crash: vec4f, crashInfo: vec4f,
@@ -1926,17 +1921,14 @@ fn crashDetail() -> bool {
   return obj.crashInfo.y < 0.5 || obj.crashInfo.z > 0.5;
 }
 fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: vec3f, bakedAO: f32) -> SurfaceVertex {
-  let crash = crashActive();
-  var bent: DeformResult;
-  if (crash) { bent = crashMove(p, n, tags); } else { bent = deformSmooth(p, n, obj.deform, obj.state.w > 0.5); }
+  var bent = DeformResult(p, n, 0.0, 0.0);
+  if (crashActive()) { bent = crashMove(p, n, tags); }
   let world = obj.worldMat * vec4f(bent.pos, 1);
   let cur = view.vp * world;
   var prev = vec4f(0);
   if (PREVIOUS && obj.state.x > 0.5 && tags.x != CUT_CORE) {
-    // The grid has no previous frame: a crash frame's own bend reads as still, never as a dent-shaped jump.
-    var prevP: vec3f;
-    if (crash) { prevP = bent.pos; } else { prevP = deformPosition(p, obj.prevDeform, obj.state.w > 0.5); }
-    prev = view.prevVP * (obj.prevWorldMat * vec4f(prevP, 1));
+    // The crash grid has no previous frame: a crash frame's own bend reads as still, never as a dent-shaped jump.
+    prev = view.prevVP * (obj.prevWorldMat * vec4f(bent.pos, 1));
   }
   let clip = vec4f(cur.xy - view.jitterSize.xy * cur.w, cur.zw);
   return SurfaceVertex(clip, p, world.xyz, (obj.worldMat * vec4f(bent.norm, 0)).xyz,
@@ -4004,9 +3996,7 @@ let heatWeights = new Float64Array(0)
 
 export const HERO_SHADOW_WGSL = /* wgsl */ `
 ${DYN_SHADOW_STRUCTS_WGSL}
-${DEFORM_STRUCT}
-${DEFORM_WGSL}
-${DEFORM_SMOOTH_WGSL}
+${CRASH_SHADING_WGSL}
 ${HERO_SUBROLE_WGSL}
 ${Object.entries(HERO_LAYER_ID).map(([k, v]) => `const ${k} = ${v}u;`).join('\n')}
 
@@ -4018,7 +4008,6 @@ struct HeroShadowCascade {
 struct HeroShadowObj {
   worldMat: mat4x4f,
   planes: array<vec4f, 4>,
-  deform: Deform,
   // x: planeCount, y: mode (bit 0 = hasLiveOcc), z: partMask, w: frontZ (0/1)
   planeMode: vec4u,
   // xyz: deformOrigin, w: deformScale
@@ -4047,7 +4036,7 @@ fn shadowMovePos(p: vec3f, tags: vec4u) -> vec3f {
   if (crashActive()) {
     return crashMove(p, vec3f(0.0, 1.0, 0.0), tags).pos;
   }
-  return deformPosition(p, obj.deform, obj.planeMode.w != 0u);
+  return p;
 }
 
 fn shadowProjectClip(localWorldPos: vec3f) -> vec4f {
@@ -4234,7 +4223,6 @@ export interface HeroTemporal {
 
 interface Pose {
   readonly world: Float32Array<ArrayBuffer>
-  readonly deform: Float32Array<ArrayBuffer>
   readonly origin: V3
   readonly lamps: V4
 }
@@ -4543,7 +4531,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   // `rig` is the drawing skin's rig input in the field's cells: a grid first built for a skin with no front parts (the
   // engine bay) builds again for the first one that has them, so the exterior always gets its rigid kidneys and hood.
   function crashGridFor(state: DeformState | undefined, rig: Float32Array | null, allowRebuild = true): CrashEntry | undefined {
-    if (!state || !(state.impactCount ?? 0) || crashSettings().mode !== 'field') return undefined
+    if (!state || !state.impactCount) return undefined
     let entry = crashGrids.get(state)
     const settingsRevision = crashSettingsRevision()
     if ((!entry || (crashGridStale(entry, state.revision, settingsRevision, rig) && !crashGridWaits(entry, state.revision, settingsRevision, rig))) && allowRebuild) {
@@ -4579,7 +4567,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     }
     if (!entry) return undefined
     entry.used = crashFrame
-    // A grid the core refused leaves the dents to draw the damage.
+    // A grid the core refused leaves the mesh in its rest pose (legacy 6-dent fallback retired in #1147).
     return entry.gpu ? entry : undefined
   }
   function forgetCrashGrids(all: boolean) {
@@ -5371,12 +5359,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             words.set(previous.world,base+16)
             const oldOrigin = temporal.previousOrigin ?? previous.origin
             for (let a = 0; a < 3; a++) words[base+28+a] += previous.origin[a]-oldOrigin[a]
-            words.set(previous.deform,base+100)
           }
           const planeCount = allPlanes.length > 4 ? 4 : allPlanes.length
           const planeStart = allPlanes.length - planeCount
           for (let k = 0; k < planeCount; k++) words.set(allPlanes[planeStart + k], base + 32 + k * 4)
-          packRestDeform(instance.deform,words,base+48,instance.deformScale,instance.deformOrigin)
           const materialId = instance.paintMaterialId
           if (materialId !== undefined && (!Number.isInteger(materialId) || materialId < 0 || materialId >= OEM_MATERIALS.length)) {
             throw new RangeError('Hero paint material ID is outside the OEM catalog')
@@ -5384,18 +5370,18 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           const tint = instance.paintTint ?? ONE_V4_LOCAL
           const customColour = tint[0] !== 1 || tint[1] !== 1 || tint[2] !== 1
           const paintColour = materialId === undefined && !customColour ? ALPINE_WHITE : tint
-          words[base+152] = paintColour[0]; words[base+153] = paintColour[1]; words[base+154] = paintColour[2]; words[base+155] = tint[3]
-          words[base+156] = lamps[0]; words[base+157] = lamps[1]; words[base+158] = lamps[2]; words[base+159] = lamps[3]
+          words[base+48] = paintColour[0]; words[base+49] = paintColour[1]; words[base+50] = paintColour[2]; words[base+51] = tint[3]
+          words[base+52] = lamps[0]; words[base+53] = lamps[1]; words[base+54] = lamps[2]; words[base+55] = lamps[3]
           const status = previous
             ? (lamps[0] !== previous.lamps[0] || lamps[1] !== previous.lamps[1] || lamps[2] !== previous.lamps[2] || lamps[3] !== previous.lamps[3] ? 2 : 1)
             : 0
-          words[base+160] = status; words[base+161] = instance.glassCrack ?? 0; words[base+162] = instance.heatGain ?? 1; words[base+163] = Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
+          words[base+56] = status; words[base+57] = instance.glassCrack ?? 0; words[base+58] = instance.heatGain ?? 1; words[base+59] = Number(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
           if (live) {
-            ints[base+164] = live.origin[0]; ints[base+165] = live.origin[1]; ints[base+166] = live.origin[2]
+            ints[base+60] = live.origin[0]; ints[base+61] = live.origin[1]; ints[base+62] = live.origin[2]
           } else {
-            ints[base+164] = 0; ints[base+165] = 0; ints[base+166] = 0
+            ints[base+60] = 0; ints[base+61] = 0; ints[base+62] = 0
           }
-          ints[base+167] = planeCount
+          ints[base+63] = planeCount
           const mode = Number(!!live) | (Number(heat.revision > 0)<<1) | (Number(!!instance.ejected)<<2) | (Number(!!instance.frontNegative)<<3)
             | (materialId === undefined ? 0 : HAS_PAINT_MATERIAL | (materialId << PAINT_MATERIAL_SHIFT))
             | (customColour || materialId === undefined ? HAS_PAINT_TINT : 0)
@@ -5404,38 +5390,38 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             | (instance.wrecked ? WRECKED : 0)
             | (instance.strobes === false ? STROBES_OFF : 0)
           const lsz = live?.size ?? empty
-          uints[base+168] = lsz[0]; uints[base+169] = lsz[1]; uints[base+170] = lsz[2]; uints[base+171] = mode
+          uints[base+64] = lsz[0]; uints[base+65] = lsz[1]; uints[base+66] = lsz[2]; uints[base+67] = mode
           const cc = instance.crackCenter ?? ZERO_V4_LOCAL
-          words[base+172] = cc[0]; words[base+173] = cc[1]; words[base+174] = cc[2]; words[base+175] = cc[3]
+          words[base+68] = cc[0]; words[base+69] = cc[1]; words[base+70] = cc[2]; words[base+71] = cc[3]
           parts[1] = (parts[1] | packLamps(instance.lamps)) >>> 0
-          uints[base+176] = parts[0]; uints[base+177] = parts[1]; uints[base+178] = parts[2]; uints[base+179] = parts[3]
+          uints[base+72] = parts[0]; uints[base+73] = parts[1]; uints[base+74] = parts[2]; uints[base+75] = parts[3]
           const deformOrigin = instance.deformOrigin ?? ZERO_V3_LOCAL, deformScale = instance.deformScale ?? 1
           const localRig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
           const allowCrashRebuild = instance.deform === priorityCrashState
           const crash = crashGridFor(instance.deform, allowCrashRebuild ? (priorityCrashRig ?? localRig) : localRig, allowCrashRebuild)
-          words[base+180] = deformOrigin[0]; words[base+181] = deformOrigin[1]; words[base+182] = deformOrigin[2]; words[base+183] = deformScale
-          words[base+184] = crash?.texel ?? 1; words[base+185] = Number(!!crash?.gpu); words[base+186] = Number(crashSettings().detail); words[base+187] = 0
+          words[base+76] = deformOrigin[0]; words[base+77] = deformOrigin[1]; words[base+78] = deformOrigin[2]; words[base+79] = deformScale
+          words[base+80] = crash?.texel ?? 1; words[base+81] = Number(!!crash?.gpu); words[base+82] = Number(crashSettings().detail); words[base+83] = 0
           // Absent rig: every group, the hood and the seams read zero and the field bends every vertex as before.
-          words.set(crash?.rig ?? CRASH_RIG_NONE,base+188)
+          words.set(crash?.rig ?? CRASH_RIG_NONE,base+84)
           const db = live ? state.live?.dirtyBounds ?? null : null
           const heatInvScale = 1 / Math.max(1e-4, heat.scale)
           if (db) {
             // Pad by max encoded backing depth (3.75 baseline cells) + 1 occupancy cell margin.
             const pad = Math.max(6, Math.ceil(4 * Math.max(asset.gridPer || 1, 1 / Math.max(occScaleVal, 0.25))))
-            words[base+284] = db[0] - pad; words[base+285] = db[1] - pad; words[base+286] = db[2] - pad; words[base+287] = 1
-            words[base+288] = db[3] + pad; words[base+289] = db[4] + pad; words[base+290] = db[5] + pad; words[base+291] = heatInvScale
+            words[base+180] = db[0] - pad; words[base+181] = db[1] - pad; words[base+182] = db[2] - pad; words[base+183] = 1
+            words[base+184] = db[3] + pad; words[base+185] = db[4] + pad; words[base+186] = db[5] + pad; words[base+187] = heatInvScale
           } else {
-            words[base+284] = 0; words[base+285] = 0; words[base+286] = 0; words[base+287] = 0
-            words[base+288] = 0; words[base+289] = 0; words[base+290] = 0; words[base+291] = heatInvScale
+            words[base+180] = 0; words[base+181] = 0; words[base+182] = 0; words[base+183] = 0
+            words[base+184] = 0; words[base+185] = 0; words[base+186] = 0; words[base+187] = heatInvScale
           }
           // #1141: restSize (xyz, 1/y), occOrigin (xyz, coarseFlag), occScale (xyz = occ/rest, w = baseline cell size in rest cells).
-          words[base+292] = asset.size[0]; words[base+293] = asset.size[1]; words[base+294] = asset.size[2]; words[base+295] = 1 / Math.max(1, asset.size[1])
-          words[base+296] = live ? live.origin[0] : 0
-          words[base+297] = live ? live.origin[1] : 0
-          words[base+298] = live ? live.origin[2] : 0
-          words[base+299] = occScaleVal < 0.99 ? 1 : 0
-          words[base+300] = occScaleVal; words[base+301] = occScaleVal; words[base+302] = occScaleVal; words[base+303] = asset.gridPer || 1
-          poses.set(instance.skin,{ world: words.slice(base,base+16), deform: words.slice(base+48,base+100),
+          words[base+188] = asset.size[0]; words[base+189] = asset.size[1]; words[base+190] = asset.size[2]; words[base+191] = 1 / Math.max(1, asset.size[1])
+          words[base+192] = live ? live.origin[0] : 0
+          words[base+193] = live ? live.origin[1] : 0
+          words[base+194] = live ? live.origin[2] : 0
+          words[base+195] = occScaleVal < 0.99 ? 1 : 0
+          words[base+196] = occScaleVal; words[base+197] = occScaleVal; words[base+198] = occScaleVal; words[base+199] = asset.gridPer || 1
+          poses.set(instance.skin,{ world: words.slice(base,base+16),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
 
           const occupancy = live ? state.live : undefined
@@ -5721,48 +5707,48 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         const planeStart = allPlanes.length - planeCount
         for (let k = 0; k < planeCount; k++) shadowWordsF32.set(allPlanes[planeStart + k], base + 16 + k * 4)
 
-        packRestDeform(caster.deform, shadowWordsF32, base + 32, caster.deformScale, caster.deformOrigin)
-
         const occupancy = live ? state.live : undefined
 
         const partMask = (caster.partMask ?? HERO_ALL_PARTS) >>> 0
-        shadowWordsU32[base + 84] = planeCount
-        shadowWordsU32[base + 85] = (occupancy ? 1 : 0) | (caster.ejected ? 2 : 0)
-        shadowWordsU32[base + 86] = partMask
-        shadowWordsU32[base + 87] = Number(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2))
+        shadowWordsU32[base + 32] = planeCount
+        shadowWordsU32[base + 33] = (occupancy ? 1 : 0) | (caster.ejected ? 2 : 0)
+        shadowWordsU32[base + 34] = partMask
+        shadowWordsU32[base + 35] = Number(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2))
 
         const deformOrigin = caster.deformOrigin ?? ZERO_V3_LOCAL
         const deformScale = caster.deformScale ?? 1
         const localRig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
-        const crash = crashGridFor(caster.deform, localRig, false)
-        shadowWordsF32[base + 88] = deformOrigin[0]
-        shadowWordsF32[base + 89] = deformOrigin[1]
-        shadowWordsF32[base + 90] = deformOrigin[2]
-        shadowWordsF32[base + 91] = deformScale
-        shadowWordsF32[base + 92] = crash?.texel ?? 1
-        shadowWordsF32[base + 93] = Number(!!crash?.gpu)
-        shadowWordsF32.set(crash?.rig ?? CRASH_RIG_NONE, base + 96)
+        // Build missing grids for off-screen crumpled casters too; `rigAsked` stays false if `localRig` is null
+        // (e.g. LOD1 skin), so the full skin's `prepare()` still rebuilds with the stage-2 rig immediately.
+        const crash = crashGridFor(caster.deform, localRig, true)
+        shadowWordsF32[base + 36] = deformOrigin[0]
+        shadowWordsF32[base + 37] = deformOrigin[1]
+        shadowWordsF32[base + 38] = deformOrigin[2]
+        shadowWordsF32[base + 39] = deformScale
+        shadowWordsF32[base + 40] = crash?.texel ?? 1
+        shadowWordsF32[base + 41] = Number(!!crash?.gpu)
+        shadowWordsF32.set(crash?.rig ?? CRASH_RIG_NONE, base + 44)
 
         const db = occupancy?.dirtyBounds ?? null
         if (db) {
           const pad = Math.max(6, Math.ceil(4 * Math.max(asset.gridPer || 1, 1 / Math.max(occScaleVal, 0.25))))
-          shadowWordsF32[base + 192] = db[0] - pad
-          shadowWordsF32[base + 193] = db[1] - pad
-          shadowWordsF32[base + 194] = db[2] - pad
-          shadowWordsF32[base + 195] = 1
-          shadowWordsF32[base + 196] = db[3] + pad
-          shadowWordsF32[base + 197] = db[4] + pad
-          shadowWordsF32[base + 198] = db[5] + pad
-          shadowWordsF32[base + 199] = 0
+          shadowWordsF32[base + 140] = db[0] - pad
+          shadowWordsF32[base + 141] = db[1] - pad
+          shadowWordsF32[base + 142] = db[2] - pad
+          shadowWordsF32[base + 143] = 1
+          shadowWordsF32[base + 144] = db[3] + pad
+          shadowWordsF32[base + 145] = db[4] + pad
+          shadowWordsF32[base + 146] = db[5] + pad
+          shadowWordsF32[base + 147] = 0
         }
-        shadowWordsF32[base + 200] = live ? live.origin[0] : 0
-        shadowWordsF32[base + 201] = live ? live.origin[1] : 0
-        shadowWordsF32[base + 202] = live ? live.origin[2] : 0
-        shadowWordsF32[base + 203] = occScaleVal < 0.99 ? 1 : 0
-        shadowWordsF32[base + 204] = occScaleVal
-        shadowWordsF32[base + 205] = occScaleVal
-        shadowWordsF32[base + 206] = occScaleVal
-        shadowWordsF32[base + 207] = asset.gridPer || 1
+        shadowWordsF32[base + 148] = live ? live.origin[0] : 0
+        shadowWordsF32[base + 149] = live ? live.origin[1] : 0
+        shadowWordsF32[base + 150] = live ? live.origin[2] : 0
+        shadowWordsF32[base + 151] = occScaleVal < 0.99 ? 1 : 0
+        shadowWordsF32[base + 152] = occScaleVal
+        shadowWordsF32[base + 153] = occScaleVal
+        shadowWordsF32[base + 154] = occScaleVal
+        shadowWordsF32[base + 155] = asset.gridPer || 1
 
         const objGroup = shadowObjectGroupFor(sg, state, shadowUniformBuf, occupancy?.view ?? dummyOccView, crash?.view ?? dummyCrashView)
         // Retain GPU resources bound into the shadow pass so a later `prepare()` rebuild in the same frame

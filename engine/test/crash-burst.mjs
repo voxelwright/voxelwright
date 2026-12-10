@@ -22,7 +22,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { VehicleDeformation } from '../page/deform.ts'
+import { VehicleDeformation } from '../page/crash-field.ts'
 import { crashGridShown } from '../page/crash-field.ts'
 import * as heroMesh from '../page/hero-mesh.ts'
 import { HeroHeat, settleHeroHeat } from '../page/hero-mesh.ts'
@@ -266,7 +266,7 @@ test('a voxel car dented on frame after frame sorts its bent faces on the first 
     const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     const frame = () => { const before = bent.length; ps.prepare(to, cam, [0, 1, 0]); return bent.length - before }
     frame()
-    // Its damage, as deform.ts keeps it: a blow a frame on its side.
+    // Its damage, as crash-field.ts keeps it: a blow a frame on its side.
     const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
     let state
     const sorts = [], drawn = []

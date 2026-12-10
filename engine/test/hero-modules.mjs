@@ -263,7 +263,7 @@ test('computeHeroSubMeshVisible and heroSubMeshInstances follow the LOD rules an
   const planes = []
   const piece = {
     cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] },
-    deform: { dentCount: 0 },
+    deform: { impactCount: 0 },
     hero: { skin: skin('body'), subs, original: {}, front: 0, planes, tint: [1, 0, 0, 1], partMask: HERO_ALL_PARTS },
   }
   const at = (eye, more = {}) => heroSubMeshInstances(piece, [0, 0, 0], { eye, ...more })
@@ -323,7 +323,7 @@ test('selectHeroSkin draws the coarse far exterior only for an intact car seen f
 
   // heroInstance picks the same skin; without options it keeps the full one. Sub-meshes go with the coarse skin.
   const piece = {
-    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] }, deform: { dentCount: 0 },
+    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] }, deform: { impactCount: 0 },
     hero: { ...hero(), subs: [{ sub: { slot: 'cockpit', id: 'dash' }, skin: skin('dash') }], original: {}, front: 0 },
   }
   assert.equal(heroInstance(piece, [0, 0, 0]).skin.id, 'full', 'no options: full')

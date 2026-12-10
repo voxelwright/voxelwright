@@ -668,7 +668,7 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const mask = piece.lampMask ?? [1, 1, 1, 1]
   const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
   const running = piece.charred || piece.parked ? 0 : 0.23
-  const damaged = !piece.charred && (piece.deform?.dentCount ?? 0) > 0
+  const damaged = !piece.charred && (piece.deform?.impactCount ?? 0) > 0
   const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
   let zone = 0
   const crack = piece.deform?.glassCrack

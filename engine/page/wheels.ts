@@ -3,8 +3,7 @@
 // vehicle's own style, fixed brake calipers, and rotating brake rotors that glow orange-red under sustained hard braking.
 // Zero GPU work when no drivable wheeled vehicle is visible.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
-import type { DeformState } from './deform.ts'
-import { crashGridShown, crashPointCpu, type CrashGridShown } from './crash-field.ts'
+import { crashGridShown, crashPointCpu, type CrashGridShown, type DeformState } from './crash-field.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
@@ -1171,8 +1170,8 @@ export interface WheelBend { offset: [number, number, number]; camber: number; t
 /**
  * Hub displacement and axle camber/toe from body damage (#61), into `out`. `hub` is the rest hub in the struck mesh's
  * fine cells and `per` its fine cells a body cell. The body's move round the tyre comes from `crashPointCpu`: the crash
- * grid on screen (which keeps a tyre's envelope still, so a struck corner bends its wheel by `cornerDamage` alone),
- * or the six dents where the renderer draws those (#1147).
+ * grid on screen (which keeps a tyre's envelope still, so a struck corner bends its wheel by `cornerDamage` alone;
+ * legacy 6-dent fallback retired in #1147).
  */
 export function wheelCrashBend(deform: DeformState, hub: readonly [number, number, number], per: number, g: WheelBendGeometry, out: WheelBend): WheelBend {
   const { alongX, outLocalLat, sideSign, longSign, radius, width } = g
@@ -1240,7 +1239,7 @@ interface VehicleState {
   prevPos: [number, number, number] | null
   deformState?: DeformState
   deformRev: number
-  /** The crash grid the cached bend read (`crashGridShown`), or undefined for the dents. */
+  /** The crash grid the cached bend read (`crashGridShown`), or undefined before upload. */
   deformGrid?: CrashGridShown
   wheels: {
     roll: number
@@ -1634,7 +1633,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           // Wheel hub displacement and axle camber/toe tilt from vehicle body dents (#61), cached per deform revision so undamaged frames pay zero CPU.
           const hx = alongX ? foot.at[0] : wheelLat
           const hz = alongX ? wheelLat : foot.at[2]
-          const hasDeform = !!(v.deform && v.deform.dentCount > 0 && v.fineLow && v.finePer)
+          const hasDeform = !!(v.deform && v.deform.impactCount > 0 && v.fineLow && v.finePer)
           // Keyed on the grid on screen too: it lags the dents' revision while a rebuild waits, and replaces the dents
           // at the same revision when the renderer first builds it (#1147).
           const grid = hasDeform ? crashGridShown(v.deform) : undefined
@@ -1775,7 +1774,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             state: ws,
           })
         }
-        const hasDeform = !!(v.deform && v.deform.dentCount > 0 && v.fineLow && v.finePer)
+        const hasDeform = !!(v.deform && v.deform.impactCount > 0 && v.fineLow && v.finePer)
         st.deformState = hasDeform ? v.deform : undefined
         st.deformRev = hasDeform ? v.deform!.revision : -1
         st.deformGrid = hasDeform ? crashGridShown(v.deform) : undefined

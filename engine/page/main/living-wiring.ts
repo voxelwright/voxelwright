@@ -388,7 +388,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const st = !active && t.state ? t.state : null
       const stBrake = st && ((st.go < -0.1 && st.speed > 8) || (st.go > 0.1 && st.speed < -8)) ? Math.min(1, Math.abs(st.go)) : 0
       const deform = alive.damage(t)
-      const look0 = deform && deform.dentCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
+      const look0 = deform && deform.impactCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
       out.push({
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,

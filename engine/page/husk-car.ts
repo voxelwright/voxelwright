@@ -118,7 +118,7 @@ export function huskCarHasDamage(car: Pick<HuskCarPose, 'hide' | 'partMask' | 's
     const p = hide[i]
     const d = p.deform
     if (d) {
-      if (d.dentCount > 0 || d.health < 1 || d.hoodDamage > 0 || d.scuff > 0) return true
+      if (d.impactCount > 0 || d.health < 1 || d.hoodDamage > 0 || d.scuff > 0) return true
       const corners = d.cornerDamage
       if (corners) {
         for (let j = 0; j < corners.length; j++) if (corners[j] > 0) return true
