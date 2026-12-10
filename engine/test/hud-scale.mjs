@@ -149,7 +149,26 @@ try {
     await wide.page.evaluate(() => window.__be('driving'))
     return aim
   }
+  // The held tool's key shows only on foot with the menu shut, so it is measured so and not among the corners.
+  const heldOnFoot = async () => {
+    const wasOpen = await wide.page.evaluate(() => {
+      window.__be('on foot')
+      const realm = document.getElementById('realm'), open = realm.classList.contains('open')
+      realm.classList.remove('open')
+      return open
+    })
+    await wide.page.waitForTimeout(500)
+    const box = await wide.page.evaluate(() => {
+      const el = document.querySelector('#realm .held')
+      if (!el || !el.checkVisibility({ visibilityProperty: true })) return null
+      const r = el.getBoundingClientRect()
+      return r.width > 0 ? { left: r.left, right: r.right } : null
+    })
+    await wide.page.evaluate((open) => { document.getElementById('realm').classList.toggle('open', open); window.__be('driving') }, wasOpen)
+    return box
+  }
   const aimOff = await aimOnFoot()
+  const heldOff = await heldOnFoot()
   await frame(wide.page, true)
   const on = await measure(wide.page)
   const edge = (3440 - 1440 * 16 / 9) / 2
@@ -161,6 +180,8 @@ try {
   check(Math.abs(gap(on) - gap(off) - edge) <= 2, `the minimap came in by the frame's edge (${Math.round(gap(on) - gap(off))} of ${edge} px)`)
   const aimOn = await aimOnFoot()
   check(!!aimOff && !!aimOn && JSON.stringify(aimOn) === JSON.stringify(aimOff), `on foot, the crosshair did not move (${JSON.stringify(aimOff)} then ${JSON.stringify(aimOn)})`)
+  const heldOn = await heldOnFoot()
+  check(!!heldOff && !!heldOn && heldOn.right <= 3440 - edge + 1 && Math.abs(heldOff.right - heldOn.right - edge) <= 2, `on foot, #realm .held came in by the frame's edge (right ${heldOff ? Math.round(heldOff.right) : 'gone'} then ${heldOn ? Math.round(heldOn.right) : 'gone'}, band ends at ${3440 - edge})`)
   if (shots) await wide.page.screenshot({ path: join(shots, 'frame-on.png') })
   for (const how of ['driving', 'on foot', 'armed']) {
     await wide.page.evaluate((h) => window.__be(h), how)

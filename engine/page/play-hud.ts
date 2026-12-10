@@ -184,7 +184,7 @@ const STYLE = /* css */ `
      --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
      crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
   html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], [data-panel="store-checklist"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
-  html :is(#realm .fold, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
+  html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
 }
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {

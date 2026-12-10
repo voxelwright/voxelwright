@@ -55,7 +55,7 @@ const HARNESS = `<!doctype html>
     // This gives that name a face 12% wider, so the same layout fault shows on any machine.
     if (s.wide) {
       const css = document.createElement('style')
-      css.textContent = '@font-face { font-family: "-apple-system"; src: local("Liberation Sans Bold"), local("Arial Bold"), local("Helvetica Bold"); size-adjust: 112%; font-weight: 100 900; }'
+      css.textContent = '@font-face { font-family: "-apple-system"; src: local("Liberation Sans Bold"), local("Arial Bold"), local("Helvetica Bold"), local("DejaVu Sans Bold"), local("Noto Sans Bold"), local("DejaVu Sans"), local("Noto Sans"); size-adjust: 112%; font-weight: 100 900; }'
       document.head.append(css)
       await document.fonts.load('800 12px -apple-system')
     }
