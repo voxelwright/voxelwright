@@ -328,11 +328,11 @@ export function createAutoDetectController(deps: AutoDetectControllerDeps): Auto
     },
 
     tickSettler(sample: AutoSettlerSample): AutoQualityTier | null {
-      if (inFlight) return null
+      if (inFlight || !deps.isAutoDetected()) return null
       const wasLocked30 = settler.locked30
       // Hard rule (#1273): runtime auto-adjust NEVER switches quality tiers or triggers shader/target rebuilds.
       // Only zero-stutter runtime knobs (dynamic resolution scale, pre-warmed quality steps, and silent 30 fps
-      // pacer lock) may auto-adjust live during gameplay, and always silently without popup notifications.
+      // pacer lock while Auto-detect is active) may auto-adjust live during gameplay, without popup notifications.
       settler.update(sample, detectedTier, defaultLock30)
       if (!wasLocked30 && settler.locked30) {
         deps.applyLock30?.()

@@ -698,7 +698,7 @@ await (async () => {
       storage: memStorage(),
       probe: async () => null,
       getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
-      isAutoDetected: () => false,
+      isAutoDetected: () => true,
       isHidden: () => false,
       isLost: () => false,
       setPaused: () => {},
@@ -719,7 +719,7 @@ await (async () => {
     assert.deepEqual(notices, [], 'no toast notification is shown on silent live lock')
     assert.ok(tele.some((e) => e.event === 'auto_rate_locked' && e.data.rate === 30))
 
-    // Catastrophic overload on another controller also locks 30 silently without touching applyAutoTier or notices.
+    // Catastrophic overload in Auto mode also locks 30 silently without touching applyAutoTier or notices.
     const catApplied = []
     const catNotices = []
     let catLocks = 0
@@ -731,7 +731,7 @@ await (async () => {
       initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
       storage: memStorage(), probe: async () => null,
       getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
-      isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      isAutoDetected: () => true, isHidden: () => false, isLost: () => false, setPaused: () => {},
       applyAutoTier: (t, reason) => { catApplied.push(`${reason}:${t}`) },
       applyLock30: () => { catLocks++ },
       notify: (msg) => catNotices.push(msg),
@@ -745,7 +745,35 @@ await (async () => {
     assert.equal(catLocks, 1)
     assert.deepEqual(catApplied, [])
     assert.deepEqual(catNotices, [])
-    console.log('  ok  settler engages zero-stutter locked-30 silently without tier rebuilds or popup notices (#1273)')
+
+    // Manual preset (isAutoDetected() === false): NEVER silently force 30 fps lock even under sustained exhaustion or catastrophic overload.
+    let manualLocks = 0
+    const manualTele = []
+    const manualCtrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard', fingerprint: 'uhd-manual',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(), probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      applyAutoTier: () => {},
+      applyLock30: () => { manualLocks++ },
+      telemetry: (event, data) => manualTele.push({ event, data }),
+      settlerConfig: { warmupMs: 100, floorDwellMs: 200, cooldownMs: 100 },
+    })
+    for (let i = 0; i < 15; i++) {
+      assert.equal(manualCtrl.tickSettler(sample), null)
+      assert.equal(manualCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67,
+        shed: 7, clocked: true, totalGpuMs: 85, budgetMs: 16.67, lateShare: 0.9, workCpuMs: 4, whole: true, canLock30: true,
+      }), null)
+    }
+    assert.equal(manualLocks, 0, 'manual preset (auto === false) must never silently force 30 fps lock')
+    assert.equal(manualCtrl.settler.locked30, false, 'manual preset settler must keep locked30 === false')
+    assert.equal(manualTele.length, 0, 'manual preset must emit zero auto_rate_locked events')
+    console.log('  ok  settler engages zero-stutter locked-30 silently in Auto mode only and never overrides manual presets (#1273)')
   }
 })()
 

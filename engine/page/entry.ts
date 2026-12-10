@@ -867,26 +867,36 @@ export function createEntry(o: EntryNeeds): EntryController {
     let stood: Spot | null = null, spotted = false, placeName: string | null = null
     // The street where they will be is drawn up close before the map gives way to it (streamed with the eye's own
     // focus, on the ground there): what is not, comes in all at once as they arrive.
+    let holdAsked = false
     let holdDone = false
     let nearDone = false
     const seek = footSeeker(g.x, g.z, g.yaw)
-    /** Where they will stand, once there is footing there; null until then (the drops wait for it). */
+    const probeSpot = (forceSeek: boolean): Spot | null => {
+      const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
+      if (f !== null) return { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN }
+      return forceSeek ? findStreetSpot(g.x, g.z, g.yaw) : seek()
+    }
+    /** Where they will stand, once verified fine footing is in; null until then (the drops wait for it). */
     const standing = (): Spot | null => {
       if (stood) return stood
-      const gx = Math.round(g.x * M), gz = Math.round(g.z * M), f = g.exact ? footing(o.ground, gx, gz) : null
-      const st = f !== null ? { at: [gx, f, gz] as V3, yaw: g.yaw, pitch: DOWN } : seek()
+      const fineReady = holdDone || streamDone || nearDone
+      const st = probeSpot(fineReady)
       if (!st) return null
+      if (!holdAsked) {
+        holdAsked = true
+        // Track underfoot tile readiness separately from full peripheral `warm()` streaming (#1071): kick off the
+        // underfoot fine-tile `hold()` as soon as preliminary footing appears, but wait to cache `stood` (and call
+        // `a.spot`/`a.ready`) until fine ground arrives so coarse packs never bake in a stale elevation.
+        // A hold that failed is not ground that is ready: `streamDone` / `nearDone` can still say so for themselves.
+        void Promise.resolve(o.hold(st.at[0], st.at[2])).then((held) => { holdDone = held }, () => {})
+        void streamTarget(st.at[0] / M, st.at[2] / M, st.at[1] / M + 2).then((ok) => { if (ok) nearDone = true })
+      }
+      if (!fineReady) return null
       const sp = a.spot?.({ at: st.at, yaw: st.yaw }) ?? null
       spotted = !!sp
       placeName = sp?.name ?? null
       stood = sp ? { at: sp.at, yaw: sp.yaw, pitch: DOWN } : st
       a.ready?.({ at: stood.at, yaw: stood.yaw })
-      // Track underfoot tile readiness separately from full peripheral `warm()` streaming (#1071): on throttled
-      // links, once the underfoot tile and real footing are in, lift the loader onto the 3D map while `near()`
-      // continues warming surrounding streets during the drops (with `WAIT_MOST` grace at the last drop).
-      // A hold that failed is not ground that is ready: `streamDone` / `nearDone` can still say so for themselves.
-      void Promise.resolve(o.hold(stood.at[0], stood.at[2])).then((held) => { holdDone = held }, () => {})
-      void streamTarget(stood.at[0] / M, stood.at[2] / M, stood.at[1] / M + 2).then(() => { nearDone = true })
       return stood
     }
     const reduced = still.matches
@@ -944,7 +954,25 @@ export function createEntry(o: EntryNeeds): EntryController {
       let spot: Spot | null = null
       const camAt = (i: number) => (i < 0 ? a.from : plan[i].to)
       // (Only called once there is footing: the last drop, the skip and the reduced path all wait for `standing()`.)
-      const settle = () => (spot ??= standing()!)
+      const settle = () => {
+        if (spot) return spot
+        const base = standing()!
+        // Re-validate live fine ground right before spawning so any post-ready tile refinement snaps cleanly (#1071).
+        if (!spotted) {
+          const liveY = footing(o.ground, base.at[0], base.at[2])
+          if (liveY !== null) {
+            base.at = [base.at[0], liveY, base.at[2]]
+          } else {
+            const refreshed = findStreetSpot(g.x, g.z, g.yaw)
+            if (refreshed) {
+              base.at = refreshed.at
+              base.yaw = refreshed.yaw
+              base.pitch = refreshed.pitch
+            }
+          }
+        }
+        return (spot = base)
+      }
       const finish = () => {
         if (cancelled) { resolve(); return }
         resolvePending = null

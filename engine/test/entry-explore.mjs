@@ -512,6 +512,101 @@ test('entry.ts arrive() with slow peripheral streaming still finds underfoot foo
   }
 })
 
+test('entry.ts arrive() waits for underfoot fine tile before caching footing so coarse elevation never sticks (#1071)', async () => {
+  const dom = makeDom({ reducedMotion: true })
+  try {
+    const { createEntry } = await import('../page/entry.ts')
+    const { homecoming } = await import('../page/homecoming.ts')
+    let engaged = false
+    let activeShot = null
+    let holdCalls = 0
+    let resolveUnderfootHold = null
+    let fineGroundLoaded = false
+    const COARSE_Y = 100
+    const FINE_Y = 118
+    const pose = { x: 51646, y: 86, z: 66402, yaw: 2.1, pitch: 0 }
+    const me = { on: false, walk(on) { me.on = on }, view: 'behind', standOff: 0, feet: null }
+    const { arrival, arrived } = homecoming({
+      place: null,
+      car: null,
+      realm: 'sf',
+      inside: () => true,
+      footing: () => (fineGroundLoaded ? FINE_Y : COARSE_Y),
+      spots: () => [],
+      sit() {},
+      phone() {},
+      moving: () => false,
+      watch: () => () => {},
+    })
+    const entry = createEntry({
+      board: { id: 'explore', at: [525375, 1180, 670497], facing: 1 },
+      boards: null,
+      first: {
+        get engaged() { return engaged },
+        engage() { engaged = true },
+        back() { engaged = false },
+      },
+      input: { always() {}, push: () => () => {}, held: () => false },
+      canvas: { clientWidth: 1280, clientHeight: 720, width: 1280, height: 720, addEventListener() {} },
+      pose,
+      view: () => ({ eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 }),
+      fov: () => 45,
+      setFov() {},
+      me,
+      feet: () => (fineGroundLoaded ? FINE_Y : COARSE_Y),
+      near: () => new Promise(() => {}),
+      hold: () => {
+        holdCalls++
+        if (holdCalls === 1) return new Promise(() => {})
+        if (holdCalls === 2) return new Promise((r) => { resolveUnderfootHold = r })
+        return Promise.resolve(true)
+      },
+      focus() {},
+      whole: () => true,
+      shot(s) { activeShot = s },
+      hush() {},
+      watch: () => () => {},
+      ui: null,
+      home: () => ({ at: [51646, 86, 66402], yaw: 2.1, pitch: 0, fov: 25 }),
+      alight() {},
+      jumped() {},
+      map: { ready: true, data: null, setDive() {} },
+      ensureMap: async () => true,
+      leaveFar() {},
+      ground: {
+        within: () => true,
+        feet: () => (fineGroundLoaded ? FINE_Y : COARSE_Y),
+        kind: (_x, y) => (y < (fineGroundLoaded ? FINE_Y : COARSE_Y) ? 1 : 0),
+      },
+      terrainAt: () => (fineGroundLoaded ? FINE_Y : COARSE_Y),
+      day: () => 1,
+    })
+
+    const arriveP = entry.arrive(arrival)
+    // Pump frames while only coarse terrain (y = 100) is loaded and underfoot hold is still pending.
+    for (let i = 0; i < 6; i++) {
+      activeShot?.after?.()
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.ok(resolveUnderfootHold, 'underfoot fine-tile hold was requested from preliminary footing')
+    assert.equal(arrived.stand, null, 'coarse footing must not be cached or reported via arrival.ready before fine tile arrives')
+
+    // Now the finest tile arrives with a different ground elevation (118 vs coarse 100).
+    fineGroundLoaded = true
+    resolveUnderfootHold(true)
+    const start = performance.now()
+    while (!arrived.landed && performance.now() - start < 9000) {
+      activeShot?.after?.()
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    await arriveP
+    assert.equal(arrived.landed, true)
+    assert.equal(arrived.stand?.at[1], FINE_Y, `arrival must land on fine tile elevation (${FINE_Y}), never stale coarse (${COARSE_Y})`)
+  } finally {
+    dom.restore()
+  }
+})
+
 test('sf-arrival.mjs closeSafely() detaches CDP, stops site, kills hung browser.close(), and runs back() cleanly (#1071)', async () => {
   const { closeSafely } = await import('./sf-arrival.mjs')
   const order = []
