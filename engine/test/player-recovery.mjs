@@ -811,6 +811,7 @@ test('an arrest or death does not wait for a map that never loads', { timeout: 4
   const r = rig(t, { map: null })
   r.controller.release('busted', there)
   equal(r.controller.state, 'waitingForMap')
+  r.controller.frame(0.02)
   r.clock.now += 11_000
   r.controller.frame(0.02)
   equal(r.controller.state, 'waitingForMap', 'it keeps asking for a while')
@@ -826,6 +827,128 @@ test('an arrest or death does not wait for a map that never loads', { timeout: 4
   // The next arrest waits for the map again.
   r.controller.release('wasted', there)
   equal(r.controller.state, 'waitingForMap')
+  r.controller.dispose()
+})
+
+// What is owed has its own clock. An Unstuck or a cooldown in between must not move it.
+
+test('a failed Unstuck during an arrest retry does not delay the arrest', { timeout: 4000 }, async (t) => {
+  const r = rig(t)
+  r.g.prepareFails = true
+  await startAt(r, 'staging')
+  r.g.prepareGate.resolve()
+  await r.enter('cooldown')
+  r.g.prepareFails = false
+  r.g.prepareGate = null
+  r.clock.now += 1500
+  r.g.dry = false
+  const cooldown = r.enter('cooldown', true)
+  equal(r.controller.unstuck(), true)
+  await cooldown
+  // Past the arrest's retry time, still inside the cooldown of the failed Unstuck.
+  r.clock.now += 600
+  r.g.dry = true
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('a failed Unstuck during the map wait keeps Unstuck available and does not announce the wait again', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null, dry: false })
+  r.controller.release('wasted', there)
+  const cooldown = r.enter('cooldown')
+  r.controller.unstuck()
+  await cooldown
+  equal(r.controller.canRecover(), true, 'only the map is missing')
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap')
+  deepEqual(r.g.notes, ['Finding the nearest hospital…', 'No clear ground nearby.'])
+  r.controller.dispose()
+})
+
+test('a map that arrives during a cooldown starts the owed death at once', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null, dry: false })
+  r.controller.release('wasted', there)
+  const cooldown = r.enter('cooldown')
+  r.controller.unstuck()
+  await cooldown
+  r.g.map = { places: [clinic] }
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('once the map wait is given up, a failed move retries after the cooldown without waiting again', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  r.clock.now += 12_100
+  r.g.prepareFails = true
+  const cooldown = r.enter('cooldown')
+  r.controller.frame(0.02)
+  await cooldown
+  r.g.prepareFails = false
+  r.clock.now += 2100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  deepEqual(r.g.notes, ['Finding the nearest police station…'])
+  r.controller.dispose()
+})
+
+test('an Unstuck during the map wait does not restart its time limit', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  r.controller.frame(0.02)
+  r.clock.now += 10_000
+  const back = r.enter('waitingForMap', true)
+  r.controller.unstuck()
+  await back
+  r.clock.now += 2500
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+for (const paused of [11_000, 12_100]) test(`a ${paused / 1000} s pause before the map was ever asked for does not count against its time limit`, (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('wasted', there)
+  r.controller.frame(0)
+  r.clock.now += paused
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'the map gets the whole limit from the first request')
+  r.clock.now += 1100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
+test('the rest between map requests does not count against the time limit of the next wait', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  await setImmediate()
+  // The map loads, that arrest finishes, and a death comes while the loader is still resting.
+  r.g.map = { places: [station, clinic] }
+  const idle = r.enter('idle', true)
+  r.controller.frame(0.02)
+  await idle
+  r.g.map = null
+  r.controller.release('wasted', there)
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1, 'not asked again yet')
+  r.clock.now += 2600
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 2)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'the map gets the whole limit from the request')
+  r.clock.now += 1100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
   r.controller.dispose()
 })
 

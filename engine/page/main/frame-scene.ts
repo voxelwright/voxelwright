@@ -12,7 +12,10 @@ import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import type { Grass } from '../grass.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
-import type { HeroRenderer } from '../hero-mesh.ts'
+import { HERO_ALL_PARTS } from '../hero-limits.mjs'
+import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
+import type { HeroPosed } from '../hero-vehicle.ts'
+import { huskStreet, type HuskStreetPass } from '../husk-car.ts'
 import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
 import {
   COUNT,
@@ -149,6 +152,8 @@ export interface ScenePassInput {
   timedPhase: number
   timedBase: boolean
   timedPace: boolean
+  streetMeshCars?: readonly HeroPosed[]
+  resetInProgress?: boolean
 }
 
 export interface ScenePassOut {
@@ -536,10 +541,80 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
   }
+  interface MutableHeroShadowCaster {
+    skin: HeroShadowCaster['skin']
+    worldMat: Float32Array
+    deform: HeroShadowCaster['deform']
+    deformOrigin: HeroShadowCaster['deformOrigin']
+    frontZ: boolean
+    partMask: number
+    ejected: boolean
+    planes: HeroShadowCaster['planes']
+    live: HeroShadowCaster['live']
+  }
+  const heroShadowPool: MutableHeroShadowCaster[] = []
+  const heroShadowCastersScratch: MutableHeroShadowCaster[] = []
+  const pushHeroShadowCaster = (p: HeroPosed): void => {
+    const hero = p.hero
+    if (!hero || !(p.cell > 0)) return
+    const idx = heroShadowCastersScratch.length
+    let slot = heroShadowPool[idx]
+    if (!slot) {
+      slot = {
+        skin: hero.skin,
+        worldMat: new Float32Array(16),
+        deform: undefined,
+        deformOrigin: undefined,
+        frontZ: false,
+        partMask: HERO_ALL_PARTS >>> 0,
+        ejected: false,
+        planes: undefined,
+        live: undefined,
+      }
+      heroShadowPool[idx] = slot
+    }
+    const [x, y, z, w] = p.rot
+    const s = p.cell
+    const ax = (1 - 2 * (y * y + z * z)) * s, ay = 2 * (x * y + w * z) * s, az = 2 * (x * z - w * y) * s
+    const bx = 2 * (x * y - w * z) * s, by = (1 - 2 * (x * x + z * z)) * s, bz = 2 * (y * z + w * x) * s
+    const cx = 2 * (x * z + w * y) * s, cy = 2 * (y * z - w * x) * s, cz = (1 - 2 * (x * x + y * y)) * s
+    const crop = p.texOffset
+    const tx = p.born.com[0] + (crop ? crop[0] : 0)
+    const ty = p.born.com[1] + (crop ? crop[1] : 0)
+    const tz = p.born.com[2] + (crop ? crop[2] : 0)
+    const m = slot.worldMat
+    m[0] = ax; m[1] = ay; m[2] = az; m[3] = 0
+    m[4] = bx; m[5] = by; m[6] = bz; m[7] = 0
+    m[8] = cx; m[9] = cy; m[10] = cz; m[11] = 0
+    m[12] = p.pos[0] - (ax * tx + bx * ty + cx * tz)
+    m[13] = p.pos[1] - (ay * tx + by * ty + cy * tz)
+    m[14] = p.pos[2] - (az * tx + bz * ty + cz * tz)
+    m[15] = 1
+    const intact = !hero.hulk && !hero.ejected && hero.planes.length === 0 && !hero.live
+      && !(p.deform?.dentCount)
+      && (hero.partMask === undefined || (hero.partMask >>> 0) === (HERO_ALL_PARTS >>> 0))
+    slot.skin = intact && hero.lod1 ? hero.lod1 : hero.skin
+    slot.deform = p.deform
+    slot.deformOrigin = crop
+    slot.frontZ = hero.front >= 2
+    let partMask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
+    if (hero.livery && !hero.liveryOn) partMask = (partMask & ~hero.livery.equipmentParts) >>> 0
+    slot.partMask = partMask
+    slot.ejected = Boolean(hero.ejected)
+    slot.planes = hero.planes.length ? hero.planes : undefined
+    slot.live = hero.live
+    heroShadowCastersScratch.push(slot)
+  }
+
   let shadowPiecesThisFrame = false
+  let shadowHeroThisFrame = false
+  let shadowHuskThisFrame = false
+  let shadowHuskPass: HuskStreetPass | null = null
   let shadowSkinnedThisFrame = false
   const recordShadowCastersCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
     if (shadowPiecesThisFrame) getFalling()?.recordShadowMeshes(shadowPass, cascade)
+    if (shadowHeroThisFrame) getHeroRenderer()?.recordShadow(shadowPass, cascade)
+    if (shadowHuskThisFrame) shadowHuskPass?.recordShadow?.(shadowPass, cascade)
     if (shadowSkinnedThisFrame) getFolk()?.characters?.recordShadow(shadowPass, cascade)
   }
 
@@ -939,19 +1014,50 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const drawPeople = Boolean(folkRef && (seen.first > 0 || eagerAll) && !off.has('people') && folkRef.prepare(to, v, seconds, dynShadowActive, overlayTemporal))
       ph?.stepFight(dt, v, worldRate)
 
-      // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
+      // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + mesh LOD cars + people -> sampled in march-shade.ts).
       if (dynShadowActive && dynShadows) {
         dynShadows.beginFrame()
         dynShadows.updateView(v.eye, march.sun.s)
-        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && !off.has('pieceShadows') && fallingRef.castShadows(dynShadows, v))
+        const carShadowsOn = !off.has('pieces') && !off.has('pieceShadows')
+        const hasShadowMeshes = Boolean(fallingRef && carShadowsOn && fallingRef.castShadows(dynShadows, v))
+        const heroRef = getHeroRenderer()
+        heroShadowCastersScratch.length = 0
+        if (heroRef && carShadowsOn && !indoors) {
+          if (fallingRef && !off.has('hero')) {
+            const list = fallingRef.list()
+            for (let i = 0; i < list.length; i++) {
+              const p = list[i]
+              if (p.hero && p.cell > 0) pushHeroShadowCaster(p)
+            }
+          }
+          const streetCars = input.streetMeshCars
+          if (streetCars && !off.has('streetCars')) {
+            for (let i = 0; i < streetCars.length; i++) pushHeroShadowCaster(streetCars[i])
+          }
+        }
+        let hasHeroShadows = false
+        try {
+          hasHeroShadows = Boolean(heroRef && heroRef.castShadows(dynShadows, heroShadowCastersScratch))
+        } finally {
+          for (let i = 0; i < heroShadowCastersScratch.length; i++) {
+            const s = heroShadowCastersScratch[i]
+            s.deform = undefined; s.deformOrigin = undefined; s.planes = undefined; s.live = undefined
+          }
+          heroShadowCastersScratch.length = 0
+        }
+        const huskActive = carShadowsOn && !off.has('husk') && !indoors && !input.resetInProgress ? huskStreet() : null
+        const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
+        shadowHeroThisFrame = hasHeroShadows
+        shadowHuskThisFrame = hasHuskShadows
+        shadowHuskPass = hasHuskShadows ? huskActive : null
         shadowSkinnedThisFrame = hasSkinnedCasters
         dynShadows.render(
           encoder,
-          shadowPiecesThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
+          shadowPiecesThisFrame || shadowHeroThisFrame || shadowHuskThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
           timedBase ? dynTimingScratch : undefined,
         )
         const dynLive = dynShadows.stats().active

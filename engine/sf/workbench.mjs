@@ -970,7 +970,7 @@ function stageLocalAsset(st, fileOrUrl) {
   const urlPath = `/workbench/asset/${targetRel.replace(/\\/g, '/')}?t=${Date.now()}`
   const stem = abs.replace(/\.json$/, '')
   const hasProv = existsSync(`${stem}.prov.json`) && existsSync(`${stem}.prov.bin`)
-  return { assetUrl: urlPath, provenanceUrl: hasProv ? `/workbench/asset/${targetRel.replace(/\\/g, '/')}` : undefined }
+  return { assetUrl: urlPath, provenanceUrl: hasProv ? `/workbench/asset/${targetRel.replace(/\\/g, '/')}` : '' }
 }
 
 async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport = '1280,720', idle = '3600', logPath = DEFAULT_LOG, targetStatePath = statePath } = {}) {
@@ -1354,7 +1354,7 @@ async function cmdLoad(opts = {}) {
   const provenanceUrl = opts.provenanceUrl ?? flag('provenance') ?? staged.provenanceUrl
   const out = await invokeTool(st, 'game_ext_workbench_load', {
     url: staged.assetUrl,
-    ...(provenanceUrl ? { provenanceUrl } : {}),
+    ...(provenanceUrl !== undefined ? { provenanceUrl } : {}),
     ...(type ? { type } : {}),
     ...(id ? { id } : {}),
     ...(variant !== undefined ? { variant } : {}),
@@ -1434,9 +1434,10 @@ async function cmdReload(opts = {}) {
     }
     if (st.lastLoad?.file) {
       const staged = stageLocalAsset(st, st.lastLoad.file)
+      const reloadProv = st.lastLoad.provenanceUrl !== undefined ? st.lastLoad.provenanceUrl : staged.provenanceUrl
       const loadArgs = {
         url: staged.assetUrl,
-        ...(st.lastLoad.provenanceUrl ?? staged.provenanceUrl ? { provenanceUrl: st.lastLoad.provenanceUrl ?? staged.provenanceUrl } : {}),
+        ...(reloadProv !== undefined ? { provenanceUrl: reloadProv } : {}),
         ...(st.lastLoad.type ? { type: st.lastLoad.type } : {}),
         ...(st.lastLoad.id ? { id: st.lastLoad.id } : {}),
         ...(prevStatus?.asset?.variant !== undefined ? { variant: prevStatus.asset.variant } : st.lastLoad.variant !== undefined ? { variant: st.lastLoad.variant } : {}),
@@ -1936,7 +1937,7 @@ async function runWith(st, { t0, resolved, outDir, wantBake, wantBakeHero, wantA
   const provBinPath = join(assetDir, `${resolved.assetId}.prov.bin`)
 
   let bakeInfo = null
-  const needFullBake = wantBake || !existsSync(assetPath) || (!wantBakeHero && (!existsSync(provJsonPath) || !existsSync(provBinPath)))
+  const needFullBake = wantBake || !existsSync(assetPath)
   if (needFullBake || wantBakeHero) {
     bakeInfo = await cmdBake({
       glb: glbPath,

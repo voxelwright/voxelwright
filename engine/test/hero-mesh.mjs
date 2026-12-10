@@ -1091,8 +1091,12 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     assert.ok(seenParts.has(part), `missing authored partId ${part}`)
     assert.ok(hero.parts[part] > 0, `empty triangle count for partId ${part}`)
   }
-  assert.ok(bake.record.looks.every(({ palette }) => !palette.includes(1292)), 'all looks avoid the reserved steel kind')
-  assertRearReflectorsMatchMask(bake.heroBytes, bake.record.looks[0].size)
+  assert.deepEqual(bake.record.looks, [], 'reviewed hero bake emits no 2.5 cm fine voxel skin')
+  assert.equal(bake.record.detail, undefined, 'reviewed hero bake emits no fine detail atlas')
+  assert.equal(bake.record.mechanical, undefined, 'reviewed hero bake emits no fine mechanical bitset')
+  assert.ok(!bake.record.body.palette.includes(1292), 'coarse core avoids the reserved steel kind')
+  assert.ok(bake.record.heroRestBox?.size?.length === 3, 'reviewed hero bake publishes heroRestBox')
+  assertRearReflectorsMatchMask(bake.heroBytes, bake.record.heroRestBox.size)
   assert.ok(hero.byteLength <= MAX_HMS_BYTES)
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
@@ -1115,7 +1119,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(maxSilErr <= 0.5, `five-view silhouette distance ${maxSilErr} exceeds 0.5 (${JSON.stringify(hero.silhouette)})`)
   assert.ok(hero.deform.deformedSurface <= 0.5, 'crashed-fl surface distance')
   // Front/Rear Left-Right Material Symmetry Gate (<= 8% relative imbalance across MID).
-  const symmetry = measureLeftRightMaterialSymmetry(bake.heroBytes, bake.record.looks[0].size)
+  const symmetry = measureLeftRightMaterialSymmetry(bake.heroBytes, bake.record.heroRestBox.size)
   t.diagnostic(`symmetry=${JSON.stringify(symmetry)}`)
   for (const zone of ['front', 'rear']) {
     for (const mat of ['CHROME_METAL', 'TRIM_MATTE', 'LAMP']) {
@@ -1127,25 +1131,10 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     }
   }
   assertHeroLod1(t, bake)
-  assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
-  const { encoding, low, size, bits } = bake.record.mechanical
-  assert.equal(encoding, 'deflate-z-bitset')
-  const owned = inflateRawSync(Buffer.from(bits,'base64'))
-  const [w,h,d] = bake.record.looks[0].size
-  const cells = unrun(bake.record.looks[0].runs, w*h*d, bake.record.looks[0].palette)
-  for (const [x,y,z] of [[24,55,66],[24,57,65],[21,52,68]]) {
-    assert.notEqual(cells[x + w*(z + d*y)], 2316, 'rear pane sightline clears voxel pillar steel')
-  }
-  const row = Math.ceil(size[2]/8)
-  assert.equal(owned.length,size[0]*size[1]*row)
-  let count = 0
-  for (let x=0; x<size[0]; x++) for (let y=0; y<size[1]; y++) for (let z=0; z<size[2]; z++) {
-    if (!(owned[(x*size[1]+y)*row + (z>>3)] & (1<<(z%8)))) continue
-    const at = x+low[0] + w * (z+low[2] + d*(y+low[1]))
-    assert.ok(cells[at] && cells[at]!==1292)
-    count++
-  }
-  assert.equal(count,bake.stats.chassisCells)
+  assert.equal(bake.stats.coarseOnly, true, 'reviewed hero bake uses direct 10 cm coarse-core path (#1213)')
+  assert.ok(bake.stats.coarseCells >= 2500 && bake.stats.coarseCells < 6500, `coarse core populates hollow-cabin 10 cm body cells directly from the mesh (got ${bake.stats.coarseCells})`)
+  assert.equal(bake.stats.surfaceCorners, 0, 'no 2.5 cm smooth surface corners emitted')
+  assert.equal(bake.stats.cabinCells, 0, 'no 2.5 cm/1.1 cm voxel cabin emitted')
 })
 
 // ── Crash stage 2 (#584): the rig's input from a mesh, the shader's rigid parts, hinge, seams and lamp, cold-crash soot ──
@@ -2487,6 +2476,19 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     glassSkin.release()
     glassRenderer.destroy()
     renderer.destroy()
+
+    // 5. Beauty and shadow passes share one single owner for crash-field & rig vertex deformation (#1141).
+    const { HERO_CRASH_MOVE_WGSL, HERO_SHADER, HERO_SHADOW_WGSL } = await import('../page/hero-mesh.ts')
+    assert.ok(HERO_CRASH_MOVE_WGSL.includes('fn crashMove(') && HERO_CRASH_MOVE_WGSL.includes('fn rigGroup('),
+      'HERO_CRASH_MOVE_WGSL owns crashMove and rigGroup')
+    assert.ok(HERO_SHADER.includes(HERO_CRASH_MOVE_WGSL),
+      'HERO_SHADER includes HERO_CRASH_MOVE_WGSL verbatim')
+    assert.ok(HERO_SHADOW_WGSL.includes(HERO_CRASH_MOVE_WGSL),
+      'HERO_SHADOW_WGSL includes HERO_CRASH_MOVE_WGSL verbatim')
+    assert.equal(HERO_SHADOW_WGSL.split('fn crashMove(').length - 1, 1,
+      'HERO_SHADOW_WGSL defines crashMove exactly once via shared HERO_CRASH_MOVE_WGSL')
+    assert.equal(HERO_SHADOW_WGSL.includes('shadowCrashPos'), false,
+      'HERO_SHADOW_WGSL keeps zero duplicate shadowCrashPos copy')
   } finally {
     Object.assign(globalThis, prevG)
   }

@@ -381,17 +381,35 @@ try {
   engine.routes = true
   const pod = await factory.runner.podium(id)
   assert.ok(existsSync(join(data, 'wb', 'husk', `${pod.name}.bin`)) && pod.url.includes(`stage=workbench`) && pod.url.endsWith(`husk=${pod.name}`))
+
+  // When a job emits its own 10 cm coarse core (`car-core.json`), podium works WITHOUT `rove.json` and passes `&asset=`,
+  // while `add()` refuses any job whose `coarse_core` gate failed (#1213).
+  const asmNode = factory.runner.job(id).snapshot.nodes.find((n) => n.assembler)
+  asmNode.out.core = 'out/car-core.json'
+  const asmOutDir = join(factory.runner.nodeDir(factory.runner.job(id), 'assemble'), 'out')
+  writeFileSync(join(asmOutDir, 'car-core.json'), JSON.stringify({ name: 'acme', size: [44, 15, 18], looks: [] }))
+  rmSync(join(data, 'wb', 'rove.json'), { force: true })
+  const podOwn = await factory.runner.podium(id)
+  assert.ok(existsSync(join(data, 'wb', `${podOwn.name}.json`)), 'podium staged the car\'s own car-core.json')
+  assert.ok(podOwn.url.includes(`&asset=${encodeURIComponent(`/workbench/asset/${podOwn.name}.json`)}`), `podium URL passes own asset: ${podOwn.url}`)
   await new Promise((r) => fakeEngine.close(r))
   await assert.rejects(factory.runner.podium(id), /No engine server answers/, 'no engine server')
-  ok(`the podium copy is ${pod.name}.bin, opened with ?stage=workbench&husk=; no server, no workbench routes or no staged Rove each say so instead`)
+  ok(`the podium copy is ${pod.name}.bin, opened with ?stage=workbench&husk= (and &asset= when car-core.json exists); no server, no workbench routes or no staged Rove/core each say so instead`)
 
-  // Add: the car goes to the garage and to the workbench's husk folder.
+  // Failing coarse_core gate blocks Add to game; clearing it lets Add copy `<name>.json` alongside `<name>.bin`.
+  const reviewRows = factory.runner.job(id).review.rows
+  reviewRows.push({ gate: 'uncut', row: 'coarse_core', pass: false, why: 'no_fine_skin: fine look present' })
+  assert.throws(() => factory.runner.add(id, { by: 'test', carId: 'Acme Blocked' }), /coarse-core gate/)
+  reviewRows.pop()
+
+  // Add: the car goes to the garage and to the workbench's husk folder (plus `<name>.json` coarse core).
   job = factory.runner.add(id, { by: 'test', carId: 'Acme Test' })
   assert.equal(job.status, 'added')
-  for (const f of ['acme-test.bin', 'car.glb', 'car.json', 'car-meta.json', 'pics/car-side.png', 'badge.png']) assert.ok(existsSync(join(data, 'garage', 'acme-test', f)), `garage has ${f}`)
+  for (const f of ['acme-test.bin', 'acme-test.json', 'car.glb', 'car.json', 'car-meta.json', 'pics/car-side.png', 'badge.png']) assert.ok(existsSync(join(data, 'garage', 'acme-test', f)), `garage has ${f}`)
   assert.ok(existsSync(join(data, 'wb', 'husk', 'acme-test.bin')), 'the workbench reads it with ?husk=acme-test')
+  assert.ok(existsSync(join(data, 'wb', 'acme-test.json')), 'the workbench has the car\'s own coarse core')
   assert.throws(() => factory.runner.retry(id), /added to the game/)
-  ok('Add puts the pack, the car, its renders and badge in the garage and the pack where ?husk= reads it')
+  ok('Add blocks failed coarse-core gates and puts the pack, coarse core, car, renders and badge in the garage and workbench')
 
   // The HTTP API: the page by its origin, agents by the token, nobody else.
   const token = 'test-token'

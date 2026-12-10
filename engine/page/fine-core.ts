@@ -44,10 +44,13 @@ export interface FineCore {
   fine_sculpt_ojai(): number
   bake_verts_room(floats: number): number
   bake_indices_room(count: number): number
+  bake_tri_kinds_room?(count: number): number
   bake_uvs_room(floats: number): number
   bake_tex_room(bytes: number): number
   bake_mr_room(bytes: number): number
   bake_mesh(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number, bilateralIters: number, creaseCos: number, paintKind: number): number
+  bake_pose?(long: number, pad: number, upAxis: number, flags: number, fitTall: number, fitWide: number): number
+  bake_coarse_core?(cw: number, ch: number, cd: number, scale: number, ox: number, oy: number, oz: number, mirrorZ: number, flags: number, paintKind: number, interiorKind: number): number
   bake_posed_verts_ptr(): number
   bake_normal_axes_ptr(): number
   bake_metrics_ptr(): number
@@ -548,6 +551,131 @@ export function wasmBakeMesh(verts: Float32Array, indices: Uint32Array, opts: Ba
       droppedSlivers: m[15],
       badEdges: m[16],
     },
+  }
+}
+
+export interface PosedMeshResult {
+  size: [number, number, number]
+  posedVerts: Float32Array<ArrayBuffer>
+  normalAxes: Float32Array<ArrayBuffer>
+  metrics: {
+    rawTallRatio: number
+    rawWideRatio: number
+    finalTallRatio: number
+    finalWideRatio: number
+    yawDeg: number
+    frontWasPlus: boolean
+    droppedSlivers: number
+    badEdges: number
+  }
+}
+
+/** Poses and fits a source mesh into the fine rest coordinate frame without rasterizing 2.5 cm fine voxels (#1213). */
+export function wasmBakePose(verts: Float32Array, indices: Uint32Array, opts: BakeMeshOptions = {}): PosedMeshResult | null {
+  const c = getFineCore()
+  if (!c || typeof c.bake_pose !== 'function') return null
+  if (verts.length % 3 !== 0 || indices.length % 3 !== 0) return null
+  const vPtr = c.bake_verts_room(verts.length)
+  wasmView(Float32Array, c.memory, vPtr, verts.length).set(verts)
+  const iPtr = c.bake_indices_room(indices.length)
+  wasmView(Uint32Array, c.memory, iPtr, indices.length).set(indices)
+  const flags = (opts.flipFront ? 1 : 0) | (opts.symmetrize === false ? 0 : 2) | (opts.largestComponentOnly ? 4 : 0)
+  const ok = c.bake_pose(
+    opts.long ?? 188,
+    opts.pad ?? 3,
+    opts.upAxis ?? 1,
+    flags,
+    opts.fitTall ?? 0,
+    opts.fitWide ?? 0,
+  )
+  if (!ok) return null
+  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 18).slice()
+  const size: [number, number, number] = [m[0], m[1], m[2]]
+  const posedVerts = wasmView(Float32Array, c.memory, c.bake_posed_verts_ptr(), verts.length).slice()
+  const normalAxes = wasmView(Float32Array, c.memory, c.bake_normal_axes_ptr(), 9).slice()
+  return {
+    size,
+    posedVerts,
+    normalAxes,
+    metrics: {
+      rawTallRatio: m[3],
+      rawWideRatio: m[4],
+      finalTallRatio: m[5],
+      finalWideRatio: m[6],
+      yawDeg: m[7],
+      frontWasPlus: m[8] > 0.5,
+      droppedSlivers: m[15],
+      badEdges: m[16],
+    },
+  }
+}
+
+export interface CoarseCoreOptions {
+  size: readonly [number, number, number]
+  scale?: number
+  offset?: readonly [number, number, number]
+  /** Optional Z symmetry plane in 10 cm coarse cells (`<= 0` defaults to `size[2] / 2`). */
+  mirrorZ?: number
+  triKinds?: Uint16Array | null
+  symmetrize?: boolean
+  singleComponent?: boolean
+  /** Hollow the passenger greenhouse while keeping 1-cell outer shell, 20 cm floor pan, and front powertrain block (default `true`). */
+  hollowCabin?: boolean
+  paintKind?: number
+  interiorKind?: number
+}
+
+export interface CoarseCoreResult {
+  size: [number, number, number]
+  kinds: Uint16Array<ArrayBuffer>
+  filled: number
+  leaky: boolean
+  componentsBefore: number
+  componentsAfter: number
+  droppedCells: number
+}
+
+/** Directly voxelizes a triangle mesh onto a 10 cm coarse core grid (`Body.cells`, #1213) via Rust/Wasm. */
+export function wasmBakeCoarseCore(verts: Float32Array, indices: Uint32Array, opts: CoarseCoreOptions): CoarseCoreResult | null {
+  const c = getFineCore()
+  if (!c || typeof c.bake_coarse_core !== 'function' || typeof c.bake_tri_kinds_room !== 'function') return null
+  const [cw, ch, cd] = opts.size
+  if (verts.length % 3 !== 0 || indices.length % 3 !== 0) return null
+  if (opts.triKinds && opts.triKinds.length > 0 && opts.triKinds.length !== indices.length / 3) return null
+  const vPtr = c.bake_verts_room(verts.length)
+  wasmView(Float32Array, c.memory, vPtr, verts.length).set(verts)
+  const iPtr = c.bake_indices_room(indices.length)
+  wasmView(Uint32Array, c.memory, iPtr, indices.length).set(indices)
+  if (opts.triKinds && opts.triKinds.length > 0) {
+    const kPtr = c.bake_tri_kinds_room(opts.triKinds.length)
+    wasmView(Uint16Array, c.memory, kPtr, opts.triKinds.length).set(opts.triKinds)
+  } else {
+    c.bake_tri_kinds_room(0)
+  }
+  const scale = opts.scale ?? 0.25
+  const [ox, oy, oz] = opts.offset ?? [0, 0, 0]
+  const flags = (opts.symmetrize === false ? 0 : 1) | (opts.singleComponent === false ? 0 : 2) | (opts.hollowCabin === false ? 0 : 4)
+  const ok = c.bake_coarse_core(
+    cw, ch, cd,
+    scale, ox, oy, oz,
+    opts.mirrorZ ?? 0,
+    flags,
+    opts.paintKind ?? (12 | (9 << 8) | 128),
+    opts.interiorKind ?? (12 | (7 << 8)),
+  )
+  if (!ok) return null
+  const m = wasmView(Float64Array, c.memory, c.bake_metrics_ptr(), 8).slice()
+  const size: [number, number, number] = [m[0], m[1], m[2]]
+  const n = size[0] * size[1] * size[2]
+  const kinds = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), n).slice()
+  return {
+    size,
+    kinds,
+    filled: m[3],
+    leaky: m[4] > 0.5,
+    componentsBefore: m[5],
+    componentsAfter: m[6],
+    droppedCells: m[7],
   }
 }
 

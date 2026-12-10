@@ -2779,6 +2779,130 @@ pub extern "C" fn bake_indices_room(count: usize) -> *mut u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bake_tri_kinds_room(count: usize) -> *mut u16 {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.tri_kinds.resize(count, 0);
+        i.bake_buf.tri_kinds.as_mut_ptr()
+    })
+}
+
+/// Poses and fits `bake_buf.verts` + `bake_buf.indices` into the fine rest coordinate frame
+/// without rasterizing 2.5 cm fine voxels (#1213).
+/// `flags`: bit 0 = flip_front, bit 1 = symmetrize, bit 2 = largest_component_only.
+/// Writes `posed_verts`, `normal_axes`, `size`, and `metrics`. Returns `1` on success, `0` on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_pose(
+    long: usize,
+    pad: usize,
+    up_axis: usize,
+    flags: u32,
+    fit_tall: f64,
+    fit_wide: f64,
+) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        if let Some(why) = bake::source_size_error(i.bake_buf.verts.len() / 3, i.bake_buf.indices.len() / 3) {
+            i.bake_buf.error = why;
+            return 0;
+        }
+        let spec = bake::BakeSpec {
+            long,
+            pad,
+            up_axis,
+            flip_front: (flags & 1) != 0,
+            symmetrize: (flags & 2) != 0,
+            fit_tall,
+            fit_wide,
+            bilateral_iters: 0,
+            crease_cos: 0.72,
+            paint_kind: 0,
+        };
+        let Some(out) = bake::pose_selected_mesh(&i.bake_buf.verts, &i.bake_buf.indices, &spec, (flags & 4) != 0) else {
+            return 0;
+        };
+        i.bake_buf.size = out.size;
+        i.bake_buf.posed_verts = out.posed_verts;
+        i.bake_buf.normal_axes = out.normal_axes;
+        let m = out.metrics;
+        i.bake_buf.metrics = [
+            out.size[0] as f64,
+            out.size[1] as f64,
+            out.size[2] as f64,
+            m.raw_tall_ratio,
+            m.raw_wide_ratio,
+            m.final_tall_ratio,
+            m.final_wide_ratio,
+            m.yaw_deg,
+            if m.front_was_plus { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            m.dropped_slivers as f64,
+            m.bad_edges as f64,
+            0.0,
+        ];
+        1
+    })
+}
+
+/// Directly voxelizes `bake_buf.verts` + `bake_buf.indices` (with optional `bake_buf.tri_kinds`)
+/// onto a 10 cm coarse core grid `[cw, ch, cd]` (`Body.cells`, #1213).
+/// Each vertex maps to coarse coordinates via `v * scale + [ox, oy, oz]`.
+/// `flags`: bit 0 = symmetrize across Z, bit 1 = keep single largest 6-connected component.
+/// Writes cells into `fine_buf.out_cells`, `fine_buf.out_size`, and coarse metrics into `bake_buf.metrics[0..8]`.
+/// Returns `1` on success, `0` on invalid input.
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_coarse_core(
+    cw: usize,
+    ch: usize,
+    cd: usize,
+    scale: f32,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    mirror_z: f32,
+    flags: u32,
+    paint_kind: u32,
+    interior_kind: u32,
+) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        let Some(out) = bake::voxelize_coarse_mesh(
+            &i.bake_buf.verts,
+            &i.bake_buf.indices,
+            &i.bake_buf.tri_kinds,
+            [cw, ch, cd],
+            scale,
+            [ox, oy, oz],
+            mirror_z,
+            (flags & 1) != 0,
+            (flags & 2) != 0,
+            (flags & 4) != 0,
+            paint_kind as u16,
+            interior_kind as u16,
+        ) else {
+            i.bake_buf.error = "coarse core voxelization failed (empty or invalid mesh/grid)".to_string();
+            return 0;
+        };
+        i.fine_buf.out_size = out.size;
+        i.fine_buf.out_cells = out.cells;
+        i.fine_buf.filled = out.filled;
+        i.bake_buf.metrics[0] = out.size[0] as f64;
+        i.bake_buf.metrics[1] = out.size[1] as f64;
+        i.bake_buf.metrics[2] = out.size[2] as f64;
+        i.bake_buf.metrics[3] = out.filled as f64;
+        i.bake_buf.metrics[4] = if out.leaky { 1.0 } else { 0.0 };
+        i.bake_buf.metrics[5] = out.components_before as f64;
+        i.bake_buf.metrics[6] = out.components_after as f64;
+        i.bake_buf.metrics[7] = out.dropped_cells as f64;
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bake_uvs_room(floats: usize) -> *mut f32 {
     INSTANCE.with_borrow_mut(|i| {
         i.bake_buf.uvs.resize(floats, 0.0);

@@ -170,7 +170,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   let cooldownUntil = 0
   /** The earliest an owed arrest or death may start again after a failed move. Unstuck moves leave it alone. */
   let retryAt = 0
-  let waitingSince = 0
+  /** When what is owed first had a map request in flight. Only a new `release` clears it, not a move or a cooldown. */
+  let waitingSince: number | null = null
   let mapGaveUp = false
   let wastedAt = 0
   const mapAsk = { loading: false, nextAt: 0 }
@@ -189,7 +190,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   /** Where the Bay is on, the map names every destination, so an arrest or death waits for it. Elsewhere it goes on without one. */
   const mapMissing = () => BAY_ON && !mapGaveUp && !o.map()
   const ready = () => available() && !o.outcomePending() && !BUSY.has(state) && (!me.on || !!me.feet)
-  const canRecover = () => o.localRecovery !== false && ready() && (!pending || (state === 'waitingForMap' && mapMissing()) || performance.now() < retryAt)
+  const canRecover = () => o.localRecovery !== false && ready() && (!pending || mapMissing() || performance.now() < retryAt)
   /** The job is still the live one and the world still allows it. */
   const current = (move: Job) => job === move && available()
 
@@ -198,7 +199,6 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     job.releaseInput?.()
     scrim.classList.remove('covered')
     clearSense()
-    mapGaveUp = false
     job = null
   }
   const releaseGround = (move: Job) => {
@@ -208,15 +208,9 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   const noticeMap = () => o.hud.notice(pending?.kind === 'busted' ? 'Finding the nearest police station…' : 'Finding the nearest hospital…', 3000)
 
   /** Entry and exit actions for each state. A busy state that hands over to another busy state keeps the hold. */
-  const behaviour: Record<RecoveryState, { enter?(from: RecoveryState): void; exit?(to: RecoveryState): void }> = {
+  const behaviour: Record<RecoveryState, { enter?(): void; exit?(to: RecoveryState): void }> = {
     idle: {},
-    waitingForMap: {
-      // Resuming after an Unstuck is not a new wait, so only a fresh one says so.
-      enter(from) {
-        waitingSince = performance.now()
-        if (from === 'idle') noticeMap()
-      },
-    },
+    waitingForMap: {},
     cooldown: {
       enter() { cooldownUntil = performance.now() + COOLDOWN_MS },
     },
@@ -304,7 +298,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     behaviour[from].exit?.(to)
     state = to
     o.onTransition?.(from, to)
-    behaviour[to].enter?.(from)
+    behaviour[to].enter?.()
   }
   /** Where a finished move rests: still waiting for a map, or idle. */
   const settle = () => go(pending && mapMissing() ? 'waitingForMap' : 'idle')
@@ -502,6 +496,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     if (BUSY.has(state) || pending) return
     pending = { kind, from }
     retryAt = 0
+    waitingSince = null
+    mapGaveUp = false
     if (kind === 'wasted') {
       wastedAt = performance.now()
       wastedBanner.hidden = false
@@ -510,7 +506,10 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     }
     // An arrest does not wait out a failed shore move.
     if (state === 'cooldown') go('idle')
-    if (state === 'idle' && mapMissing()) go('waitingForMap')
+    if (state === 'idle' && mapMissing()) {
+      go('waitingForMap')
+      noticeMap()
+    }
   }
   const reset = () => {
     pending = null
@@ -565,9 +564,10 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     frame(dt: number) {
       const now = performance.now()
       if (state === 'cooldown' && now >= cooldownUntil) go('idle')
-      if (dt > 0 && pending && ready() && (state === 'idle' || state === 'waitingForMap') && now >= retryAt) {
+      // What is owed keeps its own time, so it can start from a cooldown that a failed Unstuck or shore move began.
+      if (dt > 0 && pending && ready() && now >= retryAt) {
         // The map is the only thing that can name a destination, but it must not hold an arrest or death forever.
-        if (state === 'waitingForMap' && now - waitingSince >= MAP_GIVE_UP_MS) mapGaveUp = true
+        if (mapMissing() && waitingSince !== null && now - waitingSince >= MAP_GIVE_UP_MS) mapGaveUp = true
         if (!mapMissing()) {
           const { kind, from } = pending
           pending = null
@@ -583,6 +583,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
             mapAsk.nextAt = performance.now() + MAP_ASK_MS
           })
         }
+        // The limit starts once a request is in flight, an earlier one included, so a pause or the loader's rest before it costs nothing.
+        if (mapAsk.loading) waitingSince ??= now
       }
       if (dt <= 0 || !canRecover()) {
         prompt.hidden = true

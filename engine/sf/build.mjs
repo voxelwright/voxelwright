@@ -334,7 +334,7 @@ function addExtraCars(relDst, linkFrom) {
   const index = JSON.parse(readFileSync(join(carsSrc, 'index.json'), 'utf8'))
   for (const file of extraCars) {
     const record = JSON.parse(readFileSync(file, 'utf8')), id = basename(file, '.json')
-    if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !Array.isArray(record.looks) || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
+    if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !record.body?.runs || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
     if (record.heroMesh || record.heroSubMeshes || record.heroLod1 || record.heroSurfaceMask) fail(`--extra-car ${file} has sidecars, which this does not copy`)
     if (index.cars.some((c) => c.id === id)) fail(`--extra-car ${id}: the release already has a car of that id`)
     rmSync(join(carsDst, `${id}.json`), { force: true })
@@ -464,8 +464,9 @@ for (const k of realm.kept ?? []) {
   const releaseCar = !arg('car', null) ? join(out, 'sf', dirname(pointer.manifest), 'cars', basename(k.file)) : ''
   if (releaseCar && existsSync(releaseCar)) {
     const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
-    const fine = wornLooks(c.looks ?? [])
-    if (c.heroMesh) {
+    const isHero = Boolean(c.heroMesh)
+    const fine = isHero ? [] : wornLooks(c.looks ?? [])
+    if (isHero) {
       const sidecar = c.heroMesh.url
       if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
       copyFileSync(join(dirname(releaseCar), sidecar), join(out, 'sf', dirname(k.file), sidecar))
@@ -493,11 +494,23 @@ for (const k of realm.kept ?? []) {
       motor: c.motor,
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
-      ...(c.detail ? { detail: c.detail } : {}),
-      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}), ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}), ...(c.heroSurfaceMask ? { heroSurfaceMask: c.heroSurfaceMask } : {}), ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}) } : {}),
-      fine,
+      ...(!isHero && c.detail ? { detail: c.detail } : {}),
+      ...(isHero ? {
+        heroMesh: c.heroMesh,
+        heroCharts: c.heroCharts,
+        ...(c.heroRestBox ? { heroRestBox: c.heroRestBox } : {}),
+        ...(c.mechanical ? { mechanical: c.mechanical } : {}),
+        heroWheels: c.heroWheels,
+        ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}),
+        ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}),
+        ...(c.heroSurfaceMask ? { heroSurfaceMask: c.heroSurfaceMask } : {}),
+        ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}),
+        ...(c.heroLivery ? { heroLivery: c.heroLivery } : {}),
+        ...(c.heroLamps ? { heroLamps: c.heroLamps } : {}),
+      } : {}),
+      ...(fine.length ? { fine } : {}),
     }))
-    console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)
+    console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${isHero ? 'coarse-only hero mesh' : `${fine.length} fine looks${c.detail ? ', detail atlas' : ''}`})`)
   } else {
     const kept = spawnSync(process.execPath, [join(root, 'sf/kept.mjs'), arg('car', join(SHELF, '1cb43f52cfc96e74e974e0a7.json')), join(out, 'sf', k.file), '--name', 'Marconi 3'], { encoding: 'utf8' })
     if (kept.status !== 0) fail(kept.stderr)

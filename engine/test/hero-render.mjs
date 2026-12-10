@@ -833,6 +833,48 @@ try {
     releaseWornHero(lodPiece.hero)
     expect('releasing a worn hero releases its coarse far skin with the full one', releasedSkin(lodFull) && releasedSkin(lodFar))
 
+    // #1141 coarse-core regression gate: with the 2.5 cm fine voxel layer deleted (`per: 4`), a cleaved or
+    // panel-detached mesh car has zero voxel faces behind its exterior shell. Both the retained cleaved half
+    // (recessed CUT_CORE backwall + interior backfaces) and a panel-detached car (Early-Z cullMode:'none'
+    // primed interior steel) must stay opaque inside the hull — never see-through to the road/background.
+    const coarseSize = [8, 5, 4]
+    const coarseKinds = new Uint16Array(coarseSize[0] * coarseSize[1] * coarseSize[2]).fill(1)
+    const coarseBaseline = { size: coarseSize, kinds: coarseKinds, restSize: size, per: 4 }
+    const coarseSkin = await gpu.loadSkin('coarse-cleave-solid', 1, { descriptor: desc, baseline: coarseBaseline, charts: input.charts })
+    const coarseCutGrid = {
+      size: [4, 4, 3],
+      origin: [3, 0, 0],
+      kinds: new Uint16Array(4 * 4 * 3).fill(1),
+      revision: 1,
+      scale: 0.25,
+    }
+    const coarseCleaved = await draw([pose(coarseSkin, { live: coarseCutGrid, planes: cut })], [[3.5, 7], [6, 7], [11.6, 7]],
+      { span: 17, view: { vp: sideVP, mirrored: false, eye: [-20, 9, 7] }, debug: 'material' })
+    expect('coarse-core cleaved retained half seals the interior with CUT_CORE backwall/backfaces (no see-through hole)',
+      coarseCleaved.probe[0].hero?.layer === 7 && hit(coarseCleaved.probe[1]) && coarseCleaved.probe[2].hero?.layer === 7,
+      coarseCleaved.probe.map(p => p.hero))
+    // Regression for #1141 visual judge blocker: an ejected upper half sliced through a glass pane (`layer === 1`)
+    // must still close the full perimeter with a recessed CUT_CORE backwall so road never shows through the windshield.
+    const coarseGlassCutSkin = await gpu.loadSkin('coarse-cleave-glass', 1, { descriptor: desc, baseline: coarseBaseline, charts: input.charts })
+    const coarseUpperGrid = { size: [8, 3, 4], origin: [0, 2, 0], kinds: new Uint16Array(8 * 3 * 4).fill(1), revision: 1, scale: 0.25 }
+    const upVP = [2 / 30, 0, 0, 0, 0, 0, 1 / 20, 0, 0, 2 / 18, 0, 0, -1, -1, 0, 1]
+    const coarseUpper = await draw([pose(coarseGlassCutSkin, { live: coarseUpperGrid, planes: [[0, 1, 0, -10]], ejected: true })],
+      [[20, 6]], { view: { vp: upVP, mirrored: false, eye: [15, -20, 7] }, debug: 'material' })
+    expect('coarse-core ejected half cut through glass closes the underside with CUT_CORE backwall (no see-through windshield)',
+      coarseUpper.probe[0].hero?.layer === 7 && !isBg(coarseUpper.col[0]),
+      { probe: coarseUpper.probe[0].hero, col: coarseUpper.col[0] })
+    coarseGlassCutSkin.release()
+    coarseSkin.release()
+    // Test back-face visibility on a coarse panel-detached car: view `partsDesc` (quad at z=3, normal -Z) from the +Z side (back-facing).
+    const coarsePartsSkin = await gpu.loadSkin('coarse-detach-solid', 1, { descriptor: partsDesc, baseline: coarseBaseline, charts: [] })
+    const detachBackView = { view: { vp, mirrored: false, eye: [15, 9, 30] }, debug: 'beauty' }
+    const coarseIntactBack = await draw([pose(coarsePartsSkin)], [[8, 9]], detachBackView)
+    const coarseDetached = await draw([pose(coarsePartsSkin, { partMask: (0xffffffff & ~(1 << 5)) >>> 0 })], [[8, 9]], detachBackView)
+    expect('coarse-core panel-detached shell keeps interior backfaces opaque on Early-Z solid (no see-through road)',
+      isBg(coarseIntactBack.col[0]) && !isBg(coarseDetached.col[0]) && hit(coarseDetached.probe[0]),
+      { intactCol: coarseIntactBack.col[0], detachedCol: coarseDetached.col[0], probe: coarseDetached.probe[0].hero })
+    coarsePartsSkin.release()
+
     // A 256 x 256 albedo-atlas cockpit sub-mesh: it samples its own block, stays drawn from the driver's seat
     // however far the pose's origin is (insideCabin beats maxDistCells), and a blast chars it like the shell.
     const albedoParent = await gpu.loadSkin('albedo-parent', 1, input)

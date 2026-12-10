@@ -1019,7 +1019,8 @@ function createGenericPieceAdapter(): AssetWorkbenchAdapter {
       if (!rawParts.length) throw new Error('piece asset has no fine/looks/body geometry')
 
       const detail = doc.detail?.png ? await decodeImageRgba(doc.detail.png) : null
-      const provenance = await fetchProvenance(spec.provenanceUrl ?? (spec.url ?? ''))
+      const provTarget = spec.provenanceUrl !== undefined ? spec.provenanceUrl : (doc.detail?.png ? (spec.url ?? '') : '')
+      const provenance = provTarget ? await fetchProvenance(provTarget) : null
       const detailId = detail ? host.pieces.detail('workbench:active', detail.bitmap, true) : 0
       const anchor = defaultStageAnchor(host, spec)
       const basePos: [number, number, number] = [anchor[0], spec.at ? anchor[1] : anchor[1] + 4, anchor[2]]

@@ -9,8 +9,19 @@
 # guesses glass from dark pixels, which on a sealed body measures dark paint and trim as well). The two-mesh rows (cabin share, panes,
 # pane gap, poke, overlap, smoothness, bend, texel size) do not exist here: there is one sealed mesh.
 import sys, json
-mg, lg, wg, zg, cg, outp = sys.argv[1:7]
-ls = sys.argv[7] if len(sys.argv) > 7 else None
+argv = list(sys.argv[1:])
+cc_path = None
+pos = []
+i = 0
+while i < len(argv):
+    if argv[i] == '--coregate' and i + 1 < len(argv):
+        cc_path = argv[i + 1]
+        i += 2
+    else:
+        pos.append(argv[i])
+        i += 1
+mg, lg, wg, zg, cg, outp = pos[:6]
+ls = pos[6] if len(pos) > 6 else None
 m, l, w, z, c = (json.load(open(p)) for p in (mg, lg, wg, zg, cg))
 lim = z['limit_edge_mm_p95']
 paint = {vn: vv['paint']['edge_mm_p95'] for vn, vv in z['views'].items() if vv['paint']['measured_m2'] >= 0.05}
@@ -22,6 +33,9 @@ rows = {'glass_iou': {'pass': bool(m['PASS']), 'why': m['why'], 'iou': m['glass_
         'paint_reflection': {'pass': paint_ok, 'edge_mm_p95': paint, 'limit_mm': lim,
                              'why': f'paint reflection lines stray at most {lim} mm (p95) in every view' if paint_ok else f'paint reflection lines stray over {lim} mm (p95): see work/zebra/'},
         'crease': {'pass': bool(c['pass_at_0.8']['car']), 'share_of_packed': share, 'why': 'the painted car keeps at least 80% of the packed car\'s crease turn'}}
+if cc_path:
+    cc = json.load(open(cc_path))
+    rows['coarse_core'] = {'pass': bool(cc['PASS']), 'why': cc.get('why', 'see gates/coregate.json'), 'checks': cc.get('pass', {})}
 if ls:
     t = json.load(open(ls))
     rows['tail_lamp_shape'] = {'pass': bool(t['PASS']), 'why': t['why'], 'iou': {k: v['iou'] for k, v in t['sides'].items()}, 'floor': t['iou_floor']}

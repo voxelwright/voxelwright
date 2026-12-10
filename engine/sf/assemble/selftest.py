@@ -252,7 +252,7 @@ def panel_glb(path, tilt_deg, crumple_deg=0.0, nx=40, ny=14):
             v.append([x, y, z]); n.append(nn); uv.append([i / nx, 1 - j / ny])
     for j in range(ny):
         for i in range(nx):
-            a = j * (nx + 1) + i; t += [[a, a + 1, a + nx + 1], [a + 1, a + nx + 2, a + nx + 1]]
+            a = j * (nx + 1) + i; t += [[a, a + nx + 1, a + 1], [a + 1, a + nx + 1, a + nx + 2]]
     pos, nrm, uvs = (np.array(a, np.float32) for a in (v, n, uv)); idx = np.array(t, np.uint32).ravel()
     S = 256; u = (np.arange(S) + 0.5) / S; tilt = np.radians(tilt_deg) * np.sin(2 * np.pi * u * 2.3)[None, :].repeat(S, 0)
     nm = np.stack([0.5 + 0.5 * np.sin(tilt), np.full((S, S), 0.5), 0.5 + 0.5 * np.cos(tilt)], -1); nm = (np.clip(np.round(nm * 255), 0, 255)).astype(np.uint8)
@@ -497,7 +497,7 @@ def seam_fair(bad):
     # seamfair.py (#951) on groove_glb: the wobble along the gap (each row's wall tilt minus its own 8-texel running mean along the gap, RMS over
     # the rows beside the centre) must fall to under half, while the gap keeps at least 70% of its turn across (max minus min tilt per column).
     import glbx
-    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000', 'VW_SEAMFAIR': 'on'}
+    d = tempfile.mkdtemp(prefix='vw-seamfair-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}; env.pop('VW_SEAMFAIR', None)
     groove_glb(f'{d}/gap.glb')
     r = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/gap.glb', f'{d}/faired.glb'], capture_output=True, text=True, env=env)
     if r.returncode: bad.append(f'seamfair on a synthetic gap exited {r.returncode}: {r.stderr[-400:]}'); return
@@ -560,6 +560,165 @@ def seam_floor(bad):
         if not ok: bad.append(f'seam floor, smooth Rove-shaped gap, {name}: {got}, {"PASS" if not fails else "FAIL " + "; ".join(fails)}, want {"PASS" if want else "FAIL"} on wobble')
         else: print(f'  ok   seam floor, smooth Rove-shaped gap (swing median {swing:.1f} deg), {name}: {got}, {"PASS" if not fails else "FAIL"}')
 
+def zebra_grazing_flip(bad):
+    # #951: zebra.shade used to flip the post-normal-map normal whenever (n . D) > 0, so a grazing front-facing triangle whose
+    # normal map tilted 5 deg past 90 deg from the eye flipped 180 deg back and forth (+0.9 deg fake wobble on Rove's bumper/hood).
+    # Flipping by the triangle's geometric face normal (matching oracle-glb.ts @builtin(front_facing)) keeps the normal continuous.
+    os.environ.setdefault('CAR_MM', '1000'); import zebra, open3d as o3d
+    # One front-facing flat quad tilted 85 deg from the eye looking along +z: geometric normal faces slightly toward the eye (-z)
+    a = np.radians(85.0); n0 = np.array([np.sin(a), 0.0, -np.cos(a)], np.float64)
+    tx_v = np.array([np.cos(a), 0.0, np.sin(a)], np.float64); ty_v = np.array([0.0, 1.0, 0.0], np.float64)
+    # Build quad spanning +-0.5 along tx_v and ty_v, wound CCW facing n0 (cross(v2-v0, v1-v0) = +n0)
+    pos = np.array([-0.5*tx_v - 0.5*ty_v, 0.5*tx_v - 0.5*ty_v, 0.5*tx_v + 0.5*ty_v, -0.5*tx_v + 0.5*ty_v], np.float32)
+    idx = np.array([[0, 2, 1], [0, 3, 2]], np.int64); uv = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], np.float32)
+    # Normal map smoothly tilts +-12 deg along u so n.D crosses 0 (tilting past 90 deg from D = [0, 0, +1])
+    S = 64; th = np.radians(12.0) * np.linspace(-1, 1, S)[None, :].repeat(S, 0)
+    nm = np.stack([0.5 + 0.5 * np.sin(th), np.full((S, S), 0.5), 0.5 + 0.5 * np.cos(th)], -1).astype(np.float32)
+    p = dict(name='outside', pos=pos, nrm=np.tile(n0, (4, 1)), uv=uv, idx=idx, col=np.full((8, 8, 3), 0.8, np.float32),
+             colf=np.ones(4), nmap=nm, glass=False)
+    zebra.tangents(p)
+    sc = o3d.t.geometry.RaycastingScene(); sc.add_triangles(o3d.core.Tensor(pos), o3d.core.Tensor(idx.astype(np.uint32)))
+    eye = np.array([0.0, 0.0, -2.0], np.float64); D = np.zeros((16, 64, 3), np.float64); D[..., 2] = 1.0
+    xs = np.linspace(-0.03, 0.03, 64); ys = np.linspace(-0.3, 0.3, 16)
+    # Perspective rays sweeping straight across the grazing quad
+    px_, py_ = np.meshgrid(xs, ys); D[..., 0] = px_; D[..., 1] = py_; D /= np.linalg.norm(D, axis=-1, keepdims=True)
+    v = zebra.shade([p], sc, [], eye, D)
+    row = v['N'][8, v['valid'][8]]
+    min_dot = float((row[:-1] * row[1:]).sum(1).min()) if len(row) > 4 else -1.0
+    if len(row) < 8 or min_dot < 0.9:
+        bad.append(f'zebra_grazing_flip: grazing mapped normal flipped across horizon (min adjacent dot {min_dot:.3f}, hits {len(row)})')
+    else: print(f'  ok   zebra.shade keeps grazing mapped normals continuous across the horizon (min adjacent dot {min_dot:.4f} over {len(row)} hits)')
+
+def seam_fair_high(bad):
+    # #951 Round 8: tests all four parts of high-mesh anisotropic seam fairing so each part genuinely fails if broken:
+    # (1) high-mesh resampling + packed-normal detection restores a sharp crease wiped flat by smoothshade.py and fairs an oblique
+    #     wandering narrow groove (1.83 mm walls, 26 deg tilt) baked onto a 3.65 mm low mesh — surface-only fairing without --high fails;
+    # (2) extrapolated UV seam gutters across a 4 px chart slit replace nearest-texel clamping with continuous extrapolated normals;
+    # (3) flat livery (crisp black/white step) stays untouched even while a groove elsewhere on the same panel is actively faired;
+    # (4) a misaligned --high mesh exits non-zero instead of silently erasing seams.
+    import io
+    os.environ.setdefault('CAR_MM', '1000'); import seamgate, glbx
+    d = tempfile.mkdtemp(prefix='vw-seamhigh-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '1000'}; env.pop('VW_SEAMFAIR', None)
+    q = lambda a: (lambda b: (Image.fromarray(np.clip(np.round(a * 255), 0, 255).astype(np.uint8)).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    def write_panel(path, pos, uv, idx, col_img, nm_img):
+        pos = np.asarray(pos, np.float32); uvs = np.asarray(uv, np.float32); idx = np.asarray(idx, np.uint32).ravel()
+        nrm = np.tile(np.array([0.0, 0.0, 1.0], np.float32), (len(pos), 1))
+        blobs = [pos.tobytes(), nrm.tobytes(), uvs.tobytes(), idx.tobytes(), q(col_img), q(nm_img)]; views, off = [], 0
+        for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
+        body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
+        J = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'name': 'outside', 'mesh': 0}], 'buffers': [{'byteLength': len(body)}], 'bufferViews': views,
+             'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                           {'bufferView': 1, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3'}, {'bufferView': 2, 'componentType': 5126, 'count': len(pos), 'type': 'VEC2'},
+                           {'bufferView': 3, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
+             'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2}, 'indices': 3, 'material': 0}]}],
+             'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}, 'metallicFactor': 0, 'roughnessFactor': 0.35}, 'normalTexture': {'index': 1}}],
+             'textures': [{'source': 0}, {'source': 1}], 'images': [{'bufferView': 4, 'mimeType': 'image/png'}, {'bufferView': 5, 'mimeType': 'image/png'}]}
+        js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+        with open(path, 'wb') as f:
+            f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body))); f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+            f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
+    # 1000 mm x 500 mm panel; an oblique (30 deg) wandering dark groove at d0=0 AND a parallel body crease at d0=+110 mm
+    W_MM, H_MM = 1000.0, 500.0; A = np.radians(30.0); ca, sa = np.cos(A), np.sin(A)
+    rng = np.random.default_rng(19); knots = rng.uniform(-1.0, 1.0, 60)
+    def field(x_mm, y_mm, include_crease=True):
+        s_mm = x_mm * ca + y_mm * sa; d0 = -x_mm * sa + y_mm * ca
+        wob = np.interp(s_mm / 25.0 + 30.0, np.arange(len(knots)), knots)
+        dist = d0 - wob; u = dist / 1.83
+        th = np.radians(26.0) * u * np.exp(0.5 - 0.5 * u * u)
+        if include_crease:
+            # Smooth 18 deg shoulder crease (normal-only, no dark valley) at d0=+110 mm
+            th = th + np.radians(18.0) * np.tanh((d0 - 110.0) / 4.0) * np.exp(-0.5 * ((d0 - 110.0) / 14.0) ** 2)
+        nx = -np.sin(th) * (-sa); ny = -np.sin(th) * ca; nz = np.cos(th)
+        nm = np.stack([0.5 + 0.5 * nx, 0.5 + 0.5 * ny, 0.5 + 0.5 * nz], -1)
+        lum = 0.82 * (1 - 0.75 * np.exp(-0.5 * (dist / 2.3) ** 2))
+        return nm, np.repeat(lum[..., None], 3, -1)
+    # High mesh: 1024x512 (~1 mm texels) with both the groove and the sharp crease
+    Sh_x, Sh_y = 1024, 512; hy, hx = np.mgrid[:Sh_y, :Sh_x]
+    h_nm, h_col = field((hx + 0.5) / Sh_x * W_MM - W_MM / 2, H_MM / 2 - (hy + 0.5) / Sh_y * H_MM, include_crease=True)
+    h_pos = [[-0.5, 0.25, 0], [0.5, 0.25, 0], [0.5, -0.25, 0], [-0.5, -0.25, 0]]
+    h_uv = [[0, 0], [1, 0], [1, 1], [0, 1]]; h_idx = [[0, 2, 1], [0, 3, 2]]
+    write_panel(f'{d}/high.glb', h_pos, h_uv, h_idx, h_col, h_nm)
+    # Low mesh: 274x140 (~3.65 mm texels) split into two UV charts separated by a 4 px horizontal slit (rows 68..71 uncovered)
+    Sl_x, Sl_y = 274, 140; ly, lx = np.mgrid[:Sl_y, :Sl_x]
+    l_pos = [[-0.5, 0.25, 0], [0.5, 0.25, 0], [0.5, 0.0, 0], [-0.5, 0.0, 0],
+             [-0.5, 0.0, 0], [0.5, 0.0, 0], [0.5, -0.25, 0], [-0.5, -0.25, 0]]
+    l_uv = [[0, 0], [1, 0], [1, 68 / Sl_y], [0, 68 / Sl_y],
+            [0, 72 / Sl_y], [1, 72 / Sl_y], [1, 1], [0, 1]]
+    l_idx = [[0, 2, 1], [0, 3, 2], [4, 6, 5], [4, 7, 6]]
+    x_low = (lx + 0.5) / Sl_x * W_MM - W_MM / 2
+    y_top = (1.0 - (ly + 0.5) / 68.0) * (H_MM / 2)
+    y_bot = -((ly + 0.5 - 72.0) / (Sl_y - 72.0)) * (H_MM / 2)
+    y_low = np.where(ly < 70, y_top, y_bot)
+    # packed-nm has both groove and crease; smoothshade wiped the crease flat on low.glb and nearest-clamped the 4 px UV slit
+    p_nm, l_col = field(x_low, y_low, include_crease=True)
+    l_nm, _ = field(x_low, y_low, include_crease=False)
+    for img in (p_nm, l_nm, l_col):
+        img[68:70] = img[67:68]; img[70:72] = img[72:73]
+    write_panel(f'{d}/low.glb', l_pos, l_uv, l_idx, l_col, l_nm)
+    Image.fromarray(np.clip(np.round(p_nm * 255), 0, 255).astype(np.uint8)).save(f'{d}/packed-nm.png')
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/low.glb', f'{d}/faired.glb',
+                        '--high', f'{d}/high.glb', '--packed-normal', f'{d}/packed-nm.png', '--route', 'uncut'], capture_output=True, text=True, env=env)
+    if r.returncode: bad.append(f'seamfair --high failed ({r.returncode}): {r.stderr[-400:]}'); return
+    old_cam = seamgate.cameras; old_mm = seamgate.CAR_MM; seamgate.CAR_MM = 1000.0
+    seamgate.cameras = lambda lo, hi, front: {'side': ((lo + hi) / 2, np.array([0.0, 0.0, 1.0]), 1.6, 2.0)}
+    try:
+        r0 = seamgate.run(f'{d}/low.glb', 'before', d, ref=f'{d}/high.glb', views=('side',))
+        r1 = seamgate.run(f'{d}/faired.glb', 'after', d, ref=f'{d}/high.glb', views=('side',))
+    finally: seamgate.cameras = old_cam; seamgate.CAR_MM = old_mm
+    if r0['verdict'] != 'FAIL' or r1['verdict'] != 'PASS':
+        bad.append(f'seamfair --high on oblique slit groove + wiped crease: before {r0["verdict"]} ({r0["gap_crease_wobble_deg"]} deg), after {r1["verdict"]} ({r1["gap_crease_wobble_deg"]} deg, {r1["fails"]})')
+    else: print(f'  ok   seamfair --high on oblique groove + wiped crease: {r0["gap_crease_wobble_deg"]} deg FAIL -> {r1["gap_crease_wobble_deg"]} deg PASS (stray {r1["car"]["gap"]["stray_mm_p90"]} mm, kept gap {r1["swing_kept"]["gap"]} / crease {r1["swing_kept"]["crease"]})')
+    # (2) Direct UV gutter extrapolation check on uncovered slit rows 68 and 71 where the oblique groove crosses y=0:
+    # row 68 extrapolates from the top chart to y_top(68) < 0, row 71 from the bottom chart to y_bot(71) > 0.
+    # Nearest-texel clamping (GUTTER_PX=0) leaves row 68 == row 67 and row 71 == row 72; extrapolated gutters must differ cleanly toward the extrapolated field.
+    nm_out = glbx.read(f'{d}/faired.glb')[0]['nmap']
+    near_cross = np.abs(-x_low[68] * sa) < 12.0   # columns where the groove crosses the UV slit
+    def row_diff_deg(a, b):
+        va = seamgate.unit(a * 2 - 1); vb = seamgate.unit(b * 2 - 1)
+        return float(np.degrees(np.arccos(np.clip((va * vb).sum(-1), -1, 1))).mean())
+    gut_delta = 0.5 * (row_diff_deg(nm_out[68, near_cross], nm_out[67, near_cross]) + row_diff_deg(nm_out[71, near_cross], nm_out[72, near_cross]))
+    # Compare row 68 & 71 against the smooth extrapolated field (evaluated at y_top(68) and y_bot(71), smoothed across)
+    u_g = np.arange(-3, 4) * 2.0; w_g = np.exp(-0.5 * (u_g / 3.0) ** 2); w_g /= w_g.sum()
+    def smooth_n(xv, yv):
+        acc = np.zeros((len(xv), 3))
+        for uu, ww in zip(u_g, w_g):
+            nm_u, _ = field(xv - uu * sa, yv + uu * ca, include_crease=True)
+            acc += ww * seamgate.unit(nm_u * 2 - 1)
+        return seamgate.unit(acc) * 0.5 + 0.5
+    exp68 = smooth_n(x_low[68, near_cross], np.full(near_cross.sum(), y_top[68, 0]))
+    exp71 = smooth_n(x_low[71, near_cross], np.full(near_cross.sum(), y_bot[71, 0]))
+    err_clamp = 0.5 * (row_diff_deg(nm_out[67, near_cross], exp68) + row_diff_deg(nm_out[72, near_cross], exp71))
+    err_gut = 0.5 * (row_diff_deg(nm_out[68, near_cross], exp68) + row_diff_deg(nm_out[71, near_cross], exp71))
+    if not (gut_delta > 2.0 and err_gut < err_clamp * 0.7):
+        bad.append(f'seamfair extrapolated UV gutter failed: gutter-vs-edge diff {gut_delta:.2f} deg, err {err_gut:.2f} vs clamp {err_clamp:.2f} deg')
+    else: print(f'  ok   seamfair extrapolated UV seam gutter tracks groove across chart slit (err {err_clamp:.2f} -> {err_gut:.2f} deg, delta {gut_delta:.2f} deg)')
+    # (3) Livery guard with active fairing: panel has a real groove on the left (x < -200 mm), a crisp black/white step at
+    # x = +150 mm, AND a 1-texel dark painted pinstripe on flat light paint at x = +300 mm (zero normal turn -> must stay crisp)
+    x_f = (lx + 0.5) / Sl_x * W_MM - W_MM / 2; y_f = H_MM / 2 - (ly + 0.5) / Sl_y * H_MM
+    u_left = (x_f + 300.0) / 2.5; th_l = np.radians(22.0) * u_left * np.exp(0.5 - 0.5 * u_left * u_left)
+    liv_nm = np.stack([0.5 - 0.5 * np.sin(th_l), np.full((Sl_y, Sl_x), 0.5), 0.5 + 0.5 * np.cos(th_l)], -1).astype(np.float32)
+    liv_col = np.full((Sl_y, Sl_x, 3), 0.06, np.float32); liv_col[:, x_f[0] >= 150.0] = 0.90
+    pin_col = int(np.argmin(np.abs(x_f[0] - 300.0))); liv_col[:, pin_col] = 0.06   # 1-texel dark pinstripe on flat light paint
+    write_panel(f'{d}/liv.glb', h_pos, h_uv, h_idx, liv_col, liv_nm)
+    Image.fromarray(np.clip(np.round(liv_nm * 255), 0, 255).astype(np.uint8)).save(f'{d}/liv-nm.png')
+    r2 = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/liv.glb', f'{d}/liv-out.glb',
+                         '--high', f'{d}/liv.glb', '--packed-normal', f'{d}/liv-nm.png', '--route', 'uncut'], capture_output=True, text=True, env=env)
+    if r2.returncode: bad.append(f'seamfair livery guard exited {r2.returncode}: {r2.stderr[-300:]}'); return
+    rep2 = json.loads(r2.stdout.strip().splitlines()[-1])
+    c_out = glbx.read(f'{d}/liv-out.glb')[0]['col']; right = x_f[0] >= 0.0
+    diff = float(np.abs(c_out[:, right] - liv_col[:, right]).max())
+    if rep2.get('texels_faired', 0) == 0 or diff > 0.01:
+        bad.append(f'seamfair livery guard: texels_faired={rep2.get("texels_faired")}, right-half max colour change {diff:.3f}')
+    else: print(f'  ok   seamfair leaves flat livery and 1-texel dark pinstripe untouched while fairing {rep2["texels_faired"]} groove texels (max livery diff {diff:.4f})')
+    # (4) Misaligned --high mesh must exit non-zero with hit-rate diagnostic instead of silently erasing seams
+    h_shift = [[p[0], p[1], p[2] + 0.10] for p in h_pos]
+    write_panel(f'{d}/high-shift.glb', h_shift, h_uv, h_idx, h_col, h_nm)
+    r3 = subprocess.run([sys.executable, '-I', '-B', f'{here}/seamfair.py', f'{d}/low.glb', f'{d}/shift-out.glb',
+                         '--high', f'{d}/high-shift.glb', '--packed-normal', f'{d}/packed-nm.png', '--route', 'uncut'], capture_output=True, text=True, env=env)
+    if r3.returncode == 0 or os.path.exists(f'{d}/shift-out.glb') or 'hit rate' not in r3.stderr:
+        bad.append(f'seamfair misaligned --high: exit {r3.returncode}, exists={os.path.exists(f"{d}/shift-out.glb")}, stderr={r3.stderr[-200:]!r}')
+    else: print('  ok   seamfair refuses a 100 mm misaligned --high mesh with hit-rate diagnostic')
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -591,8 +750,10 @@ def main():
     seam_flat_runs(bad)
     seam_fair(bad)
     seam_floor(bad)
+    zebra_grazing_flip(bad)
+    seam_fair_high(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and seam fairing halves the wobble along a wandering gap and keeps its turn across, and a perfectly smooth gap of the Rove\'s shape passes the seam gate from exact normals and from a map of twice today\'s texel density, and fails it on wobble from today\'s 3.65 mm map unless the groove is redrawn a texel wide')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and seam fairing halves the wobble along a wandering gap and keeps its turn across, and high-mesh seam fairing with extrapolated UV gutters restores wiped creases and passes an oblique slit groove while leaving flat livery untouched and refusing a misaligned high mesh, and a perfectly smooth gap of the Rove\'s shape passes the seam gate from exact normals and from a map of twice today\'s texel density, and fails it on wobble from today\'s 3.65 mm map unless the groove is redrawn a texel wide')
 if __name__ == '__main__':
     import shutil
     try: main()

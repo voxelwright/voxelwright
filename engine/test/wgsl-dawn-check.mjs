@@ -33,7 +33,8 @@ try {
       { ASPHALT_LOOK_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
       { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
-      { HUSK_WORLD_WGSL, GLASS_WGSL },
+      { HUSK_WORLD_WGSL, GLASS_WGSL, HUSK_SHADOW_WGSL },
+      { HERO_SHADOW_WGSL },
       { WHEELS_WGSL },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
@@ -51,6 +52,7 @@ try {
       import('/page/catenary-wires.ts'),
       import('/page/oracle-glb.ts'),
       import('/page/husk-view.ts'),
+      import('/page/hero-mesh.ts'),
       import('/page/wheels.ts'),
     ])
     const snippets = {
@@ -71,6 +73,8 @@ try {
       ORACLE_LIT: LIT_WGSL + LIT_NO_WORLD_WGSL,
       HUSK_LIT: LIT_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL,
       HUSK_LIT_INSTANCED: LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL,
+      HERO_SHADOW_WGSL,
+      HUSK_SHADOW_WGSL,
       // The wheels with the world's sun maps (#948).
       WHEELS: WHEELS_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
