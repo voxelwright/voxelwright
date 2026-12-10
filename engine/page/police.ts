@@ -9,6 +9,7 @@ import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import type { Look } from './wear.ts'
+import { WEAPON_MUZZLE } from './weapon-pose.ts'
 
 // ── Units & Constants ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -235,6 +236,14 @@ export interface OfficerUnit {
   /** Optional shout/bark displayed over officer briefly. */
   bark: string
   barkUntil: number
+  /** Whether this officer currently has a firearm equipped (false when disarmed or down). */
+  armed?: boolean
+  /** Weapon type carried by this officer (`'pistol'` or `'rifle'`). */
+  weaponTool?: 'pistol' | 'rifle'
+  /** Live world-space right-hand weapon frame populated by `people.ts` (`[rx,ry,rz, ux,uy,uz, bx,by,bz, px,py,pz]`). */
+  handR?: Float64Array
+  /** True when physics/ragdoll systems currently hold this officer incapacitated or stunned (#1178). */
+  incapacitated?: boolean
   /** Time spent down before cleanup. */
   downAge: number
 }
@@ -293,6 +302,8 @@ export interface PoliceWorldAdapter {
   setCruiserSiren(id: number, on: boolean): void
   /** Remove cruiser from street. */
   removeCruiser(id: number): void
+  /** Optional check returning true while a police seed is ragdolled, knocked out, or getting up (#1178). */
+  isOfficerIncapacitated?(seed: number): boolean
   /** Optional deterministic RNG in [0, 1) (defaults to Mulberry32 seeded internally). */
   random?(): number
 }
@@ -522,6 +533,9 @@ export class PoliceSystem {
     this.lethalForce = true
     if (off.hp <= 0) {
       off.state = 'down'
+      off.armed = false
+      off.incapacitated = true
+      off.handR?.fill(0)
       off.downAge = 0
       off.speed = 0
       off.bark = ''
@@ -787,8 +801,16 @@ export class PoliceSystem {
   folk(): readonly Person[] {
     this.folkCache.length = 0
     for (const o of this.officers) {
-      const look = o.role === 'swat' ? SWAT_LOOK : o.role === 'rifle' ? PATROL_RIFLE_LOOK : PATROL_PISTOL_LOOK
+      const baseLook = o.role === 'swat' ? SWAT_LOOK : o.role === 'rifle' ? PATROL_RIFLE_LOOK : PATROL_PISTOL_LOOK
       const twoHanded = o.role !== 'patrol'
+      const weaponTool = o.weaponTool ?? (twoHanded ? 'rifle' : 'pistol')
+      const downOrDisabled = o.state === 'down' || o.hp <= 0 || o.armed === false || Boolean(o.incapacitated)
+      const look: Look = downOrDisabled ? { ...baseLook, carry: undefined } : baseLook
+      if (downOrDisabled) {
+        o.handR?.fill(0)
+      } else if (!o.handR) {
+        o.handR = new Float64Array(12)
+      }
       const fireAge = this.simTime - o.lastFiredAt
       const helmet = o.role === 'swat' || (o.role === 'patrol' && o.seed % 3 === 0)
       // Down, an officer keeps their uniform (#1059): the skinned body lies down by `down` instead of turning to voxels.
@@ -796,6 +818,8 @@ export class PoliceSystem {
       let move: Person['move'] | undefined
       if (o.state === 'down') {
         move = { move: NAMED.fall, t: Math.min(2, o.downAge) }
+      } else if (o.incapacitated) {
+        move = undefined
       } else if (o.state === 'firing') {
         const firingNow = fireAge >= 0 && fireAge < 0.24
         const m = firingNow ? (twoHanded ? NAMED['fire-both'] : NAMED.fire) : (twoHanded ? NAMED['aim-both'] : NAMED.aim)
@@ -809,16 +833,17 @@ export class PoliceSystem {
         yaw: o.yaw,
         seed: o.seed,
         sfSpecialist,
+        handR: downOrDisabled ? undefined : o.handR,
         down: o.state === 'down' ? Math.min(1, o.downAge / 0.6) : 0,
-        weaponAnim: sfSpecialist && o.state !== 'down' ? { tool: twoHanded ? 'rifle' : 'pistol', ads: o.seesPlayer, fireAge, fireSeq: o.lastFiredAt } : undefined,
+        weaponAnim: sfSpecialist && !downOrDisabled ? { tool: weaponTool, ads: o.seesPlayer || o.state === 'firing', fireAge, fireSeq: o.lastFiredAt } : undefined,
         stride: o.stride,
-        walking: o.state === 'down' ? 0 : o.speed > 2 ? 1 : 0,
-        running: o.state === 'down' ? 0 : clamp((o.speed - 18) / 18, 0, 1),
-        pace: o.speed,
+        walking: downOrDisabled ? 0 : o.speed > 2 ? 1 : 0,
+        running: downOrDisabled ? 0 : clamp((o.speed - 18) / 18, 0, 1),
+        pace: downOrDisabled ? 0 : o.speed,
         time: this.simTime,
         look,
         move,
-        says: o.bark && this.simTime < o.barkUntil ? o.bark : undefined,
+        says: !downOrDisabled && o.bark && this.simTime < o.barkUntil ? o.bark : undefined,
       })
     }
     return this.folkCache
@@ -1351,6 +1376,10 @@ export class PoliceSystem {
       goalZ: this.lastKnownZ + (this.rand() - 0.5) * 60,
       bark,
       barkUntil: this.simTime + 3.2,
+      armed: true,
+      weaponTool: role === 'patrol' ? 'pistol' : 'rifle',
+      handR: new Float64Array(12),
+      incapacitated: false,
       downAge: 0,
     })
   }
@@ -1358,9 +1387,21 @@ export class PoliceSystem {
   private stepOfficers(dt: number, player: PlayerContext, playerEye: readonly [number, number, number]): void {
     for (let i = this.officers.length - 1; i >= 0; i--) {
       const o = this.officers[i]
-      if (o.state === 'down') {
+      if (o.state === 'down' || o.hp <= 0) {
+        o.state = 'down'
+        o.armed = false
+        o.incapacitated = true
+        o.handR?.fill(0)
         o.downAge += dt
         if (o.downAge > 18) this.officers.splice(i, 1)
+        continue
+      }
+      const incapacitated = Boolean(this.world.isOfficerIncapacitated?.(o.seed))
+      o.incapacitated = incapacitated
+      if (incapacitated) {
+        o.speed = 0
+        o.fireCooldown = Math.max(o.fireCooldown, 0.25)
+        o.handR?.fill(0)
         continue
       }
 
@@ -1388,7 +1429,8 @@ export class PoliceSystem {
 
       // Movement & tactical positioning.
       let vx = 0, vz = 0
-      const canShoot = (this.lethalForce || this.stars >= 2) && o.seesPlayer && distToPlayer <= OFFICER_FIRE_RANGE && !player.indoors
+      const hasWeapon = o.armed !== false && Boolean(o.weaponTool ?? (o.role === 'patrol' ? 'pistol' : 'rifle'))
+      const canShoot = (this.lethalForce || this.stars >= 2) && hasWeapon && !o.incapacitated && o.seesPlayer && distToPlayer <= OFFICER_FIRE_RANGE && !player.indoors
 
       if (!o.seesPlayer) {
         o.state = 'searching'
@@ -1466,11 +1508,29 @@ export class PoliceSystem {
     playerEye: readonly [number, number, number],
     distCells: number,
   ): void {
-    const muzzle: [number, number, number] = [
-      o.x + Math.sin(o.yaw) * 4,
-      o.y + 13.5,
-      o.z - Math.cos(o.yaw) * 4,
-    ]
+    // Hard guard: downed, dead, ragdolled/incapacitated, or unarmed NPCs must never fire or spawn bullets (#1178).
+    const weaponTool = o.weaponTool ?? (o.role === 'patrol' ? 'pistol' : 'rifle')
+    if (o.state === 'down' || o.hp <= 0 || o.incapacitated || o.armed === false || !weaponTool) return
+    const localMuzzle = weaponTool === 'pistol' ? WEAPON_MUZZLE.sixSeven : WEAPON_MUZZLE.ak47
+    const h = o.handR
+    const hasLiveHand =
+      h &&
+      h.length >= 12 &&
+      h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25 &&
+      Math.hypot(h[9] - o.x, h[11] - o.z) < 25 &&
+      h[10] >= o.y - 2 &&
+      h[10] <= o.y + 25
+    const muzzle: [number, number, number] = hasLiveHand
+      ? [
+          h[9] + h[0] * localMuzzle[0] + h[3] * localMuzzle[1] + h[6] * localMuzzle[2],
+          h[10] + h[1] * localMuzzle[0] + h[4] * localMuzzle[1] + h[7] * localMuzzle[2],
+          h[11] + h[2] * localMuzzle[0] + h[5] * localMuzzle[1] + h[8] * localMuzzle[2],
+        ]
+      : [
+          o.x + Math.sin(o.yaw) * Math.max(3.5, -localMuzzle[1] * 0.7) + Math.cos(o.yaw) * 1.6,
+          o.y + 13.5,
+          o.z - Math.cos(o.yaw) * Math.max(3.5, -localMuzzle[1] * 0.7) + Math.sin(o.yaw) * 1.6,
+        ]
     const targetCenter: [number, number, number] = [player.x, playerEye[1] - 2.5, player.z]
 
     // Accuracy scales with officer role, distance, and player speed (moving fast makes you harder to hit!).
