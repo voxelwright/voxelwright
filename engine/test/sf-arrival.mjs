@@ -21,6 +21,12 @@ import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { SEAT_REACH, SWOOP_CLEAR } from '../page/homecoming.ts'
 
+/**
+ * Only the billboards module itself: `boards.js` (unbundled, `--code`) or its hashed chunk (`c-boards-<hash>.js`,
+ * sf/bundle.mjs). Never `boards-gate.js`, which street-kept.ts imports statically, so aborting it takes tier2 down.
+ */
+export const BOARDS_MODULE = /\/(?:c-)?boards(?:-[0-9a-f]{6,})?\.js(?:\?.*)?$/
+
 const raceTimeout = (promise, ms) => new Promise((done) => {
   let settled = false
   const timer = setTimeout(() => { if (!settled) { settled = true; done('timeout') } }, ms)
@@ -294,7 +300,7 @@ try {
     const page = await ctx.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
-    await ctx.route('**/boards*.js', (r) => r.abort())
+    await ctx.route(BOARDS_MODULE, (r) => r.abort())
     const cdp = await ctx.newCDPSession(page)
     openCdp.add(cdp)
     await cdp.send('Network.enable')

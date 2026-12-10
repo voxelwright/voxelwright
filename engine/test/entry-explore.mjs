@@ -639,3 +639,14 @@ test('sf-arrival.mjs closeSafely() detaches CDP, stops site, kills hung browser.
   assert.ok(order.includes('site.stop'))
   assert.ok(order.includes('back'))
 })
+
+test('sf-arrival.mjs aborts only the boards module, never its siblings (#1071)', async () => {
+  const { BOARDS_MODULE } = await import('./sf-arrival.mjs')
+  const at = (path) => `http://127.0.0.1:4000${path}`
+  for (const path of ['/boards.js', '/page/boards.js', '/page/boards.js?v=1', '/assets/boards-abc123.js', '/assets/c-boards-9cf3a001.js']) {
+    assert.ok(BOARDS_MODULE.test(at(path)), `aborts ${path}`)
+  }
+  for (const path of ['/page/boards-gate.js', '/page/boards-edit.js', '/page/boards-gate.ts', '/assets/c-boards-edit-9cf3a001.js', '/assets/c-boards-gate-9cf3a001.js', '/page/billboards.js']) {
+    assert.ok(!BOARDS_MODULE.test(at(path)), `keeps ${path}`)
+  }
+})
