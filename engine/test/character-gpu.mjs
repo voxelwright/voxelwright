@@ -289,6 +289,7 @@ try {
   await page.route('**/characters/*.chr', async route => {
     const slug = new URL(route.request().url()).pathname.split('/').at(-1).replace(/\.chr$/, '')
     loads.push(slug)
+    if (slug === 'missing-test') return route.fulfill({ status: 404, body: 'gone' })
     await route.fulfill({ body: Buffer.from(slug === slugs[0] ? redChr : blueChr), contentType: 'application/octet-stream' })
   })
   await page.evaluate(({ slugs, chef }) => {
@@ -367,6 +368,40 @@ try {
   check(crowd.idle.length >= 20 && crowd.walk.length >= 20 && spread(crowd.idle) > 0.15 && spread(crowd.walk) > 0.15,
     `standing and walking people are out of step (phase spread ${spread(crowd.idle).toFixed(2)} idle, ${spread(crowd.walk).toFixed(2)} walking)`)
   await page.evaluate(() => { const e = globalThis.engine; e.folk.from.splice(e.folk.from.length - 1, 1) })
+
+  // People whose own character failed to load, with no roster to fall back on, are not drawn, and do not take the
+  // budget from someone who can be: 90 of them at 15 to 20 m must not hide one NPC wearing the default at 40 m, even
+  // though that default is loaded (an explicit avatar passes over the default).
+  await page.evaluate(async () => {
+    const e = globalThis.engine, look = e.view(), chars = e.folk.characters
+    chars.setResidentRoster([])
+    await chars.setNpcDefaultAvatar('/characters/resident-01-test.chr')
+    const at = (ahead, side) => {
+      const x = look.eye[0] + look.forward[0] * ahead + look.right[0] * side, z = look.eye[2] + look.forward[2] * ahead + look.right[2] * side
+      return [x, e.feet(x, z), z]
+    }
+    const lost = []
+    for (let i = 0; i < 90; i++) lost.push({ seed: 30000 + i, avatar: 'missing-test', at: at(150 + Math.floor(i / 10) * 6, ((i % 10) - 4.5) * 6), yaw: 0 })
+    globalThis.characterTestLost = { lost, one: { seed: 30500, at: at(400, 0), yaw: 0 } }
+    e.folk.from.push(() => [...lost, globalThis.characterTestLost.one])
+  })
+  await page.waitForTimeout(2500)
+  await waitFrames(page, 6)
+  // Drawn now: their animation was stepped on frames after this point, not only before the failures were counted.
+  const lost = await page.evaluate(async () => {
+    const e = globalThis.engine, chars = e.folk.characters
+    const before = chars.animOf(30500)?.seenFrame ?? -1
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    const after = chars.animOf(30500)?.seenFrame ?? -1
+    return { figures: e.folk.drawn.figures, hidden: e.folk.drawn.hidden, radius: e.avatar.status().drawRadius, drawnOne: after > before && before >= 0 }
+  })
+  check(lost.figures === 0 && lost.hidden >= 90 && lost.drawnOne,
+    `90 people whose character failed are left undrawn (${lost.hidden}, ${lost.figures} figures) without hiding one who wears the default at 40 m (drawn: ${lost.drawnOne}, radius ${(lost.radius / 10).toFixed(0)} m)`)
+  await page.evaluate(async () => {
+    const e = globalThis.engine
+    e.folk.from.splice(e.folk.from.length - 1, 1)
+    await e.folk.characters.setNpcDefaultAvatar(null)
+  })
 
   // A world a server keeps goes on behind the menu, so its characters do too (#1135).
   const file = join(mkdtempSync(join(tmpdir(), 'engine-character-')), 'world.log')
