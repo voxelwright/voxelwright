@@ -389,9 +389,128 @@ class StreetMoundsRepairTests(unittest.TestCase):
         max_wall_step = float(np.abs(out[3:6, 4] - out[3:6, 5]).max())
         self.assertLessEqual(max_wall_step, 3.5)
 
+    def test_harmonic_building_neumann_surf_floor_and_gentle_shoulder(self):
+        # 1. Building-flanked mound: building wall (col 5, height 220) uses a zero-flux Neumann boundary so the mound
+        #    on col 4 lowers cleanly to the open road (200) instead of hanging up on the wall height.
+        g = np.full((9, 9), 200.0, dtype=np.float64)
+        surf = np.full((9, 9), 200.0, dtype=np.float64)
+        g[:, 5:] = 220.0
+        g[3:6, 4] = 210.0
+        elig = np.ones((9, 9), dtype=bool)
+        elig[:, 5:] = False
+        bldg = np.zeros((9, 9), dtype=bool)
+        bldg[:, 5:] = True
+        out, flat = street_detail._smooth_lower_mounds(
+            g, surf, elig, np.zeros((9, 9), dtype=bool), trigger=2.5, skirt=0.5, min_steep=2.5, bldg_mask=bldg
+        )
+        self.assertTrue(bool(flat[4, 4]), "building-flanked mound must be lowered")
+        self.assertLessEqual(float(out[4, 4]), 201.0, "Neumann building boundary must not hold up the mound")
 
+        # 2. Pothole floor (`max(u, surf)`): when `surf` sits above the surrounding harmonic boundary (e.g. a convex
+        #    crest at 204 over a 200 boundary), lowering must stop at `surf` instead of dipping to 200.
+        g2 = np.full((9, 9), 200.0, dtype=np.float64)
+        surf2 = np.full((9, 9), 200.0, dtype=np.float64)
+        g2[3:6, 3:6] = 210.0
+        surf2[3:6, 3:6] = 204.0
+        out2, flat2 = street_detail._smooth_lower_mounds(
+            g2, surf2, np.ones((9, 9), dtype=bool), np.zeros((9, 9), dtype=bool), trigger=2.5, skirt=0.5, min_steep=2.5
+        )
+        self.assertTrue(bool(flat2[4, 4]))
+        self.assertAlmostEqual(float(out2[4, 4]), 204.0, places=3, msg="lowering must clamp at `surf`, never dig below it")
 
+        # 3. Mild one-sided shoulder (294 vs 290 street): mound on col 3..4 must actually lower AND grade smoothly
+        #    into the 294 shoulder without dropping to 290 and leaving a 4.0-cell cliff at col 4/5.
+        g3 = np.full((9, 9), 290.0, dtype=np.float64)
+        surf3 = np.full((9, 9), 290.0, dtype=np.float64)
+        g3[:, 5:] = 294.0
+        g3[3:6, 3:5] = 300.0
+        elig3 = np.ones((9, 9), dtype=bool)
+        elig3[:, 5:] = False
+        out3, flat3 = street_detail._smooth_lower_mounds(
+            g3, surf3, elig3, ~elig3, trigger=2.5, skirt=0.5, min_steep=2.5
+        )
+        self.assertTrue(bool(flat3[4, 4]), "gentle-shoulder mound must actually lower")
+        self.assertLess(float(out3[4, 4]), 296.0)
+        self.assertLessEqual(float(np.abs(out3[3:6, 4] - out3[3:6, 5]).max()), 3.5)
 
+    def test_bank_reclassification_4m_margin_and_slope_threshold(self):
+        # 1. Corridor margin: paving 3.5 m from road/sidewalk stays PAVEMENT; paving 4.5 m away on a > 40% slope turns ROCK.
+        # 2. Slope threshold: un-walked bank on a 37% slope stays PAVEMENT; bank on a 45% slope turns ROCK.
+        x0, z0 = 520000, 670000
+        sq = SyntheticSquare(x0, z0, base_g=200)
+        # Road along z = z0 + 250 (px rows 46..54; south edge at row 54, i.e. z0 + 270).
+        sq.cls[46:55, :] = 0
+        # 45% steep bank south of the road on the west half (px cols 20..80, rows 55..110).
+        sq.cls[55:110, 20:80] = 1
+        for gj in range(27, 60):
+            sq.ground[gj, 10:41] = int(round(200 + (gj - 27) * 4.5))  # 45% slope
+        # 37% moderate bank south of the road on the east half (px cols 120..180, rows 55..110).
+        sq.cls[55:110, 120:180] = 1
+        for gj in range(27, 60):
+            sq.ground[gj, 60:91] = int(round(200 + (gj - 27) * 3.7))  # 37% slope
+        sq.sync_g2()
+
+        network = {
+            "roads": [{"id": "80/1/2", "nodes": [1, 2], "line": [[x0, z0 + 250], [x0 + 1000, z0 + 250]], "lanes": 2, "bridge": "no", "tunnel": "no"}],
+            "closed": [],
+            "kerbs": [],
+            "pavements": [],
+        }
+        stats = Counter()
+        with make_archive(leafy=False) as src:
+            street_detail.street_mounds(sq, src, network, stats)
+
+        # West half (45% slope): `road_corridor_px` for a 2-lane road at row 50 extends to ~row 74 (12 m).
+        # Row 78 is 2.0 m past `road_corridor_px` (inside the 4 m `grow(..., 8)` margin -> must stay PAVEMENT);
+        # Row 86 is 6.0 m past `road_corridor_px` (outside the 4 m margin -> must turn ROCK on 45% slope).
+        self.assertEqual(int(sq.cls[78, 50] & 7), 1, "paving inside 4 m corridor margin must stay PAVEMENT")
+        self.assertEqual(int(sq.cls[86, 50] & 7), 7, "steep (>40%) paving outside 4 m margin must turn ROCK")
+        # East half (37% slope): even well outside the 4 m margin (row 86), slope <= 40% stays PAVEMENT (1).
+        self.assertEqual(int(sq.cls[86, 150] & 7), 1, "moderate (<=40%) bank paving must stay PAVEMENT")
+
+    def test_apply_runs_paths_before_street_mounds_and_trees(self):
+        # Stage 4 in street_detail.apply() must run paths() before street_mounds() and replace_missing trees()
+        # so both passes see STEPS bits and laid paper-street ground.
+        import gzip
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        order = []
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            sq_path = root / "test_sq.bin"
+            sq_path.write_bytes(b"")
+            sidecar = root / "test_sq.detail.json.gz"
+            with gzip.open(sidecar, "wt") as f:
+                json.dump({"version": 1, "square": "test_sq"}, f)
+            graph = root / "test_sq.graph.json"
+            graph.write_text(json.dumps({"roads": [], "closed": [], "kerbs": [], "pavements": []}))
+            archive = root / "test_sq.zip"
+            with zipfile.ZipFile(archive, "w"):
+                pass
+
+            class DummySq:
+                def __init__(self, _path):
+                    pass
+
+                def write(self, _path):
+                    pass
+
+            with mock.patch.object(street_detail, "Square", DummySq), \
+                 mock.patch.object(street_detail, "trees", side_effect=lambda *a, **kw: order.append(("trees", bool(kw.get("replace_missing"))))), \
+                 mock.patch.object(street_detail, "buildings", return_value={}), \
+                 mock.patch.object(street_detail, "inland_water"), \
+                 mock.patch.object(street_detail, "walls"), \
+                 mock.patch.object(street_detail, "facades"), \
+                 mock.patch.object(street_detail, "carriageway", side_effect=lambda *a, **kw: order.append(("carriageway", False))), \
+                 mock.patch.object(street_detail, "streets", side_effect=lambda *a, **kw: order.append(("streets", False))), \
+                 mock.patch.object(street_detail, "paths", side_effect=lambda *a, **kw: order.append(("paths", False))), \
+                 mock.patch.object(street_detail, "street_mounds", side_effect=lambda *a, **kw: order.append(("street_mounds", False))):
+                street_detail.apply(sq_path, archive, sidecar, graph, stage=4, public_works_fixtures=False)
+
+        self.assertLess(order.index(("paths", False)), order.index(("street_mounds", False)))
+        self.assertLess(order.index(("street_mounds", False)), order.index(("trees", True)))
 
 
 if __name__ == "__main__":

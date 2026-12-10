@@ -984,8 +984,8 @@ def _kerb_wall_crosses(wall, ax, az, bx, bz, h):
 def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, skirt=0.5, max_cells=160, min_steep=3.0, bldg_mask=None):
     """Smoothly lower connected upward bumps exceeding `trigger` cells above `surf` using bounded harmonic interpolation.
 
-    Never raises ground, never digs below `surf` or the surrounding open-ground boundary (by the discrete harmonic
-    maximum/minimum principle), never worsens any open-ground adjacent step beyond 35%, leaves shared square-seam
+    Never raises ground, never digs below `surf`, caps every open-ground adjacent step at `max(old_step + 0.5, 3.5)`
+    cells/m (35% on previously gentle steps, +5 cm tolerance on already-steep steps), leaves shared square-seam
     edges (0 and gw-1) untouched, caps component area at `max_cells` and requires a steep side (`>= min_steep`
     cells/m) so smooth convex crests are preserved, and skips one-sided banks climbing into higher open terrain.
     """
