@@ -25,7 +25,8 @@ import { CHROME, launchChrome } from './kit.mjs'
 const [W, H] = [600, 273]
 const at = process.argv.indexOf('--dir')
 const dir = at >= 0 ? process.argv[at + 1] : fileURLToPath(new URL('../page/valet/', import.meta.url))
-const rolesDir = fileURLToPath(new URL('./fixtures/valet-roles/', import.meta.url))
+const rolesAt = process.argv.indexOf('--roles-dir')
+const rolesDir = rolesAt >= 0 ? process.argv[rolesAt + 1] : fileURLToPath(new URL('./fixtures/valet-roles/', import.meta.url))
 
 /** The role a role-frame pixel is drawn in (sf/valet-podium.mjs), by its flat colour; null for the podium or a tyre. */
 export function roleOf(r, g, b) {

@@ -25,6 +25,8 @@ import { fileURLToPath } from 'node:url'
 import { strobeMask, strobePhase } from '../page/workbench-camera.ts'
 import { capturePinProblems } from './capture-pins.mjs'
 import { readPng, writePng } from './detail.mjs'
+import { HUSK_MAGIC } from './husk-read.mjs'
+import { readContainer } from './oracle-diff.mjs'
 import {
   DEFAULT_HERO_GLB,
   WORKBENCH_SUITES,
@@ -118,8 +120,8 @@ export function formatUsage() {
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  bake <glb> --id <id> [--type vehicle|piece] [--masks <dir>] [--export-masks <dir>] [--hero-only] [--no-cache] [--no-provenance] [--swap] [--offline] [--out-dir <dir>]',
-    '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--allow-blank]',
+    '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--core <car-core.json>]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -1343,13 +1345,76 @@ async function cmdBake(opts = {}) {
   return out
 }
 
+/** Minimal vehicle core record derived from an HSK1 `.bin` header so the workbench stages its dimensions and presets. */
+export function buildHuskStageCore(binPath, id = 'husk') {
+  const { header } = readContainer(readFileSync(binPath), HUSK_MAGIC)
+  const body = Array.isArray(header.bindings?.body) && header.bindings.body.length === 3 ? header.bindings.body.map(Number) : null
+  const len = body ? body[0] : Math.max(16, Math.round(Number(header.lengthMm || 4600) / 100))
+  const tall = body ? body[1] : Math.max(8, Math.round(len * 0.34))
+  const wide = body ? body[2] : Math.max(8, Math.round(len * 0.42))
+  const wheels = Array.isArray(header.wheels) ? header.wheels : []
+  const feet = wheels.length === 4
+    ? wheels.map((w) => {
+      const c = w.centre ?? w.center ?? [0, 0, 0]
+      return { at: [len / 2 + c[0] * 0.25, 3, wide / 2 + c[2] * 0.25], reach: 6, steers: w.axle === 'front', drives: w.axle !== 'front' }
+    })
+    : [
+      { at: [len * 0.2, 3, 2], reach: 6, steers: false, drives: true },
+      { at: [len * 0.2, 3, wide - 2], reach: 6, steers: false, drives: true },
+      { at: [len * 0.8, 3, 2], reach: 6, steers: true, drives: false },
+      { at: [len * 0.8, 3, wide - 2], reach: 6, steers: true, drives: false },
+    ]
+  return {
+    name: id,
+    controls: 'drive',
+    size: [len, tall, wide],
+    motor: { front: 0, grip: 1.3, power: 110, top: 480, steer: 0.56, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420, feet },
+    seats: [[len * 0.5, tall * 0.4, wide * 0.32]],
+    eye: [len * 0.5, tall * 0.72, wide * 0.32],
+    body: { palette: [0], runs: '' },
+  }
+}
+
 async function cmdLoad(opts = {}) {
   const st = opts.st ?? readDaemonState()
   const target = opts.file ?? opts.url ?? positionals[1]
   if (!target) throw new Error('load requires <fileOrUrl>')
+  const id = opts.id ?? flag('id')
+  const isHusk = extname(target.split('?')[0]).toLowerCase() === '.bin' || Boolean(opts.husk ?? hasFlag('husk'))
+  if (isHusk) {
+    const absBin = resolve(target)
+    if (!existsSync(absBin)) throw new Error(`husk pack not found: ${absBin}`)
+    const huskName = String(id || basename(absBin, '.bin').replace(/\.phone$/i, '')).replace(/[^a-z0-9_-]/gi, '-')
+    const wbDir = resolve(st.workbenchDir)
+    mkdirSync(join(wbDir, 'husk'), { recursive: true })
+    copyFileSync(absBin, join(wbDir, 'husk', `${huskName}.bin`))
+    const explicitCore = opts.core ?? flag('core')
+    const sideCore = [explicitCore, join(dirname(absBin), `${huskName}.json`), join(dirname(absBin), 'car-core.json')]
+      .filter(Boolean).find((p) => existsSync(p))
+    const coreDest = join(wbDir, `${huskName}.json`)
+    if (sideCore) copyFileSync(resolve(sideCore), coreDest)
+    else writeFileSync(coreDest, JSON.stringify(buildHuskStageCore(absBin, huskName)))
+    const out = await invokeTool(st, 'game_ext_workbench_load', {
+      url: `/workbench/asset/${huskName}.json?t=${Date.now()}`,
+      type: 'vehicle',
+      id: huskName,
+      hotSwap: false,
+    })
+    await invokeTool(st, 'game_ext_workbench_action', { action: 'setHuskDisplay', params: { on: true, name: huskName, reload: true } })
+    const status = await invokeTool(st, 'game_ext_workbench_status', {})
+    try {
+      writeDaemonState({ ...st, lastLoad: { file: coreDest, type: 'vehicle', id: huskName, husk: huskName } })
+    } catch { /* ignore state persistence failures */ }
+    const res = { ...out, husk: huskName, asset: status?.asset ?? out?.asset }
+    if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
+    return res
+  }
+  const curStatus = await invokeTool(st, 'game_ext_workbench_status', {}).catch(() => null)
+  if (curStatus?.asset?.renderer === 'husk') {
+    await invokeTool(st, 'game_ext_workbench_action', { action: 'setHuskDisplay', params: { on: false } }).catch(() => null)
+  }
   const staged = stageLocalAsset(st, target)
   const type = opts.type ?? flag('type')
-  const id = opts.id ?? flag('id')
   const variant = opts.variant ?? flag('variant')
   const provenanceUrl = opts.provenanceUrl ?? flag('provenance') ?? staged.provenanceUrl
   const out = await invokeTool(st, 'game_ext_workbench_load', {
@@ -1547,6 +1612,16 @@ export function parsePaint(raw) {
   return rgb
 }
 
+/** A shot's `lamps`, `head,brake` or `[head, brake]` (head 0..2, brake 0..1.5), or null for none. */
+export function parseLamps(raw) {
+  if (raw === undefined || raw === null) return null
+  const parts = Array.isArray(raw) ? raw : String(raw).split(',')
+  if (parts.length < 1 || parts.length > 2) throw new Error(`--lamps must be head[,brake] (got ${JSON.stringify(raw)})`)
+  const vals = parts.map((v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? Number(v) : NaN))
+  if (vals.some((v) => !Number.isFinite(v) || v < 0 || v > 4)) throw new Error(`--lamps values must be 0..4 (got ${JSON.stringify(raw)})`)
+  return { head: vals[0], brake: vals[1] ?? 0 }
+}
+
 async function cmdShot(opts = {}) {
   const st = opts.st ?? readDaemonState()
   const outFile = resolve(opts.out ?? positionals[1] ?? '')
@@ -1618,11 +1693,16 @@ async function cmdShot(opts = {}) {
   // `--paint` with no colour after it is a mistake, not a shot in the staged paint.
   if (opts.paint === undefined && hasFlag('paint') && flag('paint') === undefined) throw new Error('--paint needs r,g,b in linear 0..1')
   const paint = parsePaint(opts.paint ?? flag('paint'))
+  if (opts.lamps === undefined && hasFlag('lamps') && flag('lamps') === undefined) throw new Error('--lamps needs head[,brake]')
+  const lamps = parseLamps(opts.lamps ?? flag('lamps'))
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
   const renderer = paint ? null : (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
-  if (paint || renderer === 'hero-mesh') {
+  if (paint || renderer === 'hero-mesh' || renderer === 'husk') {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
+  }
+  if (lamps) {
+    await invokeTool(st, 'game_ext_workbench_action', { action: 'setLamps', params: lamps })
   }
   const mode = opts.debug ?? flag('debug', 'color')
   const capture = () => invokeOp(st, 'frame', { mode }, 'observe')

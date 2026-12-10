@@ -21,7 +21,7 @@ export const RULES = [
   [/^engine\/test\/fixtures\/factory\//, "the Car Factory check's workflow and stand-in stage (#1028)", ['factory']],
   [/^engine\/(sf\/assemble\/mat(map|gate)\.py|test\/matmap\.mjs)$/, "the uncut car's material map and its gate (#961)", ['matmap', 'car-assembler']],
   [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
-  [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and what makes them (#938)", ['valet-portraits', 'garage']],
+  [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|sf\/ship-cars\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],

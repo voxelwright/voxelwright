@@ -983,12 +983,14 @@
     "engine/page/far.ts": "lines:^let (x|z|lu|y0|y1|lw|axis|side) = |^out\\.(rgb|shade|id|style) = |getUint32\\(4, true\\)|head.grouped",
     "engine/sf/far/pack.mjs": "lines:^export const (SIZE|BANDS|LODS)|^const PACKED|Buffer.from\\('FAR1'\\)|^const listing = ",
     "deploy/data.mjs": "lines:^//   node deploy/data.mjs|^const INPUTS =|^const tag = |record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256|sha\\(readFileSync\\(join\\(VILLAGE, RELEASE",
-    "engine/sf/build.mjs": "lines:pointer.release !== pinned.release|^writeFileSync\\(join\\(out, 'bay/|^copyFileSync\\(join\\(root, 'sf/heroes.json'\\)|holds no release|^const GRAPHS =",
+    "engine/sf/build.mjs": "lines:pointer.release !== pinned.release|^writeFileSync\\(join\\(out, 'bay/|^copyFileSync\\(join\\(root, 'sf/heroes.json'\\)|holds no release|^const GRAPHS =|findMissingValetPortraits",
     "engine/sf/marks.mjs": "lines:w.set\\(\\[0x4b52414d",
     "engine/page/nav-data.ts": "lines:^export const MAP_MAGIC|ver !== 1 && ver !== 2",
     "engine/bay/earth.py": "lines:^LEVELS =",
     "scripts/world.mjs": "lines:^const home =|^step\\(",
-    "engine/sf/valet-podium.mjs": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint",
+    "engine/sf/valet-podium.mjs": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint|resolvePortraitTarget|findMissingValetPortraits|daemonRunning",
+    "engine/sf/valet-fleet.mjs": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack",
+    "engine/sf/ship-cars.mjs": "lines:planShipValet|valet-fleet\\.mjs|valet-podium\\.mjs|valet-portraits\\.mjs",
     "engine/test/valet-portraits.mjs": "lines:^const \\[W, H\\] =|createImageBitmap|^const (dir|rolesDir) =|lit < 0.04|glassLuma > paintLuma",
     "engine/sf/valet-portraits.mjs": "lines:meshFleet"
   },
@@ -1044,7 +1046,7 @@
     "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)",
-    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag"
+    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {
     "scripts/checks.mjs": "lines:cwd: '(home|host|street)'",

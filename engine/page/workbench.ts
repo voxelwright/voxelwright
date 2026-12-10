@@ -331,8 +331,11 @@ export interface AssetWorkbench {
   setSourceDisplay?(on: boolean, choice?: string): Promise<boolean>
   /** A generated car that is not in the registry, drawn where the staged car stands (#961, dev only). */
   getHuskDisplay?(): boolean
+  getHuskName?(): string
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
-  setHuskDisplay?(on: boolean, name?: string): Promise<boolean>
+  setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
+  setHuskPaint?(paint: { color: readonly [number, number, number] } | null): boolean
+  setHuskLamps?(head: number, brake: number): boolean
 }
 
 /** Decodes base64 unsigned-LEB128 RLE palette runs into a dense typed array. */
@@ -1855,6 +1858,24 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       }
     },
     async action(name, params = {}) {
+      if (workbench.getHuskDisplay?.()) {
+        if (name === 'setPaint') {
+          const reset = Boolean(params.reset)
+          const raw = !reset && Array.isArray(params.colour) ? params.colour.map(Number) : null
+          if (!reset && params.colour !== undefined && params.colour !== null && (!raw || raw.length !== 3 || raw.some((v) => !Number.isFinite(v)))) {
+            throw new Error('setPaint colour must be [r,g,b]')
+          }
+          const ok = workbench.setHuskPaint?.(raw ? { color: [raw[0], raw[1], raw[2]] } : null) ?? false
+          await nextFrames(2)
+          return { ok, painted: ok ? 1 : 0, husk: true }
+        }
+        if (name === 'setLamps') {
+          const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0)
+          const ok = workbench.setHuskLamps?.(head, brake) ?? false
+          await nextFrames(2)
+          return { ok, head, brake, husk: true }
+        }
+      }
       if (!active) throw new Error('no asset loaded in workbench')
       const adapter = adapters.get(active.type)
       const fn = adapter?.actions?.[name]
@@ -1918,7 +1939,23 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           yawDeg: Number(((host.pose.yaw * 180) / Math.PI).toFixed(2)),
           pitchDeg: Number(((host.pose.pitch * 180) / Math.PI).toFixed(2)),
         },
-        asset: active ? {
+        asset: workbench.getHuskDisplay?.() ? {
+          ...(active ? {
+            type: active.type,
+            id: active.id,
+            variant: active.variant,
+            variants: active.variants,
+            origin: active.origin,
+            boundsM: active.boundsM,
+            pieceCount: active.inspectPieces().length,
+            ...(active.meta?.() ?? {}),
+          } : {
+            type: 'vehicle',
+            id: workbench.getHuskName?.() || 'husk',
+          }),
+          renderer: 'husk',
+          huskName: workbench.getHuskName?.() || null,
+        } : active ? {
           type: active.type,
           id: active.id,
           variant: active.variant,

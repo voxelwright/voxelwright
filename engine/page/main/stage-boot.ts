@@ -324,11 +324,13 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       }
       const huskMod = ['../husk-view', 'ts'].join('.')
       let husk: Promise<HuskView> | null = null
+      let huskView: HuskView | null = null
       let huskName = ''
       let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
       const ensureHusk = () => husk ??= (import(huskMod) as Promise<typeof import('../husk-view.ts')>)
         .then((m) => m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer))
-      setHuskDisplay = async (on: boolean, name?: string) => {
+        .then((hv) => { huskView = hv; return hv })
+      setHuskDisplay = async (on: boolean, name?: string, reload = false) => {
         if (!on) {
           huskOn = false
           if (husk) (await husk).setDisplay(false)
@@ -340,8 +342,8 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         const want = name ?? (huskName || huskParam)
         if (!/^[a-z0-9_-]{1,80}$/i.test(want)) throw new Error('no husk pack named: open the workbench with ?husk=<name>')
         const h = await ensureHusk()
-        if (want !== huskName) {
-          huskLoad = await h.load(`/workbench/asset/husk/${want}.bin`)
+        if (want !== huskName || reload) {
+          huskLoad = await h.load(`/workbench/asset/husk/${want}.bin${reload ? `?t=${Date.now()}` : ''}`)
           huskName = want
         }
         // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
@@ -363,7 +365,18 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       })
       Object.assign(workbench, {
         getHuskDisplay: () => huskOn,
+        getHuskName: () => huskName,
         setHuskDisplay,
+        setHuskPaint: (paint: { color: readonly [number, number, number] } | null) => {
+          if (!huskView) return false
+          huskView.setPaint(paint)
+          return true
+        },
+        setHuskLamps: (head: number, brake: number) => {
+          if (!huskView) return false
+          huskView.setLamps(head, brake)
+          return true
+        },
         getSourceDisplay: () => sourceDisplayOn,
         getSourceLevel: () => sourceLevel,
         setSourceDisplay,
