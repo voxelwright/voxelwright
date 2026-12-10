@@ -186,7 +186,7 @@ fn carDeform(i: u32) -> Deform {
   return Deform(vec4f(0.0), array<vec4f, 6>(), array<vec4f, 6>());
 }
 `
-export const LIT_INSTANCED_WGSL = /* wgsl */ `
+export const CAR_REC_STRUCT_WGSL = /* wgsl */ `
 struct CarRec {
   world: mat4x4f,
   prevWorld: mat4x4f,
@@ -199,6 +199,9 @@ struct CarRec {
   occOrigin: vec4f,
   deform: Deform,
 }
+`
+export const LIT_INSTANCED_WGSL = /* wgsl */ `
+${CAR_REC_STRUCT_WGSL}
 @group(0) @binding(7) var<storage, read> cars: array<CarRec>;
 fn carWorld(i: u32) -> mat4x4f { return cars[i].world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return cars[i].prevWorld; }

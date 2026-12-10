@@ -505,6 +505,45 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     usedPipes.length = 0
     hs.record({ setPipeline(p) { usedPipes.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {} })
     assert.ok(usedPipes.some((l) => l.startsWith('husk-lit-solid:')) && usedPipes.some((l) => l.startsWith('husk-lit:')), 'record() binds both lit-solid and carved lit pipelines')
+
+    // HSK1 LOD2 (Cascade 0) / LOD3 (Cascade 1) mesh shadow casting (#1141), including off-screen car behind camera and mid-range Cascade 1 car.
+    const pBehind = { meshDrawn: false }
+    const pMid = { meshDrawn: false }
+    carList.rove.push({ key: 5, pos: [-80, 0, 0], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pBehind] })
+    carList.rove.push({ key: 6, pos: [400, 0, 0], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pMid] })
+    hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
+    const mockShadows = {
+      uniformBuffer: { label: 'mock-dyn-shadow-u' },
+      stats: () => ({
+        sunDir: [0, 1, 0],
+        snappedOrigins: [[0, 0, 0], [0, 0, 0]],
+        cascadeRadii: [220, 1100],
+        cascade0Alone: 180,
+      }),
+    }
+    const hasHuskShadows = hs.castShadows(mockShadows)
+    assert.equal(hasHuskShadows, true, 'castShadows activates for HSK1 cars in Cascade 0/1')
+    assert.ok((hs.stats().shadowCasters ?? 0) >= 5, 'off-screen car behind camera and mid-range car are included in shadow casters')
+    const shadowPipesC0 = []
+    const shadowDrawsC0 = []
+    hs.recordShadow({
+      setPipeline(p) { shadowPipesC0.push(p.label) },
+      setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+      drawIndexed(count, instances, firstIndex) { shadowDrawsC0.push({ count, instances, firstIndex }) },
+    }, 0)
+    const shadowPipesC1 = []
+    const shadowDrawsC1 = []
+    hs.recordShadow({
+      setPipeline(p) { shadowPipesC1.push(p.label) },
+      setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+      drawIndexed(count, instances, firstIndex) { shadowDrawsC1.push({ count, instances, firstIndex }) },
+    }, 1)
+    assert.ok(shadowPipesC0.includes('husk-shadow-solid') && shadowPipesC0.includes('husk-shadow-carved'), 'Cascade 0 binds vertex-only husk-shadow-solid for intact/crumpled cars and husk-shadow-carved for carved car')
+    assert.ok(shadowDrawsC0.some((d) => d.instances >= 2), 'intact/crumpled HSK1 cars shadow-draw in an instanced batch')
+    assert.ok(shadowPipesC1.includes('husk-shadow-solid'), 'Cascade 1 binds husk-shadow-solid for mid-range cars')
+    assert.ok(shadowDrawsC1.some((d) => d.instances === 1), 'Cascade 1 skips near cars wholly inside cascade0Alone and draws mid-range intact car')
+    carList.rove.pop()
+    carList.rove.pop()
     carList.rove.pop()
 
     // Repair clears damage count; unload restores all voxel pieces.
@@ -570,7 +609,10 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskPack.HUSK_PHONE_MAX_BYTES, huskCar.HUSK_PHONE_MAX_BYTES, 'single owner for HUSK_PHONE_MAX_BYTES')
 
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('page/street.ts')
+  const boot = read('page/main/tier2.ts'), loop = read('page/main/frame-loop.ts'), overlays = read('page/main/frame-overlays.ts'), pass = read('page/husk-street.ts'), streetSrc = read('page/street.ts'), piecesSrc = read('page/pieces.ts'), sceneSrc = read('page/main/frame-scene.ts')
+  assert.match(piecesSrc, /if \(!piece\.cell \|\| !piece\.count \|\| piece\.ghost \|\| piece\.meshDrawn \|\| piece\.hero\) continue/, 'pieces.castShadows skips mesh-drawn HSK1 and HMS1 hero cars (zero voxel shadow fallback, #1141)')
+  assert.match(sceneSrc, /heroRef\.castShadows\(dynShadows, heroShadowCastersScratch\)/, 'frame-scene wires HMS1 mesh LOD shadow casters')
+  assert.match(sceneSrc, /huskActive\?\.castShadows\?\.\(dynShadows\)/, 'frame-scene wires HSK1 LOD2/L3 mesh shadow casters')
   for (const [name, src] of [['tier2', boot], ['frame-loop', loop], ['frame-overlays', overlays]]) {
     const statics = src.split('\n').filter((l) => /from '\.\.\/husk-street\.ts'/.test(l))
     assert.ok(statics.every((l) => l.startsWith('import type ')), `${name} imports the street pass by type only`)

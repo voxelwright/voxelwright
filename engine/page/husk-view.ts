@@ -8,10 +8,11 @@
 // blended after everything opaque in the same overlay pass (premultiplied, no depth write, velocity untouched). The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
-import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
+import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
+import { DEFORM_STRUCT, DEFORM_WGSL, DEFORM_SMOOTH_WGSL } from './deform.ts'
 import { createHuskMaterialDefaults, estimateBitmapRefLuminance, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
-import { NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
+import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import type { HuskPartRange } from './husk-car.ts'
@@ -271,6 +272,99 @@ fn shadeGlass(in: LitV, front: bool) -> vec4f {
   if (litCarveStatus(in) == 0u) { discard; }
   return shadeGlass(in, front);
 }`
+
+/**
+ * Depth-only instanced HSK1 LOD2/L3 directional shadow caster shader (#1141).
+ * Intact, crumpled, and panel-detached cars run on vertex-only `vs_shadow_solid` (zero fragment stage);
+ * only actively cleaved or non-planar carved cars bind `vs_shadow_carved` + `fs_shadow_carved`.
+ */
+export const HUSK_SHADOW_WGSL = /* wgsl */ `
+${DYN_SHADOW_STRUCTS_WGSL}
+${DEFORM_STRUCT}
+${DEFORM_WGSL}
+${DEFORM_SMOOTH_WGSL}
+${CAR_REC_STRUCT_WGSL}
+
+struct HuskShadowCascade {
+  offset: vec3f,
+  index: u32,
+}
+
+@group(0) @binding(0) var<uniform> dynShadow: DynShadowUniforms;
+@group(0) @binding(1) var<uniform> cascadeSel: HuskShadowCascade;
+
+@group(1) @binding(0) var<storage, read> cars: array<CarRec>;
+@group(1) @binding(1) var occTex: texture_3d<u32>;
+
+fn huskShadowMovePos(pos: vec3f, inst: u32) -> vec3f {
+  if (cars[inst].deform.status.x > 0.5) {
+    let boxOff = cars[inst].boxOffset;
+    return deformPosition(pos + boxOff.xyz, cars[inst].deform, boxOff.w > 0.5) - boxOff.xyz;
+  }
+  return pos;
+}
+
+fn huskShadowProject(localWorldPos: vec3f) -> vec4f {
+  let c = dynShadow.cascades[cascadeSel.index];
+  let rel = localWorldPos + cascadeSel.offset;
+  let ndcX = dot(rel, c.axisUTexel.xyz) * c.originInvR.w;
+  let ndcY = dot(rel, c.axisVInvDepth.xyz) * c.originInvR.w;
+  let depth = max((c.axisSDepthHalf.w - dot(rel, c.axisSDepthHalf.xyz)) * c.axisVInvDepth.w, 0.0);
+  return vec4f(ndcX, ndcY, depth, 1.0);
+}
+
+@vertex fn vs_shadow_solid(
+  @location(0) pos: vec3f,
+  @builtin(instance_index) inst: u32,
+) -> @builtin(position) vec4f {
+  let p = huskShadowMovePos(pos, inst);
+  let worldPos = (cars[inst].world * vec4f(p, 1.0)).xyz;
+  return huskShadowProject(worldPos);
+}
+
+struct HuskShadowCarvedV {
+  @builtin(position) position: vec4f,
+  @location(0) restPos: vec3f,
+  @location(1) restNormal: vec3f,
+  @location(2) @interpolate(flat) instIdx: u32,
+}
+
+@vertex fn vs_shadow_carved(
+  @location(0) pos: vec3f,
+  @location(1) normal: vec3f,
+  @builtin(instance_index) inst: u32,
+) -> HuskShadowCarvedV {
+  let p = huskShadowMovePos(pos, inst);
+  let worldPos = (cars[inst].world * vec4f(p, 1.0)).xyz;
+  let restPos = pos + cars[inst].boxOffset.xyz;
+  return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, normal, inst);
+}
+
+@fragment fn fs_shadow_carved(in: HuskShadowCarvedV) {
+  let planeCount = u32(cars[in.instIdx].damage.w + 0.5);
+  for (var k = 0u; k < planeCount; k++) {
+    if (dot(cars[in.instIdx].planes[k], vec4f(in.restPos, 1.0)) < -0.0001) { discard; }
+  }
+  if (cars[in.instIdx].lamps.w > 0.5) {
+    let dim = vec3i(textureDimensions(occTex)).xzy;
+    let oo = cars[in.instIdx].occOrigin;
+    let q = in.restPos * oo.w - oo.xyz;
+    let c0 = vec3i(floor(q));
+    var solid = false;
+    if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
+      if (textureLoad(occTex, c0.xzy, 0).r != 0u) { solid = true; }
+    }
+    if (!solid) {
+      let n = normalize(in.restNormal);
+      let c1 = vec3i(floor(q - n * 0.25));
+      if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
+        if (textureLoad(occTex, c1.xzy, 0).r != 0u) { solid = true; }
+      }
+    }
+    if (!solid) { discard; }
+  }
+}
+`
 
 /**
  * A level's parts in draw order (opaque, then glass) packed into one vertex, frame and index range: what the GPU loads.
@@ -702,8 +796,124 @@ export function createHuskGpu(device: GPUDevice) {
     return { loaded, bytes, parts: loaded.header.parts.length, triangles: loaded.levels.find((l) => l.level === 0)!.triangles, levelTriangles: loaded.levels.map((l) => l.triangles), uploadMs: Math.round(performance.now() - t0), header: loaded.header }
   }
 
+  // Lazily created depth-only shadow pipelines & cascade bindings for street LOD2/L3 shadow casters (#1141).
+  interface HuskShadowGpu {
+    readonly cascadeLayout: GPUBindGroupLayout
+    readonly modelLayout: GPUBindGroupLayout
+    readonly selBufs: readonly [GPUBuffer, GPUBuffer]
+    readonly solidPipe: GPURenderPipeline
+    readonly carvedPipe: GPURenderPipeline
+  }
+  let shadowGpu: HuskShadowGpu | null = null
+  let shadowCascadeCache: { uniform: GPUBuffer; groups: readonly [GPUBindGroup, GPUBindGroup] } | null = null
+  const shadowSelData = new Float32Array(4)
+  const shadowSelU32 = new Uint32Array(shadowSelData.buffer)
+  function ensureShadowGpu(): HuskShadowGpu {
+    if (shadowGpu) return shadowGpu
+    const cascadeLayout = device.createBindGroupLayout({
+      label: 'husk-shadow-cascade-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 16 } },
+      ],
+    })
+    const modelLayout = device.createBindGroupLayout({
+      label: 'husk-shadow-model-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint', viewDimension: '3d' } },
+      ],
+    })
+    const shadowLayout = device.createPipelineLayout({ label: 'husk-shadow-layout', bindGroupLayouts: [cascadeLayout, modelLayout] })
+    const shadowModule = device.createShaderModule({ label: 'husk-shadow', code: HUSK_SHADOW_WGSL })
+    const shadowVertexBufs: GPUVertexBufferLayout[] = [{
+      arrayStride: VERTEX_FLOATS * 4,
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      ],
+    }]
+    const depthStencil: GPUDepthStencilState = {
+      format: 'depth32float',
+      depthWriteEnabled: true,
+      depthCompare: 'less',
+      depthBias: 1,
+      depthBiasSlopeScale: 1.5,
+    }
+    const solidPipe = device.createRenderPipeline({
+      label: 'husk-shadow-solid',
+      layout: shadowLayout,
+      vertex: { module: shadowModule, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil,
+    })
+    const carvedPipe = device.createRenderPipeline({
+      label: 'husk-shadow-carved',
+      layout: shadowLayout,
+      vertex: { module: shadowModule, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
+      fragment: { module: shadowModule, entryPoint: 'fs_shadow_carved', targets: [] },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil,
+    })
+    const selBufs: readonly [GPUBuffer, GPUBuffer] = [
+      device.createBuffer({ label: 'husk-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      device.createBuffer({ label: 'husk-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    ]
+    shadowGpu = { cascadeLayout, modelLayout, selBufs, solidPipe, carvedPipe }
+    return shadowGpu
+  }
+  const shadowPipelineFor = (kind: 'solid' | 'carved') => {
+    const sg = ensureShadowGpu()
+    return kind === 'solid' ? sg.solidPipe : sg.carvedPipe
+  }
+  const shadowCascadeGroups = (uniformBuffer: GPUBuffer) => {
+    const sg = ensureShadowGpu()
+    if (shadowCascadeCache && shadowCascadeCache.uniform === uniformBuffer) return shadowCascadeCache.groups
+    const groups: readonly [GPUBindGroup, GPUBindGroup] = [0, 1].map((c) => device.createBindGroup({
+      label: `husk-shadow-cascade-${c}`,
+      layout: sg.cascadeLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: sg.selBufs[c] } },
+      ],
+    })) as unknown as readonly [GPUBindGroup, GPUBindGroup]
+    shadowCascadeCache = { uniform: uniformBuffer, groups }
+    return groups
+  }
+  const writeShadowCascadeSel = (cascade: 0 | 1, ox: number, oy: number, oz: number) => {
+    const sg = ensureShadowGpu()
+    shadowSelData[0] = ox
+    shadowSelData[1] = oy
+    shadowSelData[2] = oz
+    shadowSelU32[3] = cascade
+    device.queue.writeBuffer(sg.selBufs[cascade], 0, shadowSelData)
+  }
+  const shadowModelGroup = (carsBuf: GPUBuffer, occView?: GPUTextureView | null) => {
+    const sg = ensureShadowGpu()
+    return device.createBindGroup({
+      label: 'husk-shadow-model-bg',
+      layout: sg.modelLayout,
+      entries: [
+        { binding: 0, resource: { buffer: carsBuf } },
+        { binding: 1, resource: occView ?? dummyOccView },
+      ],
+    })
+  }
+  const destroyShadow = () => {
+    if (shadowGpu) {
+      shadowGpu.selBufs[0].destroy()
+      shadowGpu.selBufs[1].destroy()
+      shadowGpu = null
+    }
+    shadowCascadeCache = null
+  }
+
   const destroy = (l: HuskLoaded) => { l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy() }
-  return { sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy, defaultMatView: matDefaults.defaultMatView, dummyOccView }
+  return {
+    sampler, bindLayout, worldGroup, pipelineFor, pipelines, load, loadSliced, destroy,
+    defaultMatView: matDefaults.defaultMatView, dummyOccView,
+    shadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
+  }
 }
 
 export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLights: GPUBuffer): HuskView {

@@ -10,10 +10,13 @@ import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LA
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
+import { DYN_SHADOW_STRUCTS_WGSL } from './march-shade-wgsl.ts'
+import type { DynamicShadows } from './dynamic-shadows.ts'
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, crashSettings, crashSettingsRevision } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
 export const HERO_INSTANCE_BYTES = 1216
+export const HERO_SHADOW_BYTES = 832
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
 import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
@@ -24,6 +27,11 @@ export const HERO_COWL_BACKING = [-3, 2, 0] as const
 export const HERO_BACKING_OFFSETS = [-.5,-1,-1.5,-2,1,-2.5,2,-3,3,-4] as const
 /** GPU-only vertex copy flag marking intact triangles backed by `heroSurfaceOccupancy` (bit 3, outside HMS1). */
 export const HERO_GPU_FLAG_BASELINE_SUPPORTED = 8
+const HERO_BODY_PANEL_MASK = (1 << HERO_PART_ID.FRONT_BUMPER) | (1 << HERO_PART_ID.REAR_BUMPER)
+  | (1 << HERO_PART_ID.HOOD) | (1 << HERO_PART_ID.TAILGATE)
+  | (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR)
+  | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
+  | (1 << HERO_PART_ID.FENDER_FL) | (1 << HERO_PART_ID.FENDER_FR)
 const VERTEX_BYTES = 20
 /** How far behind a kidney's chrome (rest cells) its matte slats and backing still belong to it (#584). */
 const KIDNEY_DEPTH = 6
@@ -1429,6 +1437,177 @@ const OEM_MATERIALS = array<OemMaterial, 10>(
 );
 `
 
+/**
+ * Shared HMS1 crash-field & stage-2 rig vertex deformation WGSL (#584, #1141).
+ * Included verbatim by both `HERO_SHADER` (`CRASH_POS_ONLY = false`) and `HERO_SHADOW_WGSL` (`CRASH_POS_ONLY = true`)
+ * so beauty and dynamic shadow passes share one single owner for crumpled vertices, rigid kidneys/lamps, door seams,
+ * bumper spring-back, and hood-hinge lift.
+ */
+export const HERO_CRASH_MOVE_WGSL = /* wgsl */ `
+fn octNormal(o: vec2f) -> vec3f {
+  var n = vec3f(o, 1.0 - abs(o.x) - abs(o.y));
+  if (n.z < 0.0) { n = vec3f((1.0 - abs(o.yx)) * select(vec2f(-1.0), vec2f(1.0), o >= vec2f(0.0)), n.z); }
+  return normalize(n);
+}
+// #584 crash field: an undamaged car binds a 1x1x1 dummy and keeps the analytic dents.
+fn crashActive() -> bool {
+  return obj.crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
+}
+// (dx, dy, dz, strain) at a rest point, displacement in the struck mesh's own fine cells.
+fn crashAt(p: vec3f) -> vec4f {
+  let local = (p - obj.crash.xyz) / obj.crash.w;
+  let uvw = local / (obj.crashInfo.x * vec3f(textureDimensions(crashGrid)));
+  return textureSampleLevel(crashGrid, crashSampler, uvw, 0.0);
+}
+// Moves p by the grid and carries n through the local deformation gradient F = I + J (central differences half a
+// texel apart): n' is the cofactor of F applied to n, so a fold turns the normal as sharply as the grid bends.
+// Shadow passes set CRASH_POS_ONLY = true to skip the 6 finite-difference normal fetches while keeping exact position parity.
+fn crashBend(p: vec3f, n: vec3f) -> DeformResult {
+  let here = crashAt(p);
+  if (CRASH_POS_ONLY) {
+    return DeformResult(p + here.xyz * obj.crash.w, n, clamp(here.w, 0.0, 1.0), 0.0);
+  }
+  let h = 0.5 * obj.crashInfo.x * obj.crash.w;
+  let k = obj.crash.w / (2.0 * h);
+  let f0 = vec3f(1, 0, 0) + (crashAt(p + vec3f(h, 0, 0)).xyz - crashAt(p - vec3f(h, 0, 0)).xyz) * k;
+  let f1 = vec3f(0, 1, 0) + (crashAt(p + vec3f(0, h, 0)).xyz - crashAt(p - vec3f(0, h, 0)).xyz) * k;
+  let f2 = vec3f(0, 0, 1) + (crashAt(p + vec3f(0, 0, h)).xyz - crashAt(p - vec3f(0, 0, h)).xyz) * k;
+  let c0 = cross(f1, f2);
+  let turned = n.x * c0 + n.y * cross(f2, f0) + n.z * cross(f0, f1);
+  let flip = select(1.0, -1.0, dot(f0, c0) < 0.0);
+  let len2 = dot(turned, turned);
+  let norm = select(n, normalize(turned) * flip, len2 > 1e-12);
+  return DeformResult(p + here.xyz * obj.crash.w, norm, clamp(here.w, 0.0, 1.0), 0.0);
+}
+// #584 stage 2: which rigid group (crash_field.rs Field::rig) a vertex moves with and how wholly: (group or -1,
+// weight). The kidneys are the front bumper's chrome, each to its nearer centre, its matte trim (the dark slats,
+// the frame's inner ring, the backing) inside a kidney's box, and the bumper paint just outside the opening so no
+// dark flank wedge opens beside the chrome surround. Both trim and bumper paint fade smoothly to the field over
+// 1.5 texels past the box so adjacent bumper triangles stretch smoothly instead of tearing. The headlamps are the
+// front lamp subroles 1 and 2.
+fn rigGroup(q: vec3f, tags: vec4u) -> vec2f {
+  if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u && (tags.x == CHROME_METAL || tags.x == TRIM_MATTE || tags.x == BODY_PAINT)) {
+    var best = -1;
+    var bestD = 1e9;
+    var weight = 0.0;
+    let texel = obj.crashInfo.x;
+    for (var g = 0; g < 2; g++) {
+      let b = u32(g) * 4u;
+      if (obj.rig[b + 3u].w < 0.5) { continue; }
+      let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
+      let outside = abs(q - c) - obj.rig[20u + u32(g)].xyz;
+      var w = 1.0;
+      if (tags.x == TRIM_MATTE) {
+        w = 1.0 - smoothstep(0.5 * texel, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
+      } else if (tags.x == BODY_PAINT) {
+        w = 1.0 - smoothstep(0.0, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
+      }
+      if (w <= 0.0) { continue; }
+      let d = length(q - c);
+      if (d < bestD) { bestD = d; best = g; weight = w; }
+    }
+    return vec2f(f32(best), weight);
+  }
+  if (tags.w == ${HERO_PART_ID.LAMPS_FRONT}u && tags.x == LAMP && (tags.z == SUB_LAMP_FL || tags.z == SUB_LAMP_FR)) {
+    let g = i32(tags.z) + 1;
+    if (obj.rig[u32(g) * 4u + 3u].w > 0.5) { return vec2f(f32(g), 1.0); }
+  }
+  return vec2f(-1.0, 0.0);
+}
+// Rigid group g's move of the rest point q (field cells) and normal n.
+fn rigMove(g: u32, q: vec3f, n: vec3f) -> DeformResult {
+  let b = g * 4u;
+  let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
+  let r = mat3x3f(obj.rig[b].xyz, obj.rig[b + 1u].xyz, obj.rig[b + 2u].xyz);
+  let moved = c + obj.rig[b + 3u].xyz + r * (q - c);
+  return DeformResult(obj.crash.xyz + moved * obj.crash.w, r * n, 0.0, 0.0);
+}
+// The crash field's move of one vertex, with stage 2's rigid parts, hood hinge and seams on top. Both the current
+// and the previous position come from here, so a part held rigid never smears under TAA.
+fn crashMove(p: vec3f, n: vec3f, tags: vec4u) -> DeformResult {
+  let w = obj.crash.w;
+  let q = (p - obj.crash.xyz) / w;
+  let rigid = rigGroup(q, tags);
+  var whole = DeformResult(p, n, 0.0, 0.0);
+  if (rigid.x >= 0.0) {
+    whole = rigMove(u32(rigid.x), q, n);
+    if (rigid.x < 1.5 && obj.rig[3].w > 0.5 && obj.rig[7].w > 0.5) {
+      // The two kidneys meet at the grille's bridge: within a texel of their bisector a vertex takes a blend of both
+      // moves, so the bridge's chrome and backing stretch a little instead of tearing between two rigid parts.
+      let c0 = vec3f(obj.rig[0].w, obj.rig[1].w, obj.rig[2].w);
+      let c1 = vec3f(obj.rig[4].w, obj.rig[5].w, obj.rig[6].w);
+      let side = dot(q - 0.5 * (c0 + c1), normalize(c1 - c0));
+      let s = smoothstep(-obj.crashInfo.x, obj.crashInfo.x, side);
+      if (s > 0.0 && s < 1.0) {
+        let m0 = rigMove(0u, q, n);
+        let m1 = rigMove(1u, q, n);
+        whole = DeformResult(mix(m0.pos, m1.pos, s), select(normalize(mix(m0.norm, m1.norm, s)), n, CRASH_POS_ONLY), 0.0, 0.0);
+      }
+    }
+    if (!CRASH_POS_ONLY) { whole.scuff = clamp(crashAt(p).w, 0.0, 1.0); }
+    if (rigid.y >= 1.0) { return whole; }
+  }
+  var bent = crashBend(p, n);
+  let seam = obj.rig[18];
+  let moved = (bent.pos - p) / w;
+  let len = length(moved);
+  let isDoor = tags.w >= ${HERO_PART_ID.DOOR_FL}u && tags.w <= ${HERO_PART_ID.DOOR_RR}u;
+  let isFender = tags.w == ${HERO_PART_ID.FENDER_FL}u || tags.w == ${HERO_PART_ID.FENDER_FR}u;
+  let isFrontEnd = tags.w == ${HERO_PART_ID.FRONT_BUMPER}u || tags.w == ${HERO_PART_ID.HOOD}u
+    || tags.w == ${HERO_PART_ID.LAMPS_FRONT}u || tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
+  // The cabin between the fenders' and the doors' rear edges (sill, pillars, roof, glass, mirrors) follows the doors.
+  let isCabin = !isDoor && !isFender && !isFrontEnd && obj.rig[19].w > 1.5;
+  if ((isDoor || (isFender && obj.rig[19].w > 0.5) || isCabin) && seam.w > seam.z) {
+    // An unstruck door ignores the fender's bleed, so its shut line holds; a struck one takes its whole dent. A
+    // fender's rear strip and the cabin around the doors hand over to the same rule, so every edge beside a door that
+    // holds still stays flush with it: no sill or pillar opens a notch at a shut line.
+    var keep = smoothstep(seam.z, seam.w, len);
+    if (!isDoor) {
+      let code = u32(obj.rig[17].z + 0.5);
+      let along = select(1.0, -1.0, (code & 1u) == 1u) * select(q.x, q.z, code >= 2u);
+      let feather = max(obj.rig[19].y, 1.0);
+      var free = smoothstep(0.0, 1.0, (along - obj.rig[19].x) / feather);
+      if (isCabin) { free = max(free, smoothstep(0.0, 1.0, (obj.rig[19].z - along) / feather)); }
+      keep = mix(keep, 1.0, free);
+    }
+    bent.pos = p + (bent.pos - p) * keep;
+    if (!CRASH_POS_ONLY) {
+      bent.norm = normalize(mix(n, bent.norm, keep));
+      bent.scuff *= keep;
+    }
+  } else if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u) {
+    // The cover springs back out of its clips against the crush: a step at the fender and the grille. Position only,
+    // never along the vertex normal, so the split vertices of a crease (the intake surround) move as one.
+    bent.pos -= (bent.pos - p) * min(seam.y, seam.x / max(len, 1e-4));
+    // Trim just past a kidney's box: part rigid, part this sprung-back field move, so nothing jumps where it fades.
+    if (rigid.x >= 0.0) {
+      return DeformResult(mix(bent.pos, whole.pos, rigid.y), normalize(mix(bent.norm, whole.norm, rigid.y)), bent.scuff, bent.crease);
+    }
+  } else if (tags.w == ${HERO_PART_ID.HOOD}u && obj.rig[17].w > 0.5) {
+    // The hood turns about its cowl hinge: nothing at the hinge, each front corner's lift at the lip.
+    let hood = obj.rig[16];
+    let code = u32(obj.rig[17].z + 0.5);
+    let sgn = select(1.0, -1.0, (code & 1u) == 1u);
+    let along = sgn * select(q.x, q.z, code >= 2u);
+    let lat = select(q.z, q.x, code >= 2u);
+    let span = max(hood.y - hood.x, 1.0);
+    let wide = max(obj.rig[17].y - obj.rig[17].x, 1.0);
+    let t = clamp((along - hood.x) / span, 0.0, 1.0);
+    let s = clamp((lat - obj.rig[17].x) / wide, 0.0, 1.0);
+    let lift = t * mix(hood.z, hood.w, s);
+    bent.pos.y += lift * w;
+    if (!CRASH_POS_ONLY) {
+      // The lid tilts with it: its slope along (towards the lip) and across (towards the higher corner).
+      let slopeAlong = mix(hood.z, hood.w, s) / span * sgn;
+      let slopeLat = t * (hood.w - hood.z) / wide;
+      let grad = select(vec3f(slopeAlong, 0.0, slopeLat), vec3f(slopeLat, 0.0, slopeAlong), code >= 2u);
+      bent.norm = normalize(bent.norm - grad * bent.norm.y);
+    }
+  }
+  return bent;
+}
+`
+
 export const HERO_SHADER = /* wgsl */ `
 ${DEFORM_STRUCT}
 ${DEFORM_WGSL}
@@ -1514,15 +1693,8 @@ struct SurfaceVertex {
   @location(9) restNormal: vec3f,
   @location(10) bakedAO: f32,
 }
-fn octNormal(o: vec2f) -> vec3f {
-  var n = vec3f(o, 1.0 - abs(o.x) - abs(o.y));
-  if (n.z < 0.0) { n = vec3f((1.0-abs(o.yx))*select(vec2f(-1), vec2f(1), o >= vec2f(0)), n.z); }
-  return normalize(n);
-}
-// #584 crash field: an undamaged car binds a 1x1x1 dummy and keeps the analytic dents.
-fn crashActive() -> bool {
-  return obj.crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u;
-}
+const CRASH_POS_ONLY: bool = false;
+${HERO_CRASH_MOVE_WGSL}
 // The fragment's test for the same (the grid is bound to the vertex stage only): the page sets it only with a grid.
 fn crashShaded() -> bool {
   return obj.crashInfo.y > 0.5;
@@ -1530,151 +1702,6 @@ fn crashShaded() -> bool {
 // Wrinkle and scratch noise on compressed metal: always with the dents, never on a phone's field.
 fn crashDetail() -> bool {
   return obj.crashInfo.y < 0.5 || obj.crashInfo.z > 0.5;
-}
-// (dx, dy, dz, strain) at a rest point, displacement in the struck mesh's own fine cells.
-fn crashAt(p: vec3f) -> vec4f {
-  let local = (p - obj.crash.xyz) / obj.crash.w;
-  let uvw = local / (obj.crashInfo.x * vec3f(textureDimensions(crashGrid)));
-  return textureSampleLevel(crashGrid, crashSampler, uvw, 0.0);
-}
-// Moves p by the grid and carries n through the local deformation gradient F = I + J (central differences half a
-// texel apart): n' is the cofactor of F applied to n, so a fold turns the normal as sharply as the grid bends.
-fn crashBend(p: vec3f, n: vec3f) -> DeformResult {
-  let here = crashAt(p);
-  let h = 0.5 * obj.crashInfo.x * obj.crash.w;
-  let k = obj.crash.w / (2.0 * h);
-  let f0 = vec3f(1, 0, 0) + (crashAt(p + vec3f(h, 0, 0)).xyz - crashAt(p - vec3f(h, 0, 0)).xyz) * k;
-  let f1 = vec3f(0, 1, 0) + (crashAt(p + vec3f(0, h, 0)).xyz - crashAt(p - vec3f(0, h, 0)).xyz) * k;
-  let f2 = vec3f(0, 0, 1) + (crashAt(p + vec3f(0, 0, h)).xyz - crashAt(p - vec3f(0, 0, h)).xyz) * k;
-  let c0 = cross(f1, f2);
-  let turned = n.x * c0 + n.y * cross(f2, f0) + n.z * cross(f0, f1);
-  let flip = select(1.0, -1.0, dot(f0, c0) < 0.0);
-  let len2 = dot(turned, turned);
-  let norm = select(n, normalize(turned) * flip, len2 > 1e-12);
-  return DeformResult(p + here.xyz * obj.crash.w, norm, clamp(here.w, 0.0, 1.0), 0.0);
-}
-// #584 stage 2: which rigid group (crash_field.rs Field::rig) a vertex moves with and how wholly: (group or -1,
-// weight). The kidneys are the front bumper's chrome, each to its nearer centre, its matte trim (the dark slats,
-// the frame's inner ring, the backing) inside a kidney's box, and the bumper paint just outside the opening so no
-// dark flank wedge opens beside the chrome surround. Both trim and bumper paint fade smoothly to the field over
-// 1.5 texels past the box so adjacent bumper triangles stretch smoothly instead of tearing. The headlamps are the
-// front lamp subroles 1 and 2.
-fn rigGroup(q: vec3f, tags: vec4u) -> vec2f {
-  if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u && (tags.x == CHROME_METAL || tags.x == TRIM_MATTE || tags.x == BODY_PAINT)) {
-    var best = -1;
-    var bestD = 1e9;
-    var weight = 0.0;
-    let texel = obj.crashInfo.x;
-    for (var g = 0; g < 2; g++) {
-      let b = u32(g) * 4u;
-      if (obj.rig[b + 3u].w < 0.5) { continue; }
-      let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
-      let outside = abs(q - c) - obj.rig[20u + u32(g)].xyz;
-      var w = 1.0;
-      if (tags.x == TRIM_MATTE) {
-        w = 1.0 - smoothstep(0.5 * texel, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
-      } else if (tags.x == BODY_PAINT) {
-        w = 1.0 - smoothstep(0.0, 1.5 * texel, max(max(outside.x, outside.y), outside.z));
-      }
-      if (w <= 0.0) { continue; }
-      let d = length(q - c);
-      if (d < bestD) { bestD = d; best = g; weight = w; }
-    }
-    return vec2f(f32(best), weight);
-  }
-  if (tags.w == ${HERO_PART_ID.LAMPS_FRONT}u && tags.x == LAMP && (tags.z == SUB_LAMP_FL || tags.z == SUB_LAMP_FR)) {
-    let g = i32(tags.z) + 1;
-    if (obj.rig[u32(g) * 4u + 3u].w > 0.5) { return vec2f(f32(g), 1.0); }
-  }
-  return vec2f(-1.0, 0.0);
-}
-// Rigid group g's move of the rest point q (field cells) and normal n.
-fn rigMove(g: u32, q: vec3f, n: vec3f) -> DeformResult {
-  let b = g * 4u;
-  let c = vec3f(obj.rig[b].w, obj.rig[b + 1u].w, obj.rig[b + 2u].w);
-  let r = mat3x3f(obj.rig[b].xyz, obj.rig[b + 1u].xyz, obj.rig[b + 2u].xyz);
-  let moved = c + obj.rig[b + 3u].xyz + r * (q - c);
-  return DeformResult(obj.crash.xyz + moved * obj.crash.w, r * n, 0.0, 0.0);
-}
-// The crash field's move of one vertex, with stage 2's rigid parts, hood hinge and seams on top. Both the current
-// and the previous position come from here, so a part held rigid never smears under TAA.
-fn crashMove(p: vec3f, n: vec3f, tags: vec4u) -> DeformResult {
-  let w = obj.crash.w;
-  let q = (p - obj.crash.xyz) / w;
-  let rigid = rigGroup(q, tags);
-  var whole = DeformResult(p, n, 0.0, 0.0);
-  if (rigid.x >= 0.0) {
-    whole = rigMove(u32(rigid.x), q, n);
-    if (rigid.x < 1.5 && obj.rig[3].w > 0.5 && obj.rig[7].w > 0.5) {
-      // The two kidneys meet at the grille's bridge: within a texel of their bisector a vertex takes a blend of both
-      // moves, so the bridge's chrome and backing stretch a little instead of tearing between two rigid parts.
-      let c0 = vec3f(obj.rig[0].w, obj.rig[1].w, obj.rig[2].w);
-      let c1 = vec3f(obj.rig[4].w, obj.rig[5].w, obj.rig[6].w);
-      let side = dot(q - 0.5 * (c0 + c1), normalize(c1 - c0));
-      let s = smoothstep(-obj.crashInfo.x, obj.crashInfo.x, side);
-      if (s > 0.0 && s < 1.0) {
-        let m0 = rigMove(0u, q, n);
-        let m1 = rigMove(1u, q, n);
-        whole = DeformResult(mix(m0.pos, m1.pos, s), normalize(mix(m0.norm, m1.norm, s)), 0.0, 0.0);
-      }
-    }
-    whole.scuff = clamp(crashAt(p).w, 0.0, 1.0);
-    if (rigid.y >= 1.0) { return whole; }
-  }
-  var bent = crashBend(p, n);
-  let seam = obj.rig[18];
-  let moved = (bent.pos - p) / w;
-  let len = length(moved);
-  let isDoor = tags.w >= ${HERO_PART_ID.DOOR_FL}u && tags.w <= ${HERO_PART_ID.DOOR_RR}u;
-  let isFender = tags.w == ${HERO_PART_ID.FENDER_FL}u || tags.w == ${HERO_PART_ID.FENDER_FR}u;
-  let isFrontEnd = tags.w == ${HERO_PART_ID.FRONT_BUMPER}u || tags.w == ${HERO_PART_ID.HOOD}u
-    || tags.w == ${HERO_PART_ID.LAMPS_FRONT}u || tags.w == ${HERO_PART_ID.ENGINE_BAY}u;
-  // The cabin between the fenders' and the doors' rear edges (sill, pillars, roof, glass, mirrors) follows the doors.
-  let isCabin = !isDoor && !isFender && !isFrontEnd && obj.rig[19].w > 1.5;
-  if ((isDoor || (isFender && obj.rig[19].w > 0.5) || isCabin) && seam.w > seam.z) {
-    // An unstruck door ignores the fender's bleed, so its shut line holds; a struck one takes its whole dent. A
-    // fender's rear strip and the cabin around the doors hand over to the same rule, so every edge beside a door that
-    // holds still stays flush with it: no sill or pillar opens a notch at a shut line.
-    var keep = smoothstep(seam.z, seam.w, len);
-    if (!isDoor) {
-      let code = u32(obj.rig[17].z + 0.5);
-      let along = select(1.0, -1.0, (code & 1u) == 1u) * select(q.x, q.z, code >= 2u);
-      let feather = max(obj.rig[19].y, 1.0);
-      var free = smoothstep(0.0, 1.0, (along - obj.rig[19].x) / feather);
-      if (isCabin) { free = max(free, smoothstep(0.0, 1.0, (obj.rig[19].z - along) / feather)); }
-      keep = mix(keep, 1.0, free);
-    }
-    bent.pos = p + (bent.pos - p) * keep;
-    bent.norm = normalize(mix(n, bent.norm, keep));
-    bent.scuff *= keep;
-  } else if (tags.w == ${HERO_PART_ID.FRONT_BUMPER}u) {
-    // The cover springs back out of its clips against the crush: a step at the fender and the grille. Position only,
-    // never along the vertex normal, so the split vertices of a crease (the intake surround) move as one.
-    bent.pos -= (bent.pos - p) * min(seam.y, seam.x / max(len, 1e-4));
-    // Trim just past a kidney's box: part rigid, part this sprung-back field move, so nothing jumps where it fades.
-    if (rigid.x >= 0.0) {
-      return DeformResult(mix(bent.pos, whole.pos, rigid.y), normalize(mix(bent.norm, whole.norm, rigid.y)), bent.scuff, bent.crease);
-    }
-  } else if (tags.w == ${HERO_PART_ID.HOOD}u && obj.rig[17].w > 0.5) {
-    // The hood turns about its cowl hinge: nothing at the hinge, each front corner's lift at the lip.
-    let hood = obj.rig[16];
-    let code = u32(obj.rig[17].z + 0.5);
-    let sgn = select(1.0, -1.0, (code & 1u) == 1u);
-    let along = sgn * select(q.x, q.z, code >= 2u);
-    let lat = select(q.z, q.x, code >= 2u);
-    let span = max(hood.y - hood.x, 1.0);
-    let wide = max(obj.rig[17].y - obj.rig[17].x, 1.0);
-    let t = clamp((along - hood.x) / span, 0.0, 1.0);
-    let s = clamp((lat - obj.rig[17].x) / wide, 0.0, 1.0);
-    let lift = t * mix(hood.z, hood.w, s);
-    bent.pos.y += lift * w;
-    // The lid tilts with it: its slope along (towards the lip) and across (towards the higher corner).
-    let slopeAlong = mix(hood.z, hood.w, s) / span * sgn;
-    let slopeLat = t * (hood.w - hood.z) / wide;
-    let grad = select(vec3f(slopeAlong, 0.0, slopeLat), vec3f(slopeLat, 0.0, slopeAlong), code >= 2u);
-    bent.norm = normalize(bent.norm - grad * bent.norm.y);
-  }
-  return bent;
 }
 fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: vec3f, bakedAO: f32) -> SurfaceVertex {
   let crash = crashActive();
@@ -1723,6 +1750,13 @@ fn crashOpened(in: SurfaceVertex) -> bool {
     || part == ${HERO_PART_ID.FRONT_BUMPER}u || part == ${HERO_PART_ID.FENDER_FL}u || part == ${HERO_PART_ID.FENDER_FR}u
     || part == ${HERO_PART_ID.LAMPS_FRONT}u);
 }
+// Coarse-core mesh cars (#1141, occOrigin.w > 0.5) have zero 2.5 cm voxel faces behind their exterior shell.
+// Whenever a Cleave plane, coarse carve, or detached body panel opens the shell, retain interior backfaces
+// and shade them as primed stamped steel so openings never show empty road through the hull.
+fn shellOpened() -> bool {
+  return obj.occOrigin.w > 0.5 && (obj.crop.w > 0 || (obj.sizeMode.w & 1u) != 0u
+    || (obj.parts.x & ${HERO_BODY_PANEL_MASK}u) != ${HERO_BODY_PANEL_MASK}u);
+}
 // #1141: carved/clipped coverage status (0 = discard, 1 = alive intact cell, 2 = alive non-planar carved crater rim).
 // Uses at most 2 coarse occupancy loads + analytic cut planes (replaces the 27-297 tap fine baseline lookup).
 fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
@@ -1731,7 +1765,7 @@ fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
   if (layer != CUT_CORE && !partVisible(in.tags.w)) { return 0u; }
   if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return 0u; }
   if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u
-      && !crashOpened(in)) { return 0u; }
+      && !shellOpened() && !crashOpened(in)) { return 0u; }
   for (var i = 0; i < obj.crop.w; i++) {
     if (dot(obj.planes[i], vec4f(in.rest, 1)) < -0.0001) { return 0u; }
   }
@@ -2742,7 +2776,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
       let brightSteel = clamp(vec3f(0.56, 0.59, 0.63) + vec3f(shear), vec3f(0.46), vec3f(0.70));
       let darkSteel = clamp(vec3f(0.055, 0.060, 0.068) + vec3f(shear * 0.25), vec3f(0.038), vec3f(0.092));
       let steelCol = mix(brightSteel, darkSteel, recessed);
-      m = Material(steelCol,vec3f(0),vec3f(0),mix(.30,.82,recessed),mix(.78,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
+      m = Material(steelCol,vec3f(0),vec3f(0),mix(.48,.84,recessed),mix(.64,.24,recessed),0,mix(1.0,0.45,recessed),.90,0,n,t,.04,1,vec4f(steelCol,1),steelCol,0,
         vec3f(1.0),0,400.0,1.5,0,0,0.0);
     }
   }
@@ -2880,7 +2914,8 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
   var m = mIn;
   // Inner backfaces of ejected breakaway panels and heavily charred surfaces shade as dark matte
   // stamped charred/primed steel with zero clearcoat and zero sky-blue mirror reflection.
-  let openedBack = !front && crashOpened(in);
+  let openedBack = !front && in.tags.x != 1u && in.tags.x != 5u && in.tags.x != CUT_CORE
+    && (crashOpened(in) || shellOpened());
   let matteBack = !front && ((obj.sizeMode.w & 4u) != 0u || m.charAmt > 0.5 || openedBack);
   if (matteBack) {
     let grain = deformNoise(in.rest * 0.45);
@@ -3294,7 +3329,7 @@ function clipPolygon(poly: CapCorner[], plane: HeroPlane) {
 
 const capThickness = (thickness = 1.2) => Math.max(0,Math.min(1.5,thickness))
 
-function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: number, backWall = false): Float32Array<ArrayBuffer> {
+function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: number, backWall = false, partMask = HERO_ALL_PARTS): Float32Array<ArrayBuffer> {
   if (!planes.length || thickness <= 0) return new Float32Array()
   const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
   const indices = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
@@ -3315,13 +3350,15 @@ function makeCaps(mesh: MeshData, planes: readonly HeroPlane[], thickness: numbe
     // Charts and smooth fans duplicate vertices. Weld the intersections in rest space.
     // Only cap exterior body shells along the cleave plane (skip thin interior ENGINE_BAY boxes & wheel liners).
     for (const range of mesh.ranges) {
-      if (range.layer === 1 || range.layer === 5 || range.layer === 6) continue
+      // Include exterior glass (`layer === 1`) when sealing a coarse-core `backWall` so a cut through the
+      // windshield closes the full perimeter and never leaves road showing through the thrown roof half (#1141).
+      if ((!backWall && range.layer === 1) || range.layer === 5 || range.layer === 6) continue
       for (let i = range.first; i < range.first+range.count; i += 3) {
         const ids = [0,1,2].map(k => indices.getUint16((i+k)*2,true))
         const v0Off = ids[0] * VERTEX_BYTES
         const part0 = v.getUint8(v0Off + 19)
         const flags0 = v.getUint8(v0Off + 17)
-        if (part0 === HERO_PART_ID.ENGINE_BAY || (flags0 & 4) !== 0) continue
+        if (part0 === HERO_PART_ID.ENGINE_BAY || (flags0 & 4) !== 0 || !((partMask >>> part0) & 1)) continue
         const ds = ids.map(id => distance(plane,positions[id]))
         if (ds.every(d => d >= 0) || ds.every(d => d < 0)) continue
         const edge: { key: string; joint: Junction }[] = []
@@ -3438,6 +3475,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     return 0
   }
   const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
+  const shellOpened = gridPer > 1 && (planes.length > 0 || Boolean(live) || ((partMask & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK))
   const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
   type Vertex = { p: V3; q: V3; n: V3; uv: readonly [number, number]; support: V3; flags: number; part: number }
   let hit: HeroHit | undefined
@@ -3446,7 +3484,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const e = add(b.q, a.q, -1), f = add(c.q, a.q, -1)
     const perpendicular = cross(ray, f)
     const det = dot(e, perpendicular)
-    if (Math.abs(det) < 1e-9 || (det < 0 && layer !== 1 && layer !== 5 && layer !== HERO_CUT_CORE && !instance.ejected && !(a.flags & 4))) return
+    if (Math.abs(det) < 1e-9 || (det < 0 && layer !== 1 && layer !== 5 && layer !== HERO_CUT_CORE && !instance.ejected && !shellOpened && !(a.flags & 4))) return
     const rel = add(eye, a.q, -1), q = cross(rel, e)
     const u = dot(rel, perpendicular) / det, v = dot(ray, q) / det
     if (u < 0 || v < 0 || u + v > 1) return
@@ -3513,7 +3551,8 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
       range.layer, range.subrole, i/3)
   }
   if (planes.length) {
-    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), !!instance.ejected && (instance.hasEngineBay ?? mesh.hasEngineBay))
+    const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? mesh.hasEngineBay))
+    const caps = makeCaps(mesh, planes, capThickness(instance.sheetThickness), backWall, partMask)
     const cap = (i: number): Vertex => {
       const p: V3 = [caps[i], caps[i+1], caps[i+2]]
       return { p, q: transform(p), support: [caps[i+6], caps[i+7], caps[i+8]], n: [caps[i+3], caps[i+4], caps[i+5]], uv: [0, 0], flags: 0, part: 0 }
@@ -3761,6 +3800,133 @@ const HEAT_UNSEEN = 0.5/255
 /** `HeroHeat.lay`'s scratch: each axis's part of a Gaussian, grown to the longest box asked for. */
 let heatWeights = new Float64Array(0)
 
+export const HERO_SHADOW_WGSL = /* wgsl */ `
+${DYN_SHADOW_STRUCTS_WGSL}
+${DEFORM_STRUCT}
+${DEFORM_WGSL}
+${DEFORM_SMOOTH_WGSL}
+${HERO_SUBROLE_WGSL}
+${Object.entries(HERO_LAYER_ID).map(([k, v]) => `const ${k} = ${v}u;`).join('\n')}
+
+struct HeroShadowCascade {
+  offset: vec3f,
+  index: u32,
+}
+
+struct HeroShadowObj {
+  worldMat: mat4x4f,
+  planes: array<vec4f, 4>,
+  deform: Deform,
+  // x: planeCount, y: mode (bit 0 = hasLiveOcc), z: partMask, w: frontZ (0/1)
+  planeMode: vec4u,
+  // xyz: deformOrigin, w: deformScale
+  crash: vec4f,
+  // x: texel, y: hasCrashGrid (0/1), zw: pad
+  crashInfo: vec4f,
+  rig: array<vec4f, 24>,
+  liveDirtyLo: vec4f,
+  liveDirtyHi: vec4f,
+  occOrigin: vec4f,
+  occScale: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> dynShadow: DynShadowUniforms;
+@group(0) @binding(1) var<uniform> cascadeSel: HeroShadowCascade;
+
+@group(1) @binding(0) var<uniform> obj: HeroShadowObj;
+@group(1) @binding(1) var crashGrid: texture_3d<f32>;
+@group(1) @binding(2) var crashSampler: sampler;
+@group(1) @binding(3) var liveOcc: texture_3d<u32>;
+
+const CRASH_POS_ONLY: bool = true;
+${HERO_CRASH_MOVE_WGSL}
+
+fn shadowMovePos(p: vec3f, tags: vec4u) -> vec3f {
+  if (crashActive()) {
+    return crashMove(p, vec3f(0.0, 1.0, 0.0), tags).pos;
+  }
+  return deformPosition(p, obj.deform, obj.planeMode.w != 0u);
+}
+
+fn shadowProjectClip(localWorldPos: vec3f) -> vec4f {
+  let c = dynShadow.cascades[cascadeSel.index];
+  let rel = localWorldPos + cascadeSel.offset;
+  let ndcX = dot(rel, c.axisUTexel.xyz) * c.originInvR.w;
+  let ndcY = dot(rel, c.axisVInvDepth.xyz) * c.originInvR.w;
+  let depth = max((c.axisSDepthHalf.w - dot(rel, c.axisSDepthHalf.xyz)) * c.axisVInvDepth.w, 0.0);
+  return vec4f(ndcX, ndcY, depth, 1.0);
+}
+
+fn shadowPartVisible(part: u32) -> bool {
+  return ((obj.planeMode.z >> min(part, 31u)) & 1u) != 0u;
+}
+
+// Early-Z depth-only vertex shader for intact, crumpled, and panel-detached HMS1 cars (no fragment stage, #1141).
+@vertex fn vs_shadow_solid(
+  @location(0) p: vec4f,
+  @location(3) tags: vec4u,
+) -> @builtin(position) vec4f {
+  if (!shadowPartVisible(tags.w)) { return vec4f(2.0, 2.0, 2.0, 1.0); }
+  let moved = shadowMovePos(p.xyz, tags);
+  let worldPos = (obj.worldMat * vec4f(moved, 1.0)).xyz;
+  return shadowProjectClip(worldPos);
+}
+
+struct ShadowCarvedV {
+  @builtin(position) position: vec4f,
+  @location(0) rest: vec3f,
+  @location(1) support: vec3f,
+  @location(2) restNormal: vec3f,
+}
+
+@vertex fn vs_shadow_carved(
+  @location(0) p: vec4f,
+  @location(1) n: vec2f,
+  @location(3) tags: vec4u,
+) -> ShadowCarvedV {
+  let rn = octNormal(n);
+  let depth = f32(tags.y >> 4u) * 0.25 * obj.occScale.w;
+  let support = p.xyz - rn * depth;
+  if (!shadowPartVisible(tags.w)) {
+    return ShadowCarvedV(vec4f(2.0, 2.0, 2.0, 1.0), p.xyz, support, rn);
+  }
+  let moved = shadowMovePos(p.xyz, tags);
+  let worldPos = (obj.worldMat * vec4f(moved, 1.0)).xyz;
+  return ShadowCarvedV(shadowProjectClip(worldPos), p.xyz, support, rn);
+}
+
+@fragment fn fs_shadow_carved(in: ShadowCarvedV) {
+  let pc = obj.planeMode.x;
+  for (var i = 0u; i < pc; i++) {
+    if (dot(obj.planes[i], vec4f(in.rest, 1.0)) < -0.0001) { discard; }
+  }
+  if ((obj.planeMode.y & 1u) != 0u) {
+    var checkOcc = true;
+    if (obj.liveDirtyLo.w > 0.5) {
+      if (any(in.rest < obj.liveDirtyLo.xyz) || any(in.rest > obj.liveDirtyHi.xyz)) {
+        checkOcc = false;
+      }
+    }
+    if (checkOcc) {
+      let dim = vec3i(textureDimensions(liveOcc));
+      let q = in.support * obj.occScale.xyz - obj.occOrigin.xyz;
+      let c0 = vec3i(floor(q));
+      var solid = false;
+      if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
+        if (textureLoad(liveOcc, c0, 0).r != 0u) { solid = true; }
+      }
+      if (!solid) {
+        let c1 = vec3i(floor(q - in.restNormal * 0.25));
+        if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
+          if (textureLoad(liveOcc, c1, 0).r != 0u) { solid = true; }
+        }
+      }
+      if (!solid) { discard; }
+    }
+  }
+}
+`
+
 export interface HeroSkin {
   readonly id: number | string
   readonly generation: number
@@ -3919,6 +4085,8 @@ interface Draw {
   readonly carved: boolean
   readonly ejected: boolean
   readonly crashActive: boolean
+  /** True when a coarse-core mesh car has detached body panels (`cullMode: 'none'` keeps primed inner steel visible). */
+  readonly shellOpened: boolean
 }
 interface Slot {
   readonly view: GPUBuffer
@@ -3957,6 +4125,26 @@ export interface HeroFrame {
   discard(): void
 }
 
+export interface HeroShadowCaster {
+  readonly skin: HeroSkin
+  /** Column-major, original primary fine coordinates to absolute world cells. */
+  readonly worldMat: ArrayLike<number>
+  readonly deform?: DeformState
+  readonly deformScale?: number
+  readonly deformOrigin?: V3
+  readonly frontZ?: boolean
+  readonly partMask?: number
+  readonly planes?: readonly HeroPlane[]
+  readonly live?: HeroCrop
+}
+
+export interface HeroShadowStats {
+  readonly casters: number
+  readonly draws: number
+  readonly solidDraws: number
+  readonly carvedDraws: number
+}
+
 export interface HeroRenderer {
   loadSkin(id: HeroSkin['id'], generation: number, input: HeroAssetInput): Promise<HeroSkin>
   forkSkin(parent: HeroSkin, id: HeroSkin['id'], generation: number): HeroSkin
@@ -3967,6 +4155,12 @@ export interface HeroRenderer {
   occupancyWrites(): ReturnType<typeof heroOccupancyWrites>
   prepare(view: HeroView, target: HeroTarget, temporal: HeroTemporal, instances: readonly HeroInstance[],
     debug?: ShaderDebugView): HeroFrame
+  /** Queues HMS1 poly-mesh directional shadow casters (LOD1 when intact/crumpled, full skin when damaged/carved, #1141). */
+  castShadows(shadows: DynamicShadows, casters: readonly HeroShadowCaster[]): boolean
+  /** Records depth-only mesh shadow draws into the active cascade pass. */
+  recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
+  /** Last frame's dynamic mesh shadow telemetry (casters and solid vs carved draws). */
+  shadowStats(): HeroShadowStats
   destroy(): void
 }
 
@@ -4183,12 +4377,209 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   const dummyEnvProbe = device.createTexture({ label: 'hero-no-env-probe', size: [1,1,6], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const dummyEnvProbeView = dummyEnvProbe.createView({ dimension: 'cube' })
   const stride = align(HERO_INSTANCE_BYTES,device.limits.minUniformBufferOffsetAlignment)
+  const shadowStride = align(HERO_SHADOW_BYTES,device.limits.minUniformBufferOffsetAlignment)
+  const shadowStrideFloats = shadowStride / 4
   const freeSlots: Slot[] = []
   const pending = new Map<HeroSkin['id'], { generation: number; release(): void }>()
   const skins = new Map<HeroSkin['id'],SkinState>()
   const activeFrames = new Set<() => void>()
   let history = new Map<HeroSkin,Pose>()
   let dead = false
+
+  // Lazily created depth-only mesh shadow caster pipelines & buffers (#1141).
+  interface HeroShadowGpu {
+    readonly cascadeLayout: GPUBindGroupLayout
+    readonly objLayout: GPUBindGroupLayout
+    readonly selBufs: readonly [GPUBuffer, GPUBuffer]
+    readonly solidPipe: GPURenderPipeline
+    readonly carvedPipe: GPURenderPipeline
+  }
+  interface HeroShadowDraw {
+    readonly asset: Asset
+    readonly objGroup: GPUBindGroup
+    readonly offset: number
+    readonly carved: boolean
+    readonly mask: number
+  }
+  let shadowGpu: HeroShadowGpu | null = null
+  let shadowCascadeCache: { uniform: GPUBuffer; groups: readonly [GPUBindGroup, GPUBindGroup] } | null = null
+  let shadowUniformBuf: GPUBuffer | null = null
+  let shadowUniformCap = 0
+  let shadowWordsBuf = new ArrayBuffer(Math.max(1, shadowStride))
+  let shadowWordsF32 = new Float32Array(shadowWordsBuf)
+  let shadowWordsU32 = new Uint32Array(shadowWordsBuf)
+  const shadowSelData = new Float32Array(4)
+  const shadowSelU32 = new Uint32Array(shadowSelData.buffer)
+  const shadowDraws: HeroShadowDraw[] = []
+  let shadowRetained: (() => void)[] = []
+  const releaseShadowRetained = (batch: (() => void)[]) => {
+    for (let i = 0; i < batch.length; i++) batch[i]()
+  }
+  const shadowObjGroups = new WeakMap<SkinState, { buf: GPUBuffer; occ: GPUTextureView; crash: GPUTextureView; group: GPUBindGroup }>()
+  let shadowCasterCount = 0
+  let shadowDrawCount = 0
+  let shadowSolidDrawCount = 0
+  let shadowCarvedDrawCount = 0
+
+  function ensureShadowGpu(): HeroShadowGpu {
+    if (shadowGpu) return shadowGpu
+    const cascadeLayout = device.createBindGroupLayout({
+      label: 'hero-shadow-cascade-bgl',
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 16 } },
+      ],
+    })
+    const objLayout = device.createBindGroupLayout({
+      label: 'hero-shadow-obj-bgl',
+      entries: [
+        uniform(0, HERO_SHADOW_BYTES, vStage(), true),
+        tex(1, 'float', '3d', GPUShaderStage.VERTEX),
+        { binding: 2, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
+        tex(3, 'uint', '3d', fStage()),
+      ],
+    })
+    const pipeLayout = device.createPipelineLayout({ label: 'hero-shadow-layout', bindGroupLayouts: [cascadeLayout, objLayout] })
+    const shadowMod = device.createShaderModule({ label: 'hero-shadow', code: HERO_SHADOW_WGSL })
+    const depthStencil: GPUDepthStencilState = {
+      format: 'depth32float',
+      depthWriteEnabled: true,
+      depthCompare: 'less',
+      depthBias: 1,
+      depthBiasSlopeScale: 1.5,
+    }
+    const shadowVertexBufs: GPUVertexBufferLayout[] = [meshLayout[0]]
+    const solidPipe = device.createRenderPipeline({
+      label: 'hero-shadow-solid',
+      layout: pipeLayout,
+      vertex: { module: shadowMod, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil,
+    })
+    const carvedPipe = device.createRenderPipeline({
+      label: 'hero-shadow-carved',
+      layout: pipeLayout,
+      vertex: { module: shadowMod, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
+      fragment: { module: shadowMod, entryPoint: 'fs_shadow_carved', targets: [] },
+      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
+      depthStencil,
+    })
+    const selBufs: readonly [GPUBuffer, GPUBuffer] = [
+      device.createBuffer({ label: 'hero-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      device.createBuffer({ label: 'hero-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+    ]
+    shadowGpu = { cascadeLayout, objLayout, selBufs, solidPipe, carvedPipe }
+    return shadowGpu
+  }
+
+  function shadowCascadeGroups(sg: HeroShadowGpu, shadows: DynamicShadows): readonly [GPUBindGroup, GPUBindGroup] {
+    if (shadowCascadeCache && shadowCascadeCache.uniform === shadows.uniformBuffer) return shadowCascadeCache.groups
+    const groups: readonly [GPUBindGroup, GPUBindGroup] = [0, 1].map((c) => device.createBindGroup({
+      label: `hero-shadow-cascade-${c}`,
+      layout: sg.cascadeLayout,
+      entries: [
+        { binding: 0, resource: { buffer: shadows.uniformBuffer } },
+        { binding: 1, resource: { buffer: sg.selBufs[c] } },
+      ],
+    })) as unknown as readonly [GPUBindGroup, GPUBindGroup]
+    shadowCascadeCache = { uniform: shadows.uniformBuffer, groups }
+    return groups
+  }
+
+  function shadowObjectGroupFor(sg: HeroShadowGpu, state: SkinState, buf: GPUBuffer, occ: GPUTextureView, crash: GPUTextureView): GPUBindGroup {
+    const cached = shadowObjGroups.get(state)
+    if (cached && cached.buf === buf && cached.occ === occ && cached.crash === crash) return cached.group
+    const group = device.createBindGroup({
+      label: 'hero-shadow-obj-bg',
+      layout: sg.objLayout,
+      entries: [
+        { binding: 0, resource: { buffer: buf, size: HERO_SHADOW_BYTES } },
+        { binding: 1, resource: crash },
+        { binding: 2, resource: crashSampler },
+        { binding: 3, resource: occ },
+      ],
+    })
+    shadowObjGroups.set(state, { buf, occ, crash, group })
+    return group
+  }
+
+  function syncSkinLive(state: SkinState, asset: Asset, live: HeroCrop, allPlanes: readonly HeroPlane[], occScaleVal: number) {
+    const priorLive = state.live
+    checkCrop(live,asset.size)
+    if (priorLive && priorLive.revision > live.revision) throw new Error('Stale hero occupancy revision')
+    const sameLayout = priorLive && priorLive.grid.origin.every((n,i) => n === live.origin[i])
+      && priorLive.grid.size.every((n,i) => n === live.size[i])
+    const planesKey = allPlanes.length
+      ? allPlanes.map(p => `${p[0]},${p[1]},${p[2]},${p[3]}`).join(';')
+      : ''
+    const sameScale = priorLive ? Math.abs(priorLive.scale - occScaleVal) < 1e-6 : false
+    const samePlanes = priorLive ? priorLive.planesKey === planesKey : false
+    if (!sameLayout || priorLive.revision !== live.revision || !sameScale || !samePlanes) {
+      const validContents = live.kinds.length === extent(device,live.size)
+      const dirty = live.dirty
+      if (!validContents || (dirty && dirty.low.some((n,i) => !Number.isSafeInteger(n) || n < 0
+        || !Number.isSafeInteger(dirty.size[i]) || dirty.size[i] <= 0 || n+dirty.size[i] > live.size[i]))) {
+        throw new RangeError('Invalid hero occupancy update')
+      }
+      const fullUnchangedLayout = live.origin[0] === 0 && live.origin[1] === 0 && live.origin[2] === 0
+        && live.size[0] === asset.gridSize[0] && live.size[1] === asset.gridSize[1] && live.size[2] === asset.gridSize[2]
+        && Math.abs(occScaleVal - 1 / (asset.gridPer || 1)) < 1e-4
+      const invOcc = 1 / (occScaleVal || 1)
+      const boxBounds = (b: { readonly low: V3; readonly size: V3 }): readonly [number, number, number, number, number, number] => [
+        (b.low[0] + live.origin[0]) * invOcc,
+        (b.low[1] + live.origin[1]) * invOcc,
+        (b.low[2] + live.origin[2]) * invOcc,
+        (b.low[0] + b.size[0] + live.origin[0]) * invOcc,
+        (b.low[1] + b.size[1] + live.origin[1]) * invOcc,
+        (b.low[2] + b.size[2] + live.origin[2]) * invOcc,
+      ]
+      const carvedBytes = buildCarvedOccupancy(live, asset, occScaleVal, allPlanes)
+      if (sameLayout) {
+        const box = sameScale && samePlanes && priorLive.revision+1 === live.revision ? dirty : undefined
+        // Expand dirty upload by 1 cell so crater-rim tags (`2u`) on neighboring intact cells upload too.
+        const uploadBox = box
+          ? {
+            low: [Math.max(0, box.low[0] - 1), Math.max(0, box.low[1] - 1), Math.max(0, box.low[2] - 1)] as V3,
+            size: [
+              Math.min(live.size[0], box.low[0] + box.size[0] + 1) - Math.max(0, box.low[0] - 1),
+              Math.min(live.size[1], box.low[1] + box.size[1] + 1) - Math.max(0, box.low[1] - 1),
+              Math.min(live.size[2], box.low[2] + box.size[2] + 1) - Math.max(0, box.low[2] - 1),
+            ] as V3,
+          }
+          : undefined
+        writeVolume(device,priorLive.gpu.value,live.size,carvedBytes,uploadBox,true)
+        occupancyWrites[uploadBox ? 'box' : 'whole']++
+        if (!uploadBox) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
+        const prevB = priorLive.dirtyBounds
+        const nextB = uploadBox ? boxBounds(uploadBox) : null
+        const dirtyBounds = prevB && nextB && fullUnchangedLayout
+          ? [
+            Math.min(prevB[0], nextB[0]), Math.min(prevB[1], nextB[1]), Math.min(prevB[2], nextB[2]),
+            Math.max(prevB[3], nextB[3]), Math.max(prevB[4], nextB[4]), Math.max(prevB[5], nextB[5]),
+          ] as const
+          : null
+        state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
+      } else {
+        const texture = volume(device,live.size,'r8uint',carvedBytes,true)
+        occupancyWrites.whole++
+        wholeWhy[priorLive ? 'layout' : 'cold']++
+        wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
+        priorLive?.gpu.release()
+        const initBox = dirty
+          ? {
+            low: [Math.max(0, dirty.low[0] - 1), Math.max(0, dirty.low[1] - 1), Math.max(0, dirty.low[2] - 1)] as V3,
+            size: [
+              Math.min(live.size[0], dirty.low[0] + dirty.size[0] + 1) - Math.max(0, dirty.low[0] - 1),
+              Math.min(live.size[1], dirty.low[1] + dirty.size[1] + 1) - Math.max(0, dirty.low[1] - 1),
+              Math.min(live.size[2], dirty.low[2] + dirty.size[2] + 1) - Math.max(0, dirty.low[2] - 1),
+            ] as V3,
+          }
+          : undefined
+        const dirtyBounds = !priorLive && fullUnchangedLayout && initBox && live.base !== undefined ? boxBounds(initBox) : null
+        state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
+      }
+    }
+  }
 
   function requireAlive() {
     if (dead) throw new Error('Hero renderer is destroyed')
@@ -4484,6 +4875,15 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     pipes.clear()
     history.clear()
     forgetCrashGrids(true)
+    if (shadowGpu) {
+      shadowGpu.selBufs[0].destroy()
+      shadowGpu.selBufs[1].destroy()
+      shadowGpu = null
+    }
+    shadowCascadeCache = null
+    shadowUniformBuf?.destroy(); shadowUniformBuf = null; shadowUniformCap = 0
+    shadowDraws.length = 0
+    if (shadowRetained.length) { releaseShadowRetained(shadowRetained); shadowRetained = [] }
     dummyOcc.destroy(); dummyHeat.destroy(); dummyScene.destroy(); dummyDetail.destroy(); dummyCrash.destroy()
     dummyGlobals.destroy(); dummySun.destroy(); dummyLights.destroy(); dummySkySh.destroy(); dummyEnvProbe.destroy()
   }
@@ -4680,82 +5080,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           const priorLive = state.live
           if (priorLive && !live) throw new Error('Repair a damaged hero with a fresh skin generation')
           const occScaleVal = live ? (live.scale ?? 1) : (1 / (asset.gridPer || 1))
-          if (live) {
-            checkCrop(live,asset.size)
-            if (priorLive && priorLive.revision > live.revision) throw new Error('Stale hero occupancy revision')
-            const sameLayout = priorLive && priorLive.grid.origin.every((n,i) => n === live.origin[i])
-              && priorLive.grid.size.every((n,i) => n === live.size[i])
-            const planesKey = allPlanes.length
-              ? allPlanes.map(p => `${p[0]},${p[1]},${p[2]},${p[3]}`).join(';')
-              : ''
-            const sameScale = priorLive ? Math.abs(priorLive.scale - occScaleVal) < 1e-6 : false
-            const samePlanes = priorLive ? priorLive.planesKey === planesKey : false
-            if (!sameLayout || priorLive.revision !== live.revision || !sameScale || !samePlanes) {
-              const validContents = live.kinds.length === extent(device,live.size)
-              const dirty = live.dirty
-              if (!validContents || (dirty && dirty.low.some((n,i) => !Number.isSafeInteger(n) || n < 0
-                || !Number.isSafeInteger(dirty.size[i]) || dirty.size[i] <= 0 || n+dirty.size[i] > live.size[i]))) {
-                throw new RangeError('Invalid hero occupancy update')
-              }
-              const fullUnchangedLayout = live.origin[0] === 0 && live.origin[1] === 0 && live.origin[2] === 0
-                && live.size[0] === asset.gridSize[0] && live.size[1] === asset.gridSize[1] && live.size[2] === asset.gridSize[2]
-                && Math.abs(occScaleVal - 1 / (asset.gridPer || 1)) < 1e-4
-              const invOcc = 1 / (occScaleVal || 1)
-              const boxBounds = (b: { readonly low: V3; readonly size: V3 }): readonly [number, number, number, number, number, number] => [
-                (b.low[0] + live.origin[0]) * invOcc,
-                (b.low[1] + live.origin[1]) * invOcc,
-                (b.low[2] + live.origin[2]) * invOcc,
-                (b.low[0] + b.size[0] + live.origin[0]) * invOcc,
-                (b.low[1] + b.size[1] + live.origin[1]) * invOcc,
-                (b.low[2] + b.size[2] + live.origin[2]) * invOcc,
-              ]
-              const carvedBytes = buildCarvedOccupancy(live, asset, occScaleVal, allPlanes)
-              if (sameLayout) {
-                const box = sameScale && samePlanes && priorLive.revision+1 === live.revision ? dirty : undefined
-                // Expand dirty upload by 1 cell so crater-rim tags (`2u`) on neighboring intact cells upload too.
-                const uploadBox = box
-                  ? {
-                    low: [Math.max(0, box.low[0] - 1), Math.max(0, box.low[1] - 1), Math.max(0, box.low[2] - 1)] as V3,
-                    size: [
-                      Math.min(live.size[0], box.low[0] + box.size[0] + 1) - Math.max(0, box.low[0] - 1),
-                      Math.min(live.size[1], box.low[1] + box.size[1] + 1) - Math.max(0, box.low[1] - 1),
-                      Math.min(live.size[2], box.low[2] + box.size[2] + 1) - Math.max(0, box.low[2] - 1),
-                    ] as V3,
-                  }
-                  : undefined
-                writeVolume(device,priorLive.gpu.value,live.size,carvedBytes,uploadBox,true)
-                occupancyWrites[uploadBox ? 'box' : 'whole']++
-                if (!uploadBox) { wholeWhy.skipped++; wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length) }
-                const prevB = priorLive.dirtyBounds
-                const nextB = uploadBox ? boxBounds(uploadBox) : null
-                const dirtyBounds = prevB && nextB && fullUnchangedLayout
-                  ? [
-                    Math.min(prevB[0], nextB[0]), Math.min(prevB[1], nextB[1]), Math.min(prevB[2], nextB[2]),
-                    Math.max(prevB[3], nextB[3]), Math.max(prevB[4], nextB[4]), Math.max(prevB[5], nextB[5]),
-                  ] as const
-                  : null
-                state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: priorLive.gpu, view: priorLive.view, dirtyBounds }
-              } else {
-                const texture = volume(device,live.size,'r8uint',carvedBytes,true)
-                occupancyWrites.whole++
-                wholeWhy[priorLive ? 'layout' : 'cold']++
-                wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
-                priorLive?.gpu.release()
-                const initBox = dirty
-                  ? {
-                    low: [Math.max(0, dirty.low[0] - 1), Math.max(0, dirty.low[1] - 1), Math.max(0, dirty.low[2] - 1)] as V3,
-                    size: [
-                      Math.min(live.size[0], dirty.low[0] + dirty.size[0] + 1) - Math.max(0, dirty.low[0] - 1),
-                      Math.min(live.size[1], dirty.low[1] + dirty.size[1] + 1) - Math.max(0, dirty.low[1] - 1),
-                      Math.min(live.size[2], dirty.low[2] + dirty.size[2] + 1) - Math.max(0, dirty.low[2] - 1),
-                    ] as V3,
-                  }
-                  : undefined
-                const dirtyBounds = !priorLive && fullUnchangedLayout && initBox && live.base !== undefined ? boxBounds(initBox) : null
-                state.live = { grid: live, revision: live.revision, scale: occScaleVal, planesKey, gpu: hold(texture,t => t.destroy()), view: texture.createView(), dirtyBounds }
-              }
-            }
-          }
+          if (live) syncSkinLive(state, asset, live, allPlanes, occScaleVal)
           const field = heat.values
           if (field && heat.revision > 0 && lineage.heatTexture?.revision !== heat.revision) {
             // The field's size never changes, so its texture is made once and written again as the field changes: a
@@ -4771,14 +5096,17 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
               lineage.heatTexture = { revision: heat.revision, gpu: hold(texture,t => t.destroy()), view: texture.createView() }
             }
           }
+          const partMask = instance.partMask ?? HERO_ALL_PARTS
+          if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
+          const parts = packLivery(partMask, instance.livery, instance.liveryOn)
           if (allPlanes.length === 0) {
             if (state.cap?.gpu) { state.cap.gpu.release(); state.cap = undefined }
           } else {
             const thick = capThickness(instance.sheetThickness)
-            const backWall = !!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay)
-            const capKey = JSON.stringify([allPlanes,thick,backWall])
+            const backWall = asset.gridPer > 1 || (!!instance.ejected && (instance.hasEngineBay ?? asset.mesh.hasEngineBay))
+            const capKey = JSON.stringify([allPlanes,thick,backWall,parts[0]])
             if (state.cap?.key !== capKey) {
-              const data = makeCaps(asset.mesh,allPlanes,thick,backWall)
+              const data = makeCaps(asset.mesh,allPlanes,thick,backWall,parts[0])
               const cap = data.length ? hold(uploadBuffer(device,'hero-cut-strip',data,GPUBufferUsage.VERTEX),b => b.destroy()) : null
               state.cap?.gpu?.release()
               state.cap = { key: capKey, gpu: cap }
@@ -4833,9 +5161,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           uints[base+168] = lsz[0]; uints[base+169] = lsz[1]; uints[base+170] = lsz[2]; uints[base+171] = mode
           const cc = instance.crackCenter ?? ZERO_V4_LOCAL
           words[base+172] = cc[0]; words[base+173] = cc[1]; words[base+174] = cc[2]; words[base+175] = cc[3]
-          const partMask = instance.partMask ?? HERO_ALL_PARTS
-          if (!Number.isInteger(partMask) || partMask < -0x80000000 || partMask > 0xffffffff) throw new RangeError('Hero part mask must be a 32-bit integer')
-          const parts = packLivery(partMask, instance.livery, instance.liveryOn)
           parts[1] = (parts[1] | packLamps(instance.lamps)) >>> 0
           uints[base+176] = parts[0]; uints[base+177] = parts[1]; uints[base+178] = parts[2]; uints[base+179] = parts[3]
           const deformOrigin = instance.deformOrigin ?? ZERO_V3_LOCAL, deformScale = instance.deformScale ?? 1
@@ -4884,9 +5209,10 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           )
           const hasClipPlane = (view.clipBelowY ?? -1e9) > -1e8
           const carved = Boolean(live || allPlanes.length > 0 || hasClipPlane)
+          const shellOpened = asset.gridPer > 1 && ((parts[0] & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK)
           draws.push({ asset, skin: instance.skin, opaqueGroup: groupFor(asset,dummySceneView), glassGroup: groupFor(asset,target.opaqueScene ?? dummySceneView),
             objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass,
-            carved, ejected: !!instance.ejected, crashActive: Boolean(crash?.gpu) })
+            carved, ejected: !!instance.ejected, crashActive: Boolean(crash?.gpu), shellOpened })
         }
         if (draws.length) device.queue.writeBuffer(slot.instances,0,words,0,required/4)
       } catch (error) {
@@ -4923,8 +5249,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         if (wholeSolid || wholeCarved) {
           for (const draw of draws) {
             if (!draw.opaqueGlass || (only && !only.has(draw.skin))) continue
-            // Solid merged draw uses hardware backface culling; fall back to per-range when ejected, crash-opened, or carrying exposed double-sided liners.
-            if (!draw.carved && (draw.ejected || draw.crashActive || draw.asset.draws.some(r => r.hasLiner))) continue
+            // Solid merged draw uses hardware backface culling; fall back to per-range when ejected, crash-opened, panel-detached, or carrying exposed double-sided liners.
+            if (!draw.carved && (draw.ejected || draw.crashActive || draw.shellOpened || draw.asset.draws.some(r => r.hasLiner))) continue
             const p = draw.carved ? wholeCarved : wholeSolid
             if (!p) continue
             const charts = vertexChartsOf(draw.asset)
@@ -4972,8 +5298,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             } else if (glass) {
               targetPipe = side === 1 ? getSolidFrontPipe() : side === 2 ? getSolidBackPipe() : getSolidNonePipe()
             } else {
-              const allDouble = Boolean(range.allDoubleSided || draw.ejected || (draw.crashActive && range.allCrashOpenable))
-              const anyDouble = Boolean(range.doubleSided || draw.ejected || (draw.crashActive && range.hasCrashOpenable))
+              const allDouble = Boolean(range.allDoubleSided || draw.ejected || draw.shellOpened || (draw.crashActive && range.allCrashOpenable))
+              const anyDouble = Boolean(range.doubleSided || draw.ejected || draw.shellOpened || (draw.crashActive && range.hasCrashOpenable))
               if (allDouble) {
                 targetPipe = getSolidNonePipe()
               } else if (!anyDouble) {
@@ -5047,6 +5373,199 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           )
         },
         discard() { requireFrame(); ended = true; release() },
+      }
+    },
+    castShadows(shadows, casters) {
+      if (shadowRetained.length) {
+        const prevBatch = shadowRetained
+        shadowRetained = []
+        void device.queue.onSubmittedWorkDone().then(() => releaseShadowRetained(prevBatch), () => releaseShadowRetained(prevBatch))
+      }
+      shadowDraws.length = 0
+      shadowCasterCount = 0
+      shadowDrawCount = 0
+      shadowSolidDrawCount = 0
+      shadowCarvedDrawCount = 0
+      if (dead || !casters.length) return false
+      const st = shadows.stats()
+      const [sx, sy, sz] = st.sunDir
+      const across = Math.hypot(sz, sx)
+      const ux = across > 1e-4 ? sz / across : 1
+      const uz = across > 1e-4 ? -sx / across : 0
+      const vx = sy * uz, vy = sz * ux - sx * uz, vz = -sy * ux
+      const o0 = st.snappedOrigins[0], o1 = st.snappedOrigins[1]
+      const r0 = st.cascadeRadii[0], r1 = st.cascadeRadii[1], alone0 = st.cascade0Alone
+      const ax = Math.floor(o0[0] / 64) * 64, ay = Math.floor(o0[1] / 64) * 64, az = Math.floor(o0[2] / 64) * 64
+
+      // First pass: cull casters against Cascade 0 and Cascade 1 in light space.
+      // Every HMS1 car casts its real poly mesh (LOD1 when intact/crumpled, full skin when damaged/carved) in both
+      // cascades — zero OBB box fallback (#1141).
+      const keep: { caster: HeroShadowCaster; state: SkinState; asset: Asset; mask: number }[] = []
+      for (let i = 0; i < casters.length; i++) {
+        const caster = casters[i]
+        const state = skins.get(caster.skin.id)
+        if (!state || state.skin !== caster.skin || caster.worldMat.length !== 16) continue
+        const asset = state.lineage.value.asset
+        const hx = asset.size[0] * 0.5, hy = asset.size[1] * 0.5, hz = asset.size[2] * 0.5
+        const m = caster.worldMat
+        const cx = m[0] * hx + m[4] * hy + m[8] * hz + m[12]
+        const cy = m[1] * hx + m[5] * hy + m[9] * hz + m[13]
+        const cz = m[2] * hx + m[6] * hy + m[10] * hz + m[14]
+        const col0 = Math.hypot(m[0], m[1], m[2])
+        const col1 = Math.hypot(m[4], m[5], m[6])
+        const col2 = Math.hypot(m[8], m[9], m[10])
+        const rad = Math.hypot(hx * col0, hy * col1, hz * col2)
+        const d0x = cx - o0[0], d0y = cy - o0[1], d0z = cz - o0[2]
+        const span0 = Math.max(Math.abs(d0x * ux + d0z * uz), Math.abs(d0x * vx + d0y * vy + d0z * vz))
+        const d1x = cx - o1[0], d1y = cy - o1[1], d1z = cz - o1[2]
+        const span1 = Math.max(Math.abs(d1x * ux + d1z * uz), Math.abs(d1x * vx + d1y * vy + d1z * vz))
+        let mask = 0
+        if (span0 - rad <= r0) mask |= 1
+        if (span1 - rad <= r1 && !((mask & 1) && span0 + rad <= alone0)) mask |= 2
+        if (!mask) continue
+        keep.push({ caster, state, asset, mask })
+      }
+      if (!keep.length) return false
+
+      const sg = ensureShadowGpu()
+      shadowCascadeGroups(sg, shadows)
+      for (let c = 0; c < 2; c++) {
+        const o = st.snappedOrigins[c]
+        shadowSelData[0] = ax - o[0]
+        shadowSelData[1] = ay - o[1]
+        shadowSelData[2] = az - o[2]
+        shadowSelU32[3] = c
+        device.queue.writeBuffer(sg.selBufs[c], 0, shadowSelData)
+      }
+      const needBytes = keep.length * shadowStride
+      if (!shadowUniformBuf || keep.length > shadowUniformCap) {
+        shadowUniformBuf?.destroy()
+        shadowUniformCap = Math.max(16, 1 << Math.ceil(Math.log2(keep.length)))
+        shadowUniformBuf = device.createBuffer({
+          label: 'hero-shadow-instances',
+          size: shadowUniformCap * shadowStride,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        })
+      }
+      if (shadowWordsBuf.byteLength < needBytes) {
+        shadowWordsBuf = new ArrayBuffer(needBytes)
+        shadowWordsF32 = new Float32Array(shadowWordsBuf)
+        shadowWordsU32 = new Uint32Array(shadowWordsBuf)
+      }
+      shadowWordsF32.fill(0, 0, needBytes / 4)
+
+      for (let j = 0; j < keep.length; j++) {
+        const { caster, state, asset, mask } = keep[j]
+        const base = j * shadowStrideFloats
+        const offset = j * shadowStride
+        const m = caster.worldMat
+        for (let k = 0; k < 12; k++) shadowWordsF32[base + k] = m[k]
+        shadowWordsF32[base + 12] = m[12] - ax
+        shadowWordsF32[base + 13] = m[13] - ay
+        shadowWordsF32[base + 14] = m[14] - az
+        shadowWordsF32[base + 15] = 1
+
+        const rawPlanes = caster.planes
+        let allPlanes: readonly HeroPlane[] = EMPTY_PLANES
+        const live = caster.live
+        const occScaleVal = live ? (live.scale ?? 1) : (1 / (asset.gridPer || 1))
+        try {
+          allPlanes = rawPlanes && rawPlanes.length ? normalizePlanes(rawPlanes) : EMPTY_PLANES
+          if (live) syncSkinLive(state, asset, live, allPlanes, occScaleVal)
+        } catch {
+          continue
+        }
+        const planeCount = allPlanes.length > 4 ? 4 : allPlanes.length
+        const planeStart = allPlanes.length - planeCount
+        for (let k = 0; k < planeCount; k++) shadowWordsF32.set(allPlanes[planeStart + k], base + 16 + k * 4)
+
+        packRestDeform(caster.deform, shadowWordsF32, base + 32, caster.deformScale, caster.deformOrigin)
+
+        const occupancy = live ? state.live : undefined
+
+        const partMask = (caster.partMask ?? HERO_ALL_PARTS) >>> 0
+        shadowWordsU32[base + 84] = planeCount
+        shadowWordsU32[base + 85] = occupancy ? 1 : 0
+        shadowWordsU32[base + 86] = partMask
+        shadowWordsU32[base + 87] = Number(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2))
+
+        const deformOrigin = caster.deformOrigin ?? ZERO_V3_LOCAL
+        const deformScale = caster.deformScale ?? 1
+        const localRig = crashRigLocalOf(asset.mesh, deformOrigin, deformScale)
+        const crash = crashGridFor(caster.deform, localRig, false)
+        shadowWordsF32[base + 88] = deformOrigin[0]
+        shadowWordsF32[base + 89] = deformOrigin[1]
+        shadowWordsF32[base + 90] = deformOrigin[2]
+        shadowWordsF32[base + 91] = deformScale
+        shadowWordsF32[base + 92] = crash?.texel ?? 1
+        shadowWordsF32[base + 93] = Number(!!crash?.gpu)
+        shadowWordsF32.set(crash?.rig ?? CRASH_RIG_NONE, base + 96)
+
+        const db = occupancy?.dirtyBounds ?? null
+        if (db) {
+          const pad = Math.max(6, Math.ceil(4 * Math.max(asset.gridPer || 1, 1 / Math.max(occScaleVal, 0.25))))
+          shadowWordsF32[base + 192] = db[0] - pad
+          shadowWordsF32[base + 193] = db[1] - pad
+          shadowWordsF32[base + 194] = db[2] - pad
+          shadowWordsF32[base + 195] = 1
+          shadowWordsF32[base + 196] = db[3] + pad
+          shadowWordsF32[base + 197] = db[4] + pad
+          shadowWordsF32[base + 198] = db[5] + pad
+          shadowWordsF32[base + 199] = 0
+        }
+        shadowWordsF32[base + 200] = live ? live.origin[0] : 0
+        shadowWordsF32[base + 201] = live ? live.origin[1] : 0
+        shadowWordsF32[base + 202] = live ? live.origin[2] : 0
+        shadowWordsF32[base + 203] = occScaleVal < 0.99 ? 1 : 0
+        shadowWordsF32[base + 204] = occScaleVal
+        shadowWordsF32[base + 205] = occScaleVal
+        shadowWordsF32[base + 206] = occScaleVal
+        shadowWordsF32[base + 207] = asset.gridPer || 1
+
+        const objGroup = shadowObjectGroupFor(sg, state, shadowUniformBuf, occupancy?.view ?? dummyOccView, crash?.view ?? dummyCrashView)
+        // Retain GPU resources bound into the shadow pass so a later `prepare()` rebuild in the same frame
+        // cannot destroy an old crash/occupancy texture before `queue.submit()` completes (#1141).
+        shadowRetained.push(state.lineage.retain())
+        if (occupancy) shadowRetained.push(occupancy.gpu.retain())
+        if (crash?.gpu) shadowRetained.push(crash.gpu.retain())
+        const carved = Boolean(occupancy || planeCount > 0)
+        shadowDraws.push({ asset, objGroup, offset, carved, mask })
+      }
+      device.queue.writeBuffer(shadowUniformBuf, 0, shadowWordsF32, 0, needBytes / 4)
+      shadowCasterCount = shadowDraws.length
+      return shadowCasterCount > 0
+    },
+    recordShadow(pass, cascade) {
+      if (dead || !shadowGpu || !shadowCascadeCache || !shadowDraws.length) return
+      const bit = cascade === 0 ? 1 : 2
+      let boundPipe: GPURenderPipeline | null = null
+      let cascadeBound = false
+      for (let i = 0; i < shadowDraws.length; i++) {
+        const d = shadowDraws[i]
+        if (!(d.mask & bit)) continue
+        const p = d.carved ? shadowGpu.carvedPipe : shadowGpu.solidPipe
+        if (boundPipe !== p) {
+          pass.setPipeline(p)
+          boundPipe = p
+          if (!cascadeBound) {
+            pass.setBindGroup(0, shadowCascadeCache.groups[cascade])
+            cascadeBound = true
+          }
+        }
+        pass.setBindGroup(1, d.objGroup, [d.offset])
+        pass.setVertexBuffer(0, d.asset.vertex)
+        pass.setIndexBuffer(d.asset.index, 'uint16')
+        pass.drawIndexed(d.asset.mesh.indices.byteLength / 2)
+        shadowDrawCount++
+        if (d.carved) shadowCarvedDrawCount++; else shadowSolidDrawCount++
+      }
+    },
+    shadowStats() {
+      return {
+        casters: shadowCasterCount,
+        draws: shadowDrawCount,
+        solidDraws: shadowSolidDrawCount,
+        carvedDraws: shadowCarvedDrawCount,
       }
     },
     destroy,

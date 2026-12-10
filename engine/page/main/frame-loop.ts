@@ -558,6 +558,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     timedPhase: -1,
     timedBase: false,
     timedPace: false,
+    streetMeshCars: EMPTY_STREET_MESH_CARS,
   }
   const overlayInputScratch: MutableOverlayFrameInput = {
     encoder: null as unknown as GPUCommandEncoder,
@@ -1000,6 +1001,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       sceneInputScratch.timedPhase = timedPhase
       sceneInputScratch.timedBase = timedBase
       sceneInputScratch.timedPace = timedPace
+      sceneInputScratch.streetMeshCars = streetMeshCars
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
 
       const upscaleMode = getUpscaleMode()
