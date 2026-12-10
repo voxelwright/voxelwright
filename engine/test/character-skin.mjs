@@ -937,6 +937,42 @@ if (existsSync(shippedManifest)) {
     assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
   }
   ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
+
+  // 4. #1136: an unarmed body swings its arms. Every shipped Sprint clip is an armed sprint (hands held at the chest,
+  // 15-25 cm of travel), so the player sprinting with nothing in hand looked like it still carried a rifle. A person
+  // walking or running swings each hand 35-55 cm fore and aft; at every on-foot pace, unarmed, the clip chosen must swing
+  // each hand at least 30 cm (3 cells). Armed, the Sprint clip still carries the legs under the weapon layer.
+  // Shop staff stand at their counters and never walk (interiors.ts), and the Chinatown elder's own Old Man Walk keeps
+  // the hands still on purpose; those two are chosen gaits, not a weapon carry.
+  const SWING = 3
+  const standing = new Set([SF_SPECIALIST_SKINS.barista, SF_SPECIALIST_SKINS.chef, SF_SPECIALIST_SKINS.clerk])
+  const gaits = new Set(['resident-10-chinatown-elder@14.5'])
+  let swings = 0
+  for (const [slug, own] of assets) {
+    if (standing.has(slug)) continue
+    const asset = slug === SF_PLAYER_SKIN ? own : borrowClips(own, donors)
+    const inst = createAnimInstance(asset)
+    for (const [walking, running, pace] of [[1, 0, 14.5], [1, 1, 34], [1, 1, 50]]) {
+      if (gaits.has(`${slug}@${pace}`)) continue
+      const unarmed = { at: [0, 0, 0], yaw: 0, seed: 3, walking, running, pace }
+      const { base, upper } = chooseClipPlanForPerson(asset, unarmed)
+      assert.equal(upper, null, `${slug}: nothing is layered over the arms unarmed at pace ${pace}`)
+      const clip = asset.clips[base.clip]
+      const z = [[], []]
+      for (let k = 0; k < 48; k++) {
+        stepCharacterAnim(inst, unarmed, [0, 0, 0], k / 60, { clip: clip.name, time: clip.duration * k / 48, paused: true })
+        z[0].push(inst.worldMats[asset.bones.leftHand * 16 + 14]); z[1].push(inst.worldMats[asset.bones.rightHand * 16 + 14])
+      }
+      const swing = Math.min(...z.map((v) => Math.max(...v) - Math.min(...v)))
+      assert.ok(swing >= SWING, `${slug}: unarmed at pace ${pace} plays ${clip.name}, whose hands swing ${(swing * 10).toFixed(0)} cm, at least ${SWING * 10} cm`)
+      swings++
+    }
+  }
+  const player = assets.get(SF_PLAYER_SKIN)
+  const armedSprint = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 3, walking: 1, running: 1, pace: 50, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } })
+  assert.equal(armedSprint.base.clip, player.clipAliases.sprint, 'armed, the player sprints on the Sprint clip')
+  assert.equal(armedSprint.upper?.clip, player.clipAliases.rifleHold, 'armed, the rifle hold rides over the sprint')
+  ok(`unarmed walking, running and sprinting swing each hand at least ${SWING * 10} cm (${swings} pace checks over ${assets.size - standing.size} walking skeletons); armed sprint keeps the Sprint legs`)
 }
 
 {

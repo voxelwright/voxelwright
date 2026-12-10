@@ -37,11 +37,19 @@ function createFakeR2() {
 function createFakeD1() {
   const reports = new Map()
   const hotspots = new Map() // `${city_id}::${grid_cell}` -> row
+  const budget = new Map() // day -> reports claimed
 
   const exec = (sql, params) => {
     const q = sql.replace(/\s+/g, ' ').trim()
     if (q.startsWith('CREATE TABLE') || q.startsWith('CREATE INDEX')) {
       return { success: true, results: [] }
+    }
+    if (q.startsWith('INSERT INTO feedback_budget')) {
+      const [day, cap] = params
+      const n = budget.get(day) ?? 0
+      if (n >= cap) return { success: true, results: [] }
+      budget.set(day, n + 1)
+      return { success: true, results: [{ reports: n + 1 }] }
     }
     if (q.startsWith('INSERT INTO feedback_reports')) {
       const [
@@ -179,6 +187,7 @@ function createFakeD1() {
   return {
     reports,
     hotspots,
+    budget,
     prepare(sql) {
       let bound = []
       return {
@@ -259,7 +268,7 @@ test('POST /api/feedback ingests multipart + gzip trace into R2 + D1, returns 20
     JEV_API_KEY: 'jev-test-key',
     ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
     ACCESS_AUD: 'aud-world-test',
-    OWNER_EMAIL: 'pavlo.zahynailo@gmail.com',
+    OWNER_EMAIL: 'owner@example.com',
   }
 
   const worker = createWorldWorker({
@@ -392,7 +401,7 @@ test('Multi-city (city_id, grid_cell) keys stay isolated across cities and Worke
     },
     ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
     ACCESS_AUD: 'aud-world-test',
-    OWNER_EMAIL: 'pavlo.zahynailo@gmail.com',
+    OWNER_EMAIL: 'owner@example.com',
   }
 
   const worker = createWorldWorker({
@@ -595,7 +604,7 @@ test('D1-only ingestion works without R2 and PATCH /api/admin/hotspots drives op
     FEEDBACK_DB: db,
     ACCESS_TEAM_DOMAIN: 'https://blue-surf-144a.cloudflareaccess.com',
     ACCESS_AUD: 'aud-world-test',
-    OWNER_EMAIL: 'pavlo.zahynailo@gmail.com',
+    OWNER_EMAIL: 'owner@example.com',
   }
 
   const worker = createWorldWorker({

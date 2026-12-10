@@ -1628,8 +1628,11 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         let n = u32::from_le_bytes(extra.get(4..8)?.try_into().ok()?) as usize;
         let end = 8usize.checked_add(n.checked_mul(32)?)?;
         from = from.checked_add(end)?;
+        // The rows are there before room is made for them: a count past them asked for gigabytes, and a failed
+        // allocation panics, which ends the Wasm instance (#81).
+        let body = extra.get(8..end)?;
         fixtures.reserve_exact(n);
-        for chunk in extra.get(8..end)?.chunks_exact(32) {
+        for chunk in body.chunks_exact(32) {
             let r = [
                 i32_at(chunk, 0), i32_at(chunk, 4), i32_at(chunk, 8), i32_at(chunk, 12),
                 i32_at(chunk, 16), i32_at(chunk, 20), i32_at(chunk, 24), i32_at(chunk, 28),
@@ -14247,6 +14250,19 @@ mod header_limits {
             let bytes: Vec<_> = words.into_iter().flat_map(i32::to_le_bytes).collect();
             assert!(read(&bytes).is_none());
         }
+    }
+
+    #[test]
+    fn pack_rejects_a_fixture_count_past_its_rows() {
+        // The smallest tile: a 2x2 ground, nothing on it, and a fixture block that says it holds four thousand million
+        // rows and holds none. (137 GB of room on a 64-bit host; in Wasm 2^26 rows were already past what it can ask.)
+        let head: [i32; 16] = [MAGIC_BAY1 as i32, 0, 0, 0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut bytes: Vec<u8> = head.into_iter().flat_map(i32::to_le_bytes).collect();
+        bytes.extend_from_slice(&[0; 8]);
+        assert!(read_bay1(&bytes, false).is_some(), "the tile without the block reads");
+        bytes.extend_from_slice(b"SFST");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_bay1(&bytes, false).is_none());
     }
 
     #[test]

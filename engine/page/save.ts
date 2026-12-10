@@ -126,6 +126,7 @@ export const PREFS = {
   'vw.mousePrefs.v1': 'input.ts',
   'vw.shooterPrefs.v1': 'hud-shell.ts',
   'vw.experimentalTools.v1': 'hud-shell.ts',
+  'vw.audioPrefs.v1': 'sound/audio-prefs.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
 const isPref = (k: string): k is PrefKey => Object.hasOwn(PREFS, k)

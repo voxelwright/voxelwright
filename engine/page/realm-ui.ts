@@ -18,6 +18,7 @@ import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
 import { applyUiAccess, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
+import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
 export interface RealmLookOptions {
   onLookTheme?(theme: LookThemeId): void
@@ -117,6 +118,12 @@ export interface RealmPage extends RealmLookOptions {
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
   /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
   engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
+  /** Settings → Audio levels (#1085): persisted Master, SFX, and Music sliders plus quick Mute toggle. */
+  audio?: {
+    get(): AudioPrefs
+    set(patch: AudioPrefsPatch): AudioPrefs
+    subscribe?(fn: (prefs: AudioPrefs) => void): () => void
+  }
   /** Opens the line to say something to the city on (eggs.ts), where the page has one: by touch there is no Enter or slash. */
   say?(): void
   /** Opens the panel where a visitor connects their own AI (connect.ts), where the page makes things itself (#526). */
@@ -1098,6 +1105,25 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 }
 
 /* ── Audio & System tab ── */
+#realm-sky .audio-levels {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+#realm-sky .audio-levels .comfort-switches {
+  padding-block-start: 0;
+  border-block-start: none;
+  padding-block-end: 4px;
+}
+#realm-sky .audio-sub {
+  margin-top: 2px;
+}
+#realm-sky .audio-sub h3 {
+  margin: 0;
+  font: 600 11px/1.2 var(--vx-font);
+  letter-spacing: 0.04em;
+  color: var(--vx-hw-ink-dim);
+}
 #realm-sky .sys-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1453,6 +1479,7 @@ type KitApi = {
   refresh?(el: Element): void
   applySlimFinish?(name: string, rootEl?: HTMLElement | null): string
   sound?(on: boolean): void
+  soundVolume?(scale: number): void
 }
 
 /** Puts the realm's controls and Settings console on the page. Returns what the checks reach through `engine.realmControls`. */
@@ -1478,6 +1505,15 @@ export function realmControls(page: RealmPage) {
   applyUiAccess(uiAccess, html)
   let shooterPrefs: ShooterPrefs = loadShooterPrefs()
   let experimentalTools = loadExperimentalTools()
+  let fallbackAudio: AudioPrefs = page.audio ? page.audio.get() : loadAudioPrefs()
+  const audioApi = page.audio ?? {
+    get: () => fallbackAudio,
+    set: (patch: AudioPrefsPatch) => {
+      fallbackAudio = saveAudioPrefs(sanitizeAudioPrefs({ ...fallbackAudio, ...patch }, fallbackAudio))
+      return fallbackAudio
+    },
+  }
+  const initAudio = audioApi.get()
   const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
   const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
   const initSensSlider = Math.max(0.1, Math.min(8, initSens))
@@ -1718,6 +1754,32 @@ export function realmControls(page: RealmPage) {
 
             <!-- 6. AUDIO & SYSTEM -->
             <div class="esc-pane" id="esc-pane-system" role="tabpanel" aria-labelledby="esc-tab-system" hidden>
+              <div class="esc-field audio-levels" role="group" aria-label="Audio volume and mute">
+                <div class="esc-field-hdr"><h2>Audio &amp; Volume</h2></div>
+                <div class="comfort-switches">
+                  <label class="vx-toggle">
+                    <span class="esc-toggle-copy"><strong>Mute audio</strong><small>Silence engine, SFX, music and streaming radio</small></span>
+                    <input type="checkbox" role="switch" class="audio-mute"${initAudio.muted ? ' checked' : ''}>
+                    <span class="vx-switch"></span>
+                  </label>
+                </div>
+                <div class="esc-field-hdr audio-sub">
+                  <h3>Master volume</h3>
+                  <output class="vx-oled amber audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
+                </div>
+                ${sliderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`, 'amber')}
+                <div class="esc-field-hdr audio-sub">
+                  <h3>Effects (SFX)</h3>
+                  <output class="vx-oled cyan audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
+                </div>
+                ${sliderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`, 'cyan')}
+                <div class="esc-field-hdr audio-sub">
+                  <h3>Music &amp; radio</h3>
+                  <output class="vx-oled cyan audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
+                </div>
+                ${sliderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`, 'cyan')}
+              </div>
+
               ${page.engineSound ? `<div class="esc-field engine-snd">
                 <header class="sub"><h3>Engine sound</h3></header>
                 <div class="vx-toggle-group engine-sound" role="radiogroup" aria-label="Engine sound">
@@ -1859,6 +1921,13 @@ export function realmControls(page: RealmPage) {
   const graphics = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-graphics]')]
   const windowFx = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-window-fx]')]
   const engineSounds = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-engine-sound]')]
+  const audioMuteIn = $<HTMLInputElement>('input.audio-mute')
+  const audioMasterIn = $<HTMLInputElement>('input.audio-master')
+  const audioMasterOut = $<HTMLOutputElement>('output.audio-master-out')
+  const audioSfxIn = $<HTMLInputElement>('input.audio-sfx')
+  const audioSfxOut = $<HTMLOutputElement>('output.audio-sfx-out')
+  const audioMusicIn = $<HTMLInputElement>('input.audio-music')
+  const audioMusicOut = $<HTMLOutputElement>('output.audio-music-out')
   const blurIn = root.querySelector<HTMLInputElement>('input.blur'), blurOut = root.querySelector<HTMLOutputElement>('output.blur')
   const sharpIn = root.querySelector<HTMLInputElement>('input.sharp'), sharpOut = root.querySelector<HTMLOutputElement>('output.sharp')
   const res = page.graphics?.resolution, up = page.graphics?.upscaler
@@ -2288,11 +2357,39 @@ export function realmControls(page: RealmPage) {
   const accSfx = $<HTMLInputElement>('input.acc-sfx')
   syncSliderVisual(scaleIn)
 
+  const syncKitSound = (a: AudioPrefs = audioApi.get()) => {
+    if (!kit) return
+    kit.sound?.(uiAccess.clickSfx && !a.muted)
+    kit.soundVolume?.(a.muted ? 0 : a.master * a.sfx)
+  }
+  const syncAudioControls = (a: AudioPrefs) => {
+    audioMuteIn.checked = a.muted
+    const mPct = Math.round(a.master * 100)
+    const sPct = Math.round(a.sfx * 100)
+    const muPct = Math.round(a.music * 100)
+    if (audioMasterIn.value !== String(mPct)) audioMasterIn.value = String(mPct)
+    if (audioSfxIn.value !== String(sPct)) audioSfxIn.value = String(sPct)
+    if (audioMusicIn.value !== String(muPct)) audioMusicIn.value = String(muPct)
+    audioMasterOut.value = a.muted ? 'Muted' : `${mPct}%`
+    audioSfxOut.value = `${sPct}%`
+    audioMusicOut.value = `${muPct}%`
+    syncSliderVisual(audioMasterIn)
+    syncSliderVisual(audioSfxIn)
+    syncSliderVisual(audioMusicIn)
+    syncKitSound(a)
+  }
+  syncAudioControls(initAudio)
+  audioApi.subscribe?.(syncAudioControls)
+  audioMuteIn.addEventListener('change', () => syncAudioControls(audioApi.set({ muted: audioMuteIn.checked })))
+  audioMasterIn.addEventListener('input', () => syncAudioControls(audioApi.set({ master: Number(audioMasterIn.value) / 100 })))
+  audioSfxIn.addEventListener('input', () => syncAudioControls(audioApi.set({ sfx: Number(audioSfxIn.value) / 100 })))
+  audioMusicIn.addEventListener('input', () => syncAudioControls(audioApi.set({ music: Number(audioMusicIn.value) / 100 })))
+
   const updateAccess = (patch: Partial<UiAccessPrefs>) => {
     uiAccess = { ...uiAccess, ...patch }
     applyUiAccess(uiAccess, html)
     saveUiAccess(uiAccess)
-    if (patch.clickSfx !== undefined) kit?.sound?.(uiAccess.clickSfx)
+    if (patch.clickSfx !== undefined) syncKitSound()
   }
   scaleIn.addEventListener('input', () => {
     const pct = Number(scaleIn.value)
@@ -2871,6 +2968,7 @@ export function realmControls(page: RealmPage) {
       kit = k
       k.applySlimFinish?.(currentFinish, html)
       k.adopt(root)
+      syncKitSound()
     }).catch(() => {})
   }
   return {
@@ -2891,6 +2989,8 @@ export function realmControls(page: RealmPage) {
       experimentalTools = Boolean(enabled)
       accExperimentalTools.checked = experimentalTools
     },
+    /** Current Master / SFX / Music volume & Mute state (#1085). */
+    get audioPrefs() { return audioApi.get() },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,
     /** Folds the console behind its gear key, on a wide page too, or opens it. */

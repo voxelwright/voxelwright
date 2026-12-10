@@ -468,7 +468,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           }
         },
         onSiren: (info) => {
-          deps.getEars()?.policeSiren(deps.getPlayerSiren() ?? info)
+          deps.getEars()?.policeSiren(info, 'police')
         },
         onRelease: deps.onPoliceRelease,
         routeTo: (xM, zM, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(xM, zM, name)),

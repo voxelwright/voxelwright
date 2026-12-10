@@ -4,7 +4,7 @@ Repeatable metadata catalog and audio extraction pipeline for locally downloaded
 
 ## Source packs & license boundary
 
-| Pack | Archives (`/home/pasha_knz/Downloads/`) | Raw WAVs | License |
+| Pack | Archives (`~/Downloads/`) | Raw WAVs | License |
 | --- | --- | --- | --- |
 | Nox Sound Essentials Series | `Essentials_Series_NOX_SOUND.zip` | 1,644 | CC0 |
 | Sonniss #GameAudioGDC Bundle 2026 (Part 9) | `Sonniss.com-GDC2026-GameAudioBundle1of5..5of5.zip` | 347 | Sonniss GDC 2026 EULA |
@@ -17,7 +17,7 @@ Repeatable metadata catalog and audio extraction pipeline for locally downloaded
 Run from the repository root:
 
 ```sh
-# Rebuild committed metadata catalog from /home/pasha_knz/Downloads/
+# Rebuild committed metadata catalog from ~/Downloads/
 node engine/sound/packs/inventory.mjs
 
 # Preview extraction plan without reading or encoding audio

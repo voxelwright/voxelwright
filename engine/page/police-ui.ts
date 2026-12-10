@@ -732,7 +732,7 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
     order: 25,
     iconSvg:
       '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M16 4l9 4v7.5c0 5.6-3.8 10.2-9 12.5-5.2-2.3-9-6.9-9-12.5V8l9-4z" fill="#4d8dff"/><path d="M16 9.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L16 17.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z" fill="#eef5ff"/></svg>',
-    mount(container) {
+    mount(container, ctx) {
       container.innerHTML = `
         <div class="fixer-app">
           <header><i aria-hidden="true">★</i><h2>SFPD Fixer</h2></header>
@@ -803,16 +803,21 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
 
       clearBtn.onclick = () => {
         const res = hooks.callFixer()
+        ctx?.sfx(res.ok ? 'scan' : 'spill')
         outEl.textContent = res.reason
         refresh()
       }
       garageBtn.onclick = async () => {
+        ctx?.sfx('tap')
         outEl.textContent = 'Finding nearest respray garage...'
         const res = await hooks.routeNearestGarage()
+        ctx?.sfx(res.ok ? 'order' : 'spill')
         outEl.textContent = res.ok ? `GPS routed to ${res.name ?? 'nearest garage'}.` : 'Map not ready yet.'
       }
       surrenderBtn.onclick = () => {
-        if (hooks.surrender()) outEl.textContent = 'Surrendering to SFPD...'
+        const ok = hooks.surrender()
+        ctx?.sfx(ok ? 'door' : 'spill')
+        if (ok) outEl.textContent = 'Surrendering to SFPD...'
         refresh()
       }
 

@@ -158,7 +158,7 @@ For anyone who is not an admin, the door puts `as` on each ask, and the world se
 | One thing's side | 256 cells, 96 for a living thing |
 | One thing's record | 24 KB of JSON |
 
-Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Blasts, fire and balls share the maker's change quota and must originate within reach. A blast must clear other makers' recorded cells. Fire, sparks and projectiles can travel, so these asks are refused while another maker has a thing standing. A driver can claim one live vehicle at a time.
+Before a page asks its model for anything, it asks the door whether it may make (`{n, may: 'make'}`). Strangers place cells as recorded things. Blasts, fire, balls, and picking up, putting down and throwing a thing share the maker's change quota, because the world keeps each for good. Blasts, fire and balls must originate within reach. A blast must clear other makers' recorded cells. Fire, sparks and projectiles can travel, so these asks are refused while another maker has a thing standing. A driver can claim one live vehicle at a time.
 
 Fine uploads share the identity's byte allowance across reconnects. Unplaced parts occupy up to 64 MiB or 256 parts across the server. Once a world records controls referencing a part it is kept with the world. Other staged parts expire after ten minutes and are cleared on restart. The world's file stops at 256 MB: past that, the world takes no more asks.
 

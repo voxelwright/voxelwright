@@ -78,6 +78,7 @@ import type { ShaderProbeBreakdown } from '../shader-probe.ts'
 import type { Signs } from '../signs.ts'
 import type { ProviderId, RadioState } from '../sound/radio.ts'
 import type { Sound } from '../sound/sound.ts'
+import type { AudioPrefs, AudioPrefsPatch } from '../sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { Street } from '../street.ts'
@@ -151,6 +152,11 @@ export interface LocalRealmUiDeps {
   readonly engineSounds: readonly EngineSound[]
   readonly getEngineSound: () => EngineSound
   readonly setEngineSound: (mode: EngineSound) => void
+  readonly audio: {
+    get(): AudioPrefs
+    set(patch: AudioPrefsPatch): AudioPrefs
+    subscribe(fn: (prefs: AudioPrefs) => void): () => void
+  }
   readonly soundEnabled: boolean
   readonly getSoundVoice: () => Sound | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
@@ -1017,6 +1023,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         graphics,
         windowEffect: windowEffectSetting,
         engineSound: engineSoundSetting,
+        audio: deps.audio,
         report: () => void ensureTelemetry().then(() => getFeedback()?.open()),
         driveControls: () => alive.touch.open(),
         install: pwa.install,

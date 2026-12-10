@@ -31,6 +31,15 @@ await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 40
 const asked = new Map(), done = []
 cdp.on('Network.responseReceived', (e) => asked.set(e.requestId, { url: e.response.url, status: e.response.status, encoding: e.response.headers['content-encoding'] ?? e.response.headers['Content-Encoding'] ?? '' }))
 cdp.on('Network.loadingFinished', (e) => { const a = asked.get(e.requestId); if (a) done.push({ ...a, wire: e.encodedDataLength, at: Date.now() }) })
+/** When each request that runs the Worker (deploy/cloudflare.config.ts runWorkerFirst; the rest are free static
+ * assets) was made. Counted on the context: the page's own session does not see what its workers ask for. */
+const ranWorker = [], hosts = new Set([new URL(url).host])
+// The default address redirects (voxelwright.world to voxels.world): count on the host the page lands on as well.
+page.on('framenavigated', (f) => { if (f === page.mainFrame() && /^https?:/.test(f.url())) hosts.add(new URL(f.url()).host) })
+context.on('request', (r) => {
+  const to = new URL(r.url())
+  if (!r.serviceWorker() && hosts.has(to.host) && /^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
+})
 const sent = (to) => {
   const kinds = {}
   let n = 0, wire = 0
@@ -40,7 +49,7 @@ const sent = (to) => {
     const path = new URL(d.url).pathname, kind = path.includes('/tiles/') ? 'tiles' : path.includes('/far/') ? 'far' : path.includes('/releases/') ? 'release' : /\.(js|wasm|css|woff2)$/.test(path) ? 'code' : 'other'
     kinds[kind] = (kinds[kind] ?? 0) + d.wire
   }
-  return { requests: n, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
+  return { requests: n, workerRequests: ranWorker.filter((at) => at <= to).length, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
 }
 
 const results = { url, at: new Date().toISOString() }
@@ -55,6 +64,11 @@ try {
   const brotli = done.filter((d) => new URL(d.url).pathname.includes('/releases/')), squeezed = brotli.filter((d) => d.encoding === 'br').length
   console.log(`  place shown at ${results.load.placeShownMs} ms: ${JSON.stringify(results.load.untilPlaceShown)}`)
   console.log(`  first frame: ${JSON.stringify(results.load.untilFirstFrame)}; whole: ${JSON.stringify(results.load.untilWhole)}`)
+  // Not a gate: what one visit costs of the Workers Free plan's day (guide/deploy.md "What traffic costs", #1090).
+  console.log(`  ${results.load.untilWhole.workerRequests} Worker requests until whole (a visit keeps asking after this; the Free plan has 100,000 a day for all visitors)`)
+  // The tiles always come through the Worker, so a count of none means the counting missed them (as it did on the
+  // redirected default address, #1111).
+  check(results.load.untilWhole.workerRequests > 0, `${results.load.untilWhole.workerRequests} Worker requests counted until whole (the release's tiles run the Worker)`)
   // Measured on 2026-12-01 (#427): 8.63 MB live (code 2.08 MB: core.wasm 0.82 + main/chunks 1.26; other 2.14 MB:
   // kerbs.bin 0.54 + places.json 0.43 + bridges.bin 0.03 + loader/assets; release 1.44 MB; tiles 2.97 MB).
   check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the place is shown (bound 10 MB)`)

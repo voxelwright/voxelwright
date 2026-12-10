@@ -425,6 +425,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         onWaymoNear: (info) => {
           deps.getEars()?.waymoNear(info)
         },
+        onEmergencySiren: (info) => {
+          deps.getEars()?.policeSiren(info, 'street')
+        },
       })
       streetLife = life
       life.enabled = !((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive())

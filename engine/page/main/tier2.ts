@@ -674,6 +674,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       unstuck: () => recovery?.unstuck() ?? false,
     } : undefined,
     engineSounds: pipelines.ENGINE_SOUNDS, getEngineSound: () => pipelines.engineSound, setEngineSound: (m) => pipelines.setEngineSound(m),
+    audio: pipelines.audio,
     soundEnabled: pipelines.soundEnabled, getSoundVoice: () => pipelines.soundVoice, getEars: () => pipelines.ears,
     openRadioPicker: (tab) => pipelines.openRadioPicker(tab), podiumHost: !!podiumHost, agreed, grid, nearMain,
     first, firstEye: camera.firstEye, firstStill: camera.firstStill, arrivalAsked,
