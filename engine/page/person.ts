@@ -406,7 +406,9 @@ export function person(o: {
     push(speed) {
       if (id) {
         const mag = Math.hypot(speed[0], speed[1], speed[2])
-        if (mag > 8) {
+        // Only strong blows/knockbacks (`>= 24` cells/s) trigger the full hit-reel pose; gentle contact
+        // bumps settle cleanly without throwing arms or chaining staggers (#1132).
+        if (mag >= 24) {
           struckAt = playClock.now() / 1000
           struckWay[0] = speed[0] / mag
           struckWay[1] = speed[1] / mag
@@ -554,14 +556,19 @@ export function person(o: {
             if (sepLen > 0.5) {
               const pen = sepLen - 0.5
               const velOut = estFootVx * nx + estFootVz * nz
-              const wantOut = Math.min(95, 16 + pen * 22)
+              // Heavily damped contact separation (`<= 12` cells/s total, `dv <= 8` cells/s): keeps leg friction
+              // active in `living.rs` (`|speed| < 15`) so bumping counters, shelves, cars, or NPCs settles
+              // cleanly without bouncing into chain reactions (#1132).
+              const wantOut = Math.min(12, 2.5 + pen * 4.0)
               const nowMs = performance.now()
-              if (velOut < wantOut - 3 && nowMs - lastFootPushKickAt >= 50) {
-                const dv = wantOut - Math.max(0, velOut)
-                o.send({ kick: { id, speed: [nx * dv, 0, nz * dv] } })
-                o.wake()
-                awake = true
-                lastFootPushKickAt = nowMs
+              if (velOut < wantOut - 1.0 && nowMs - lastFootPushKickAt >= 90) {
+                const dv = Math.min(8, wantOut - Math.max(0, velOut))
+                if (dv > 1.0) {
+                  o.send({ kick: { id, speed: [nx * dv, 0, nz * dv] } })
+                  o.wake()
+                  awake = true
+                  lastFootPushKickAt = nowMs
+                }
               }
               pushedOut = true
             }

@@ -178,6 +178,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let phoneOs: PhoneOS | null = null
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
+  let walkInPushWrapped = false
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
@@ -283,9 +284,23 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       shellRetained: laidStill,
       onPlacement: deps.onStorefrontPlacement,
       blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
-      pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
       onSfx: (k) => { void import('../delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
     }) : null
+    // Once: a failed init is retried from the top, and each retry would otherwise wrap the last wrapper.
+    if (walkInSys && !walkInPushWrapped) {
+      walkInPushWrapped = true
+      const prevPushOut = me.footPushOut
+      const walkInPush: [number, number, number] = [0, 0, 0]
+      me.footPushOut = (x, y, z, radius, out) => {
+        const base = prevPushOut?.(x, y, z, radius, out) ?? null
+        const indoor = walkInSys!.pushOutFoot(x + (base?.[0] ?? 0), y, z + (base?.[2] ?? 0), radius, walkInPush)
+        if (!indoor) return base
+        out[0] = (base?.[0] ?? 0) + indoor[0]
+        out[1] = 0
+        out[2] = (base?.[2] ?? 0) + indoor[2]
+        return out
+      }
+    }
     const del = features.registerAndStart(deliveryFeature, {
       townFront: BAY_ON ? undefined : (x, z, shop) => {
         const ptr = core.town_shop_front(Math.round(x * M), Math.round(z * M), shop)
