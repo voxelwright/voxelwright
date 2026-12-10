@@ -1225,6 +1225,22 @@ pub extern "C" fn paving_at(x: i32, z: i32) -> i32 {
     sort + if paved { 8 } else { 0 }
 }
 
+/// What stands on one column of the Bay for the street-mound check (bay.rs `street_probe`, #1115): eight numbers
+/// (raw class, drawn class, ground cell, what stands, its top, trunk here, surveyed trunk near, ground kind), or null
+/// off the Bay.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_street_probe(x: i32, z: i32) -> *const i32 {
+    if !bay::on() {
+        return std::ptr::null();
+    }
+    let v = bay::street_probe(x, z);
+    STREET_PROBE.with_borrow_mut(|o| { *o = v; o.as_ptr() })
+}
+
+thread_local! {
+    static STREET_PROBE: std::cell::RefCell<[i32; 8]> = const { std::cell::RefCell::new([0; 8]) };
+}
+
 /// What the ground's top is made of at a column by the land's own rule, before anything was done to it: its kind.
 /// A question of the rule alone, so it costs what `ground_at` does and makes no sector (`world_kind` makes one).
 #[unsafe(no_mangle)]
@@ -6372,7 +6388,7 @@ mod tests {
         // Blast
         words.extend([0, 210, 16, 335, 6, 0]);
         // Boxes (> 512 boxes including partial clearing boxes + filling boxes in the same coarse cell to verify lod > 0 parity)
-        let mut box_items: Vec<[i32; 7]> = Vec::new();
+        let mut box_items: Vec<[i32; 8]> = Vec::new();
         // Two 30%-ish clearing boxes in the same lod=2/3 coarse cell [200..208, 8..16, 328..336], separated by > 512 dummy boxes!
         box_items.push([200, 203, 8, 16, 328, 336, 0]);
         for bi in 0..550i32 {

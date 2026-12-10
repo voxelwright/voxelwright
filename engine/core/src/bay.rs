@@ -9566,6 +9566,39 @@ pub fn surface4(x: i32, z: i32) -> i32 {
     })
 }
 
+/// What a street check (sf/check-street-mounds.mjs, #1115) needs of one column: the bake's class there before kerbs,
+/// the drawn class (after the surveyed kerbs), the ground's top cell, what stands on it (0 open, 1 in a building, 2 by one, 3 a crown, 4 a palm,
+/// 5 a mass with no outline) and how high that reaches (its roof or crown top; the ground where open), and whether a
+/// trunk stands in this column (6th), whether a surveyed tree's trunk is within a crown's reach (7th), and the kind
+/// the ground's top is drawn in (8th: its material, asphalt or concrete on a street).
+pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
+    PACKS.with_borrow(|packs| {
+        let Some(p) = pick(packs, x, z, 1) else { return [-1, -1, BED, 0, BED, 0, 0, 0] };
+        let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
+        let c = column(packs, x, z, 1);
+        let sdf = if matches!(raw & 7, 0 | 1) { KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z)) } else { None };
+        let drawn = p.surface_with_kerbs(x, z, sdf).0 as i32;
+        let (tag, high, trunk) = match &c.what {
+            What::Open => (0, c.g, 0),
+            What::In(_, _, roof, ..) => (1, *roof, 0),
+            What::By(_, _, roof, _) => (2, *roof, 0),
+            What::Crown { top, trunk, .. } => (3, *top, trunk.is_some() as i32),
+            What::Palm(_) => (4, c.g, 1),
+            What::Mass(roof, ..) => (5, *roof, 0),
+        };
+        let stem = if p.stems.is_empty() {
+            0
+        } else {
+            let patch = (((z - p.gz0) >> PATCH).clamp(0, p.pw - 1) * p.pw + ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1)) as usize;
+            p.stems.get(patch).iter().any(|&i| {
+                let t = p.trunks[i as usize];
+                (x - t[0]).pow(2) + (z - t[1]).pow(2) <= REACH * REACH
+            }) as i32
+        };
+        [raw, drawn, c.g, tag, high, trunk, stem, c.ground as i32]
+    })
+}
+
 /// Which building a column is in, as a number the same in every pack that holds it (its footprint's corners), or
 /// `None` outside every building: so that a Cleave cuts through the one building it was drawn across and stops at
 /// the party wall of the next (bodies.rs `cleave_targets`).
