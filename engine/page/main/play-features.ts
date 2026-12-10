@@ -498,6 +498,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         onSiren: (info) => {
           deps.getEars()?.policeSiren(info, 'police')
         },
+        isOfficerIncapacitated: (seed) => {
+          if (limp.has(seed)) return true
+          const fp = folkSeen.get(seed)
+          return Boolean(fp?.ragdollPose || fp?.gettingUp || (fp?.down ?? 0) > 0.1)
+        },
         onRelease: deps.onPoliceRelease,
         routeTo: (xM, zM, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(xM, zM, name)),
         notice: (text, ms) => over.notice(text, ms),

@@ -2,6 +2,7 @@
 // Reads style-c-anchors captures from disk; needs no browser.
 //
 //   node engine/test/style-c-surface.mjs --pier <pier-day.png> [--hill <hill-day-car.png>] [--fog <fog-dawn.png>]
+//   node engine/test/style-c-surface.mjs --far-hill <hill-day-car.png>
 //   node engine/test/style-c-surface.mjs --self-check
 //
 // Every bound is read directly from the matched Style C artbook plates (C-02, DR-03, W-01, C-03):
@@ -14,6 +15,14 @@
 //   - Foliage (W-01 medH=107 medS=0.63..0.75 medL=60..65; C-02 medH=105 medS=0.64 medL=88;
 //     C-03 medH=80..101 medS=0.48..0.56 medL=63..75): saturated natural leaf greens (medS >= 0.45,
 //     medH in [75, 118], hill medL <= 135, fog medL <= 120) — rejecting pale pastel mint, muddy olive, and neon green.
+//   - Far Bay water under the bridge spans, just below the far shore (plates resampled to 3384 px capture width:
+//     W-01 medS=0.48 step=8.6; DR-03 medS=0.16 step=8.1; C-02 medS=0.30 step=9.7): pales toward the horizon
+//     (medS <= 0.50) with low ripple contrast (mean neighbour luma step <= 12). PR #1254's p2c3-v15 frame
+//     (medS 0.57, step 19.4) fails both.
+//   - Distant hillside (Angel Island at ~6 km in hill-day-car; plates resampled to 3384 px capture width:
+//     W-01 distant hills step=6.4, p90=16.0; DR-03 distant hills step=4.2, p90=9.7): broad smooth sunlit and
+//     shaded areas, not per-voxel shadow flecks (mean neighbour luma step <= 10, p90 <= 24). baseline-main
+//     (18.2 / 49.1) and p2c3-v15 (18.7 / 38.9) fail.
 import { readFileSync } from 'node:fs'
 import { decodePng } from './sf-towers.mjs'
 import { encodePngRgba } from './style-c-anchors.mjs'
@@ -34,6 +43,10 @@ export const BOUNDS = Object.freeze({
   waterHueMax: 225,
   waterHueShareMin: 0.85,
   farBaySeamMax: 14,
+  farWaterSatMax: 0.50,
+  farWaterStepMax: 12,
+  farHillStepMax: 10,
+  farHillStepP90Max: 24,
   hillTreeSatMin: 0.45,
   hillTreeLumaMax: 135,
   treeHueMin: 75,
@@ -59,8 +72,44 @@ function rgb2hsv(r, g, b) {
 
 const pct = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : NaN
 
+// Mean and p90 of |dL/dx| + |dL/dy| between neighbouring pixels inside a box (fractions): high-frequency speckle energy.
+function neighbourSteps(img, x0, y0, x1, y1) {
+  const { w, h, data } = img
+  const ch = data.length / (w * h)
+  const L = (x, y) => { const o = (y * w + x) * ch; return luma(data[o], data[o + 1], data[o + 2]) }
+  const steps = []
+  const sats = []
+  let waterHueOk = 0
+  let nonSkyLand = 0
+  for (let y = Math.floor(h * y0); y < Math.floor(h * y1) - 1; y++) {
+    for (let x = Math.floor(w * x0); x < Math.floor(w * x1) - 1; x++) {
+      const l = L(x, y)
+      steps.push(Math.abs(l - L(x + 1, y)) + Math.abs(l - L(x, y + 1)))
+      const o = (y * w + x) * ch
+      const r = data[o], g = data[o + 1], b = data[o + 2]
+      const [hue, sat] = rgb2hsv(r, g, b)
+      sats.push(sat)
+      if (sat >= 0.15 && hue >= BOUNDS.waterHueMin && hue <= BOUNDS.waterHueMax) waterHueOk++
+      if (!((b > 195 && b > g + 5) || Math.min(r, g, b) > 190)) nonSkyLand++
+    }
+  }
+  const mean = steps.reduce((a, v) => a + v, 0) / Math.max(steps.length, 1)
+  steps.sort((a, b) => a - b)
+  sats.sort((a, b) => a - b)
+  const n = steps.length
+  return {
+    mean,
+    p90: pct(steps, 0.9),
+    sat: pct(sats, 0.5),
+    samples: n,
+    waterHueShare: n ? waterHueOk / n : 0,
+    landShare: n ? nonSkyLand / n : 0,
+  }
+}
+
 export function measurePier(pngBuf) {
-  const { w, h, data } = decodePng(pngBuf)
+  const img = decodePng(pngBuf)
+  const { w, h, data } = img
   const ch = data.length / (w * h)
 
   // Foreground pier shed roof deck parallelogram (inset cleanly inside the flat roof top of pier-day).
@@ -85,24 +134,26 @@ export function measurePier(pngBuf) {
   }
   roofLumas.sort((a, b) => a - b)
 
-  // Mid-Bay water under the Bay Bridge (x 2-44%, y 43.8-52%, strictly below far shore), plus row-median luma step check for horizon seams.
+  // Mid-Bay water under the Bay Bridge (x 2-44%, y 45.6-52%, strictly below the far-water horizon band), plus row-median luma step check across y 43.8-52% for horizon seams.
   const midSats = [], midLumas = []
   let midSatN = 0, midHueOk = 0
   const rowMedLuma = []
-  const my0 = Math.floor(h * 0.438), my1 = Math.floor(h * 0.52)
+  const sy0 = Math.floor(h * 0.438), my0 = Math.floor(h * 0.456), my1 = Math.floor(h * 0.52)
   const mx0 = Math.floor(w * 0.02), mx1 = Math.floor(w * 0.44)
-  for (let y = my0; y < my1; y++) {
+  for (let y = sy0; y < my1; y++) {
     const rowL = []
     for (let x = mx0; x < mx1; x++) {
       const o = (y * w + x) * ch, r = data[o], g = data[o + 1], b = data[o + 2]
       const [hue, sat] = rgb2hsv(r, g, b)
       const lum = luma(r, g, b)
-      midSats.push(sat)
-      midLumas.push(lum)
       rowL.push(lum)
-      if (sat >= 0.20) {
-        midSatN++
-        if (hue >= BOUNDS.waterHueMin && hue <= BOUNDS.waterHueMax) midHueOk++
+      if (y >= my0) {
+        midSats.push(sat)
+        midLumas.push(lum)
+        if (sat >= 0.20) {
+          midSatN++
+          if (hue >= BOUNDS.waterHueMin && hue <= BOUNDS.waterHueMax) midHueOk++
+        }
       }
     }
     rowL.sort((a, b) => a - b)
@@ -138,7 +189,14 @@ export function measurePier(pngBuf) {
   nearSats.sort((a, b) => a - b)
   nearLumas.sort((a, b) => a - b)
 
+  // Far Bay water under the left and centre bridge spans, strictly below the far shore and footings (x 5-46%, y 43.6-45.6%).
+  const far = neighbourSteps(img, 0.05, 0.436, 0.46, 0.456)
+
   return {
+    farWaterSat: far.sat,
+    farWaterStep: far.mean,
+    farWaterSamples: far.samples,
+    farWaterHueShare: far.waterHueShare,
     roofSamples: roofN,
     roofClipShare: roofN ? roofClip / roofN : NaN,
     roofIridescentShare: roofN ? roofIrid / roofN : NaN,
@@ -166,6 +224,10 @@ export function judgePier(m) {
   if (!(m.midWaterLuma <= BOUNDS.midWaterLumaMax)) fails.push(`mid-Bay water bleached white: median luma ${m.midWaterLuma.toFixed(0)} (max ${BOUNDS.midWaterLumaMax})`)
   if (!(m.midWaterContrast >= BOUNDS.midWaterContrastMin)) fails.push(`mid-Bay water flat sheet: p95-p10 luma ${m.midWaterContrast.toFixed(0)} (min ${BOUNDS.midWaterContrastMin})`)
   if (!(m.midWaterHueShare >= BOUNDS.waterHueShareMin)) fails.push(`mid-Bay water off-hue: ${(m.midWaterHueShare * 100).toFixed(1)}% in [${BOUNDS.waterHueMin}, ${BOUNDS.waterHueMax}] (min ${BOUNDS.waterHueShareMin * 100}%)`)
+  if (!(m.farWaterSamples >= 50)) fails.push(`far Bay water box too small (${m.farWaterSamples} px)`)
+  if (!(m.farWaterHueShare >= BOUNDS.waterHueShareMin)) fails.push(`far Bay water missing coastal blue-cyan pixels: ${(m.farWaterHueShare * 100).toFixed(1)}% in [${BOUNDS.waterHueMin}, ${BOUNDS.waterHueMax}] (min ${BOUNDS.waterHueShareMin * 100}%)`)
+  if (!(m.farWaterSat <= BOUNDS.farWaterSatMax)) fails.push(`far Bay water under the bridge over-saturated: median sat ${m.farWaterSat.toFixed(2)} (max ${BOUNDS.farWaterSatMax})`)
+  if (!(m.farWaterStep <= BOUNDS.farWaterStepMax)) fails.push(`far Bay water under the bridge over-contrasted ripples: mean neighbour luma step ${m.farWaterStep.toFixed(1)} (max ${BOUNDS.farWaterStepMax})`)
   if (!(m.farBaySeam <= BOUNDS.farBaySeamMax)) fails.push(`far-Bay abrupt horizontal seam: ${m.farBaySeam.toFixed(1)} luma jump (max ${BOUNDS.farBaySeamMax})`)
   if (!(m.nearWaterSat >= BOUNDS.nearWaterSatMin && m.nearWaterSat <= BOUNDS.nearWaterSatMax)) fails.push(`near-Bay water saturation ${m.nearWaterSat.toFixed(2)} outside [${BOUNDS.nearWaterSatMin}, ${BOUNDS.nearWaterSatMax}]`)
   if (!(m.nearWaterHueShare >= BOUNDS.waterHueShareMin)) fails.push(`near-Bay water off-hue: ${(m.nearWaterHueShare * 100).toFixed(1)}% in [${BOUNDS.waterHueMin}, ${BOUNDS.waterHueMax}] (min ${BOUNDS.waterHueShareMin * 100}%)`)
@@ -205,6 +267,21 @@ export function judgeHillTree(m) {
   return fails
 }
 
+// Angel Island hillside body above the car roof in hill-day-car (x 48.6-52.4%, y 35.8-37.4%, strictly inside the island with 0% sky).
+export function measureFarHill(pngBuf) {
+  const s = neighbourSteps(decodePng(pngBuf), 0.486, 0.358, 0.524, 0.374)
+  return { step: s.mean, stepP90: s.p90, samples: s.samples, landShare: s.landShare }
+}
+
+export function judgeFarHill(m) {
+  const fails = []
+  if (!(m.samples >= 500)) fails.push(`distant hillside box too small (${m.samples} px)`)
+  if (!(m.landShare >= 0.70)) fails.push(`distant hillside box missing hillside terrain (${(m.landShare * 100).toFixed(1)}% non-sky, min 70%)`)
+  if (!(m.step <= BOUNDS.farHillStepMax)) fails.push(`distant hillside speckled: mean neighbour luma step ${m.step.toFixed(1)} (max ${BOUNDS.farHillStepMax})`)
+  if (!(m.stepP90 <= BOUNDS.farHillStepP90Max)) fails.push(`distant hillside flecks: p90 neighbour luma step ${m.stepP90.toFixed(1)} (max ${BOUNDS.farHillStepP90Max})`)
+  return fails
+}
+
 export function measureFogTrees(pngBuf) {
   return measureGreenBoxes(pngBuf, [[0.29, 0.73, 0.37, 0.87], [0.44, 0.68, 0.55, 0.85]], 4)
 }
@@ -219,8 +296,8 @@ export function judgeFogTrees(m) {
 }
 
 function runSelfCheck() {
-  const w = 200, h = 100
-  const fill = (fn) => {
+  const W = 200, H = 100
+  const fill = (fn, w = W, h = H) => {
     const rgba = new Uint8Array(w * h * 4)
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const [r, g, b] = fn(x / w, y / h, x, y)
@@ -230,7 +307,8 @@ function runSelfCheck() {
     return encodePngRgba(w, h, rgba)
   }
   const goodPier = fill((fx, fy, x, y) => {
-    if (fy >= 0.43 && fy < 0.52 && fx >= 0.02 && fx < 0.44) {
+    if (fy >= 0.43 && fy < 0.456 && fx < 0.48) return [96, 150, 184] // calm far water paling under the bridge
+    if (fy >= 0.456 && fy < 0.52 && fx >= 0.02 && fx < 0.44) {
       return (x + y) % 4 === 0 ? [138, 192, 224] : [88, 145, 182]
     }
     if (fy >= 0.56 && fy < 0.86 && fx >= 0.56 && fx < 0.92) {
@@ -279,12 +357,52 @@ function runSelfCheck() {
     throw new Error(`seam pier must fail far-Bay seam check, got: ${smFails.join('; ')}`)
   }
 
+  const speckleFar = fill((fx, fy, x, y) => {
+    if (fy >= 0.43 && fy < 0.47 && fx < 0.48) return (x + y) % 2 ? [40, 120, 235] : [120, 190, 240] // saturated far chop
+    if (fy >= 0.43 && fy < 0.52 && fx >= 0.02 && fx < 0.44) return (x + y) % 4 === 0 ? [138, 192, 224] : [88, 145, 182]
+    if (fy >= 0.56 && fy < 0.86 && fx >= 0.56 && fx < 0.92) {
+      if ((x * 7 + y * 13) % 40 === 0) return [230, 238, 242]
+      return (x + y) % 3 === 0 ? [112, 176, 196] : [82, 142, 172]
+    }
+    return [122, 125, 124]
+  })
+  const sfFails = judgePier(measurePier(speckleFar))
+  if (!sfFails.some((s) => s.includes('over-saturated')) || !sfFails.some((s) => s.includes('over-contrasted'))) {
+    throw new Error(`speckled far water must fail both far-water checks, got: ${sfFails.join('; ')}`)
+  }
+  const calmFar = judgePier(measurePier(goodPier)).filter((s) => s.includes('far Bay water under'))
+  if (calmFar.length) throw new Error(`calm far water failed: ${calmFar.join('; ')}`)
+  const greyFar = fill((fx, fy, x, y) => {
+    if (fy >= 0.43 && fy < 0.456 && fx < 0.48) return [150, 150, 150] // flat grey must fail far-water hue check
+    if (fy >= 0.456 && fy < 0.52 && fx >= 0.02 && fx < 0.44) return (x + y) % 4 === 0 ? [138, 192, 224] : [88, 145, 182]
+    if (fy >= 0.56 && fy < 0.86 && fx >= 0.56 && fx < 0.92) {
+      if ((x * 7 + y * 13) % 40 === 0) return [230, 238, 242]
+      return (x + y) % 3 === 0 ? [112, 176, 196] : [82, 142, 172]
+    }
+    return [122, 125, 124]
+  })
+  if (!judgePier(measurePier(greyFar)).some((s) => s.includes('missing coastal blue-cyan'))) {
+    throw new Error('flat grey far water must fail far-water hue check')
+  }
+  const fleckHill = fill((fx, fy, x, y) => ((x * 3 + y * 5) % 4 < 2 ? [70, 110, 170] : [150, 170, 110]), 3384, 1289)
+  if (judgeFarHill(measureFarHill(fleckHill)).length < 2) throw new Error('flecked synthetic distant hillside should fail')
+  const smoothHill = fill((fx) => [Math.round(90 + fx * 30), 120, 70], 3384, 1289)
+  if (judgeFarHill(measureFarHill(smoothHill)).length) throw new Error('smooth synthetic distant hillside failed')
+  const skyHill = fill(() => [140, 200, 250], 3384, 1289)
+  if (!judgeFarHill(measureFarHill(skyHill)).some((s) => s.includes('missing hillside terrain'))) {
+    throw new Error('flat sky must fail far-hill terrain guard')
+  }
+  const tinyHill = fill(() => [100, 120, 70], 200, 100)
+  if (!judgeFarHill(measureFarHill(tinyHill)).some((s) => s.includes('box too small'))) {
+    throw new Error('undersized frame must fail far-hill min-samples guard')
+  }
+
   const goodHill = fill(() => [48, 108, 30])
   if (judgeHillTree(measureHillTree(goodHill)).length) throw new Error('good synthetic hill tree failed')
   const badHill = fill(() => [145, 192, 152]) // pale pastel mint
   if (judgeHillTree(measureHillTree(badHill)).length < 2) throw new Error('bad synthetic hill tree should fail')
 
-  console.log('style-c-surface --self-check: ok (pier roof, Bay water, and foliage bounds verified)')
+  console.log('style-c-surface --self-check: ok (pier roof, Bay water, far water, distant hillside, and foliage bounds verified)')
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -292,8 +410,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const piers = process.argv.flatMap((a, i) => (a === '--pier' ? [process.argv[i + 1]] : []))
   const hills = process.argv.flatMap((a, i) => (a === '--hill' ? [process.argv[i + 1]] : []))
   const fogs = process.argv.flatMap((a, i) => (a === '--fog' ? [process.argv[i + 1]] : []))
-  if (!piers.length && !hills.length && !fogs.length) {
-    console.error('usage: node engine/test/style-c-surface.mjs [--pier <pier-day.png>] [--hill <hill-day-car.png>] [--fog <fog-dawn.png>] [--self-check]')
+  const farHills = process.argv.flatMap((a, i) => (a === '--far-hill' ? [process.argv[i + 1]] : []))
+  if (!piers.length && !hills.length && !fogs.length && !farHills.length) {
+    console.error('usage: node engine/test/style-c-surface.mjs [--pier <pier-day.png>] [--hill <hill-day-car.png>] [--far-hill <hill-day-car.png>] [--fog <fog-dawn.png>] [--self-check]')
     process.exit(2)
   }
   let bad = 0
@@ -301,13 +420,19 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const m = measurePier(readFileSync(f))
     const fails = judgePier(m)
     bad += fails.length ? 1 : 0
-    console.log(`pier ${f}: roofClip=${(m.roofClipShare * 100).toFixed(1)}% roofIrid=${(m.roofIridescentShare * 100).toFixed(1)}% roofL=${m.roofMedianLuma.toFixed(0)} midWaterS=${m.midWaterSat.toFixed(2)} midWaterL=${m.midWaterLuma.toFixed(0)} midWaterC=${m.midWaterContrast.toFixed(0)} midHue=${(m.midWaterHueShare * 100).toFixed(0)}% seam=${m.farBaySeam.toFixed(1)} nearWaterS=${m.nearWaterSat.toFixed(2)} nearHue=${(m.nearWaterHueShare * 100).toFixed(0)}% nearP99=${m.nearWaterSparkleP99.toFixed(0)} nearBlob=${(m.nearWaterBlobShare * 100).toFixed(2)}% ${fails.length ? 'FAIL: ' + fails.join('; ') : 'ok'}`)
+    console.log(`pier ${f}: roofClip=${(m.roofClipShare * 100).toFixed(1)}% roofIrid=${(m.roofIridescentShare * 100).toFixed(1)}% roofL=${m.roofMedianLuma.toFixed(0)} midWaterS=${m.midWaterSat.toFixed(2)} midWaterL=${m.midWaterLuma.toFixed(0)} midWaterC=${m.midWaterContrast.toFixed(0)} midHue=${(m.midWaterHueShare * 100).toFixed(0)}% seam=${m.farBaySeam.toFixed(1)} farS=${m.farWaterSat.toFixed(2)} farStep=${m.farWaterStep.toFixed(1)} nearWaterS=${m.nearWaterSat.toFixed(2)} nearHue=${(m.nearWaterHueShare * 100).toFixed(0)}% nearP99=${m.nearWaterSparkleP99.toFixed(0)} nearBlob=${(m.nearWaterBlobShare * 100).toFixed(2)}% ${fails.length ? 'FAIL: ' + fails.join('; ') : 'ok'}`)
   }
   for (const f of hills) {
     const m = measureHillTree(readFileSync(f))
     const fails = judgeHillTree(m)
     bad += fails.length ? 1 : 0
     console.log(`hill ${f}: treeH=${m.hue.toFixed(0)} treeS=${m.sat.toFixed(2)} treeL=${m.luma.toFixed(0)} (${m.samples} px) ${fails.length ? 'FAIL: ' + fails.join('; ') : 'ok'}`)
+  }
+  for (const f of farHills) {
+    const m = measureFarHill(readFileSync(f))
+    const fails = judgeFarHill(m)
+    bad += fails.length ? 1 : 0
+    console.log(`far-hill ${f}: step=${m.step.toFixed(1)} p90=${m.stepP90.toFixed(1)} (${m.samples} px) ${fails.length ? 'FAIL: ' + fails.join('; ') : 'ok'}`)
   }
   for (const f of fogs) {
     const m = measureFogTrees(readFileSync(f))

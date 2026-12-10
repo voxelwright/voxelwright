@@ -2746,7 +2746,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
     if (isGlass && across >= 2.0) {
       res = ReflClass(true, false, true, false, false, 0.045);
-    } else if (isWater && v1.x < select(6000.0, 10000.0, shadeExtra.skyReflect.y > 0.001)) {
+    } else if (isWater && v1.x < select(6000.0, 14500.0, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
       let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
@@ -2921,9 +2921,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
     if (isWater) {
       let styleWater = shadeExtra.skyReflect.y > 0.001;
-      let distEnd = select(5600.0, 9500.0, styleWater);
-      let hitEnd = select(7200.0, 8800.0, styleWater);
-      let waterFade = (1.0 - smoothstep(select(1800.0, 2400.0, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(2400.0, hitEnd, hitR.t));
+      let distEnd = select(5600.0, 13500.0, styleWater);
+      let hitEnd = select(7200.0, 12000.0, styleWater);
+      let waterFade = (1.0 - smoothstep(select(1800.0, 3500.0, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, 3500.0, styleWater), hitEnd, hitR.t));
       seen = mix(skySeen, reflCol, waterFade);
     } else {
       seen = reflCol;
