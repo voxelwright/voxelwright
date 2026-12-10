@@ -51,6 +51,10 @@ export interface SkyControls {
   readonly goldenHorizonWarm: number
   /** 0..1: how far a low sun with the full Style C hue (a dawn fog bank) pulls the horizon band to its channel mean, so the cobalt scattering leaves no mint band there. Default `0`. */
   readonly dawnHorizonWhiten: number
+  /** 0..1: Style C Bay water (saturated turquoise-to-cobalt depth gradient, multi-scale swells, unwhitened sky reflection, and crisp wave-crest sparkle, #1159). Default `0`. */
+  readonly bayWaterStyle: number
+  /** 0..1: Style C clean saturated lawn variation without dry yellow-straw mottling (#1159). Default `0`. */
+  readonly foliageClean: number
 }
 
 /** Baseline defaults matching pre-#1042 behaviour identically. */
@@ -67,6 +71,8 @@ export const DEFAULT_SKY_CONTROLS: SkyControls = Object.freeze({
   reflectedSkyWhiten: 0,
   goldenHorizonWarm: 0,
   dawnHorizonWhiten: 0,
+  bayWaterStyle: 0,
+  foliageClean: 0,
 })
 
 /** Style C day sky (#1051): deep cobalt zenith, lighter horizon band that stays off white. Values tuned against artbook W-01/C-02. */
@@ -83,6 +89,8 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   reflectedSkyWhiten: 0.4,
   goldenHorizonWarm: 0.9,
   dawnHorizonWhiten: 1,
+  bayWaterStyle: 1,
+  foliageClean: 1,
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
@@ -154,6 +162,8 @@ export function fadeSkyControls(controls: SkyControls, k: number, out: MutableSk
   out.reflectedSkyWhiten = mix(d.reflectedSkyWhiten, controls.reflectedSkyWhiten)
   out.goldenHorizonWarm = controls.goldenHorizonWarm
   out.dawnHorizonWhiten = controls.dawnHorizonWhiten
+  out.bayWaterStyle = controls.bayWaterStyle
+  out.foliageClean = controls.foliageClean
   return out
 }
 
@@ -212,6 +222,8 @@ export function setSkyControls(patch: Partial<SkyControls>): SkyControls {
     reflectedSkyWhiten: Math.min(1, finiteNonNeg(patch.reflectedSkyWhiten, activeSkyControls.reflectedSkyWhiten)),
     goldenHorizonWarm: Math.min(1, finiteNonNeg(patch.goldenHorizonWarm, activeSkyControls.goldenHorizonWarm)),
     dawnHorizonWhiten: Math.min(1, finiteNonNeg(patch.dawnHorizonWhiten, activeSkyControls.dawnHorizonWhiten)),
+    bayWaterStyle: Math.min(1, finiteNonNeg(patch.bayWaterStyle, activeSkyControls.bayWaterStyle)),
+    foliageClean: Math.min(1, finiteNonNeg(patch.foliageClean, activeSkyControls.foliageClean)),
     rayleighScale: Object.freeze([0, 1, 2].map((i) => finiteNonNeg(patch.rayleighScale?.[i], activeSkyControls.rayleighScale[i]))) as unknown as readonly [number, number, number],
   })
   return activeSkyControls

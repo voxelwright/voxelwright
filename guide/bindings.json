@@ -661,6 +661,7 @@
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)",
     "engine/core/src/bake.rs": "file",
+    "engine/core/src/bay.rs": "lines:^const STYLE_C_ROOFS:|^\\((grey|colour)\\(|^fn (style_c_roof|roof_tint|foliage_tint|grass_tint|style_c_cap)\\(|is_style_c\\(\\) && tint != OWN|return colour\\(7, if lower|let (hue|tone) = if raw_|^colour\\(hue, tone\\)$|if tint >= 16 \\{ foliage_tint",
     "engine/core/src/bodies/ballast.rs": "lines:^(pub )?const |fn (fit|weigh|weight_at)\\(|mass_scale = |turn_scale\\[a\\] = |b\\.grad = |heaviest > HEAVIEST|inertia\\[a\\]\\[c\\] \\*="
   },
   "guide/engine-looks.md": {
