@@ -250,10 +250,18 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         hero = hv.vehicleHero(m, file, paint === undefined && !respray?.hex ? undefined : {}, heroCells)
         if (hero && respray) {
           const [r, g, b] = respray.hex ? hexToPaint(respray.hex) : [0, 0, 0]
+          const finish = respray.finish
+          // Match hero-mesh ALPINE_WHITE when applying a finish-only override to an untinted factory car so
+          // HAS_PAINT_TINT stays enabled instead of falling back to OEM_MATERIALS[id].baseColor (#930).
+          const tint = respray.hex
+            ? [Math.min(r, 0.999), g, b, 1] as const
+            : finish !== null && finish !== undefined && hero.tint === undefined
+              ? [0.80, 0.81, 0.82, 1] as const
+              : hero.tint
           hero = {
             ...hero,
-            ...(respray.hex ? { tint: [Math.min(r, 0.999), g, b, 1] as const } : {}),
-            ...(respray.finish !== null && respray.finish !== undefined ? { paintMaterialId: respray.finish } : {}),
+            ...(tint !== undefined ? { tint } : {}),
+            ...(finish !== null && finish !== undefined ? { paintMaterialId: finish } : {}),
           }
         }
         if (hero && !hero.restBox) {

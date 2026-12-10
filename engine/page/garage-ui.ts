@@ -194,8 +194,16 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       .sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx))[0].el
   }
   // Keys while the respray is up: Tab/Arrows navigate controls, Enter sprays or activates focused action, Escape drives out.
+  // Yield whenever another overlay/dialog (radio picker, settings, HUD choice, ask bar) is active or holds focus (#930).
   const onKey = (e: KeyboardEvent) => {
     if (phaseNow !== 'paint' || card.hidden || e.repeat) return
+    if (doc.querySelector('dialog[open], [data-pad-menu]:not(#garage-card):not([hidden]), #realm-sky:not([hidden])')) return
+    const target = e.target instanceof HTMLElement ? e.target : null
+    const active = doc.activeElement instanceof HTMLElement ? doc.activeElement : null
+    if ((target && target !== doc.body && !card.contains(target)) || (active && active !== doc.body && !card.contains(active))) {
+      if ((active ?? target)?.closest('dialog, [role="dialog"], [data-pad-menu], form, input, textarea, select, button')) return
+      if (e.key !== 'Escape' && e.key !== 'Enter') return
+    }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); n.finish(); return }
     if (e.key === 'Tab') {
       const stops = tabStopsInCard()

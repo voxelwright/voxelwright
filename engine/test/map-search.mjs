@@ -15,7 +15,7 @@ import {
   matchCategoryQuery,
   normalizeQuery,
 } from '../page/map-search.ts'
-import { computeRoute } from '../page/gps.ts'
+import { computeRoute, snapTargetRoad } from '../page/gps.ts'
 import { parseMap } from '../page/nav-data.ts'
 
 // Build real SF places payload from committed open-data catalog
@@ -221,10 +221,13 @@ assert.equal(clustered.items[1].lead.poi.id, 'far')
   // Clicking right on the disconnected island from main road snaps to Main St in mainComp instead of failing with routed=false
   const r = computeRoute(parsed, 100, 100, 305, 110)
   assert.equal(r.routed, true, 'computeRoute skips disconnected island and routes via main connected component')
-  // Two points sharing the same smaller road component route directly on that component without detouring
+  // Two points sharing the same smaller road component route directly on that component without detouring,
+  // and hover target selection matches routing selection policy (#930).
   const rLocal = computeRoute(parsed, 305, 110, 445, 110)
   assert.equal(rLocal.routed, true, 'computeRoute routes within smaller component when both endpoints share it')
   assert.ok(rLocal.totalM < 160, `same-component route stays direct (got ${rLocal.totalM})`)
+  assert.equal(snapTargetRoad(parsed, 305, 110, 445, 110, 90)?.street, 'Market Street', 'hover/target preserves shared smaller component')
+  assert.equal(snapTargetRoad(parsed, 100, 100, 305, 110, 90)?.street, 'Main St', 'hover/target falls back to mainComp when origin is in mainComp')
 }
 
 console.log(

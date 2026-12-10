@@ -223,13 +223,13 @@ fn crush_severing_29m_palm_tree_and_phone_tier_far_leaves_no_floating_canopy() {
             }
         }
         for y in 2624..=2688 {
-            for z in cz - 14..=cz + 14 {
-                rows.push(Run { x0: cx - 14, x1: cx + 15, y, z, kind: kind(LEAVES, OWN) });
+            for z in cz - 20..=cz + 20 {
+                rows.push(Run { x0: cx - 20, x1: cx + 21, y, z, kind: kind(LEAVES, OWN) });
             }
         }
         bodies.ground.push(Edit::Runs(rows), false, None);
         bodies.crush([cx, 2410, cz], 500_000.0, true);
-        for _ in 0..120 {
+        for _ in 0..160 {
             bodies.out.clear();
             bodies.advance(1.0 / 60.0);
             if bodies.support_jobs.is_empty() && bodies.far.is_empty() {
@@ -239,8 +239,45 @@ fn crush_severing_29m_palm_tree_and_phone_tier_far_leaves_no_floating_canopy() {
         assert!(bodies.support_jobs.is_empty(), "{tier:?}: tree crush support job did not finish");
         assert!(!bodies.ground.solid(cx, 2560, cz), "{tier:?}: severed upper palm trunk remained floating");
         assert!(!bodies.ground.solid(cx, 2660, cz), "{tier:?}: severed palm canopy remained floating");
-        assert!(!bodies.ground.solid(cx + 12, 2650, cz + 12), "{tier:?}: overhanging palm leaves remained floating");
+        assert!(!bodies.ground.solid(cx + 19, 2650, cz + 19), "{tier:?}: wide overhanging palm leaves remained floating");
     }
+}
+
+#[test]
+fn intact_tree_next_to_blast_preserves_mixed_wood_leaves_crown_in_far() {
+    let mut bodies = Bodies::new();
+    let cx = 760;
+    let cz = 4055;
+    let mut rows: Vec<Run> = Vec::new();
+    for z in cz - 40..=cz + 40 {
+        rows.push(Run { x0: cx - 40, x1: cx + 41, y: 2400, z, kind: kind(CONCRETE, OWN) });
+    }
+    // Intact tree anchored on ground with trunk + wide crown spanning mixed WOOD/LEAVES coarse blocks
+    for y in 2401..=2450 {
+        rows.push(Run { x0: cx, x1: cx + 3, y, z: cz, kind: kind(WOOD, OWN) });
+        rows.push(Run { x0: cx, x1: cx + 3, y, z: cz + 1, kind: kind(WOOD, OWN) });
+    }
+    for y in 2442..=2468 {
+        for z in cz - 14..=cz + 14 {
+            rows.push(Run { x0: cx - 14, x1: cx + 15, y, z, kind: kind(LEAVES, OWN) });
+        }
+    }
+    // Separate brick pier nearby that receives a crush so ask_far scans the intact tree's coarse neighborhood
+    for y in 2401..=2445 {
+        for z in cz + 14..=cz + 22 {
+            rows.push(Run { x0: cx - 4, x1: cx + 5, y, z, kind: kind(BRICK, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(rows), false, None);
+    bodies.crush([cx, 2406, cz + 18], 500_000.0, true);
+    for _ in 0..160 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if bodies.support_jobs.is_empty() && bodies.far.is_empty() {
+            break;
+        }
+    }
+    assert!(bodies.ground.solid(cx - 10, 2456, cz), "intact neighboring tree crown must stay preserved when coarse far scans");
 }
 
 /// Run alone on the target machine: cargo test --release car_crash_step_time -- --ignored --nocapture.

@@ -125,6 +125,18 @@ function ensureScratch(n: number) {
 /** Road class speed multiplier: favors arterials and major streets slightly like real car GPS. */
 const CLASS_WEIGHT = [1.32, 1.05, 0.92, 0.84] as const
 
+/**
+ * Snaps destination `(dx, dz)` from origin `(sx, sz)` using the routing component policy:
+ * retains any road component already shared by both endpoints, and otherwise restricts to the main component (#930).
+ */
+export function snapTargetRoad(map: MapData, sx: number, sz: number, dx: number, dz: number, maxRadiusM = 600): RoadSnap | null {
+  const rawG = snapToRoad(map, dx, dz, maxRadiusM)
+  if (!rawG) return null
+  const rawS = snapToRoad(map, sx, sz, 700)
+  if (!rawS || !map.nodeComp || map.nodeComp[map.edgeA[rawS.edge]] === map.nodeComp[map.edgeA[rawG.edge]]) return rawG
+  return snapToRoad(map, dx, dz, maxRadiusM, true) ?? rawG
+}
+
 /** Computes an optimal A* GPS route from (sx, sz) to (dx, dz) in world metres. */
 export function computeRoute(map: MapData, sx: number, sz: number, dx: number, dz: number, destName?: string): GpsRoute {
   const t0 = performance.now()
@@ -146,7 +158,7 @@ export function computeRoute(map: MapData, sx: number, sz: number, dx: number, d
   if (!rawS || !rawG) return straight()
   const sameComp = !map.nodeComp || map.nodeComp[map.edgeA[rawS.edge]] === map.nodeComp[map.edgeA[rawG.edge]]
   const sSnap = sameComp ? rawS : (snapToRoad(map, sx, sz, 700, true) ?? rawS)
-  const gSnap = sameComp ? rawG : (snapToRoad(map, dx, dz, 700, true) ?? rawG)
+  const gSnap = sameComp ? rawG : (snapTargetRoad(map, sx, sz, dx, dz, 700) ?? rawG)
 
   // Same edge shortcut!
   if (sSnap.edge === gSnap.edge) {

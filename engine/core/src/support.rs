@@ -3384,6 +3384,7 @@ pub fn release_far_waves(
     let total_words = layer_words * ny;
     let mut loose_bits = vec![0u64; total_words];
     let mut any_loose = false;
+    let mut loose_leaves: Vec<usize> = Vec::new();
     for y in 0..ny {
         let wy = part.low[1] + y as i32;
         let by_i = ((wy - r.low[1]) / by) as usize;
@@ -3402,7 +3403,14 @@ pub fn release_far_waves(
                 }
                 let wx = part.low[0] + x as i32;
                 let bx_i = ((wx - r.low[0]) / by) as usize;
-                if loose[r.at(bx_i, by_i, bz_i)] {
+                let is_loose = loose[r.at(bx_i, by_i, bz_i)];
+                if material(k) == LEAVES {
+                    if is_loose && still([wx, wy, wz]) {
+                        loose_leaves.push(i);
+                    }
+                    continue;
+                }
+                if is_loose {
                     if still([wx, wy, wz]) {
                         loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
                         any_loose = true;
@@ -3410,6 +3418,88 @@ pub fn release_far_waves(
                         part.cells[i] = 0;
                     }
                 }
+            }
+        }
+    }
+    if !loose_leaves.is_empty() {
+        // Validate coarse-loose leaves at cell resolution so intact mixed WOOD/LEAVES crowns stay
+        // preserved while genuinely severed or unheld crowns fall with zero floating leaves (#930).
+        let max_span = spans(LEAVES) as usize;
+        let mut leaf_cost = vec![u8::MAX; part.cells.len()];
+        let mut waiting: Vec<Vec<usize>> = vec![Vec::new(); max_span + 1];
+        let is_held_nonleaf = |ci: usize, loose_bits: &[u64]| -> bool {
+            let ck = part.cells[ci];
+            if ck == 0 || material(ck) == LEAVES {
+                return false;
+            }
+            if is_ground(ck) {
+                return true;
+            }
+            let (cx, cy, cz) = part.place(ci);
+            (loose_bits[cy * layer_words + cz * words_x + (cx >> 6)] & (1u64 << (cx & 63))) == 0
+        };
+        let outer_held = |bx: i32, by_c: i32, bz: i32, wx: i32, wy: i32, wz: i32, still: &mut dyn FnMut([i32; 3]) -> bool| -> bool {
+            if bx < 0 || by_c < 0 || bz < 0 || bx as usize >= r.size[0] || by_c as usize >= r.size[1] || bz as usize >= r.size[2] {
+                return false;
+            }
+            let bi = r.at(bx as usize, by_c as usize, bz as usize);
+            !loose[bi] && blocks.count[bi] > 0 && still([wx, wy, wz])
+        };
+        for y in 0..ny {
+            let wy = part.low[1] + y as i32;
+            let by_i = ((wy - r.low[1]) / by) as usize;
+            let y_off = y * layer;
+            for z in 0..nz {
+                let wz = part.low[2] + z as i32;
+                let bz_i = ((wz - r.low[2]) / by) as usize;
+                let row_off = y_off + z * nx;
+                for x in 0..nx {
+                    let i = row_off + x;
+                    if material(part.cells[i]) != LEAVES {
+                        continue;
+                    }
+                    let wx = part.low[0] + x as i32;
+                    let bx_i = ((wx - r.low[0]) / by) as usize;
+                    let anchored = (!loose[r.at(bx_i, by_i, bz_i)] && still([wx, wy, wz]))
+                        || (y > 0 && is_held_nonleaf(i - layer, &loose_bits))
+                        || (x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, &mut still))
+                        || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, &mut still))
+                        || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, &mut still))
+                        || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, &mut still))
+                        || (y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, &mut still));
+                    if anchored {
+                        leaf_cost[i] = 0;
+                        waiting[0].push(i);
+                    }
+                }
+            }
+        }
+        for c in 0..=max_span {
+            while let Some(i) = waiting[c].pop() {
+                if leaf_cost[i] as usize != c {
+                    continue;
+                }
+                let (x, y, z) = part.place(i);
+                let mut visit = |j: usize, more: usize| {
+                    let to = c + more;
+                    if to <= max_span && to < leaf_cost[j] as usize && material(part.cells[j]) == LEAVES {
+                        leaf_cost[j] = to as u8;
+                        waiting[to].push(j);
+                    }
+                };
+                if y + 1 < ny { visit(i + layer, 0); }
+                if x > 0 { visit(i - 1, 1); }
+                if x + 1 < nx { visit(i + 1, 1); }
+                if z > 0 { visit(i - nx, 1); }
+                if z + 1 < nz { visit(i + nx, 1); }
+                if y > 0 { visit(i - layer, 2); }
+            }
+        }
+        for &i in &loose_leaves {
+            if leaf_cost[i] == u8::MAX {
+                let (x, y, z) = part.place(i);
+                loose_bits[y * layer_words + z * words_x + (x >> 6)] |= 1u64 << (x & 63);
+                any_loose = true;
             }
         }
     }

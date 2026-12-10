@@ -2847,10 +2847,16 @@ test('decodeKept applies exact custom pink tint + brushed/OEM paintMaterialId in
       `pink brushed keeps pink tint rather than falling back to white (got ${JSON.stringify(painted.hero.tint)})`)
 
     // Factory colour + Satin (finish 2, matte=true) with undefined paint keeps factory appearance + livery intact while overriding finish
+    // and preserves ALPINE_WHITE tint so OEM_MATERIALS[id].baseColor does not tint a factory-white car red (#930).
     const factorySatin = coatOf({ colour: '', finish: 2 })
     const keptWhite = await decodeKept('http://localhost/cars/suv.json', kept, undefined, factorySatin.matte, { hex: factorySatin.hex, finish: factorySatin.finish })
     assert.equal(keptWhite.hero.paintMaterialId, 2, 'finish-only sets paintMaterialId 2')
-    assert.equal(keptWhite.hero.tint, undefined, 'finish-only with Factory colour preserves default hero tint without reading voxel palette override')
+    assert.deepEqual(keptWhite.hero.tint, [0.80, 0.81, 0.82, 1], 'finish-only with Factory colour preserves ALPINE_WHITE tint')
+
+    const factoryGloss = coatOf({ colour: '', finish: 4 })
+    const keptGlossWhite = await decodeKept('http://localhost/cars/suv.json', kept, undefined, factoryGloss.matte, { hex: factoryGloss.hex, finish: factoryGloss.finish })
+    assert.equal(keptGlossWhite.hero.paintMaterialId, 4, 'finish-only Gloss sets paintMaterialId 4')
+    assert.deepEqual(keptGlossWhite.hero.tint, [0.80, 0.81, 0.82, 1], 'Gloss finish with Factory colour preserves ALPINE_WHITE tint')
 
     // Coated factory colour + Satin (finish 2, matte=true) preserves coat palette colour instead of stripping POLISHED_BIT
     const satined = await decodeKept('http://localhost/cars/suv.json', kept, 20 << 8, factorySatin.matte, { hex: factorySatin.hex, finish: factorySatin.finish })

@@ -113,6 +113,7 @@ impl Bodies {
         // above — real SF palms at 488 Folsom reach 29 m with canopies starting >22 m up, #930) so a severed trunk
         // uses a canopy-sized upward support box and does not leave its crown hovering in mid-air.
         let mut tree_top = at[1] + 128;
+        let mut crown_bot = i32::MAX;
         let has_wood_near = hit_mat == WOOD || (-2..=2).any(|dx| (-2..=2).any(|dz| {
             (0..=6).any(|dy| material(self.ground.kind(at[0] + dx, at[1] + dy, at[2] + dz)) == WOOD)
         }));
@@ -124,6 +125,7 @@ impl Bodies {
                     let m = material(self.ground.kind(at[0] + dx, y, at[2] + dz));
                     if m == LEAVES {
                         has_canopy = true;
+                        crown_bot = crown_bot.min(y);
                         tree_top = tree_top.max(y);
                     } else if m == WOOD && (dx == 0 && dz == 0) {
                         tree_top = tree_top.max(y);
@@ -149,6 +151,16 @@ impl Bodies {
             let below = if is_tree { 14 } else { 48.min(size[1] as i32 / 2) };
             let remaining = if fragments { budget.saturating_sub((self.next - before) as usize) } else { budget };
             self.release_box_below(at, radius, size, below, remaining);
+            if is_tree && self.tier == Tier::Phone && size[1] > 96 {
+                // On Phone, the volume-capped trunk box crops horizontal width when tall (e.g. 35x312x35); queue
+                // a wide 64x96x64 pass at canopy height once the narrow pass has dropped the trunk (#930).
+                let cbot = if crown_bot < i32::MAX { (crown_bot - 12).max(at[1] + 40) } else { at[1] + 64 };
+                let mut y = cbot;
+                while y <= tree_top {
+                    self.release_box_below([at[0], y, at[2]], 0, [64, 96, 64], 8, remaining);
+                    y += 80;
+                }
+            }
             if is_tree {
                 self.ask_far(at, radius.max(4));
             }
