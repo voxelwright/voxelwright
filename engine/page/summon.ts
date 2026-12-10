@@ -64,6 +64,7 @@ export interface CarSummon {
    * Makes the player's car again in a garage (#711, garages.ts): `car` in its paint, standing `at` (cells, `y` the
    * floor's top, facing `yaw`, 0 north), as the one car this keeps. `swap` is called once it is made and before the
    * old car (`old`, and the car this kept) goes: the player gets out of it there. Null if it could not be made.
+   * With `keep` it is a showroom car instead: the kept car stays, and a summon on its way is not cancelled.
    */
   remake(car: Remade, at: { x: number; y: number; z: number; yaw: number }, old?: Thing | null, swap?: () => void, keep?: boolean): Promise<Thing | null>
   /**
@@ -434,8 +435,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       active = thing
     },
     async remake(car, at, old, swap, keep = false) {
-      const request = ++generation
-      dismissNotice()
+      // With `keep` this is another car to look at, as in `showcase`: it is dropped if the player's car changes
+      // while it is made, but it does not cancel the one on its way to them.
+      const request = keep ? generation : ++generation
+      if (!keep) dismissNotice()
       const data = await dataOf(car).catch((e: unknown) => { console.warn(`the car could not be made again: ${String(e)}`); return null })
       if (!data || request !== generation) return null
       swap?.()

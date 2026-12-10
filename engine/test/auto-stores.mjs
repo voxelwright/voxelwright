@@ -388,6 +388,16 @@ await check('the car on show is parked along the store\'s front, broadside, clea
   assert.equal(own.alive, false, 'one car is kept')
   assert.equal(world.summon.car, next.thing)
 })
+await check('picking another paint on the car on show does not cancel the Valet car on its way', async () => {
+  const world = street()
+  const shown = await world.summon.showcase({ model: 'saloon' }, { x: 1000, z: 2000, nx: first.nx, nz: first.nz })
+  const coming = world.summon.summon({ model: 'saloon' })
+  const repainted = await world.summon.remake({ model: 'saloon' }, shown.at, shown.thing, () => world.alive.vanish(shown.thing), true)
+  const delivered = await coming
+  assert.ok(repainted?.alive, 'the repainted car did not arrive')
+  assert.ok(delivered?.alive, 'the Valet car was dropped')
+  assert.equal(world.summon.car, delivered, 'the car on show took the Valet car\'s place')
+})
 await check('in the world: the keys and the car are held while the store is open, and all given back on the way out', async () => {
   const log = []
   let card = null, eye = { at: [1, 2, 3], yaw: 0.5, pitch: -0.1 }, fov = 70, shot = null, at = { ...out(first, 40), speed: 8, driving: true }, lit = false
