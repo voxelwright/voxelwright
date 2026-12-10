@@ -38,6 +38,23 @@ export const TOOL_WHEEL = 'ToolWheel'
 const TAB_HOLD_MS = 180
 /** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
 export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Wand', 'Torch'])
+/** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
+export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
+
+/** True when the player's equipped state needs a center targeting reticle (weapon, wand, or screen-center aimed spell). */
+export function hasAimReticle(opts: {
+  readonly shooterActive?: boolean
+  readonly hasWeapon?: boolean
+  readonly wandHeld?: boolean
+  readonly toolName?: string | null
+}): boolean {
+  return Boolean(
+    opts.shooterActive ||
+    opts.hasWeapon ||
+    opts.wandHeld ||
+    (opts.toolName && AIMED_SPELL_TOOLS.has(opts.toolName)),
+  )
+}
 /** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
 const KIN: Readonly<Record<string, string>> = {
   // 1. Pistols
@@ -1569,6 +1586,18 @@ export function playHud(o: {
   let currentReloading = false
   let currentReloadProgress = 0
 
+  const selectedToolName = (): string | null => {
+    const idx = o.tool()
+    return idx >= 0 ? (o.tools[idx] ?? null) : null
+  }
+  const isReticleArmed = (shooterActive = Boolean(shooterTelemetry?.active)): boolean =>
+    hasAimReticle({
+      shooterActive,
+      hasWeapon: Boolean(o.me.weapon),
+      wandHeld: Boolean(o.wand?.held),
+      toolName: selectedToolName(),
+    })
+
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
     const active = Boolean(t?.active)
@@ -1584,7 +1613,7 @@ export function playHud(o: {
     const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
     currentReloading = reloading
     currentReloadProgress = reloadProgress
-    const armed = Boolean(active || o.me.weapon || o.wand?.held)
+    const armed = isReticleArmed(active)
     html.classList.toggle('shooter-hud', active)
     html.classList.toggle('shooter-aim', active)
     html.classList.toggle('aim-reloading', reloading)
@@ -2805,8 +2834,8 @@ export function playHud(o: {
     }
     if (tools) root.classList.toggle('flash', now < flashUntil)
     html.classList.toggle('arrived', now - arrived < 4500)
-    // Keep unarmed reticle visibility synchronized even on non-shooter weapon swaps (holster / melee / build wand).
-    html.classList.toggle('unarmed', !(shooterTelemetry?.active || o.me.weapon || o.wand?.held))
+    // Keep reticle visibility synchronized on non-shooter swaps (holster / Charge / aimed spells / melee / build wand).
+    html.classList.toggle('unarmed', !isReticleArmed())
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
     const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
@@ -2843,7 +2872,7 @@ export function playHud(o: {
             ? 'scope'
             : shooterTelemetry?.active || currentHudMode === 'build'
               ? 'cross'
-              : o.me.weapon
+              : isReticleArmed(false)
                 ? 'dot'
                 : 'none'
       return {

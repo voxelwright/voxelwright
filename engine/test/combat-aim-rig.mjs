@@ -12,6 +12,7 @@ import { createAnimInstance, stepCharacterAnim } from '../page/character-anim.ts
 import { parseCharacterAuto } from '../page/character-format.ts'
 import { input as createInput, zoomSensitivityScale } from '../page/input.ts'
 import { PlayerHealth } from '../page/player-health.ts'
+import { hasAimReticle } from '../page/play-hud.ts'
 import { stabilizeWeaponHandFrame } from '../page/people.ts'
 import { person } from '../page/person.ts'
 import { PoliceSystem } from '../page/police.ts'
@@ -416,6 +417,22 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   check(
     minAimDot > 0.92 && minUpY > 0.7 && worstDetErr < 1e-4 && maxDeltaDeg < 6,
     `#1179: strafe + ±π yaw wrap gun handR stays forward/upright without spin/flip (minAimDot=${minAimDot.toFixed(3)}, minUpY=${minUpY.toFixed(3)}, maxSpinDelta=${maxDeltaDeg.toFixed(2)}°)`,
+  )
+}
+
+// ── 5. #1269: Reticle visibility keeps center dot for aimed spells (Fireball/Torch), hides when unarmed / Charge ──
+{
+  const holstered = hasAimReticle({ shooterActive: false, hasWeapon: false, wandHeld: false, toolName: null })
+  const charge = hasAimReticle({ shooterActive: false, hasWeapon: false, wandHeld: false, toolName: 'Charge' })
+  const bigCharge = hasAimReticle({ shooterActive: false, hasWeapon: false, wandHeld: false, toolName: 'Big charge' })
+  const fireball = hasAimReticle({ shooterActive: false, hasWeapon: false, wandHeld: false, toolName: 'Fireball' })
+  const torch = hasAimReticle({ shooterActive: false, hasWeapon: false, wandHeld: false, toolName: 'Torch' })
+  const wand = hasAimReticle({ shooterActive: false, hasWeapon: false, wandHeld: true, toolName: 'Charge' })
+  const weapon = hasAimReticle({ shooterActive: false, hasWeapon: true, wandHeld: false, toolName: 'Lightsaber' })
+  const firearm = hasAimReticle({ shooterActive: true, hasWeapon: true, wandHeld: false, toolName: 'AK47' })
+  check(
+    !holstered && !charge && !bigCharge && fireball && torch && wand && weapon && firearm,
+    `#1269: reticle hidden for holstered/Charge (holstered=${holstered}, charge=${charge}, bigCharge=${bigCharge}) and shown for aimed spells/weapons (fireball=${fireball}, torch=${torch}, wand=${wand}, weapon=${weapon}, firearm=${firearm})`,
   )
 }
 
