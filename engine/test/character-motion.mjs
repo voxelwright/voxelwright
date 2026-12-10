@@ -412,6 +412,29 @@ check(() => {
   ok(`#1176 armed runs up and down a ${GRADE * 100}% stepped slope keep one gait, no jump clip, ankles no deeper in the slope than on the flat, the chest within 25 deg, the rifle in both hands`)
 })
 
+// ── Degenerate frames: the eased velocity, grade, facing and warp divide by dt and by distance, so a zero, tiny,
+// huge or backward step must not leave a NaN that sticks in them for good. ──
+check(() => {
+  const rig = limbRigFor(player)
+  const inst = createAnimInstance(player)
+  let t = 0, z = 0, y = 0
+  // dt: normal, zero, a hair (with a whole cell moved), five seconds, backwards, then normal frames to recover.
+  const steps = [DT, 0, 1e-7, 5, -0.5, ...Array(60).fill(DT)]
+  for (let i = 0; i < steps.length; i++) {
+    t += steps[i]
+    z -= i === 2 ? 1 : 0.5
+    y += i === 2 ? 1 : 0
+    const p = { at: [0, y, z], yaw: i * 0.7, seed: 3, walking: 1, running: 1, pace: 30, aloft: i === 3, struck: i < 6 ? { t: t - 0.1, way: [0, 0, 0] } : undefined, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }
+    stepCharacterAnim(inst, p, [0, 0, 0], t)
+    for (const v of inst.worldMats) assert.ok(Number.isFinite(v), `a joint went non-finite after a step of ${steps[i]} s`)
+    for (const v of inst.model) assert.ok(Number.isFinite(v), `the model matrix went non-finite after a step of ${steps[i]} s`)
+  }
+  for (const k of ['velX', 'velZ', 'grade', 'facing', 'warp']) assert.ok(Number.isFinite(inst[k]), `${k} is ${inst[k]} after the degenerate steps`)
+  const hips = world(inst, rig.hips)
+  assert.ok(Math.abs(hips[1] - y) < 20, `the hips sit ${(hips[1] - y).toFixed(1)} cells from the feet after the degenerate steps`)
+  ok('a zero, tiny, five-second and backward step leave every joint finite and the body recovers')
+})
+
 if (failed.length) {
   console.log(`character-motion: ${failed.length} failed, ${passed} passed`)
   process.exit(1)
