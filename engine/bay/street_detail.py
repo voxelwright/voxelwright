@@ -981,12 +981,13 @@ def _kerb_wall_crosses(wall, ax, az, bx, bz, h):
     return False
 
 
-def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, skirt=0.5, max_cells=160, min_steep=3.0):
-    """Smoothly lower connected upward bumps exceeding `trigger` cells above `surf` with C1 feathering down to `skirt`.
+def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, skirt=0.5, max_cells=160, min_steep=3.0, bldg_mask=None):
+    """Smoothly lower connected upward bumps exceeding `trigger` cells above `surf` using bounded harmonic interpolation.
 
-    Never raises ground, never leaves a hard cutoff rim step, leaves shared square-seam edges (0 and gw-1) untouched,
-    caps component area at `max_cells` and requires a steep side (`>= min_steep` cells/m) so smooth convex crests are
-    preserved, and skips one-sided banks climbing continuously into higher open off-street terrain (`open_higher_mask`).
+    Never raises ground, never digs below `surf`, caps every open-ground adjacent step at `max(old_step + 0.5, 3.5)`
+    cells/m (35% on previously gentle steps, +5 cm tolerance on already-steep steps), leaves shared square-seam
+    edges (0 and gw-1) untouched, caps component area at `max_cells` and requires a steep side (`>= min_steep`
+    cells/m) so smooth convex crests are preserved, and skips one-sided banks climbing into higher open terrain.
     """
     from collections import deque
 
@@ -1023,7 +1024,7 @@ def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, sk
         perim_bank_high = 0
         perim_low = 0
         max_side_drop = 0.0
-        min_bound = float("inf")
+        dirichlet_count = 0
         for j, i in comp:
             gc = g[j, i]
             for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
@@ -1034,36 +1035,85 @@ def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, sk
                     max_side_drop = max(max_side_drop, float(gc - g[nj, ni]))
                 if (nj, ni) in in_comp:
                     continue
+                is_bldg = bldg_mask is not None and bool(bldg_mask[nj, ni])
+                if not is_bldg:
+                    dirichlet_count += 1
                 perim_total += 1
                 if eligible[nj, ni]:
-                    min_bound = min(min_bound, float(g[nj, ni]))
                     if g[nj, ni] <= gc - 1.0:
                         perim_low += 1
                 elif open_higher_mask[nj, ni] and g[nj, ni] >= gc - 2.0:
                     perim_bank_high += 1
-        if perim_low < 2 or max_side_drop < min_steep or not math.isfinite(min_bound):
+        if perim_low < 2 or max_side_drop < min_steep or dirichlet_count < 2:
             continue
         if perim_total > 0 and (perim_bank_high / perim_total) > 0.35:
             continue
-        for j, i in comp:
-            ex = excess[j, i]
-            t = max(0.0, min(1.0, (ex - skirt) / max(trigger - skirt, 1e-6)))
-            alpha = t * t * (3.0 - 2.0 * t)
-            # Maximum/minimum principle floor, capped at original height so ground is never raised.
-            new_y = min(float(g[j, i]), max(min_bound, g[j, i] - alpha * ex))
-            out[j, i] = new_y
-        # Discrete no-local-pit guard: no lowered cell may sit below all four of its neighbours (prevents seam dips).
-        for _ in range(4):
+        # Discrete harmonic (Laplacian) interpolation inside `comp`:
+        # - Open non-building boundary neighbours act as fixed Dirichlet values (`g[nj, ni]`), so a one-sided
+        #   high shoulder or retaining wall grades smoothly instead of being undercut into a vertical cliff.
+        # - Building neighbours act as zero-flux Neumann boundaries so an adjacent wall does not hold up a mound.
+        u = {c: float(g[c[0], c[1]]) for c in comp}
+        for _ in range(48):
+            max_delta = 0.0
             for j, i in comp:
-                nb_min = min(
-                    out[j + dj, i + di]
-                    for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1))
-                    if 0 <= j + dj < gh and 0 <= i + di < gw
-                )
-                if out[j, i] < nb_min:
-                    out[j, i] = min(g[j, i], nb_min)
+                total_nb = 0.0
+                cnt_nb = 0
+                for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nj, ni = j + dj, i + di
+                    if not (0 <= nj < gh and 0 <= ni < gw):
+                        continue
+                    nb = (nj, ni)
+                    if nb in u:
+                        total_nb += u[nb]
+                        cnt_nb += 1
+                    elif bldg_mask is None or not bldg_mask[nj, ni]:
+                        total_nb += float(g[nj, ni])
+                        cnt_nb += 1
+                if cnt_nb > 0:
+                    avg = total_nb / cnt_nb
+                    new_v = u[(j, i)] + 1.35 * (avg - u[(j, i)])
+                    d = abs(new_v - u[(j, i)])
+                    if d > max_delta:
+                        max_delta = d
+                    u[(j, i)] = new_v
+            if max_delta < 1e-4:
+                break
+        # Strictly bounded candidate: never raises ground, never drops below the fitted street corridor `surf`
+        # (no potholes), and never drops below the harmonic surface `u` (no rim cliffs or undercut banks).
+        cand = {}
+        max_drop = 0.0
         for j, i in comp:
-            if g[j, i] - out[j, i] >= 2.0:
+            orig = float(g[j, i])
+            val = min(orig, max(u[(j, i)], float(surf[j, i])))
+            cand[(j, i)] = val
+            if orig - val > max_drop:
+                max_drop = orig - val
+        if max_drop < 2.0:
+            continue
+        # Pre-commit step guard: never worsen any open-ground 1 m step beyond max(old_step + 0.5, 3.5).
+        creates_cliff = False
+        for j, i in comp:
+            cv = cand[(j, i)]
+            orig = float(g[j, i])
+            for dj, di in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nj, ni = j + dj, i + di
+                if not (0 <= nj < gh and 0 <= ni < gw):
+                    continue
+                if bldg_mask is not None and bldg_mask[nj, ni]:
+                    continue
+                nv = cand.get((nj, ni), float(g[nj, ni]))
+                old_step = abs(orig - float(g[nj, ni]))
+                new_step = abs(cv - nv)
+                if new_step > max(old_step + 0.5, 3.5):
+                    creates_cliff = True
+                    break
+            if creates_cliff:
+                break
+        if creates_cliff:
+            continue
+        for j, i in comp:
+            out[j, i] = cand[(j, i)]
+            if g[j, i] - cand[(j, i)] >= 2.0:
                 flattened[j, i] = True
     return out, flattened
 
@@ -1249,7 +1299,9 @@ def street_mounds(sq, src, network, stats):
 
     road_elig = (sort_g == 0) & open_ground_g & ~near_bridge_g & np.isfinite(road_surf)
     open_non_bldg = ~bldg_g & ~water_g
-    g_after_road, road_flat = _smooth_lower_mounds(g, road_surf, road_elig, open_non_bldg & ~road_elig, trigger=2.5, skirt=0.5)
+    g_after_road, road_flat = _smooth_lower_mounds(
+        g, road_surf, road_elig, open_non_bldg & ~road_elig, trigger=2.5, skirt=0.5, bldg_mask=bldg_g
+    )
     stats["roadMoundSamplesFlattened"] = int(road_flat.sum())
 
     # ── 2. Sidewalks: cap upward bumps inside the 3.0 m surveyed sidewalk strip behind kerbs (including leafy GRASS).
@@ -1437,7 +1489,9 @@ def street_mounds(sq, src, network, stats):
                     sw_surf[gj, gi] = float(np.interp(st, t_vals, fit_y))
 
     sw_elig = open_ground_g & ~near_bridge_g & np.isfinite(sw_surf) & ((sort_g == 1) | ((sort_g == 2) & (((raw_g & 8) != 0) | (sw_dist <= 25.0))))
-    g_final, sw_flat = _smooth_lower_mounds(g_after_road, sw_surf, sw_elig, open_non_bldg & ~sw_elig & ~road_elig, trigger=2.5, skirt=0.5)
+    g_final, sw_flat = _smooth_lower_mounds(
+        g_after_road, sw_surf, sw_elig, open_non_bldg & ~sw_elig & ~road_elig, trigger=2.5, skirt=0.5, bldg_mask=bldg_g
+    )
     stats["sidewalkMoundSamplesFlattened"] = int(sw_flat.sum())
 
     flattened = road_flat | sw_flat
@@ -1461,13 +1515,18 @@ def street_mounds(sq, src, network, stats):
             if len(pts) >= 2:
                 wdraw.line(pts, fill=1, width=7)
     paper_px = getattr(sq, "alongside", np.zeros((tw, tw), dtype=bool))
-    corridor_px = np.asarray(road_corridor_px, dtype=bool) | np.asarray(sw_strip_px, dtype=bool) | np.asarray(walked_px, dtype=bool) | paper_px
+    corridor_px = grow(
+        np.asarray(road_corridor_px, dtype=bool)
+        | np.asarray(sw_strip_px, dtype=bool)
+        | np.asarray(walked_px, dtype=bool),
+        8,
+    ) | paper_px
     gy_s, gx_s = np.gradient(sq.ground.astype(np.float32) / 10.0)
     slope_1m = np.hypot(gx_s, gy_s)
     slope_px = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]
-    # Off-corridor un-walked PAVEMENT (not STEPS, not ROAD, not under a building) climbing > 35% into a hillside bank.
+    # Off-corridor un-walked PAVEMENT (not STEPS, not ROAD, not under a building) climbing > 40% into a hillside bank.
     open_px = (sq.top == -32768) | ((sq.cls & 8) != 0)
-    off_pave = ((sq.cls & 7) == 1) & ((sq.cls & STEPS) == 0) & open_px & ~corridor_px & (slope_px > 0.35)
+    off_pave = ((sq.cls & 7) == 1) & ((sq.cls & STEPS) == 0) & open_px & ~corridor_px & (slope_px > 0.40)
     if off_pave.any():
         # Reclassify to GRASS (2) where aerial NAIP NIR is leafy or beside grass, else ROCK (7) for bare steep bluffs.
         leafy_bank = grow((sq.cls & 7) == 2, 4) | ((sq.cls & 8) != 0)
@@ -1649,8 +1708,10 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
             gj = int(round((tz - h[7]) / h[4]))
             if not (0 <= gi < gw and 0 <= gj < gh) or sq.ground[gj, gi] <= -20:
                 continue
-            # Require the site to be on open sidewalk/grass (not a private yard), or within 4 m of a flattened mound.
+            # Require either a flattened mound within 4 m or NAIP-NIR canopy at the site (never sprout phantom trees
+            # out of bare concrete sidewalk basins where lidar and aerial imagery saw no tree).
             s_here = sq.cls[pj, pi] & 7
+            has_canopy = (sq.cls[pj, pi] & 8) != 0
             near_flat = False
             mound_boost = 0.0
             if flat_g is not None:
@@ -1658,7 +1719,7 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
                 near_flat = bool(sub.any())
                 if near_flat and flat_delta is not None:
                     mound_boost = float(flat_delta[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)].max())
-            if not near_flat and s_here not in (1, 2):
+            if not near_flat and not (has_canopy and s_here in (1, 2)):
                 continue
             g_cell = int(sq.ground[gj, gi])
             if pk is not None:
@@ -1713,9 +1774,9 @@ def apply(path, archive, sidecar, graph, stage=5, *, public_works_fixtures):
             network = json.loads(graph.read_text())
             carriageway(sq, src, network, stats)
             streets(sq, network, stats)
+            paths(sq, network, stats)
             street_mounds(sq, src, network, stats)
             trees(sq, src, detail, stats, replace_missing=True)
-            paths(sq, network, stats)
         if stage >= 5:
             survey = None
             if public_works_fixtures:
