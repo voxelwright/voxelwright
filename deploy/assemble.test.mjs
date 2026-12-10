@@ -26,6 +26,8 @@ test('assemble separates the personal site from the public realm', (t) => {
   const realm = `<html><head><title>San Francisco</title><link rel="icon" href="data:,"></head><body data-egg-media><script>${loader}</script><script type="application/json">{"to":"/blog/"}</script><script type="module" src="../page/main.js"></script></body></html>`
   put('realm/sf/index.html', realm)
   put('realm/sf/eggs/clip.mp4', 'clip')
+  put('realm/sf/husk/rove.bin', 'HSK1desk')
+  put('realm/sf/husk/rove.phone.bin', 'HSK1phone')
   put('realm/sf/races/courses.json', '{}')
   put('realm/sf/releases/p/manifest.json', '{"version":1}')
   put('realm/sf/releases/p/manifest.json.br', 'compressed release')
@@ -81,6 +83,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.doesNotMatch(read('dist-world/404.html'), /<script/)
   assert.match(read('dist-world/index.html'), /<body data-egg-media>/)
   assert.equal(read('dist-world/eggs/clip.mp4'), 'clip')
+  assert.equal(read('dist-world/husk/rove.bin'), 'HSK1desk')
+  assert.equal(read('dist-world/husk/rove.phone.bin'), 'HSK1phone')
+  assert.match(read('dist-world/_headers'), /\/husk\/\*\n  Cache-Control: public, max-age=86400/)
   assert.equal(read('dist-world/releases/p/manifest.json'), '{"version":1}')
   assert.equal(read('dist-world/releases/p/manifest.json.br'), 'compressed release')
   assert.equal(existsSync(join(root, 'dist-world/releases/p/tiles/0/1_2.bay')), false, 'plain .bay skipped when .br exists')
