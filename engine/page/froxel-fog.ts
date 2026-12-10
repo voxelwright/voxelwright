@@ -166,7 +166,7 @@ struct InjectUniforms {
   oroTerrain: vec4f,
   // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
   oroAdvect: vec4f,
-  // 28: x=wake history alpha (dt-normalized), yzw=pad
+  // 28: x=wake history alpha (dt-normalized), y=bankBreakup (0..1, Style C broken fog banks), zw=pad
   timing: vec4f,
 }
 `
@@ -448,7 +448,16 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
       let wispMod = mix(1.0, 0.35 + 1.3 * wisp, noiseAmt);
-      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y;
+      // Broken banks (Style C dawn, #1160): a slow, nearly 2D world noise splits the low bank into irregular banks about
+      // 300 m across with open water between them. Zero (the default) leaves the bank whole.
+      var bankMod = 1.0;
+      let breakup = u.timing.y;
+      if (breakup > 0.0) {
+        let qb = (u.counts.yzw + advectedRelPos * u.windScale.w) * vec3f(0.6, 0.12, 0.6);
+        let nb = valueNoise3(qb) * 0.65 + valueNoise3(qb * 2.3 + vec3f(7.1, 3.3, 1.9)) * 0.35;
+        bankMod = mix(1.0, smoothstep(0.47, 0.66, nb), breakup);
+      }
+      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y * bankMod;
       crestFactor = smoothstep(topMod - span * 1.4, topMod, y);
     } else {
       crestFactor = 1.0;
@@ -945,6 +954,8 @@ export interface FroxelFogUpdateParams {
   orographic?: FroxelOrographicParams
   /** Optional explicit wake list. If omitted, uploads wakes maintained by the bounded ring buffer (`pushWake` / `pushVehicleWake` / `pushExplosionWake` / `stepWakes`). */
   wakes?: readonly FroxelWakeInput[]
+  /** 0..1: how far the height fog splits into separate banks with clear air between them (default `0` = one whole bank). Style C dawn (#1160). */
+  bankBreakup?: number
   /** Temporal EMA blend factor at 60 Hz (default `0.10`); each frame takes `1 - exp(-dt / tau)` for the matching `tau`. */
   temporalAlpha?: number
   /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. */
@@ -1961,7 +1972,7 @@ export async function createFroxelFog(
       injectF32[109] = (ey - cWind[1] * time) * ridgeScale
       injectF32[110] = (ez - cWind[2] * time) * ridgeScale
       injectF32[111] = windShear
-      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = 0; injectF32[114] = 0; injectF32[115] = 0
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = Math.max(0, Math.min(1, params.bankBreakup ?? 0)); injectF32[114] = 0; injectF32[115] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
 
       // Keep sampling uniform block in sync for `FROXEL_FOG_WGSL` consumers.

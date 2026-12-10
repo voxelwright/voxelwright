@@ -43,7 +43,7 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE } from '../world.ts'
-import { fogBank, getSkyControls } from '../style.ts'
+import { fogBank, fogBankWarmAmount, getSkyControls } from '../style.ts'
 import { nearestPosed, type PlayHooks } from './types.ts'
 
 export const OVERLAY_STAGES = ['under', 'tracks', 'wheels', 'pieces', 'signs', 'people', 'crumbs'] as const
@@ -317,6 +317,7 @@ interface MutableFroxelUpdateParams {
   sunVisibility: number
   ambientSky: [number, number, number]
   ambientGround: [number, number, number]
+  bankBreakup: number
   temporalAlpha: number
   dt: number
   temporalJitter: boolean
@@ -711,6 +712,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     heightTop: 1200,
     heightFalloff: 360,
     noiseAmount: 0.12,
+    bankBreakup: 0,
     albedo: fAlbedoScratch,
     extinctionScale: 1.0,
     sunDir: ZERO_V3,
@@ -1529,7 +1531,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const weatherBlend = Math.min(1, fogLvl * 2.5 + march.rain * 2.0 + cloudMist * 2.0)
         const clearGolden = goldenHaze * (1 - weatherBlend)
         // Style C (#1051): fog keeps to a low bank over the water instead of filling the whole view (`fogLowLying`).
-        const fogLow = getSkyControls().fogLowLying * fogBank(fogLvl)
+        const skyC = getSkyControls()
+        const fogLow = skyC.fogLowLying * fogBank(fogLvl)
         const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
         const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
         // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
@@ -1571,6 +1574,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         fAlbedoScratch[0] = 0.92 + 0.08 * clearGolden
         fAlbedoScratch[1] = 0.94 - 0.02 * clearGolden
         fAlbedoScratch[2] = 0.97 - 0.18 * clearGolden
+        // Style C dawn bank (C-03, #1160): a low sun lights the bank cream, not the cool grey of a midday fog. 0 with the switch off and at night.
+        const bankWarm = fogBankWarmAmount(skyC, march.sun.s[1], fogLvl, fogDayBlend)
+        if (bankWarm > 0) {
+          fSunColScratch[0] *= 1 + 0.12 * bankWarm; fSunColScratch[1] *= 1 - 0.10 * bankWarm; fSunColScratch[2] *= 1 - 0.45 * bankWarm
+          fAmbSkyScratch[0] *= 1 + 0.10 * bankWarm; fAmbSkyScratch[1] *= 1 - 0.02 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.28 * bankWarm
+          fAmbGndScratch[0] *= 1 + 0.10 * bankWarm; fAmbGndScratch[1] *= 1 - 0.02 * bankWarm; fAmbGndScratch[2] *= 1 - 0.28 * bankWarm
+        }
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
         // frame; its temporal blend carries the frame between (a reset always refreshes).
@@ -1582,7 +1592,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.aspect = aspect
           froxelUpdateParamsScratch.time = seconds
           froxelUpdateParamsScratch.nearDist = nearDist
-          froxelUpdateParamsScratch.maxDist = 6000
+          // Style C (#1160): a low bank reaches out past the usual 600 m (`fogBankReach`), so banks lie by the far shore and the bridge.
+          froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLow : 6000
+          froxelUpdateParamsScratch.bankBreakup = skyC.fogBankBreakup * fogLow
           froxelUpdateParamsScratch.baseDensity = baseDens
           froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.heightBase = 0

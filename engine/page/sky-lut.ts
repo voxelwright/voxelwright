@@ -551,15 +551,17 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     lum = mix(lum, vec3f(mean), whiten * band);
   }
 
-  // Golden-hour warm (#1051): the low sky grades rose to amber, most toward the sun, luminance kept. Zero leaves the radiance untouched.
+  // Golden-hour warm (#1051, #1160): the clear sky up to about 50 degrees grades rose away from the sun and amber toward it,
+  // luminance kept; above that it keeps its blue, as C-04's does. Zero leaves the radiance untouched.
   let warm = u.camUp.w;
   if (warm > 0.0) {
     // Rows below horizontal (which at camera height still see sky past the dip) take the full low-sky weight, so the grade has no seam at the horizon.
-    let low = pow(1.0 - clamp(sinLat, 0.0, 1.0), 2.0);
+    let low = 1.0 - smoothstep(0.08, 0.8, sinLat);
     let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
-    let k = warm * low * (0.55 + 0.45 * toSun);
+    let k = warm * low * (0.95 + 0.05 * toSun);
     let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
-    lum = mix(lum, vec3f(y) * vec3f(1.0, 0.62, 0.36) * (1.0 / 0.68), k);
+    let hue = mix(vec3f(1.0, 0.66, 0.52) * (1.0 / 0.722), vec3f(1.0, 0.62, 0.36) * (1.0 / 0.68), toSun);
+    lum = mix(lum, vec3f(y) * hue, k);
   }
 
   let outRgb = clamp(lum, vec3f(0.0), vec3f(F16_CLAMP_MAX));

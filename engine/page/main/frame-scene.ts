@@ -949,6 +949,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.78 - march.cloud * 0.46)
           erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
         }
+        // Style C (#1160): over a low dawn bank the sky stays mostly clear (`fogBankCloudCover`), not the fog's overcast.
+        const bankSky = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * fogBank(fogLvl) : 0
         if (fogSky > 0) {
           cov = Math.max(cov, 0.60 + fogSky * 0.26)
           dens = Math.max(dens, 6.2 + fogSky * 1.8)
@@ -961,6 +963,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.22)
           erosion = Math.min(erosion, 0.20)
         }
+        if (bankSky > 0 && march.rain <= 0 && march.cloud <= 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky
         cov = Math.min(0.94, cov)
         const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
         const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
