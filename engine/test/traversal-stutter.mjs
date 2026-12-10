@@ -381,7 +381,7 @@ test('hero-mesh vertexOcclusion, markBaselineSupported, and surfaceMaskLevels ma
   assert.ok(scopeBlock, 'pushErrorScope block present')
   const scopeCodeOnly = scopeBlock[0].replace(/\/\/[^\n]*/g, '')
   assert.doesNotMatch(scopeCodeOnly, /\bawait\b/, 'must not await between pushErrorScope and popErrorScope')
-  assert.match(read('page/main/pipelines.ts'), /createHeroRenderer\(device,\s*fetch,\s*gpu\.sceneFormat\)/)
+  assert.match(read('page/main/pipelines.ts'), /createHeroRenderer\(device,\s*(?:fetch|fetchStored),\s*gpu\.sceneFormat\)/)
 })
 
 test('street.ts keeps prior cableBases across light updates and prunes minGap identically', async () => {

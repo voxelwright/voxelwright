@@ -68,7 +68,7 @@ Paint reflection on the uncut cars (stripe-edge p95, mm, side / front34; limit 1
 | `<out>/car.glb` | The game car: nodes `outside` (paint, about 60K triangles, 2048 px colour and normal maps), `cabin` (8K, 1024 px) and one `pane_*` node for each window. |
 | `<out>/car.json` | The manifest: length, nodes, panes, wheels (default and range), split, and seconds per stage. |
 | `<out>/car-core.json` | The fine-skin-free 10 cm coarse core record (`Body.cells`, `motor`, `seats`, `eye`, `wheelProfile`, `looks: []`) derived directly from `car.glb` + `car.json` (#1213). |
-| `<out>/gates/coregate.json` | The coarse-core gate report (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`) read from `<out>/car-core.json` and `car.glb` (#1213). |
+| `<out>/gates/coregate.json` | The coarse-core gate report (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`) read from `<out>/car-core.json` and `car.glb` (#1213); the report-only `skin_backing` row (#1148) runs on baked HMS1 cars only, not here. |
 | `<out>/gate.json` | The main gate, read from the GLB: colour patches, bare cabin, holes, one pane per opening, pane gap, poke, overlap (no ray crosses two panes within 60 mm of each other), smoothness and bend (facet normals within 8 degrees p95 of each pane's best quadratic surface: a curled pane bends its reflection), left and right pane areas, texel size, deviation. |
 | `<out>/wheelgate.json` | Wheel radius, centre, gap and sill against the reference side view, in arch radii. |
 | `<out>/gates/panegate.json` | The glass gate: free lips, edge smoothness and folds, sheet coverage (with the sheet flags) and the reflection row. |

@@ -9,6 +9,9 @@
 //                           deep mesh protrusion into the tyre, and do not embed inside solid 10 cm coarse core cells.
 //   4. `mesh_agreement`   — bidirectional surface & AABB agreement between the visible exterior mesh (HMS1 or HSK1/GLB)
 //                           and the 10 cm coarse core `Body.cells` within stated tolerances (in 10 cm coarse cells).
+// And one report-only row on baked HMS1 cars (#1148), printed but not yet part of `pass` (see `SKIN_BACKING_BLOCKING`):
+//   5. `skin_backing`     — exterior skin the runtime finds no core behind (`heroSkinBacking`, the same backing search
+//                           and two-tap lookup a carved or cropped car draws with). That skin vanishes when the car is cut.
 //
 // CLI:
 //   node engine/sf/core-gate.mjs --bake <dir> --id <id> [--json]
@@ -17,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_LAYER_BYTE, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
+import { heroSkinBacking } from '../page/hero-mesh.ts'
 import { decodeCoarseRuns } from './coarse-core.mjs'
 import { decodeHms } from './gates/hms-read.mjs'
 import { decodeHuskPack, huskFrame, huskWheels, readGlbParts } from './husk-read.mjs'
@@ -45,7 +49,44 @@ export const CORE_GATE_LIMITS = Object.freeze({
   maxMeshTyreIntrusionShare: 0.08,
   minArchClearance: -0.25,
   maxArchClearance: 1.5,
+  skinUnbackedShareMax: 0.005,
+  skinWorstPatchCm2: 200,
 })
+
+/**
+ * Whether `skin_backing` decides `pass`. False until the post-#1213 hollow coarse shell backs recessed skin: on
+ * 2026-12-09 bakes, skin sitting inside the shell wall (a recessed rear bumper) found no core inward and measured
+ * 0.9-2.8% unbacked with 300-2400 cm2 patches, while the shipped pre-#1213 cars measure 0.07-0.28% (#1148).
+ */
+export const SKIN_BACKING_BLOCKING = false
+
+/**
+ * The `skin_backing` row (#1148): how much exterior skin a cut car would drop because the runtime finds no coarse
+ * core behind it. Limits come from the core's resolution, not from any car's numbers: skin narrower than a 10 cm cell
+ * (rails, stalks, aerials) may stand off the core, so up to 0.5% of the skin area and no single connected patch over
+ * two coarse cell faces (200 cm2). `hmsBytes` is the HMS1 payload; `restBox` maps its rest cells onto the core.
+ */
+export function checkSkinBacking(hmsBytes, kinds, size, restBox, limits = CORE_GATE_LIMITS) {
+  const bytes = hmsBytes instanceof Uint8Array ? hmsBytes : new Uint8Array(hmsBytes)
+  const payload = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  const r = heroSkinBacking(payload, { size, kinds, per: restBox.per, origin: restBox.low })
+  const cm2 = (restBox.per === 4 ? 6.25 : (10 / restBox.per) ** 2)
+  const share = r.area > 0 ? r.unbackedArea / r.area : 0
+  const worstCm2 = (r.worstPatch?.area ?? 0) * cm2
+  const pass = share <= limits.skinUnbackedShareMax && worstCm2 <= limits.skinWorstPatchCm2
+  const where = r.worstPatch ? ` (worst patch ${worstCm2.toFixed(0)} cm2, ${r.worstPatch.triangles} triangles, part ${r.worstPatch.part} layer ${r.worstPatch.layer} at rest ${r.worstPatch.centre.map((n) => n.toFixed(0)).join(',')})` : ''
+  return {
+    pass,
+    blocking: SKIN_BACKING_BLOCKING,
+    triangles: r.triangles,
+    unbackedTriangles: r.unbacked,
+    unbackedShare: +share.toFixed(5),
+    unbackedCm2: +(r.unbackedArea * cm2).toFixed(0),
+    worstPatchCm2: +worstCm2.toFixed(0),
+    worstPatch: r.worstPatch,
+    why: `${(share * 100).toFixed(2)}% of exterior skin unbacked (limit ${(limits.skinUnbackedShareMax * 100).toFixed(1)}%)${where}, limit ${limits.skinWorstPatchCm2} cm2 a patch`,
+  }
+}
 
 /** Checks that a mesh car record ships ZERO 2.5 cm fine voxel skin, fine detail atlas, or 2.5 cm mechanical bitset. */
 export function checkNoFineSkin(record) {
@@ -557,7 +598,7 @@ export function checkMeshAgreement(meshPts, kinds, [cw, ch, cd], limits = CORE_G
 }
 
 /** Runs all four coarse-core gate checks on a decoded car record + exterior mesh points + wheel definitions. */
-export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_GATE_LIMITS }) {
+export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_GATE_LIMITS, skin = null }) {
   const no_fine_skin = checkNoFineSkin(record)
   if (!Array.isArray(record?.size) || record.size.length !== 3 || !record?.body?.runs) {
     return {
@@ -578,12 +619,22 @@ export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_
   const wheels_in_arches = checkWheelsInArches(wheels, kinds, record.size, meshPts, limits)
   const mesh_agreement = checkMeshAgreement(meshPts, kinds, record.size, limits)
   const rows = { no_fine_skin, single_component, wheels_in_arches, mesh_agreement }
-  const failing = Object.entries(rows).filter(([, r]) => !r.pass).map(([k, r]) => `${k}: ${r.why}`)
+  if (skin) {
+    try {
+      rows.skin_backing = checkSkinBacking(skin.hmsBytes, kinds, record.size, skin.restBox, limits)
+    } catch (e) {
+      rows.skin_backing = { pass: false, blocking: SKIN_BACKING_BLOCKING, why: `skin backing unmeasured: ${e?.message ?? e}` }
+    }
+  }
+  // A report-only row (`blocking: false`) prints its verdict but never fails the car.
+  const failing = Object.entries(rows).filter(([, r]) => !r.pass && r.blocking !== false).map(([k, r]) => `${k}: ${r.why}`)
+  const warnings = Object.entries(rows).filter(([, r]) => !r.pass && r.blocking === false).map(([k, r]) => `${k} (report-only): ${r.why}`)
+  const why = failing.length ? failing.join(' | ') : warnings.length ? 'all blocking coarse-core gate rows pass' : 'all coarse-core gate rows pass'
   return {
     pass: failing.length === 0,
     limits,
     rows,
-    why: failing.length ? failing.join(' | ') : 'all coarse-core gate rows pass',
+    why: [why, ...warnings].join(' | '),
   }
 }
 
@@ -618,7 +669,8 @@ export function gateHeroCar(bakeDirOrOpts, idArg, limitsArg = CORE_GATE_LIMITS) 
       sidecarWhy = `missing HMS1 sidecar ${hmsPath}`
     } else {
       try {
-        hms = decodeHms(new Uint8Array(readFileSync(hmsPath)))
+        hmsBytes = new Uint8Array(readFileSync(hmsPath))
+        hms = decodeHms(hmsBytes)
       } catch (e) {
         sidecarWhy = `HMS1 decode failed (${hmsPath}): ${e?.message ?? e}`
       }
@@ -658,7 +710,7 @@ export function gateHeroCar(bakeDirOrOpts, idArg, limitsArg = CORE_GATE_LIMITS) 
     ?? { size: [record.size[0] * 4, record.size[1] * 4, record.size[2] * 4], per: 4, low: [0, 0, 0] }
   const meshPts = exteriorPointsFromHms(hms, restBox)
   const wheels = wheelsInCoarseCoords(record)
-  return evaluateCoarseCoreGate({ record, meshPts, wheels, limits })
+  return evaluateCoarseCoreGate({ record, meshPts, wheels, limits, skin: { hmsBytes, restBox } })
 }
 
 /** Gates an assembled / Car Factory car (`car-core.json` + either `car.glb` & `car.json` or `car.bin`). */
@@ -721,7 +773,7 @@ async function main(argv) {
     const tag = result.pass ? 'PASS' : 'FAIL'
     console.log(`${tag} coarse-core gate: ${result.why}`)
     for (const [k, r] of Object.entries(result.rows)) {
-      console.log(`  ${r.pass ? 'ok  ' : 'FAIL'} ${k}: ${r.why}`)
+      console.log(`  ${r.pass ? 'ok  ' : r.blocking === false ? 'warn' : 'FAIL'} ${k}: ${r.why}`)
     }
   }
   return result.pass ? 0 : 1

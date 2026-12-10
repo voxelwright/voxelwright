@@ -736,21 +736,155 @@ export function encodeBackingDepth(
     const nInv = 1 / Math.hypot(nx, ny, nz)
     nx *= nInv; ny *= nInv; nz *= nInv
     const gx0 = px * invPer + gox, gy0 = py * invPer + goy, gz0 = pz * invPer + goz
-    // Prefer k=1 (0.25 grid cells inward) first so boundary-aligned faces avoid float-rounding jitter.
-    let bestK = 0
-    if (solidAt(gx0 - nx * 0.25, gy0 - ny * 0.25, gz0 - nz * 0.25)) {
-      bestK = 1
-    } else if (solidAt(gx0, gy0, gz0)) {
-      bestK = 0
-    } else {
-      for (let k = 2; k <= 15; k++) {
-        const d = k * 0.25
-        if (solidAt(gx0 - nx * d, gy0 - ny * d, gz0 - nz * d)) { bestK = k; break }
-      }
-    }
+    const bestK = Math.max(0, heroBackingStep(solidAt, gx0, gy0, gz0, nx, ny, nz))
     vertices[off + 17] = (vertices[off + 17] & 0x0f) | (bestK << 4)
   }
   return vertices
+}
+
+/**
+ * The inward backing search every caller shares (#1148): how many 0.25-grid-cell steps along `-n` from grid point
+ * `(gx0, gy0, gz0)` reach a backing cell, `0..15`, or `-1` when none within 3.75 cells. k=1 is tried first so
+ * boundary-aligned faces avoid float-rounding jitter. `encodeBackingDepth` stores `max(0, k)`; the GPU and the pick
+ * path then look for the support point `p - n * k * 0.25 * gridPer` in the live coarse grid (`heroSupportCovered`).
+ */
+export function heroBackingStep(
+  solidAt: (gx: number, gy: number, gz: number) => boolean,
+  gx0: number, gy0: number, gz0: number, nx: number, ny: number, nz: number,
+): number {
+  if (solidAt(gx0 - nx * 0.25, gy0 - ny * 0.25, gz0 - nz * 0.25)) return 1
+  if (solidAt(gx0, gy0, gz0)) return 0
+  for (let k = 2; k <= 15; k++) {
+    const d = k * 0.25
+    if (solidAt(gx0 - nx * d, gy0 - ny * d, gz0 - nz * d)) return k
+  }
+  return -1
+}
+
+/**
+ * Whether a rest-space support point `sup` (with rest normal `n`) lands on a live coarse cell: the shader's
+ * `occStatus` two taps (the cell, then one 0.25-cell inward nudge), mirrored on the CPU for picking and the bake gate.
+ * `live.origin` is the live grid's offset in coarse cells and `scale` its cells per rest unit (`1 / gridPer`).
+ */
+export function heroSupportCovered(
+  live: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number] },
+  scale: number, sx0: number, sy0: number, sz0: number, nx: number, ny: number, nz: number,
+): boolean {
+  const [sx, sy, sz] = live.size
+  const qx = sx0 * scale - live.origin[0], qy = sy0 * scale - live.origin[1], qz = sz0 * scale - live.origin[2]
+  const has = (cx: number, cy: number, cz: number) =>
+    cx >= 0 && cx < sx && cy >= 0 && cy < sy && cz >= 0 && cz < sz && live.kinds[(cy * sz + cz) * sx + cx] !== 0
+  const c0x = Math.floor(qx), c0y = Math.floor(qy), c0z = Math.floor(qz)
+  if (has(c0x, c0y, c0z)) return true
+  const c1x = Math.floor(qx - nx * 0.25), c1y = Math.floor(qy - ny * 0.25), c1z = Math.floor(qz - nz * 0.25)
+  return (c1x !== c0x || c1y !== c0y || c1z !== c0z) && has(c1x, c1y, c1z)
+}
+
+/**
+ * Skin the occupancy test never reads, kept or dropped by part and crop bounds alone (the shader's `occStatus`
+ * exemption): the engine bay, the cockpit, modular sub-meshes, grille intakes (TRIM_MATTE sub 9) and wheel-arch liners.
+ */
+export function heroCropExempt(layer: number, subrole: number, part: number, flags: number): boolean {
+  return part === HERO_PART_ID.ENGINE_BAY || part === HERO_PART_ID.COCKPIT || part >= MODULAR_PART_START
+    || (layer === 2 && subrole === 9) || (flags & 4) !== 0
+}
+
+/** What `heroSkinBacking` measures. Areas are in square rest cells; `worstPatch` is the largest connected unbacked patch. */
+export interface HeroSkinBacking {
+  readonly triangles: number
+  readonly unbacked: number
+  readonly area: number
+  readonly unbackedArea: number
+  readonly worstPatch: { readonly area: number; readonly triangles: number; readonly centre: V3; readonly part: number; readonly layer: number } | null
+}
+
+/**
+ * How much of an intact exterior skin has no coarse core behind it, judged by the rule a carved or cropped car draws
+ * with (#1148): each vertex's backing depth from `encodeBackingDepth` against the core's surface cells, then
+ * `heroSupportCovered` on the full core at each corner's and the centroid's support point. A triangle that misses
+ * vanishes from a car the moment it is cut anywhere, so this is the bake-time count of future holes. Area weights a
+ * triangle by its share of missing samples; `worstPatch` joins missing triangles that share a welded corner.
+ */
+export function heroSkinBacking(
+  payload: ArrayBuffer,
+  grid: { readonly size: V3; readonly kinds: ArrayLike<number>; readonly per: number; readonly origin: V3 },
+): HeroSkinBacking {
+  const mesh = decodeMesh(payload)
+  const vertices = encodeBackingDepth(mesh.vertices.slice(), heroSurfaceOccupancy({ size: grid.size, kinds: grid.kinds }), grid.size, grid.per, grid.origin)
+  const v = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength)
+  const idx = new DataView(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength)
+  const vCount = vertices.byteLength / VERTEX_BYTES
+  const pos = new Float32Array(vCount * 3), sup = new Float32Array(vCount * 3), nrm = new Float32Array(vCount * 3)
+  for (let i = 0; i < vCount; i++) {
+    const off = i * VERTEX_BYTES
+    let nx = v.getInt16(off + 8, true) / 32767, ny = v.getInt16(off + 10, true) / 32767
+    const nz = 1 - Math.abs(nx) - Math.abs(ny)
+    if (nz < 0) [nx, ny] = [(1 - Math.abs(ny)) * Math.sign(nx || 1), (1 - Math.abs(nx)) * Math.sign(ny || 1)]
+    const l = Math.hypot(nx, ny, nz) || 1
+    const depth = (vertices[off + 17] >> 4) * 0.25 * grid.per
+    const n = [nx / l, ny / l, nz / l]
+    for (let k = 0; k < 3; k++) {
+      pos[i * 3 + k] = readHalf(v.getUint16(off + k * 2, true))
+      nrm[i * 3 + k] = n[k]
+      sup[i * 3 + k] = pos[i * 3 + k] - n[k] * depth
+    }
+  }
+  const live = { kinds: grid.kinds, size: grid.size, origin: [-grid.origin[0], -grid.origin[1], -grid.origin[2]] as V3 }
+  const scale = 1 / (grid.per || 1)
+  const covered = (s: ArrayLike<number>, n: ArrayLike<number>) => heroSupportCovered(live, scale, s[0], s[1], s[2], n[0], n[1], n[2])
+  const weld = new Map<string, number>(), root = new Int32Array(vCount)
+  for (let i = 0; i < vCount; i++) {
+    const key = `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`
+    root[i] = weld.get(key) ?? (weld.set(key, i), i)
+  }
+  // Union-find over welded corners with path halving and union by size, so a long unbacked strip stays near-linear.
+  const parent = new Int32Array(vCount).map((_, i) => i), rank = new Uint32Array(vCount).fill(1)
+  const find = (a: number): number => {
+    while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a] }
+    return a
+  }
+  const union = (a: number, b: number) => {
+    let ra = find(a), rb = find(b)
+    if (ra === rb) return
+    if (rank[ra] < rank[rb]) [ra, rb] = [rb, ra]
+    parent[rb] = ra
+    rank[ra] += rank[rb]
+  }
+  const missTris: { t: number; area: number; a: number }[] = []
+  let triangles = 0, area = 0, unbackedArea = 0
+  for (const range of mesh.ranges) {
+    for (let t = range.first / 3; t < (range.first + range.count) / 3; t++) {
+      const a = idx.getUint16(t * 6, true), b = idx.getUint16(t * 6 + 2, true), c = idx.getUint16(t * 6 + 4, true)
+      if (heroCropExempt(range.layer, range.subrole, vertices[a * VERTEX_BYTES + 19], vertices[a * VERTEX_BYTES + 17])) continue
+      const e1 = [0, 1, 2].map(k => pos[b * 3 + k] - pos[a * 3 + k]), e2 = [0, 1, 2].map(k => pos[c * 3 + k] - pos[a * 3 + k])
+      const triArea = Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]) / 2
+      triangles++
+      area += triArea
+      let bad = 0
+      for (const i of [a, b, c]) if (!covered(sup.subarray(i * 3, i * 3 + 3), nrm.subarray(i * 3, i * 3 + 3))) bad++
+      const mid = (arr: Float32Array) => [0, 1, 2].map(k => (arr[a * 3 + k] + arr[b * 3 + k] + arr[c * 3 + k]) / 3)
+      if (!covered(mid(sup), mid(nrm))) bad++
+      if (!bad) continue
+      unbackedArea += triArea * bad / 4
+      missTris.push({ t, area: triArea * bad / 4, a })
+      union(root[a], root[b]); union(root[a], root[c])
+    }
+  }
+  const patches = new Map<number, { area: number; triangles: number; sum: number[]; a: number }>()
+  for (const m of missTris) {
+    const r = find(root[m.a])
+    const p = patches.get(r) ?? { area: 0, triangles: 0, sum: [0, 0, 0], a: m.a }
+    p.area += m.area; p.triangles++
+    for (let k = 0; k < 3; k++) p.sum[k] += pos[m.a * 3 + k]
+    patches.set(r, p)
+  }
+  let worst: HeroSkinBacking['worstPatch'] = null
+  for (const p of patches.values()) {
+    if (worst && p.area <= worst.area) continue
+    worst = { area: p.area, triangles: p.triangles, centre: [p.sum[0] / p.triangles, p.sum[1] / p.triangles, p.sum[2] / p.triangles],
+      part: vertices[p.a * VERTEX_BYTES + 19], layer: vertices[p.a * VERTEX_BYTES + 16] }
+  }
+  return { triangles, unbacked: missTris.length, area, unbackedArea, worstPatch: worst }
 }
 
 /** Shared baseline occupancy + 3x3x3 dilation keyed by the immutable baseline grid (`#929`). */
@@ -3460,20 +3594,12 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
   const live = instance.live
   const liveScale = live?.scale ?? 1
   const invPer = 1 / (gridPer || 1)
-  const backingDepthOf = (p: V3, n: V3): number => {
-    const gx0 = p[0] * invPer + gridOrigin[0], gy0 = p[1] * invPer + gridOrigin[1], gz0 = p[2] * invPer + gridOrigin[2]
-    const solidAt = (gx: number, gy: number, gz: number) => {
-      const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
-      return x >= 0 && x < gw && y >= 0 && y < gh && z >= 0 && z < gd && backing[(y * gd + z) * gw + x] !== 0
-    }
-    if (solidAt(gx0 - n[0] * 0.25, gy0 - n[1] * 0.25, gz0 - n[2] * 0.25)) return 0.25 * gridPer
-    if (solidAt(gx0, gy0, gz0)) return 0
-    for (let k = 2; k <= 15; k++) {
-      const dist = k * 0.25
-      if (solidAt(gx0 - n[0] * dist, gy0 - n[1] * dist, gz0 - n[2] * dist)) return dist * gridPer
-    }
-    return 0
+  const backingSolid = (gx: number, gy: number, gz: number) => {
+    const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
+    return x >= 0 && x < gw && y >= 0 && y < gh && z >= 0 && z < gd && backing[(y * gd + z) * gw + x] !== 0
   }
+  const backingDepthOf = (p: V3, n: V3): number => Math.max(0, heroBackingStep(backingSolid,
+    p[0] * invPer + gridOrigin[0], p[1] * invPer + gridOrigin[1], p[2] * invPer + gridOrigin[2], n[0], n[1], n[2])) * 0.25 * gridPer
   const partMask = (instance.partMask ?? HERO_ALL_PARTS) >>> 0
   const shellOpened = gridPer > 1 && (planes.length > 0 || Boolean(live) || ((partMask & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK))
   const ray = mul(direction, 1 / (Math.hypot(...direction) || 1))
@@ -3493,8 +3619,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     const interp = (p: V3, r: V3, s: V3) => add(add(mul(p, 1-u-v), r, u), s, v)
     const point = interp(a.p, b.p, c.p)
     if (planes.slice(-4).some(plane => dot(planeNormal(plane), point) + plane[3] < -.0001)) return
-    const cropExempt = layer !== HERO_CUT_CORE && (a.part === HERO_PART_ID.ENGINE_BAY || a.part === HERO_PART_ID.COCKPIT || a.part >= MODULAR_PART_START
-      || (layer === 2 && subrole === 9) || ((a.flags & 4) !== 0))
+    const cropExempt = layer !== HERO_CUT_CORE && heroCropExempt(layer, subrole, a.part, a.flags)
     const skipOccupancy = (layer === HERO_CUT_CORE)
       || (!!instance.ejected && partMask !== HERO_ALL_PARTS && layer !== HERO_CUT_CORE)
       || cropExempt
@@ -3515,17 +3640,7 @@ function pickAsset(asset: Asset, instance: HeroInstance, eye: V3, direction: V3,
     } else if (live) {
       const sup = interp(a.support, b.support, c.support)
       const norm = interp(a.n, b.n, c.n)
-      const [sx, sy, sz] = live.size
-      const qx = sup[0] * liveScale - live.origin[0]
-      const qy = sup[1] * liveScale - live.origin[1]
-      const qz = sup[2] * liveScale - live.origin[2]
-      const hasLive = (cx: number, cy: number, cz: number) =>
-        cx >= 0 && cx < sx && cy >= 0 && cy < sy && cz >= 0 && cz < sz && live.kinds[(cy * sz + cz) * sx + cx] !== 0
-      const c0x = Math.floor(qx), c0y = Math.floor(qy), c0z = Math.floor(qz)
-      if (!hasLive(c0x, c0y, c0z)
-          && !hasLive(Math.floor(qx - norm[0] * 0.25), Math.floor(qy - norm[1] * 0.25), Math.floor(qz - norm[2] * 0.25))) {
-        return
-      }
+      if (!heroSupportCovered(live, liveScale, sup[0], sup[1], sup[2], norm[0], norm[1], norm[2])) return
     }
     best = distance
     hit = { triangle, rest: [...point], uv: [a.uv[0]*(1-u-v)+b.uv[0]*u+c.uv[0]*v, a.uv[1]*(1-u-v)+b.uv[1]*u+c.uv[1]*v],
