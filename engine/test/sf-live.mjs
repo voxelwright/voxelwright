@@ -99,7 +99,9 @@ try {
   for (const name of ['OpenStreetMap', 'Mapillary', 'DataSF']) check(text.includes(name), `the Credits key opens a list naming ${name}`)
   await page.screenshot({ path: join(shots, 'credits.png') })
   await page.keyboard.press('Escape')
-  await page.click('#realm .fold')
+  // Escape closed the credits only. The gear is hidden while Settings is open, so close it with its own key.
+  await page.click('#realm-sky .esc-close')
+  check(await page.locator('#realm-sky').isHidden(), 'Settings closes again')
 
   const publicRelease = await page.locator('html').getAttribute('data-public-release') !== null
   const host = new URL(page.url()).hostname
