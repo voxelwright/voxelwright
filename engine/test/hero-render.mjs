@@ -1047,33 +1047,48 @@ try {
         return { samples, drawn: { ...fr.drawn }, pts }
       }
       // Sphere crater (center coarse x=24, y=8, z=2.2, r=3.6 -> carved cells at y=8,z=2 span x=20..27 = rest x=80..112;
-      // surviving rim cell is x=19 = rest x=76..80):
-      // sample intact paint (x=52), outer feathered halo (x=77.6, d~0.60), deep charred collar (x=78.9, d~0.28),
-      // bright torn-steel lip / collar edge (x=79.9, d~0.02), and crater interior backing (x=96).
+      // surviving rim cell is x=19 = rest x=76..80; diagonal-only rim cell (21,11,2) spans rest x=84..88, y=44..48 with
+      // carved diagonal at (+X,-Y) = (22,10,2)):
+      // sample intact paint (x=52), outer feathered halo (x=77.6), deep charred collar (x=78.9), bright torn-steel lip (x=79.9),
+      // crater interior backing (x=96), and both sides of diagonal cell midpoint x=86 (85.85 vs 86.15 at y=44.2).
       const sphFront = await probeAtWorld([96, 32, -85], [96, 32, 8],
         { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } },
-        [[52, 32, 8], [77.6, 32, 8], [78.9, 32, 8], [79.9, 32, 8], [96, 32, 8]])
-      const [sIntact, sHalo, sChar, sLip, sCavity] = sphFront.samples
+        [[52, 32, 8], [77.6, 32, 8], [78.9, 32, 8], [79.9, 32, 8], [96, 32, 8], [85.85, 44.2, 8], [86.15, 44.2, 8], [87.95, 46.0, 8]])
+      const [sIntact, sHalo, sChar, sLip, sCavity, sDiagL, sDiagR, sDiagWall] = sphFront.samples
       const lum = (a) => 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]
       const neutralSteel = (a) => Math.max(a[0], a[1], a[2]) - Math.min(a[0], a[1], a[2]) < 0.12
-      // Oblique 3/4 view looking across the sphere crater edge to confirm 3D extruded CUT_CORE collar & chassis backing inside the opening.
+      // Oblique 3/4 view looking across the sphere crater edge: probe the +X extruded torn-metal collar lip [111.8, 32, 8.2]
+      // (which sits in front of the backing wall at z=16 and shades as bright sheared steel) plus recessed backing [96, 32, 14].
       const sphOblique = await probeAtWorld([42, 48, -90], [96, 32, 12],
         { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } },
-        [[81.2, 32, 9.2], [96, 32, 14]])
-      expect('sphere-carved mesh car renders distance-driven torn-metal/charred rim, 3D collar thickness, and chassis backing (#1146)',
+        [[111.8, 32, 8.2], [96, 32, 14]])
+      const [sCollar, sOblBack] = sphOblique.samples
+      const pickCarved = cSkin.pick(
+        pose(cSkin, { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } }),
+        [96, 32, -85], [0, 0, 1], 200,
+      )
+      expect('sphere-carved mesh car renders distance-driven torn-metal/charred rim, continuous diagonals, 3D collar thickness, chassis backing, and matching pick (#1146)',
         sphFront.drawn.carvedCalls >= 2
         && sIntact.source === 'hero-solid' && sIntact.albedo[0] > 0.55 && sIntact.clearcoat.factor > 0.8
         && sHalo.source === 'hero-solid' && sHalo.clearcoat.factor < sIntact.clearcoat.factor - 0.15 && sHalo.clearcoat.factor > sChar.clearcoat.factor + 0.15
         && sChar.source === 'hero-solid' && lum(sChar.albedo) < lum(sIntact.albedo) * 0.65 && sChar.clearcoat.factor < 0.25 && sChar.roughness > sIntact.roughness + 0.15
         && sLip.source === 'hero-solid' && neutralSteel(sLip.albedo) && sLip.clearcoat.factor < 0.15 && lum(sLip.albedo) > lum(sChar.albedo) * 1.4
         && sCavity.source === 'hero-solid' && sCavity.hero?.layer === 7 && lum(sCavity.albedo) < 0.12
-        && sphOblique.samples.every((s) => s.source === 'hero-solid' && s.hero?.layer === 7),
+        && sDiagL.source === 'hero-solid' && sDiagR.source === 'hero-solid' && sDiagWall.source === 'hero-solid'
+        && sDiagL.hero?.layer === 0 && sDiagR.hero?.layer === 0 && sDiagWall.hero?.layer === 0
+        && sDiagL.clearcoat.factor < sIntact.clearcoat.factor - 0.10 && sDiagR.clearcoat.factor < sIntact.clearcoat.factor - 0.10
+        && Math.abs(sDiagL.clearcoat.factor - sDiagR.clearcoat.factor) < 0.25 && Math.abs(lum(sDiagL.albedo) - lum(sDiagR.albedo)) < 0.12
+        && sCollar.source === 'hero-solid' && sCollar.hero?.layer === 7 && lum(sCollar.albedo) > lum(sOblBack.albedo) * 1.4
+        && sOblBack.source === 'hero-solid' && sOblBack.hero?.layer === 7 && lum(sOblBack.albedo) < 0.12
+        && Boolean(pickCarved) && pickCarved.layer === 7,
         { drawn: sphFront.drawn, intact: { a: sIntact.albedo, r: sIntact.roughness, c: sIntact.clearcoat.factor },
           halo: { a: sHalo.albedo, r: sHalo.roughness, c: sHalo.clearcoat.factor },
           char: { a: sChar.albedo, r: sChar.roughness, c: sChar.clearcoat.factor },
           lip: { a: sLip.albedo, r: sLip.roughness, c: sLip.clearcoat.factor },
           cavity: { src: sCavity.source, hero: sCavity.hero, a: sCavity.albedo },
-          oblique: sphOblique.samples.map((s) => ({ src: s.source, hero: s.hero, a: s.albedo })) })
+          diag: { l: { a: sDiagL.albedo, c: sDiagL.clearcoat.factor, l: sDiagL.hero?.layer }, r: { a: sDiagR.albedo, c: sDiagR.clearcoat.factor, l: sDiagR.hero?.layer }, wall: { l: sDiagWall.hero?.layer, a: sDiagWall.albedo } },
+          oblique: { collar: { src: sCollar.source, hero: sCollar.hero, a: sCollar.albedo }, back: { src: sOblBack.source, hero: sOblBack.hero, a: sOblBack.albedo } },
+          pickCarved })
 
       // Capsule laser trench (diag from (12,5,2.2) to (36,11,2.2), r=2.4; at cell x=24 -> rest x=98, carved y=6..10 = rest 24..44, rim y=11 = rest 44..48):
       // sample intact paint (x=28, y=50), torn steel lip (x=98, y=44.2), charred collar (x=98, y=45.2), outer halo (x=98, y=46.6), and trench backing (x=98, y=32).

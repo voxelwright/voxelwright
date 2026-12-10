@@ -207,9 +207,12 @@ fn litSampleOcc(cell: vec3i, dim: vec3i) -> u32 {
   if (any(cell < vec3i(0)) || any(cell >= dim)) { return 0u; }
   return textureLoad(occTex, cell.xzy, 0).r;
 }
+fn litFaceRimMask(v: u32) -> u32 {
+  return select(0u, v >> 2u, (v & 3u) == 2u);
+}
 fn litOccRimAt(q: vec3f, cell: vec3i, occVal: u32, dim: vec3i) -> vec4f {
   let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
-  let mask = occVal >> 2u;
+  let mask = litFaceRimMask(occVal);
   if (mask != 0u) {
     let dNX = select(2.0, f.x, (mask & 1u) != 0u);
     let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
@@ -234,39 +237,47 @@ fn litOccRimAt(q: vec3f, cell: vec3i, occVal: u32, dim: vec3i) -> vec4f {
     let hLen = length(hDir);
     return vec4f(select(vec3f(0.0, 1.0, 0.0), hDir / max(hLen, 1e-5), hLen > 1e-5), d);
   }
-  let sx = select(1, -1, f.x < 0.5);
-  let sy = select(1, -1, f.y < 0.5);
-  let sz = select(1, -1, f.z < 0.5);
-  let dx = select(1.0 - f.x, f.x, f.x < 0.5);
-  let dy = select(1.0 - f.y, f.y, f.y < 0.5);
-  let dz = select(1.0 - f.z, f.z, f.z < 0.5);
-  let mx = litSampleOcc(cell + vec3i(sx, 0, 0), dim) >> 2u;
-  let my = litSampleOcc(cell + vec3i(0, sy, 0), dim) >> 2u;
-  let mz = litSampleOcc(cell + vec3i(0, 0, sz), dim) >> 2u;
-  let bx = select(2u, 1u, sx < 0);
-  let by = select(8u, 4u, sy < 0);
-  let bz = select(32u, 16u, sz < 0);
+  let fx0 = f.x; let fx1 = 1.0 - f.x;
+  let fy0 = f.y; let fy1 = 1.0 - f.y;
+  let fz0 = f.z; let fz1 = 1.0 - f.z;
+  let mNX = litFaceRimMask(litSampleOcc(cell + vec3i(-1, 0, 0), dim));
+  let mPX = litFaceRimMask(litSampleOcc(cell + vec3i( 1, 0, 0), dim));
+  let mNY = litFaceRimMask(litSampleOcc(cell + vec3i( 0,-1, 0), dim));
+  let mPY = litFaceRimMask(litSampleOcc(cell + vec3i( 0, 1, 0), dim));
+  let mNZ = litFaceRimMask(litSampleOcc(cell + vec3i( 0, 0,-1), dim));
+  let mPZ = litFaceRimMask(litSampleOcc(cell + vec3i( 0, 0, 1), dim));
   var dBest = 2.0;
   var hDir = vec3f(0.0);
-  if (((mx & by) | (my & bx)) != 0u) {
-    let dxy = length(vec2f(dx, dy));
-    if (dxy < dBest) { dBest = dxy; hDir = vec3f(f32(sx) * dx, f32(sy) * dy, 0.0); }
-  }
-  if (((mx & bz) | (mz & bx)) != 0u) {
-    let dxz = length(vec2f(dx, dz));
-    if (dxz < dBest) { dBest = dxz; hDir = vec3f(f32(sx) * dx, 0.0, f32(sz) * dz); }
-  }
-  if (((my & bz) | (mz & by)) != 0u) {
-    let dyz = length(vec2f(dy, dz));
-    if (dyz < dBest) { dBest = dyz; hDir = vec3f(0.0, f32(sy) * dy, f32(sz) * dz); }
-  }
-  if (dBest > 1.5) {
-    let mxy = litSampleOcc(cell + vec3i(sx, sy, 0), dim) >> 2u;
-    let mxz = litSampleOcc(cell + vec3i(sx, 0, sz), dim) >> 2u;
-    let myz = litSampleOcc(cell + vec3i(0, sy, sz), dim) >> 2u;
-    if (((mxy & bz) | (mxz & by) | (myz & bx)) != 0u) {
-      dBest = length(vec3f(dx, dy, dz));
-      hDir = vec3f(f32(sx) * dx, f32(sy) * dy, f32(sz) * dz);
+  if (((mNX & 4u) | (mNY & 1u)) != 0u) { let d = length(vec2f(fx0, fy0)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, -fy0, 0.0); } }
+  if (((mPX & 4u) | (mNY & 2u)) != 0u) { let d = length(vec2f(fx1, fy0)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, -fy0, 0.0); } }
+  if (((mNX & 8u) | (mPY & 1u)) != 0u) { let d = length(vec2f(fx0, fy1)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0,  fy1, 0.0); } }
+  if (((mPX & 8u) | (mPY & 2u)) != 0u) { let d = length(vec2f(fx1, fy1)); if (d < dBest) { dBest = d; hDir = vec3f( fx1,  fy1, 0.0); } }
+  if (((mNX & 16u) | (mNZ & 1u)) != 0u) { let d = length(vec2f(fx0, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, 0.0, -fz0); } }
+  if (((mPX & 16u) | (mNZ & 2u)) != 0u) { let d = length(vec2f(fx1, fz0)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, 0.0, -fz0); } }
+  if (((mNX & 32u) | (mPZ & 1u)) != 0u) { let d = length(vec2f(fx0, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(-fx0, 0.0,  fz1); } }
+  if (((mPX & 32u) | (mPZ & 2u)) != 0u) { let d = length(vec2f(fx1, fz1)); if (d < dBest) { dBest = d; hDir = vec3f( fx1, 0.0,  fz1); } }
+  if (((mNY & 16u) | (mNZ & 4u)) != 0u) { let d = length(vec2f(fy0, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(0.0, -fy0, -fz0); } }
+  if (((mPY & 16u) | (mNZ & 8u)) != 0u) { let d = length(vec2f(fy1, fz0)); if (d < dBest) { dBest = d; hDir = vec3f(0.0,  fy1, -fz0); } }
+  if (((mNY & 32u) | (mPZ & 4u)) != 0u) { let d = length(vec2f(fy0, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(0.0, -fy0,  fz1); } }
+  if (((mPY & 32u) | (mPZ & 8u)) != 0u) { let d = length(vec2f(fy1, fz1)); if (d < dBest) { dBest = d; hDir = vec3f(0.0,  fy1,  fz1); } }
+  if (dBest > 1.5 && (occVal & 3u) == 3u) {
+    let diagMask = occVal >> 2u;
+    if (diagMask != 0u) {
+      let hasX = (diagMask & 3u) != 0u;
+      let hasY = (diagMask & 12u) != 0u;
+      let hasZ = (diagMask & 48u) != 0u;
+      let dNX = select(2.0, fx0, (diagMask & 1u) != 0u);
+      let dPX = select(2.0, fx1, (diagMask & 2u) != 0u);
+      let dNY = select(2.0, fy0, (diagMask & 4u) != 0u);
+      let dPY = select(2.0, fy1, (diagMask & 8u) != 0u);
+      let dNZ = select(2.0, fz0, (diagMask & 16u) != 0u);
+      let dPZ = select(2.0, fz1, (diagMask & 32u) != 0u);
+      let vx = select(0.0, select(dPX, -dNX, dNX <= dPX), hasX);
+      let vy = select(0.0, select(dPY, -dNY, dNY <= dPY), hasY);
+      let vz = select(0.0, select(dPZ, -dNZ, dNZ <= dPZ), hasZ);
+      let dv = vec3f(vx, vy, vz);
+      let dl = length(dv);
+      if (dl < dBest) { dBest = dl; hDir = dv; }
     }
   }
   let hLen = length(hDir);
@@ -303,7 +314,7 @@ fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
     }
   }
   if (hitV == 0u) { return 0u; }
-  if ((hitV & 2u) != 0u && (hitV >> 2u) != 0u) {
+  if ((hitV & 3u) == 2u && (hitV >> 2u) != 0u) {
     let rim = litOccRimAt(hitQ, hitC, hitV, dim);
     let rip = (deformNoise(restPos * 1.15) - 0.5) * 0.06 + (deformNoise(restPos * 2.8) - 0.5) * 0.03;
     if (rim.w + rip < 0.0) { return 0u; }
@@ -442,6 +453,24 @@ struct HuskShadowCarvedV {
   return HuskShadowCarvedV(huskShadowProject(worldPos), restPos, normal, inst);
 }
 
+fn huskShadowRimD(q: vec3f, cell: vec3i, mask: u32) -> f32 {
+  let f = clamp(q - vec3f(cell), vec3f(0.0), vec3f(1.0));
+  let dNX = select(2.0, f.x, (mask & 1u) != 0u);
+  let dPX = select(2.0, 1.0 - f.x, (mask & 2u) != 0u);
+  let dNY = select(2.0, f.y, (mask & 4u) != 0u);
+  let dPY = select(2.0, 1.0 - f.y, (mask & 8u) != 0u);
+  let dNZ = select(2.0, f.z, (mask & 16u) != 0u);
+  let dPZ = select(2.0, 1.0 - f.z, (mask & 32u) != 0u);
+  let dX = min(dNX, dPX);
+  let dY = min(dNY, dPY);
+  let dZ = min(dNZ, dPZ);
+  var d = min(min(dX, dY), dZ);
+  let cVec = max(vec3f(0.5) - vec3f(dX, dY, dZ), vec3f(0.0));
+  let cLen = length(cVec);
+  if (cLen > 0.0001) { d = 0.5 - cLen; }
+  return d;
+}
+
 @fragment fn fs_shadow_carved(in: HuskShadowCarvedV) {
   let planeCount = u32(cars[in.instIdx].damage.w + 0.5);
   for (var k = 0u; k < planeCount; k++) {
@@ -452,18 +481,28 @@ struct HuskShadowCarvedV {
     let oo = cars[in.instIdx].occOrigin;
     let q = in.restPos * oo.w - oo.xyz;
     let c0 = vec3i(floor(q));
-    var solid = false;
+    var hitV = 0u;
+    var hitQ = q;
+    var hitC = c0;
     if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
-      if (textureLoad(occTex, c0.xzy, 0).r != 0u) { solid = true; }
+      hitV = textureLoad(occTex, c0.xzy, 0).r;
     }
-    if (!solid) {
+    if (hitV == 0u) {
       let n = normalize(in.restNormal);
-      let c1 = vec3i(floor(q - n * 0.25));
+      let q1 = q - n * 0.25;
+      let c1 = vec3i(floor(q1));
       if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
-        if (textureLoad(occTex, c1.xzy, 0).r != 0u) { solid = true; }
+        hitV = textureLoad(occTex, c1.xzy, 0).r;
+        hitQ = q1;
+        hitC = c1;
       }
     }
-    if (!solid) { discard; }
+    if (hitV == 0u) { discard; }
+    if ((hitV & 3u) == 2u && (hitV >> 2u) != 0u) {
+      let dRim = huskShadowRimD(hitQ, hitC, hitV >> 2u);
+      let rip = (deformNoise(in.restPos * 1.15) - 0.5) * 0.06 + (deformNoise(in.restPos * 2.8) - 0.5) * 0.03;
+      if (dRim + rip < 0.0) { discard; }
+    }
   }
 }
 `
