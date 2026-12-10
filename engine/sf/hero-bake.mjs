@@ -23,7 +23,7 @@ import { sizeProfile } from '../page/wheel-spec.ts'
 import { lampMirrorFault } from './lamp-mirror.mjs'
 import { bakeHeroRimCenter, bakeHeroSubMesh, cockpitScreenClearance, heroMeshTriangles } from './hero-modules.mjs'
 import { buildHeroInterior } from './hero-interior.mjs'
-import { cabinFill, cabinFillHolds, hollowWhere } from './gates/cabin-fill.mjs'
+import { cabinFill, cabinFillHolds, hollowWhere, placed } from './gates/cabin-fill.mjs'
 import { decodeHms } from './gates/hms-read.mjs'
 import { buildCoarseCoreFromMesh, computeSeatsAndEyeFromCoarse, DEFAULT_INTERIOR_KIND, DEFAULT_PAINT_KIND, triKindsFromHeroLabels } from './coarse-core.mjs'
 
@@ -419,7 +419,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside = null, e
   const heroBytes = packHeroMesh(mesh)
   // What a person on the pavement sees through the glass must be the cabin, not the inside of the shell (#1214).
   const hollowAt = []
-  const cockpitSubs = heroSubMeshes.filter((s) => s.slot === 'cockpit').map((s) => decodeHms(s.bytes))
+  const cockpitSubs = heroSubMeshes.filter((s) => s.slot === 'cockpit').map((s) => placed(decodeHms(s.bytes), s.transform))
   const cabinThroughGlass = cabinFill(decodeHms(heroBytes), cockpitSubs, { eye: resolvedEye, seats: resolvedSeats, hollowAt })
   const cabinHeld = cabinFillHolds(cabinThroughGlass)
   if (process.env.VW_CABIN_DUMP) {

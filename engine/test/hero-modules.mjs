@@ -1534,7 +1534,7 @@ test('lamp spill allowances need a reason and apply to their own view only (#584
 
 test('a hero without a cockpit pack gets a fitted cabin, and the through-glass gate fails an empty one (#1214)', async () => {
   const { buildHeroInterior } = await import('../sf/hero-interior.mjs')
-  const { cabinFill, cabinFillHolds } = await import('../sf/gates/cabin-fill.mjs')
+  const { cabinFill, cabinFillHolds, placed } = await import('../sf/gates/cabin-fill.mjs')
   const { decodeHms } = await import('../sf/gates/hms-read.mjs')
   const { GLASS, PLASTER } = await import('../sf/cabin-kinds.mjs')
   // A box car in fine cells (2.5 cm): a lower body 4.2 m long to 0.9 m up, a glasshouse over its middle to 1.3 m with
@@ -1623,6 +1623,10 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   const finer = cabinFill({ positions: Float32Array.from(pos), indices: Uint32Array.from(idx), triLayer: Uint8Array.from(lay), triangles: lay.length }, [cabin], { eye, seats })
   assert.ok(Math.abs(finer.share - full.share) < 0.01 && Math.abs(finer.worst - full.worst) < 0.02 && Math.abs(finer.area - full.area) < 0.02 * full.area,
     `finer glass, same measure: ${finer.share}/${finer.worst}/${finer.area} against ${full.share}/${full.worst}/${full.area}`)
+  // A cockpit the page draws 10 m away (its sub-mesh transform) is measured there: the car reads empty.
+  const away = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 400, 0, 0, 1]
+  assert.equal(cabinFillHolds(cabinFill(exterior, [placed(cabin, away)], { eye, seats })).ok, false, 'a cockpit moved out of the car fails')
+  assert.equal(placed(cabin, undefined), cabin, 'no transform, the mesh as baked')
   const fallback = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats })
   assert.ok(fallback && fallback.sub.slot === 'cockpit', 'unknown id falls back to the saloon cabin look')
   const none = buildHeroInterior('no-such-car', { mesh: { positions: exterior.positions, indices: exterior.indices, labels: exterior.triLayer }, size: [W, H, D], eye, seats, look: null })

@@ -7,8 +7,8 @@
 // through every pane it sees: past the pane, the first thing a sight line meets is the cabin (filled), the skin below
 // the side glass's foot (hollow: the inside of a door, the floor pan), or, not counted, anything above that foot, more
 // glass (through) or the shell's own dark cabin trim round the panes (layer 5: socket returns, pillar seals, baffles;
-// sf/hero-cabin.mjs), which stands where the frame does. It fails when under `FILL_FLOOR` of the counted sight lines meet the cabin, or under `FILL_WORST` in
-// any one view with `MIN_LINES` counted, or when under `SEAT_FLOOR` of the sight lines aimed at the seated (the
+// sf/hero-cabin.mjs), which stands where the frame does. It fails when under `FILL_FLOOR` of the counted glass area shows the cabin, or under `FILL_WORST` in
+// any one view showing `MIN_AREA` of glass, or when under `SEAT_FLOOR` of the sight lines aimed at any one seated person (the
 // record's seats and eye) meet a seat there: a cabin of door cards, floor and dash but no seats passes the rest. A car with no cockpit sub-mesh reads the shell alone, so an empty cabin fails.
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
@@ -239,13 +239,29 @@ export function hollowWhere(fill, hollowAt, perMetre = 40) {
 }
 
 /**
+ * `mesh` where the page draws it: a sub-mesh's `transform` (column-major 4x4 in the parent's fine cells, as
+ * `hero-vehicle.ts` multiplies it onto the parent) applied to its positions. No transform returns `mesh` itself.
+ */
+export function placed(mesh, transform) {
+  if (!transform) return mesh
+  const m = transform, P = mesh.positions, out = new Float32Array(P.length)
+  for (let i = 0; i < P.length; i += 3) {
+    const x = P[i], y = P[i + 1], z = P[i + 2]
+    out[i] = m[0] * x + m[4] * y + m[8] * z + m[12]
+    out[i + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]
+    out[i + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]
+  }
+  return { ...mesh, positions: out }
+}
+
+/**
  * The decoded cockpit sub-meshes a baked record names (`heroSubMeshes`, slot `cockpit`), and the ids of any it names
  * whose file is not there (`missing`): measuring without one would judge a cabin the bake did not ship.
  */
 export function readCockpits(bakeDir, record) {
   const named = (record.heroSubMeshes ?? []).filter((s) => s.slot === 'cockpit')
   const missing = named.filter((s) => !s.descriptor?.url || !existsSync(join(bakeDir, s.descriptor.url))).map((s) => s.id)
-  const meshes = named.filter((s) => !missing.includes(s.id)).map((s) => decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))))
+  const meshes = named.filter((s) => !missing.includes(s.id)).map((s) => placed(decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))), s.transform))
   return { meshes, missing }
 }
 
