@@ -311,6 +311,62 @@ try {
   // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.
   check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && slugs.includes(assigned[2]) && assigned[3] === chef && assigned[4] === 'remote-player-test',
     `the roster assigns distinct resident skins by seed, gives unnamed people one too, and selects specialist skins by role (${assigned.join(', ')})`)
+  // A crowd larger than the renderer draws, out to 350 m (#1097): everyone wears a character, so no one may be drawn as
+  // the voxel figure, at any distance or crowd count. The renderer draws the nearest it can and leaves the rest out.
+  await page.evaluate(async (bytes) => {
+    await globalThis.engine.avatar.loadFile(new File([new Uint8Array(bytes)], 'crowd-hero.chr'), { equip: true })
+    const e = globalThis.engine, look = e.view()
+    const crowd = []
+    for (let i = 0; i < 180; i++) {
+      // Rows of nine across the view, from 3 m to 350 m out; every other person walks.
+      const ahead = 30 + Math.floor(i / 9) * Math.floor(i / 9) * 9.5, side = ((i % 9) - 4) * (8 + ahead * 0.08)
+      const x = look.eye[0] + look.forward[0] * ahead + look.right[0] * side
+      const z = look.eye[2] + look.forward[2] * ahead + look.right[2] * side
+      crowd.push({ seed: 20000 + i, sfResident: true, at: [x, e.feet(x, z), z], yaw: e.pose.yaw + Math.PI, walking: i % 2 ? 1 : 0, pace: i % 2 ? 14 : 0 })
+    }
+    e.folk.from.push(() => crowd)
+    globalThis.characterTestCrowd = crowd
+  }, redChr)
+  // The radius settles in a second or two (it grows at most 8 m a second).
+  await page.waitForTimeout(2500)
+  await waitFrames(page, 6)
+  const crowd = await page.evaluate(() => {
+    const e = globalThis.engine, chars = e.folk.characters, st = e.avatar.status()
+    const eye = e.view().eye
+    const scales = [], idle = [], walk = []
+    // Only those drawn last frame: someone drawn early on and left out since keeps their last pose.
+    const last = Math.max(...globalThis.characterTestCrowd.map((p) => chars.animOf(p.seed)?.seenFrame ?? -1))
+    for (const p of globalThis.characterTestCrowd) {
+      const a = chars.animOf(p.seed)
+      if (!a || a.seenFrame !== last) continue
+      // Read off the drawn model matrix: the length of its up column is the height it is drawn at.
+      scales.push(Math.hypot(a.model[4], a.model[5], a.model[6]))
+      const clip = a.asset.clips[a.activeClip]
+      if (clip) (p.walking ? walk : idle).push(a.activeTime / clip.duration)
+    }
+    const dist = (p) => Math.hypot(p.at[0] - eye[0], p.at[1] - eye[1], p.at[2] - eye[2])
+    return {
+      drawn: e.folk.drawn, st: { drawn: st.drawnInstances, radius: st.drawRadius, farthest: st.farthestDrawn, nearestOut: st.nearestLeftOut, declined: st.declined },
+      far: Math.max(...globalThis.characterTestCrowd.map(dist)), scales, idle, walk,
+    }
+  })
+  const spread = (xs) => { const m = xs.reduce((a, b) => a + b, 0) / xs.length; return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length) }
+  console.log(`  crowd: ${JSON.stringify(crowd.drawn)} ${JSON.stringify(crowd.st)} farthest placed ${crowd.far.toFixed(0)} cells`)
+  check(crowd.drawn.figures === 0 && crowd.drawn.people > 0,
+    `no one with a character is drawn as the voxel figure in a crowd of 185 out to ${(crowd.far / 10).toFixed(0)} m (${crowd.drawn.figures} figures, ${crowd.drawn.people} drawn, ${crowd.drawn.hidden} left out)`)
+  check(crowd.st.drawn >= 60 && crowd.st.drawn <= 96 && crowd.drawn.hidden > 0, `the renderer fills its budget and leaves the rest out (${crowd.st.drawn} skinned, ${crowd.drawn.hidden} not drawn)`)
+  check(crowd.st.nearestOut < 0 || crowd.st.farthest < crowd.st.nearestOut,
+    `the nearest are drawn first: farthest drawn ${(crowd.st.farthest / 10).toFixed(1)} m, nearest left out ${(crowd.st.nearestOut / 10).toFixed(1)} m`)
+  // Heights from the spec: each person ±6% times each pack ±2%, so spread over at least ±3% and inside ±8.2%.
+  const lo = Math.min(...crowd.scales), hi = Math.max(...crowd.scales)
+  check(crowd.scales.length >= 60 && lo >= 0.918 && hi <= 1.082 && hi - lo >= 0.06 && spread(crowd.scales) > 0.015,
+    `crowd heights vary (${crowd.scales.length} people, ${lo.toFixed(3)} to ${hi.toFixed(3)}, spread ${spread(crowd.scales).toFixed(3)})`)
+  // Phases: a clip started at the same moment for everyone would put them all at one point of it (spread 0); evenly
+  // spread phases give 0.29.
+  check(crowd.idle.length >= 20 && crowd.walk.length >= 20 && spread(crowd.idle) > 0.15 && spread(crowd.walk) > 0.15,
+    `standing and walking people are out of step (phase spread ${spread(crowd.idle).toFixed(2)} idle, ${spread(crowd.walk).toFixed(2)} walking)`)
+  await page.evaluate(() => { const e = globalThis.engine; e.folk.from.splice(e.folk.from.length - 1, 1) })
+
   // A world a server keeps goes on behind the menu, so its characters do too (#1135).
   const file = join(mkdtempSync(join(tmpdir(), 'engine-character-')), 'world.log')
   const server = await serve('/dev/null', ['--world', file])

@@ -1,7 +1,7 @@
 // WebGPU Skinned Animated Character Renderer (`CHR1` + direct `.glb`), built for both player characters and NPCs.
 //
 // Zero-cost when unused: allocates no GPU buffers, textures, or pipelines until a character model is loaded.
-// Renders up to `MAX_CHAR_INSTANCES` (64) concurrent skinned characters in the shared TBDR overlay pass using
+// Renders up to `MAX_CHAR_INSTANCES` (96) concurrent skinned characters in the shared TBDR overlay pass using
 // Voxelwright's exact world lighting (`march.ts` `SUNLIT` & `LIGHT`, `lights.ts` `evalLocalLights`, `people.ts`
 // night visibility fill, behind-glass `panes` attenuation), per-vertex skeletal TAA velocity (`prevJoints` +
 // `prevModel`), and TSR albedo demodulation (`recordAux`).
@@ -10,6 +10,7 @@ import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type Marche
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import {
   CHR_STATIC_FLOATS,
+  DEFAULT_CHARACTER_HEIGHT_CELLS,
   MAX_SKIN_JOINTS,
   parseCharacterAuto,
   type CanonicalClipKey,
@@ -18,6 +19,7 @@ import {
 } from './character-format.ts'
 import {
   createAnimInstance,
+  crowdVariety,
   stepCharacterAnim,
   type CharacterAnimInstance,
   type CharacterClipOverride,
@@ -33,17 +35,29 @@ import { BORROWED_CLIPS, borrowClips } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
-export const MAX_CHAR_INSTANCES = 64
-/** Distance (world cells; 450 = 45 m) within which non-player NPCs switch to skinned meshes. */
-export const MAX_SKINNED_NPC_DIST = 450
-/** Exit hysteresis distance (490 = 49 m) so NPCs walking near the 45 m boundary never flicker between voxel and skinned. */
-export const MAX_SKINNED_NPC_DIST_EXIT = 490
+export const MAX_CHAR_INSTANCES = 96
+/**
+ * Farthest a person with a character is drawn (world cells; 1200 = 120 m). A person with a character is never drawn
+ * as the voxel figure (#1097): past the draw radius they are not drawn at all, faded out over its last `FADE_BAND`.
+ */
+export const MAX_SKINNED_NPC_DIST = 1200
 /** Slots reserved for the local player (`p.own`) so nearby/distant NPCs can never crowd out the player avatar. */
 const RESERVED_OWN_SLOTS = 2
+/**
+ * Non-player characters drawn at most: the nearest this many, by last frame's distances. The slots between this and
+ * `MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS` take people who come into range within one frame.
+ */
+export const NPC_DRAW_BUDGET = MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS - 8
+/** A body that would stand less than this share of the picture's height is not drawn (1/90: 12 pixels of 1080). */
+const MIN_BODY_SHARE = 1 / 90
+/** The outer share of the draw radius over which a body dithers out (fully drawn inside 85% of it). */
+const FADE_BAND = 0.15
+/** How fast the draw radius may grow, cells a second; it shrinks at once when the crowd budget needs it to. */
+const RADIUS_GROWTH = 80
 /** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
 const INIT_JOINT_CAPACITY = 2048
-/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 = 36 floats = 144 bytes). */
-const INSTANCE_FLOATS = 36
+/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 = 40 floats = 160 bytes). */
+const INSTANCE_FLOATS = 40
 /** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 = 48 floats = 192 bytes). */
 const FRAME_UNIFORM_FLOATS = 48
 /** Float index of `FrameU.dynOn`: 1 once this frame's dynamic sun shadow map holds this frame's casters (#1066). */
@@ -116,6 +130,13 @@ struct CharInst {
   feetY: f32,
   // 1 when the model carries a baked per-vertex ambient occlusion (#1066), else the height ramp stands in for it
   hasAo: f32,
+  // How much of the body is drawn: 1 whole, falling to 0 over the outer band of the draw radius (#1097), dithered
+  fade: f32,
+  _pad0: f32, _pad1: f32, _pad2: f32,
+}
+// Screen-door dither for a fading body: interleaved gradient noise (Jimenez 2014) on the pixel, 0..1.
+fn fadeDither(pix: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(floor(pix), vec2f(0.06711056, 0.00583715))));
 }
 @group(0) @binding(0) var<uniform> u: FrameU;
 @group(0) @binding(1) var<storage, read> instances: array<CharInst>;
@@ -210,6 +231,7 @@ struct VertOut {
   @location(6) @interpolate(flat) feetY: f32,
   @location(7) ao: f32,
   @location(8) @interpolate(flat) hasAo: f32,
+  @location(9) @interpolate(flat) fade: f32,
 }
 
 @vertex fn vs(
@@ -249,6 +271,7 @@ struct VertOut {
   out.feetY = inst.feetY;
   out.ao = aoIn.x;
   out.hasAo = inst.hasAo;
+  out.fade = inst.fade;
   return out;
 }
 
@@ -260,6 +283,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let mrSample = textureSample(mrTex, texSampler, in.uv);
   let nrmSample = textureSample(normalTex, texSampler, in.uv);
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
   let rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
   let albedo = baseSample.rgb * (1.0 - metal * 0.45);
@@ -352,6 +376,7 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
   return vec4f(clamp(baseSample.rgb, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `
@@ -418,10 +443,19 @@ export interface CharacterRendererStats {
   readonly lastError: string | null
   /**
    * Last frame's declined claims for people who have a character (the player, the city's roster) by reason (#1059):
-   * each is a person drawn as the voxel figure instead. `far` and `slots` are budget, the rest are faults to remove.
+   * each is a person not drawn this frame (#1097: never the voxel figure instead). `far` and `slots` are budget, the
+   * rest are faults to remove.
    */
   readonly declined: Readonly<Record<string, number>>
+  /** This frame's draw radius for non-player characters (cells): the least of the range, the size on screen and the crowd budget. */
+  readonly drawRadius: number
+  /** Last frame: the farthest non-player character drawn, and the nearest one with a character left out for range or slots (cells, -1 for none). */
+  readonly farthestDrawn: number
+  readonly nearestLeftOut: number
 }
+
+/** How `claim` places a person this frame: drawn skinned, not drawn at all (they have a character), or the voxel figure (they have none). */
+export type CharacterPlacement = 'skinned' | 'hidden' | 'figure'
 
 export interface CharacterRenderer {
   /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
@@ -442,10 +476,17 @@ export interface CharacterRenderer {
   setClipOverride(override: CharacterClipOverride | null): void
   /** Holds one NPC (by seed) in a clip, as `setClipOverride` does the player (`null` returns it to its own locomotion). */
   setNpcClip(seed: number, override: CharacterClipOverride | null): void
-  /** Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`). */
-  beginFrame(anchor: readonly [number, number, number], seconds: number): void
-  /** Claims a `Person` for skinned rendering (`distCells` = distance from camera eye). Returns `true` if claimed. */
-  claim(p: Person, distCells?: number): boolean
+  /**
+   * Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`); `tanHalf` is
+   * the view's, which sets how far a body stays big enough on screen to draw.
+   */
+  beginFrame(anchor: readonly [number, number, number], seconds: number, tanHalf?: number): void
+  /**
+   * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
+   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097). Only someone with no
+   * character, or under an open canopy (`skinnedDeclineReason`), is left to `figure()`.
+   */
+  claim(p: Person, distCells?: number): CharacterPlacement
   /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
   prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
   /** Records skinned character draws into the shared TBDR overlay render pass. */
@@ -601,6 +642,13 @@ export function createCharacterRenderer(
 
   let frameNo = 0
   let frameSeconds = 0
+  // The crowd budget (#1097): last frame's distances of the non-player characters that wanted drawing, and the radius
+  // inside which the nearest `NPC_DRAW_BUDGET` of them fit.
+  const wanted = new Float32Array(1024)
+  let wantedCount = 0
+  let drawRadius = MAX_SKINNED_NPC_DIST
+  let radiusSeconds = -1
+  let farthestDrawn = -1, nearestLeftOut = -1, farthestDrawing = -1, nearestLeavingOut = -1
   let jointCursor = 0
   const queued: QueuedDraw[] = []
   let preparedFormat: GPUTextureFormat | null = null
@@ -1159,7 +1207,8 @@ export function createCharacterRenderer(
   }
 
   function sfAvatar(p: Person): string | undefined {
-    if (p.sfSpecialist) return specialistRoster.has(p.sfSpecialist) ? p.sfSpecialist : undefined
+    // A specialist whose skin is not on this roster wears a resident's (#1097: never the voxel figure).
+    if (p.sfSpecialist && specialistRoster.has(p.sfSpecialist)) return p.sfSpecialist
     // Everyone else in the city wears a resident by their number (#1059): not only those the street flags, but the
     // hangout regulars, rule actors and remote people, who were left as voxel figures.
     if (p.own || residentRoster.length === 0) return undefined
@@ -1211,7 +1260,13 @@ export function createCharacterRenderer(
     if (assigned && models.has(assigned)) return assigned
     if (npcDefaultId && models.has(npcDefaultId)) return npcDefaultId
     const resident = sfAvatar(p)
-    return resident && models.has(resident) ? resident : null
+    if (!resident) return null
+    if (models.has(resident)) return resident
+    // A skin that failed to load lends its wearer to one that did, so they are not left undrawn for good.
+    if (failedResidentLoads.has(resident)) {
+      for (const slug of residentRoster) if (models.has(slug)) return slug
+    }
+    return null
   }
 
   return {
@@ -1256,9 +1311,19 @@ export function createCharacterRenderer(
       if (override?.clip) npcClips.set(seed, { ...override })
       else npcClips.delete(seed)
     },
-    beginFrame(anchor, seconds) {
+    beginFrame(anchor, seconds, tanHalf = 0.5774) {
       declined = declining
       declining = {}
+      farthestDrawn = farthestDrawing; nearestLeftOut = nearestLeavingOut
+      farthestDrawing = -1; nearestLeavingOut = -1
+      // This frame's radius: the range, the distance at which a body is `MIN_BODY_SHARE` of the picture, and the
+      // distance of the first person past the budget (people come and go a few a frame, which the spare slots take).
+      let target = Math.min(MAX_SKINNED_NPC_DIST, DEFAULT_CHARACTER_HEIGHT_CELLS / (2 * Math.max(0.05, tanHalf) * MIN_BODY_SHARE))
+      if (wantedCount > NPC_DRAW_BUDGET) target = Math.min(target, wanted.subarray(0, wantedCount).sort()[NPC_DRAW_BUDGET])
+      wantedCount = 0
+      const dt = radiusSeconds >= 0 ? Math.max(0, Math.min(0.1, seconds - radiusSeconds)) : 0
+      radiusSeconds = seconds
+      drawRadius = target < drawRadius ? target : Math.min(target, drawRadius + RADIUS_GROWTH * dt)
       frameNo++
       stepBorrow()
       frameSeconds = seconds
@@ -1270,21 +1335,27 @@ export function createCharacterRenderer(
       lastDrawnTris = 0
     },
     claim(p, distCells = 0) {
-      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0) return false
-      // Who has a character: a decline for them is a voxel figure where a skinned one belongs (`stats().declined`).
+      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0) return 'figure'
+      // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
       const wears = Boolean(p.own ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
-      const decline = (why: string): false => {
-        if (wears) declining[why] = (declining[why] ?? 0) + 1
-        return false
+      const decline = (why: string): CharacterPlacement => {
+        if (!wears) return 'figure'
+        declining[why] = (declining[why] ?? 0) + 1
+        return 'hidden'
       }
       const why = skinnedDeclineReason(p)
-      if (why) return decline(why)
+      // An open canopy is drawn by `figure()` with its body: a falling body with no canopy drawn would read as a fall.
+      if (why) {
+        decline(why)
+        return 'figure'
+      }
       if (!p.own) {
-        const prevInst = animInstances.get(p.seed)
-        const wasSkinned = prevInst !== undefined && prevInst.seenFrame === frameNo - 1
-        const maxDist = wasSkinned ? MAX_SKINNED_NPC_DIST_EXIT : MAX_SKINNED_NPC_DIST
-        if (distCells > maxDist) return decline('far')
-        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return decline('slots')
+        if (wears && wantedCount < wanted.length) wanted[wantedCount++] = distCells
+        const leftOut = distCells >= drawRadius ? 'far' : queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS ? 'slots' : null
+        if (leftOut) {
+          if (wears && (nearestLeavingOut < 0 || distCells < nearestLeavingOut)) nearestLeavingOut = distCells
+          return decline(leftOut)
+        }
       } else if (queued.length >= MAX_CHAR_INSTANCES) {
         return decline('slots')
       }
@@ -1312,17 +1383,17 @@ export function createCharacterRenderer(
       // The pack was lent more clips: same skeleton, so keep playing where it was.
       if (inst && inst.asset !== model.asset && inst.asset.nodes === model.asset.nodes) inst.asset = model.asset
       if (!inst || inst.asset !== model.asset) {
-        inst = createAnimInstance(model.asset)
+        inst = createAnimInstance(model.asset, p.own ? null : crowdVariety(p.seed, id))
         animInstances.set(p.seed, inst)
       } else if (inst.seenFrame !== frameNo - 1) {
-        // Back after a gap (out of view, out of reach, drawn as the voxel figure): start clean rather than blend from,
+        // Back after a gap (out of view, out of reach, left out of the budget): start clean rather than blend from,
         // or draw motion vectors against, a pose from seconds ago.
         inst.hasPrevPose = false
         inst.hasOut = false
         inst.snapElapsed = inst.snapDuration
       }
       const jCount = Math.max(1, model.asset.jointNodes.length)
-      if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return false
+      if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return decline('joints')
       ensureJointCapacity(gpu, jointCursor + jCount)
 
       const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : npcClips.get(p.seed) ?? null)
@@ -1336,6 +1407,9 @@ export function createCharacterRenderer(
       instanceDataU32[io + 33] = jCount
       instanceData[io + 34] = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - anchorScratch[1]
       instanceData[io + 35] = model.asset.ao ? 1 : 0
+      // Fully drawn inside the band, dithered out across it: the player is never faded.
+      instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
+      if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
@@ -1348,7 +1422,7 @@ export function createCharacterRenderer(
         lastPlayerUpperClip = pose.upperClipName
         lastPlayerTime = pose.activeTime
       }
-      return true
+      return 'skinned'
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false
@@ -1507,7 +1581,8 @@ export function createCharacterRenderer(
         const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
         feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
         feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
-        const mask = shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
+        // A body more than half faded out (#1097) casts nothing: it is at the edge of the draw radius.
+        const mask = instanceData[io + 36] < 0.5 ? 0 : shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
         shadowCascades[i] = mask
         if (mask) shadowCasterCount++
       }
@@ -1561,6 +1636,9 @@ export function createCharacterRenderer(
         override: clipOverride,
         lastError,
         declined: { ...declined },
+        drawRadius,
+        farthestDrawn,
+        nearestLeftOut,
       }
     },
     unload(id) {
