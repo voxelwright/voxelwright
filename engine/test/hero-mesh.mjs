@@ -1132,7 +1132,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   }
   assertHeroLod1(t, bake)
   assert.equal(bake.stats.coarseOnly, true, 'reviewed hero bake uses direct 10 cm coarse-core path (#1213)')
-  assert.ok(bake.stats.coarseCells >= 2500 && bake.stats.coarseCells < 6500, `coarse core populates hollow-cabin 10 cm body cells directly from the mesh (got ${bake.stats.coarseCells})`)
+  assert.ok(bake.stats.coarseCells >= 2500 && bake.stats.coarseCells < 7500, `coarse core populates 2-cell hollow-cabin 10 cm body cells directly from the mesh (got ${bake.stats.coarseCells})`)
   assert.equal(bake.stats.surfaceCorners, 0, 'no 2.5 cm smooth surface corners emitted')
   assert.equal(bake.stats.cabinCells, 0, 'no 2.5 cm/1.1 cm voxel cabin emitted')
 })

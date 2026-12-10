@@ -252,34 +252,41 @@ function buildSyntheticHeroPair() {
   const out = { pos: [], idx: [], uvs: [] }
   // Fine-cell coordinates (per = 4): 46x15x18 coarse = 184x60x72 fine.
   // Body spine + upper fenders + sills + bumpers + cabin with clear wheel arches around x=38, 146, y=14, r=13.5.
-  const s = 8
-  pushBox(out, 4, 180, 10, 34, 18, 54, s)   // spine
-  pushBox(out, 4, 180, 31, 40, 2, 70, s)    // upper fenders over arches
-  pushBox(out, 56, 128, 10, 32, 2, 70, s)   // sills between arches
-  pushBox(out, 164, 180, 10, 32, 2, 70, s)  // front bumper
-  pushBox(out, 4, 20, 10, 32, 2, 70, s)     // rear bumper
-  pushBox(out, 48, 118, 38, 58, 10, 62, s)  // greenhouse
-
-  const nVerts = out.pos.length / 3
-  const vertices = new Float32Array(nVerts * 8)
-  const tags = new Uint8Array(nVerts * 4)
-  for (let i = 0; i < nVerts; i++) {
-    vertices[i * 8] = out.pos[i * 3]
-    vertices[i * 8 + 1] = out.pos[i * 3 + 1]
-    vertices[i * 8 + 2] = out.pos[i * 3 + 2]
-    vertices[i * 8 + 3] = 0
-    vertices[i * 8 + 4] = 1
-    vertices[i * 8 + 5] = 0
-    vertices[i * 8 + 6] = 0.5
-    vertices[i * 8 + 7] = 0.5
-    tags[i * 4] = HERO_LAYER_BYTE.BODY_PAINT
-    tags[i * 4 + 3] = HERO_PART_ID.BODY
+  const s = 4
+  const boxes = [
+    [4, 180, 10, 34, 18, 54],   // spine
+    [4, 180, 31, 40, 2, 70],    // upper fenders over arches
+    [56, 128, 10, 32, 2, 70],   // sills between arches
+    [164, 180, 10, 32, 2, 70],  // front bumper
+    [4, 20, 10, 32, 2, 70],     // rear bumper
+    [48, 118, 38, 58, 10, 62],  // greenhouse
+  ]
+  for (const b of boxes) pushBox(out, ...b, s)
+  // Drop buried faces strictly inside another box so the test mesh represents an exterior shell, not internal bulkheads.
+  const keptPos = [], keptIdx = [], remap = new Map()
+  for (let t = 0; t < out.idx.length; t += 3) {
+    const a = out.idx[t], b = out.idx[t + 1], c = out.idx[t + 2]
+    const mx = (out.pos[a * 3] + out.pos[b * 3] + out.pos[c * 3]) / 3
+    const my = (out.pos[a * 3 + 1] + out.pos[b * 3 + 1] + out.pos[c * 3 + 1]) / 3
+    const mz = (out.pos[a * 3 + 2] + out.pos[b * 3 + 2] + out.pos[c * 3 + 2]) / 3
+    const buried = boxes.some(([x0, x1, y0, y1, z0, z1]) =>
+      mx > x0 + 0.01 && mx < x1 - 0.01 && my > y0 + 0.01 && my < y1 - 0.01 && mz > z0 + 0.01 && mz < z1 - 0.01)
+    if (buried) continue
+    for (const v of [a, b, c]) {
+      let nv = remap.get(v)
+      if (nv === undefined) {
+        nv = keptPos.length / 3
+        remap.set(v, nv)
+        keptPos.push(out.pos[v * 3], out.pos[v * 3 + 1], out.pos[v * 3 + 2])
+      }
+      keptIdx.push(nv)
+    }
   }
+  out.pos = keptPos
+  out.idx = keptIdx
+
   const indices = Uint32Array.from(out.idx)
-  const indices16 = Uint16Array.from(out.idx)
-  const ranges = Uint32Array.from([0, indices16.length, HERO_LAYER_BYTE.BODY_PAINT, 0])
-  const atlas = new Uint8Array(128 * 128 * 4)
-  const hmsBytes = packHeroMesh({ vertices, indices: indices16, tags, ranges, atlas })
+  const hmsBytes = packBoxes(out)
 
   const coarseSize = [46, 15, 18]
   const labels = new Uint8Array(indices.length / 3).fill(HERO_LAYER_BYTE.BODY_PAINT)
@@ -547,17 +554,39 @@ test('skin_backing fails skin the runtime finds no core behind, where mesh_agree
   const recessed = { pos: [], idx: [], uvs: [] }
   pushBox(recessed, 14, 163.5, 4.5, 43.5, 4.5, 67.5, 4)
   pushBox(recessed, 4.5, 14, 24.5, 43.5, 4.5, 67.5, 4)
-  const hollow = gateHeroCar({ record: recordOf(shell), hmsBytes: packBoxes(recessed) })
+  const recessedBytes = packBoxes(recessed)
+  const hollow = gateHeroCar({ record: recordOf(shell), hmsBytes: recessedBytes })
   assert.equal(hollow.rows.mesh_agreement.pass, true, `mesh_agreement lets the recess through: ${hollow.rows.mesh_agreement.why}`)
   assert.equal(hollow.rows.skin_backing.pass, false, hollow.rows.skin_backing.why)
   assert.ok(hollow.rows.skin_backing.worstPatchCm2 >= 1000, hollow.rows.skin_backing.why)
-  assert.equal(hollow.rows.skin_backing.blocking, SKIN_BACKING_BLOCKING)
-  assert.equal(hollow.why.includes('skin_backing:'), SKIN_BACKING_BLOCKING, 'a report-only row never fails the car')
-  assert.match(hollow.why, SKIN_BACKING_BLOCKING ? /skin_backing:/ : /skin_backing \(report-only\):/, 'a report-only failure still shows in why')
+  assert.equal(SKIN_BACKING_BLOCKING, true, 'skin_backing must be blocking (#1228)')
+  assert.equal(hollow.rows.skin_backing.blocking, true)
+  assert.equal(hollow.pass, false, 'a hollow core that drops skin on a cut must fail the gate (#1228)')
+  assert.match(hollow.why, /skin_backing:/)
 
-  // 3. Offset drift: the same skin over a core registered one cell off.
+  // 3. Building the coarse core directly from the recessed mesh with `hollowCabin: true` keeps a 2-cell outer
+  //    shell plus every mesh-touched cell, so the recessed lower rear panel stays backed (#1228).
+  const rebuilt = buildCoarseCoreFromMesh({
+    positions: Float32Array.from(recessed.pos),
+    indices: Uint32Array.from(recessed.idx),
+    coarseSize: size,
+    scale: 0.25,
+    offset: [0, 0, 0],
+    symmetrize: true,
+    singleComponent: true,
+    hollowCabin: true,
+    paintKind: DEFAULT_PAINT_KIND,
+    interiorKind: DEFAULT_INTERIOR_KIND,
+  })
+  const backed = gateHeroCar({ record: recordOf(rebuilt.kinds), hmsBytes: recessedBytes })
+  assert.equal(backed.rows.skin_backing.pass, true, backed.rows.skin_backing.why)
+  assert.ok(backed.rows.skin_backing.unbackedShare <= CORE_GATE_LIMITS.skinUnbackedShareMax, backed.rows.skin_backing.why)
+  assert.ok(backed.rows.skin_backing.worstPatchCm2 <= CORE_GATE_LIMITS.skinWorstPatchCm2, backed.rows.skin_backing.why)
+
+  // 4. Offset drift: the same skin over a core registered one cell off.
   const drift = gateHeroCar({ record: recordOf(solid, [1, 0, 0]), hmsBytes: boxBytes })
   assert.equal(drift.rows.skin_backing.pass, false, drift.rows.skin_backing.why)
+  assert.equal(drift.pass, false, 'offset drift failing skin_backing must fail the gate')
 })
 
 /** Resolved from this file, so the check runs from the repository root or from engine/ (the check runner's cwd). */
