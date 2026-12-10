@@ -523,6 +523,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const afterLoaderGone = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
   const afterDissolve = LOCAL ? Promise.race([afterLoaderGone, releasedEarly]) : nearPicture
 
+  // The world is heard once the loader has gone (#1271): the arrival sets the sound up behind the held loader, and a tap
+  // there started the city's beds, birds and all, before there was anything to see.
+  let loaderGone = false
+  void afterLoaderGone.then(() => { loaderGone = true })
+
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
   // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
@@ -1127,6 +1132,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           ground: core.ground_at,
           top: core.top_at,
           afoot: () => deps.getPlayHooks()?.me.on === true,
+          entered: () => loaderGone && deps.getFirst()?.engaged !== false,
           falls: () => ctrl.water?.landings ?? [],
           piers: () => sfPiers,
           crowd: (at) => {

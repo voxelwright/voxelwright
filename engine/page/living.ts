@@ -1,5 +1,6 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
+import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
@@ -482,7 +483,8 @@ export interface Living {
   /** A frame: what the keys ask of the thing ridden, the cue for one near, and where the eye is if it rides. True while it rides (the eye is then not the page's to move). */
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean }): void
+  /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */
@@ -996,8 +998,10 @@ export function living(o: {
   let wheelDriveNow: Living['wheelDrive'] = null
   // What was last said to the thing ridden and when, where the thing faced, and what is asked once (a roll, a jump, getting off).
   let saidGo = NaN, saidTurn = NaN, saidRise = NaN, saidBoost = -1, since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
-  let cue: { thing: Thing; remove(): void } | null = null, leave: (() => void) | null = null
-  // A phone has no keys: the cue is touched to get on, the left thumb's stick drives, and what a scheme's other
+  let reached: Thing | null = null, leave: (() => void) | null = null
+  /** A thing's outline from above, written over for each thing looked at in a frame. */
+  const outline: Footprint = { x: 0, y: 0, z: 0, fx: 1, fz: 0, halfLong: 0, halfWide: 0 }
+  // A phone has no keys: the steering-wheel key gets on (hud-enter.ts), the left thumb's stick drives, and what a scheme's other
   // keys do is a column of keys while riding (held ones for up and down, touched ones for what is done once). They
   // are the kit's keys where the kit is (play-hud.ts) and are shown only by touch (index.html). While anyone rides
   // the page says so (`html.riding`): the keys of one on foot step aside meanwhile (realm-ui.ts).
@@ -1145,11 +1149,15 @@ export function living(o: {
     seat.hidden = !offered()
     buttons.replaceChildren(...rises, ...onces, seat, ...leaves)
   }
-  // Beside a thing, F gets on it: a mode that is there only while the cue is, and takes that one key.
+  // Beside a thing, F gets on it: a mode that is there only while one can be got into, and takes that one key. What
+  // says so on screen (the thumb key by touch, the line at a desk) is hud-enter.ts's.
   let beside: (() => void) | null = null
-  const reach = (on: boolean) => {
-    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near); return true } })
-    else if (!on && beside) { beside(); beside = null }
+  const reach = (thing: Thing | null) => {
+    if (thing && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near, { byPlayer: true }); return true } })
+    else if (!thing && beside) { beside(); beside = null }
+    if (thing === reached) return
+    reached = thing
+    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => { if (!riding && thing.alive) mount(thing, { byPlayer: true }) } })
   }
   const where: Living['where'] = (thing) => {
     const piece = o.piece(thing.id)
@@ -2897,10 +2905,7 @@ export function living(o: {
   let outside: DriveCamMode = 'close'
   /** Says the ridden thing's keys on its card again (set as it is mounted). */
   let refreshCard: (() => void) | null = null
-  actions.onChange(() => {
-    if (cue) { cue.remove(); cue = null }
-    refreshCard?.()
-  })
+  actions.onChange(() => refreshCard?.())
   let lastWindowAt = -Infinity
   const view = (on: boolean, next?: DriveCamMode, silent = false) => {
     if (on && !offered()) return
@@ -3106,12 +3111,15 @@ export function living(o: {
       if (riding?.ref && o.world) {
         const asked = riding
         void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
-          if ((said !== 'full' && said !== 'gone' && said !== 'down') || riding !== asked) return
+          const refused = said === 'full' || said === 'gone' || said === 'down'
+          // Counted only on the world's yes: an answer never heard leaves the ride standing, and the line to be shown again.
+          if (said === 'ok' && opts?.byPlayer) enteredVehicle()
+          if (!refused || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
           o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
-      }
+      } else if (riding && opts?.byPlayer) enteredVehicle()
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) {
         leave?.(); leave = null
@@ -3161,7 +3169,7 @@ export function living(o: {
     refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
-    reach(false)
+    reach(null)
     leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
@@ -3316,7 +3324,7 @@ export function living(o: {
       unwear(thing)
       thing.fine = undefined
       thing.finePending = undefined
-      if (near === thing) { near = null; cue?.remove(); cue = null; reach(false) }
+      if (near === thing) { near = null; reach(null) }
       o.piece(thing.id)?.destroy()
       o.dropped?.(thing.id)
       smolderingWrecks.delete(thing.id)
@@ -3407,7 +3415,7 @@ export function living(o: {
       if (riding) mount(null)
       dismountSuppressed = false
       for (const thing of things) { thing.alive = false; unwear(thing) }
-      things.length = 0; struck.length = 0; near = null; cue?.remove(); cue = null
+      things.length = 0; struck.length = 0; near = null; reach(null)
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
@@ -3467,7 +3475,7 @@ export function living(o: {
               unwear(victim)
               victim.fine = undefined
               victim.finePending = undefined
-              if (near === victim) { near = null; cue?.remove(); cue = null; reach(false) }
+              if (near === victim) { near = null; reach(null) }
               o.piece(victim.id)?.destroy()
               o.dropped?.(victim.id)
               smolderingWrecks.delete(victim.id)
@@ -4115,25 +4123,35 @@ export function living(o: {
           }
         }
       }
-      // Near is near the body when there is one (#367): by the eye, which rides three metres behind someone on foot, a kart
-      // right beside them was out of reach and E did nothing until they had walked past it.
-      const eye = o.body?.() ?? [o.pose.x * M, o.pose.y * M, o.pose.z * M]
       if (!riding) {
-        // The nearest thing within reach of an arm, and a few steps more.
+        // The nearest thing to get into. On foot that is one within two metres of the body and looked at (#1277); with
+        // the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
+        const body = o.body?.() ?? null
+        const lookX = Math.sin(o.pose.yaw), lookZ = -Math.cos(o.pose.yaw)
         near = null
         let best = Infinity
         for (const thing of things) {
           const at = where(thing)
           if (!at) continue
-          const far = Math.hypot(at.at[0] - eye[0], at.at[1] - eye[1], at.at[2] - eye[2]) - Math.max(...thing.size) / 2
-          if (far < 45 && far < best) { best = far; near = thing }
+          let far: number | null
+          if (body) {
+            const alongX = thing.motor.front < 2
+            // About the box's middle, not `at.at`: that is the middle of mass, which can sit well off it. The height
+            // stays the mass's, which is what ENTER_DROP is measured from.
+            const middle = placeOf(thing, [thing.size[0] / 2, thing.size[1] / 2, thing.size[2] / 2]) ?? at.at
+            outline.x = middle[0]; outline.y = at.at[1]; outline.z = middle[2]; outline.fx = at.front[0]; outline.fz = at.front[2]
+            outline.halfLong = thing.size[alongX ? 0 : 2] / 2; outline.halfWide = thing.size[alongX ? 2 : 0] / 2
+            far = enterGap(body, lookX, lookZ, outline)
+          } else {
+            far = Math.hypot(at.at[0] - o.pose.x * M, at.at[1] - o.pose.y * M, at.at[2] - o.pose.z * M) - Math.max(...thing.size) / 2
+            if (far >= 45) far = null
+          }
+          if (far !== null && far < best) { best = far; near = thing }
         }
-        reach(near !== null)
-        if (cue && cue.thing !== near) { cue.remove(); cue = null }
-        if (near && !cue) { const thing = near; cue = { thing, remove: o.hud.cue(`${coarse.matches ? '' : `${actions.glyph('vehicle', 'keyboard')}  `}${SCHEMES[thing.controls ?? 'drive'].verb} the ${thing.name}`, () => { const at = where(thing); return at && [at.at[0], at.at[1] + thing.size[1] / 2 + 4, at.at[2]] }, () => { if (!riding && thing.alive) mount(thing) }).remove } }
+        reach(near)
         return false
       }
-      if (cue) { cue.remove(); cue = null }
+      reach(null)
       const scheme = SCHEMES[riding.controls ?? 'drive'], axes = { go: 0, turn: 0, rise: 0 }
       const isDrive = scheme.name === 'drive'
       for (const line of scheme.lines) {
