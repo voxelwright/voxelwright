@@ -63,6 +63,8 @@ const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'arrival'
 /** Only these cases (`--only desk,phone`): desk, first, still, phone, throttled. */
 const only = arg('only', null)?.split(',') ?? null
 const runs = (name) => !only || only.includes(name)
+/** Closes a scenario's context without waiting on a stalled one: what did not close stays listed for `cleanup`. */
+const shut = async (ctx) => { if ((await raceTimeout(ctx.close(), 2_000)) !== 'timeout') openContexts.delete(ctx) }
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
@@ -235,8 +237,7 @@ try {
     const up = await r.page.evaluate(() => ({ sit: globalThis.engine.me.limbs?.move?.name ?? null }))
     check(up.sit === null, `walking off, they stand up (${up.sit})`)
     await trip(r, 'desk')
-    openContexts.delete(r.ctx)
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
   if (runs('first')) {
@@ -247,16 +248,14 @@ try {
     check(got.landed && got.goal.from === 'first' && got.car === 'none', `a first visit lands with no car (${got.goal.from}, ${got.car})`)
     check(d <= 1000, `at North Beach (${(d / 10).toFixed(1)} m from Columbus Ave)`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
-    openContexts.delete(r.ctx)
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
   if (runs('still')) {
     console.log('\nreduced motion: still pictures')
     const r = await arrive('still', { records: { place: PLACE }, reduced: true, every: 500 })
     check(r.got.landed && r.got.dropped === 2, `fewer drops (${r.got.dropped}), and it lands`)
-    openContexts.delete(r.ctx)
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
   if (runs('phone')) {
@@ -269,8 +268,7 @@ try {
     check(r.title.contrast >= 4.5, `the phone's title keeps 4.5:1 over a white wall (${r.title.contrast.toFixed(1)}:1 on ${r.title.plate})`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await trip(r, 'phone')
-    openContexts.delete(r.ctx)
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
   if (runs('throttled')) {
@@ -329,10 +327,8 @@ try {
     check(res.honesty.veilAfterDone === 0 && !res.veilLeft,
       `throttled phone: #arrival-veil is never left bare after #loading goes (veilAfterDone ${res.honesty.veilAfterDone}, veilLeft ${res.veilLeft})`)
     check(errors.length === 0, `throttled phone: no page errors (${errors.slice(0, 3).join(' | ')})`)
-    openCdp.delete(cdp)
-    await cdp.detach().catch(() => {})
-    openContexts.delete(ctx)
-    await ctx.close()
+    if ((await raceTimeout(cdp.detach().catch(() => {}), 1_000)) !== 'timeout') openCdp.delete(cdp)
+    await shut(ctx)
   }
 } finally {
   await cleanup()

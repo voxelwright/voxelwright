@@ -721,6 +721,9 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       lastCanLock30 = wantCanLock30
       if (!s.eligible) {
         if (!s.whole) { floorMs = 0 }
+        // A catastrophic overload is a short burst: half of one from before an interruption must not finish it.
+        catastrophicMs = 0
+        clearWin()
         return null
       }
       if (!s.driving) {

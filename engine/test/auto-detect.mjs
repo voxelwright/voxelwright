@@ -321,10 +321,17 @@ check('AutoSettler (#941, #1273): floor exhaustion and catastrophic rescue engag
   // Another tier starts its dwell from nothing.
   const swap = createAutoSettler()
   for (let i = 0; i < 35; i++) swap.update(play)
-  for (let i = 0; i < 34; i++) swap.update(play)
+  for (let i = 0; i < 33; i++) swap.update(play)
+  assert.ok(swap.floorMs > 3000 && !swap.locked30, `one sample short of the lock (${swap.floorMs} ms)`)
   swap.update({ ...play, eligible: false })
   assert.equal(swap.update({ ...play, tier: 'high' }), null)
   assert.ok(swap.floorMs <= 100, `the new tier's dwell starts over (${swap.floorMs} ms)`)
+  // Eight tenths of a catastrophic burst, an interruption, one more frame: not a burst, so no lock (#1273).
+  const burst = createAutoSettler()
+  for (let i = 0; i < 8; i++) burst.update({ ...play, totalGpuMs: 85 })
+  burst.update({ ...play, eligible: false })
+  burst.update({ ...play, totalGpuMs: 85 })
+  assert.equal(burst.locked30, false)
   const thread = createAutoSettler()
   for (let i = 0; i < 200; i++) assert.equal(thread.update({ ...play, workCpuMs: 12, totalGpuMs: 11.5 }), null)
   assert.ok(thread.cpuBoundMs > 10_000 && thread.exhaustedMs === 0 && !thread.locked30)

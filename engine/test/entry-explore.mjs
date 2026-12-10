@@ -477,7 +477,7 @@ test('entry.ts arrive() with slow peripheral streaming still finds underfoot foo
       feet: () => 100,
       // Peripheral warmSpot (`near` + first `hold`) stays slow/unresolved, while the close-up `streamTarget` (`hold` #2) completes!
       near: () => new Promise(() => {}),
-      hold: () => (++holdCalls === 1 ? new Promise(() => {}) : Promise.resolve()),
+      hold: () => (++holdCalls === 1 ? new Promise(() => {}) : Promise.resolve(true)),
       focus() {},
       whole: () => true,
       shot(s) { activeShot = s },

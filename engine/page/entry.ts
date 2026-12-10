@@ -884,7 +884,8 @@ export function createEntry(o: EntryNeeds): EntryController {
       // Track underfoot tile readiness separately from full peripheral `warm()` streaming (#1071): on throttled
       // links, once the underfoot tile and real footing are in, lift the loader onto the 3D map while `near()`
       // continues warming surrounding streets during the drops (with `WAIT_MOST` grace at the last drop).
-      void Promise.resolve(o.hold(stood.at[0], stood.at[2])).then(() => { holdDone = true }, () => { holdDone = true })
+      // A hold that failed is not ground that is ready: `streamDone` / `nearDone` can still say so for themselves.
+      void Promise.resolve(o.hold(stood.at[0], stood.at[2])).then((held) => { holdDone = held }, () => {})
       void streamTarget(stood.at[0] / M, stood.at[2] / M, stood.at[1] / M + 2).then(() => { nearDone = true })
       return stood
     }
