@@ -468,6 +468,36 @@ try {
         if (polish.away) check(!polish.mmSeen && polish.whereSafe, `stand: quiet has put the minimap away (${polish.mmSeen ? 'still seen' : 'hidden'}), #where ${polish.whereSeen ? 'seen' : 'away'}${polish.whereSafe ? '' : ' and outside the safe area'}`)
         else check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
+        if (!phone && mode === 'default') {
+          // The HUD scales with the screen (#1184): the owner found the minimap "comically small" at 3384 x 1289, where it
+          // stayed 164 x 102 px. On a 1080p screen and on his window it is at least 12% of the height, the health bar
+          // under it stays clear of it, and nothing the HUD shows runs off the screen.
+          for (const [w, h] of [[1920, 1080], [3384, 1289]]) {
+            await page.setViewportSize({ width: w, height: h })
+            await page.waitForTimeout(400)
+            const big = await page.evaluate(() => {
+              const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+              const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, height: r.height } }
+              const mm = document.querySelector('#minimap'), hp = document.querySelector('.ph-health')
+              const m = vis(mm) ? box(mm) : null, p = vis(hp) ? box(hp) : null
+              const meets = !!(m && p && m.left < p.right && m.right > p.left && m.top < p.bottom && m.bottom > p.top)
+              const off = []
+              for (const el of document.querySelectorAll('#minimap, #where, #realm .cues, #realm [data-panel], #over [data-panel] > *')) {
+                if (!vis(el)) continue
+                const r = box(el)
+                if (r.right - r.left < 2 || r.height < 2) continue
+                if (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) off.push(`${el.id || el.className || el.dataset.panel} ${r.left | 0},${r.top | 0}..${r.right | 0},${r.bottom | 0}`)
+              }
+              return { frac: m ? m.height / innerHeight : 0, meets, off: off.slice(0, 4) }
+            })
+            check(big.frac >= 0.12, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (at least 12%, #1184)`)
+            check(!big.meets, `stand ${w}x${h}: the health bar stays clear of the minimap`)
+            check(!big.off.length, `stand ${w}x${h}: no HUD panel runs off the screen${big.off.length ? ` (${big.off.join('; ')})` : ''}`)
+          }
+          await page.setViewportSize(SIZES[size].viewport)
+          await page.waitForTimeout(400)
+        }
+        if (phone) { /* checked above */ }
         else {
           check(!polish.phoneKbdVisible, 'stand: desktop Phone trigger rests hidden until focus or unread (#812 declutter)')
           const focusShown = await page.evaluate(() => {

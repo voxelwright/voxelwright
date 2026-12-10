@@ -6,6 +6,7 @@ import type { Target } from '../probe/gpu.ts'
 import { actions } from './actions.ts'
 import { DEVICE } from './bay.ts'
 import type { Hud, Project } from './hud.ts'
+import { hudZoom } from './hud-shell.ts'
 import type { Input } from './input.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { OverlayTemporal, View } from './march.ts'
@@ -1916,8 +1917,9 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         }
       }
       el.onclick = isNear && t.onAct ? t.onAct : null
-      const hw = Math.max(76, (el.offsetWidth || 152) * 0.5 + 4)
-      const hh = Math.max(15, (el.offsetHeight || 26) * 0.5 + 4)
+      const zoom = hudZoom(el)
+      const hw = Math.max(76, (el.offsetWidth || 152) * zoom * 0.5 + 4)
+      const hh = Math.max(15, (el.offsetHeight || 26) * zoom * 0.5 + 4)
       const cx = Math.max(hw + 8, Math.min(vw - hw - 8, proj[0]))
       let cy = Math.max(46, Math.min(vh - 46, proj[1]))
       for (let tries = 0; tries < 4; tries++) {
@@ -1927,7 +1929,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
         cy = above >= 46 ? above : Math.min(vh - 46, hit.y + hh + hit.hh + 2)
       }
       placedBoxes.push({ x: cx, y: cy, hw, hh })
-      el.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px) translate(-50%, -50%)`
+      el.style.transform = `translate(${(cx / zoom).toFixed(1)}px, ${(cy / zoom).toFixed(1)}px) translate(-50%, -50%)`
     }
   }
 

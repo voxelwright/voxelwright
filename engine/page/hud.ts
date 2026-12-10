@@ -4,7 +4,7 @@
 //
 // Everything shown here that someone typed (a name, a wish, what was said) is put as text, never as markup.
 import type { Ask } from './ask.ts'
-import { popLayoutRemove } from './hud-shell.ts'
+import { hudZoom, popLayoutRemove } from './hud-shell.ts'
 import { written, type Input } from './input.ts'
 import { small } from './picture.ts'
 
@@ -324,9 +324,10 @@ export function hud(input: Input): Hud {
     // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
     // held wide, or the driving stunts panel while scoring): a notice over them hid both (#134, #304).
     notices.style.top = ''
-    const cssTop = parseFloat(getComputedStyle(notices).top) || 0
+    const noticeZoom = hudZoom(notices)
+    const cssTop = (parseFloat(getComputedStyle(notices).top) || 0) * noticeZoom
     const need = noticeClearTop()
-    if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
+    if (need > cssTop) notices.style.top = `${Math.ceil(need / noticeZoom)}px`
     notices.append(n)
     let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
     const run = {
@@ -493,7 +494,7 @@ export function hud(input: Input): Hud {
           const need = noticeClearTop()
           if (need > 0) {
             const curTop = notices.getBoundingClientRect().top
-            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need)}px`
+            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need / hudZoom(notices))}px`
           }
         }
       } else {
@@ -551,7 +552,7 @@ export function hud(input: Input): Hud {
       if (needMeasure) {
         for (let i = 0; i < pending.length; i++) {
           const c = pending[i].cue
-          if (c.w <= 0 || c.h <= 0) { c.w = c.el.offsetWidth; c.h = c.el.offsetHeight }
+          if (c.w <= 0 || c.h <= 0) { const z = hudZoom(c.el); c.w = c.el.offsetWidth * z; c.h = c.el.offsetHeight * z }
         }
       }
       // Phase 2: resolve collisions & apply transform only when moved >= 0.1 px.
@@ -593,7 +594,8 @@ export function hud(input: Input): Hud {
         const rx = Math.round(x * 10) / 10, ry = Math.round(y * 10) / 10
         if (rx !== cue.lastX || ry !== cue.lastY) {
           cue.lastX = rx; cue.lastY = ry
-          cue.el.style.transform = `translate(${rx.toFixed(1)}px, ${ry.toFixed(1)}px) translate(-50%, -140%)`
+          const z = hudZoom(cue.el)
+          cue.el.style.transform = `translate(${(rx / z).toFixed(1)}px, ${(ry / z).toFixed(1)}px) translate(-50%, -140%)`
         }
       }
     },

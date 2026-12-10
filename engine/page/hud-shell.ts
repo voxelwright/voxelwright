@@ -260,6 +260,16 @@ export function createEventQueue(limit = 2): EventQueue {
  * (`position: absolute` pinned at its last box, `data-exiting="1"`, `aria-hidden="true"`) so sibling elements
  * glide simultaneously instead of waiting for a dissolve gap. Removes immediately when `instant` or reduced motion.
  */
+/**
+ * The CSS zoom an element is drawn at (the HUD scale, #1184): 1 where nothing is zoomed or the browser lacks
+ * `currentCSSZoom`. A screen-space length written into a zoomed element's style is divided by it; a length read from
+ * `offsetWidth` and used against screen coordinates is multiplied by it.
+ */
+export function hudZoom(el: Element): number {
+  const z = (el as Element & { currentCSSZoom?: number }).currentCSSZoom
+  return typeof z === 'number' && z > 0 && Number.isFinite(z) ? z : 1
+}
+
 export function popLayoutRemove(el: HTMLElement, durationMs = 150, instant = false): void {
   if (!el.isConnected) return
   const reduced = instant || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
