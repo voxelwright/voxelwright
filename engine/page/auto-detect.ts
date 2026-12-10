@@ -791,7 +791,13 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
         return null
       }
 
-      if (lowScaleMs >= c.lowScaleDwellMs || floorMs >= c.floorDwellMs) {
+      // On interval-steered GPUs (`s.whole === false || !s.clocked`), the governor's `dropHolds` (up to 6 s) +
+      // `probeDwell` (4 s) holds a post-spike drop below 0.50 for up to 10 s while running at 60 fps (`lateShare < lateShareTrigger`,
+      // since a single late frame already pushes `lateShare` to `lateWeight = 0.10`). Wait past one full probe cycle (11 s)
+      // before calling low-scale limbo permanent so a single hitch never wrongly demotes a smooth tier (#957).
+      const intervalSteered = s.whole === false || !s.clocked
+      const lowNeedMs = intervalSteered && s.lateShare < c.lateShareTrigger ? Math.max(c.lowScaleDwellMs, 11_000) : c.lowScaleDwellMs
+      if (lowScaleMs >= lowNeedMs || floorMs >= c.floorDwellMs) {
         // When a saved/detected tier is severely over budget at its floor (>2x GPU budget on whole cost, or >45% late at
         // Ultra on an unclocked device where High still enables GI+ReSTIR), step two tiers so an integrated GPU or phone
         // does not spend 24 s stepping through unplayable tiers one at a time (#941).

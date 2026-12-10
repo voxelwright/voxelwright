@@ -260,6 +260,20 @@ check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibili
   // Reset restores fresh budget (manual Settings Auto-detect click)
   settler.reset()
   assert.equal(settler.downshifts, 0)
+
+  // Interval-steered GPU (!whole) running smoothly (including an occasional single late frame where lateShare=0.10 < 0.35)
+  // gets 11s dwell below 0.50 so a single spike + governor dropHold/probeDwell (up to 10s) does not falsely drop med -> min
+  // (#957), while sustained >11s limbo (or >=35% late frames) still drops.
+  const smoothInterval = createAutoSettler()
+  const smoothSample = { ...base, tier: 'med', scale: 0.45, floor: 0.35, shed: 0, whole: false, lateShare: 0.0, totalGpuMs: 5.5 }
+  for (let i = 0; i < 35; i++) assert.equal(smoothInterval.update(smoothSample), null) // 3.5s warmup
+  for (let i = 0; i < 95; i++) {
+    const ls = i === 60 ? 0.10 : 0.0 // single late frame at 6s must not snap dwell to 4.5s
+    assert.equal(smoothInterval.update({ ...smoothSample, lateShare: ls }), null)
+  }
+  let lateShifted = null
+  for (let i = 0; i < 25 && !lateShifted; i++) lateShifted = smoothInterval.update(smoothSample) // crosses 11.0s -> drops
+  assert.equal(lateShifted, 'min')
 })
 
 check('AutoSettler (#941): a lock the governor took is exhaustion wherever the scale climbed, and frames that are not play pause the count', () => {

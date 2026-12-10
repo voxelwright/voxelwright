@@ -2578,6 +2578,17 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           culled++
           continue
         }
+        // Render-scale-independent angular size cull (#957): skip non-emissive pieces whose entire bounding sphere
+        // projects to < 0.4% of viewport height (~2.9 px at 720p), or heavy fine-voxel pieces (< 1.2%, ~8.6 px at 720p).
+        const depthAlong = (cx - eye0) * fx + (cy - eye1) * fy + (cz - eye2) * fz
+        if (depthAlong > rad && !piece.ghost && !(piece.lamps && piece.lamps.length > 0)) {
+          const ang = rad / (depthAlong * tanHalf)
+          if (ang < 0.004 || (cell < 0.9 && piece.count > 2000 && ang < 0.012)) {
+            if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) releaseBent(piece)
+            culled++
+            continue
+          }
+        }
 
         const base = visibleCount * uniformFloats
         const lamps = piece.lamps

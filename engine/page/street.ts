@@ -18,7 +18,7 @@ import { actions } from './actions.ts'
 import { heroPaintFinish, parseHeroWheels, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
 import { introPlant } from './intro/plant.ts'
 import { huskStreet, type HuskCarPose } from './husk-car.ts'
-import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
+import { createStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_MESH_HYSTERESIS, STREET_WHEEL_ID, streetMeshOn, streetMeshWanted, type StreetMeshCar } from './street-mesh.ts'
 import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
 import { rollsOnCarWheels, type WheelProfile } from './wheel-carve.ts'
@@ -297,6 +297,13 @@ const idSeed = (n: number) => mix(n % 2147483647, Math.floor(n / 2147483647))
 
 /** Cars are drawn this far off, and driven round the eye this far; parked ones are set down this far. */
 const DRAWN = 3600, DRIVEN = 2600, PARKED = DEVICE === 'phone' ? 2200 : 2800, CURVE = 60
+/**
+ * Per-class street vehicle draw cutoff (cells, #957): passenger cars match the sleeping hero-mesh horizon
+ * (`STREET_MESH_DIST = 1600` on desktop, plus `STREET_MESH_HYSTERESIS` while mesh-drawn) so distant cars retire
+ * cleanly instead of falling back to 5,000-face voxel pieces (~1.5 M vertices/frame in downtown SF); tall transit keeps 240 m reach.
+ */
+export const CAR_DRAWN = DEVICE === 'phone' ? 1400 : STREET_MESH_DIST
+export const TRANSIT_DRAWN = DEVICE === 'phone' ? 2000 : 2400
 /** The Broadway Tunnel's OSM way (8921175): dug as twin bores where the land has them (`bay_tunnel_y`), so its road
  * is open to cars and to the city's router, unlike every other tunnel (#352). */
 export const BROADWAY_BORE_WAY = 8921175
@@ -4232,7 +4239,12 @@ export function street(o: {
     const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
     const dFlat = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
     const isMoving = c.kind === 'traffic' || c.kind === 'tram' || c.kind === 'cable'
-    const maxDraw = isMoving ? TRAFFIC_DRAWN : DRAWN
+    const isTransit = c.kind === 'tram' || c.kind === 'cable' || c.model.kind === 'bus'
+    const heroHorizon = c.model.heroMesh && streetMeshOn()
+      ? (DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST) * (c.piece?.meshDrawn ? STREET_MESH_HYSTERESIS : 1)
+      : CAR_DRAWN
+    const classMax = isTransit ? TRANSIT_DRAWN : heroHorizon
+    const maxDraw = Math.min(isMoving ? TRAFFIC_DRAWN : DRAWN, classMax)
     const lod = lods(c.model)
     let wantIdx = -1
     if (d < maxDraw && (!isMoving || (dFlat <= TRAFFIC_DRAWN && c.hasGround !== false)) && (!c.thing || c.landing)) {
@@ -4241,7 +4253,7 @@ export function street(o: {
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
       if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
         const fineDist = DEVICE === 'phone' ? 280 : 450
-        const medDist = DEVICE === 'phone' ? 550 : 1300
+        const medDist = DEVICE === 'phone' ? 550 : 700
         const curIdx = c.shown ? lod.findIndex((x) => `${x.i}` === c.shown) : -1
         const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
         const medExit = curIdx >= 1 ? medDist + 100 : medDist

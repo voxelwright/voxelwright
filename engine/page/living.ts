@@ -2738,21 +2738,29 @@ export function living(o: {
       }
     }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
+    const LIVING_FINE_OUT_SQ = 620 * 620
+    const LIVING_FINE_IN_SQ = 580 * 580
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
+      const distSq = body ? (body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2 : 0
+      const hasHeroOrHusk = Boolean(worn[0]?.piece.hero || worn[0]?.coarseHero || worn[0]?.coarseHusk)
+      // Non-hero living vehicles (e.g. sculpted 2.5 cm coupes or legacy voxel sedans) fall back to their lightweight
+      // 10 cm coarse body beyond 60 m (58 m / 62 m hysteresis) so distant cars never submit 40k–290k fine faces (#957).
+      const wasFineHidden = Boolean(worn[0] && worn[0].piece.cell === 0)
+      const farFine = Boolean(body && body.born.faces.length > 0 && thing !== riding && !hasHeroOrHusk && !thing.lookHeld && distSq > (wasFineHidden ? LIVING_FINE_IN_SQ : LIVING_FINE_OUT_SQ))
       // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails,
       // except while the street is still holding and drawing the parked mesh (`thing.lookHeld`) or while an
       // HSK1 street mesh is actively hiding it (`coarseHusk`, #1141).
       const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].coarseHusk && !worn[0].piece.hero && !thing.lookHeld)
-      if (body) body.cell = coarseWaiting ? 1 : (worn[0]?.coarseHusk ? 1 : 0)
-      const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+      if (body) body.cell = coarseWaiting || farFine ? 1 : (worn[0]?.coarseHusk ? 1 : 0)
+      const farInterior = body && thing !== riding && distSq > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
       const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
         if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
-        if (thing.lookHeld || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
+        if (thing.lookHeld || farFine || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
       }
