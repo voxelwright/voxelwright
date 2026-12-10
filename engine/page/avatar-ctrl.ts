@@ -98,6 +98,9 @@ const EMPTY_STATS: CharacterRendererStats = {
   activePlayerTime: 0,
   override: null,
   lastError: null,
+  drawRadius: 0,
+  farthestDrawn: -1,
+  nearestLeftOut: -1,
   declined: {},
 }
 
