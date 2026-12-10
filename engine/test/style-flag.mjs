@@ -55,8 +55,12 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
   assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
 })
 
-check('fogBankWarmAmount: dawn bank only; zero with the switch off, at night, at a high sun and without a bank (#1160)', () => {
+check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero with the switch off, at night and without a bank (#1160)', () => {
   const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+  assert.equal(styleMod.fogBankDayAmount(off, 0.78, 1), 0, 'day amount switch off')
+  assert.equal(styleMod.fogBankDayAmount(c, 0.78, 0), 0, 'day amount at night')
+  assert.equal(styleMod.fogBankDayAmount(c, 0.04, 1), 0, 'day amount without bank')
+  assert.equal(styleMod.fogBankDayAmount(c, 0.78, 1), 1, 'day amount on daytime bank')
   assert.equal(styleMod.fogBankWarmAmount(off, 0.02, 0.78, 1), 0, 'switch off')
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 0), 0, 'night (no daylight)')
   assert.equal(styleMod.fogBankWarmAmount(c, 0.6, 0.78, 1), 0, 'high sun')

@@ -130,12 +130,20 @@ export function goldenWarmAmount(controls: SkyControls, sunY: number, fogLvl: nu
 }
 
 /**
+ * Daytime low fog-bank factor (C-03, #1160) for fog-bank density, reach and breakup: zero with the switch off,
+ * zero without a real bank (`fogBank`), and zero at night (`day <= 0`) so night fog (#1117) is unchanged.
+ */
+export function fogBankDayAmount(controls: SkyControls, fogLvl: number, day: number): number {
+  return controls.fogLowLying * fogBank(fogLvl) * Math.max(0, Math.min(1, day))
+}
+
+/**
  * Dawn fog-bank warmth (C-03, #1160) handed to the froxel fog's light: the control, scaled by the bank (`fogBank`, `fogLowLying`),
  * by how low the sun is (`1 - skyDayFade`) and by daylight (`day`, 0 at night), so night fog (#1117) and midday fog keep their light.
  * 0 with the switch off.
  */
 export function fogBankWarmAmount(controls: SkyControls, sunY: number, fogLvl: number, day: number): number {
-  return controls.fogBankWarm * controls.fogLowLying * fogBank(fogLvl) * (1 - skyDayFade(sunY)) * Math.max(0, Math.min(1, day))
+  return controls.fogBankWarm * fogBankDayAmount(controls, fogLvl, day) * (1 - skyDayFade(sunY))
 }
 
 /**

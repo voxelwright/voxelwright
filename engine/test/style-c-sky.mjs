@@ -80,15 +80,22 @@ const rectPixels = ({ w, h, data }, rects) => {
 }
 export function goldenClearSky(pngBuf, rect = GOLDEN_CLEAR_RECT) {
   const px = rectPixels(decodePng(pngBuf), [rect])
+  if (!px.length) return { coolRedOverBlue: NaN, blueShare: 1, mean: 0, sampleCount: 0, lumaRange: 0 }
   const sorted = px.slice().sort((a, b) => a[0] / Math.max(1, a[2]) - b[0] / Math.max(1, b[2]))
   const cool = sorted.slice(0, Math.ceil(sorted.length / 4))
   const sum = (a, c) => a.reduce((t, p) => t + p[c], 0)
-  return { coolRedOverBlue: sum(cool, 2) > 0 ? sum(cool, 0) / sum(cool, 2) : Infinity, blueShare: px.filter(([r, , b]) => b - r > 20).length / px.length, mean: (sum(px, 0) + sum(px, 2)) / (2 * px.length) }
+  let minL = 255, maxL = 0
+  for (const [r, g, b] of px) { const l = 0.2126 * r + 0.7152 * g + 0.0722 * b; if (l < minL) minL = l; if (l > maxL) maxL = l }
+  return { coolRedOverBlue: sum(cool, 2) > 0 ? sum(cool, 0) / sum(cool, 2) : Infinity, blueShare: px.filter(([r, , b]) => b - r > 20).length / px.length, mean: (sum(px, 0) + sum(px, 2)) / (2 * px.length), sampleCount: px.length, lumaRange: maxL - minL }
 }
 /** Below this mean (0-255) of red and blue over the region there is no sky to measure (a black or failed capture), which fails rather than passes. */
 export const GOLDEN_MEASURABLE_MEAN = 24
-export function judgeGoldenSky({ coolRedOverBlue, blueShare, mean = 255 }) {
+export const GOLDEN_MIN_SAMPLES = 64
+export const GOLDEN_MIN_LUMA_RANGE = 4
+export function judgeGoldenSky({ coolRedOverBlue, blueShare, mean = 255, sampleCount = 1000, lumaRange = 40 }) {
+  if (!(sampleCount >= GOLDEN_MIN_SAMPLES)) return [`golden-hour low sky has too few pixels (${sampleCount} < ${GOLDEN_MIN_SAMPLES}): a tiny or corrupt capture`]
   if (!(mean >= GOLDEN_MEASURABLE_MEAN) || !Number.isFinite(coolRedOverBlue)) return [`golden-hour low sky not measurable (mean ${Number(mean).toFixed(1)} < ${GOLDEN_MEASURABLE_MEAN}): a black or failed capture`]
+  if (!(lumaRange >= GOLDEN_MIN_LUMA_RANGE)) return [`golden-hour low sky is flat/clipped (luma range ${Number(lumaRange).toFixed(1)} < ${GOLDEN_MIN_LUMA_RANGE}): a blank or uniform capture`]
   const fails = []
   if (!(coolRedOverBlue >= GOLDEN_CLEAR_RB_MIN)) fails.push(`golden-hour clear low sky R/B ${coolRedOverBlue.toFixed(3)} < ${GOLDEN_CLEAR_RB_MIN} (the sky between the clouds is blue; C-04 1.32)`)
   if (!(blueShare <= GOLDEN_BLUE_SHARE_MAX)) fails.push(`golden-hour low sky blue share ${blueShare.toFixed(3)} > ${GOLDEN_BLUE_SHARE_MAX} (C-04 0.000)`)
@@ -264,6 +271,8 @@ if (has('self-check')) {
   if (judgeGoldenSky({ coolRedOverBlue: 1.318, blueShare: 0 }).length) bad.push('the C-04 plate (1.32, no blue) should pass')
   if (judgeGoldenSky({ coolRedOverBlue: Infinity, blueShare: 0, mean: 0 }).length === 0) bad.push('an all-black golden-hour frame should fail')
   if (judgeGoldenSky({ coolRedOverBlue: 1.2, blueShare: 0, mean: 4 }).length === 0) bad.push('a near-black golden-hour frame should fail')
+  if (judgeGoldenSky({ coolRedOverBlue: 1.0, blueShare: 0, mean: 255, sampleCount: 1, lumaRange: 0 }).length === 0) bad.push('a 1x1 white golden-hour capture should fail')
+  if (judgeGoldenSky({ coolRedOverBlue: 1.0, blueShare: 0, mean: 128, sampleCount: 256, lumaRange: 0 }).length === 0) bad.push('a uniform gray golden-hour capture should fail')
   if (judgeFogBank({ p90: 208, fogShare: 0.329, openShare: 0.312, fogRedOverBlue: 1.164 }).length) bad.push('the C-03 plate\'s fog bank should pass')
   if (judgeFogBank({ p90: 217, fogShare: 0.671, openShare: 0.027, fogRedOverBlue: 0.907 }).length === 0) bad.push('main\'s fog sheet should fail')
   if (judgeFogBank({ p90: 120, fogShare: 0.3, openShare: 0.3, fogRedOverBlue: 1.1 }).length === 0) bad.push('a bay with no fog should fail')
@@ -284,7 +293,7 @@ if (png && has('golden')) {
   process.exit(fails.length ? 1 : 0)
 }
 if (png && has('fog')) {
-  const buf = readFileSync(png), m = has('plate') ? 0 : mintStripeShare(buf), b = fogBankMeasure(buf, has('plate') ? C03_WATER_RECTS : FOG_WATER_RECTS), c = fogSkyCloudCover(buf, has('plate') ? C03_SKY_RECTS : FOG_SKY_RECTS)
+  const buf = readFileSync(png), m = mintStripeShare(buf), b = fogBankMeasure(buf, has('plate') ? C03_WATER_RECTS : FOG_WATER_RECTS), c = fogSkyCloudCover(buf, has('plate') ? C03_SKY_RECTS : FOG_SKY_RECTS)
   const fails = [...judgeFogDawn(m), ...judgeFogBank(b), ...judgeFogSkyClouds(c)]
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: mint share ${m.toFixed(4)}, water band p90 ${b.p90.toFixed(0)}, fog ${b.fogShare.toFixed(3)}, open ${b.openShare.toFixed(3)}, fog R/B ${b.fogRedOverBlue.toFixed(3)}, sky clouds ${c.cloudShare.toFixed(3)}`)
   for (const f of fails) console.log(`         ${f}`)

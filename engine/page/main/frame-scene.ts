@@ -963,7 +963,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.22)
           erosion = Math.min(erosion, 0.20)
         }
-        if (bankSky > 0 && march.rain <= 0 && march.cloud <= 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky
+        const drySky = Math.max(0, 1 - Math.max(march.rain, march.cloud) * 4)
+        if (bankSky > 0 && drySky > 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky * drySky
         cov = Math.min(0.94, cov)
         const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
         const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
