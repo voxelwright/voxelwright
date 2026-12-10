@@ -891,6 +891,32 @@ for (const paused of [11_000, 12_100]) test(`a ${paused / 1000} s pause before t
   r.controller.dispose()
 })
 
+test('the rest between map requests does not count against the time limit of the next wait', { timeout: 4000 }, async (t) => {
+  const r = rig(t, { map: null })
+  r.controller.release('busted', there)
+  r.controller.frame(0.02)
+  await setImmediate()
+  // The map loads, that arrest finishes, and a death comes while the loader is still resting.
+  r.g.map = { places: [station, clinic] }
+  const idle = r.enter('idle', true)
+  r.controller.frame(0.02)
+  await idle
+  r.g.map = null
+  r.controller.release('wasted', there)
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 1, 'not asked again yet')
+  r.clock.now += 2600
+  r.controller.frame(0.02)
+  equal(r.g.mapRequests, 2)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'the map gets the whole limit from the request')
+  r.clock.now += 1100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
+  r.controller.dispose()
+})
+
 // A busy state that loses the world ends in one of three places. An arrest goes back in line (cooldown). An Unstuck
 // ends in idle, or back in the map wait when a death was already waiting there. A move in progress ignores new arrests and deaths.
 for (const where of ['fading', 'searching', 'staging']) for (const [how, leave] of [['an arrest', 'cooldown'], ['an Unstuck', 'idle'], ['an Unstuck during the map wait', 'waitingForMap']]) {

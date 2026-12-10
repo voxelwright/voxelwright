@@ -171,7 +171,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   let cooldownUntil = 0
   /** The earliest an owed arrest or death may start again after a failed move. Unstuck moves leave it alone. */
   let retryAt = 0
-  /** When the map was first asked for on behalf of what is owed. Only a new `release` clears it, not a move or a cooldown. */
+  /** When what is owed first had a map request in flight. Only a new `release` clears it, not a move or a cooldown. */
   let waitingSince: number | null = null
   let mapGaveUp = false
   let wastedAt = 0
@@ -572,8 +572,6 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         }
         // Keep play available while the shared map loader retries. Fade only once it knows the destination.
         if (state === 'idle') go('waitingForMap')
-        // The limit starts with the first request, so a pause before it costs the map nothing.
-        waitingSince ??= now
         if (!mapAsk.loading && now >= mapAsk.nextAt) {
           mapAsk.loading = true
           void o.ensureMap().catch(() => false).finally(() => {
@@ -581,6 +579,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
             mapAsk.nextAt = performance.now() + MAP_ASK_MS
           })
         }
+        // The limit starts once a request is in flight, an earlier one included, so a pause or the loader's rest before it costs nothing.
+        if (mapAsk.loading) waitingSince ??= now
       }
       if (dt <= 0 || !canRecover()) {
         prompt.hidden = true
