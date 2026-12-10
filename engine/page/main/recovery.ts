@@ -171,9 +171,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
   let cooldownUntil = 0
   /** The earliest an owed arrest or death may start again after a failed move. Unstuck moves leave it alone. */
   let retryAt = 0
-  /** The wait for the map belongs to what is owed: `release` starts it, and moves and cooldowns leave it alone. */
-  let waitingSince = 0
-  let mapAsked = false
+  /** When the map was first asked for on behalf of what is owed. Only a new `release` clears it, not a move or a cooldown. */
+  let waitingSince: number | null = null
   let mapGaveUp = false
   let wastedAt = 0
   const mapAsk = { loading: false, nextAt: 0 }
@@ -493,8 +492,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
     if (BUSY.has(state) || pending) return
     pending = { kind, from }
     retryAt = 0
-    waitingSince = performance.now()
-    mapAsked = mapGaveUp = false
+    waitingSince = null
+    mapGaveUp = false
     if (kind === 'wasted') {
       wastedAt = performance.now()
       wastedBanner.hidden = false
@@ -564,11 +563,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       // What is owed keeps its own time, so it can start from a cooldown that a failed Unstuck or shore move began.
       if (dt > 0 && pending && ready() && now >= retryAt) {
         // The map is the only thing that can name a destination, but it must not hold an arrest or death forever.
-        if (mapMissing() && now - waitingSince >= MAP_GIVE_UP_MS) {
-          // A pause can use up the time before the map was asked for once. The wait then starts now.
-          if (mapAsked) mapGaveUp = true
-          else waitingSince = now
-        }
+        if (mapMissing() && waitingSince !== null && now - waitingSince >= MAP_GIVE_UP_MS) mapGaveUp = true
         if (!mapMissing()) {
           const { kind, from } = pending
           pending = null
@@ -577,7 +572,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
         }
         // Keep play available while the shared map loader retries. Fade only once it knows the destination.
         if (state === 'idle') go('waitingForMap')
-        mapAsked = true
+        // The limit starts with the first request, so a pause before it costs the map nothing.
+        waitingSince ??= now
         if (!mapAsk.loading && now >= mapAsk.nextAt) {
           mapAsk.loading = true
           void o.ensureMap().catch(() => false).finally(() => {

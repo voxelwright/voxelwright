@@ -776,6 +776,7 @@ test('an arrest or death does not wait for a map that never loads', { timeout: 4
   const r = rig(t, { map: null })
   r.controller.release('busted', there)
   equal(r.controller.state, 'waitingForMap')
+  r.controller.frame(0.02)
   r.clock.now += 11_000
   r.controller.frame(0.02)
   equal(r.controller.state, 'waitingForMap', 'it keeps asking for a while')
@@ -874,14 +875,19 @@ test('an Unstuck during the map wait does not restart its time limit', { timeout
   r.controller.dispose()
 })
 
-test('a pause before the map was ever asked for does not use up its time limit', (t) => {
+for (const paused of [11_000, 12_100]) test(`a ${paused / 1000} s pause before the map was ever asked for does not count against its time limit`, (t) => {
   const r = rig(t, { map: null })
   r.controller.release('wasted', there)
   r.controller.frame(0)
-  r.clock.now += 12_100
+  r.clock.now += paused
   r.controller.frame(0.02)
-  equal(r.controller.state, 'waitingForMap')
   equal(r.g.mapRequests, 1)
+  r.clock.now += 11_000
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'waitingForMap', 'the map gets the whole limit from the first request')
+  r.clock.now += 1100
+  r.controller.frame(0.02)
+  equal(r.controller.state, 'fading')
   r.controller.dispose()
 })
 
