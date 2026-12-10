@@ -74,6 +74,7 @@ export interface SignPassesResult {
 }
 
 export interface StreetKeptDeps {
+  readonly onPlayerCollision: (speed: number, at: readonly number[]) => void
   readonly query: URLSearchParams
   readonly far: Link | null
   readonly core: Core
@@ -398,6 +399,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
           window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: info }))
           deps.getRacing()?.nearMiss()
         },
+        onPlayerCollision: deps.onPlayerCollision,
         onCrash: (info) => {
           debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })
           smoke.glint(info.at, 4 + info.force * 6)

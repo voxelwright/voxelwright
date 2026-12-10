@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { gzipSync } from 'node:zlib'
 import { controlsOf, numbers } from './page/living.ts'
+import { blastReach } from './page/player-health.ts'
 import {
   accumulateGlassCrack,
   coarsePlaneFromSkinClip,
@@ -284,10 +285,14 @@ const STATE = new Set([5, 7, 8, 10, 11])   // 10 what struck what and 11 how liv
 function told(n, released, how = 'loose', also = []) {
   const at = core.bodies_words()
   const words = new Uint32Array(core.memory.buffer, at, n)
-  const log = [], state = []
+  const log = [], state = [], bursts = []
   for (let i = 0; i < words.length;) {
     const size = 2 + words[i + 1]
     ;(STATE.has(words[i]) ? state : log).push(words.subarray(i, i + size))
+    if (words[i] === 9) {
+      const at = new Float32Array(words.buffer, words.byteOffset + (i + 2) * 4, 3)
+      bursts.push([Array.from(at), words[i + 5]])
+    }
     // Where some of the fire is (record 7: how many cells are alight, then three floats a cell): kept for a swap of the core.
     if (words[i] === 7) fireSeen = words[i + 2] ? new Float32Array(words.buffer.slice(words.byteOffset + (i + 3) * 4, words.byteOffset + (i + size) * 4)) : null
     i += size
@@ -300,6 +305,7 @@ function told(n, released, how = 'loose', also = []) {
   parentPort.postMessage({ log: join(log), state: join(state), counts })
   if (alive.size) heed(words)
   blow.heed(words, Date.now())
+  for (const [at, radius] of bursts) shock(at, radius)
 }
 
 // ── Living things (#245) ─────────────────────────────────────────────────
@@ -842,7 +848,7 @@ function simNow() {
 let grasp = null
 const tell = (p) => { const now = Date.now(), sim = simNow(); blow.seen(p, now); parentPort.postMessage({ here: { by: p.by, name: p.name, at: p.at, yaw: p.yaw, walking: p.goal && !p.aloft ? 1 : 0, down: p.down > sim, flinch: p.flinch > sim, seat: p.seat, gone: p.gone, ...(p.frame ? { frame: p.frame } : {}), ...(p.aloft ? { aloft: true } : {}), ...(grasp?.carried(p.by) ? { look: { ...(p.look ?? {}), carry: grasp.carried(p.by) } } : p.look ? { look: p.look } : {}), ...(p.was !== undefined ? { was: p.was, stride: p.stride } : {}), ...doing(p, now), ...(p.thinking ? { thinking: true } : {}), ...(p.struck && now - p.struck.t < 1500 ? { struck: p.struck } : {}) } }) }
 const state = (p) => ({ name: p.name, at: p.at.map(Math.round), yaw: Number(p.yaw.toFixed(3)), facing: COMPASS[((Math.round(p.yaw / (Math.PI / 4)) % 8) + 8) % 8], walking: !!p.goal, ...(p.goal ? { to: p.goal } : {}), ...(p.stopped ? { stopped: p.stopped } : {}), down: p.down > simNow() })
-/** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Nobody is hurt. */
+/** A blast near people: those close are knocked off their feet for a few seconds, those further off flinch. Close page bodies take a damage contact. */
 function shock(at, radius, by = null) {
   const now = Date.now(), sim = simNow()
   shocks.push({ at, radius, t: now / 1000 })
@@ -855,9 +861,12 @@ function shock(at, radius, by = null) {
   })
   for (const p of folk.values()) {
     const far = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
-    if (far < radius * 2.5 + 10) {
+    if (far < blastReach(radius)) {
       p.down = sim + 3500; p.goal = null; p.stopped = 'knocked down by a blast: on your feet again in a few seconds'
-      if (!p.rule && !p.seat) parentPort.postMessage({ blow: { by: p.by, down: 3.5 } })
+      if (!p.rule && !p.seat) parentPort.postMessage({ blow: {
+        by: p.by, down: 3.5,
+        hit: { damage: { kind: 'explosion', radius, distance: far }, from: { x: p.at[0], z: p.at[2] } },
+      } })
     } else if (far < radius * 6 + 60) p.flinch = sim + 1500
     else continue
     tell(p)
@@ -2111,7 +2120,12 @@ function handle(said) {
     told(n, true, 'loose', torn)
   }
   else if (ask.ignite) { core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius); const n = core.bodies_flush ? core.bodies_flush() : core.bodies_advance(0); emitEcho(); told(n, false) }
-  else if (ask.ball) { const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind); emitEcho(); told(n, false) }
+  else if (ask.ball) {
+    const n = core.bodies_throw(...ask.ball.from, ...ask.ball.speed, ask.ball.radius, ask.ball.kind)
+    blow.cannon(n, ask.by, Date.now())
+    emitEcho()
+    told(n, false)
+  }
   // Asked to say it was done (`wait`): it was.
   if ((ask.blast || ask.ignite || ask.ball) && id !== undefined) parentPort.postMessage({ id, done: true })
   else if (ask.edit) {
