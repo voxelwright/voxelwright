@@ -47,6 +47,8 @@ export const WORLD_PACK_SFX = {
   world_car_seatbelt: shot('Vehicle_Car_Seat_Belt_Mono_\\d+', 0.38, { count: 2, level: -19 }),
   world_car_trunk: shot('Vehicle_Car_Trunk_(Close_Impact|Close|Open)_Mono', 0.55, { count: 3, level: -15 }),
   world_car_wiper: shot('Vehicle_Car_Wiper_Interior_Solo_Mono', 1.1, { count: 1, level: -18 }),
+  // The take is a short tap. `sustain` repeats its steady middle so the player can hold the horn down.
+  world_car_horn: shot('Vehicle_Car_Horn_Exterior_Mono', 0.47, { count: 1, sustain: { from: 0.085, to: 0.205, seconds: 1.2, fade: 0.024 } }),
   hit_concrete: { take: sonniss('946ef9b3'), duration: 0.55, count: 1 },
   hit_steel: { take: sonniss('8c41ef90'), duration: 0.65, count: 3, hits: true, gap: 1.0 },
   break_glass: { take: sonniss('d307f665'), duration: 1.2, count: 1 },

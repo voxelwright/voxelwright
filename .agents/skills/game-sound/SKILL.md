@@ -364,6 +364,9 @@ Refresh when a phone has played it, when the core reports impacts, or when a che
 - With `as` a rule names a sound and puts it on an actor, a person or a living thing. It is plugin state (every one
   of them, each time one changes), so a page that joins later has them. The page places each every frame where it
   shows its maker (`presence.where`, the ear for oneself, `alive.where` for a living thing).
+- A held recording is `holdSample(patch)`: it loops the manifest entry's `loop` points until `release`, and returns 0
+  when the cue has none loaded, so hold the synth then. Only the car horn has them (`sustain` in
+  `engine/sound/packs/world-cues.mjs`).
 - A held one (pipe, horn, whistle, engine, a blown or rubbed patch) is one named tone on the world's bus, moved by
   `place` in the synthesiser (left, right, dullness, room, loudness against how it began; eased a fifth a block). A
   rule's new pitch or force is reached over a third of a second, because a rule speaks twice a second.

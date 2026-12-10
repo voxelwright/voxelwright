@@ -22,7 +22,7 @@ import { cueOf, makeCeilingCurve } from '../page/sound/ai.ts'
 import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
 import { publishAudioImports } from '../sound/bank-write.mjs'
-import { findWorldHits, publishWorldBank, scanWorldHits } from '../sound/packs/build-world.mjs'
+import { findWorldHits, publishWorldBank, scanWorldHits, sustainWorldTone } from '../sound/packs/build-world.mjs'
 import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
@@ -383,6 +383,13 @@ try {
   }
 
   console.log('4. Recorded world cue selection and processing')
+  {
+    // A tone that only repeats every 4400 samples, in a take that ends right where the search stops: the crossfade
+    // after that long repeat must not read past the end.
+    const short = Float32Array.from({ length: Math.round(0.205 * 44100) * 2 }, (_, i) => [7, 11, 13].reduce((sum, k) => sum + 0.1 * Math.sin(2 * Math.PI * k * (i >> 1) / 4400), 0))
+    const held = sustainWorldTone(short, { from: 0.085, to: 0.205, seconds: 1.2, fade: 0.024 })
+    check(held.pcm.every(Number.isFinite), 'sustaining a take that barely covers its crossfade makes no broken samples')
+  }
   {
     const pcm = new Float32Array(44100 * 2 * 4)
     for (const at of [0.3, 1.3, 2.7]) pcm.fill(0.18, Math.round(at * 88200), Math.round((at + 0.05) * 88200))
@@ -795,6 +802,71 @@ try {
       }
       check(recorded.played === 8 && recorded.park && recorded.night && recorded.coldIsQuiet && recorded.noStandIn && recorded.cleared,
         `wood step, landing, and Nox vehicle foley play in Chrome (${recorded.played}/8), park/night beds start (${recorded.park}/${recorded.night}), a cold clip stays quiet and fading beds clear (${recorded.coldIsQuiet}/${recorded.cleared})`)
+
+      // The bundled car horn, held through the real hearing API for longer than its clip: it must loop without a gap
+      // and stop when let go.
+      const horn = await page.evaluate(async () => {
+        const [{ sound }, { hearing }] = await Promise.all([import('/page/sound/sound.ts'), import('/page/sound/world.ts')])
+        const voice = await sound({ aiMode: 'ai' })
+        await voice.context.resume()
+        await voice.ai.ready
+        await voice.context.audioWorklet.addModule('/page/sound/tap.ts')
+        const tap = new AudioWorkletNode(voice.context, 'village-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] })
+        voice.out.connect(tap)
+        const parts = []
+        tap.port.onmessage = (e) => parts.push(e.data)
+        const ears = hearing(voice, { ground: () => 0, paving: () => 0, rain: () => 0, under: () => false, flames: () => new Float32Array(), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0 }, { music: false })
+        const until = Date.now() + 5000
+        while (Date.now() < until && !voice.ai.hasSample('world_car_horn')) await new Promise((r) => setTimeout(r, 40))
+        const before = voice.ai.stats.sfxPlayed
+        const from = voice.context.currentTime
+        ears.horn(true)
+        await new Promise((r) => setTimeout(r, 3200))
+        const let_go = voice.context.currentTime
+        ears.horn(false)
+        await new Promise((r) => setTimeout(r, 800))
+        const sr = voice.context.sampleRate
+        // RMS of each 20 ms between two times.
+        const blocks = (a, b) => {
+          const out = []
+          for (let t = a; t + 0.02 <= b; t += 0.02) {
+            const i0 = Math.round(t * sr), i1 = Math.round((t + 0.02) * sr)
+            let sum = 0
+            for (const p of parts) for (let i = Math.max(0, i0 - p.from); i < p.l.length && p.from + i < i1; i++) sum += p.l[i] ** 2
+            out.push(Math.sqrt(sum / (i1 - i0)))
+          }
+          return out
+        }
+        const held = blocks(from + 0.2, let_go - 0.05), after = blocks(let_go + 0.4, let_go + 0.6)
+        const played = voice.ai.stats.sfxPlayed - before
+        // Traffic's honks, through real sample playback: one, then two when annoyed.
+        const honks = voice.ai.stats.sfxPlayed
+        ears.trafficHorn([0, 0, -40], false)
+        const single = voice.ai.stats.sfxPlayed - honks
+        ears.trafficHorn([0, 0, -40], true)
+        const annoyed = voice.ai.stats.sfxPlayed - honks - single
+        await new Promise((r) => setTimeout(r, 900))
+        // The synth pair this replaces, held the same way, for loudness.
+        voice.ai.mode = 'synth'
+        const synthFrom = voice.context.currentTime
+        ears.horn(true)
+        voice.flush() // synth notes wait for a frame
+        await new Promise((r) => setTimeout(r, 1200))
+        const synthTo = voice.context.currentTime
+        ears.horn(false)
+        await new Promise((r) => setTimeout(r, 200))
+        const rms = (xs) => Math.sqrt(xs.reduce((sum, x) => sum + x * x, 0) / xs.length)
+        const synth = rms(blocks(synthFrom + 0.3, synthTo - 0.05))
+        await voice.context.close()
+        const sorted = [...held].sort((a, b) => a - b)
+        return { played, single, annoyed, synth, level: rms(held), seconds: let_go - from, min: sorted[0], mid: sorted[sorted.length >> 1], max: sorted.at(-1), after: Math.max(...after) }
+      })
+      // 1 dB is about the smallest change in a steady tone's level that a listener notices.
+      check(horn.played === 1 && horn.mid > 0.02 && horn.min > horn.mid * 0.89 && horn.max < horn.mid * 1.12 && horn.after < horn.mid * 0.05,
+        `the recorded horn holds steady for ${horn.seconds.toFixed(1)} s (20 ms blocks ${horn.min.toFixed(3)}–${horn.max.toFixed(3)}, middle ${horn.mid.toFixed(3)}) and stops when let go (${horn.after.toFixed(4)})`)
+      const against = 20 * Math.log10(horn.level / horn.synth)
+      check(horn.single === 1 && horn.annoyed === 2, `traffic honks play the recording once, or twice when annoyed (${horn.single}/${horn.annoyed})`)
+      check(Math.abs(against) < 3, `the recorded horn is about as loud as the synth horn it replaces (${against.toFixed(1)} dB)`)
 
       // D) Conductor music replacement (town @ 523.25 Hz) + strict -1 dBFS ceiling under overload + synth fallback.
       const tMusic = await page.evaluate(async () => {
