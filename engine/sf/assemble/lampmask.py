@@ -1,6 +1,6 @@
 # Lamp mask map (#961): the key views' flat-colour lamps and glass, projected onto the game car's outside mesh as one RGBA8
 # texture on its colour UVs, in the format husk-pack.mjs reads.
-#   python -I lampmask.py <body.glb> <car-smooth.glb> <key views dir> <mesh views dir> <out car-masked.glb> <out lampmask.png> <out lampmask.json> [debug.png]
+#   python -I lampmask.py <body.glb> <car-normal.glb> <key views dir> <mesh views dir> <out car-masked.glb> <out lampmask.png> <out lampmask.json> [debug.png]
 # CAR_MM set. The key views (front, left, rear, right .png) are the car's views edited so glass is flat magenta, head lamps green,
 # tail lamps blue and markers and reflectors yellow. They are registered to the glassless body (cutlamps.register_view,
 # the way glassmask.py registers the sheet views: the views the body was made from (no wheels) register to the mesh, and each key view

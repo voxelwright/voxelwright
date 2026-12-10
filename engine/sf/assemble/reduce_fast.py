@@ -202,7 +202,16 @@ def transfer(name, p):
         img = np.zeros((res * res, vals.shape[1]), np.float32); m_ = np.zeros(res * res, bool); at = np.nonzero(inside)[0]; img[at] = vals; m_[at] = True
         img = img.reshape(res, res, -1); m_ = m_.reshape(res, res); _, (iy, ix) = ndimage.distance_transform_edt(~m_, return_indices=True); return img[iy, ix]
     def save(arr, fn): Image.fromarray(np.clip(arr + .5, 0, 255).astype(np.uint8)).save(f'{out}/{fn}', compress_level=1)
-    save(fill(sample(p['col'], Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
+    # colour, box-prefiltered to the footprint of one output texel on the source texture (a power of two, as a mip level): a point read of an 8192 px
+    # texture into a 2048 px one aliases, and a gap's dark line then wanders sideways by a source texel (#976: gap colour stray 0.74 mm on the source, 1.10 on the car)
+    col = p['col']; e1 = huv[hix[:, 1]] - huv[hix[:, 0]]; e2 = huv[hix[:, 2]] - huv[hix[:, 0]]
+    uv_area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]).astype(np.float64).sum()
+    foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / max(int(inside.sum()), 1)); k = 2 ** int(np.floor(np.log2(max(foot, 1.0))))
+    if k > 1:
+        Hc, Wc = col.shape[0] // k * k, col.shape[1] // k * k
+        col = col[:Hc, :Wc].astype(np.float32).reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
+    save(fill(sample(col, Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
+    p['colour_prefilter'] = k
     if want_nrm:
         Hn = unit((hn[ht] * hw).sum(1).astype(np.float64))
         def to_low(v):   # a world normal in the low part's tangent frame (+Y up, GL), 0..255
@@ -244,7 +253,7 @@ parts['outside']['col'] = col
 if 'cabin' in parts: parts['cabin']['col'] = col
 for k, p in parts.items():
     r = transfer(k, p)
-    rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], **r}
+    rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], 'colour_prefilter': p.get('colour_prefilter'), **r}
 shutil.rmtree(tmp, ignore_errors=True)
 rep['phases_s'] = T; rep['total_s'] = round(time.time() - t0, 1)
 json.dump(rep, open(f'{out}/reduce.json', 'w'), indent=1); print('TOTAL', rep['total_s'])

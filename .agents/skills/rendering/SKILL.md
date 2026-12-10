@@ -158,6 +158,11 @@ our code where it is wrong and change this file. What does not bend: float spaci
     Filament) and cap `D·Vis` at 16; glass is 0.05 and the sea 0.06. *Broken:* windows and wet roads sparkle at a
     distance or lose their gleam entirely. *Spot:* low roughness on materials seen at grazing angles far away,
     with no widening of the lobe by pixel footprint. *Does not apply:* surfaces near the eye.
+    *Normal maps on gloss* (#976): a clear coat mirrors the map's own steps. An 8-bit code is 0.45 deg and a car door
+    turns 0.01 to 0.05 deg/mm, so one code moves a reflection line 10 to 45 mm: the generated cars' zigzag reflections.
+    Their map is baked in the frame the page decodes in (`vertexTangentFrames`, interpolated T, B, N, not
+    re-orthonormalised), at 16 bits, each texel the mean of the source normals over its footprint where they turn fast
+    (`engine/sf/assemble/normalbake.py`); a sub-texel panel gap point-sampled draws a row of beads.
 
 13. **Many lights: one falloff, one BRDF, everywhere.** Karis's windowed inverse square
     `saturate(1 − (d/R)⁴)² / (d² + 1)` keeps a light's brightness when its radius changes and was "likely the largest

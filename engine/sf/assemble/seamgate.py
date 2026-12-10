@@ -11,12 +11,16 @@
 #   EDGE_LUM_PER_MM (1 mm gradient scale), at least INSET_MM inside the silhouette and off the tyres.
 # Direction: the structure tensor of those gradients smoothed over DIR_MM; the seam runs across the dominant gradient.
 # Wobble at a seam pixel: sample the shading normal at -WIN_MM..+WIN_MM along the seam, take away a quadratic fit (so a seam's
-#   own curvature is not counted), the RMS of what is left, in degrees. Stray: the same on luminance, divided by the luminance
-#   gradient across the seam, in mm (how far the colour edge wanders sideways); only on flank pixels with a clear gradient.
+#   own curvature is not counted), the RMS of what is left, in degrees (reported). Edge stray (gated): that residual over the normal's
+#   turn across the seam (+-1 mm), in mm, where the normal turns at least MIN_TURN_DEG_PER_MM across: how far the shading edge wanders
+#   sideways. Colour stray: the same on luminance over the luminance gradient across the seam, in mm; only on flank pixels with a clear gradient.
 # Kinds, from the reference render, looking 6 mm to each side across the seam: border = one side is not paint (lamp, glass,
 #   trim, cladding); gap = paint both sides and a dark line between (luminance at least GAP_DARK under both sides); crease = the rest.
-# Verdict: PASS when, over all views, the length-weighted mean wobble of gaps and creases is at most LIMIT_WOBBLE_DEG and the gaps'
-#   colour stray p90 is at most LIMIT_STRAY_MM. Borders are reported, not gated, until lamps and glass are their own parts.
+# Verdict: PASS when, over all views, the gap and crease pixels' edge stray p90 is at most LIMIT_EDGE_MM (one pixel of this render) and
+#   the gaps' colour stray p90 is at most LIMIT_STRAY_MM, besides the coverage, turn-kept and flat-run rows. Borders are reported, not gated.
+# Why mm, not degrees (#976): the faired source itself read 5.4 deg of wobble on its gaps against itself (their walls turn 26 deg within
+#   1.8 mm, so 0.2 mm of wander reads 5 deg), over the old 1.5 deg limit; in mm the Rove reads source 1.09, the bake 1.17, a point-sampled
+#   bake whose gaps draw beads 1.34, the car before #1116 1.47 (gap p90).
 import sys, os, json, time, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
@@ -26,7 +30,8 @@ import zebra
 
 CAR_MM = float(os.environ['CAR_MM'])
 EDGE_DEG_PER_MM, EDGE_LUM_PER_MM, SEAM_MM, INSET_MM, DIR_MM, WIN_MM, SIDE_MM, GAP_DARK = 3.0, 0.02, 3.0, 12.0, 20.0, 12.0, 6.0, 0.10
-LIMIT_WOBBLE_DEG = float(os.environ.get('SEAM_LIMIT_WOBBLE_DEG', '1.5'))
+LIMIT_EDGE_MM = float(os.environ.get('SEAM_LIMIT_EDGE_MM', '1.25'))   # one pixel of the gate's own 1.25 mm render
+MIN_TURN_DEG_PER_MM = 2.0   # edge stray is read where the normal turns at least this fast across the seam
 LIMIT_STRAY_MM = float(os.environ.get('SEAM_LIMIT_STRAY_MM', '1.0'))
 MIN_COVERAGE = 0.8   # share of the reference's gap and crease pixels that must get a reading on the tested mesh
 LUMA = np.array([0.2126, 0.7152, 0.0722])
@@ -131,8 +136,13 @@ def measure(v, sm):
     across = np.abs(gx * sm['ax'] + gy * sm['ay']) / mm   # luminance per mm across the seam
     flank = across > 0.03
     stray = np.where(flank, lr / np.maximum(across, 1e-6), np.nan)
-    wob[~ok] = np.nan; stray[~ok] = np.nan
-    return wob, stray
+    # edge stray: the same residual of the normal (rad) over the normal's turn across the seam (rad/mm, +-1 mm), in mm: how far the shading
+    # edge wanders sideways, the unit a person sees. Degrees are not: on a gap's 26 deg walls 0.2 mm of wander reads 5 deg.
+    h = 1.0 / mm; P = [unit(np.stack([nd.map_coordinates(N[..., c], [ys + g * h * sm['ay'], xs + g * h * sm['ax']], order=1, mode='nearest') for c in range(3)], -1)) for g in (1, -1)]
+    turn = np.arccos(np.clip((P[0] * P[1]).sum(-1), -1, 1)) / 2.0
+    edge = np.where(np.degrees(turn) >= MIN_TURN_DEG_PER_MM, np.radians(wob) / np.maximum(turn, 1e-9), np.nan)
+    wob[~ok] = np.nan; stray[~ok] = np.nan; edge[~ok] = np.nan
+    return wob, stray, edge
 
 KINDS = ('gap', 'crease', 'border')
 
@@ -140,17 +150,22 @@ def summarise(rows):
     out = {}
     for k, name in enumerate(KINDS):
         w = np.concatenate([r['wob'][r['kind'] == k] for r in rows]); s = np.concatenate([r['stray'][r['kind'] == k] for r in rows])
-        w = w[np.isfinite(w)]; s = s[np.isfinite(s)]; mmpx = rows[0]['mmpx']
+        e = np.concatenate([r['edge'][r['kind'] == k] for r in rows]) if all('edge' in r for r in rows) else np.zeros(0)
+        w = w[np.isfinite(w)]; s = s[np.isfinite(s)]; e = e[np.isfinite(e)]; mmpx = rows[0]['mmpx']
         out[name] = {'length_m': round(float(w.size * mmpx ** 2 / (2 * SEAM_MM) / 1000), 2),
                      'wobble_deg_mean': round(float(w.mean()), 2) if w.size else None,
                      'wobble_deg_p90': round(float(np.percentile(w, 90)), 2) if w.size else None,
                      'stray_mm_p50': round(float(np.median(s)), 2) if s.size else None,
-                     'stray_mm_p90': round(float(np.percentile(s, 90)), 2) if s.size else None}
+                     'stray_mm_p90': round(float(np.percentile(s, 90)), 2) if s.size else None,
+                     'edge_mm_p50': round(float(np.median(e)), 2) if e.size else None,
+                     'edge_mm_p90': round(float(np.percentile(e, 90)), 2) if e.size else None, '_edge': e}
     return out
+
+def public(summary): return {k: {kk: vv for kk, vv in v.items() if not kk.startswith('_')} for k, v in summary.items()}
 
 def verdict(car, cover, ref_has_gaps, kept=None, runs=None):
     """car: summarise()'s rows; cover: share of the reference's pixels of each kind (gap, crease) the tested mesh gave a reading
-    for, over the kinds the reference has. Returns (length-weighted gap+crease wobble, fails). A seam kind the tested mesh lost
+    for, over the kinds the reference has. Returns (gap+crease edge stray p90 in mm, fails). A seam kind the tested mesh lost
     (an opening, a melted panel) fails on its own, so it cannot read as smooth or hide behind another kind's readings.
     kept: the tested mesh's mean normal turn across each kind's seams over the reference's; a kind smoothed away (a crease
     flattened into a plain panel reads no wobble) fails under MIN_SWING_SHARE. runs: flat_runs()'s longest flattened run of each
@@ -160,9 +175,12 @@ def verdict(car, cover, ref_has_gaps, kept=None, runs=None):
               for k, c in (kept or {}).items() if c < MIN_SWING_SHARE]
     fails += [f'a {r} mm run of {k} seam keeps under {MIN_SWING_SHARE} of the reference turn (> {MAX_FLAT_RUN_MM} mm: flattened)'
               for k, r in (runs or {}).items() if r > MAX_FLAT_RUN_MM]
-    gc = [car[k] for k in ('gap', 'crease') if car[k]['wobble_deg_mean'] is not None]
-    wl = sum(c['wobble_deg_mean'] * c['length_m'] for c in gc) / max(sum(c['length_m'] for c in gc), 1e-9)
-    if wl > LIMIT_WOBBLE_DEG: fails.append(f'gap+crease wobble {wl:.2f} deg > {LIMIT_WOBBLE_DEG}')
+    e = [car[k].get('_edge') for k in ('gap', 'crease')]
+    if all(x is not None for x in e): e = np.concatenate(e); ep = round(float(np.percentile(e, 90)), 2) if e.size else None
+    else: ep = max((car[k]['edge_mm_p90'] for k in ('gap', 'crease') if car[k].get('edge_mm_p90') is not None), default=None)
+    if ep is None: fails.append('no gap or crease edge stray reading')
+    elif ep > LIMIT_EDGE_MM: fails.append(f'gap+crease edge stray p90 {ep} mm > {LIMIT_EDGE_MM}')
+    wl = ep
     sp = car['gap']['stray_mm_p90']
     if sp is None and ref_has_gaps: fails.append('the reference has gaps but the tested mesh gave no colour stray reading')
     if sp is not None and sp > LIMIT_STRAY_MM: fails.append(f'gap colour stray p90 {sp} mm > {LIMIT_STRAY_MM}')
@@ -176,31 +194,31 @@ def run(path, tag, out, ref=None, views=('side', 'front34', 'rear34'), mmpx=1.25
     else: per, frame = rper, _ = render(path, views, mmpx, wheels, wells, control, use_nmap)
     rpaint, _ = paint_mask(rper)
     res = {'tag': tag, 'glb': path, 'ref': ref, 'control': control, 'normal_map': use_nmap, 'mm_per_px': mmpx,
-           'limit_wobble_deg': LIMIT_WOBBLE_DEG, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
+           'limit_edge_mm': LIMIT_EDGE_MM, 'limit_stray_mm': LIMIT_STRAY_MM, 'views': {}}
     rows = []; ref_px = [0, 0, 0]; got_px = [0, 0, 0]; ref_sw = [0.0, 0.0, 0.0]; got_sw = [0.0, 0.0, 0.0]; runs = {}
     for vn in views:
         v, rv = per[vn], rper[vn]
         if v['N'].shape != rv['N'].shape: raise ValueError(f'seamgate: {vn} renders differ in size {v["N"].shape} vs {rv["N"].shape}')
-        sm = seams(rv, rpaint[vn]); wob, stray = measure(v, sm)
-        row = dict(wob=wob, stray=stray, kind=sm['kind'], mmpx=mmpx); rows.append(row)
+        sm = seams(rv, rpaint[vn]); wob, stray, edge = measure(v, sm)
+        row = dict(wob=wob, stray=stray, edge=edge, kind=sm['kind'], mmpx=mmpx); rows.append(row)
         rs, ts_ = swing(rv, sm), swing(v, sm)
         for kk, r in flat_runs(rs, ts_, sm['kind'], sm['ys'], sm['xs'], rv['N'].shape[:2], mmpx).items(): runs[kk] = max(runs.get(kk, 0.0), r)
         for k in range(3):
             m = sm['kind'] == k; ref_px[k] += int(m.sum()); got_px[k] += int((m & np.isfinite(wob)).sum())
             ref_sw[k] += float(rs[m].sum()); got_sw[k] += float(ts_[m].sum())
-        res['views'][vn] = summarise([row])
+        res['views'][vn] = public(summarise([row]))
         img = np.zeros(v['N'].shape[:2] + (3,), np.float32)
         sh = np.clip((v['N'] * np.array([0.3, 0.8, 0.5])).sum(-1), 0, 1) * 0.35 + 0.1; img[v['valid']] = sh[v['valid'], None]
-        hm = np.clip(np.nan_to_num(wob) / 4.0, 0, 1); img[sm['ys'], sm['xs']] = np.stack([hm, 1 - np.abs(hm - 0.5) * 2, 1 - hm], -1)
+        hm = np.clip(np.nan_to_num(edge) / (2 * LIMIT_EDGE_MM), 0, 1); img[sm['ys'], sm['xs']] = np.stack([hm, 1 - np.abs(hm - 0.5) * 2, 1 - hm], -1)
         Image.fromarray((img * 255).astype(np.uint8)).save(f'{out}/seam-{tag}-{vn}.png')
-    car = summarise(rows); res['car'] = car
+    car = summarise(rows); res['car'] = public(car)
     cover = {KINDS[k]: round(got_px[k] / ref_px[k], 3) for k in range(2) if ref_px[k]}
     kept = {KINDS[k]: round(got_sw[k] / ref_sw[k], 3) for k in range(2) if ref_sw[k] > 0}
     wl, fails = verdict(car, cover, ref_px[0] > 0, kept, runs)
-    res['gap_crease_wobble_deg'] = round(wl, 2); res['coverage'] = cover; res['swing_kept'] = kept; res['longest_flat_run_mm'] = runs
+    res['gap_crease_edge_mm_p90'] = wl; res['coverage'] = cover; res['swing_kept'] = kept; res['longest_flat_run_mm'] = runs
     res['verdict'] = 'FAIL' if fails else 'PASS'; res['fails'] = fails; res['seconds'] = round(time.time() - t0, 1)
     json.dump(res, open(f'{out}/seam-{tag}.json', 'w'), indent=1)
-    print(tag, res['verdict'], res['gap_crease_wobble_deg'], json.dumps(car), res['seconds'], 's', flush=True)
+    print(tag, res['verdict'], res['gap_crease_edge_mm_p90'], json.dumps(res['car']), res['seconds'], 's', flush=True)
     return res
 
 if __name__ == '__main__':

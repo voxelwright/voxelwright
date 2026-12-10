@@ -269,8 +269,8 @@
     },
     {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
-      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json"],
-      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json"],
+      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json", "--source-zebra", "{work}/zebra/zebra-source.json"],
+      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json", "{work}/zebra/zebra-source.json"],
       "outputs": ["{out}/gate.json"],
       "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] }]
     }
