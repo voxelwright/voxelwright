@@ -1,0 +1,439 @@
+// Headless per-building roof flatness, parapet outline-fidelity detector, and 40-tile census (#1108).
+//
+// Reads real SF L0 BAY1 tiles through `engine/page/core.wasm` (the actual rendered `feet_at(x, z) - 1`
+// 10 cm cells) and checks what a person sees on flat roofs and parapets:
+//   1. Distinct heights inside a flat facet — a flat roof is ONE height (`distinctHeights === 1`).
+//   2. Parapet outline stray & straightness — a flat roof's parapet sits strictly on the 1-cell outline
+//      (`strayCells <= 1.0`) at one uniform height along straight edges (`parapetSpread === 0`).
+//
+// Bounds come from what a person should see, never from a baseline run's numbers.
+// Fails on raw/unfitted lidar scans (`skyline-day` 207_264, `hill-day-car` 204_263) and passes fitted roofs.
+//
+// Usage:
+//   node engine/sf/roof-profile-check.mjs [--dist <dir>] [--tiles 207_264,204_263] [--dense 40]
+//                                         [--compare] [--raw] [--check] [--wasm <path>] [--json <out.json>]
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { parseArgs } from 'node:util'
+
+const engineRoot = new URL('..', import.meta.url).pathname
+
+const ROOF_KINDS = ['scan', 'flat', 'shed', 'gable', 'hip']
+
+function resolveRelease(distArg) {
+  const candidates = distArg
+    ? [resolve(distArg)]
+    : [
+        resolve(engineRoot, 'dist-sf'),
+        join(homedir(), '.village/engine/bay/450-city-paint'),
+      ]
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'manifest.json'))) {
+      return { releaseDir: dir, bayDir: null, releaseId: dir.split('/').pop() }
+    }
+    for (const sub of ['sf/current.json', 'current.json']) {
+      const ptrPath = join(dir, sub)
+      if (!existsSync(ptrPath)) continue
+      const ptr = JSON.parse(readFileSync(ptrPath, 'utf8'))
+      const base = sub === 'sf/current.json' ? join(dir, 'sf') : dir
+      const releaseDir = join(base, 'releases', ptr.release)
+      if (existsSync(join(releaseDir, 'manifest.json'))) {
+        const bayDir = existsSync(join(dir, 'bay')) ? join(dir, 'bay') : null
+        return { releaseDir, bayDir, releaseId: ptr.release }
+      }
+    }
+  }
+  throw Error(`Could not locate SF release manifest (checked ${candidates.join(', ')}). Pass --dist <dir>.`)
+}
+
+function parseBuildings(bytes) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const rd32 = (o) => dv.getInt32(o, true)
+  const head = Array.from({ length: 16 }, (_, i) => rd32(i * 4))
+  if (head[0] !== 0x31594142) return null
+  const gstep = head[4], gw = head[5], gx0 = head[6], gz0 = head[7], tw = head[9], nb = head[12], nv = head[13], flags = head[15]
+  let off = 64
+  off += gw * gw * 2
+  off += tw * tw * 2
+  off += tw * tw
+  off += tw * tw
+  if (flags & 1) off += tw * tw * 2
+  const rowsOff = off
+  off += nb * 24
+  const vertsOff = off
+  const verts = new Int32Array(nv * 3)
+  for (let i = 0; i < nv * 3; i++) verts[i] = rd32(vertsOff + i * 4)
+  const buildings = new Array(nb)
+  for (let bi = 0; bi < nb; bi++) {
+    const o = rowsOff + bi * 24
+    const first = rd32(o)
+    const count = rd32(o + 4)
+    const style = rd32(o + 16) >>> 0
+    const base = rd32(o + 20)
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9
+    let ringEnd = count
+    for (let i = 0; i < count; i++) {
+      const vx = verts[(first + i) * 3]
+      const vz = verts[(first + i) * 3 + 1]
+      const vf = verts[(first + i) * 3 + 2]
+      if (vx < x0) x0 = vx
+      if (vx > x1) x1 = vx
+      if (vz < z0) z0 = vz
+      if (vz > z1) z1 = vz
+      if (ringEnd === count && (vf & 4) !== 0) ringEnd = i + 1
+    }
+    buildings[bi] = {
+      bi,
+      first,
+      count,
+      ringEnd,
+      special: (style >>> 17) & 3,
+      base,
+      low: [x0, z0],
+      high: [x1, z1],
+    }
+  }
+  const wide = (gw - 1) * gstep
+  return { gstep, gx0, gz0, wide, buildings, verts }
+}
+
+function probeBuilding(verts, b, x, z) {
+  const px = x + 0.5, pz = z + 0.5
+  let inside = false
+  let minD2 = Infinity
+  let start = 0
+  for (let i = 0; i < b.count; i++) {
+    const ai = (b.first + i) * 3
+    const ax = verts[ai], az = verts[ai + 1], af = verts[ai + 2]
+    const last = (af & 4) !== 0 || i === b.count - 1
+    const ci = (b.first + (last ? start : i + 1)) * 3
+    const cx = verts[ci], cz = verts[ci + 1]
+    if (last) start = i + 1
+    if ((az > pz) !== (cz > pz) && px < ax + ((pz - az) / (cz - az)) * (cx - ax)) {
+      inside = !inside
+    }
+    const dx = cx - ax, dz = cz - az
+    const len2 = dx * dx + dz * dz
+    if (len2 > 0.25) {
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / len2))
+      const qx = ax + dx * t, qz = az + dz * t
+      const d2 = (px - qx) * (px - qx) + (pz - qz) * (pz - qz)
+      if (d2 < minD2) minD2 = d2
+    }
+  }
+  return { inside, far: Math.sqrt(minD2) }
+}
+
+function measureTile(api, bytes, { rawMode = false, measureGeometry = true } = {}) {
+  const parsed = parseBuildings(bytes)
+  if (!parsed) throw Error('Invalid BAY1 tile')
+
+  if (typeof api.bay_roofs === 'function') {
+    api.bay_roofs(rawMode ? 0 : 1)
+  }
+  const ptr = api.bay_room(bytes.length)
+  new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
+  const t0 = performance.now()
+  const loaded = api.bay_load()
+  const decodeMs = performance.now() - t0
+  if (loaded !== 1) throw Error(`bay_load failed (${loaded})`)
+
+  const stats = {
+    decodeMs,
+    buildings: parsed.buildings.length,
+    kinds: { scan: 0, flat: 0, shed: 0, gable: 0, hip: 0 },
+    boxes: 0,
+    flatChecked: 0,
+    flatSingleHeight: 0,
+    flatMultiHeight: 0,
+    maxDistinctInFlat: 0,
+    sumDistinctInFlat: 0,
+    parapetChecked: 0,
+    parapetClean: 0,
+    parapetStrayFail: 0,
+    parapetJaggedFail: 0,
+    maxParapetStrayCells: 0,
+    maxParapetSpreadCells: 0,
+    worstFlat: [],
+  }
+
+  const hasRoofKind = typeof api.bay_roof_kind === 'function'
+  const hasRoofBoxes = typeof api.bay_roof_boxes === 'function'
+  if (hasRoofBoxes) stats.boxes = api.bay_roof_boxes(0)
+
+  const { gx0, gz0, wide, buildings, verts } = parsed
+  const inTile = (x, z) => x >= gx0 && z >= gz0 && x < gx0 + wide && z < gz0 + wide
+  const ownedByEarlier = (bi, x, z) => {
+    for (let j = 0; j < bi; j++) {
+      const ob = buildings[j]
+      if (x < ob.low[0] || z < ob.low[1] || x > ob.high[0] || z > ob.high[1]) continue
+      if (probeBuilding(verts, ob, x, z).inside) return true
+    }
+    return false
+  }
+  for (let bi = 0; bi < buildings.length; bi++) {
+    const b = buildings[bi]
+    const kindIdx = hasRoofKind ? api.bay_roof_kind(0, bi) : 0
+    const kindName = ROOF_KINDS[kindIdx] ?? 'scan'
+    stats.kinds[kindName]++
+
+    if (!measureGeometry) continue
+    if (b.special !== 0) continue
+    // Only score buildings wholly inside this single loaded tile (avoid scoring 1 m tile-border slivers).
+    if (b.low[0] < gx0 || b.high[0] >= gx0 + wide || b.low[1] < gz0 || b.high[1] >= gz0 + wide) continue
+    const spanX = b.high[0] - b.low[0]
+    const spanZ = b.high[1] - b.low[1]
+    if (spanX < 30 || spanZ < 30) continue
+
+    // In fitted mode, inspect every fitted flat roof; in raw/scan mode, inspect every geometrically flat roof.
+    if (!rawMode && hasRoofKind && kindIdx !== 1) continue
+
+    // 1. Sample interior flat facet (strictly inside the 1-cell parapet ring, far >= 2.5 cells, within tile).
+    const step = Math.max(5, Math.floor(Math.max(spanX, spanZ) / 24))
+    const interior = []
+    for (let z = b.low[1] + 2; z < b.high[1] - 2; z += step) {
+      for (let x = b.low[0] + 2; x < b.high[0] - 2; x += step) {
+        if (!inTile(x, z)) continue
+        const pr = probeBuilding(verts, b, x, z)
+        if (!pr.inside || pr.far < 2.5 || ownedByEarlier(bi, x, z)) continue
+        const h = api.feet_at(x, z) - 1
+        if (h >= b.base + 22) interior.push(h)
+      }
+    }
+    if (interior.length < 9) continue
+
+    const sorted = interior.slice().sort((a, c) => a - c)
+    const p15 = sorted[Math.floor(sorted.length * 0.15)]
+    const p50 = sorted[Math.floor(sorted.length * 0.5)]
+    const p85 = sorted[Math.floor(sorted.length * 0.85)]
+
+    // In raw mode (no fitted roof kinds), restrict to genuinely flat-topped buildings (p85 - p15 <= 6 cells = 0.6 m).
+    if ((rawMode || !hasRoofKind) && p85 - p15 > 6) continue
+
+    // Mode height of interior deck (excluding rooftop boxes >= mode + 10 cells).
+    const counts = new Map()
+    let modeH = p50, modeCnt = 0
+    for (const h of interior) {
+      const c = (counts.get(h) ?? 0) + 1
+      counts.set(h, c)
+      if (c > modeCnt) { modeCnt = c; modeH = h }
+    }
+    // Distinct heights inside the flat facet (ignoring rooftop boxes >= modeH + 10).
+    const deckSet = new Set()
+    for (const h of interior) {
+      if (h < modeH + 10) deckSet.add(h)
+    }
+    if (deckSet.size === 0) continue
+
+    stats.flatChecked++
+    stats.sumDistinctInFlat += deckSet.size
+    if (deckSet.size > stats.maxDistinctInFlat) stats.maxDistinctInFlat = deckSet.size
+    if (deckSet.size === 1) {
+      stats.flatSingleHeight++
+    } else {
+      stats.flatMultiHeight++
+      if (stats.worstFlat.length < 8) {
+        stats.worstFlat.push({ bi, distinct: deckSet.size, modeH, spanX, spanZ })
+      }
+    }
+
+    // 2. Measure parapet outline stray distance & uniformity along straight outer edges (>= 3 m).
+    let maxStray = 0
+    const edgeHeights = []
+    let checkedEdges = 0
+    for (let ei = 0; ei < b.ringEnd; ei++) {
+      const ai = (b.first + ei) * 3
+      const ci = (b.first + ((ei + 1) % b.ringEnd)) * 3
+      const ax = verts[ai], az = verts[ai + 1]
+      const cx = verts[ci], cz = verts[ci + 1]
+      const dx = cx - ax, dz = cz - az
+      const len = Math.hypot(dx, dz)
+      if (len < 30) continue
+      const mx = (ax + cx) * 0.5, mz = (az + cz) * 0.5
+      let nx = -dz / len, nz = dx / len
+      if (!probeBuilding(verts, b, Math.floor(mx + nx * 3), Math.floor(mz + nz * 3)).inside) {
+        nx = -nx; nz = -nz
+        if (!probeBuilding(verts, b, Math.floor(mx + nx * 3), Math.floor(mz + nz * 3)).inside) continue
+      }
+      checkedEdges++
+      for (const frac of [0.2, 0.4, 0.6, 0.8]) {
+        const bx = ax + dx * frac, bz = az + dz * frac
+        // Check outer cell (d = 0.5) and inward band (d = 1.5..5.5).
+        const x0 = Math.floor(bx + nx * 0.5), z0 = Math.floor(bz + nz * 0.5)
+        if (inTile(x0, z0)) {
+          const pr0 = probeBuilding(verts, b, x0, z0)
+          if (pr0.inside && pr0.far <= 1.0 && !ownedByEarlier(bi, x0, z0)) {
+            const h0 = api.feet_at(x0, z0) - 1
+            if (h0 >= b.base + 22 && h0 < modeH + 10) edgeHeights.push(h0)
+          }
+        }
+        for (const d of [1.5, 2.5, 3.5, 4.5, 5.5]) {
+          const xi = Math.floor(bx + nx * d), zi = Math.floor(bz + nz * d)
+          if (!inTile(xi, zi)) continue
+          const pri = probeBuilding(verts, b, xi, zi)
+          if (!pri.inside || pri.far <= 1.05 || ownedByEarlier(bi, xi, zi)) continue
+          const hi = api.feet_at(xi, zi) - 1
+          // Raised parapet-band rim (above deck, below rooftop box threshold) straying > 1 cell inward!
+          if (hi > modeH && hi < modeH + 10) {
+            if (pri.far > maxStray) maxStray = pri.far
+          }
+        }
+      }
+    }
+    if (checkedEdges > 0 && edgeHeights.length >= 4) {
+      stats.parapetChecked++
+      const minE = Math.min(...edgeHeights)
+      const maxE = Math.max(...edgeHeights)
+      const spread = maxE - minE
+      if (maxStray > stats.maxParapetStrayCells) stats.maxParapetStrayCells = maxStray
+      if (spread > stats.maxParapetSpreadCells) stats.maxParapetSpreadCells = spread
+      const strayBad = maxStray > 1.05
+      const jaggedBad = spread > 0
+      if (strayBad) stats.parapetStrayFail++
+      if (jaggedBad) stats.parapetJaggedFail++
+      if (!strayBad && !jaggedBad) stats.parapetClean++
+    }
+  }
+
+  api.bay_drop(parsed.gx0, parsed.gz0, parsed.gstep)
+  return stats
+}
+
+function summarize(name, results) {
+  const sum = {
+    mode: name,
+    tiles: results.length,
+    buildings: 0,
+    kinds: { scan: 0, flat: 0, shed: 0, gable: 0, hip: 0 },
+    boxes: 0,
+    flatChecked: 0,
+    flatSingleHeight: 0,
+    flatMultiHeight: 0,
+    maxDistinctInFlat: 0,
+    meanDistinctInFlat: 0,
+    parapetChecked: 0,
+    parapetClean: 0,
+    parapetStrayFail: 0,
+    parapetJaggedFail: 0,
+    maxParapetStrayCells: 0,
+    maxParapetSpreadCells: 0,
+    decodeMsMedian: 0,
+    decodeMsMean: 0,
+    decodeMsP95: 0,
+    decodeMsTotal: 0,
+  }
+  let sumDist = 0
+  const times = []
+  for (const r of results) {
+    sum.buildings += r.buildings
+    for (const k of ROOF_KINDS) sum.kinds[k] += r.kinds[k]
+    sum.boxes += r.boxes
+    sum.flatChecked += r.flatChecked
+    sum.flatSingleHeight += r.flatSingleHeight
+    sum.flatMultiHeight += r.flatMultiHeight
+    sumDist += r.sumDistinctInFlat
+    if (r.maxDistinctInFlat > sum.maxDistinctInFlat) sum.maxDistinctInFlat = r.maxDistinctInFlat
+    sum.parapetChecked += r.parapetChecked
+    sum.parapetClean += r.parapetClean
+    sum.parapetStrayFail += r.parapetStrayFail
+    sum.parapetJaggedFail += r.parapetJaggedFail
+    if (r.maxParapetStrayCells > sum.maxParapetStrayCells) sum.maxParapetStrayCells = r.maxParapetStrayCells
+    if (r.maxParapetSpreadCells > sum.maxParapetSpreadCells) sum.maxParapetSpreadCells = r.maxParapetSpreadCells
+    times.push(r.decodeMs)
+  }
+  times.sort((a, b) => a - b)
+  sum.decodeMsTotal = +times.reduce((a, b) => a + b, 0).toFixed(2)
+  sum.decodeMsMean = +(sum.decodeMsTotal / Math.max(1, times.length)).toFixed(2)
+  sum.decodeMsMedian = +(times[Math.floor(times.length / 2)] ?? 0).toFixed(2)
+  sum.decodeMsP95 = +(times[Math.min(times.length - 1, Math.floor(times.length * 0.95))] ?? 0).toFixed(2)
+  sum.meanDistinctInFlat = +(sumDist / Math.max(1, sum.flatChecked)).toFixed(2)
+  const fitted = sum.kinds.flat + sum.kinds.shed + sum.kinds.gable + sum.kinds.hip
+  sum.fittedPct = +((100 * fitted) / Math.max(1, sum.buildings)).toFixed(1)
+  sum.fallbackPct = +((100 * sum.kinds.scan) / Math.max(1, sum.buildings)).toFixed(1)
+  sum.maxParapetStrayCells = +sum.maxParapetStrayCells.toFixed(2)
+  return sum
+}
+
+const { values } = parseArgs({
+  options: {
+    dist: { type: 'string' },
+    tiles: { type: 'string' },
+    dense: { type: 'string' },
+    compare: { type: 'boolean', default: false },
+    raw: { type: 'boolean', default: false },
+    check: { type: 'boolean', default: false },
+    wasm: { type: 'string' },
+    json: { type: 'string' },
+  },
+})
+
+const { releaseDir, releaseId } = resolveRelease(values.dist ?? null)
+const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
+const level0 = manifest.levels.find((l) => l.level === 0)
+let tileKeys
+if (values.tiles) {
+  tileKeys = values.tiles.split(',').filter(Boolean)
+} else if (values.dense) {
+  const n = Math.max(1, Number(values.dense))
+  tileKeys = Object.keys(level0.tiles)
+    .map((k) => ({ k, sz: statSync(join(releaseDir, level0.tiles[k].path)).size }))
+    .sort((a, b) => b.sz - a.sz)
+    .slice(0, n)
+    .map((x) => x.k)
+} else {
+  // Default: skyline-day (207_264) and hill-day-car (204_263) Style C anchor tiles.
+  tileKeys = ['207_264', '204_263']
+}
+
+const wasmPath = values.wasm ? resolve(values.wasm) : join(engineRoot, 'page/core.wasm')
+const wasmMod = await WebAssembly.compile(readFileSync(wasmPath))
+const tileBytes = tileKeys.map((k) => {
+  const entry = level0.tiles[k]
+  if (!entry) throw Error(`Tile ${k} not found in manifest`)
+  return { key: k, bytes: readFileSync(join(releaseDir, entry.path)) }
+})
+
+async function runMode(modeName, rawMode, measureGeometry) {
+  const api = (await WebAssembly.instantiate(wasmMod, {})).exports
+  // Warm up JIT/wasm once on the first tile so decode timings reflect steady-state worker cost.
+  measureTile(api, tileBytes[0].bytes, { rawMode, measureGeometry: false })
+  const results = []
+  for (const { bytes } of tileBytes) {
+    results.push(measureTile(api, bytes, { rawMode, measureGeometry }))
+  }
+  return summarize(modeName, results)
+}
+
+const out = { release: releaseId.slice(0, 12), tiles: tileKeys }
+if (values.compare) {
+  const geom = tileKeys.length <= 10
+  out.raw = await runMode('raw', true, geom)
+  out.fitted = await runMode('fitted', false, geom)
+  console.log(JSON.stringify(out, null, 2))
+} else {
+  const sum = await runMode(values.raw ? 'raw' : 'fitted', values.raw, true)
+  out.result = sum
+  console.log(JSON.stringify(out, null, 2))
+  if (values.check) {
+    const pass =
+      sum.flatChecked > 0 &&
+      sum.flatMultiHeight === 0 &&
+      sum.parapetStrayFail === 0 &&
+      sum.parapetJaggedFail === 0
+    if (!pass) {
+      console.error(
+        `FAIL roof-profile-check: flatMultiHeight=${sum.flatMultiHeight}/${sum.flatChecked} (maxDistinct=${sum.maxDistinctInFlat}), parapetStrayFail=${sum.parapetStrayFail}/${sum.parapetChecked} (maxStray=${sum.maxParapetStrayCells} cells), parapetJaggedFail=${sum.parapetJaggedFail}/${sum.parapetChecked} (maxSpread=${sum.maxParapetSpreadCells} cells)`,
+      )
+      process.exit(1)
+    }
+    console.log(
+      `PASS roof-profile-check: ${sum.flatSingleHeight}/${sum.flatChecked} flat roofs single-height, ${sum.parapetClean}/${sum.parapetChecked} parapets crisp on outline (<= 1.0 cell stray, 0 spread)`,
+    )
+  }
+}
+
+if (values.json) {
+  writeFileSync(values.json, JSON.stringify(out, null, 2) + '\n')
+}

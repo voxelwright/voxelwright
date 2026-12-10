@@ -58,6 +58,8 @@ A skybridge needs road on both sides at a grade the road could plausibly continu
 
 Tiles come in three levels (250 m, 1 km and 4 km a side). A sector made of coarse cells is made from a coarse tile, so it comes out the same whichever finer tiles happen to be loaded (`pick` and `least_step` in `bay.rs`).
 
+For buildings on fine tiles, `engine/core/src/roofs.rs` fits clean source-agnostic parametric roofs on pack decode (and serializes them in `BAYC` v2 pre-cooked buffers): flat roofs snap to one deck height with a crisp 1-cell-wide perimeter parapet ring and keep only real building-aligned rooftop boxes (`>= 1.0 m` tall and `>= 1.5 × 1.5 m`); gable, hip and shed roofs fit clean analytical planes with ridges snapped to the outline's long axis; each fitted roof takes one uniform median aerial roof colour (with Style C's `roof_tint` layering on top); and high-residual roofs (mansards, turrets, multi-wing complexes) fall back to the cleaned lidar scan. Toggleable via `bay_roofs(on)` (default on).
+
 The frame is UTM zone 10N with its origin at 500,000 m east and 4,250,000 m north (`10n4250`). x runs east and z south, in cells. A world on San Francisco is pinned to one **release**: a pointer, a manifest named by its own SHA-256, and the tiles it lists. The binary layout of a tile (`BAY1`), the far model (`FAR1`) and the manifest are in [the San Francisco release](/sf-release). How the tiles are made is in [the city pipeline](/city-pipeline).
 
 ## What would break if a field changed
