@@ -34,11 +34,11 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
   const full = buildPlan(parseShipArgs([]), 'abcdef1234')
   assert.deepEqual(full.map((s) => s.label), [
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
-    'deploy voxels.world', 'deploy zahynailo.dev',
+    'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
   ])
   assert.deepEqual(full[3].args, ['deploy/assemble.mjs'])
-  assert.deepEqual(full[4].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
-  assert.deepEqual(full[5].args, ['cf', 'deploy', '--message', 'abcdef1234'])
+  assert.deepEqual(full[5].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
+  assert.deepEqual(full[6].args, ['cf', 'deploy', '--message', 'abcdef1234'])
 
   const devPlan = buildPlan(parseShipArgs(['--dev']), 'feedface')
   assert.deepEqual(devPlan.map((s) => s.label), [
@@ -49,5 +49,5 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
   assert.deepEqual(devPlan[4].args, ['cf', 'deploy', '--mode', 'world-dev', '--message', 'feedface'])
 
   const fast = buildPlan(parseShipArgs(['--world-only', '--skip-build']), 'deadbeef')
-  assert.deepEqual(fast.map((s) => s.label), ['deploy voxels.world'])
+  assert.deepEqual(fast.map((s) => s.label), ['verify shipped world recordings', 'deploy voxels.world'])
 })

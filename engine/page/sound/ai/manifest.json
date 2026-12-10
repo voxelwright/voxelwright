@@ -291,32 +291,40 @@
   },
   "beds": {
     "rain": {
-      "file": "beds/rain.mp3",
-      "duration": 11.4,
+      "file": "beds/rain-8151f289164103f2.mp3",
+      "duration": 12,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "1c063185380b652d"
+      "source": "nox",
+      "packTakes": [
+        "0749e5b6"
+      ]
     },
     "wind": {
-      "file": "beds/wind.mp3",
-      "duration": 11.4,
+      "file": "beds/wind-5798b834202b293b.mp3",
+      "duration": 12,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "90871c3b1517b27a"
+      "source": "nox",
+      "packTakes": [
+        "4363103d"
+      ]
     },
     "fire": {
-      "file": "beds/fire.mp3",
-      "duration": 9.4,
+      "file": "beds/fire-635d7020225733cd.mp3",
+      "duration": 8,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "34d116940fdfc5e3"
+      "source": "nox",
+      "packTakes": [
+        "1cbaec16"
+      ]
     },
     "surf": {
-      "file": "beds/surf.mp3",
-      "duration": 13.2,
+      "file": "beds/surf-07f58327a4b0b75c.mp3",
+      "duration": 12,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "af573fe5dac90b06"
+      "source": "nox",
+      "packTakes": [
+        "b7f1b2a6"
+      ]
     },
     "under": {
       "file": "beds/under.mp3",
@@ -333,11 +341,13 @@
       "sha256": "986cccb5d5336489"
     },
     "engine": {
-      "file": "beds/engine.mp3",
-      "duration": 7.55,
+      "file": "beds/engine-c4476b87bce399a5.mp3",
+      "duration": 6,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "000362bd11197843"
+      "source": "nox",
+      "packTakes": [
+        "ddb8f4d1"
+      ]
     },
     "road": {
       "file": "beds/road.mp3",
@@ -361,11 +371,13 @@
       "sha256": "b3171ae73c88da5b"
     },
     "engine_high": {
-      "file": "beds/engine_high.mp3",
-      "duration": 7.55,
+      "file": "beds/engine_high-2453d54b31200d98.mp3",
+      "duration": 6,
       "loop": true,
-      "source": "fal-ai/elevenlabs/sound-effects/v3",
-      "sha256": "f535b5ddcf30295d"
+      "source": "nox",
+      "packTakes": [
+        "bfd3f658"
+      ]
     },
     "scooter_roll": {
       "file": "beds/scooter_roll.mp3",
@@ -443,6 +455,33 @@
       "loop": true,
       "source": "freesound-3714-guitarguy1985-cc0",
       "sha256": "d52bb51924de5b13"
+    },
+    "amb_park": {
+      "file": "beds/amb_park-40113f3e6b6c08c7.mp3",
+      "duration": 12,
+      "loop": true,
+      "source": "nox",
+      "packTakes": [
+        "b47d88a3"
+      ]
+    },
+    "amb_night": {
+      "file": "beds/amb_night-c7f88f5322d90bbd.mp3",
+      "duration": 12,
+      "loop": true,
+      "source": "nox",
+      "packTakes": [
+        "c7281713"
+      ]
+    },
+    "amb_water": {
+      "file": "beds/amb_water-35d07383cc263d64.mp3",
+      "duration": 12,
+      "loop": true,
+      "source": "nox",
+      "packTakes": [
+        "cc3d18cc"
+      ]
     }
   },
   "sfx": {
@@ -464,10 +503,17 @@
     },
     "hit_rock": {
       "files": [
-        "sfx/hit_rock_0.mp3"
+        "sfx/hit_rock_0-4bcd4591f5b52387.mp3",
+        "sfx/hit_rock_1-8b83c1126c50f166.mp3",
+        "sfx/hit_rock_2-4ec36f9194953578.mp3"
       ],
-      "duration": 0.465,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.4,
+      "source": "nox",
+      "packTakes": [
+        "54039ecc",
+        "8b088ec9",
+        "788e87e1"
+      ]
     },
     "hit_asphalt": {
       "files": [
@@ -565,11 +611,15 @@
     },
     "hit_wood": {
       "files": [
-        "sfx/hit_wood_0.mp3",
-        "sfx/hit_wood_1.mp3"
+        "sfx/hit_wood_0-3d9100f322613a14.mp3",
+        "sfx/hit_wood_1-666c147171ddeff3.mp3"
       ],
-      "duration": 0.481,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.35,
+      "source": "nox",
+      "packTakes": [
+        "80a07dc5",
+        "d9bf9170"
+      ]
     },
     "break_wood": {
       "files": [
@@ -581,24 +631,45 @@
     },
     "hit_earth": {
       "files": [
-        "sfx/hit_earth_0.mp3"
+        "sfx/hit_earth_0-ca6f9bed85c761be.mp3",
+        "sfx/hit_earth_1-27892fc2f9997f73.mp3",
+        "sfx/hit_earth_2-f610724faa3a117c.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.35,
+      "source": "nox",
+      "packTakes": [
+        "ff705014",
+        "53dda352",
+        "553d17c7"
+      ]
     },
     "hit_grass": {
       "files": [
-        "sfx/hit_grass_0.mp3"
+        "sfx/hit_grass_0-a1e5d92d57ed22e6.mp3",
+        "sfx/hit_grass_1-bfc9121ef2f9c7fb.mp3",
+        "sfx/hit_grass_2-97d32f7f7ad236f9.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.35,
+      "source": "nox",
+      "packTakes": [
+        "7ee9eb59",
+        "e71bc8c2",
+        "7d51b29c"
+      ]
     },
     "hit_sand": {
       "files": [
-        "sfx/hit_sand_0.mp3"
+        "sfx/hit_sand_0-eb7a1821d59bb71f.mp3",
+        "sfx/hit_sand_1-66c901b50783e4fc.mp3",
+        "sfx/hit_sand_2-1c96e1a07c7692da.mp3"
       ],
-      "duration": 0.48,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.35,
+      "source": "nox",
+      "packTakes": [
+        "eb6a95c7",
+        "2b491c68",
+        "cfc044a8"
+      ]
     },
     "hit_leaves": {
       "files": [
@@ -616,10 +687,15 @@
     },
     "break_leaves": {
       "files": [
-        "sfx/break_leaves_0.mp3"
+        "sfx/break_leaves_0-2618ba4831412fca.mp3",
+        "sfx/break_leaves_1-5925a6018fe47479.mp3"
       ],
-      "duration": 0.476,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.95,
+      "source": "nox",
+      "packTakes": [
+        "bd597981",
+        "e7b436db"
+      ]
     },
     "world_crack": {
       "files": [
@@ -667,10 +743,17 @@
     },
     "hit_water": {
       "files": [
-        "sfx/hit_water_0.mp3"
+        "sfx/hit_water_0-290b3a8ffe76a638.mp3",
+        "sfx/hit_water_1-19e6b3012b7fc224.mp3",
+        "sfx/hit_water_2-bde85323ccba80a5.mp3"
       ],
-      "duration": 0.68,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.7,
+      "source": "nox",
+      "packTakes": [
+        "f00c3bbc",
+        "102ce8fb",
+        "39353c78"
+      ]
     },
     "delivery_spill": {
       "files": [
@@ -704,19 +787,27 @@
     },
     "world_car_door": {
       "files": [
-        "sfx/world_car_door_0.mp3",
-        "sfx/world_car_door_1.mp3"
+        "sfx/world_car_door_0-6c07236b0f3224d8.mp3",
+        "sfx/world_car_door_1-3526dd067fad4994.mp3",
+        "sfx/world_car_door_2-4d7efc8ea1dca7fe.mp3"
       ],
-      "duration": 0.585,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.437,
+      "source": "nox",
+      "packTakes": [
+        "a1cd6575",
+        "2e07208b",
+        "78da896e"
+      ]
     },
     "world_car_start": {
       "files": [
-        "sfx/world_car_start_0.mp3",
-        "sfx/world_car_start_1.mp3"
+        "sfx/world_car_start_0-380d41a5f1a088dd.mp3"
       ],
-      "duration": 1.256,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.864,
+      "source": "nox",
+      "packTakes": [
+        "2f75062a"
+      ]
     },
     "world_car_shift": {
       "files": [
@@ -1040,30 +1131,51 @@
     },
     "world_step": {
       "files": [
-        "sfx/world_step_0.mp3",
-        "sfx/world_step_1.mp3",
-        "sfx/world_step_2.mp3"
+        "sfx/world_step_0-75116eeeaf421b37.mp3",
+        "sfx/world_step_1-d5fbf9bf739d5e02.mp3",
+        "sfx/world_step_2-3ad85a8ec4742a22.mp3",
+        "sfx/world_step_3-b163ce0e48630ecd.mp3"
       ],
-      "duration": 0.467,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "b1f09715",
+        "cccb86b4",
+        "193642ca",
+        "1ce4da33"
+      ]
     },
     "world_step_soft": {
       "files": [
-        "sfx/world_step_soft_0.mp3",
-        "sfx/world_step_soft_1.mp3",
-        "sfx/world_step_soft_2.mp3"
+        "sfx/world_step_soft_0-297450dc00b04e52.mp3",
+        "sfx/world_step_soft_1-031a7f55edfb2e3c.mp3",
+        "sfx/world_step_soft_2-6a3d1ed491bb62dd.mp3",
+        "sfx/world_step_soft_3-78f20900c8c79734.mp3"
       ],
-      "duration": 0.333,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "2d963d34",
+        "726cce0b",
+        "8a1f26c2",
+        "22f5ec06"
+      ]
     },
     "world_step_loose": {
       "files": [
-        "sfx/world_step_loose_0.mp3",
-        "sfx/world_step_loose_1.mp3",
-        "sfx/world_step_loose_2.mp3"
+        "sfx/world_step_loose_0-bce7544d745d0401.mp3",
+        "sfx/world_step_loose_1-111b453f9570ac3b.mp3",
+        "sfx/world_step_loose_2-f76d2aca2290bd99.mp3",
+        "sfx/world_step_loose_3-9324ca905086ec26.mp3"
       ],
-      "duration": 0.477,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "ce7924f9",
+        "0e81c999",
+        "1253d2aa",
+        "f95a8e5c"
+      ]
     },
     "world_catch": {
       "files": [
@@ -1081,11 +1193,17 @@
     },
     "world_ev_door": {
       "files": [
-        "sfx/world_ev_door_0.mp3",
-        "sfx/world_ev_door_1.mp3"
+        "sfx/world_ev_door_0-9cbdb072ddd84d94.mp3",
+        "sfx/world_ev_door_1-3bff44a58cf876f9.mp3",
+        "sfx/world_ev_door_2-67553b10c4c7c93e.mp3"
       ],
-      "duration": 0.522,
-      "source": "fal-ai/elevenlabs/sound-effects/v3"
+      "duration": 0.511,
+      "source": "nox",
+      "packTakes": [
+        "a1eaea70",
+        "5412c6fa",
+        "9e7feb33"
+      ]
     },
     "world_waymo_stuck_chime": {
       "files": [
@@ -1369,6 +1487,306 @@
       ],
       "duration": 4.32,
       "source": "freesound-3714-guitarguy1985-cc0"
+    },
+    "world_step_grass": {
+      "files": [
+        "sfx/world_step_grass_0-8277e689c1fae47d.mp3",
+        "sfx/world_step_grass_1-e03ce34c5c12ad59.mp3",
+        "sfx/world_step_grass_2-7b7367d36f2c6fc3.mp3",
+        "sfx/world_step_grass_3-ba1aa763fdf2c57a.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "7a0fbb2b",
+        "6342e7ab",
+        "6ca5f527",
+        "d2c5134e"
+      ]
+    },
+    "world_step_wood": {
+      "files": [
+        "sfx/world_step_wood_0-dee522603041ce8a.mp3",
+        "sfx/world_step_wood_1-36167853aad8d1d2.mp3",
+        "sfx/world_step_wood_2-f5f65cd2e331264f.mp3",
+        "sfx/world_step_wood_3-7661cbca24ab6721.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "ca6b3f0b",
+        "84fd8091",
+        "a0503eda",
+        "4a78c344"
+      ]
+    },
+    "world_step_metal": {
+      "files": [
+        "sfx/world_step_metal_0-5813bb92826bbfd9.mp3",
+        "sfx/world_step_metal_1-fe9e48e131dd23b6.mp3",
+        "sfx/world_step_metal_2-b3347df5209ec2fd.mp3",
+        "sfx/world_step_metal_3-80a86b749278c79f.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "ad288a8a",
+        "70e9e911",
+        "65e37089",
+        "385d8763"
+      ]
+    },
+    "world_step_sand": {
+      "files": [
+        "sfx/world_step_sand_0-c759400c7ec577a9.mp3",
+        "sfx/world_step_sand_1-c9860708b0474ccc.mp3",
+        "sfx/world_step_sand_2-1f5a1e40f354e09b.mp3",
+        "sfx/world_step_sand_3-cfde189f053feaa8.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "8026637c",
+        "5e7ea8e4",
+        "a9d40b5a",
+        "dbbd789b"
+      ]
+    },
+    "world_step_snow": {
+      "files": [
+        "sfx/world_step_snow_0-3f7682a6378f4297.mp3",
+        "sfx/world_step_snow_1-b9fd4a208ad2151d.mp3",
+        "sfx/world_step_snow_2-ce9d2e4d35f7bb72.mp3",
+        "sfx/world_step_snow_3-d1be935066f53594.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "641ad421",
+        "ccc77b10",
+        "5335ca15",
+        "58364c1b"
+      ]
+    },
+    "world_step_leaves": {
+      "files": [
+        "sfx/world_step_leaves_0-da77566adaf46389.mp3",
+        "sfx/world_step_leaves_1-bb057e373577c33c.mp3",
+        "sfx/world_step_leaves_2-e1b6b270e81306cc.mp3",
+        "sfx/world_step_leaves_3-2decee1ab78e6a4e.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "fba92de1",
+        "11a76b70",
+        "f9113fdc",
+        "1aca2ccb"
+      ]
+    },
+    "world_step_mud": {
+      "files": [
+        "sfx/world_step_mud_0-3798c7b05887ac05.mp3",
+        "sfx/world_step_mud_1-c47d6927585185ef.mp3",
+        "sfx/world_step_mud_2-5972eb8c97f63cfe.mp3",
+        "sfx/world_step_mud_3-f286b41c1772244e.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "4f086263",
+        "af9de5ed",
+        "cc9a1e79",
+        "180874eb"
+      ]
+    },
+    "world_step_water": {
+      "files": [
+        "sfx/world_step_water_0-0611b2bd59106faf.mp3",
+        "sfx/world_step_water_1-5cbdcde152edadcd.mp3",
+        "sfx/world_step_water_2-6ae82dd284019773.mp3",
+        "sfx/world_step_water_3-f7a196617ca2a081.mp3"
+      ],
+      "duration": 0.341,
+      "source": "nox",
+      "packTakes": [
+        "8a2e3d40",
+        "c860de98",
+        "d9459b66",
+        "9816bfca"
+      ]
+    },
+    "world_land": {
+      "files": [
+        "sfx/world_land_0-88886ff600cdf99c.mp3",
+        "sfx/world_land_1-7f6edccbdb095a35.mp3",
+        "sfx/world_land_2-29097a0a2d8d2895.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "18bd2e72",
+        "b1496e7d",
+        "88a9b0bb"
+      ]
+    },
+    "world_land_soft": {
+      "files": [
+        "sfx/world_land_soft_0-9b725844d80312f5.mp3",
+        "sfx/world_land_soft_1-02124b0ef70844fc.mp3",
+        "sfx/world_land_soft_2-a7e7e27eab703d46.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "ff705014",
+        "53dda352",
+        "553d17c7"
+      ]
+    },
+    "world_land_grass": {
+      "files": [
+        "sfx/world_land_grass_0-e43489b337496d89.mp3",
+        "sfx/world_land_grass_1-4bb6d3428bf44906.mp3",
+        "sfx/world_land_grass_2-b9ae25cea6f1ff9c.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "7ee9eb59",
+        "e71bc8c2",
+        "7d51b29c"
+      ]
+    },
+    "world_land_wood": {
+      "files": [
+        "sfx/world_land_wood_0-8622a2833787525b.mp3",
+        "sfx/world_land_wood_1-242a7b9a9b275dbb.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "80a07dc5",
+        "d9bf9170"
+      ]
+    },
+    "world_land_metal": {
+      "files": [
+        "sfx/world_land_metal_0-e62e46f8ffd58324.mp3",
+        "sfx/world_land_metal_1-8df48ed041d86374.mp3",
+        "sfx/world_land_metal_2-1d80601d3c6871d1.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "318ba2f6",
+        "8617d190",
+        "d63d13d0"
+      ]
+    },
+    "world_land_sand": {
+      "files": [
+        "sfx/world_land_sand_0-e3dc5f8fc486aadb.mp3",
+        "sfx/world_land_sand_1-299a9d8f04a01442.mp3",
+        "sfx/world_land_sand_2-f38038ea3b271a42.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "eb6a95c7",
+        "2b491c68",
+        "cfc044a8"
+      ]
+    },
+    "world_land_snow": {
+      "files": [
+        "sfx/world_land_snow_0-c10397942ef2f3a1.mp3",
+        "sfx/world_land_snow_1-1ab9f2a3b30b3516.mp3",
+        "sfx/world_land_snow_2-770b36acf1a724c3.mp3"
+      ],
+      "duration": 0.48,
+      "source": "nox",
+      "packTakes": [
+        "8f94f9b5",
+        "83d04f4b",
+        "0c3d54c5"
+      ]
+    },
+    "world_land_water": {
+      "files": [
+        "sfx/world_land_water_0-5e3ec0460da4a856.mp3",
+        "sfx/world_land_water_1-62b42d552dea3615.mp3",
+        "sfx/world_land_water_2-794602469aa59799.mp3"
+      ],
+      "duration": 0.7,
+      "source": "nox",
+      "packTakes": [
+        "f00c3bbc",
+        "102ce8fb",
+        "39353c78"
+      ]
+    },
+    "world_splash": {
+      "files": [
+        "sfx/world_splash_0-96c14dd7330f9e46.mp3",
+        "sfx/world_splash_1-a18c764d4925b3cc.mp3",
+        "sfx/world_splash_2-05ee4b8b0f9666e7.mp3"
+      ],
+      "duration": 1.1,
+      "source": "nox",
+      "packTakes": [
+        "3f2bd1ee",
+        "add22c48",
+        "12a3ca13"
+      ]
+    },
+    "world_landing_voice": {
+      "files": [
+        "sfx/world_landing_voice_0-9234d755dc918ec6.mp3",
+        "sfx/world_landing_voice_1-5528c940206039fc.mp3",
+        "sfx/world_landing_voice_2-a41bdc49ce12ae54.mp3",
+        "sfx/world_landing_voice_3-168c868d42d8973a.mp3",
+        "sfx/world_landing_voice_4-09151c4070a7c328.mp3",
+        "sfx/world_landing_voice_5-57cd897c887ab4c9.mp3",
+        "sfx/world_landing_voice_6-24d0ca4be28d481d.mp3",
+        "sfx/world_landing_voice_7-e59441db98f134ea.mp3"
+      ],
+      "duration": 0.459,
+      "source": "nox",
+      "packTakes": [
+        "3c8b2e53",
+        "ce3fc23c",
+        "f044258b",
+        "0e674e80",
+        "41cbe1d3",
+        "3eb09b34",
+        "09dd7862",
+        "48ece113"
+      ]
+    },
+    "world_npc_laugh": {
+      "files": [
+        "sfx/world_npc_laugh_0-af8686618cd22ecf.mp3",
+        "sfx/world_npc_laugh_1-c4905b6903d37710.mp3",
+        "sfx/world_npc_laugh_2-7537f36d66df7962.mp3",
+        "sfx/world_npc_laugh_3-18964d0f9a056f4b.mp3",
+        "sfx/world_npc_laugh_4-b875ef20db0e9574.mp3",
+        "sfx/world_npc_laugh_5-c8d80fca85e11950.mp3",
+        "sfx/world_npc_laugh_6-fa8750886460af0e.mp3",
+        "sfx/world_npc_laugh_7-befe844edfdac6b4.mp3"
+      ],
+      "duration": 0.7,
+      "source": "nox",
+      "packTakes": [
+        "c54af2b0",
+        "0dec2b22",
+        "16094765",
+        "62e4d50f",
+        "6478029f",
+        "84c5d5da",
+        "b520277f",
+        "205b17d7"
+      ]
     }
   },
   "stations": [
