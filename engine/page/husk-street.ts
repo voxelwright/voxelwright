@@ -72,6 +72,8 @@ export interface HuskStreet extends HuskStreetPass {
   setCarPaint(key: number, paint: HuskPaintOverride | null): void
   /** True when at least one ready mesh car is visible in the frustum this frame (zero-allocation check for envProbe gating). */
   readonly hasVisible: boolean
+  /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
+  wheelIdOf?(name: string): string | undefined
   /** Shows the voxel looks again and lets go of every model's GPU resources. */
   unload(): void
 }
@@ -1376,6 +1378,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     },
     get lampAt() { return (models.find((m) => m.loaded !== null) ?? models[0])?.lampAt ?? null },
     lampAtFor: (modelName) => byName.get(modelName)?.lampAt ?? null,
+    wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
     unload,
   }
 }

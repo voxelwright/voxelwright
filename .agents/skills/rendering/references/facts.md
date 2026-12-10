@@ -94,7 +94,7 @@ spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone ma
   `farDepth < marchDepth` test) write sentinel `(2, 2)`, which `taa.ts` reconstructs with 12-tap FSR 1 EASU in Karis
   HDR space. Flowing and brick water (`water.ts`) also blend `(2, 2)` via `march.velocityFor`. Desktop/tablet keep
   `rgba8unorm` `metaTex` (`BUDGET.taaMeta`, disabled on phones) storing 16-bit log-depth, `visSurfTag` plane/face ID,
-  and packed `lock`/`reactive`, and use `0.15` 90° face anti-leak weighting, native 1:1 irradiance demodulation,
+  and packed `lock`/`reactive`, and use `0.15` 90° face anti-leak weighting, unjittered 1:1 irradiance demodulation (`usesNativeDemod`, #1129; live jittered TSR Native takes the `prepared` path without single-sample albedo remodulation),
   quadratic `reactFloor = min(0.88, surfReactive^2 * 1.45)`, `clipEps` quantization guard against `rgba16float` zero-span
   collapse, and 3-stage compacted sparse visibility (`BUDGET.sparseVis`, disabled on phones).
 - Histories and what resets them: TAA (`resetTaa` on hour, sky and own-light jumps; `reset: true` on camera cuts;

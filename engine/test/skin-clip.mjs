@@ -8,7 +8,7 @@
 //   (or `npm --prefix engine run check -- --only skin-clip`, which builds core.wasm first)
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { GT_COUPE, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
 import { buildCrashField, crashPointCpu, showCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
 import { heroBackingStep, heroSupportCovered, heroSurfaceOccupancy } from '../page/hero-mesh.ts'
 import { clipHeroPlane, heroInstance, remapCoarseClip } from '../page/hero-vehicle.ts'
@@ -24,7 +24,9 @@ import {
   MAT_ROOFING,
   MAT_STEEL,
   clipFineSkin,
+  keepExteriorPanelShell,
   panelCoarseBox,
+  shellWork,
   stripAllGlass,
   stripPanelFromSkin,
   stripWindowGlass,
@@ -286,6 +288,22 @@ console.log('\n3. stripWindowGlass & stripAllGlass (zone isolation, all 4 fronts
 
   // 3b. Real sculpted coupe (180x52x77) window zone isolation!
   const coupe = sculptCoupeScript({ ...GT_COUPE, paint: roof })
+
+  // 3a. A panel breaking off (#958): its shell reads the car's outside air as the look already keeps it, and floods
+  // none of its own. Before, `shellDepth` flooded the whole car again on the page's thread (30 ms of a 110 ms frame).
+  {
+    // The front 50 cells of the coupe as an ejected panel would be cropped out of it.
+    const [cw, ch, cd] = coupe.size, x0 = cw - 50
+    const panel = { kinds: new Uint16Array(50 * ch * cd), size: [50, ch, cd], texOffset: [x0, 0, 0] }
+    for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < 50; x++) panel.kinds[(y * cd + z) * 50 + x] = coupe.cells[(y * cd + z) * cw + x0 + x]
+    const opts = { origKinds: coupe.cells, origSize: coupe.size, texOffset: panel.texOffset, maxDepth: 2, backingKind: 12 | (13 << 8) }
+    const air = outsideAir(coupe.cells, coupe.size)
+    const before = shellWork.air
+    const shared = keepExteriorPanelShell(panel.kinds, panel.size, undefined, { ...opts, origOutside: air })
+    check(shellWork.air === before && shared.removedCount > 0, `a breaking panel's shell floods no outside air of its own when handed the car's (${shared.removedCount} core cells kept out)`)
+    const flooded = keepExteriorPanelShell(panel.kinds, panel.size, undefined, { ...opts, origKinds: coupe.cells.slice() })
+    check(shellWork.air === before + 1 && flooded.kinds.every((k, i) => k === shared.kinds[i]), 'and its cells are those of the shell that floods its own')
+  }
   const coupeAll = stripAllGlass(coupe.cells, coupe.size)
   const coupeZones = [0, 1, 2, 3].map((z) => stripWindowGlass(coupe.cells, coupe.size, 4, 0, z))
   const zoneSum = coupeZones.reduce((s, r) => s + r.removedCount, 0)

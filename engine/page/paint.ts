@@ -17,7 +17,7 @@ export const FINISHES: readonly (readonly [number | null, string])[] = [
 /** A respray: a colour as picked (`#rrggbb`, sRGB; '' keeps the car's own) and a finish (`FINISHES`' id, null for the car's own). */
 export interface Respray { colour: string; finish: number | null }
 /** How a car drawn in cells wears a respray: its palette colour byte (kinds.rs; null: its own) and whether it shines. */
-export interface Coat { colour: number | null; matte: boolean }
+export interface Coat { colour: number | null; matte: boolean; hex?: string | null; finish?: number | null }
 
 const HEX = /^#[0-9a-f]{6}$/
 /** A respray read from a save, as a stranger's data: a lower-case `#rrggbb` (or '') and a finish that is one of the list's. */
@@ -58,7 +58,12 @@ export function nearestColour(hex: string): number {
 }
 
 /** How a car drawn in cells wears a respray: the nearest palette colour; a satin or brushed finish does not shine. */
-export const coatOf = (r: Respray): Coat => ({ colour: r.colour ? nearestColour(r.colour) : null, matte: r.finish === 2 || r.finish === 3 })
+export const coatOf = (r: Respray): Coat => ({
+  colour: r.colour ? nearestColour(r.colour) : null,
+  matte: r.finish === 2 || r.finish === 3,
+  hex: r.colour || null,
+  finish: r.finish,
+})
 
 /**
  * The colours a garage offers first, each one the palette has exactly (so a car in cells comes out as its chip

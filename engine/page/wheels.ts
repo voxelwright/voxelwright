@@ -4,11 +4,14 @@
 // Zero GPU work when no drivable wheeled vehicle is visible.
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { crashGridShown, crashPointCpu, type CrashGridShown, type DeformState } from './crash-field.ts'
+import { HUSK_ENV_STRUCT_WGSL, HUSK_ENV_WORDS, HUSK_PBR_WGSL, type HuskEnvProbe, type HuskSkySh } from './husk-materials.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
-import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_BYTES, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile } from './wheel-carve.ts'
+import { getCachedWheelPack, isValidWheelId, loadWheelPack, onWheelPackLoaded, type DecodedWheelPack, type WheelPackLodData } from './wheel-pack.ts'
 import { releaseBuffer } from './wasm.ts'
 import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
 
@@ -18,9 +21,10 @@ export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWh
 const MAX_WHEELS = 256
 const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight, metallic, rough), finish(2: kind, along)
 const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
+const UNIFORM_BYTES = 192 // 48 floats (160 base + sunColour vec4f + ambient vec4f)
 
 /** What a face of the wheel is finished as, which the fragment shader draws its fine detail from (finish.x). */
-const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5, PLAIN_RUBBER = 6
+const PLAIN = 0, TREAD = 1, SIDEWALL = 2, MACHINED = 3, ROTOR = 4, CAP_KIND = 5, PLAIN_RUBBER = 6, CLEARCOAT_ALLOY = 7
 /** Caliper angular span in radians around the wheel hub (upper rear arc on right-side wheels). */
 const CALIPER_A_RAD = 2.34, CALIPER_B_RAD = 3.16
 /** Clockwise rotation in radians (`cA + cB - pi`) mirroring static left-side caliper vertices back to upper rear. */
@@ -36,6 +40,8 @@ struct U {
   sun: vec3f, sunDay: f32,
   ndcJitter: vec2f, hasPrevCam: f32, pad2: f32,
   prevViewProj: mat4x4f,
+  sunColour: vec4f, // rgb: calibrated overlaySun, w: >0 enables calibrated solar/ambient parity with car body
+  ambient: vec4f,   // rgb: calibrated overlayAmbient, w: exposure (default 1.0)
 }
 @group(0) @binding(0) var<uniform> u: U;
 ${LOCAL_LIGHTS_STRUCT}
@@ -44,13 +50,22 @@ ${TUBE_LIGHTS_STRUCT}
 @group(0) @binding(2) var<uniform> tubeLights: TubeLights;
 ${localLightsEval()}
 ${TUBE_LIGHTS_EVAL_WGSL}
-// The world's shadow on the wheel (#948): the march's own sun maps through its own \`sunlit\` (march.ts), at the point in
-// the march's anchor frame (\`in.seen + u.eye\`, the frame the pieces and the mesh car read them in), so a wheel in a
-// building's shadow darkens with the body above it. Off the maps (or with no world bound) it says -1: in the sun.
+// The world's shadow & IBL environment on the wheel (#948, #1094): march's sun maps, city envProbeTex cubemap,
+// L2 sky SH irradiance, and calibrated ambientLight — matching husk-view.ts & hero-mesh.ts so wheels and body
+// share one light scale across day sun, night street lamps, headlights/taillights, and Studio Podium.
 ${GLOBALS}
+${HUSK_ENV_STRUCT_WGSL}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+@group(1) @binding(2) var envProbeTex: texture_cube<f32>;
+@group(1) @binding(3) var envProbeSampler: sampler;
+@group(1) @binding(4) var<uniform> skySh: array<vec4f, 9>;
+@group(1) @binding(5) var<uniform> wheelEnvU: HuskEnv;
 ${SUNLIT}
+${LIGHT}
+${SKY_IRRADIANCE_WGSL}
+${NIGHT_SURFACE_WGSL}
+${HUSK_PBR_WGSL}
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -68,6 +83,7 @@ struct Out {
 
 const NEAR = 1.0;
 const FAR = 100000.0;
+const PI_W = 3.14159265;
 const TAU = 6.2831853;
 
 @vertex fn vs(
@@ -131,14 +147,40 @@ const TAU = 6.2831853;
 
 fn hash2(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 
-// What a shiny face of the wheel mirrors: the sky, lighter at the horizon, and the street below it.
-fn wheelEnv(r: vec3f) -> vec3f {
-  let up = clamp(r.y, 0.0, 1.0);
-  // (The sky's blue a third of the way to grey, as the body's paint has it: a grey wheel otherwise mirrors navy.)
-  var sky = mix(vec3f(0.66, 0.69, 0.74), vec3f(0.30, 0.42, 0.62), sqrt(up));
-  sky = mix(sky, vec3f(dot(sky, vec3f(0.2126, 0.7152, 0.0722))), 0.4);
-  let ground = mix(vec3f(0.035, 0.034, 0.033), vec3f(0.17, 0.155, 0.14), smoothstep(-0.4, 0.0, r.y));
-  return mix(ground, sky, smoothstep(-0.03, 0.05, r.y)) * mix(0.3, 1.0, u.day);
+fn wSchlickF(c: f32, f0: vec3f) -> vec3f {
+  let x = 1.0 - clamp(c, 0.0, 1.0);
+  let x2 = x * x;
+  return f0 + (vec3f(1.0) - f0) * (x2 * x2 * x);
+}
+
+fn wSchlickRoughF(c: f32, f0: vec3f, rough: f32) -> vec3f {
+  let x = 1.0 - clamp(c, 0.0, 1.0);
+  let x2 = x * x;
+  return f0 + (max(vec3f(1.0 - rough), f0) - f0) * (x2 * x2 * x);
+}
+
+fn wGgxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
+  let r = max(rough, 0.035);
+  let a = r * r;
+  let a2 = a * a;
+  let nh2 = nh * nh;
+  let d = (1.0 - nh2) + a2 * nh2;
+  let gV = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+  let gL = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+  return a2 / (PI_W * d * d) * 0.5 / max(gV + gL, 1e-5);
+}
+
+// Fallback procedural outdoor horizon when no city envProbeTex is bound (e.g. standalone viewer or unit tests).
+fn wheelEnvFallback(r: vec3f, skyUp: vec3f, solar: vec3f, l: vec3f, rough: f32, arch: f32) -> vec3f {
+  let ground = 0.058 * (skyUp + solar * max(l.y, 0.0) / PI_W);
+  let building = 0.18 * (skyUp * 0.50 + solar * (0.35 + 0.20 * length(l.xz)) / PI_W);
+  if (r.y < 0.0) {
+    return mix(ground * 0.55, ground, smoothstep(-0.45, 0.0, r.y));
+  }
+  let horizonBounce = mix(ground, building, smoothstep(0.0, 0.12, r.y));
+  let skyVis = smoothstep(0.16, 0.84, r.y) * arch;
+  let hemi = mix(horizonBounce, skyUp, arch);
+  return mix(horizonBounce, mix(skyUp * 1.35, hemi, clamp(rough * 1.35, 0.0, 1.0)), skyVis);
 }
 
 fn evalFs(in: Out) -> vec4f {
@@ -156,17 +198,20 @@ fn evalFs(in: Out) -> vec4f {
   var albedo = in.colour;
   var metal = in.fx.z;
   var rough = in.fx.w;
+  var coat = 0.0;
+  var coatR = 0.085;
   var rotorGlow = 1.0;
+  let isRubberKind = kind == ${TREAD}u || kind == ${SIDEWALL}u || kind == ${PLAIN_RUBBER}u;
   if (kind == ${TREAD}u && in.finish.y > 1.5) {
-    // A slick's crown: plain rubber, a touch less rough where it is scrubbed.
-    rough = rough * 0.94;
+    // A slick's crown: matte-satin rubber, slightly smoother where scrubbed.
+    rough = clamp(rough * 0.92, 0.72, 0.94);
   } else if (kind == ${TREAD}u && in.finish.y > 0.5) {
     // Blocks (an all-terrain tyre): staggered lugs across the crown parted by wide voids, fading to their mean far off.
     let z = p.z;
     let rows = 36.0;
-    let u = ang / TAU * rows;
+    let u_ang = ang / TAU * rows;
     let lane = floor((z + 0.5) * 4.0);
-    let a = fract(u + lane * 0.5);
+    let a = fract(u_ang + lane * 0.5);
     let aw = px / max(r, 0.5) * rows / TAU;
     let gapA = 1.0 - smoothstep(0.16 - aw, 0.16 + aw, a) * (1.0 - smoothstep(0.84 - aw, 0.84 + aw, a));
     let lz = fract((z + 0.5) * 4.0);
@@ -174,7 +219,7 @@ fn evalFs(in: Out) -> vec4f {
     let fine = (1.0 - smoothstep(0.15, 0.7, aw));
     let void_ = max(gapA, gapZ) * fine;
     albedo *= mix(1.0, 0.35, void_);
-    rough = mix(rough, 1.0, void_);
+    rough = mix(rough, 0.98, void_);
   } else if (kind == ${TREAD}u) {
     // Tread: four ribs parted by three grooves round the tyre, cut across by sipes; it fades to its mean far off.
     let z = abs(p.z);
@@ -186,10 +231,9 @@ fn evalFs(in: Out) -> vec4f {
     let sipe = (1.0 - smoothstep(0.1 - aw, 0.1 + aw, a)) * step(0.06, z);
     let fine = (1.0 - smoothstep(0.15, 0.7, aw));
     albedo *= mix(1.0, 0.45, max(groove, sipe * 0.8) * fine);
-    rough = mix(rough, 1.0, groove);
+    rough = mix(rough, 0.98, groove);
   } else if (kind == ${SIDEWALL}u) {
-    // Sidewall: matte rubber with two fine moulded rings, and a band of raised lettering on two arcs of it (a tyre kind
-    // without lettering runs its \`along\` past 1.5: no rings, no letters).
+    // Sidewall: matte-satin vulcanized rubber with two moulded rings and raised sidewall lettering.
     let t = in.finish.y;
     let ringW = max(px * 1.5, 0.004);
     let ring = (1.0 - smoothstep(0.0, ringW * 4.0, abs(t - 0.16))) + (1.0 - smoothstep(0.0, ringW * 4.0, abs(t - 0.88)));
@@ -206,17 +250,25 @@ fn evalFs(in: Out) -> vec4f {
       let on = step(0.42, hash2(vec2f(cell * 7.0 + bit.x, bit.y + 13.0))) * step(inner.x, 1.0);
       raised = max(raised, mix(0.33, on, smoothstep(2.5, 7.0, cellPx)));
     }
-    albedo *= 1.0 + 0.75 * raised;
+    albedo *= 1.0 + 0.72 * raised;
+    // Slight satin-rubber contrast on raised shoulder mouldings while staying strictly matte-satin (rough 0.76..0.88).
+    rough = mix(rough, 0.76, raised * 0.35);
   } else if (kind == ${MACHINED}u) {
-    // Diamond-cut machined alloy: crisp radial lathe sheen on outer spoke faces with subtle dark chamfer contrast.
+    // Diamond-cut machined alloy: crisp radial lathe sheen under factory automotive clearcoat.
     let k = hash2(vec2f(floor(r * 420.0), 3.0));
     let fine = 1.0 - smoothstep(0.004, 0.025, px);
     let lathe = (k - 0.5) * 0.12 + 0.06 * sin(r * 260.0);
-    let diamondFace = smoothstep(0.35, 0.43, p.z);
+    let diamondFace = smoothstep(0.34, 0.43, p.z);
     let aniso = 0.90 + 0.20 * abs(cos(ang * 2.0 + 0.55));
-    albedo *= (1.0 + lathe * fine) * mix(0.84, 1.16 * aniso, diamondFace);
+    albedo *= (1.0 + lathe * fine) * mix(0.84, 1.14 * aniso, diamondFace);
     metal = mix(metal, 0.92, diamondFace * 0.65);
-    rough = mix(rough, 0.18, diamondFace * 0.55);
+    rough = mix(rough, 0.16, diamondFace * 0.55);
+    coat = mix(0.45, 0.80, diamondFace);
+    coatR = 0.075;
+  } else if (kind == ${CLEARCOAT_ALLOY}u) {
+    // Gloss-painted / clearcoated alloy spokes & painted brake calipers: deep clearcoat matching body paint optics.
+    coat = 0.90;
+    coatR = 0.075;
   } else if (kind == ${ROTOR}u) {
     // Performance ventilated brake disc: machined concentric pad-wear grooves, angled cooling slots, and cross-drilled holes.
     let fine = 1.0 - smoothstep(0.004, 0.032, px);
@@ -237,33 +289,28 @@ fn evalFs(in: Out) -> vec4f {
     rotorGlow = clamp(in.finish.y, 0.2, 1.0) * faceMask * (1.0 - vent * 0.55);
     albedo *= mix(groove * brushAniso, 0.14, vent);
     metal = mix(0.88, 0.15, vent);
-    rough = mix(0.30, 0.90, vent);
+    rough = mix(0.28, 0.90, vent);
   } else if (kind == ${CAP_KIND}u && albedo.r > albedo.b * 2.0) {
-    // Procedural infinite-resolution Ref-1 Richter metallic wheel center cap: outer chrome ring, brushed dark gunmetal
-    // field, inner chrome ring, sweeping right-side anodized cobalt crescent, and centered radial-brushed crimson jewel!
+    // Procedural infinite-resolution metallic wheel center cap with clearcoat bezel rings.
     let capRadius = max(in.finish.y, 0.05);
     let cp = p.xy / capRadius;
     let cr = length(cp);
     let aa = max(px / capRadius * 1.4, 0.015);
     let capAng = atan2(cp.y, cp.x);
     let radAniso = 0.72 + 0.28 * abs(sin(capAng * 2.0 + 0.65));
-    // Brushed gunmetal dark-alloy base with subtle diagonal metallic sheen
     let sheen = 0.5 + 0.5 * clamp((cp.x + cp.y) * 0.85, -1.0, 1.0);
     var capCol = mix(vec3f(0.024, 0.028, 0.038), vec3f(0.080, 0.092, 0.114), sheen * radAniso);
-    // Sweeping right-side cobalt crescent (x > -0.18, wide open dark-metal gap on -x left!)
     let outerArc = 1.0 - smoothstep(0.73 - aa, 0.73 + aa, cr);
     let innerCut = smoothstep(0.61 - aa, 0.61 + aa, length(cp - vec2f(-0.155, 0.0)));
     let rightSide = smoothstep(-0.32, -0.10, cp.x);
     let crescent = outerArc * innerCut * rightSide;
     let blueCol = mix(vec3f(0.055, 0.22, 0.78), vec3f(0.22, 0.58, 1.00), sheen * 0.7 + radAniso * 0.3);
     capCol = mix(capCol, blueCol, crescent);
-    // Centered metallic crimson disc with dark hairline rim
     let redRim = 1.0 - smoothstep(0.36 - aa, 0.36 + aa, cr);
     let redCore = 1.0 - smoothstep(0.32 - aa, 0.32 + aa, cr);
     let redCol = mix(vec3f(0.38, 0.020, 0.018), vec3f(0.98, 0.080, 0.060), (0.45 + 0.55 * radAniso) * (0.55 + 0.45 * sheen));
     capCol = mix(capCol, vec3f(0.008, 0.009, 0.012), redRim);
     capCol = mix(capCol, redCol, redCore);
-    // Double concentric brushed-chrome bezel rings (outer 0.88..0.97, inner 0.78..0.84)
     let ringOut = (1.0 - smoothstep(0.97 - aa, 0.97 + aa, cr)) * smoothstep(0.87 - aa, 0.87 + aa, cr);
     let ringIn = (1.0 - smoothstep(0.83 - aa, 0.83 + aa, cr)) * smoothstep(0.76 - aa, 0.76 + aa, cr);
     let chromeCol = mix(vec3f(0.54, 0.58, 0.65), vec3f(1.00, 1.00, 1.00), sheen * 0.65 + radAniso * 0.35);
@@ -271,16 +318,26 @@ fn evalFs(in: Out) -> vec4f {
     capCol = mix(capCol, chromeCol, rings);
     albedo = capCol;
     metal = mix(0.66, 0.94, rings);
-    rough = mix(0.22, 0.11, rings);
+    rough = mix(0.20, 0.10, rings);
+    coat = 0.85;
+    coatR = 0.065;
+  } else if (kind == ${CAP_KIND}u) {
+    // Generic glossy wheel centre cap.
+    coat = 0.80;
+    coatR = 0.075;
+  } else if (!isRubberKind && rough < 0.42) {
+    // Smooth painted or satin-clearcoat non-rubber parts (e.g. painted calipers, gloss-black procedural rims).
+    coat = select(0.55, 0.82, rough < 0.34);
+    coatR = 0.085;
   }
 
-  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: fire-scorched blackened soot/oxidized steel & deflated rubber on ALL 4 corners!
+  // Negative in.fx.x sentinel (-1.0) marks an exploded charred wreck wheel: fire-scorched blackened soot & deflated rubber.
   let charred = in.fx.x < -0.5;
   if (charred) {
     let ashSpeck = smoothstep(0.32, 0.74, fract(sin(dot(in.local.xy * 19.3, vec2f(12.9898, 78.233))) * 43758.5453));
-    let isRubber = kind == ${TREAD}u || kind == ${SIDEWALL}u || kind == ${PLAIN_RUBBER}u;
     let isRotor = kind == ${ROTOR}u;
-    if (isRubber) {
+    coat = 0.0;
+    if (isRubberKind) {
       albedo = mix(vec3f(0.018, 0.018, 0.020), vec3f(0.032, 0.031, 0.032), ashSpeck * 0.32);
       metal = 0.0;
       rough = 0.95;
@@ -295,29 +352,117 @@ fn evalFs(in: Out) -> vec4f {
     }
   }
 
-  // Light: the sun and the sky on the colour, and on the coat or metal a reflection of both (Schlick, Blinn).
-  let ndl = max(dot(n, u.sun), 0.0);
-  let nv = clamp(dot(n, v), 0.0, 1.0);
-  let above = 0.5 + 0.5 * n.y;
+  // ── Car-grade PBR + envProbeTex IBL + Sky SH + Clearcoat (#1094) ──
+  // Matches oracle-glb.ts + husk-view.ts light scale so wheels never diverge from the car body across
+  // day sun, overcast, rainy night street lamps, headlights/taillights, and Studio Podium darkroom.
+  let l = u.sun;
+  let nl = max(dot(n, l), 0.0);
+  let nv = max(dot(n, v), 0.001);
+  let h0 = v + l;
+  let h = h0 * inverseSqrt(max(dot(h0, h0), 1e-12));
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let vh = clamp(dot(v, h), 0.0, 1.0);
+  let anchorP = in.seen + u.eye;
+
   var sunSeen = 1.0;
-  if (ndl > 0.0) { let sunny = sunlit(in.seen + u.eye, n, 0u); if (sunny >= 0.0) { sunSeen = sunny; } }
-  let sunCol = vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * in.arch * sunSeen;
-  // (At night as much light as the street gives the body, so the wheels do not fall into holes beside it.)
-  let skyAmb = mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day) * mix(0.4, 1.0, in.arch);
-  // (Never below a dielectric's 4%: a black or graphite wheel is clear-coated, and a metal tinted near black would
-  // otherwise reflect nothing and draw as a hole darker than its tyre, #584.)
-  let f0 = max(mix(vec3f(0.04), albedo, metal), vec3f(0.04));
-  let fres = (f0 + (vec3f(1.0) - f0) * pow(1.0 - nv, 5.0)) * select(1.0, 0.28, charred);
-  let a2 = max(rough * rough * rough * rough, 0.0006);
-  let shininess = 2.0 / a2 - 2.0;
-  let h = normalize(u.sun + v);
-  // (Held to a few times the sun, so a polished lip's highlight does not flare into the bloom as it turns.)
-  let spec = min(pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / 25.13, 4.0) * ndl;
+  if (nl > 0.0) {
+    let sunny = sunlit(anchorP, n, 0u);
+    if (sunny >= 0.0) { sunSeen = sunny; }
+  }
+  let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
+  let hasCalibrated = u.sunColour.w > 0.001;
+  let hasWorldGlobals = dot(g.lightSun.rgb, g.lightSun.rgb) > 1e-6 || dot(g.lightFill.rgb, g.lightFill.rgb) > 1e-6;
+  let solarBase = select(vec3f(1.0, 0.94, 0.84) * 2.4 * u.sunDay * PI_W, u.sunColour.rgb * u.sunColour.w * PI_W, hasCalibrated);
+  let sunIrrad = solarBase * studio * in.arch * sunSeen;
+
+  let above = 0.5 + 0.5 * n.y;
+  let fallbackAmb = select(
+    mix(vec3f(0.10, 0.095, 0.09), vec3f(0.30, 0.38, 0.50), above) * mix(0.35, 1.0, u.day),
+    u.ambient.rgb,
+    hasCalibrated,
+  );
+  let rawAmb = select(fallbackAmb, ambientLight(n, nv, l, nl * sunSeen).irrad, hasWorldGlobals) * studio;
+  let amb = rawAmb * mix(0.42, 1.0, in.arch);
+  let exposure = select(1.0, u.ambient.w, hasCalibrated && u.ambient.w > 0.001);
+
+  // Dielectric base F0: vulcanized matte-satin rubber = 0.024 (rich dark charcoal), coated alloys = 0.04.
+  let dielectricF0 = select(vec3f(0.04), vec3f(0.024), isRubberKind);
+  let f0 = mix(dielectricF0, albedo, metal);
+  let coatF0 = vec3f(0.04);
+  let coatV = wSchlickF(nv, coatF0).r * coat;
+  let exitT = 1.0 - coatV;
+  let entryTDiff = 1.0 - coat * wSchlickF(0.7, coatF0).r;
+  let coatTransSpec = exitT * exitT;
+  let coatTransDiff = exitT * entryTDiff;
+  let baseF = wSchlickRoughF(nv, f0, rough) * select(1.0, 0.28, charred);
+
+  // Direct sunlight: Cook-Torrance GGX base + clearcoat (energy-conserving, clamped gently against spinning bloom spikes).
+  var directDiff = vec3f(0.0);
+  var directBaseSpec = vec3f(0.0);
+  var directCoat = vec3f(0.0);
+  if (nl > 0.0 && any(sunIrrad > vec3f(0.0))) {
+    let sunF = wSchlickF(vh, f0) * select(1.0, 0.28, charred);
+    let tDir = (1.0 - coat * wSchlickF(nv, coatF0).r) * (1.0 - coat * wSchlickF(nl, coatF0).r);
+    let baseGgx = min(wGgxSpec(rough, nv, nl, nh), 14.0);
+    let coatGgx = min(wGgxSpec(coatR, nv, nl, nh), 18.0);
+    directDiff = tDir * (1.0 - sunF) * (1.0 - metal) * albedo * (nl / PI_W) * sunIrrad;
+    directBaseSpec = tDir * sunF * baseGgx * nl * sunIrrad;
+    directCoat = coat * wSchlickF(vh, coatF0) * coatGgx * nl * sunIrrad;
+  }
+
+  // Indirect diffuse (Sky SH + ambientLight) & specular IBL (real city envProbeTex cubemap + Studio Podium softboxes/zebra).
   let refl = reflect(rd, n);
-  let blurred = normalize(mix(refl, n, rough * rough));
-  let envKeep = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
-  let env = wheelEnv(blurred) * mix(1.0, 0.55, rough) * mix(0.3, 1.0, in.arch) * envKeep;
-  var col = (albedo * (1.0 - metal) * (ndl * sunCol + skyAmb) + fres * (spec * sunCol)) * envKeep + fres * env;
+  let hasProbe = wheelEnvU.probe.x > 0.01;
+  let skyBlend = clamp(wheelEnvU.sky.y, 0.0, 1.0);
+  let skyExposure = wheelEnvU.sky.x * 0.45;
+  var fill = amb;
+  var skyUp = rawAmb;
+  if (skyBlend > 0.0 && studio > 0.11) {
+    skyUp = mix(rawAmb, evalSkyIrradianceSH(vec3f(0.0, 1.0, 0.0)) * (skyExposure / PI_W), skyBlend);
+    let skyDiff = mix(rawAmb * above, evalSkyIrradianceSH(n) * (skyExposure / PI_W), skyBlend);
+    let groundB = 0.058 * (skyUp + solarBase * max(l.y, 0.0) / PI_W);
+    let bldgB = 0.18 * (skyUp * 0.50 + solarBase * (0.35 + 0.20 * length(l.xz)) / PI_W);
+    let hemiFill = (skyDiff + groundB * (1.0 - above) + bldgB * (1.0 - abs(n.y)) * 0.40) * mix(0.45, 1.0, in.arch);
+    fill = mix(amb, hemiFill, skyBlend);
+  }
+
+  let archVis = clamp(in.arch, 0.30, 1.0);
+  let rawSpecAO = huskSpecularOcclusion(nv, archVis, rough);
+  let rawCoatAO = huskSpecularOcclusion(nv, archVis, coatR);
+  let specAO = select(rawSpecAO, mix(0.62, 1.0, rawSpecAO), hasProbe);
+  let coatAO = select(rawCoatAO, mix(0.76, 1.0, rawCoatAO), hasProbe);
+
+  var envBase = vec3f(0.0);
+  var envCoat = vec3f(0.0);
+  if (tubeLights.header.w > 1.2) {
+    envBase = evalZebraDome(refl, rough * rough) * specAO;
+    envCoat = evalZebraDome(refl, coatR * coatR) * coatAO;
+  } else if (tubeLights.header.y > 0.15) {
+    envBase = (amb + evalStudioSoftboxes(anchorP, refl, rough)) * specAO;
+    envCoat = (amb + evalStudioSoftboxes(anchorP, refl, coatR)) * coatAO;
+  } else if (studio > 0.11) {
+    envBase = wheelEnvFallback(refl, skyUp, solarBase, l, rough, archVis);
+    envCoat = wheelEnvFallback(refl, skyUp, solarBase, l, coatR, archVis);
+    if (hasProbe) {
+      let probeWeight = clamp(wheelEnvU.probe.x, 0.0, 1.0);
+      let maxMip = wheelEnvU.probe.y;
+      let probeExpo = wheelEnvU.probe.z;
+      let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, refl, rough * maxMip).rgb * probeExpo;
+      let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, refl, coatR * maxMip).rgb * probeExpo;
+      // Preserve legible metallic/alloy sky & street-horizon glints even when a vertical wheel faces shaded walls or night streets.
+      let nightLift = mix(vec3f(0.040, 0.048, 0.068), vec3f(0.095, 0.105, 0.125), smoothstep(-0.15, 0.45, refl.y));
+      let envFloor = max(skyUp * 0.38, nightLift) * select(0.15, 1.0, metal > 0.25 || coat > 0.30);
+      envBase = max(mix(envBase, probeBase, probeWeight), envFloor);
+      envCoat = max(mix(envCoat, probeCoat, probeWeight), envFloor * 1.15);
+    }
+    envBase *= specAO * studio;
+    envCoat *= coatAO * studio;
+  }
+
+  let iblDiff = coatTransDiff * (1.0 - baseF) * (1.0 - metal) * albedo * fill;
+  let iblBaseSpec = coatTransSpec * baseF * envBase;
+  let iblCoatSpec = coatV * envCoat;
+  var col = (directDiff + directBaseSpec + directCoat + iblDiff + iblBaseSpec + iblCoatSpec) * exposure;
 
   // Thermal blackbody glow on brake rotors alone after sustained heavy braking.
   let heat = clamp(in.fx.x, 0.0, 1.0);
@@ -328,14 +473,24 @@ fn evalFs(in: Out) -> vec4f {
     col += glowCol * pow(t, 0.85) * glowW * rotorGlow;
   }
 
+  // Night street lamps, headlights, and taillights: energy-conserving metallic diffuse + calibrated clearcoat specular.
+  // Note: evalLocalLights adds a broad coatFres lobe even at normal incidence, so scale coat conservatively on dark
+  // painted rims to preserve rich gloss-black depth while giving metallic machined alloys crisp streetlamp glints.
   if (localLights.info.x > 0u) {
-    col += evalLocalLights(in.seen + u.eye, n, rd, albedo, rough, metal * 0.65, 0.0);
+    let lumAlb = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
+    let darkPaintClamp = mix(0.24, 0.65, smoothstep(0.03, 0.25, lumAlb));
+    let localCoat = max(coat * darkPaintClamp, metal * mix(0.28, 0.70, smoothstep(0.05, 0.35, lumAlb)));
+    let localDiff = albedo * (1.0 - metal) + albedo * metal * 0.22;
+    col += evalLocalLights(anchorP, n, rd, localDiff, rough, localCoat, 0.0) * exposure;
   }
   if (tubeLights.header.x > 0.5) {
-    col += evalTubeLights(in.seen + u.eye, n, rd, albedo, rough, metal, metal * 0.45, 0.0);
-    // Subtle alloy/tire studio rim visibility lift in darkroom presets so spokes & center caps stay sculptural.
+    col += evalTubeLights(anchorP, n, rd, albedo, rough, metal, max(coat * 0.8, metal * 0.45), 0.0) * exposure;
+    if (coat > 0.35 || metal > 0.55) {
+      let glassF = max(coatV, (baseF.r + baseF.g + baseF.b) * 0.28);
+      col += evalTubeGlass(anchorP, n, rd, glassF) * mix(vec3f(1.0), albedo, metal * 0.5) * 0.65 * exposure;
+    }
     if (tubeLights.header.y > 0.2 && in.fx.x >= 0.0) {
-      let studioLift = mix(0.035, 0.12, metal) * mix(0.45, 1.0, in.arch) * tubeLights.header.y;
+      let studioLift = mix(0.030, 0.10, max(metal, coat * 0.45)) * mix(0.45, 1.0, in.arch) * tubeLights.header.y;
       col += albedo * studioLift;
     }
   }
@@ -447,10 +602,20 @@ export interface Wheels {
   record(pass: GPURenderPassEncoder): void
   /** Draws all visible active vehicle wheels. No GPU work when none are active/visible. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, sharedPass?: GPURenderPassEncoder): void
-  /** Sets sun direction, ambient daylight and the horizon fade for direct sunlight. */
-  light(sun: readonly number[], day: number, direct?: number): void
+  /** Sets sun direction, ambient daylight, horizon fade, and optional calibrated solar/ambient colours matching the car body. */
+  light(
+    sun: readonly number[],
+    day: number,
+    direct?: number,
+    sunColour?: readonly [number, number, number, number],
+    ambient?: readonly [number, number, number, number],
+  ): void
+  /** Binds the city HDR environment cubemap & L2 sky SH irradiance (zero allocations; mirrors `HuskWorld`). */
+  setEnv?(envProbe?: HuskEnvProbe | null, skySh?: HuskSkySh | null): void
   /** Clears cached per-vehicle wheel state (e.g. on world reset). */
   clear(): void
+  /** Unsubscribes pack listeners and releases state when tearing down a standalone renderer. */
+  destroy?(): void
   /** Cools one vehicle's brake rotors at once (a car held in a garage bay, features/garages.ts). */
   cool(id: number): void
   /** Number of wheel instances drawn on the last draw call. */
@@ -788,8 +953,12 @@ export function decodeRimMesh(rim: NonNullable<WheelLook['rimMesh']>): Float32Ar
 export function axleLook(look: WheelLook | undefined, foot: { steers?: boolean }): WheelLook | undefined {
   if (!look?.rear || foot.steers) return look
   let rear = rearLooks.get(look)
-  // A baked rim centre is the car's, on both axles.
-  if (!rear) rearLooks.set(look, rear = { ...look.rear, ...(look.rimMesh && !look.rear.rimMesh ? { rimMesh: look.rimMesh } : {}) })
+  // A baked rim centre or decoupled WHL1 wheelId is the car's, on both axles unless overridden.
+  if (!rear) rearLooks.set(look, rear = {
+    ...look.rear,
+    ...(look.rimMesh && !look.rear.rimMesh ? { rimMesh: look.rimMesh } : {}),
+    ...(look.wheelId && !look.rear.wheelId ? { wheelId: look.wheelId } : {}),
+  })
   return rear
 }
 const rearLooks = new WeakMap<WheelLook, WheelLook>()
@@ -1292,15 +1461,22 @@ interface ActiveWheel {
   state: VehicleState['wheels'][number]
 }
 
-/** What the wheels read of the world for its shadow (#948): the march's globals uniform and its sun maps (\`march.sun.all\`). */
-export interface WheelsWorld { globals: GPUBuffer; sunMap: GPUTextureView }
+/** What the wheels read of the world for shadow & IBL (#948, #1094): march's globals, sun maps, and optional envProbe/skySh. */
+export interface WheelsWorld {
+  globals: GPUBuffer
+  sunMap: GPUTextureView
+  envProbe?: HuskEnvProbe | null
+  skySh?: HuskSkySh | null
+}
 
 export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean; world?: () => WheelsWorld }): Promise<Wheels> {
-  // One 3-tier indexed LOD set per look of wheel (stock + each vehicle's own), built and uploaded on first sight.
+  // One 3-tier indexed LOD set per look or reusable WHL1 wheelId, built/uploaded on first sight.
   const meshes = new Map<string, WheelLodSet>()
+  const whlPacksPending = new Set<string>()
   // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
   const rimKeys = new WeakMap<object, number>()
   let rimCount = 0
+  let meshOrderCounter = 0
   const keyOf = (look?: WheelLook) => {
     if (!look) return ''
     // A front look's mesh does not depend on the rear axle's look it carries.
@@ -1324,11 +1500,79 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     }
     return { vbuf, ibuf, indexFormat: mesh.indexFormat, indexCount: mesh.indexCount, vertexCount: mesh.vertexCount, order, lod: mesh.lod }
   }
+  /** Rescales a pack's radial wheel coordinates from its authored `rimShare` to a car axle's target `size` (enables staggered axles & wheel swapping). */
+  const rescalePackLod = (lod: WheelPackLodData, srcRim: number, dstRim: number): WheelPackLodData => {
+    if (Math.abs(dstRim - srcRim) <= 0.015 || srcRim <= 0.25 || srcRim >= 0.92) return lod
+    const out = new Float32Array(lod.vertices)
+    const n = lod.vertexCount
+    const invSrc = 1 / srcRim
+    const invSrcTyre = 1 / Math.max(0.05, 1 - srcRim)
+    for (let i = 0; i < n; i++) {
+      const o = i * VERT_FLOATS
+      const x = out[o], y = out[o + 1]
+      const r = Math.hypot(x, y)
+      if (r < 1e-5) continue
+      const rNew = r <= srcRim
+        ? r * dstRim * invSrc
+        : dstRim + (r - srcRim) * (1 - dstRim) * invSrcTyre
+      const s = rNew / r
+      out[o] = x * s
+      out[o + 1] = y * s
+    }
+    return { ...lod, vertices: out }
+  }
+  const uploadWheelPack = (pack: DecodedWheelPack, targetRim?: number): WheelLodSet => {
+    const baseOrder = (meshOrderCounter++) * 3
+    const srcRim = pack.header.rimShare
+    const dstRim = targetRim !== undefined ? Math.max(0.50, Math.min(0.84, targetRim)) : srcRim
+    return {
+      lods: [
+        uploadLod(rescalePackLod(pack.lods[0], srcRim, dstRim), baseOrder + 0),
+        uploadLod(rescalePackLod(pack.lods[1], srcRim, dstRim), baseOrder + 1),
+        uploadLod(rescalePackLod(pack.lods[2], srcRim, dstRim), baseOrder + 2),
+      ],
+    }
+  }
+  const wantedPackIds = new Set<string>()
+  let packVersion = 0
+  const lookMeshCache = new WeakMap<WheelLook, { ver: number; set: WheelLodSet }>()
+  const unsubWheelPack = onWheelPackLoaded((id, pack) => {
+    if (!wantedPackIds.has(id)) return
+    packVersion++
+    const packKey = `whl1:${id}`
+    if (!meshes.has(packKey)) meshes.set(packKey, uploadWheelPack(pack))
+  })
   const meshSetOf = (look?: WheelLook): WheelLodSet => {
+    if (look) {
+      const fast = lookMeshCache.get(look)
+      if (fast && fast.ver === packVersion) return fast.set
+    }
+    const wid = look?.wheelId
+    if (wid && isValidWheelId(wid)) {
+      wantedPackIds.add(wid)
+      const cached = getCachedWheelPack(wid)
+      if (cached) {
+        const wantRim = typeof look?.size === 'number' && Math.abs(look.size - cached.header.rimShare) > 0.015
+          ? Math.round(Math.max(0.50, Math.min(0.84, look.size)) * 100) / 100
+          : undefined
+        const packKey = wantRim !== undefined ? `whl1:${wid}@${wantRim}` : `whl1:${wid}`
+        let set = meshes.get(packKey)
+        if (!set) {
+          set = uploadWheelPack(cached, wantRim)
+          meshes.set(packKey, set)
+        }
+        if (look) lookMeshCache.set(look, { ver: packVersion, set })
+        return set
+      }
+      if (!whlPacksPending.has(wid)) {
+        whlPacksPending.add(wid)
+        void loadWheelPack(wid).catch(() => {})
+      }
+    }
     const key = keyOf(look)
     let set = meshes.get(key)
     if (!set) {
-      const baseOrder = meshes.size * 3
+      const baseOrder = (meshOrderCounter++) * 3
       set = {
         lods: [
           uploadLod(buildWheelMeshIndexed(look, 0), baseOrder + 0),
@@ -1338,6 +1582,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       }
       meshes.set(key, set)
     }
+    if (look) lookMeshCache.set(look, { ver: packVersion, set })
     return set
   }
   if (!options?.defer) meshSetOf()
@@ -1347,6 +1592,35 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   const visible: ActiveWheel[] = []
   const lodCounts: [number, number, number] = [0, 0, 0]
 
+  // Lightweight fallback IBL/SH resources (zero unused material textures; lazy-safe for both real WebGPU and minimal test mocks).
+  const envWords = new Float32Array(new ArrayBuffer(HUSK_ENV_WORDS * 4))
+  const envUniform = device.createBuffer({ label: 'wheels-env-uniform', size: HUSK_ENV_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const dummySkySh = device.createBuffer({ label: 'wheels-dummy-sky-sh', size: 9 * 16, usage: GPUBufferUsage.UNIFORM })
+  const dummyEnvProbeView = typeof device.createTexture === 'function'
+    ? device.createTexture({
+        label: 'wheels-dummy-env-probe',
+        size: [1, 1, 6],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      }).createView({ dimension: 'cube' })
+    : ({} as GPUTextureView)
+  const dummyEnvSampler = typeof device.createSampler === 'function'
+    ? device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
+    : ({} as GPUSampler)
+  const writeWheelEnv = (probe?: HuskEnvProbe | null, skySh?: HuskSkySh | null) => {
+    envWords[0] = probe ? (probe.weight ?? 1) : 0
+    envWords[1] = probe ? probe.maxMip : 0
+    envWords[2] = probe ? (probe.exposureScale ?? 1) : 1
+    envWords[3] = probe ? (probe.softboxGain ?? 1) : 1
+    envWords[4] = skySh ? skySh.exposure : 0
+    envWords[5] = skySh ? skySh.blend : 0
+    envWords[6] = 0
+    envWords[7] = 0
+    device.queue.writeBuffer(envUniform, 0, envWords)
+  }
+  let explicitEnvProbe: HuskEnvProbe | null | undefined = undefined
+  let explicitSkySh: HuskSkySh | null | undefined = undefined
+
   const bindLayout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -1354,27 +1628,66 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
     ],
   })
-  // Group 1: the world's sun maps (#948). Without a world (a viewer, a test), a zeroed globals (no levels) and a 1x1
-  // map: \`sunlit\` finds no level and says -1, read as full sun.
+  // Group 1: world sun maps + city HDR envProbeTex cubemap + L2 sky SH irradiance (#948, #1094).
   const worldLayout = device.createBindGroupLayout({
     label: 'wheels-world-bgl',
     entries: [
       { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: 'cube' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindLayout, worldLayout] })
   let noWorld: WheelsWorld | null = null
-  let worldBound: { key: WheelsWorld; group: GPUBindGroup } | null = null
+  let worldBound: {
+    globals: GPUBuffer
+    sunMap: GPUTextureView
+    envTex: GPUTextureView
+    envSampler: GPUSampler
+    skyBuf: GPUBuffer
+    group: GPUBindGroup
+  } | null = null
   const worldGroup = () => {
     const w = options?.world?.() ?? (noWorld ??= {
       globals: device.createBuffer({ label: 'wheels-no-world-globals', size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM }),
       sunMap: device.createTexture({ label: 'wheels-no-world-sun', size: [1, 1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING }).createView({ dimension: '2d-array' }),
     })
-    if (worldBound?.key.globals !== w.globals || worldBound.key.sunMap !== w.sunMap) {
-      worldBound = { key: { globals: w.globals, sunMap: w.sunMap }, group: device.createBindGroup({ label: 'wheels-world-bg', layout: worldLayout, entries: [
-        { binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap },
-      ] }) }
+    const probe = explicitEnvProbe !== undefined ? explicitEnvProbe : (w.envProbe ?? null)
+    const sky = explicitSkySh !== undefined ? explicitSkySh : (w.skySh ?? null)
+    writeWheelEnv(probe, sky)
+    const envTex = probe ? probe.texture : dummyEnvProbeView
+    const envSampler = probe ? probe.sampler : dummyEnvSampler
+    const skyBuf = sky ? sky.shBuffer : dummySkySh
+    if (
+      !worldBound ||
+      worldBound.globals !== w.globals ||
+      worldBound.sunMap !== w.sunMap ||
+      worldBound.envTex !== envTex ||
+      worldBound.envSampler !== envSampler ||
+      worldBound.skyBuf !== skyBuf
+    ) {
+      worldBound = {
+        globals: w.globals,
+        sunMap: w.sunMap,
+        envTex,
+        envSampler,
+        skyBuf,
+        group: device.createBindGroup({
+          label: 'wheels-world-bg',
+          layout: worldLayout,
+          entries: [
+            { binding: 0, resource: { buffer: w.globals } },
+            { binding: 1, resource: w.sunMap },
+            { binding: 2, resource: envTex },
+            { binding: 3, resource: envSampler },
+            { binding: 4, resource: { buffer: skyBuf } },
+            { binding: 5, resource: { buffer: envUniform } },
+          ],
+        }),
+      }
     }
     return worldBound.group
   }
@@ -1449,12 +1762,12 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   if (!options?.defer) await warm()
 
   const instBuf = device.createBuffer({ label: 'wheels-instances', size: MAX_WHEELS * INST_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  const uniforms = device.createBuffer({ label: 'wheels-uniforms', size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ label: 'wheels-uniforms', size: UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const fallbackTubes = tubeLightsBuffer ?? device.createBuffer({ label: 'wheels-tubes-fallback', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const bind = device.createBindGroup({ layout: bindLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: localLightsBuffer } }, { binding: 2, resource: { buffer: fallbackTubes } }] })
 
   const instData = new Float32Array(new ArrayBuffer(MAX_WHEELS * INST_FLOATS * 4))
-  const uniformData = new Float32Array(new ArrayBuffer(160))
+  const uniformData = new Float32Array(new ArrayBuffer(UNIFORM_BYTES))
   const prevCamEye: [number, number, number] = [0, 0, 0]
   const prevCamWrap = {
     eye: prevCamEye,
@@ -1472,6 +1785,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let sunLen = Math.hypot(sun[0], sun[1], sun[2])
   let day = 1
   let sunDay = 1
+  let calSunCol: [number, number, number, number] = [0, 0, 0, 0]
+  let calAmbient: [number, number, number, number] = [0, 0, 0, 1]
   let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
@@ -1483,11 +1798,23 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     get count() { return lastCount },
     get lodCounts() { return lodCounts },
     get state() { return debugView },
-    light(from, isDay, direct = 1) {
+    light(from, isDay, direct = 1, sunColour, ambient) {
       sun = [from[0], from[1], from[2]]
       sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1
       day = isDay
       sunDay = isDay * direct
+      if (sunColour) {
+        calSunCol[0] = sunColour[0]; calSunCol[1] = sunColour[1]; calSunCol[2] = sunColour[2]; calSunCol[3] = sunColour[3]
+      } else {
+        calSunCol[3] = 0
+      }
+      if (ambient) {
+        calAmbient[0] = ambient[0]; calAmbient[1] = ambient[1]; calAmbient[2] = ambient[2]; calAmbient[3] = ambient[3]
+      }
+    },
+    setEnv(envProbe, skySh) {
+      explicitEnvProbe = envProbe ?? null
+      explicitSkySh = skySh ?? null
     },
     clear() {
       states.clear()
@@ -1498,6 +1825,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       runCount = 0
       lodCounts[0] = 0; lodCounts[1] = 0; lodCounts[2] = 0
       lastCount = 0
+    },
+    destroy() {
+      unsubWheelPack()
+      self.clear()
     },
     cool(id) {
       for (const w of states.get(id)?.wheels ?? []) if (w.heat > 0) w.heat = 0
@@ -1937,6 +2268,14 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       } else {
         uniformData.fill(0, 24, 40)
       }
+      uniformData[40] = calSunCol[0]
+      uniformData[41] = calSunCol[1]
+      uniformData[42] = calSunCol[2]
+      uniformData[43] = calSunCol[3]
+      uniformData[44] = calAmbient[0]
+      uniformData[45] = calAmbient[1]
+      uniformData[46] = calAmbient[2]
+      uniformData[47] = calAmbient[3]
       device.queue.writeBuffer(uniforms, 0, uniformData)
       device.queue.writeBuffer(instBuf, 0, instData, 0, n * INST_FLOATS)
       return true

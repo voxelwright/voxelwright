@@ -693,7 +693,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           }
           if (act === 'setHuskDisplay') {
             if (!wb.setHuskDisplay) throw new Error('The husk car view is only available on ?stage=workbench')
-            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined)
+            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined, Boolean(params.reload))
             return { huskDisplay: active }
           }
           return wb.action(act, params)

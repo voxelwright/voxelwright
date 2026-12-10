@@ -1,13 +1,18 @@
-// Restock the pinned San Francisco release with mesh cars (#584): one command per car added, no hand edits.
+// Restock the pinned San Francisco release with mesh cars (#584, #1260): one command per car added, no hand edits.
 //
-//   node engine/sf/ship-cars.mjs --baked <glb dir> [--add id1,id2] [--lib <dir>] [--pin]
+//   node engine/sf/ship-cars.mjs --baked <glb dir> [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
 //
 // 1. The library starts as the pinned release's own `cars/` (engine/sf/pilot/current.json, read from the paint folder).
+//    When the pinned release is not yet staged locally and `deploy/data.json` names the same pin, `ship-cars.mjs`
+//    automatically runs `node deploy/data.mjs fetch` to restore it (pass `--no-fetch` to fail instead).
 // 2. The retired voxel cars (`RETIRED`) leave it, with any sidecar no remaining car names.
 // 3. Each `--add` id is baked into it from its GLB in `--baked` (sf/cars.mjs `--cars`, which merges the index).
 // 4. `release.py --restock --cars` stages it beside the pin in the paint folder and prints the new digest.
-// 5. `--pin` copies the manifest to engine/sf/pilot/releases/<digest>/, points current.json at it, and runs
-//    `node engine/sf/build.mjs` and `node deploy/data.mjs pack` (release.md §4). Commit the three together.
+// 5. Unless `--no-valet`, updates `engine/page/valet/` and `valet-models.ts` via `sf/valet-fleet.mjs`, and unless
+//    `--skip-portraits`, photographs newly added or missing mesh cars on the podium via `sf/valet-podium.mjs`.
+// 6. `--pin` verifies Valet portraits (`test/valet-portraits.mjs`), copies the manifest to
+//    engine/sf/pilot/releases/<digest>/, points current.json at it, and runs `node engine/sf/build.mjs` and
+//    `node deploy/data.mjs pack` (release.md §4). Commit the pin, manifest, data.json, and updated valet files together.
 //
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
 // (default: a fresh folder under ~/.cache/vw-ship-cars); a folder that already holds an index.json is used as it is.
@@ -16,6 +21,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findMissingValetPortraits } from './valet-podium.mjs'
+import { carColors } from '../page/summon.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..')
@@ -50,36 +57,133 @@ const run = (cmd, args, opts = {}) => {
   return r.stdout ?? ''
 }
 
+/**
+ * Ensures the pinned release is staged under `paintDir` before restocking. When missing locally and `deploy/data.json`
+ * names the same pin, automatically restores it via `node deploy/data.mjs fetch` (unless `autoFetch` is false).
+ */
+export function ensureStagedRelease(
+  pin,
+  {
+    paintDir = PAINT,
+    repoDir = repo,
+    autoFetch = true,
+    exists = existsSync,
+    readFile = readFileSync,
+    fetchFn = () => run(process.execPath, ['deploy/data.mjs', 'fetch'], { stdio: 'inherit' }),
+  } = {},
+) {
+  const from = join(paintDir, 'releases', pin, 'cars')
+  if (exists(from)) return from
+  const dataRecordPath = join(repoDir, 'deploy/data.json')
+  if (autoFetch && exists(dataRecordPath)) {
+    let recordPin = null
+    try { recordPin = JSON.parse(readFile(dataRecordPath, 'utf8')).pin } catch { recordPin = null }
+    if (recordPin === pin) {
+      console.log(`pinned release ${pin.slice(0, 12)} is not in ${paintDir}; restoring it with 'node deploy/data.mjs fetch'`)
+      fetchFn()
+      if (exists(from)) return from
+    }
+  }
+  throw new Error(
+    `the pinned release ${pin} is not in ${paintDir}: run 'node deploy/data.mjs fetch' to restore the pinned release bundle, or stage it per engine/sf/release.md`,
+  )
+}
+
+/** Plans which Valet fleet & podium-portrait steps run for a `ship-cars.mjs` invocation. */
+export function planShipValet({ add = [], mesh = [], cell = [], missingMeshIds = [], missingCellIds = [], pin = false, portraits = null, skipPortraits = false, skipValet = false } = {}) {
+  if (skipValet) return { runFleet: false, portraitIds: [], cellIds: [], verifyPortraits: false }
+  const portraitIds = skipPortraits ? []
+    : portraits === 'all' ? [...mesh]
+      : [...new Set([...add, ...(portraits === 'missing' || pin || add.length ? missingMeshIds : [])])].filter((id) => mesh.includes(id))
+  const cellIds = skipPortraits ? []
+    : portraits === 'all' ? [...cell]
+      : [...new Set([...add, ...(portraits === 'missing' || pin || add.length ? missingCellIds : [])])].filter((id) => cell.includes(id))
+  return {
+    runFleet: true,
+    portraitIds,
+    cellIds,
+    verifyPortraits: Boolean(pin && !skipPortraits),
+  }
+}
+
+function readMeshFleetIds() {
+  const text = readFileSync(join(repo, 'engine/page/valet-models.ts'), 'utf8')
+  const match = text.match(/export const meshFleet[^=]*=\s*(\[[^\]]*\])/)
+  return match ? JSON.parse(match[1]) : []
+}
+
+function readFleetIds() {
+  const text = readFileSync(join(repo, 'engine/page/valet-models.ts'), 'utf8')
+  const match = text.match(/export const fleetModels\s*=\s*(\{[\s\S]*?\})\s*as const/)
+  return match ? Object.keys(JSON.parse(match[1])) : []
+}
+
 function main(argv) {
   const arg = (name) => { const at = argv.indexOf(`--${name}`); return at >= 0 ? argv[at + 1] : undefined }
+  const argsAll = (name) => argv.flatMap((a, i) => (a === `--${name}` && argv[i + 1] ? [resolve(argv[i + 1])] : []))
   const add = (arg('add') ?? '').split(',').filter(Boolean)
   const baked = arg('baked')
   if (add.length && !baked) throw new Error('--add needs --baked <glb dir>')
-  const pin = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8')).release
-  const lib = resolve(arg('lib') ?? join(homedir(), '.cache', 'vw-ship-cars', `${pin.slice(0, 8)}-${Date.now()}`))
+  const huskDirs = argsAll('husk-dir')
+  const portraitsFlag = argv.find((a) => a === '--portraits' || a.startsWith('--portraits='))
+  const portraitsArg = portraitsFlag === '--portraits' ? 'all'
+    : portraitsFlag ? portraitsFlag.slice('--portraits='.length)
+      : null
+  if (portraitsArg !== null && portraitsArg !== 'all' && portraitsArg !== 'missing') {
+    throw new Error(`--portraits must be "all" or "missing" (got "${portraitsArg}")`)
+  }
+  const skipPortraits = argv.includes('--skip-portraits')
+  const skipValet = argv.includes('--no-valet')
+  const doPin = argv.includes('--pin')
+  const pinHash = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8')).release
+  const from = ensureStagedRelease(pinHash, { autoFetch: !argv.includes('--no-fetch') })
+  const lib = resolve(arg('lib') ?? join(homedir(), '.cache', 'vw-ship-cars', `${pinHash.slice(0, 8)}-${Date.now()}`))
   if (!existsSync(join(lib, 'index.json'))) {
-    const from = join(PAINT, 'releases', pin, 'cars')
-    if (!existsSync(from)) throw new Error(`the pinned release ${pin} is not in ${PAINT}`)
     mkdirSync(lib, { recursive: true })
     for (const f of readdirSync(from)) copyFileSync(join(from, f), join(lib, f))
   }
   console.log('retired:', retire(lib).join(' ') || 'none left')
-  for (const id of add) run('node', ['engine/sf/cars.mjs', lib, '--baked', baked, '--cars', id], { stdio: ['ignore', 'pipe', 'inherit'] })
+  for (const id of add) run(process.execPath, ['engine/sf/cars.mjs', lib, '--baked', baked, '--cars', id], { stdio: ['ignore', 'pipe', 'inherit'] })
   // The same library restocked again is the release already staged (release.py refuses to overwrite it).
-  const staged = spawnSync(PY, ['engine/sf/release.py', '--restock', '--cars', lib, '--base', pin, '-', PAINT], { cwd: repo, encoding: 'utf8' })
+  const staged = spawnSync(PY, ['engine/sf/release.py', '--restock', '--cars', lib, '--base', pinHash, '-', PAINT], { cwd: repo, encoding: 'utf8' })
   const again = staged.stderr.match(/releases\/([0-9a-f]{64}) already exists/)
   if (staged.status !== 0 && !again) throw new Error(`release.py --restock failed: ${staged.stderr}`)
   const digest = again ? again[1] : staged.stdout.trim().split(/\s+/)[0]
-  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error(`no digest from release.py: ${out}`)
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error(`no digest from release.py: ${staged.stdout}${staged.stderr}`)
   console.log('library', lib, 'staged as', digest)
-  if (!argv.includes('--pin')) return
+
+  if (!skipValet) {
+    run(process.execPath, ['engine/sf/valet-fleet.mjs', lib, ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
+    const allModels = [...readFleetIds(), 'coupe', 'kart']
+    const mesh = readMeshFleetIds()
+    const cell = allModels.filter((id) => !mesh.includes(id))
+    const missing = findMissingValetPortraits({
+      models: allModels,
+      mesh,
+      colors: Object.keys(carColors),
+      outDir: join(repo, 'engine/page/valet'),
+      rolesOutDir: join(repo, 'engine/test/fixtures/valet-roles'),
+    })
+    const plan = planShipValet({ add, mesh, cell, missingMeshIds: missing.missingMeshIds, missingCellIds: missing.missingCellIds, pin: doPin, portraits: portraitsArg, skipPortraits, skipValet })
+    if (plan.portraitIds.length) {
+      run(process.execPath, ['engine/sf/valet-podium.mjs', '--assets', lib, ...huskDirs.flatMap((d) => ['--husk-dir', d]), ...plan.portraitIds], { stdio: 'inherit' })
+    }
+    if (plan.cellIds.length) {
+      run(process.execPath, ['engine/sf/valet-portraits.mjs', ...plan.cellIds], { stdio: 'inherit' })
+    }
+    if (plan.verifyPortraits) {
+      run(process.execPath, ['engine/test/valet-portraits.mjs'], { stdio: 'inherit' })
+    }
+  }
+
+  if (!doPin) return
   const dest = join(repo, 'engine/sf/pilot/releases', digest)
   mkdirSync(dest, { recursive: true })
   copyFileSync(join(PAINT, 'releases', digest, 'manifest.json'), join(dest, 'manifest.json'))
   writeFileSync(join(repo, 'engine/sf/pilot/current.json'), JSON.stringify({ version: 1, release: digest, manifest: `releases/${digest}/manifest.json` }, null, 2) + '\n')
-  run('node', ['engine/sf/build.mjs'], { stdio: 'inherit' })
-  run('node', ['deploy/data.mjs', 'pack'], { stdio: 'inherit' })
-  console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json and deploy/data.json together`)
+  run(process.execPath, ['engine/sf/build.mjs', ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
+  run(process.execPath, ['deploy/data.mjs', 'pack'], { stdio: 'inherit' })
+  console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, deploy/data.json, and engine/page/valet/ together`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))

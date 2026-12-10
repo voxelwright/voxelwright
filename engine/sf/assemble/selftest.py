@@ -692,6 +692,155 @@ def zebra_grazing_flip(bad):
         bad.append(f'zebra_grazing_flip: grazing mapped normal flipped across horizon (min adjacent dot {min_dot:.3f}, hits {len(row)})')
     else: print(f'  ok   zebra.shade keeps grazing mapped normals continuous across the horizon (min adjacent dot {min_dot:.4f} over {len(row)} hits)')
 
+def uncut_cabin(bad):
+    # #1214: the uncut cabin stage (`interior.py`) and its independent area-weighted through-glass gate (`interiorgate.py`).
+    # Build a synthetic sealed box-car (4.6 m x 1.45 m x 1.9 m) with glass masked on front, rear and side windows above 0.85 m.
+    # Must fail empty, pass after interior.py, stay triangulation-invariant when glass is subdivided 4x, fail when the cabin is
+    # replaced with a tiny sliver, and fail gate_uncut.py PASS when --interiorgate fails.
+    import subprocess, io, glbw, interior as I, interiorgate as IG
+    d = tempfile.mkdtemp(prefix='vw-cabin-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
+    # Build a closed car-shaped shell: lower tub (0..850 mm) + greenhouse (850..1450 mm) with clean quads split into triangles.
+    def make_shell(subdiv=False):
+        verts, tris, uvs = [], [], []
+        n = 4 if subdiv else 2
+        def quad(p0, p1, p2, p3, glass_uv):
+            u0, v0 = (0.75, 0.5) if glass_uv else (0.25, 0.5)
+            p0, p1, p2, p3 = (np.array(p, float) for p in (p0, p1, p2, p3))
+            base = len(verts)
+            for j in range(n + 1):
+                tj = j / n
+                a = p0 * (1 - tj) + p3 * tj
+                b = p1 * (1 - tj) + p2 * tj
+                for i in range(n + 1):
+                    ti = i / n
+                    verts.append(a * (1 - ti) + b * ti)
+                    uvs.append((u0, v0))
+            for j in range(n):
+                for i in range(n):
+                    k = base + j * (n + 1) + i
+                    tris.extend([[k, k + 1, k + n + 2], [k, k + n + 2, k + n + 1]])
+        # Box from x -2.3..2.3, y 0..1.45, z -0.95..0.95 (metres; length_mm = 4600).
+        X0, X1, Y0, YB, Y1, Z0, Z1 = -2.3, 2.3, 0.0, 0.85, 1.45, -0.95, 0.95
+        WX0, WX1 = -1.2, 1.1  # greenhouse x span
+        # Floor and roof
+        quad([X0, Y0, Z0], [X1, Y0, Z0], [X1, Y0, Z1], [X0, Y0, Z1], False)
+        quad([X0, Y1, Z1], [X1, Y1, Z1], [X1, Y1, Z0], [X0, Y1, Z0], False)
+        # Lower sides (y 0..0.85) and front/rear ends (below beltline)
+        quad([X0, Y0, Z1], [X1, Y0, Z1], [X1, YB, Z1], [X0, YB, Z1], False)
+        quad([X1, Y0, Z0], [X0, Y0, Z0], [X0, YB, Z0], [X1, YB, Z0], False)
+        quad([X1, Y0, Z1], [X1, Y0, Z0], [X1, YB, Z0], [X1, YB, Z1], False)
+        quad([X0, Y0, Z0], [X0, Y0, Z1], [X0, YB, Z1], [X0, YB, Z0], False)
+        # Upper sides: front/rear solid pillars + glass middle (WX0..WX1)
+        for a, b, is_g in ((X0, WX0, False), (WX0, WX1, True), (WX1, X1, False)):
+            quad([a, YB, Z1], [b, YB, Z1], [b, Y1, Z1], [a, Y1, Z1], is_g)
+            quad([b, YB, Z0], [a, YB, Z0], [a, Y1, Z0], [b, Y1, Z0], is_g)
+        # Upper front (windshield) and rear (rear glass)
+        quad([X1, YB, Z1], [X1, YB, Z0], [X1, Y1, Z0], [X1, Y1, Z1], True)
+        quad([X0, YB, Z0], [X0, YB, Z1], [X0, Y1, Z1], [X0, Y1, Z0], True)
+        return np.array(verts, np.float32), np.array(tris, np.uint32).ravel(), np.array(uvs, np.float32)
+
+    def write_car(path, subdiv=False):
+        pos, idx, uv = make_shell(subdiv)
+        col = np.full((8, 8, 4), (190, 190, 195, 255), np.uint8)
+        msk = np.zeros((8, 8, 4), np.uint8); msk[:, 4:, 0] = 255; msk[:, :, 3] = 255
+        png = lambda a: (lambda b: (Image.fromarray(a).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+        blobs = [pos.tobytes(), uv.tobytes(), idx.tobytes(), png(col), png(msk)]
+        views, off = [], 0
+        for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
+        body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
+        J = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'name': 'outside', 'mesh': 0}],
+             'buffers': [{'byteLength': len(body)}], 'bufferViews': views,
+             'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                           {'bufferView': 1, 'componentType': 5126, 'count': len(uv), 'type': 'VEC2'},
+                           {'bufferView': 2, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
+             'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'TEXCOORD_0': 1}, 'indices': 2, 'material': 0}]}],
+             'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}}, 'extras': {'maskTexture': {'index': 1}}}],
+             'textures': [{'source': 0}, {'source': 1}],
+             'images': [{'bufferView': 3, 'mimeType': 'image/png'}, {'bufferView': 4, 'mimeType': 'image/png'}]}
+        js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+        with open(path, 'wb') as f:
+            f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body)))
+            f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+            f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
+
+    wheels = {'wheels': {'front_left': {'arch_centre_mm': [1400, 350, -900]}, 'front_right': {'arch_centre_mm': [1400, 350, 900]},
+                         'rear_left': {'arch_centre_mm': [-1400, 350, -900]}, 'rear_right': {'arch_centre_mm': [-1400, 350, 900]}}}
+    json.dump(wheels, open(f'{d}/wheels.json', 'w'))
+    write_car(f'{d}/empty.glb', subdiv=False); write_car(f'{d}/subdiv.glb', subdiv=True)
+    # 1. Empty car fails interiorgate
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/empty.glb', f'{d}/wheels.json', '4600', f'{d}/g-empty.json'], check=True, capture_output=True)
+    ge = json.load(open(f'{d}/g-empty.json'))
+    if ge['PASS'] or 'no cabin' not in ge['why']: bad.append(f'uncut_cabin: empty car passed interiorgate: {ge}'); return
+    # 2. interior.py populates cabin -> interiorgate passes
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interior.py', f'{d}/empty.glb', f'{d}/wheels.json', '4600', f'{d}/filled.glb', f'{d}/int.json'], check=True, capture_output=True)
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/filled.glb', f'{d}/wheels.json', '4600', f'{d}/g-filled.json'], check=True, capture_output=True)
+    gf = json.load(open(f'{d}/g-filled.json'))
+    if not gf['PASS']: bad.append(f'uncut_cabin: filled car failed interiorgate: {gf}'); return
+    # 3. Subdividing glass 4x on the SAME cabin gives essentially the same score (triangulation invariance)
+    Jf, Bf = glbw.load(f'{d}/filled.glb'); Cf, CTf = IG.cabin_of(Jf, Bf)
+    Js, Bs = glbw.load(f'{d}/subdiv.glb'); ps, ts, uvs, ms = I.outside_of(Js, Bs); Fs = I.Frame(ps, 4600.0, 1.0)
+    gs_mask = IG.glass_panes(Fs.to(ps), ts, I.glass_triangles(ts, uvs, ms)); Ps = Fs.to(ps); bs = IG.beltline_y(Ps, ts, gs_mask)
+    vs_sub, sub_share, sub_upper, sub_worst, sub_q = IG.measure(Ps, ts, gs_mask, Fs.to(Cf), CTf, bs)
+    if sub_q == 0 or abs(sub_share - gf['share']) > 0.02 or abs(sub_worst - gf['worst_view']) > 0.03 or abs(sub_upper - gf['upper_share']) > 0.02:
+        bad.append(f'uncut_cabin: glass subdivision moved score ({gf["share"]}/{gf["worst_view"]}/{gf["upper_share"]} -> {sub_share:.3f}/{sub_worst:.3f}/{sub_upper:.3f})'); return
+    gs = {'share': sub_share, 'worst_view': sub_worst}
+    # 3b. Headrests sit over their seat backs (not floated ~18 cm forward by a sign flip)
+    m_box = I.measure(Ps, ts, gs_mask)
+    parts_box, _ = I.layout(m_box, 100.0, lambda _x: 1420.0)
+    hr_parts = [p for p in parts_box if len(p[2]) and p[2][0] == I.SLOTS['headrest']]
+    seat_parts = [p for p in parts_box if len(p[2]) and p[2][0] == I.SLOTS['seat']]
+    if not hr_parts: bad.append('uncut_cabin: synthetic car produced no headrests'); return
+    for hv, _, _ in hr_parts:
+        hc = hv.mean(0)
+        # Nearest backrest top (highest vertices of seat boxes on the same z side)
+        tops = [sv[sv[:, 1] > sv[:, 1].max() - 40].mean(0) for sv, _, _ in seat_parts if (sv[:, 1].max() - sv[:, 1].min()) > 220 and abs(sv[:, 2].mean() - hc[2]) < 350 or ((sv[:, 2].max() - sv[:, 2].min()) > 900 and (sv[:, 1].max() - sv[:, 1].min()) > 220)]
+        nearest_dx = min(abs(hc[0] - (t[0] - 40)) for t in tops) if tops else 999.0
+        if nearest_dx > 80.0: bad.append(f'uncut_cabin: headrest at x={hc[0]:.1f} is {nearest_dx:.1f} mm off its backrest top'); return
+    # 4. Tiny sliver cabin (50 mm cube at centre) AND flat beltline lid (no seats/headrests above beltline) both fail
+    J, B = glbw.load(f'{d}/empty.glb'); pos, tri, uv, mask = I.outside_of(J, B); F = I.Frame(pos, 4600.0, 1.0)
+    glass = IG.glass_panes(F.to(pos), tri, I.glass_triangles(tri, uv, mask)); P = F.to(pos); belt = IG.beltline_y(P, tri, glass)
+    sv, st, _ = I.box((0, 500, 0), (50, 50, 50), 'seat', steps=1)
+    _, tiny_share, _, _, _ = IG.measure(P, tri, glass, sv, st, belt)
+    if tiny_share >= IG.FLOOR: bad.append(f'uncut_cabin: tiny 50 mm cabin cube passed ({tiny_share:.3f})'); return
+    lv, lt, _ = I.box((0, belt - 40, 0), (3800, 20, 1700), 'floor', steps=1)
+    _, lid_share, lid_upper, _, _ = IG.measure(P, tri, glass, lv, lt, belt)
+    if lid_upper >= IG.UPPER_FLOOR: bad.append(f'uncut_cabin: flat beltline lid without seats passed upper_share ({lid_upper:.3f}, share {lid_share:.3f})'); return
+    # 4b. Cabin poking 30 mm outside the body must fail poke check
+    pv, pt, _ = I.box((-2350, 500, 0), (100, 100, 100), 'trim', steps=1)
+    poke_n, poke_mm = IG.measure_poke(P, tri, pv, pt)
+    if poke_n == 0 or poke_mm <= 0.0: bad.append(f'uncut_cabin: cabin poking outside shell was not caught ({poke_n}, {poke_mm})'); return
+    # 4c. Interior-crossing poke: all 7 sample points strictly inside a shell while a narrow shell fin pokes through the triangle interior
+    box_v, box_t, _ = I.box((0, 500, 0), (2000, 1000, 2000), 'trim', steps=1)
+    fin_v, fin_t, _ = I.box((150, 500, 0), (30, 600, 30), 'trim', steps=1)
+    sh_v = np.concatenate([box_v, fin_v]); sh_t = np.concatenate([box_t, fin_t + len(box_v)])
+    # Cabin triangle spanning x=[-400, 400], z=[-400, 400] at y=500: vertices, midpoints and centroid are all far from (150, 500, 0)
+    cab_v = np.array([[-400.0, 500.0, -400.0], [400.0, 500.0, -400.0], [0.0, 500.0, 400.0]])
+    cab_t = np.array([[0, 1, 2]], np.int64)
+    cross_n, _ = IG.measure_poke(sh_v, sh_t, cab_v, cab_t)
+    if cross_n == 0: bad.append('uncut_cabin: interior shell crossing between 7 sample points was not caught by measure_poke'); return
+    # 4d. Disconnected glass speck under 150 cm² is ignored by glass_panes (opaque in game)
+    sp_v = np.array([[0.0, 1000.0, 0.0], [80.0, 1000.0, 0.0], [0.0, 1000.0, 80.0]])
+    sp_t = np.array([[0, 1, 2]], np.int64)
+    if IG.glass_panes(sp_v, sp_t, np.array([True])).any():
+        bad.append('uncut_cabin: 32 cm² disconnected glass speck was not excluded by glass_panes'); return
+    # 4e. Qualifying view with zero filled+hollow (all rays exit through far glass) is NOT skipped -> worst == 0.0
+    _, _, _, empty_worst, empty_q = IG.measure(P, tri, glass, None, None, -1000.0)
+    if empty_q == 0 or empty_worst != 0.0:
+        bad.append(f'uncut_cabin: qualifying all-through view was skipped (q={empty_q}, worst={empty_worst})'); return
+    # 5. gate_uncut.py folds --interiorgate and fails PASS when cabin fails
+    json.dump({'PASS': True, 'why': 'ok', 'glass_rows': {}}, open(f'{d}/m.json', 'w'))
+    json.dump({'PASS': True, 'why': 'ok'}, open(f'{d}/l.json', 'w'))
+    json.dump({'pass': True}, open(f'{d}/w.json', 'w'))
+    json.dump({'limit_edge_mm_p95': 15.0, 'glass_source': 'mask', 'views': {'side': {'mm_per_px': 3.0, 'paint': {'measured_m2': 1.0, 'edge_mm_p95': 5.0}, 'glass': {'measured_m2': 0.5, 'edge_mm_p95': 5.0}}}}, open(f'{d}/z.json', 'w'))
+    json.dump({'pass_at_0.8': {'car': True}, 'min_share_of_ref': {'car': 0.9}}, open(f'{d}/c.json', 'w'))
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/gate_uncut.py', f'{d}/m.json', f'{d}/l.json', f'{d}/w.json', f'{d}/z.json', f'{d}/c.json', f'{d}/gate-fail.json', '--interiorgate', f'{d}/g-empty.json'], check=True, capture_output=True)
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/gate_uncut.py', f'{d}/m.json', f'{d}/l.json', f'{d}/w.json', f'{d}/z.json', f'{d}/c.json', f'{d}/gate-pass.json', '--interiorgate', f'{d}/g-filled.json'], check=True, capture_output=True)
+    gfail, gpass = json.load(open(f'{d}/gate-fail.json')), json.load(open(f'{d}/gate-pass.json'))
+    if gfail['PASS'] or gfail['rows']['cabin']['pass'] or not gpass['PASS'] or not gpass['rows']['cabin']['pass']:
+        bad.append(f'uncut_cabin: gate_uncut --interiorgate folding broken: fail={gfail["PASS"]} pass={gpass["PASS"]}'); return
+    print(f'  ok   uncut cabin gate: empty fails, fitted passes ({gf["share"]:.3f} / worst {gf["worst_view"]:.3f} / upper {gf["upper_share"]:.3f}), 4x subdiv matches ({gs["share"]:.3f} / {gs["worst_view"]:.3f}), lid fails upper ({lid_upper:.3f}), poke fails ({poke_n} tris), headrests aligned, gate_uncut folds cabin row')
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -724,6 +873,7 @@ def main():
     seam_flat_runs(bad)
     seam_floor(bad)
     zebra_grazing_flip(bad)
+    uncut_cabin(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel')
 if __name__ == '__main__':

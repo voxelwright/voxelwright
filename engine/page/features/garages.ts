@@ -16,11 +16,14 @@ import { NAMED } from '../moves.ts'
 import type { Person } from '../people.ts'
 import type { Look } from '../wear.ts'
 import type { Respray } from '../paint.ts'
+import type { Input } from '../input.ts'
 import type { Patch } from '../sound/patch.ts'
 
 const M = 10
 
 export interface GaragesInit {
+  /** Input stack to lock game controls and release pointer lock while the bay card is open (#930). */
+  input?: Pick<Input, 'push'>
   /** The world's cells, for measuring a building (walkin-interiors.ts). */
   land: InteriorLand & { feet_at?(x: number, z: number): number }
   /** Which garages are open: their ids (garages.ts `openGarages`). */
@@ -110,6 +113,7 @@ const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
 
 let init: GaragesInit | null = null
+let leaveInput: (() => void) | null = null
 let ui: GarageUi | null = null
 let work: Service<Thing> | null = null
 let sites: GarageSite[] = []
@@ -229,6 +233,13 @@ function takeEye(o: GaragesInit, on: boolean) {
 }
 
 function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
+  const holdUi = phase !== 'idle' && phase !== 'leaving' && !!bay
+  if (holdUi && !leaveInput) {
+    leaveInput = o.input?.push({ name: 'garage', solid: true, text: true, still: true, neutralMovement: true }) ?? null
+  } else if (!holdUi && leaveInput) {
+    leaveInput()
+    leaveInput = null
+  }
   const opening = through === 0
   if (opening) {
     o.phase?.(phase)
@@ -362,6 +373,7 @@ export const garagesFeature: GaragesFeature = {
     }
   },
   destroy() {
+    leaveInput?.(); leaveInput = null
     work?.cancel()
     ui?.destroy()
     if (shotOn && init) { lensBack(init); init.shot(null) }

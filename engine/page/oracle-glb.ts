@@ -68,6 +68,8 @@ export interface SourceDisplayInput {
   readonly temporal?: OverlayTemporal
   /** The podium floor in world cells (the stage centre's height). */
   readonly floorY?: number
+  /** Active shader debug view (`beauty`, `role`, ...); when `role`, `husk-view.ts` renders flat role colours. */
+  readonly debug?: ShaderDebugView
 }
 export interface SourceDisplayPass {
   readonly active: boolean
@@ -251,6 +253,7 @@ export const CAR_REC_CRASH_OFFSET = 72
 export const litWgsl = (instanced: boolean) => /* wgsl */ `
 const PI = 3.14159265;
 const HUSK_MIN_ROUGH = ${HUSK_MIN_ROUGHNESS};
+override ROLE_DEBUG: bool = false;
 ${TUBE_LIGHTS_STRUCT}
 ${TUBE_LIGHTS_EVAL_WGSL}
 ${WORKBENCH_KNOBS_STRUCT}
@@ -441,6 +444,16 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
   let tn = nrmOctSample(normalTex, in.uv) * vec3f(1.0, u.material.y, 1.0);
+  if (ROLE_DEBUG) {
+    var roleCol = vec3f(0.23, 0.37, 0.71);
+    if (mat.b >= 0.5) { roleCol = vec3f(0.54, 0.57, 0.65); }
+    if (paintMask >= 0.5) { roleCol = vec3f(0.85, 0.21, 0.24); }
+    if (isWheel) { roleCol = vec3f(0.34, 0.32, 0.30); }
+    if (isCabin) { roleCol = vec3f(0.38, 0.24, 0.16); }
+    if (max(mask.g, max(mask.b, mask.a)) > 0.2) { roleCol = vec3f(1.0, 0.67, 0.13); }
+    if (mask.r >= 0.5) { roleCol = vec3f(0.08, 0.65, 0.76); }
+    return roleCol;
+  }
   let mapped = tn.x * in.worldT + tn.y * in.worldB + tn.z * in.worldN;
   let useMap = u.material.x > 0.5 && dot(mapped, mapped) > 1e-12;
   let nSrc = select(in.worldNormal, mapped, useMap);

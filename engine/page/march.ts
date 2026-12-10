@@ -87,7 +87,7 @@ export const GLOBALS_SKY_GAIN_F32 = GLOBALS_LIGHT_SUN_F32 + 184 + NEON_LIGHTS * 
 export const GLOBALS_BYTES = (GLOBALS_SKY_GAIN_F32 + 4) * 4
 /** Float32 index of `ShadeExtra.skyExposures` (`vec4f`: visible, reflected, diffuse SH, aerial perspective, #1042). */
 export const SHADE_EXTRA_SKY_EXPOSURES_F32 = 104
-/** Float32 index of `ShadeExtra.skyReflect` (`vec4f`: x = reflected-sky whitening 0..1, yzw unused; Style C, #1051). */
+/** Float32 index of `ShadeExtra.skyReflect` (`vec4f`: x = reflected-sky whitening 0..1, y = Style C Bay water 0..1, z = Style C foliage clean 0..1, w unused; Style C, #1051, #1159). */
 export const SHADE_EXTRA_SKY_REFLECT_F32 = SHADE_EXTRA_SKY_EXPOSURES_F32 + 4
 /** Byte size of `ShadeExtra` uniform buffer shared by `march-shade.ts` and `march-trace.ts`. */
 export const SHADE_EXTRA_BYTES = (SHADE_EXTRA_SKY_REFLECT_F32 + 4) * 4
@@ -998,6 +998,10 @@ export interface MarcherDrawExtra {
   readonly reflectedSkyGain?: number
   /** Reflected-sky whitening, 0..1 (default `0`): pulls the reflected sky's channels toward its brightest so cars keep today's pale reflection under a cobalt sky (Style C, #1051). */
   readonly reflectedSkyWhiten?: number
+  /** Style C Bay water shading weight, 0..1 (default `0`, #1159). */
+  readonly bayWaterStyle?: number
+  /** Style C clean saturated lawn variation weight, 0..1 (default `0`, #1159). */
+  readonly foliageClean?: number
   /** Decoupled diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`). Defaults to `skyExposure` (#1042). */
   readonly skyShExposure?: number
   /** Decoupled aerial-perspective / haze exposure (`sampleAerialPerspective` & analytic `hazeColour`). Defaults to `skyExposure` (#1042). */
@@ -5014,7 +5018,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[84] = wrap(ax * 0.023 + time * 0.05); shadeExtraBuf[85] = wrap(az * 0.023)
       shadeExtraBuf[86] = wrap(ax * 0.045 + time * 0.11); shadeExtraBuf[87] = wrap(az * 0.045 + time * 0.07)
       shadeExtraBuf[88] = wrap(ax * 0.006 + time * 0.05); shadeExtraBuf[89] = wrap(az * 0.006 + time * 0.035)
-      shadeExtraBuf[90] = 0; shadeExtraBuf[91] = 0
+      shadeExtraBuf[90] = wrap(ax * 0.006); shadeExtraBuf[91] = wrap(az * 0.006)
       shadeExtraBuf[92] = wrap(ax * 0.023); shadeExtraBuf[93] = wrap(az * 0.023)
       shadeExtraBuf[94] = wrap(ax * 0.071); shadeExtraBuf[95] = wrap(az * 0.071)
       shadeExtraBuf[96] = wrap(ax * 0.25); shadeExtraBuf[97] = wrap(az * 0.25)
@@ -5028,10 +5032,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 1] = baseSkyExposure * reflectedSkyGain
       shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2] = skyShExposure
       shadeExtraBuf[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = aerialExposure
-      // Reflected-sky whitening (floats 108..111, Style C #1051): 0 = reflections see the LUT's hue as is.
+      // Style C surface controls (floats 108..111, #1051, #1159): x = reflected-sky whitening, y = Bay water, z = clean foliage.
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32] = extra?.reflectedSkyWhiten ?? 0
-      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 1] = 0
-      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 2] = 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 1] = extra?.bayWaterStyle ?? 0
+      shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 2] = extra?.foliageClean ?? 0
       shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] = 0
       device.queue.writeBuffer(shadeExtra, 0, shadeExtraRaw)
       if (useCaustics && waterCausticsFeed) {

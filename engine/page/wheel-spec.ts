@@ -25,6 +25,8 @@ export interface ArchRoom { pokeMm: number; tuckMm: number }
  * where that was read), kept beside the fitted sizes when the model's arches cannot take them.
  */
 export interface WheelSpec {
+  /** Optional decoupled reusable WHL1 wheel asset ID (`page/wheel-pack.ts`, #1094) bound to this car. */
+  wheelId?: string
   front: AxleSpec
   rear?: AxleSpec
   caliper: [number, number, number]
@@ -144,6 +146,7 @@ export const footStart = (spec: WheelSpec, axle: 'front' | 'rear', hubY: number,
 
 /** The fields of page/living.ts `WheelLook` this derives (kept structural here, so this file imports nothing). */
 export interface DerivedLook {
+  wheelId?: string
   spokes: number; paired: boolean; swept?: number; wide?: number; shape: SpokeShape; dish: number; hubcap: boolean
   rim: [number, number, number]; rimFinish?: [number, number]; caliper: [number, number, number]; cap: [number, number, number]
   size: number; tread: TreadPattern; shoulder: number; lettering: boolean
@@ -154,6 +157,7 @@ function lookOfAxle(spec: WheelSpec, a: AxleSpec): DerivedLook {
   const kind = catalogEntry(TYRE_KINDS, a.kind, 'tyre kind') as TyreKind
   const fin = catalogEntry(RIM_FINISHES, a.finish, 'rim finish') as { colour: [number, number, number]; finish?: [number, number] }
   return {
+    ...(spec.wheelId ? { wheelId: spec.wheelId } : {}),
     spokes: rim.spokes, paired: rim.shape === 'split' || rim.shape === 'mesh', shape: rim.shape, dish: rim.lip, hubcap: rim.cap === 'hubcap',
     ...(rim.swept ? { swept: rim.swept } : {}), ...(rim.wide ? { wide: rim.wide } : {}),
     rim: [...fin.colour], ...(fin.finish ? { rimFinish: [...fin.finish] as [number, number] } : {}),

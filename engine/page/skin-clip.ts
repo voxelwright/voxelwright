@@ -1032,18 +1032,23 @@ export function stripAllGlass(
 /** Depth fields kept per skin (#704): a car's ejected panels all read its original skin's, which no one writes in place. */
 const shellDepths = new WeakMap<Uint16Array, Map<string, { outside: Uint8Array; depth: Uint8Array }>>()
 
+/** Outside-air floods `shellDepth` made itself because it was not handed the skin's (#958): the checks read it. */
+export const shellWork = { air: 0 }
+
 /**
  * How deep each filled cell of `kinds` lies under the outside air, 1 for a cell touching it, counted up to `maxDepth`
  * (0: air, or deeper), with the outside air itself (car-sculpt.ts `outsideAir`). Kept per skin array and size: the whole car's field took 99 ms for the saloon on the page's
- * thread for every ejected panel (#704, G3 lane P4), its flood allocating an array a cell.
+ * thread for every ejected panel (#704, G3 lane P4), its flood allocating an array a cell. `outside`: the skin's outside
+ * air when the caller already has it (living.ts keeps it per look, from its kit or found ahead): the flood was 30 ms of
+ * a 110 ms panel break on knz-omarchy, made again beside the copy the look already had (#958).
  */
-export function shellDepth(kinds: Uint16Array, size: SkinVec3, maxDepth: number): { outside: Uint8Array; depth: Uint8Array } {
+export function shellDepth(kinds: Uint16Array, size: SkinVec3, maxDepth: number, outside?: Uint8Array): { outside: Uint8Array; depth: Uint8Array } {
   const key = `${size[0]},${size[1]},${size[2]},${maxDepth}`
   let byKey = shellDepths.get(kinds)
   const kept = byKey?.get(key)
   if (kept) return kept
   const [rw, rh, rd] = size, rTotal = rw * rh * rd, rStrideY = rw * rd
-  const extAir = outsideAir(kinds, size)
+  const extAir = outside && outside.length === rTotal ? outside : (shellWork.air++, outsideAir(kinds, size))
   const depth = new Uint8Array(rTotal)
   const q = new Int32Array(rTotal)
   let head = 0, tail = 0
@@ -1100,6 +1105,8 @@ export function keepExteriorPanelShell(
     readonly texOffset?: SkinVec3
     readonly maxDepth?: number
     readonly backingKind?: number
+    /** `origKinds`' outside air (car-sculpt.ts `outsideAir`) when the caller has it: not flooded again (#958). */
+    readonly origOutside?: Uint8Array
   },
 ): StripSkinResult {
   const [w, h, d] = size
@@ -1119,7 +1126,7 @@ export function keepExteriorPanelShell(
   if (rw <= 0 || rh <= 0 || rd <= 0 || refKinds.length < rw * rh * rd) return copyOut()
 
   const rStrideY = rw * rd
-  const { outside: extAir, depth } = shellDepth(refKinds, refSize, maxDepth)
+  const { outside: extAir, depth } = shellDepth(refKinds, refSize, maxDepth, refKinds === opts?.origKinds ? opts.origOutside : undefined)
 
   const outKinds = kinds.slice()
   const carvedMask = new Uint8Array(total)

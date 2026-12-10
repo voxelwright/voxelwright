@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
-import { GLASS_WGSL, HUSK_WORLD_WGSL, huskDrawPlan } from '../page/husk-view.ts'
+import { GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
 import { CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { crashGridShown, VehicleDeformation } from '../page/crash-field.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
@@ -327,6 +327,18 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     { firstIndex: 0, indexCount: 6 },
     { firstIndex: 9, indexCount: 3 },
   ], 'shattering front zone hides numeric-zone pane 0 while keeping body and rear pane 1')
+
+  // #1214: with a cabin part, the paint part's mask-glass pane tail draws see-through in the glass pass (one draw);
+  // without one (an empty shell) or from HUSK_FLAT_FROM, it stays in the opaque paint draw.
+  assert.equal(planned.draws.filter((d) => d.glass).length, 0, 'no cabin: mask glass stays opaque')
+  const cabinHeader = { ...planHeader, parts: [...planHeader.parts, { name: 'cabin', kind: 'cabin', vertexCount: 3, indexCount: 3, triangles: 1, colour: 'k', normal: null, frame: false, tint: null, ranges: [[10, -1, 0, 3]] }] }
+  const seen = huskDrawPlan(cabinHeader, 0)
+  const paintDraw = seen.draws.find((d) => d.parts.includes('outside') && !d.glass), glassDraw = seen.draws.find((d) => d.glass)
+  assert.deepEqual([paintDraw.firstIndex, paintDraw.indexCount, paintDraw.ranges.length], [0, 6, 1], 'cabin: the paint draw keeps only the body range')
+  assert.deepEqual([glassDraw.firstIndex, glassDraw.indexCount, glassDraw.ranges.map((r) => r.zone)], [6, 6, [0, 1]], 'cabin: both mask panes draw as one see-through glass draw')
+  assert.deepEqual(huskVisibleRanges(glassDraw.ranges, 0xffffffff, 1 << 0), [{ firstIndex: 9, indexCount: 3 }], 'a shattered front pane still drops out of the see-through draw')
+  assert.equal(huskDrawPlan({ ...cabinHeader, levels: [{ level: 2, parts: cabinHeader.parts }] }, 2).draws.filter((d) => d.glass).length, 0, 'flat levels keep mask glass opaque')
+  assert.equal(huskMaskGlassSplit([{ part: 0, pane: -1, zone: -1, firstIndex: 0, indexCount: 3 }, { part: 8, pane: 0, zone: 0, firstIndex: 3, indexCount: 3 }, { part: 1, pane: -1, zone: -1, firstIndex: 6, indexCount: 3 }], 0, 9), null, 'panes that are not one tail are left alone')
 
   // Verify Early-Z solid entry points in WGSL contain ZERO discard statements and ZERO occTex fetches.
   const solidLitMatch = LIT_INSTANCED_SHADER_WGSL.match(/@fragment fn fs_lit_solid[\s\S]*?\n\}/)
@@ -764,4 +776,14 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n[\s\S]*?stepUploads\(\)\n\s+if \(!totalVisible\) return false/, 'prepare draws nothing without a visible car')
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   ok('multi-model switches, phone variant selection, and off-by-default lazy wiring verified')
+}
+
+// ── Unbounded upload budget (`Infinity`, used by workbench `load()`) must not mask to 0 (`Infinity & ~3 === 0`) ──
+{
+  assert.equal(huskChunkBytes(6_000_000, Infinity), 6_000_000, 'Infinity uploads the whole chunk, not 4 bytes per tick')
+  assert.equal(huskChunkBytes(6_000_000, 2 ** 31), 6_000_000, '2^31 finite budget does not wrap via 32-bit bitwise ops')
+  assert.equal(huskChunkBytes(6_000_000, 65_539), 65_536, 'finite budgets align down to 4 bytes')
+  assert.equal(huskChunkBytes(6_000_000, 2), 4, 'tiny budgets clamp to 4 bytes')
+  assert.equal(huskChunkBytes(12, 65_536), 12, 'small chunks are not over-read')
+  ok('huskChunkBytes handles Infinity without 32-bit bitmask underflow and 4-byte aligns finite budgets')
 }

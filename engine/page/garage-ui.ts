@@ -142,12 +142,105 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   let kit: { adopt(root?: Element): void } | null = null
   void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: { adopt(root?: Element): void }) => { kit = k; k.adopt(card); k.adopt(tipEl) }).catch(() => {})
   let phaseNow: Phase = 'idle', tipShown = false
-  // Keys while the respray is up: Enter sprays, Escape drives out. Taken before the game's own (capture).
+  const controlsInCard = (): HTMLElement[] =>
+    [...card.querySelectorAll<HTMLElement>('input, button')].filter((el) =>
+      !el.closest('[hidden]') && !(el as HTMLButtonElement | HTMLInputElement).disabled)
+  const tabStopsInCard = (): HTMLElement[] => {
+    const seenGroups = new Set<string>()
+    const out: HTMLElement[] = []
+    for (const el of controlsInCard()) {
+      if (el instanceof HTMLInputElement && el.type === 'radio' && el.name) {
+        if (seenGroups.has(el.name)) continue
+        seenGroups.add(el.name)
+        const group = controlsInCard().filter((c): c is HTMLInputElement => c instanceof HTMLInputElement && c.type === 'radio' && c.name === el.name)
+        out.push(group.find((c) => c.checked) ?? group[0])
+      } else {
+        out.push(el)
+      }
+    }
+    return out
+  }
+  const arrowMove = (key: string): HTMLElement | null => {
+    const items = controlsInCard()
+    if (!items.length) return null
+    const cur = doc.activeElement instanceof HTMLElement && card.contains(doc.activeElement) ? doc.activeElement : null
+    if (!cur) return items[0]
+    const r = cur.getBoundingClientRect()
+    if (r.width === 0 || r.height === 0) {
+      const idx = items.indexOf(cur)
+      const delta = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1
+      return items[(Math.max(0, idx) + delta + items.length) % items.length]
+    }
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2
+    const pts = items.filter((el) => el !== cur).map((el) => {
+      const br = el.getBoundingClientRect()
+      return { el, x: br.left + br.width / 2, y: br.top + br.height / 2, h: br.height }
+    })
+    const rowTol = Math.max(10, r.height * 0.6)
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      const dir = key === 'ArrowRight' ? 1 : -1
+      const sameRow = pts.filter((p) => Math.abs(p.y - cy) <= Math.max(rowTol, p.h * 0.6) && (p.x - cx) * dir > 2)
+        .sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx))
+      if (sameRow.length) return sameRow[0].el
+      const idx = items.indexOf(cur)
+      return items[(idx + dir + items.length) % items.length]
+    }
+    const dirY = key === 'ArrowDown' ? 1 : -1
+    const inDir = pts.filter((p) => (p.y - cy) * dirY > rowTol * 0.5)
+    if (!inDir.length) return dirY > 0 ? items[0] : items[items.length - 1]
+    const minRowY = Math.min(...inDir.map((p) => Math.abs(p.y - cy)))
+    return inDir
+      .filter((p) => Math.abs(p.y - cy) <= minRowY + rowTol)
+      .sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx))[0].el
+  }
+  // Keys while the respray is up: Tab/Arrows navigate controls, Enter sprays or activates focused action, Escape drives out.
+  // Yield whenever another overlay/dialog (radio picker, settings, HUD choice, ask bar) is active or holds focus (#930).
   const onKey = (e: KeyboardEvent) => {
     if (phaseNow !== 'paint' || card.hidden || e.repeat) return
-    if (e.target instanceof HTMLInputElement && e.target.type === 'color') return
-    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); n.spray() }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); n.finish() }
+    if (doc.querySelector('dialog[open], [data-pad-menu]:not(#garage-card):not([hidden]), #realm-sky:not([hidden])')) return
+    const target = e.target instanceof HTMLElement ? e.target : null
+    const active = doc.activeElement instanceof HTMLElement ? doc.activeElement : null
+    if ((target && target !== doc.body && !card.contains(target)) || (active && active !== doc.body && !card.contains(active))) {
+      if ((active ?? target)?.closest('dialog, [role="dialog"], [data-pad-menu], form, input, textarea, select, button')) return
+      if (e.key !== 'Escape' && e.key !== 'Enter') return
+    }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); n.finish(); return }
+    if (e.key === 'Tab') {
+      const stops = tabStopsInCard()
+      if (!stops.length) return
+      const cur = doc.activeElement instanceof HTMLElement ? doc.activeElement : null
+      const inCard = cur && card.contains(cur) ? cur : null
+      const curStop = inCard instanceof HTMLInputElement && inCard.type === 'radio' && inCard.name
+        ? stops.find((s) => s instanceof HTMLInputElement && s.name === inCard.name) ?? inCard
+        : inCard
+      const idx = curStop ? stops.indexOf(curStop) : -1
+      const next = e.shiftKey
+        ? stops[idx <= 0 ? stops.length - 1 : idx - 1]
+        : stops[idx < 0 || idx >= stops.length - 1 ? 0 : idx + 1]
+      e.preventDefault(); e.stopPropagation(); next.focus()
+      return
+    }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const cur = doc.activeElement instanceof HTMLElement && card.contains(doc.activeElement) ? doc.activeElement : null
+      const next = arrowMove(e.key)
+      e.preventDefault(); e.stopPropagation()
+      if (next) {
+        next.focus()
+        // Only auto-select a radio option when stepping within that same radio group so crossing from
+        // colour controls into finishes does not silently alter the current paint finish (#930).
+        if (cur instanceof HTMLInputElement && cur.type === 'radio' && next instanceof HTMLInputElement && next.type === 'radio' && cur.name === next.name && !next.checked) {
+          next.click()
+        }
+      }
+      return
+    }
+    if (e.key === 'Enter') {
+      const cur = doc.activeElement instanceof HTMLElement && card.contains(doc.activeElement) ? doc.activeElement : null
+      if (cur && (cur.classList.contains('out') || cur.classList.contains('paint-reset') || (cur instanceof HTMLInputElement && cur.type === 'color'))) {
+        e.preventDefault(); e.stopPropagation(); cur.click(); return
+      }
+      e.preventDefault(); e.stopPropagation(); n.spray()
+    }
   }
   doc.addEventListener('keydown', onKey, true)
   const LINES: Partial<Record<Phase, [string, string]>> = {
@@ -172,6 +265,12 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       const shown = phase !== 'idle' && phase !== 'leaving' && !!at
       doc.documentElement.classList.toggle('garage-work', shown)
       card.hidden = !shown
+      if (shown) {
+        card.dataset.padMenu = ''
+        if (doc.pointerLockElement) { try { doc.exitPointerLock?.() } catch { /* ignore */ } }
+      } else {
+        delete card.dataset.padMenu
+      }
       if (!shown || !at) return
       if (opening) {
         h2.textContent = at.name
@@ -184,6 +283,10 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
         if (phase === 'paint') {
           if (o.paint !== undefined) picker.set(o.paint)
           kit?.adopt(paintBox)
+          if (opening && (!doc.activeElement || !card.contains(doc.activeElement))) {
+            const first = card.querySelector<HTMLElement>('.paint-swatch input:checked') ?? controlsInCard()[0]
+            first?.focus()
+          }
         }
       }
       bar.style.inlineSize = `${Math.round(Math.max(0, Math.min(1, through)) * 100)}%`

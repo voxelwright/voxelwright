@@ -737,3 +737,45 @@ fn evalClusteredLightsGoboGGX(
   return sum;
 }
 `
+
+// Shared Style C Bay water normal, crest height, and footprint-filtered sparkle ribbon helper (#1159).
+// Interpolated into both march-shade.ts (shading + inline reflections) and march-trace.ts (split reflections)
+// so both paths trace the exact same perturbed water surface.
+export const STYLE_C_WATER_NORMAL_WGSL = /* wgsl */ `
+struct StyleCWaterSurface {
+  normal: vec3f,
+  crest: f32,
+  spark: f32,
+}
+
+fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
+  // Style C (#1159): anisotropic horizontal wave ribbons (4:1 aspect using exact integer multiples of CPU
+  // f64-wrapped anchor phases so every ripple & crest highlight is seamless across 64-cell anchor hops).
+  let pxSpan = max(dist, 1.0) * g.pixel;
+  let distCalm = mix(0.28, 1.0, 1.0 - smoothstep(2600.0, 14000.0, dist));
+  let midF = (1.0 - smoothstep(10.0, 56.0, pxSpan)) * distCalm;
+  let fineF = 1.0 - smoothstep(1.2, 8.5, pxSpan);
+  let q0 = p.xz * 0.047 + shadeExtra.patDeep0.zw;
+  let q1 = p.xz * 0.11 + shadeExtra.patWater0.xy;
+  let q2 = p.xz * 0.37 + shadeExtra.patWater1.xy;
+  // Long horizontal ripple bands (stretched 4:1 along Z relative to X) with calm gaps between crests.
+  let bandA = noise2(vec2f(q1.x * 3.0 + q0.y, q1.y)) - 0.5;
+  let bandB = noise2(vec2f(q0.x * 4.0, q0.y + q1.x)) - 0.5;
+  let bandC = noise2(vec2f(q2.x * 2.0, q2.y)) - 0.5;
+  let bandD = noise2(vec2f(q1.x * 2.0, q1.y * 2.0 + q0.x)) - 0.5;
+  let gradXZ = vec2f(bandA * 0.55 + bandB * 0.45, bandA * 0.18 + bandB * 0.16) * (0.18 * midF)
+    + vec2f(bandC * 0.14 + bandD * 0.10, bandC * 0.06 + bandD * 0.05) * fineF;
+  // Apply the pixel-footprint filter before nonlinear ribbon thresholding so far water carries no subpixel aliasing.
+  let bandAF = bandA * midF;
+  let bandBF = bandB * midF;
+  let bandCF = bandC * fineF;
+  let bandDF = bandD * fineF;
+  let ribbonA = smoothstep(0.14, 0.46, bandAF * 0.65 + bandCF * 0.55);
+  let ribbonB = smoothstep(0.10, 0.44, bandBF * 0.60 + bandDF * 0.50);
+  var out: StyleCWaterSurface;
+  out.normal = normalize(baseN + vec3f(gradXZ.x, 0.0, gradXZ.y));
+  out.crest = clamp((bandAF * 0.62 + bandBF * 0.48) + (bandCF * 0.44 + bandDF * 0.28), -1.0, 1.0);
+  out.spark = max(ribbonA * (0.45 + 0.55 * fineF), ribbonB * 0.72 * max(midF, fineF));
+  return out;
+}
+`
