@@ -1263,7 +1263,10 @@ export function createCharacterRenderer(
     if (p.avatar && !failedResidentLoads.has(p.avatar)) return p.avatar
     const own = sfAvatar(p)
     if (own && !failedResidentLoads.has(own)) return own
-    if (own || p.avatar) for (const slug of residentRoster) if (!failedResidentLoads.has(slug)) return slug
+    if (!own && !p.avatar) return undefined
+    // A roster skin already loaded first, so they are drawn now; else the first that may still load.
+    for (const slug of residentRoster) if (models.has(slug)) return slug
+    for (const slug of residentRoster) if (!failedResidentLoads.has(slug)) return slug
     return undefined
   }
 
@@ -1328,7 +1331,14 @@ export function createCharacterRenderer(
       // This frame's radius: the range, the distance at which a body is `MIN_BODY_SHARE` of the picture, and the
       // distance of the first person past the budget (people come and go a few a frame, which the spare slots take).
       let target = Math.min(MAX_SKINNED_NPC_DIST, DEFAULT_CHARACTER_HEIGHT_CELLS / (2 * Math.max(0.05, tanHalf) * MIN_BODY_SHARE))
-      if (wantedCount > NPC_DRAW_BUDGET) target = Math.min(target, wanted.subarray(0, wantedCount).sort()[NPC_DRAW_BUDGET])
+      if (wantedCount > NPC_DRAW_BUDGET) {
+        // The radius goes past the last person in the budget to the next distance beyond theirs, so people tied with
+        // them are drawn (the slots cap a tie that runs over) and no one drawn sits fully faded on the edge.
+        const near = wanted.subarray(0, wantedCount).sort()
+        let cut = NPC_DRAW_BUDGET
+        while (cut < wantedCount && near[cut] <= near[NPC_DRAW_BUDGET - 1]) cut++
+        if (cut < wantedCount) target = Math.min(target, near[cut])
+      }
       wantedCount = 0
       const dt = radiusSeconds >= 0 ? Math.max(0, Math.min(0.1, seconds - radiusSeconds)) : 0
       radiusSeconds = seconds
@@ -1349,7 +1359,8 @@ export function createCharacterRenderer(
     claim(p, distCells = 0) {
       if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
       // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
-      const wears = Boolean(p.own && !p.avatar ? playerAvatarId : npcMap.has(p.seed) || npcDefaultId || skinFor(p))
+      // (By what they were given, not by what has loaded: someone whose every skin failed stays undrawn, not voxel.)
+      const wears = Boolean(p.own && !p.avatar ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
       const decline = (why: string): CharacterPlacement => {
         if (!wears) return 'figure'
         declining[why] = (declining[why] ?? 0) + 1
@@ -1363,7 +1374,7 @@ export function createCharacterRenderer(
       }
       if (!p.own) {
         if (wears && wantedCount < wanted.length) wanted[wantedCount++] = distCells
-        const leftOut = distCells > drawRadius ? 'far' : queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS ? 'slots' : null
+        const leftOut = distCells >= drawRadius ? 'far' : queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS ? 'slots' : null
         if (leftOut) {
           if (wears && (nearestLeavingOut < 0 || distCells < nearestLeavingOut)) nearestLeavingOut = distCells
           return decline(leftOut)
