@@ -375,5 +375,199 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   setBudgetTier('desktop')
 })
 
+const { createGraphicsSettings } = await import('../page/main/graphics-settings.ts')
+
+const okAsync = async (name, fn) => { await fn(); n++; console.log(`ok ${n} ${name}`) }
+
+await okAsync('createGraphicsSettings (#1272, #1273): switching med -> min clears gtao before fastShade, skips abandoned heavy passes, and forbids live auto-tier rebuilds', async () => {
+  const prevDoc = globalThis.document
+  const prevWin = globalThis.window
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevInnerW = globalThis.innerWidth
+  const prevInnerH = globalThis.innerHeight
+  const prevDpr = globalThis.devicePixelRatio
+  globalThis.document = { hidden: false }
+  globalThis.window = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }
+  globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0)
+  globalThis.innerWidth = 440
+  globalThis.innerHeight = 956
+  globalThis.devicePixelRatio = 2
+  try {
+    setBudgetTier('phone')
+    pacing.destroy()
+    pacing.init({ tier: 'phone', blur: () => {}, storage: null, display: {} })
+    frames(120, 2)
+
+    const ops = []
+    const notices = []
+    const tele = []
+    let fastShade = false
+    let autotile = true
+    let gtao = true
+    let sparseVis = false
+    let splitRefl = false
+    let warmReject = false
+    let hungMedPass = true
+    const march = {
+      detail: 1,
+      taaMeta: true,
+      envProbeStats: { size: 128 },
+      get fastShade() { return fastShade },
+      set fastShade(v) { ops.push(`fastShade=${v}(gtao=${gtao})`); fastShade = v },
+      get autotile() { return autotile },
+      set autotile(v) { ops.push(`autotile=${v}`); autotile = v },
+      get gtao() { return gtao },
+      set gtao(v) { ops.push(`gtao=${v}`); gtao = v },
+      get sparseVis() { return sparseVis },
+      set sparseVis(v) { sparseVis = v },
+      get splitRefl() { return splitRefl },
+      set splitRefl(v) { splitRefl = v },
+      whenWarm: () => (warmReject ? Promise.reject(new Error('compile failed')) : Promise.resolve()),
+      setEnvProbeSize: () => Promise.resolve(),
+    }
+    const storeMap = new Map()
+    const storage = {
+      getItem: (k) => storeMap.get(k) ?? null,
+      setItem: (k, v) => { storeMap.set(k, String(v)) },
+      removeItem: (k) => { storeMap.delete(k) },
+    }
+    const device = {
+      lost: new Promise(() => {}),
+      queue: { onSubmittedWorkDone: async () => {} },
+    }
+    let flags = 0
+    let dynShadowsOn = false, volCloudsOn = false, froxelFogOn = false
+    const ctrl = createGraphicsSettings({
+      query: new URLSearchParams(''),
+      canvas: { width: 880, height: 1912 },
+      laid: { w: 440, h: 956 },
+      gpu: { device, canTime: false },
+      device,
+      march,
+      over: { notice: (msg) => { notices.push(msg); return () => {} } },
+      pacing,
+      off: new Set(),
+      phone: true,
+      budgetTier: 'phone',
+      hasCompute: true,
+      stageWorkbench: false,
+      podiumHost: false,
+      eagerAll: false,
+      adapterHints: { vendor: 'apple', architecture: '', description: '', canF16: true, hasCompute: true, isAppleMobileWebKit: true },
+      bootAuto: { memoryTier: 'constrained', fingerprint: 'iphone-test', rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, probed: true },
+      bootDisplay: { cssWidth: 440, cssHeight: 956, dpr: 2, refreshHz: 120 },
+      bootTier: 'med',
+      bootFeatures: qualityFeaturesOf('med'),
+      initialAutoTier: 'min',
+      hasExplicitTier: false,
+      hasSavedTier: true,
+      savedResPrefs: { v: 4, setup: 'med', autoDetect: false },
+      savedLegacyGfx: null,
+      savedUpPrefs: null,
+      initialActiveMaxCanvasPixels: BUDGETS.phone.maxCanvasPixels,
+      initialUpscaleMode: 'tsr',
+      initialTaaEnabled: false,
+      initialTaaSharpness: 0,
+      initialUserSetUpscale: false,
+      initialUserSetSharpness: false,
+      initialUserSetMotionBlur: false,
+      storage,
+      getTelemetry: () => ({ event: (e, d) => tele.push({ e, d }) }),
+      getSettingsOpen: () => false,
+      getNearPainted: () => true,
+      getFirstDrawn: () => true,
+      isLost: () => false,
+      setPaused: () => {},
+      getWorkCpuMs: () => 4,
+      getFlags: () => flags,
+      setFlags: (f) => { flags = f },
+      getGiOverride: () => null,
+      getRestirOverride: () => null,
+      getTaaPass: () => null,
+      getTaaFailed: () => false,
+      ensureTaa: () => {},
+      resetTaa: () => {},
+      getDynShadowsEnabled: () => dynShadowsOn,
+      setDynShadowsEnabled: (v) => { dynShadowsOn = v },
+      getDynShadows: () => null,
+      getDynShadowsSize: () => 0,
+      ensureDynShadows: () => {},
+      getVolCloudsEnabled: () => volCloudsOn,
+      setVolCloudsEnabled: (v) => { volCloudsOn = v },
+      getVolClouds: () => null,
+      ensureVolClouds: () => {},
+      getFroxelFogEnabled: () => froxelFogOn,
+      setFroxelFogEnabled: (v) => { froxelFogOn = v },
+      getFroxelFog: () => null,
+      ensureFroxelFog: () => {},
+      getGiPass: () => null,
+      ensureGiPass: () => {},
+      getRestirPass: () => null,
+      ensureRestirPass: () => {},
+      // Simulate abandoned heavy-tier pass compilation from `med` that never resolves.
+      getOpeningPasses: () => (hungMedPass ? [new Promise(() => {})] : []),
+      getTaaMs: () => 0,
+      getLastFroxelFogActive: () => false,
+      getFroxelFogMs: () => 0,
+      getLastDynShadowActive: () => false,
+      getDynShadowsMs: () => 0,
+      getLastVolCloudsActive: () => false,
+      getVolCloudsMs: () => 0,
+    })
+
+    // 1. Live auto triggers (resize, refresh, GPU-exhausted settler) must NEVER freeze or notify (#1273).
+    ops.length = 0
+    ctrl.onViewportChanged()
+    ctrl.autoDetectCtrl.onRefreshKnown(120)
+    for (let i = 0; i < 100; i++) {
+      ctrl.autoDetectCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'med', driving: true, scale: 0.5, floor: 0.5,
+        shed: 3, clocked: false, whole: false, totalGpuMs: 0, budgetMs: 16.67, lateShare: 0.8, workCpuMs: 4, canLock30: true,
+      })
+    }
+    assert.equal(ctrl.settingsApplying, false, 'live auto triggers must never enter settingsApplying freeze state (#1273)')
+    assert.equal(ctrl.activeTier, 'med', 'live auto triggers must never switch tier mid-gameplay (#1273)')
+    assert.deepEqual(ops, [], 'live auto triggers must never mutate shader/pipeline flags (#1273)')
+    assert.deepEqual(notices, [], 'live auto triggers must never show toast popups (#1273)')
+
+    // 2. Explicit user switch med -> min clears gtao BEFORE fastShade and finishes cleanly despite hung med opening pass (#1272).
+    const applyingTrace = []
+    const unsub = ctrl.graphics.onApplying((a) => applyingTrace.push(a))
+    ctrl.graphics.set('min')
+    assert.equal(ctrl.settingsApplying, true)
+    // Wait for finishSettingsApply (220 ms min hold + microtasks).
+    const startWait = performance.now()
+    while (ctrl.settingsApplying && performance.now() - startWait < 2000) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    unsub()
+    assert.equal(ctrl.settingsApplying, false, 'switching med -> min must complete cleanly without hanging on abandoned med opening passes (#1272)')
+    assert.deepEqual(applyingTrace, [true, false])
+    const gtaoIdx = ops.indexOf('gtao=false')
+    const fastIdx = ops.findIndex((o) => o.startsWith('fastShade=true'))
+    assert.ok(gtaoIdx >= 0 && fastIdx > gtaoIdx, `gtao=false must run before fastShade=true (ops=${ops.join(', ')})`)
+    assert.equal(ops[fastIdx], 'fastShade=true(gtao=false)', 'fastShade warms with gtao already disabled (#1272)')
+    assert.equal(tele.some((t) => t.e === 'graphics_apply_failed'), false)
+
+    // 3. When march.whenWarm() rejects, applying still settles and clears settingsApplying cleanly without hanging.
+    hungMedPass = false
+    warmReject = true
+    ctrl.graphics.set('med')
+    const startReject = performance.now()
+    while (ctrl.settingsApplying && performance.now() - startReject < 2000) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    assert.equal(ctrl.settingsApplying, false, 'rejected whenWarm() still exits applying state cleanly')
+  } finally {
+    setBudgetTier('desktop')
+    if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame; else globalThis.requestAnimationFrame = prevRaf
+    if (prevInnerW === undefined) delete globalThis.innerWidth; else globalThis.innerWidth = prevInnerW
+    if (prevInnerH === undefined) delete globalThis.innerHeight; else globalThis.innerHeight = prevInnerH
+    if (prevDpr === undefined) delete globalThis.devicePixelRatio; else globalThis.devicePixelRatio = prevDpr
+  }
+})
+
 pacing.destroy()
 console.log(`graphics-setup: ${n} checks passed`)

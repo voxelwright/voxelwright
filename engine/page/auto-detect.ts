@@ -16,6 +16,38 @@ import { LOCK_ROUNDING, refreshesPerFrame, type BudgetTier } from './perf-mode.t
 export type MemoryTier = 'constrained' | 'standard' | 'large'
 export type AutoQualityTier = 'min' | 'med' | 'high' | 'ultra'
 
+/**
+ * Runtime graphics settings that may auto-adjust live during active gameplay with zero stutter,
+ * zero shader/pipeline recompiles, zero render-target reallocations, and zero UI popups (#1273).
+ */
+export const ZERO_STUTTER_LIVE_KNOBS = ['renderScale', 'qualitySteps', 'frameRateLock'] as const
+export type ZeroStutterLiveKnob = (typeof ZERO_STUTTER_LIVE_KNOBS)[number]
+
+/**
+ * Graphics settings that trigger pipeline/shader recompiles, render-target reallocations, or canvas
+ * backing-store resizes and therefore MUST NEVER auto-adjust during active gameplay (#1273).
+ */
+export const STUTTER_INDUCING_SETTINGS = [
+  'qualityTier',
+  'fastShade',
+  'autotile',
+  'gtao',
+  'volClouds',
+  'froxelFog',
+  'dynShadows',
+  'gi',
+  'restir',
+  'upscaleMode',
+  'envProbeSize',
+  'maxCanvasPixels',
+] as const
+export type StutterInducingSetting = (typeof STUTTER_INDUCING_SETTINGS)[number]
+
+/** True only for zero-stutter runtime knobs permitted to auto-adjust silently during active gameplay (#1273). */
+export function isZeroStutterLiveKnob(setting: string): setting is ZeroStutterLiveKnob {
+  return (ZERO_STUTTER_LIVE_KNOBS as readonly string[]).includes(setting)
+}
+
 export const AUTODETECT_VERSION = 1
 /** Bump whenever shader or per-tier pass costs change enough to invalidate cached GPU probe rates. */
 export const BENCH_VERSION = 1
@@ -37,6 +69,8 @@ export interface AdapterHints {
   readonly isFallbackAdapter?: boolean
   readonly hasCompute?: boolean
   readonly canF16?: boolean
+  /** True on iOS/iPadOS WebKit browsers (serial Metal pipeline queue + 2 GB jetsam ceiling + single-pass TSR, #1272). */
+  readonly isAppleMobileWebKit?: boolean
   readonly maxTextureDimension2D?: number
   readonly maxBufferSize?: number
   readonly maxStorageBufferBindingSize?: number
@@ -106,7 +140,7 @@ export interface TierCostBreakdown {
 export interface AutoDetectDecision {
   readonly tier: AutoQualityTier
   readonly memoryTier: MemoryTier
-  readonly reason: 'fallback' | 'no-compute' | 'cost-model'
+  readonly reason: 'fallback' | 'no-compute' | 'mobile-webkit' | 'cost-model'
   readonly rates: GpuRates
   readonly breakdown: readonly TierCostBreakdown[]
 }
@@ -295,6 +329,10 @@ export function priorRatesFor(hints: AdapterHints, memoryTier: MemoryTier): GpuR
   ) {
     return { marchMpMs: 0.18, bwMpMs: 0.11, source: 'prior' }
   }
+  // iOS/iPadOS WebKit (mobile Metal TBDR + single-pass TSR + thermal envelope, #1272): conservative prior so `min` holds 60 fps on flagship phones without over-promising `med`.
+  if (hints.isAppleMobileWebKit) {
+    return { marchMpMs: 2.2, bwMpMs: 1.1, source: 'prior' }
+  }
   // Mid-range mobile / handheld APUs (Radeon 680M/780M/880M/890M, Steam Deck Van Gogh/Aerith, constrained Apple/Adreno/Mali).
   if (
     memoryTier === 'constrained'
@@ -477,7 +515,7 @@ export function selectQualityTier(
   rates: GpuRates,
   display: DisplayHints,
   memoryTier: MemoryTier,
-  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute'> = {},
+  hints: Pick<AdapterHints, 'isFallbackAdapter' | 'hasCompute' | 'isAppleMobileWebKit'> = {},
 ): AutoDetectDecision {
   const breakdown = TIER_ORDER.map((t) => predictTierFrameMs(rates, display, t, memoryTier))
   if (hints.isFallbackAdapter) {
@@ -485,6 +523,13 @@ export function selectQualityTier(
   }
   if (hints.hasCompute === false) {
     return { tier: 'min', memoryTier, reason: 'no-compute', rates, breakdown }
+  }
+  // On iOS/iPadOS WebKit (including iPhone 17 Pro Max, #1272), `med` enables full 384-step shade + autotile + GTAO +
+  // volClouds + dynShadows + legacy single-pass TSR at up to 1.68+ MP on WebKit's serial Metal compile queue, causing a
+  // ~30 s ~1 fps post-load stall. Boot directly into `min` (fastShade + 480k cap, 60 fps on fast chips); players can
+  // still manually choose `med` or `high` in Settings.
+  if (hints.isAppleMobileWebKit) {
+    return { tier: 'min', memoryTier, reason: 'mobile-webkit', rates, breakdown }
   }
   let chosen: AutoQualityTier = 'min'
   for (let i = breakdown.length - 1; i >= 0; i--) {
@@ -618,15 +663,18 @@ export interface AutoSettler {
 }
 
 /**
- * Session-only closed-loop safety net: watches `res-governor.ts` during real outdoor gameplay and steps
- * down one quality tier when the GPU is either pinned in muddy `< 0.50` scale limbo (catching `#841`'s
- * `0.35` TSR floor where `shed` stays 0) or pinned at `floor` with shed steps / late frames while not
- * CPU-bound. Never upshifts automatically and never overwrites the 30-day cached probe rates.
+ * Session-only closed-loop safety net (#941, #1273): watches `res-governor.ts` during real outdoor gameplay.
+ *
+ * Hard rule (#1273): NEVER triggers stutter-inducing quality-tier switches during active gameplay (no shader
+ * recompiles, no render-target reallocations, no `"Applying graphics settings, please wait..."` freezes).
+ * Live auto-adjustment is strictly restricted to zero-stutter runtime knobs: `res-governor.ts` render scale &
+ * pre-warmed quality steps, plus a silent session-only 30 fps pacer lock (`locked30`) when sustained GPU
+ * overload persists at the governor's floor. Always returns `null` for tier switches and never overwrites
+ * the 30-day cached probe rates.
  */
 export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): AutoSettler {
   const c: AutoSettlerConfig = { ...AUTO_SETTLER_DEFAULTS, ...config }
   let activeMs = 0
-  let lowScaleMs = 0
   let floorMs = 0
   let catastrophicMs = 0
   // Sliding wall-time window (exact arithmetic mean `winSumMs / winCount`) for unclocked sustained-throughput rescue (#941).
@@ -651,7 +699,7 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
     }
   }
   let cooldownMs = 0
-  let downshifts = 0
+  const downshifts = 0
   let locked30 = false
   let lastCanLock30 = false
   let cpuBoundMs = 0, exhaustedMs = 0
@@ -664,47 +712,36 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
     get floorMs() { return floorMs },
     get cpuBoundMs() { return cpuBoundMs },
     get exhaustedMs() { return exhaustedMs },
-    update(s: AutoSettlerSample, detectedArg?: AutoQualityTier, defaultLock30Arg?: boolean): AutoQualityTier | null {
-      // Another tier (the settler's own step, or one the player chose) starts its dwell from nothing.
-      if (s.tier !== lastTier) { lastTier = s.tier; lowScaleMs = 0; floorMs = 0; catastrophicMs = 0; clearWin(); if (s.tier !== 'min') locked30 = false }
-      // If the player returns to >30 fps while staying on `min`, re-arm the locked-30 fallback (#941).
+    update(s: AutoSettlerSample, _detectedArg?: AutoQualityTier, _defaultLock30Arg?: boolean): AutoQualityTier | null {
+      // Another tier (one the player manually chose in Settings) starts its dwell from nothing.
+      if (s.tier !== lastTier) { lastTier = s.tier; floorMs = 0; catastrophicMs = 0; clearWin(); locked30 = false }
+      // If the player returns to >30 fps while staying on the same tier, re-arm the zero-stutter locked-30 fallback (#941).
       const wantCanLock30 = !!s.canLock30
       if (wantCanLock30 && !lastCanLock30 && locked30) { locked30 = false; floorMs = 0 }
       lastCanLock30 = wantCanLock30
-      // Not play (a menu, the map, a cold pipeline): the time is not counted. Where the GPU's whole cost is read, what
-      // was counted is kept (it was cleared, so a chase with a cold draw every few seconds never added up to a dwell,
-      // #941); on late intervals alone (a phone) ordinary dwells are cleared while catastrophic throughput pauses so a
-      // brief cold-shader draw during setup does not reset an active overload rescue.
       if (!s.eligible) {
-        if (!s.whole) { lowScaleMs = 0; floorMs = 0 }
+        if (!s.whole) { floorMs = 0 }
         return null
       }
       if (!s.driving) {
-        lowScaleMs = 0
         floorMs = 0
         catastrophicMs = 0
         clearWin()
         return null
       }
-      const next = lowerQualityTier(s.tier)
-      const canDropTier = next !== null && downshifts < c.maxDownshifts
-      const canFallback30 = next === null && !!s.canLock30 && !locked30
-      if (!canDropTier && !canFallback30) {
-        lowScaleMs = 0
+      // Only the zero-stutter session-only 30 fps pacer lock may engage live during gameplay (#1273).
+      const canFallback30 = wantCanLock30 && !locked30
+      if (!canFallback30) {
         floorMs = 0
         catastrophicMs = 0
         clearWin()
         return null
       }
-      // Trust real 150-500 ms slideshow intervals at honest wall time (#941), while clamping discontinuity frames
-      // (>500 ms, matching `stepFrameClock`) to 100 ms so isolated tab-switch/GC hitches cannot reach the 900 ms
-      // catastrophic dwell yet sustained >500 ms GPU overload still advances both catastrophic and ordinary dwells.
       if (!Number.isFinite(s.dtMs) || s.dtMs <= 0) return null
       const dt = s.dtMs > 500 ? 100 : s.dtMs
 
       if (cooldownMs > 0) {
         cooldownMs = Math.max(0, cooldownMs - dt)
-        lowScaleMs = 0
         floorMs = 0
         catastrophicMs = 0
         clearWin()
@@ -715,46 +752,32 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       pushWin(dt)
       const winMeanMs = winCount > 0 ? winSumMs / winCount : dt
 
-      // The thread's work over its share of the frame is CPU-bound, unless the GPU's whole cost is both over the frame
-      // and longer than the thread's: then fewer pixels do buy the rate (#941: a Steam Deck's thread works 10 to 11 ms
-      // of every 16.7 at Ultra while its GPU takes 19 to 23, and the guard alone kept Ultra for the whole session).
       const gpuLonger = !!s.whole && s.totalGpuMs > budget && s.totalGpuMs > s.workCpuMs
       const cpuBound = s.workCpuMs > budget * c.cpuBoundShare && !gpuLonger
-      // On unclocked devices, a 12-16 ms CPU frame inside a 150-250 ms GPU stall is still overwhelmingly GPU-bound.
       const catastrophicCpuBound = cpuBound && (!!s.whole || s.workCpuMs > Math.max(winMeanMs, dt) * 0.5)
 
-      // Catastrophic overload rescue (#941): when a saved/chosen tier is above the hardware-probed `detectedTier` and
-      // running at >3x a 60 fps frame (>50 ms whole GPU) or <21 fps sustained over the sliding throughput window on an
-      // unclocked device (including swapchain-burst frames without firing on periodic spikes), rescue directly to
-      // `detectedTier` (+ locked 30 when `defaultLock30`). Flooring the reference at 16.67 ms prevents high-refresh
-      // (144/240 Hz) displays from misclassifying healthy 45-80 fps gameplay as catastrophic.
-      const detected = s.detectedTier ?? detectedArg
-      const wantDefaultLock30 = s.defaultLock30 ?? defaultLock30Arg ?? false
-      if (canDropTier && detected && tierRank(detected) < tierRank(s.tier)) {
-        const rescueBudget = Math.max(budget, 1000 / 60)
-        const catastrophic = !catastrophicCpuBound && (s.whole
-          ? s.totalGpuMs > rescueBudget * 3.0
-          : !s.clocked && winSumMs >= winTargetMs && winMeanMs > rescueBudget * 2.8)
-        const catastrophicNeed = s.whole
-          ? c.catastrophicDwellMs
-          : Math.max(100, c.catastrophicDwellMs - winTargetMs)
-        if (catastrophic) {
-          catastrophicMs += dt
-          if (catastrophicMs >= catastrophicNeed) {
-            downshifts++
-            lowScaleMs = 0
-            floorMs = 0
-            catastrophicMs = 0
-            clearWin()
-            cooldownMs = c.cooldownMs
-            if (detected === 'min' && !!s.canLock30 && wantDefaultLock30) locked30 = true
-            return detected
-          }
-        } else {
-          catastrophicMs = Math.max(0, catastrophicMs - dt * 2)
+      // Zero-stutter catastrophic overload fallback (#941, #1273): when sustained GPU overload exceeds >3x a 60 fps
+      // frame (>50 ms whole GPU) or <21 fps unclocked over the sliding throughput window, silently engage the 30 fps
+      // pacer lock without switching tiers or recompiling shaders.
+      const rescueBudget = Math.max(budget, 1000 / 60)
+      const catastrophic = !catastrophicCpuBound && (s.whole
+        ? s.totalGpuMs > rescueBudget * 3.0
+        : !s.clocked && winSumMs >= winTargetMs && winMeanMs > rescueBudget * 2.8)
+      const catastrophicNeed = s.whole
+        ? c.catastrophicDwellMs
+        : Math.max(100, c.catastrophicDwellMs - winTargetMs)
+      if (catastrophic) {
+        catastrophicMs += dt
+        if (catastrophicMs >= catastrophicNeed) {
+          locked30 = true
+          floorMs = 0
+          catastrophicMs = 0
+          clearWin()
+          cooldownMs = c.cooldownMs
+          return null
         }
       } else {
-        catastrophicMs = 0
+        catastrophicMs = Math.max(0, catastrophicMs - dt * 2)
       }
 
       activeMs += dt
@@ -762,18 +785,11 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
 
       if (cpuBound) {
         cpuBoundMs += dt
-        lowScaleMs = Math.max(0, lowScaleMs - dt * 2)
         floorMs = Math.max(0, floorMs - dt * 2)
         return null
       }
 
-      // Condition A: Governor is holding frame rate only by crushing scale into muddy < 0.50 limbo
-      // (only triggers when dropping a tier and `floor < lowScaleThreshold`, e.g. `#841`'s `0.35` TSR Performance floor).
-      const inLowLimbo = canDropTier && s.floor < c.lowScaleThreshold - 0.01 && s.scale < c.lowScaleThreshold - 0.005
-      if (inLowLimbo) lowScaleMs += dt
-      else lowScaleMs = Math.max(0, lowScaleMs - dt * 2)
-
-      // Condition B: Governor is pinned at its floor and shedding quality steps, exceeding GPU budget, or missing frames.
+      // Governor is pinned at its floor and shedding quality steps, exceeding GPU budget, or missing frames.
       const atFloor = s.scale <= s.floor + 0.02
       const gpuExhausted = s.shed >= c.shedTrigger
         || s.lateShare > c.lateShareTrigger
@@ -781,37 +797,12 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       if ((atFloor && gpuExhausted) || s.given) { floorMs += dt; exhaustedMs += dt }
       else floorMs = Math.max(0, floorMs - dt * 2)
 
-      if (canFallback30) {
-        if (floorMs >= c.floorDwellMs) {
-          locked30 = true
-          lowScaleMs = 0
-          floorMs = 0
-          cooldownMs = c.cooldownMs
-        }
-        return null
-      }
-
-      // On interval-steered GPUs (`s.whole === false || !s.clocked`), the governor's `dropHolds` (up to 6 s) +
-      // `probeDwell` (4 s) holds a post-spike drop below 0.50 for up to 10 s while running at 60 fps (`lateShare < lateShareTrigger`,
-      // since a single late frame already pushes `lateShare` to `lateWeight = 0.10`). Wait past one full probe cycle (11 s)
-      // before calling low-scale limbo permanent so a single hitch never wrongly demotes a smooth tier (#957).
-      const intervalSteered = s.whole === false || !s.clocked
-      const lowNeedMs = intervalSteered && s.lateShare < c.lateShareTrigger ? Math.max(c.lowScaleDwellMs, 11_000) : c.lowScaleDwellMs
-      if (lowScaleMs >= lowNeedMs || floorMs >= c.floorDwellMs) {
-        // When a saved/detected tier is severely over budget at its floor (>2x GPU budget on whole cost, or >45% late at
-        // Ultra on an unclocked device where High still enables GI+ReSTIR), step two tiers so an integrated GPU or phone
-        // does not spend 24 s stepping through unplayable tiers one at a time (#941).
-        const floorTriggered = floorMs >= c.floorDwellMs
-        const severe = floorTriggered && (
-          (!!s.whole && s.totalGpuMs > budget * 2.0)
-          || (!s.whole && s.tier === 'ultra' && s.lateShare > 0.45)
-        )
-        const target = severe ? (lowerQualityTier(next!) ?? next!) : next!
-        downshifts++
-        lowScaleMs = 0
+      if (floorMs >= c.floorDwellMs) {
+        locked30 = true
         floorMs = 0
+        catastrophicMs = 0
+        clearWin()
         cooldownMs = c.cooldownMs
-        return target
       }
       return null
     },
@@ -820,12 +811,10 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       cpuBoundMs = 0
       exhaustedMs = 0
       activeMs = 0
-      lowScaleMs = 0
       floorMs = 0
       catastrophicMs = 0
       clearWin()
       cooldownMs = 0
-      downshifts = 0
       locked30 = false
       lastCanLock30 = false
     },
