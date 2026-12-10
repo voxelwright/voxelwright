@@ -354,16 +354,26 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) Buffer.from(rgba).copy(raw, y * (w * 4 + 1) + 1 + x * 4)
     return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
   }
-  const quadPart = (basePng, normalPng) => ({
+  const quadPart = (basePng, normalPng, maskPng = null) => ({
     name: 'outside',
     positions: Float32Array.from([-2.3, 0, -0.9, 2.3, 0, -0.9, 2.3, 1, 0.9, -2.3, 1, 0.9]),
     normals: Float32Array.from([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
     uvs: Float32Array.from([0, 0, 1, 0, 1, 1, 0, 1]),
     indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
-    basePng, normalPng, roughness: 0.4,
+    basePng, normalPng, maskPng, roughness: 0.4,
   })
   const bigPack = packHusk([quadPart(makePng(2048, 2048, [180, 90, 60, 255]), makePng(2048, 2048, [128, 128, 255, 255]))], manifest, { variant: 'desktop' })
   const smallPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255]))], manifest, { variant: 'phone' })
+  const cabinQuad = (basePng) => ({
+    name: 'cabin',
+    positions: Float32Array.from([-1, 0.3, -0.5, 1, 0.3, -0.5, 1, 0.9, 0.5, -1, 0.9, 0.5]),
+    normals: Float32Array.from([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    uvs: Float32Array.from([0, 0, 1, 0, 1, 1, 0, 1]),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3]),
+    basePng, normalPng: null, roughness: 0.6,
+  })
+  // Two PNG textures across two levels (outside.colour at L2, cabin.colour at L1) alongside the octahedral normal map (#976, which builds on the GPU, not via createImageBitmap).
+  const maskedPhonePack = packHusk([quadPart(makePng(16, 16, [180, 90, 60, 255]), makePng(16, 16, [128, 128, 255, 255])), cabinQuad(makePng(16, 16, [40, 40, 45, 255]))], manifest, { variant: 'phone' })
   const glassPanePart = {
     name: 'pane_windscreen',
     positions: Float32Array.from([-0.5, 0.8, -0.6, 0.5, 0.8, -0.6, 0.5, 1.3, 0.6, -0.5, 1.3, 0.6]),
@@ -379,7 +389,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   globalThis.createImageBitmap = async (_src, opts) => ({ width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} })
-  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack]])
+  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack], ['/p3.phone.bin', maskedPhonePack]])
   globalThis.fetch = async (url) => {
     const b = packs.get(String(url))
     return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) } : { ok: false, status: 404 }
@@ -604,7 +614,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       try {
         const d2 = makeFakeDevice()
         const hs2 = createHuskStreet(d2, ['rove'], { variant: 'phone' })
-        await hs2.loadModel('rove', '/p1.phone.bin')
+        await hs2.loadModel('rove', '/p3.phone.bin')
         for (let f = 0; f < 200 && hs2.stats().uploadQueueBytes > 0; f++) { hs2.prepare(input); await new Promise((r) => setTimeout(r, 0)) }
         await hs2.whenReady()
         const queue = hs2.stats().uploadQueueBytes, decodes = hs2.stats().decodes
