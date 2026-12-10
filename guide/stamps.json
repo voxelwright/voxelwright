@@ -45,7 +45,7 @@
   ".agents/skills/site-craft/SKILL.md": {"verified":"2a747d8235865ec64948fe0b4b777af9026e1c02","sources":{"site/static/site.js":"1a8c56535161120842de1ff87377acdc"}},
   ".agents/skills/sound-judge/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"engine/test/judged.mjs":"fb39eaf69657b120ad59fec94599cdf3"}},
   ".agents/skills/streaming-music/SKILL.md": {"verified":"1d15a6c139333d2b4377933a4c4b8fdc7d2c3e95","sources":{"engine/page/sound/radio-providers.ts":"ba68bbeab516e0b2aa0b97e0ff5e5f49"}},
-  ".agents/skills/surface-screenshots/SKILL.md": {"verified":"683e0eef66c3fe8a293d5e305dcd4cd0a204cab7","sources":{".agents/skills/surface-screenshots/scripts/capture-pack.mjs":"48b5bbbc3ebfeb698032c0cb421355fd"}},
+  ".agents/skills/surface-screenshots/SKILL.md": {"verified":"dd0995bbcde4c15f9075b3e0d7d27d4b6c386df4","sources":{".agents/skills/surface-screenshots/scripts/capture-pack.mjs":"49f1f0ab5bd92c25c8fceaa421786af1"}},
   ".agents/skills/technology-grounding/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"AGENTS.md":"370a8eb9c2a3773ac4ab07277fdce3d6"}},
   ".agents/skills/tsl-stylised-post/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"home/package.json":"d5fdb6e198dee4c3d04f8eca0f9da40c","home/src/plugins/postfx.ts":"c2d3d5e725ae0333786587b01675d2a5"}},
   ".agents/skills/ui-craft/SKILL.md": {"verified":"d275af1c4ec25f6efc898f9e37606571023eeed1","sources":{"AGENTS.md":"e0d62ce46cbc2a9e9e70879b22911108","engine/kit/tools/physical-specimens.mjs":"a8cb2999ab8163ed359f746c79986692"}},

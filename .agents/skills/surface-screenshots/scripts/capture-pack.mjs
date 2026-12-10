@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Capture all Voxelwright Game + Studio surfaces across desktop, mobile-portrait, and mobile-landscape,
-// build a filterable HTML gallery + SURFACE_INDEX.md, and optionally compress (WebP Q92) + zip under 50 MB.
+// Capture Voxelwright Game + Studio surfaces across desktop, mobile-portrait, and mobile-landscape,
+// build a filterable HTML gallery, and optionally compress (WebP Q92) + zip under 50 MB.
 import { spawn, execFileSync } from 'node:child_process'
 import { createServer as createNetServer } from 'node:net'
 import { createServer } from 'node:http'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { cpus, homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,7 @@ const REPO = resolve(here, '../../../..')
 const ENGINE = join(REPO, 'engine')
 
 const { values } = parseArgs({
+  allowNegative: true,
   options: {
     out: { type: 'string', default: '/tmp/vw-surface-pack' },
     only: { type: 'string', default: 'all' },
@@ -63,6 +64,25 @@ const PODIUM_DIR = resolve(values['podium-dist'])
 const PLAYER_DIR = resolve(values['player-dist'])
 const WB_DIR = resolve(values['wb-dir'])
 
+const hasSf = existsSync(join(DIST_SF, 'sf/index.html'))
+const hasPlayer = existsSync(join(PLAYER_DIR, 'landing/site/index.html'))
+const hasWb = existsSync(join(WB_DIR, 'suv.json'))
+const hasPodium = existsSync(join(PODIUM_DIR, 'index.html'))
+const needsFullViewport = SELECTED_VPS.some((v) => v !== 'mobile-landscape')
+
+if ((values.only === 'game' || values.only === 'all') && !hasSf) {
+  console.error(`Missing built SF bundle at ${join(DIST_SF, 'sf/index.html')}. Run: node engine/sf/build.mjs --fast --no-bundle --out ${DIST_SF}`)
+  process.exit(1)
+}
+if ((values.only === 'game' || values.only === 'all') && !hasPlayer && needsFullViewport) {
+  console.warn(`Optional surface omitted: Landing bundle not found at ${PLAYER_DIR} (run engine/player/build.mjs to include landing shots)`)
+}
+if (values.only === 'studio' || values.only === 'all') {
+  if (!hasSf && needsFullViewport) console.warn(`Optional Studio surface omitted: SF bundle not found at ${DIST_SF}`)
+  if (!hasWb) console.warn(`Optional Studio surface omitted: Workbench asset suv.json not found in ${WB_DIR}`)
+  if (!hasPodium) console.warn(`Optional Studio surface omitted: Podium bundle not found at ${PODIUM_DIR}`)
+}
+
 const { overlay } = await import(join(ENGINE, 'test/sf-overlay.mjs'))
 const { launchChrome, quiet, serve, shotBuffer } = await import(join(ENGINE, 'test/kit.mjs'))
 const { plain } = await import(join(ENGINE, 'player/serve.mjs'))
@@ -93,7 +113,7 @@ const SIZES = {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const saved = []
+const savedManifest = []
 const failed = []
 
 const freePort = () =>
@@ -117,20 +137,30 @@ async function openContext(browser, sizeKey) {
   return { ctx, page, spec }
 }
 
+function failShot(group, sizeKey, name, message) {
+  failed.push(`${group}/${sizeKey}/${name}: ${message}`)
+  console.log(`  FAIL ${group}/${sizeKey}/${name}: ${message}`)
+}
+
 async function saveShot(page, group, sizeKey, name, opts = {}) {
-  const dir = join(PNG_DIR, group, SIZES[sizeKey].dir)
+  const vpDir = SIZES[sizeKey].dir
+  const dir = join(PNG_DIR, group, vpDir)
   mkdirSync(dir, { recursive: true })
-  const file = join(dir, `${name}.png`)
+  const file = `${name}.png`
+  const fullPath = join(dir, file)
   try {
     const buf = opts.raw
       ? await page.screenshot()
       : await shotBuffer(page, { requireCanvas: opts.requireCanvas ?? true })
-    writeFileSync(file, buf)
-    saved.push(`${group}/${sizeKey}/${name}.png (${buf.length} bytes)`)
-    console.log(`  shot ${group}/${sizeKey}/${name}.png`)
+    writeFileSync(fullPath, buf)
+    const w = buf.readUInt32BE(16)
+    const h = buf.readUInt32BE(20)
+    savedManifest.push({ group, vp: vpDir, file, rel: `${group}/${vpDir}/${file}`, w, h, bytes: buf.length, fullPath })
+    console.log(`  shot ${group}/${sizeKey}/${file}`)
+    return true
   } catch (err) {
-    failed.push(`${group}/${sizeKey}/${name}: ${err.message}`)
-    console.log(`  FAIL ${group}/${sizeKey}/${name}: ${err.message}`)
+    failShot(group, sizeKey, name, err.message)
+    return false
   }
 }
 
@@ -144,17 +174,6 @@ async function domClick(page, selector) {
   }, selector)
   if (!ok) throw new Error(`Missing selector: ${selector}`)
   await sleep(250)
-}
-
-async function waitSfReady(page, url) {
-  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 })
-  await page.waitForFunction(
-    () => Boolean(globalThis.engine?.explore && globalThis.engine?.playHud && globalThis.engine?.phone && globalThis.engine?.world),
-    null,
-    { timeout: 90_000 },
-  )
-  await page.waitForFunction(() => document.querySelector('#loading') === null || document.querySelector('#loading')?.classList.contains('done'), null, { timeout: 60_000 }).catch(() => {})
-  await sleep(1000)
 }
 
 async function runGameFlow(browser, sfUrl, sizeKey) {
@@ -220,40 +239,48 @@ async function runGameFlow(browser, sfUrl, sizeKey) {
       // 08. Default firearm + Shooter HUD
       await saveShot(page, 'game', sizeKey, '08-shooter-hud')
 
-      // 09. True AWP 2.2x scope (requires pointerLock on desktop; Aim button tap on touch)
-      await page.evaluate(() => globalThis.engine.pickTool?.(4))
-      await page.waitForFunction(() => globalThis.engine.tool === 'AWP' && globalThis.engine.shooter?.telemetry?.hasScope, null, { timeout: 5000 }).catch(() => {})
-      await sleep(350)
-      if (touch) {
-        const pt = await page.evaluate(() => {
-          const r = document.querySelector('#realm .act .aim')?.getBoundingClientRect()
-          return r ? [r.left + r.width / 2, r.top + r.height / 2] : null
-        })
-        if (pt) await page.touchscreen.tap(pt[0], pt[1])
-      } else {
-        await page.mouse.click(640, 360)
-        await sleep(250)
-        await page.mouse.click(640, 360, { button: 'right' })
-      }
-      await page.waitForFunction(() => document.documentElement.classList.contains('scoped'), null, { timeout: 3000 }).catch(() => {})
-      await sleep(400)
-      await saveShot(page, 'game', sizeKey, '09-awp-scope')
-      if (touch) {
-        const pt = await page.evaluate(() => {
-          const r = document.querySelector('#realm .act .aim')?.getBoundingClientRect()
-          return r ? [r.left + r.width / 2, r.top + r.height / 2] : null
-        })
-        if (pt) {
+      // 09. True AWP 2.2x scope (do not save on timeout)
+      try {
+        await page.evaluate(() => globalThis.engine.pickTool?.(4))
+        await page.waitForFunction(() => globalThis.engine.tool === 'AWP' && globalThis.engine.shooter?.telemetry?.hasScope, null, { timeout: 5000 })
+        await sleep(350)
+        if (touch) {
+          const pt = await page.evaluate(() => {
+            const r = document.querySelector('#realm .act .aim')?.getBoundingClientRect()
+            return r ? [r.left + r.width / 2, r.top + r.height / 2] : null
+          })
+          if (!pt) throw new Error('missing #realm .act .aim button')
           await page.touchscreen.tap(pt[0], pt[1])
+        } else {
+          await page.mouse.click(640, 360)
+          await page.waitForFunction(() => Boolean(document.pointerLockElement), null, { timeout: 3000 })
           await sleep(150)
-          await page.touchscreen.tap(pt[0], pt[1])
+          await page.mouse.click(640, 360, { button: 'right' })
         }
-      } else {
-        await page.evaluate(() => document.exitPointerLock?.())
-        await page.keyboard.press('Escape').catch(() => {})
+        await page.waitForFunction(() => document.documentElement.classList.contains('scoped'), null, { timeout: 3000 })
+        await sleep(350)
+        await saveShot(page, 'game', sizeKey, '09-awp-scope')
+      } catch (err) {
+        failShot('game', sizeKey, '09-awp-scope', err.message)
+      } finally {
+        if (touch) {
+          const pt = await page.evaluate(() => {
+            const r = document.querySelector('#realm .act .aim')?.getBoundingClientRect()
+            return r ? [r.left + r.width / 2, r.top + r.height / 2] : null
+          })
+          for (let i = 0; i < 2 && pt; i++) {
+            const scoped = await page.evaluate(() => document.documentElement.classList.contains('scoped'))
+            if (!scoped) break
+            await page.touchscreen.tap(pt[0], pt[1])
+            await sleep(150)
+          }
+        } else {
+          await page.evaluate(() => document.exitPointerLock?.())
+          await page.keyboard.press('Escape').catch(() => {})
+        }
+        await page.evaluate(() => globalThis.engine.pickTool?.(0))
+        await sleep(250)
       }
-      await page.evaluate(() => globalThis.engine.pickTool?.(0))
-      await sleep(250)
 
       // 10. Police wanted HUD
       await page.evaluate(() => globalThis.engine.police?.setWanted?.(3))
@@ -315,15 +342,22 @@ async function runGameFlow(browser, sfUrl, sizeKey) {
       })
       await sleep(250)
 
-      // 24. Standalone Radio Picker
-      await page.evaluate(() => document.querySelector('[data-panel="radio-trigger"] button, [data-panel="radio-trigger"]')?.click?.())
-      await sleep(350)
-      await saveShot(page, 'game', sizeKey, '24-radio-picker')
-      await page.evaluate(() => {
-        document.querySelector('#radio-picker .rp-close, #radio-picker button[aria-label*="Close"]')?.click?.()
-        globalThis.engine.phone?.closePhone?.()
-      })
-      await sleep(250)
+      // 24. Standalone Radio Picker (click inner button, wait for open dialog)
+      try {
+        await domClick(page, '[data-panel="radio-trigger"] button')
+        await page.waitForSelector('#radio-picker[open]', { timeout: 5000 })
+        await sleep(350)
+        await saveShot(page, 'game', sizeKey, '24-radio-picker')
+      } catch (err) {
+        failShot('game', sizeKey, '24-radio-picker', err.message)
+      } finally {
+        await page.evaluate(() => {
+          document.querySelector('#radio-picker .rp-close, #radio-picker button[aria-label*="Close"]')?.click?.()
+          document.querySelector('#radio-picker')?.close?.()
+          globalThis.engine.phone?.closePhone?.()
+        })
+        await sleep(250)
+      }
 
       // 25. Report Bug dialog (F8)
       await page.keyboard.press('F8')
@@ -333,29 +367,42 @@ async function runGameFlow(browser, sfUrl, sizeKey) {
       await sleep(200)
 
       // 26. Connect AI dialog
-      await domClick(page, '#realm .fold')
-      await domClick(page, '#esc-tab-system')
-      await domClick(page, '#realm-sky button.ai')
-      await page.waitForSelector('#connect[open]', { timeout: 5000 }).catch(() => {})
-      await sleep(350)
-      await saveShot(page, 'game', sizeKey, '26-connect-ai')
-      await page.evaluate(() => document.querySelector('#connect')?.close?.())
-      await sleep(200)
+      try {
+        await domClick(page, '#realm .fold')
+        await domClick(page, '#esc-tab-system')
+        await domClick(page, '#realm-sky button.ai')
+        await page.waitForSelector('#connect[open]', { timeout: 5000 })
+        await sleep(350)
+        await saveShot(page, 'game', sizeKey, '26-connect-ai')
+      } catch (err) {
+        failShot('game', sizeKey, '26-connect-ai', err.message)
+      } finally {
+        await page.evaluate(() => {
+          document.querySelector('#connect')?.close?.()
+          document.querySelector('#realm .esc-close')?.click?.()
+        })
+        await sleep(200)
+      }
 
-      // 27. Pre-Race menu & 35. Live Racing HUD (wait past countdown!)
-      await page.keyboard.press('F6')
-      await page.waitForSelector('dialog.race-menu[open]', { timeout: 8000 }).catch(() => {})
-      await sleep(500)
-      await saveShot(page, 'game', sizeKey, '27-racing-menu')
-      await page.evaluate(() => document.querySelector('dialog.race-menu button[data-vx-kind="main"]')?.click())
-      await page.waitForFunction(() => document.documentElement.classList.contains('racing'), null, { timeout: 25_000 }).catch(() => {})
-      await sleep(4500)
-      await saveShot(page, 'game', sizeKey, '35-racing-live-hud')
-      await page.evaluate(() => {
-        globalThis.engine.race?.leave?.()
-        document.querySelector('dialog[open]')?.close?.()
-      })
-      await sleep(400)
+      // 27. Pre-Race menu & 35. Live Racing HUD (gate both on required state)
+      try {
+        await page.keyboard.press('F6')
+        await page.waitForSelector('dialog.race-menu[open]', { timeout: 8000 })
+        await sleep(450)
+        await saveShot(page, 'game', sizeKey, '27-racing-menu')
+        await domClick(page, 'dialog.race-menu button[data-vx-kind="main"]')
+        await page.waitForFunction(() => document.documentElement.classList.contains('racing'), null, { timeout: 25_000 })
+        await sleep(4500)
+        await saveShot(page, 'game', sizeKey, '35-racing-live-hud')
+      } catch (err) {
+        failShot('game', sizeKey, 'racing-hud', err.message)
+      } finally {
+        await page.evaluate(() => {
+          globalThis.engine.race?.leave?.()
+          document.querySelector('dialog[open]')?.close?.()
+        })
+        await sleep(400)
+      }
 
       // 28. Flying mode HUD
       if (touch) {
@@ -465,9 +512,11 @@ async function runGarageBay(browser, sfUrl, sizeKey) {
     await page.waitForFunction(() => {
       const c = document.querySelector('#garage-card')
       return c && !c.hidden && c.dataset.phase === 'paint'
-    }, null, { timeout: 25_000 }).catch(() => {})
+    }, null, { timeout: 25_000 })
     await sleep(500)
     await saveShot(page, 'game', sizeKey, '34-garage-bay-respray')
+  } catch (err) {
+    failShot('game', sizeKey, '34-garage-bay-respray', err.message)
   } finally {
     await ctx.close()
     await sleep(600)
@@ -678,7 +727,8 @@ async function runStudioFlow(browser, urls) {
       console.log(`\n=== Asset Workbench (${sizeKey}) ===`)
       const { ctx, page } = await openContext(browser, sizeKey)
       try {
-        await page.goto(`${urls.wbUrl}/city?stage=workbench&studio=1&asset=${encodeURIComponent('/workbench/asset/suv.json')}`, { waitUntil: 'domcontentloaded' })
+        const wbUrl = `${urls.wbUrl}/city?stage=workbench&studio=1&asset=${encodeURIComponent('/workbench/asset/suv.json')}#${urls.studioHash}`
+        await page.goto(wbUrl, { waitUntil: 'domcontentloaded' })
         await page.waitForFunction(() => Boolean(globalThis.engine?.workbench && globalThis.engine?.studio), null, { timeout: 60_000 })
         await sleep(2200)
         await saveShot(page, 'studio', sizeKey, '17-workbench-studio-podium')
@@ -702,15 +752,17 @@ async function runStudioFlow(browser, urls) {
         await sleep(1400)
         await saveShot(page, 'studio', sizeKey, '19-car-podium-hero')
         await page.evaluate(() => document.querySelector('#podium-gear')?.click())
-        await page.waitForSelector('#podium-panel:not([hidden])', { timeout: 10_000 }).catch(() => {})
+        await page.waitForSelector('#podium-panel:not([hidden])', { timeout: 10_000 })
         await sleep(450)
         await saveShot(page, 'studio', sizeKey, '20-car-podium-panel')
+      } catch (err) {
+        failShot('studio', sizeKey, '20-car-podium-panel', err.message)
       } finally {
         await ctx.close()
       }
     }
 
-    if (!landscape) {
+    if (!landscape && urls.audioUrl) {
       console.log(`\n=== Audio Studio AW-02 (${sizeKey}) ===`)
       const { ctx, page } = await openContext(browser, sizeKey)
       try {
@@ -724,7 +776,9 @@ async function runStudioFlow(browser, urls) {
       } finally {
         await ctx.close()
       }
+    }
 
+    if (!landscape && urls.factoryUrl) {
       console.log(`\n=== Car Factory (${sizeKey}) ===`)
       const { ctx: fCtx, page: fPage } = await openContext(browser, sizeKey)
       try {
@@ -742,29 +796,18 @@ async function runStudioFlow(browser, urls) {
   }
 }
 
-function pngDims(file) {
-  const b = readFileSync(file)
-  return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), bytes: b.length }
-}
-
-function buildGallery(rootDir, ext = 'png') {
-  const items = []
-  for (const group of ['game', 'studio']) {
-    for (const vp of ['desktop', 'mobile-portrait', 'mobile-landscape']) {
-      const dir = join(rootDir, group, vp)
-      if (!existsSync(dir)) continue
-      for (const f of readdirSync(dir).filter((x) => x.endsWith(`.${ext}`)).sort()) {
-        const full = join(dir, f)
-        const bytes = statSync(full).size
-        const pngFallback = join(PNG_DIR, group, vp, f.replace(/\.webp$/, '.png'))
-        const dims = existsSync(pngFallback) ? pngDims(pngFallback) : { w: 0, h: 0 }
-        const label = f.replace(/^\d+[a-z]?-/i, '').replace(/\.(png|webp)$/, '').replace(/-/g, ' ')
-        items.push({ group, vp, file: f, rel: `${group}/${vp}/${f}`, label, w: dims.w, h: dims.h, kb: Math.round(bytes / 1024) })
-      }
-    }
-  }
+function buildGallery(rootDir, manifestEntries, ext, partialCount) {
+  const items = manifestEntries.map((m) => {
+    const file = ext === 'webp' ? m.file.replace(/\.png$/, '.webp') : m.file
+    const rel = `${m.group}/${m.vp}/${file}`
+    const full = join(rootDir, rel)
+    const bytes = statSync(full).size
+    const label = m.file.replace(/^\d+[a-z]?-/i, '').replace(/\.png$/, '').replace(/-/g, ' ')
+    return { group: m.group, vp: m.vp, file, rel, label, w: m.w, h: m.h, kb: Math.round(bytes / 1024) }
+  })
+  const statusTag = partialCount > 0 ? ` — PARTIAL (${partialCount} failed)` : ''
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Voxelwright — Surface Pack (${items.length} captures)</title>
+<title>Voxelwright — Surface Pack (${items.length} captures${statusTag})</title>
 <style>:root{color-scheme:dark;--bg:#0c1017;--card:#151c27;--border:#263142;--text:#e7eef8;--muted:#8ea0b8}*{box-sizing:border-box}
 body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
 header{max-width:1520px;margin:0 auto 20px;display:flex;flex-wrap:wrap;gap:12px 24px;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:16px}
@@ -781,13 +824,18 @@ button.filter.active{background:#1d4ed8;border-color:#60a5fa;color:#fff}
 .sub{font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between}
 #lb{position:fixed;inset:0;background:rgba(4,7,12,.94);display:none;align-items:center;justify-content:center;flex-direction:column;padding:24px}
 #lb.open{display:flex}#lb img{max-width:96vw;max-height:86vh;object-fit:contain}#lb .cap{margin-top:10px;font-size:13px}</style></head>
-<body><header><div><h1>Voxelwright Surface Pack</h1><div style="color:var(--muted)">Desktop 1280&times;720 &middot; Mobile Portrait 390&times;844 @3x &middot; Mobile Landscape 844&times;390 @3x</div></div><div id="cnt">${items.length} captures (${ext.toUpperCase()})</div></header>
+<body><header><div><h1>Voxelwright Surface Pack${statusTag}</h1><div style="color:var(--muted)">Desktop 1280&times;720 &middot; Mobile Portrait 390&times;844 @3x &middot; Mobile Landscape 844&times;390 @3x</div></div><div id="cnt">${items.length} captures (${ext.toUpperCase()})</div></header>
 <div class="controls"><button class="filter active" data-g="all" data-v="all">All (${items.length})</button><button class="filter" data-g="game" data-v="all">Game (${items.filter((i) => i.group === 'game').length})</button><button class="filter" data-g="studio" data-v="all">Studio (${items.filter((i) => i.group === 'studio').length})</button><button class="filter" data-g="all" data-v="desktop">Desktop</button><button class="filter" data-g="all" data-v="mobile-portrait">Mobile Portrait</button><button class="filter" data-g="all" data-v="mobile-landscape">Mobile Landscape</button></div>
 <main class="grid">${items.map((i) => `<article class="card" data-g="${i.group}" data-vp="${i.vp}"><div class="thumb" data-src="${i.rel}" data-cap="${i.rel} (${i.w}x${i.h})"><img loading="lazy" src="${i.rel}" alt="${i.rel}"></div><div class="info"><div class="title">${i.label}</div><div class="sub"><span>${i.group} / ${i.vp}</span><span>${i.w}&times;${i.h} &middot; ${i.kb} KB</span></div></div></article>`).join('')}</main>
 <div id="lb"><img alt=""><div class="cap"></div></div>
 <script>const cs=[...document.querySelectorAll('.card')],bs=[...document.querySelectorAll('.filter')],cnt=document.getElementById('cnt');bs.forEach(b=>b.onclick=()=>{bs.forEach(x=>x.classList.remove('active'));b.classList.add('active');let n=0;cs.forEach(c=>{const ok=(b.dataset.g==='all'||c.dataset.g===b.dataset.g)&&(b.dataset.v==='all'||c.dataset.vp===b.dataset.v);c.hidden=!ok;if(ok)n++});cnt.textContent=n+' captures'});const lb=document.getElementById('lb');document.querySelectorAll('.thumb').forEach(t=>t.onclick=()=>{lb.querySelector('img').src=t.dataset.src;lb.querySelector('.cap').textContent=t.dataset.cap;lb.classList.add('open')});lb.onclick=()=>lb.classList.remove('open');addEventListener('keydown',e=>{if(e.key==='Escape')lb.classList.remove('open')});</script></body></html>`
   writeFileSync(join(rootDir, 'index.html'), html)
 }
+
+// Start each run with fresh staging directories so prior captures never leak into the new pack.
+rmSync(PNG_DIR, { recursive: true, force: true })
+rmSync(WEBP_DIR, { recursive: true, force: true })
+mkdirSync(PNG_DIR, { recursive: true })
 
 const workDir = mkdtempSync(join(tmpdir(), 'vw-pack-work-'))
 const cleanup = []
@@ -796,52 +844,86 @@ let browser = null
 
 try {
   browser = await launchChrome()
-  if ((values.only === 'all' || values.only === 'game') && existsSync(join(DIST_SF, 'sf/index.html'))) {
+  if (values.only === 'all' || values.only === 'game') {
     const sfSite = await overlay(DIST_SF, ENGINE)
     cleanup.push(() => sfSite.stop())
     for (const vp of SELECTED_VPS) await runGameFlow(browser, sfSite.url, vp)
     for (const vp of SELECTED_VPS.filter((v) => v !== 'mobile-landscape')) await runGarageBay(browser, sfSite.url, vp)
   }
-  if ((values.only === 'all' || values.only === 'game') && existsSync(join(PLAYER_DIR, 'landing/site/index.html'))) {
-    const playerSite = await plain(PLAYER_DIR, '127.0.0.1', 0)
-    cleanup.push(() => playerSite.stop())
-    for (const vp of SELECTED_VPS.filter((v) => v !== 'mobile-landscape')) await runLanding(browser, playerSite.url, vp)
+  if ((values.only === 'all' || values.only === 'game') && hasPlayer) {
+    const landingVps = SELECTED_VPS.filter((v) => v !== 'mobile-landscape')
+    if (landingVps.length) {
+      const playerSite = await plain(PLAYER_DIR, '127.0.0.1', 0)
+      cleanup.push(() => playerSite.stop())
+      for (const vp of landingVps) await runLanding(browser, playerSite.url, vp)
+    }
   }
   if (values.only === 'all' || values.only === 'studio') {
     const mockT3 = createSyntheticT3Server()
     await new Promise((r) => mockT3.listen(0, '127.0.0.1', r))
+    cleanup.push(() => mockT3.close())
+
     const bridge = await createStudioBridge({ port: 0, studioDir: join(workDir, 'studio-state'), capturesDir: join(workDir, 'captures'), writeRuntimeState: false, autoConnectT3: false })
-    await fetch(`${bridge.url}/studio/api/t3/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Studio-Secret': bridge.secret }, body: JSON.stringify({ pairingUrl: `http://127.0.0.1:${mockT3.address().port}/pair#token=studio_shot` }) })
-    const sfStudioUrl = existsSync(join(DIST_SF, 'sf/index.html'))
-      ? (await (async () => { const s = await overlay(DIST_SF, ENGINE, { extraHandler: studioModuleHandler(ENGINE), injectStudio: { prefix: STUDIO_MODULE_PREFIX, hash: `studio=${encodeURIComponent(bridge.url)}&secret=${encodeURIComponent(bridge.secret)}` } }); cleanup.push(() => s.stop()); return s.url })())
-      : null
+    cleanup.push(() => bridge.close())
+
+    const pairRes = await fetch(`${bridge.url}/studio/api/t3/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Studio-Secret': bridge.secret },
+      body: JSON.stringify({ pairingUrl: `http://127.0.0.1:${mockT3.address().port}/pair#token=studio_shot` }),
+    })
+    if (!pairRes.ok) throw new Error(`Synthetic T3 Studio pairing failed: HTTP ${pairRes.status}`)
+
+    const studioHash = `studio=${encodeURIComponent(bridge.url)}&secret=${encodeURIComponent(bridge.secret)}`
+    let sfStudioUrl = null
+    if (needsFullViewport && hasSf) {
+      const s = await overlay(DIST_SF, ENGINE, { extraHandler: studioModuleHandler(ENGINE), injectStudio: { prefix: STUDIO_MODULE_PREFIX, hash: studioHash } })
+      cleanup.push(() => s.stop())
+      sfStudioUrl = s.url
+    }
+
     let wbUrl = null
-    if (existsSync(join(WB_DIR, 'suv.json'))) {
+    if (hasWb) {
       const wbAssetDir = join(workDir, 'wb-assets')
       cpSync(WB_DIR, wbAssetDir, { recursive: true })
-      const devSrv = await serve('/dev/null', ['--studio', '--studio-port', '0', '--workbench-dir', wbAssetDir])
+      // Use --workbench (never --studio) so no child bridge overwrites or removes bridge-runtime.json.
+      const devSrv = await serve('/dev/null', ['--workbench', '--workbench-dir', wbAssetDir])
       cleanup.push(() => devSrv.stop())
       wbUrl = devSrv.url
     }
+
     let podiumUrl = null
-    if (existsSync(join(PODIUM_DIR, 'index.html'))) {
+    if (hasPodium) {
       const podSrv = await plain(PODIUM_DIR, '127.0.0.1', 0)
       cleanup.push(() => podSrv.stop())
       podiumUrl = podSrv.url
     }
-    const audioSrv = await createAudioWorkbenchServer({ port: 0, mode: 'local', writeRuntimeState: false })
-    const fPort = await freePort()
-    const fData = join(workDir, 'factory-data')
-    mkdirSync(fData, { recursive: true })
-    const fProc = spawn(process.execPath, [join(ENGINE, 'factory/server.mjs'), '--port', String(fPort), '--offline', '--data', fData], { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] })
-    const factoryUrl = await new Promise((ok, bad) => {
-      let buf = ''
-      const t = setTimeout(() => bad(new Error(`factory boot timeout: ${buf}`)), 15_000)
-      fProc.stdout.on('data', (d) => { buf += d.toString('utf8'); const m = /Car Factory at (http:\/\/[^\s]+)/.exec(buf); if (m) { clearTimeout(t); ok(m[1].replace(/\/$/, '')) } })
-      fProc.stderr.on('data', (d) => { buf += d.toString('utf8') })
-    })
-    cleanup.push(() => { try { fProc.kill('SIGTERM') } catch {} }, () => audioSrv.close(), () => bridge.close(), () => mockT3.close())
-    await runStudioFlow(browser, { sfStudioUrl, wbUrl, podiumUrl, audioUrl: audioSrv.url, factoryUrl })
+
+    let audioUrl = null
+    let factoryUrl = null
+    if (needsFullViewport) {
+      const audioSrv = await createAudioWorkbenchServer({ port: 0, mode: 'local', writeRuntimeState: false })
+      cleanup.push(() => audioSrv.close())
+      audioUrl = audioSrv.url
+
+      const fPort = await freePort()
+      const fData = join(workDir, 'factory-data')
+      mkdirSync(fData, { recursive: true })
+      const fProc = spawn(process.execPath, [join(ENGINE, 'factory/server.mjs'), '--port', String(fPort), '--offline', '--data', fData], { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] })
+      cleanup.push(() => new Promise((done) => {
+        if (fProc.exitCode !== null || fProc.signalCode !== null) return done()
+        const timer = setTimeout(() => { try { fProc.kill('SIGKILL') } catch {}; done() }, 3000)
+        fProc.once('exit', () => { clearTimeout(timer); done() })
+        try { fProc.kill('SIGTERM') } catch { clearTimeout(timer); done() }
+      }))
+      factoryUrl = await new Promise((ok, bad) => {
+        let buf = ''
+        const t = setTimeout(() => bad(new Error(`factory boot timeout: ${buf}`)), 15_000)
+        fProc.stdout.on('data', (d) => { buf += d.toString('utf8'); const m = /Car Factory at (http:\/\/[^\s]+)/.exec(buf); if (m) { clearTimeout(t); ok(m[1].replace(/\/$/, '')) } })
+        fProc.stderr.on('data', (d) => { buf += d.toString('utf8') })
+      })
+    }
+
+    await runStudioFlow(browser, { sfStudioUrl, wbUrl, podiumUrl, audioUrl, factoryUrl, studioHash })
   }
 } finally {
   if (browser) await browser.close().catch(() => {})
@@ -850,44 +932,45 @@ try {
   rmSync(workDir, { recursive: true, force: true })
 }
 
-buildGallery(PNG_DIR, 'png')
-console.log(`\nSaved ${saved.length} PNGs (${failed.length} failed) under ${PNG_DIR}`)
+if (savedManifest.length) buildGallery(PNG_DIR, savedManifest, 'png', failed.length)
+const statusLabel = failed.length ? `PARTIAL (${failed.length} failed)` : 'COMPLETE (0 failed)'
+console.log(`\nStatus: ${statusLabel} — saved ${savedManifest.length} PNGs under ${PNG_DIR}`)
 for (const f of failed) console.log('  FAIL:', f)
 
-if (values.compress && saved.length) {
-  console.log('\n=== Compressing PNGs to WebP Q92 ===')
+if (values.compress && savedManifest.length) {
+  console.log('\n=== Compressing current-run PNGs to WebP Q92 ===')
+  mkdirSync(WEBP_DIR, { recursive: true })
+  const manifestJson = JSON.stringify(savedManifest.map((m) => ({ src: m.fullPath, rel: m.rel.replace(/\.png$/, '.webp') })))
   execFileSync('python3', ['-c', `
-import os, subprocess
+import json, subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-src, dst = Path(${JSON.stringify(PNG_DIR)}), Path(${JSON.stringify(WEBP_DIR)})
+dst = Path(${JSON.stringify(WEBP_DIR)})
 jobs = []
-for r, _, fs in os.walk(src):
-  for f in sorted(fs):
-    if f.endswith('.png'):
-      sf = Path(r) / f
-      df = dst / sf.relative_to(src).with_suffix('.webp')
-      df.parent.mkdir(parents=True, exist_ok=True)
-      jobs.append((sf, df))
+for row in json.loads(${JSON.stringify(manifestJson)}):
+  df = dst / row['rel']
+  df.parent.mkdir(parents=True, exist_ok=True)
+  jobs.append((row['src'], str(df)))
 with ThreadPoolExecutor(max_workers=min(8, ${Math.max(1, cpus().length)})) as ex:
-  list(ex.map(lambda j: subprocess.run(['magick', str(j[0]), '-strip', '-quality', '92', '-define', 'webp:method=6', '-define', 'webp:use-sharp-yuv=1', str(j[1])], check=True), jobs))
+  list(ex.map(lambda j: subprocess.run(['magick', j[0], '-strip', '-quality', '92', '-define', 'webp:method=6', '-define', 'webp:use-sharp-yuv=1', j[1]], check=True), jobs))
 print('WebP count:', len(jobs))
 `], { stdio: 'inherit' })
-  buildGallery(WEBP_DIR, 'webp')
+  buildGallery(WEBP_DIR, savedManifest, 'webp', failed.length)
   if (values.zip) {
-    const zipPath = join(OUT_BASE, 'voxelwright-ui-surfaces-compressed.zip')
+    const zipName = failed.length ? 'voxelwright-ui-surfaces-partial-compressed.zip' : 'voxelwright-ui-surfaces-compressed.zip'
+    const zipPath = join(OUT_BASE, zipName)
+    const zipFiles = JSON.stringify(['index.html', ...savedManifest.map((m) => m.rel.replace(/\.png$/, '.webp'))])
     execFileSync('python3', ['-c', `
-import os, zipfile
+import json, zipfile
 from pathlib import Path
 src, out = Path(${JSON.stringify(WEBP_DIR)}), Path(${JSON.stringify(zipPath)})
 with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-  for r, ds, fs in os.walk(src):
-    ds.sort()
-    for f in sorted(fs):
-      p = Path(r) / f
-      z.write(p, f"voxelwright-ui-surfaces/{p.relative_to(src).as_posix()}")
+  for rel in sorted(json.loads(${JSON.stringify(zipFiles)})):
+    z.write(src / rel, f"voxelwright-ui-surfaces/{rel}")
 print('ZIP:', out, out.stat().st_size, 'bytes')
 `], { stdio: 'inherit' })
     execFileSync('unzip', ['-tq', zipPath], { stdio: 'inherit' })
   }
 }
+
+if (failed.length > 0) process.exitCode = 1
