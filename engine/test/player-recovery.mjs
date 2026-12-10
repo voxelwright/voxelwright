@@ -1,5 +1,6 @@
 // Targeted landing and prompt regressions for the solo recovery path (#1089).
 import { deepEqual, equal, ok } from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../page/player-health.ts'
@@ -313,6 +314,42 @@ test('damage is ignored during living recovery, and ordinary movement stays harm
   equal(body.health, after)
   body.step(0.36)
   equal(body.damage({ kind: 'collision', speed: 140 }, at), true)
+})
+
+test('car-ride collisions are buffered and capped so normal crashes never instant-kill (#1280)', () => {
+  const deaths = []
+  const body = new PlayerHealth((d) => deaths.push(d), () => false)
+  const at = { x: 0, z: 0 }
+  // Ordinary driving bump (~36 mph / 160 cells/s) does zero occupant HP damage.
+  equal(body.damage({ kind: 'collision', speed: 160, inVehicle: true }, at), false)
+  equal(body.health, PLAYER_MAX_HEALTH)
+  // Hard 60 mph crash (268 cells/s — previously 100 HP instant death) deals mild damped damage.
+  equal(body.damage({ kind: 'collision', speed: 268, inVehicle: true }, at), true)
+  ok(body.health >= 85 && body.health < PLAYER_MAX_HEALTH, `60 mph car crash left ${body.health} HP`)
+  equal(deaths.length, 0)
+  // Multi-contact vehicle crash cooldown (0.85 s) blocks secondary tumble contacts at 0.5 s.
+  body.step(0.5)
+  equal(body.damage({ kind: 'collision', speed: 500, inVehicle: true }, at), false)
+  // Even a 120+ mph extreme wall hit after cooldown is capped at <= 28 HP (never a one-hit kill from full HP).
+  body.restore()
+  equal(body.damage({ kind: 'collision', speed: 550, inVehicle: true }, at), true)
+  equal(body.health, PLAYER_MAX_HEALTH - 28)
+  equal(deaths.length, 0)
+  // On-foot high-speed collision (inVehicle omitted/false) still kills at 260+ cells/s (~58 mph).
+  body.restore()
+  equal(body.damage({ kind: 'collision', speed: 265, inVehicle: false }, at), true)
+  equal(body.health, 0)
+  equal(deaths.length, 1)
+})
+
+// A callback that drops the flag still type-checks, so read the wiring itself.
+test('every collision producer says whether the player was seated, and tier2 passes it on (#1280)', () => {
+  const source = (file) => readFileSync(new URL(`../page/${file}`, import.meta.url), 'utf8')
+  const calls = [...source('street.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
+  deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'false'])
+  const wired = [...source('main/tier2.ts').matchAll(/on(?:Player)?Collision: (.*)$/gm)].map((m) => m[1])
+  equal(wired.length, 2)
+  for (const line of wired) ok(line.includes("{ kind: 'collision', speed, inVehicle }"), line)
 })
 
 for (const [outcome, x, z, message, loading] of [
