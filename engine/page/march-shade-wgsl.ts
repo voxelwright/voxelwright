@@ -750,47 +750,66 @@ struct StyleCWaterSurface {
 
 // One sharp-crested directional wave of the Style C Bay spectrum (#1159). q is a CPU f64-wrapped anchor phase
 // lattice (p * f + wrap(anchor * f)) and ab an integer direction on it, so fract(ab . fract(q)) is exactly
-// continuous across 64-cell anchor rebases; k is the same wave vector in world xz (cycles per cell).
+// continuous across 64-cell anchor rebases; k is the same wave vector in world xz (cycles per cell). warp (in
+// cycles) bends the crests and env breaks them into short groups, so the sum never shows a lattice.
 // The wave is footprint-filtered against the anisotropic pixel footprint (side x depth) before any threshold, so
 // far and grazing water fades to its mean instead of aliasing. Returns (slope gradient xz, zero-mean crest, filter).
-fn styleCWave(q: vec2f, ab: vec2f, k: vec2f, slope: f32, sharp: f32, fwd: vec2f, pxSide: f32, pxDepth: f32) -> vec4f {
+fn styleCWave(q: vec2f, ab: vec2f, k: vec2f, slope: f32, sharp: f32, warp: f32, env: f32, fwd: vec2f, pxSide: f32, pxDepth: f32) -> vec4f {
   let kLen = length(k);
   let kd = k / kLen;
   let foot = length(vec2f(pxSide * dot(kd, vec2f(-fwd.y, fwd.x)), pxDepth * dot(kd, fwd)));
-  let filt = 1.0 - smoothstep(0.18, 0.55, foot * kLen);
-  let th = 6.2831853 * fract(ab.x * fract(q.x) + ab.y * fract(q.y));
+  let filt = 1.0 - smoothstep(0.10, 0.34, foot * kLen);
+  // Crest and glint terms use the larger (depth) footprint: a crest kept only across the view reads as radial streaks.
+  let filtC = 1.0 - smoothstep(0.10, 0.34, pxDepth * kLen);
+  let th = 6.2831853 * (fract(ab.x * fract(q.x) + ab.y * fract(q.y)) + warp);
   let w = exp(sharp * (sin(th) - 1.0));
   let mean = exp(-sharp) * (1.0 + sharp * sharp * 0.25 + sharp * sharp * sharp * sharp * 0.015625);
-  let grad = kd * (slope * cos(th) * w * filt);
-  return vec4f(grad, (w - mean) * filt, filt);
+  let grad = kd * (slope * cos(th) * w * filt * env);
+  return vec4f(grad, (w - mean) * filtC * env, filt);
 }
 
 fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
-  // Style C (#1159): directional multi-wave sine-sum spectrum (8 cross-propagating sharp-crested components) replacing
-  // the 4:1 noise ribbons: short broken crests, separated glints, and zero subpixel noise on far or grazing water.
+  // Style C (#1159): directional multi-wave sine-sum spectrum (9 cross-propagating sharp-crested components, no axis-
+  // aligned or 45-degree directions) replacing the 4:1 noise ribbons: short broken crests and separated glints near,
+  // calm paling water far, and zero subpixel noise on far or grazing water.
   let toP = p - g.eye;
   let fwd = normalize(toP.xz + vec2f(0.0001, 0.0));
   let pxSide = max(dist, 1.0) * g.pixel;
-  let grazing = clamp(abs(toP.y) / max(dist, 1.0), 0.025, 1.0);
+  let grazing = clamp(abs(toP.y) / max(dist, 1.0), 0.04, 1.0);
   let pxDepth = pxSide / grazing;
-  let w1 = styleCWave(p.xz * 0.023 + shadeExtra.patDeep3.xy, vec2f(2.0, 1.0), vec2f(0.046, 0.023), 0.11, 1.4, fwd, pxSide, pxDepth);
-  let w2 = styleCWave(p.xz * 0.047 + shadeExtra.patDeep0.zw, vec2f(1.0, -1.0), vec2f(0.047, -0.047), 0.10, 1.7, fwd, pxSide, pxDepth);
-  let w3 = styleCWave(p.xz * 0.034 + shadeExtra.patDeep0.xy, vec2f(1.0, 2.0), vec2f(0.034, 0.068), 0.09, 1.7, fwd, pxSide, pxDepth);
-  let w4 = styleCWave(p.xz * 0.11 + shadeExtra.patWater0.xy, vec2f(1.0, 0.0), vec2f(0.11, 0.0), 0.085, 2.2, fwd, pxSide, pxDepth);
-  let w5 = styleCWave(p.xz * 0.13 + shadeExtra.patDeep2.xy, vec2f(0.0, 1.0), vec2f(0.0, 0.13), 0.075, 2.2, fwd, pxSide, pxDepth);
-  let w6 = styleCWave(p.zx * 0.11 + shadeExtra.patDeep1.zw, vec2f(1.0, -1.0), vec2f(-0.11, 0.11), 0.07, 2.4, fwd, pxSide, pxDepth);
-  let w7 = styleCWave(p.xz * 0.19 + shadeExtra.patDeep2.zw, vec2f(2.0, -1.0), vec2f(0.38, -0.19), 0.06, 2.6, fwd, pxSide, pxDepth);
-  let w8 = styleCWave(p.zx * 0.41 + shadeExtra.patWater1.zw, vec2f(1.0, 0.0), vec2f(0.0, 0.41), 0.05, 2.6, fwd, pxSide, pxDepth);
+  let pxIso = max(pxSide, pxDepth);
+  // Low-frequency phase warp and wave-group envelopes on the same anchor-wrapped lattices, themselves filtered.
+  let warpF = 1.0 - smoothstep(0.10, 0.34, pxIso * 0.023);
+  let warpA = (noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) - 0.5) * warpF;
+  let warpB = (noise2(p.xz * 0.045 + shadeExtra.patDeep3.zw) - 0.5) * (1.0 - smoothstep(0.10, 0.34, pxIso * 0.045));
+  let envF = 1.0 - smoothstep(0.10, 0.34, pxIso * 0.065);
+  let envA = mix(0.5, noise2(p.xz * 0.065 + shadeExtra.patPaneS.xz), envF);
+  let envB = mix(0.5, noise2(p.xz * 0.05 + shadeExtra.patGlint.xy), 1.0 - smoothstep(0.10, 0.34, pxIso * 0.05));
+  let eA = smoothstep(0.18, 0.78, envA) * 1.5 + 0.2;
+  let eB = smoothstep(0.18, 0.78, envB) * 1.5 + 0.2;
+  let w1 = styleCWave(p.xz * 0.023 + shadeExtra.patDeep3.xy, vec2f(2.0, 1.0), vec2f(0.046, 0.023), 0.10, 1.2, warpB * 0.8, 1.0, fwd, pxSide, pxDepth);
+  let w2 = styleCWave(p.xz * 0.023 + shadeExtra.patDeep3.xy, vec2f(1.0, -3.0), vec2f(0.023, -0.069), 0.08, 1.3, -warpB * 1.1, 1.0, fwd, pxSide, pxDepth);
+  let w3 = styleCWave(p.xz * 0.034 + shadeExtra.patDeep0.xy, vec2f(1.0, 2.0), vec2f(0.034, 0.068), 0.08, 1.4, warpA * 1.3, eB, fwd, pxSide, pxDepth);
+  let w4 = styleCWave(p.xz * 0.047 + shadeExtra.patDeep0.zw, vec2f(2.0, -1.0), vec2f(0.094, -0.047), 0.075, 1.6, warpA * -1.4 + warpB * 0.6, eA, fwd, pxSide, pxDepth);
+  let w5 = styleCWave(p.xz * 0.045 + shadeExtra.patDeep3.zw, vec2f(-1.0, 2.0), vec2f(-0.045, 0.09), 0.07, 1.6, warpA * 1.7, eA, fwd, pxSide, pxDepth);
+  let w6 = styleCWave(p.xz * 0.11 + shadeExtra.patWater0.xy, vec2f(3.0, -1.0), vec2f(0.33, -0.11), 0.055, 1.8, warpB * 1.9 + warpA, eB, fwd, pxSide, pxDepth);
+  let w7 = styleCWave(p.zx * 0.11 + shadeExtra.patDeep1.zw, vec2f(1.0, -2.0), vec2f(-0.22, 0.11), 0.06, 1.8, warpA * -2.1, eA, fwd, pxSide, pxDepth);
+  let w8 = styleCWave(p.xz * 0.13 + shadeExtra.patDeep2.xy, vec2f(1.0, -2.0), vec2f(0.13, -0.26), 0.05, 2.0, warpB * -2.3, eB, fwd, pxSide, pxDepth);
+  let w9 = styleCWave(p.zx * 0.41 + shadeExtra.patWater1.zw, vec2f(2.0, 1.0), vec2f(0.41, 0.82), 0.035, 2.2, warpA * 2.6 - warpB, eA * eB * 0.6, fwd, pxSide, pxDepth);
   // Explicit distance contrast falloff: crests calm smoothly toward the far Bay and the bridge spans (C-02/DR-03).
   let farCalm = 1.0 - 0.72 * smoothstep(900.0, 7000.0, dist);
-  let grad = (w1.xy + w2.xy + w3.xy + w4.xy + w5.xy + w6.xy + w7.xy + w8.xy) * farCalm;
-  let crestRaw = w1.z * 0.9 + w2.z * 0.9 + w3.z * 0.8 + w4.z * 0.7 + w5.z * 0.6 + w6.z * 0.55 + w7.z * 0.45 + w8.z * 0.4;
+  let grad = (w1.xy + w2.xy + w3.xy + w4.xy + w5.xy + w6.xy + w7.xy + w8.xy + w9.xy) * farCalm;
+  // Broad wind patches (~170 m and ~43 m) keep mid-Bay water textured once the short crests have filtered out.
+  let windA = noise2(p.xz * 0.006 + shadeExtra.patDeep4.xy) - 0.5;
+  let windB = (noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy + vec2f(3.7, 8.1)) - 0.5) * (1.0 - smoothstep(0.10, 0.34, pxDepth * 0.023));
+  let wind = (windA * 1.1 * (1.0 - smoothstep(0.10, 0.34, pxDepth * 0.006)) + windB * 0.6) * (1.0 - 0.6 * smoothstep(3000.0, 20000.0, dist));
+  let crestRaw = wind + w1.z * 0.8 + w2.z * 0.7 + w3.z * 0.65 + w4.z * 0.6 + w5.z * 0.55 + w6.z * 0.45 + w7.z * 0.45 + w8.z * 0.35 + w9.z * 0.25;
   // Separated crisp glints where short crossing crests meet (filtered crests, so far water never thresholds noise).
-  let glintS = max(w7.z, 0.0) * max(w8.z, 0.0) + 0.6 * max(w4.z, 0.0) * max(w6.z, 0.0) + 0.4 * max(w5.z, 0.0) * max(w2.z, 0.0);
+  let glintS = max(w8.z, 0.0) * max(w9.z, 0.0) + 0.7 * max(w6.z, 0.0) * max(w7.z, 0.0) + 0.4 * max(w4.z, 0.0) * max(w5.z, 0.0);
   var out: StyleCWaterSurface;
   out.normal = normalize(baseN + vec3f(-grad.x, 0.0, -grad.y));
-  out.crest = clamp(crestRaw * 0.85 * farCalm, -1.0, 1.0);
-  out.spark = smoothstep(0.16, 0.48, glintS);
+  out.crest = clamp(crestRaw * 0.6 * farCalm, -1.0, 1.0);
+  out.spark = smoothstep(0.16, 0.55, glintS);
   return out;
 }
 `

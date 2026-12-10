@@ -2266,6 +2266,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var visT = hit.t;
   var demodAlbedo = vec3f(1.0);
   var reactive = 0.0;
+  // Style C (#1159): share of the pixel's far Bay water that pales toward the horizon after aerial perspective.
+  var waterPaleW = 0.0;
   var useReflVel = false;
   var reflVirtT = -1.0;
   var lights = shadows;
@@ -2493,6 +2495,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
           let waveMod = select(1.0, 0.71 + 0.58 * smoothstep(-0.28, 0.28, waterCrest), isWater && waterDay > 0.001);
           add = mix(own, seen * waveMod, mirror);
+          if (isWater && waterDay > 0.001) {
+            // Style C (#1159): reflections of piers, wharves and bridge footings read darker and stronger, weighted by how
+            // much darker the reflection is than the open sky in the same direction (continuous: no reflT >= 0 edge).
+            let lumW = vec3f(0.2126, 0.7152, 0.0722);
+            let openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
+            let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
+            let nearRefl = 1.0 - smoothstep(2400.0, 9000.0, hit.t);
+            add = mix(add, seen * waveMod, occluded * 0.5 * nearRefl * waterDay);
+            // Gentle horizon paling (applied after aerial perspective below): far water loses saturation (C-02/DR-03).
+            waterPaleW = max(waterPaleW, smoothstep(2000.0, 24000.0, hit.t) * waterDay * dot(keep, vec3f(0.3333)));
+          }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
           let rF0 = mix(vec3f(0.04), lp.albedo, lp.metallic);
@@ -2606,6 +2619,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         col = mix(hazed, phys, apBlend);
       } else {
         col = hazed;
+      }
+      if (waterPaleW > 0.0) {
+        let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
+        col = mix(col, mix(vec3f(paleL), col, 0.5) * 1.05, waterPaleW * 0.7);
       }
     }
   }
