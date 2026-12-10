@@ -124,6 +124,12 @@ fn marked_place(x: i32, z: i32) -> bool {
 /// Reach in 10 cm cells around a surveyed kerb polyline within which its exact signed distance overrides the
 /// 50 cm road/pavement raster (1.8 m, wide enough to straighten every 0.5-1.0 m raster step without crossing a lane).
 const KERB_REACH: f32 = 18.0;
+/// The palette grey of every measured asphalt (1 white to 15 black): the city's median of the aerial's road brightness
+/// (#1114: 70% of measured road samples). The aerial's per-50 cm brightness, stepped to greys 8 to 12 as it was before,
+/// laid blotches across every lane from shadows, cars and patching (a grey apart is 40% of the light the road sends
+/// back), 8.8% of lane samples off their street's grey (sf/check-streets.mjs). The road's wear is the shading's
+/// (page/asphalt-look.ts, #1082), in continuous values, not a cell's colour byte.
+const MEASURED_ASPHALT: u8 = 9;
 /// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
 const KERB_BLEED_REACH: f32 = 65.0;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
@@ -6951,7 +6957,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     }
     let graphed = class & 7 == ROAD && marks.iter().any(|c| x >= c[0] && z >= c[1] && x < c[2] && z < c[3]);
     if graphed { class &= !96; }
-    let road_grey = |t: u8| 8 + ((t.clamp(4, 11) - 4) * 4 + 3) / 7;
+    let road_grey = |_: u8| MEASURED_ASPHALT; // as `column_for_min_y`'s (#1114)
     let asphalt = if class & 159 == 128 && (1..=15).contains(&tint) {
         Some(road_grey(tint))
     } else if class & 31 == CANOPY && measured_foliage(tint) && !p.under_leaf_road.is_empty() {
@@ -7486,11 +7492,10 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     // Where the graph's marks are drawn, the bake's paint and rails are not (`Marks`).
     let graphed = class & 7 == ROAD && marked_place(x, z);
     if graphed { class &= !96; }
-    // A measured asphalt's byte is the aerial's daylight brightness of the road as a step of the palette's greys
-    // (bay/surface_detail.py: 4 the palest to 11 the darkest). The aerial is stretched bright: read as the road's own
-    // colour it made every street as pale as its pavement (#450). As colour, the same range runs from the grey of worn
-    // asphalt (8) to fresh (12), so the street photographs' road against pavement holds (sf/street_checks.py).
-    let road_grey = |t: u8| 8 + ((t.clamp(4, 11) - 4) * 4 + 3) / 7;
+    // A measured asphalt (bay/surface_detail.py's byte: the aerial saw road here) is the city's one asphalt grey, darker
+    // than its pavement as the street photographs' road is (#450, sf/street_checks.py); read as the road's own colour
+    // the stretched-bright aerial made every street as pale as its pavement. One grey, not the aerial's step (#1114).
+    let road_grey = |_: u8| MEASURED_ASPHALT;
     let asphalt = if class & 159 == 128 && (1..=15).contains(&tint) {
         Some(road_grey(tint))
     } else if class & 31 == CANOPY && measured_foliage(tint) && !p.under_leaf_road.is_empty() {
@@ -10324,9 +10329,10 @@ mod tests {
 
     #[test]
     fn measured_asphalt_reads_darker_than_pavement() {
-        // The aerial's brightest road (4) and its darkest (11), as the column and the sector draw them (#450): palette
-        // greys 8 and 12, darkest for the darkest. Grey 8 is 0.86 - 7/14 * 0.8 = 0.46 of white, darker than the 0.66
-        // of a pavement's concrete (#a9a69f, march.ts); read as its own colour the aerial made streets as pale as that.
+        // The aerial's brightest road (4) and its darkest (11), as the column and the sector draw them (#450, #1114):
+        // both the city's one asphalt grey, 9, which is 0.86 - 8/14 * 0.8 = 0.40 of white, darker than the 0.66 of a
+        // pavement's concrete (#a9a69f, march.ts); read as its own colour the aerial made streets as pale as that, and
+        // stepped from 8 to 12 by the aerial it laid blotches across the lanes.
         let mut bytes = pack();
         let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
         let tints = classes + 128 * 128;
@@ -10346,7 +10352,7 @@ mod tests {
             make(&mut s);
             (top(x, z), s.cells[at(x.rem_euclid(64) as usize, g.rem_euclid(64) as usize, z.rem_euclid(64) as usize)])
         };
-        for (x, grey) in [(100, 8), (500, 12)] {
+        for (x, grey) in [(100, MEASURED_ASPHALT), (500, MEASURED_ASPHALT)] {
             let (column, sector) = drawn(x, 50);
             assert_eq!((material(column), (column >> 8) as u8), (ASPHALT, grey), "the column's road at x {x}");
             assert_eq!((material(sector), (sector >> 8) as u8), (ASPHALT, grey), "the sector's road at x {x}");
@@ -11686,7 +11692,7 @@ mod tests {
     #[test]
     fn surveyed_kerbs_carve_straight_diagonal_edges_at_subcell_precision() {
         // Diagonal kerb from (70, 90) -> (120, 120): LEFT normal points (+z, -x) = PAVEMENT, RIGHT (-z, +x) = ROAD.
-        // Pack has road at z < 100, pavement at 100 <= z < 150, and yard at z >= 150 (with road tint = 7 -> road_grey = 10).
+        // Pack has road at z < 100, pavement at 100 <= z < 150, and yard at z >= 150 (road tint 7: measured asphalt, `MEASURED_ASPHALT`).
         let mut bytes = pack();
         let tops = 64 + 65 * 65 * 2;
         let classes = tops + 128 * 128 * 2;
@@ -11703,9 +11709,9 @@ mod tests {
         assert_eq!(take_kerbs(&[(false, vec![[70, 90], [120, 120]])]), 1);
 
         // Point (100, 102) was PAVEMENT in raster (z >= 100), but lies on the RIGHT (ROAD) side of (70,90)->(120,120).
-        // Vector kerb reclassifies it to ROAD and borrows measured nearby asphalt grey (10), never dark OWN.
+        // Vector kerb reclassifies it to ROAD and borrows the measured asphalt's grey, never dark OWN.
         assert_eq!(material(top(100, 102)), ASPHALT);
-        assert_eq!((top(100, 102) >> 8) as u8, 10);
+        assert_eq!((top(100, 102) >> 8) as u8, MEASURED_ASPHALT);
         assert_eq!(footing(100, 102).0, ground(100, 102) + 1);
 
         // Point (80, 99) was ROAD in raster (z < 100), but lies on the LEFT (PAVEMENT) side of the diagonal kerb.
