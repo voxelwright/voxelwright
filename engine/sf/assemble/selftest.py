@@ -779,11 +779,9 @@ def uncut_cabin(bad):
     # 3. Subdividing glass 4x on the SAME cabin gives essentially the same score (triangulation invariance)
     Jf, Bf = glbw.load(f'{d}/filled.glb'); Cf, CTf = IG.cabin_of(Jf, Bf)
     Js, Bs = glbw.load(f'{d}/subdiv.glb'); ps, ts, uvs, ms = I.outside_of(Js, Bs); Fs = I.Frame(ps, 4600.0, 1.0)
-    gs_mask = I.glass_triangles(ts, uvs, ms); Ps = Fs.to(ps); bs = IG.beltline_y(Ps, ts, gs_mask)
-    vs_sub, sub_share, sub_upper = IG.measure(Ps, ts, gs_mask, Fs.to(Cf), CTf, bs)
-    sub_counted = {k: v for k, v in vs_sub.items() if v.get('area_m2', 0.0) >= IG.MIN_AREA_M2 and (v.get('filled_m2', 0.0) + v.get('hollow_m2', 0.0)) > 0}
-    sub_worst = min((v['share'] for v in sub_counted.values()), default=0.0)
-    if abs(sub_share - gf['share']) > 0.02 or abs(sub_worst - gf['worst_view']) > 0.03 or abs(sub_upper - gf['upper_share']) > 0.02:
+    gs_mask = IG.glass_panes(Fs.to(ps), ts, I.glass_triangles(ts, uvs, ms)); Ps = Fs.to(ps); bs = IG.beltline_y(Ps, ts, gs_mask)
+    vs_sub, sub_share, sub_upper, sub_worst, sub_q = IG.measure(Ps, ts, gs_mask, Fs.to(Cf), CTf, bs)
+    if sub_q == 0 or abs(sub_share - gf['share']) > 0.02 or abs(sub_worst - gf['worst_view']) > 0.03 or abs(sub_upper - gf['upper_share']) > 0.02:
         bad.append(f'uncut_cabin: glass subdivision moved score ({gf["share"]}/{gf["worst_view"]}/{gf["upper_share"]} -> {sub_share:.3f}/{sub_worst:.3f}/{sub_upper:.3f})'); return
     gs = {'share': sub_share, 'worst_view': sub_worst}
     # 3b. Headrests sit over their seat backs (not floated ~18 cm forward by a sign flip)
@@ -800,17 +798,35 @@ def uncut_cabin(bad):
         if nearest_dx > 80.0: bad.append(f'uncut_cabin: headrest at x={hc[0]:.1f} is {nearest_dx:.1f} mm off its backrest top'); return
     # 4. Tiny sliver cabin (50 mm cube at centre) AND flat beltline lid (no seats/headrests above beltline) both fail
     J, B = glbw.load(f'{d}/empty.glb'); pos, tri, uv, mask = I.outside_of(J, B); F = I.Frame(pos, 4600.0, 1.0)
-    glass = I.glass_triangles(tri, uv, mask); P = F.to(pos); belt = IG.beltline_y(P, tri, glass)
+    glass = IG.glass_panes(F.to(pos), tri, I.glass_triangles(tri, uv, mask)); P = F.to(pos); belt = IG.beltline_y(P, tri, glass)
     sv, st, _ = I.box((0, 500, 0), (50, 50, 50), 'seat', steps=1)
-    _, tiny_share, _ = IG.measure(P, tri, glass, sv, st, belt)
+    _, tiny_share, _, _, _ = IG.measure(P, tri, glass, sv, st, belt)
     if tiny_share >= IG.FLOOR: bad.append(f'uncut_cabin: tiny 50 mm cabin cube passed ({tiny_share:.3f})'); return
     lv, lt, _ = I.box((0, belt - 40, 0), (3800, 20, 1700), 'floor', steps=1)
-    _, lid_share, lid_upper = IG.measure(P, tri, glass, lv, lt, belt)
+    _, lid_share, lid_upper, _, _ = IG.measure(P, tri, glass, lv, lt, belt)
     if lid_upper >= IG.UPPER_FLOOR: bad.append(f'uncut_cabin: flat beltline lid without seats passed upper_share ({lid_upper:.3f}, share {lid_share:.3f})'); return
     # 4b. Cabin poking 30 mm outside the body must fail poke check
     pv, pt, _ = I.box((-2350, 500, 0), (100, 100, 100), 'trim', steps=1)
     poke_n, poke_mm = IG.measure_poke(P, tri, pv, pt)
     if poke_n == 0 or poke_mm <= 0.0: bad.append(f'uncut_cabin: cabin poking outside shell was not caught ({poke_n}, {poke_mm})'); return
+    # 4c. Interior-crossing poke: all 7 sample points strictly inside a shell while a narrow shell fin pokes through the triangle interior
+    box_v, box_t, _ = I.box((0, 500, 0), (2000, 1000, 2000), 'trim', steps=1)
+    fin_v, fin_t, _ = I.box((150, 500, 0), (30, 600, 30), 'trim', steps=1)
+    sh_v = np.concatenate([box_v, fin_v]); sh_t = np.concatenate([box_t, fin_t + len(box_v)])
+    # Cabin triangle spanning x=[-400, 400], z=[-400, 400] at y=500: vertices, midpoints and centroid are all far from (150, 500, 0)
+    cab_v = np.array([[-400.0, 500.0, -400.0], [400.0, 500.0, -400.0], [0.0, 500.0, 400.0]])
+    cab_t = np.array([[0, 1, 2]], np.int64)
+    cross_n, _ = IG.measure_poke(sh_v, sh_t, cab_v, cab_t)
+    if cross_n == 0: bad.append('uncut_cabin: interior shell crossing between 7 sample points was not caught by measure_poke'); return
+    # 4d. Disconnected glass speck under 150 cm² is ignored by glass_panes (opaque in game)
+    sp_v = np.array([[0.0, 1000.0, 0.0], [80.0, 1000.0, 0.0], [0.0, 1000.0, 80.0]])
+    sp_t = np.array([[0, 1, 2]], np.int64)
+    if IG.glass_panes(sp_v, sp_t, np.array([True])).any():
+        bad.append('uncut_cabin: 32 cm² disconnected glass speck was not excluded by glass_panes'); return
+    # 4e. Qualifying view with zero filled+hollow (all rays exit through far glass) is NOT skipped -> worst == 0.0
+    _, _, _, empty_worst, empty_q = IG.measure(P, tri, glass, None, None, -1000.0)
+    if empty_q == 0 or empty_worst != 0.0:
+        bad.append(f'uncut_cabin: qualifying all-through view was skipped (q={empty_q}, worst={empty_worst})'); return
     # 5. gate_uncut.py folds --interiorgate and fails PASS when cabin fails
     json.dump({'PASS': True, 'why': 'ok', 'glass_rows': {}}, open(f'{d}/m.json', 'w'))
     json.dump({'PASS': True, 'why': 'ok'}, open(f'{d}/l.json', 'w'))

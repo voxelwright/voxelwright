@@ -218,8 +218,49 @@ def layout(m, floor_lo, roof_at):
     return parts, {'rear_headroom_mm': round(roof_at(rx) - cush, 1), 'floor_y': floor, 'cushion_y': cush, 'hip_x': hip_x, 'seat_z': seat_z, 'wheel': [wx, wy, -seat_z], 'layout': kind, 'seats': seats}
 
 
-def clamp_inside(V, T, scene, centre):
-    """Pull vertices inside the body along rays from `centre`, then pull/drop any triangle whose interior crosses a concave pocket."""
+def shell_crossings(P, tri, C, CT, sc_out=None):
+    """Exact bidirectional edge-vs-triangle crossing mask over cabin triangles CT against exterior shell (P, tri)."""
+    if C is None or not len(CT):
+        return np.zeros(0, bool)
+    import open3d as o3d
+    if sc_out is None:
+        sc_out = body_scene(P, tri)
+    tv = C[CT]
+    # 1. Cabin triangle edges against the exterior shell.
+    ca = np.concatenate([tv[:, 0], tv[:, 1], tv[:, 2]], 0)
+    cb = np.concatenate([tv[:, 1], tv[:, 2], tv[:, 0]], 0)
+    cd = cb - ca; cl = np.linalg.norm(cd, axis=1)
+    cm = cl > 1e-4
+    ccross = np.zeros(len(ca), bool)
+    if cm.any():
+        crays = np.concatenate([ca[cm], cd[cm] / cl[cm, None]], 1).astype(np.float32)
+        chits = sc_out.cast_rays(o3d.core.Tensor(crays))['t_hit'].numpy()
+        ccross[cm] = np.isfinite(chits) & (chits >= 0.0) & (chits <= cl[cm])
+    bad = ccross.reshape(3, len(CT)).any(0)
+    # 2. Exterior shell edges inside the active cabin AABB against the cabin mesh.
+    cmin = tv.min((0, 1)) - 1.0; cmax = tv.max((0, 1)) + 1.0
+    sv = P[tri]
+    in_box = (sv.max(1) >= cmin).all(1) & (sv.min(1) <= cmax).all(1)
+    sub_t = tri[in_box]
+    if len(sub_t):
+        edges = np.unique(np.sort(np.concatenate([sub_t[:, [0, 1]], sub_t[:, [1, 2]], sub_t[:, [2, 0]]], 0), axis=1), axis=0)
+        sa = P[edges[:, 0]]; sb = P[edges[:, 1]]
+        sd = sb - sa; sl = np.linalg.norm(sd, axis=1)
+        sm = sl > 1e-4
+        if sm.any():
+            sc_cab = o3d.t.geometry.RaycastingScene()
+            sc_cab.add_triangles(o3d.core.Tensor(C.astype(np.float32)), o3d.core.Tensor(CT.astype(np.uint32)))
+            srays = np.concatenate([sa[sm], sd[sm] / sl[sm, None]], 1).astype(np.float32)
+            sr = sc_cab.cast_rays(o3d.core.Tensor(srays))
+            st = sr['t_hit'].numpy(); sp = sr['primitive_ids'].numpy()
+            hit_m = np.isfinite(st) & (st >= 0.0) & (st <= sl[sm]) & (sp < len(CT))
+            if hit_m.any():
+                bad[sp[hit_m]] = True
+    return bad
+
+
+def clamp_inside(V, T, scene, centre, P, tri):
+    """Pull vertices inside the body along rays from `centre`, then pull/drop any triangle touching or crossing the shell."""
     import open3d as o3d
     d = V - centre; dist = np.linalg.norm(d, axis=1); dirs = d / np.maximum(dist[:, None], 1e-9)
     rays = np.concatenate([np.repeat(centre[None], len(V), 0), dirs], 1).astype(np.float32)
@@ -247,7 +288,7 @@ def clamp_inside(V, T, scene, centre):
         ns = np.maximum(lv - v_push[mv], 0.0)
         V[mv] = centre + dv * (ns / np.maximum(lv, 1e-9))[:, None]
         pulled += int(mv.sum())
-    # Drop any residual triangle that still has a vertex, edge midpoint or centroid outside or within 2 mm of the shell.
+    # Drop any residual triangle with a vertex, edge midpoint or centroid outside or within 2 mm of the shell.
     tri_v = V[T]
     samples = np.concatenate([
         tri_v[:, 0], tri_v[:, 1], tri_v[:, 2], tri_v.mean(1),
@@ -257,7 +298,16 @@ def clamp_inside(V, T, scene, centre):
     ], 0)
     sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(7, len(T)).max(0)
     keep = sd <= -2.0
-    return V, T[keep], pulled, int((~keep).sum())
+    dropped = int((~keep).sum())
+    T = T[keep]
+    # Exact bidirectional edge-vs-triangle pass: drop any remaining triangle that intersects the shell between samples.
+    for _ in range(5):
+        if not len(T): break
+        cross = shell_crossings(P, tri, V, T, scene)
+        if not cross.any(): break
+        dropped += int(cross.sum())
+        T = T[~cross]
+    return V, T, pulled, dropped
 
 
 def body_scene(P, tri):
@@ -295,7 +345,7 @@ def build(pos, tri, uv, mask, length_mm, sx):
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])
     T = np.concatenate([p[1] + o for p, o in zip(parts, off)])
     centre = np.array([(m['ws_foot_x'] + m['side_back_x']) / 2, (m['belt_y'] + lay['floor_y']) / 2 + 60, 0.0])
-    V, T, pulled, dropped = clamp_inside(V, T, scene, centre)
+    V, T, pulled, dropped = clamp_inside(V, T, scene, centre, P, tri)
     if not len(T):
         raise SystemExit('interior: no cabin triangles remained inside the body shell (check exterior orientation/watertightness)')
     # Flat normals: every triangle its own three vertices.
