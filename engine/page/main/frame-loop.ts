@@ -48,6 +48,7 @@ import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
+import { playClock } from '../play-clock.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import type { RealmLook, ShownLight } from './atmosphere.ts'
@@ -801,6 +802,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
       const menuPaused = isMenuPaused()
+      playClock.hold(menuPaused, now)
       getEars()?.setPaused(menuPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused

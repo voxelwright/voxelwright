@@ -37,6 +37,7 @@ import { ragdollRigFor } from '../page/character-ragdoll.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
 import { NAMED } from '../page/moves.ts'
+import { createPlayClock } from '../page/play-clock.ts'
 import { EACH, createWeaponAnimTracker, drawHandCarry } from '../page/people.ts'
 import { WEAPON_CARRY } from '../page/weapon-pose.ts'
 import { plain } from '../player/serve.mjs'
@@ -1014,6 +1015,22 @@ if (existsSync(shippedManifest)) {
   const again = bakeCharacterAo(asset)
   assert.deepEqual(again, asset.ao.subarray(0, asset.vertexCount), `${packs[0]}: re-baking gives the shipped bytes`)
   ok(`all ${packs.length} shipped packs carry a bind-pose ambient occlusion bake with folds and open surfaces, and the bake is deterministic`)
+}
+
+// ── #1135: the clock that animation reads stands still while a menu holds the game ──
+{
+  const clock = createPlayClock()
+  assert.equal(clock.at(1000), 1000, 'never held, it is the wall clock')
+  clock.hold(true, 2000)
+  clock.hold(true, 2500) // every frame the menu is open says so again
+  assert.equal(clock.at(9000), 2000, 'held, it stands where it was stopped')
+  clock.hold(false, 9000)
+  clock.hold(false, 9100)
+  assert.equal(clock.at(9016), 2016, 'let go, it goes on from there with no jump')
+  clock.hold(true, 10000)
+  clock.hold(false, 10500)
+  assert.equal(clock.at(10500), 3000, 'a second pause adds to the first')
+  ok('play clock: stands still while held and resumes without a jump')
 }
 
 console.log(`character-skin: ${passed} checks passed`)

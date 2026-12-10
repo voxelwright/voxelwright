@@ -229,6 +229,24 @@ try {
   await page.evaluate(() => { globalThis.engine.me.phoneReading = false })
   await waitFrames(page, 4)
 
+  // Settings holds the game, the character's clip with it (#1135: it ran on in place behind the menu).
+  const clipTime = () => page.evaluate(() => globalThis.engine.avatar.status().activePlayerTime)
+  await page.evaluate(() => { globalThis.closeTestSettings = globalThis.engine.input.push({ name: 'settings', solid: true, text: true, still: true }) })
+  await waitFrames(page, 4)
+  const held = [await clipTime()]
+  for (const ms of [370, 260]) { await page.waitForTimeout(ms); await waitFrames(page, 2); held.push(await clipTime()) }
+  check(await page.evaluate(() => globalThis.engine.menuPaused) && held.every((t) => t === held[0]), `the player's clip stands still while Settings is open (${held.join(', ')} s)`)
+  // Closed again it goes on from there: not from where the wall clock has got to.
+  const resumed = await page.evaluate(async () => {
+    const e = globalThis.engine, began = performance.now()
+    globalThis.closeTestSettings()
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    return { time: e.avatar.status().activePlayerTime, ran: (performance.now() - began) / 1000 }
+  })
+  // (The synthetic clips are one second long and loop.)
+  const went = (resumed.time - held[0] + 1) % 1
+  check(went > 0 && went <= resumed.ran + 0.05, `closing Settings carries the clip on from where it stopped (+${went.toFixed(3)} s in ${resumed.ran.toFixed(3)} s)`)
+
   // 5. Bug 3 regression: corrupt texture rejects cleanly, pops error scope, and leaves GPU healthy for next load
   const corruptChr = packSyntheticChr({ color: [1, 1, 1, 1], corruptImage: true })
   const corruptResult = await page.evaluate(async (bytes) => {
