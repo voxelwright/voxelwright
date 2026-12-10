@@ -563,12 +563,12 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     lum = mix(lum, bandTarget, clamp(whiten * band, 0.0, 1.0));
   }
 
-  // Golden-hour warm (#1051, #1160): the low clear sky up to ~33 degrees grades luminous apricot-peach away from the sun
+  // Golden-hour warm (#1051, #1160): the low clear sky up to ~45 degrees grades luminous apricot-peach away from the sun
   // and warm gold toward it, luminance kept; higher up it retains C-04's clearer sunset blue. Zero leaves the radiance untouched.
   let warm = u.camUp.w;
   if (warm > 0.0) {
     // Rows below horizontal (which at camera height still see sky past the dip) take the full low-sky weight, so the grade has no seam at the horizon.
-    let low = 1.0 - smoothstep(0.05, 0.55, sinLat);
+    let low = 1.0 - smoothstep(0.16, 0.72, sinLat);
     let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
     let k = warm * low * (0.95 + 0.05 * toSun);
     let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
