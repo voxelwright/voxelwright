@@ -923,6 +923,43 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
     })
 }
 
+/// What the sector last made by `make_sector` draws on top at one of its columns (`cx`, `cz` in its cells, 0..64), at
+/// one of that column's 8 x 8 sub-columns (`sub` = sx + 8 sz): the top of the highest solid cell or finer cell, in
+/// eighths of the sector's cells from its floor, plus one, in the high 16 bits, and that cell's kind in the low 16, or
+/// 0 where the column is all air. Only cells under `below` (in the sector's cells) are read, so what hangs over a road
+/// (a crown, a wire) is not its top. For checks that read what each level of detail draws (sf/check-streets.mjs, #1114).
+#[unsafe(no_mangle)]
+pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {
+    use tree::{at, SIDE};
+    INSTANCE.with_borrow(|i| {
+        let s = &i.scratch;
+        let (cx, cz, sub) = (cx as usize, cz as usize, sub as usize);
+        if cx >= SIDE || cz >= SIDE || sub >= 64 || s.cells.len() != tree::CELLS {
+            return 0;
+        }
+        for y in (0..SIDE.min(below as usize)).rev() {
+            let n = at(cx, y, cz);
+            let cell = s.cells[n];
+            if cell == 0 {
+                continue;
+            }
+            if cell & kinds::FINE == 0 {
+                return ((y * 8 + 8 + 1) << 16 | cell as usize) as u32;
+            }
+            let Some(block) = s.fine_of.get(&(n as u32)).and_then(|&b| s.fine.get(b as usize)) else {
+                return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
+            };
+            for sy in (0..8).rev() {
+                let k = block[sub % 8 + 8 * (sub / 8) + 64 * sy];
+                if k != 0 {
+                    return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+                }
+            }
+        }
+        0
+    })
+}
+
 /// Makes a sector of cells finer than the world's (#259, an experiment): one 2^`fine`-th each way of the sector of the
 /// world's own cells it lies in, every cell of that written 2^`fine` times each way. `sx`, `sy`, `sz` count sectors of
 /// the finer cells. It holds no more shape than the world's cells do: it is what a finer box round the eye would hold

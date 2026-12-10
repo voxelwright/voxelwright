@@ -1381,13 +1381,35 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
     // across a wall in shade, #255.)
     let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !(solidNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
-    if (!kerb && !ledge && !solidNear(c + vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
-      at = (vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin;
+    let aboveK = kindNear(c + vec3i(0, 1, 0), hit.level);
+    // On a fine-carved curb or graded road column, the cell above holds the fine curb/road top, not a wall over the road (#1114).
+    let clearAbove = aboveK == 0u || ((hit.kind & 64u) != 0u && stuff == 6u && (aboveK & 64u) != 0u && ((aboveK & 15u) == 6u || (aboveK & 15u) == 7u));
+    if (!kerb && !ledge && clearAbove && solidNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
+      at = select((vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin, p + vec3f(0.0, 0.15 / lvh.scale, 0.0), (hit.kind & 64u) != 0u && stuff == 6u);
       n = vec3f(0.0, 1.0, 0.0);
       face = n;
       slope = true;
       tread = hit.level <= 2u;
     }
+    ${world.options.surveyedWalls ? `if (!slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
+      // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
+      let kRing = array<vec2i, 8>(vec2i(2,0), vec2i(2,2), vec2i(0,2), vec2i(-2,2), vec2i(-2,0), vec2i(-2,-2), vec2i(0,-2), vec2i(2,-2));
+      var kOut = vec2f(0.0);
+      var kRoad = false;
+      var kPave = false;
+      for (var i = 0u; i < 8u; i++) {
+        let mk = kindNear(c + vec3i(kRing[i].x, -2, kRing[i].y), hit.level) & 15u;
+        if (mk == 6u) { kOut += normalize(vec2f(kRing[i])); kRoad = true; }
+        else if (mk == 7u) { kOut -= normalize(vec2f(kRing[i])); kPave = true; }
+      }
+      if (kRoad && kPave && length(kOut) > 1.2 && dot(kOut, n.xz) > 0.0) {
+        let kn = normalize(kOut);
+        n = vec3f(kn.x, 0.0, kn.y);
+        face = n;
+        at = p + n * (0.25 / lvh.scale);
+        slope = true;
+      }
+    }` : ''}
   }
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
     let c = hit.cell - lvh.cells;
