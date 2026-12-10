@@ -520,7 +520,7 @@ console.log('12. a first entry is a seat the player asked for and got')
     h.alive.mount(thing, opts)
     await new Promise((r) => setTimeout(r, 10))
   }
-  for (const answer of ['full', 'gone', 'down']) {
+  for (const answer of ['full', 'gone', 'down', 'unheard']) {
     await seat(answer, { byPlayer: true })
     check(!hasEntered(), `the world says ${answer}: not counted`)
   }

@@ -3112,7 +3112,8 @@ export function living(o: {
         const asked = riding
         void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
           const refused = said === 'full' || said === 'gone' || said === 'down'
-          if (!refused && opts?.byPlayer) enteredVehicle()
+          // Counted only on the world's yes: an answer never heard leaves the ride standing, and the line to be shown again.
+          if (said === 'ok' && opts?.byPlayer) enteredVehicle()
           if (!refused || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
