@@ -180,9 +180,13 @@ const { browser, city, check, failures, finish } = await start()
 try {
   const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
   const consoleErrors = []
-  let expect404 = false
-  // (The one 404 is the character the failed-load check asks for on purpose.)
-  page.on('console', (m) => { if (m.type() === 'error' && !(expect404 && m.text().includes('status of 404'))) consoleErrors.push(m.text()) })
+  // 404s the failed-load check asks for on purpose: each lets one console error by, and no more.
+  let expected404s = 0
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return
+    if (expected404s > 0 && m.text().includes('status of 404')) { expected404s--; return }
+    consoleErrors.push(m.text())
+  })
 
   await standOnStreet(page)
 
@@ -291,7 +295,7 @@ try {
   await page.route('**/characters/*.chr', async route => {
     const slug = new URL(route.request().url()).pathname.split('/').at(-1).replace(/\.chr$/, '')
     loads.push(slug)
-    if (slug === 'missing-test') { expect404 = true; return route.fulfill({ status: 404, body: 'gone' }) }
+    if (slug === 'missing-test') { expected404s++; return route.fulfill({ status: 404, body: 'gone' }) }
     await route.fulfill({ body: Buffer.from(slug === slugs[0] ? redChr : blueChr), contentType: 'application/octet-stream' })
   })
   await page.evaluate(({ slugs, chef }) => {
@@ -400,6 +404,17 @@ try {
   })
   check(lost.figures === 0 && lost.hidden >= 90 && lost.drawnOne,
     `90 people whose character failed are left undrawn (${lost.hidden}, ${lost.figures} figures) without hiding one who wears the default at 40 m (drawn: ${lost.drawnOne}, radius ${(lost.radius / 10).toFixed(0)} m)`)
+  // The same skin loaded later (dropped in by hand, say) is worn by them after all.
+  const recovered = await page.evaluate(async (bytes) => {
+    const e = globalThis.engine, chars = e.folk.characters
+    await e.avatar.loadFile(new File([new Uint8Array(bytes)], 'missing-test.chr'), { equip: false })
+    for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r))
+    const before = chars.animOf(30000)?.seenFrame ?? -1
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    return { before, after: chars.animOf(30000)?.seenFrame ?? -1, wears: chars.avatarFor(globalThis.characterTestLost.lost[0]) }
+  }, blueChr)
+  check(recovered.wears === 'missing-test' && recovered.after > recovered.before && recovered.before >= 0,
+    `a character that failed to load and then loaded is worn (${recovered.wears}, drawn frames ${recovered.before} -> ${recovered.after})`)
   await page.evaluate(async () => {
     const e = globalThis.engine
     e.folk.from.splice(e.folk.from.length - 1, 1)
