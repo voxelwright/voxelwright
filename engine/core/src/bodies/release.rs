@@ -122,19 +122,19 @@ impl Bodies {
         if self.list[idx].live.as_ref().is_none_or(|l| !l.rides() || l.figure || l.ghost) {
             return 0;
         }
-        let (old_born, orig_born, old_com, old_pos, old_rot, skin_parent) = {
+        let (old_born, orig_born, old_com, skin_parent) = {
             let b = &self.list[idx];
             let sp = if b.skin_parent != 0 { b.skin_parent } else { b.id };
-            (b.born, b.orig_born, b.com, b.pos, b.rot, sp)
+            (b.born, b.orig_born, b.com, sp)
         };
         let pre_off = [
             old_born[0].wrapping_sub(orig_born[0]) as f32,
             old_born[1].wrapping_sub(orig_born[1]) as f32,
             old_born[2].wrapping_sub(orig_born[2]) as f32,
         ];
-        let to_world = |p_orig: [f32; 3]| -> V {
-            let cur_grid = [p_orig[0] - pre_off[0], p_orig[1] - pre_off[1], p_orig[2] - pre_off[2]];
-            add(old_pos, turn(old_rot, sub(cur_grid, old_com)))
+        // Translate saved `orig_born` local coordinates directly into the current local grid (zero world-space float round-trip).
+        let to_cur_local = |p_orig: [f32; 3]| -> V {
+            [p_orig[0] - pre_off[0], p_orig[1] - pre_off[1], p_orig[2] - pre_off[2]]
         };
         let mut next = self.next;
         let report = match cut_kind {
@@ -143,26 +143,32 @@ impl Bodies {
                 if !(r > 0.0) {
                     return 0;
                 }
-                let center = to_world([orig_params[0], orig_params[1], orig_params[2]]);
-                carve::carve_sphere(&mut self.list[idx], center, r, &mut next)
+                let local = carve::LocalSphere { center: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]), radius: r };
+                carve::carve_sphere_local(&mut self.list[idx], local, carve::CarveOptions::HARD, &mut next)
             }
             SKIN_CUT_PLANE => {
                 let half = orig_params[6];
                 if !(half > 0.0) {
                     return 0;
                 }
-                let pt = to_world([orig_params[0], orig_params[1], orig_params[2]]);
-                let norm = turn(old_rot, [orig_params[3], orig_params[4], orig_params[5]]);
-                carve::carve_plane(&mut self.list[idx], pt, norm, half * 2.0, &mut next)
+                let local = carve::LocalPlane {
+                    point: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]),
+                    normal: [orig_params[3], orig_params[4], orig_params[5]],
+                    half_thickness: half,
+                };
+                carve::carve_plane_local(&mut self.list[idx], local, &mut next)
             }
             SKIN_CUT_CAPSULE => {
                 let r = orig_params[6];
                 if !(r > 0.0) {
                     return 0;
                 }
-                let a = to_world([orig_params[0], orig_params[1], orig_params[2]]);
-                let b = to_world([orig_params[3], orig_params[4], orig_params[5]]);
-                carve::carve_capsule(&mut self.list[idx], a, b, r, &mut next)
+                let local = carve::LocalCapsule {
+                    a: to_cur_local([orig_params[0], orig_params[1], orig_params[2]]),
+                    b: to_cur_local([orig_params[3], orig_params[4], orig_params[5]]),
+                    radius: r,
+                };
+                carve::carve_capsule_local(&mut self.list[idx], local, carve::CarveOptions::HARD, &mut next)
             }
             _ => return 0,
         };

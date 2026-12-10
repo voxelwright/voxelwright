@@ -328,7 +328,7 @@ export function accumulateGlassCrack(
   const severity = impactSeverity(closingSpeed, push)
   const f = front & 3, axis = f < 2 ? 0 : 2, sign = f % 2 === 0 ? 1 : -1
   const along = ((axis === 0 ? localBox[0] : localBox[2]) / size[axis] - 0.5) * 2 * sign
-  const across = ((axis === 0 ? localBox[2] / size[2] : -localBox[0] / size[0]) - 0.5) * 2 * sign
+  const across = ((axis === 0 ? localBox[2] / size[2] : -localBox[0] / size[0]) - (axis === 0 ? 0.5 : -0.5)) * 2 * sign
   const glass = clamp((severity - 0.2) / 0.8) * clamp((localBox[1] / size[1]) * 2) * 0.55
   const zone = Math.abs(along) >= Math.abs(across) ? (along >= 0 ? 0 : 1) : (across >= 0 ? 3 : 2)
   glassCrack[zone] = round4(clamp(glassCrack[zone] + glass))
@@ -483,7 +483,8 @@ function validLivery(raw: unknown): HeroLivery | null {
   if (typeof o.variant !== 'string' || !SLUG.test(o.variant)) return null
   if (!finiteTuple(o.primary, 3) || o.primary.some((v) => v < 0 || v > 1)) return null
   if (typeof o.secondaryParts !== 'number' || !Number.isInteger(o.secondaryParts) || o.secondaryParts < 0 || o.secondaryParts > 0xffff) return null
-  if (typeof o.equipmentParts !== 'number' || !Number.isInteger(o.equipmentParts) || o.equipmentParts < 0 || o.equipmentParts > (1 << (MAX_HERO_PART_ID + 1)) - 1) return null
+  const maxEquipmentMask = MAX_HERO_PART_ID >= 31 ? 0xffffffff : (((1 << (MAX_HERO_PART_ID + 1)) - 1) >>> 0)
+  if (typeof o.equipmentParts !== 'number' || !Number.isInteger(o.equipmentParts) || o.equipmentParts < 0 || o.equipmentParts > maxEquipmentMask) return null
   if (typeof o.grille !== 'string' || !Object.hasOwn(LIVERY_GRILLE, o.grille)) return null
   if (typeof o.blankPlates !== 'boolean') return null
   const box = (b: unknown): readonly [number, number, number, number] | undefined | null => {
@@ -586,6 +587,16 @@ export function heroControlsOf(raw: unknown): VehicleHero | null {
       })
     }
   }
+  let finePer: number | undefined
+  if (o.finePer !== undefined) {
+    if (typeof o.finePer !== 'number' || !Number.isInteger(o.finePer) || o.finePer < 1 || o.finePer > 8) return null
+    finePer = o.finePer
+  }
+  let fineLow: readonly [number, number, number] | undefined
+  if (o.fineLow !== undefined) {
+    if (!finiteTuple(o.fineLow, 3) || o.fineLow.some((v) => Math.abs(v) > 64)) return null
+    fineLow = [o.fineLow[0], o.fineLow[1], o.fineLow[2]]
+  }
   return {
     descriptor,
     mechanical,
@@ -600,6 +611,8 @@ export function heroControlsOf(raw: unknown): VehicleHero | null {
     ...(cockpit ? { cockpit } : {}),
     ...(lod1 && lod1Charts ? { lod1, lod1Charts } : {}),
     ...(surfaceMask ? { surfaceMask } : {}),
+    ...(finePer !== undefined ? { finePer } : {}),
+    ...(fineLow ? { fineLow } : {}),
   }
 }
 

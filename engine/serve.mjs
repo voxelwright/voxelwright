@@ -1112,7 +1112,7 @@ function open(of) {
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let extractionFrame = null
   let offered = null, showing = null, bodied = null
-  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; appendFileSync(worldFile, f); for (const r of readers) r.write(f) }
+  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.write(f) }
   /** Takes out of the world's file, and of what a page that joins is sent, what heals have made worthless. Pages here already have done it all. */
   function compact() {
     const began = performance.now(), had = log.length, bytes = logBytes, left = compacted(log)
@@ -2071,6 +2071,23 @@ try { coreIs = coreOnDisk() } catch { /* no core built: nothing serves a world a
 server.listen(port, '127.0.0.1', () => {
   const pageUrl = `http://127.0.0.1:${server.address().port}`
   console.log(`engine page on ${pageUrl}/ (reports kept in ${reports})`)
+  let stopping = false
+  const shutdown = () => {
+    if (stopping) return
+    stopping = true
+    const tasks = []
+    for (const r of realms.values()) {
+      if (!r.world) continue
+      const w = r.world
+      r.world = null
+      tasks.push(w.close().catch(() => {}))
+    }
+    if (studioBridge) tasks.push(studioBridge.close().catch(() => {}))
+    server.close()
+    void Promise.allSettled(tasks).finally(() => process.exit(0))
+  }
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
   if (studioOn) {
     void import('./studio/bridge.mjs').then(({ createStudioBridge }) =>
       createStudioBridge({
@@ -2081,9 +2098,6 @@ server.listen(port, '127.0.0.1', () => {
         studioBridge = b
         console.log(`Voxelwright Studio Bridge on ${b.url} (MCP: ${b.url}/mcp)`)
         console.log(`Open ${pageUrl}/city — native T3 Studio IDE loads automatically`)
-        const stop = () => void b.close().finally(() => process.exit(0))
-        process.once('SIGINT', stop)
-        process.once('SIGTERM', stop)
       }),
     ).catch((e) => console.error(`studio bridge failed to start: ${e.message}`))
   }

@@ -472,27 +472,39 @@ function grid(rows, there) {
 function live(id, value, rows, fresh, name = '', beforePost) {
   const controls = controlsOf(value)
   if (!controls) return
+  const cleanControls = fresh && controls.damage !== undefined ? (() => { const c = { ...controls }; delete c.damage; return c })() : controls
   const known = alive.get(id)
   if (known) {
     if (known.body) syncPhysicalIntoDamage(known)
     const prev = known.controls
     known.controls = {
-      ...controls,
-      ...(prev.rest !== undefined && controls.rest === undefined ? { rest: prev.rest } : {}),
-      ...(prev.driven && !controls.driven ? { driven: true } : {}),
-      ...(prev.damage !== undefined && controls.damage === undefined ? { damage: prev.damage } : {}),
+      ...cleanControls,
+      ...(prev.rest !== undefined && cleanControls.rest === undefined ? { rest: prev.rest } : {}),
+      ...(prev.driven && !cleanControls.driven ? { driven: true } : {}),
+      ...(prev.damage !== undefined && cleanControls.damage === undefined ? { damage: prev.damage } : {}),
     }
     if (name) known.name = name
-    if (known.body && motorOf(known.body, numbers(controls.motor))) {
+    if (known.body && motorOf(known.body, numbers(cleanControls.motor))) {
       // `Live::set` resets wheel/panel/hull state; re-apply authoritative damage clamped to the new wheel layout (#1151).
-      if (controls.scheme === 'drive' && known.damage) {
-        const wheelCount = Math.min(4, controls.motor.feet.length)
+      if (cleanControls.scheme === 'drive' && known.damage) {
+        const wheelCount = Math.min(4, cleanControls.motor.feet.length)
         const wheelMask = wheelCount >= 4 ? 0xf : ((1 << wheelCount) - 1)
+        const prevDet = known.damage.detached_wheels ?? 0
+        const prevCarved = known.damage.carved_wheels ?? 0
         known.damage.detached_wheels &= wheelMask
         known.damage.carved_wheels &= wheelMask
-        for (let w = wheelCount; w < 4; w++) known.damage.wheel_health[w] = 1
+        let trimmed = known.damage.detached_wheels !== prevDet || known.damage.carved_wheels !== prevCarved
+        for (let w = wheelCount; w < 4; w++) {
+          if (known.damage.wheel_health[w] !== 1) { known.damage.wheel_health[w] = 1; trimmed = true }
+        }
         writeCoreDamage(known.body, known.damage)
         known.lastPhysBits = physicalBitsOf(known.damage)
+        if (trimmed) {
+          known.damage.rev++
+          known.lastDamageSig = damageSignature(known.damage)
+          known.damagePending = false
+          known.controls = { ...known.controls, damage: compactDamage(known.damage) }
+        }
       }
     }
     return known.controls
@@ -501,11 +513,11 @@ function live(id, value, rows, fresh, name = '', beforePost) {
   if (!g) return
   // `born`: where it is until the core says it has moved (its middle where it was made, or where it last slept), for
   // `livesNow` only. It is not its pose: a pose is written into its record as where it sleeps.
-  const born = !fresh && controls.rest ? { at: controls.rest.at, rot: controls.rest.rot } : { at: g.low.map((v, a) => v + g.size[a] / 2), rot: [0, 0, 0, 1] }
+  const born = !fresh && cleanControls.rest ? { at: cleanControls.rest.at, rot: cleanControls.rest.rot } : { at: g.low.map((v, a) => v + g.size[a] / 2), rot: [0, 0, 0, 1] }
   // `rows`: its cells as it was made, to stand it up again after it has slept (#526). `body` 0: asleep, no body in the core.
-  const restoredDamage = !fresh && controls.damage ? cloneDamage(controls.damage) : null
+  const restoredDamage = !fresh && cleanControls.damage ? cloneDamage(cleanControls.damage) : null
   const a = {
-    body: 0, controls, name, pose: null, born, size: g.size, awake: true, rows,
+    body: 0, controls: cleanControls, name, pose: null, born, size: g.size, awake: true, rows,
     origLow: [g.low[0], g.low[1], g.low[2]],
     bornLow: [g.low[0], g.low[1], g.low[2]],
     bornCom: [g.size[0] / 2, g.size[1] / 2, g.size[2] / 2],
@@ -546,6 +558,15 @@ function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
     a.damagePending = false
     if (a.damage.cuts.length) replayCoreCuts(body, a.damage.cuts)
     writeCoreDamage(body, a.damage)
+    if (typeof core.bodies_flush === 'function') {
+      restoringDamage = true
+      try {
+        const dn = core.bodies_flush()
+        if (dn > 0) told(dn, false, 'kept')
+      } finally {
+        restoringDamage = false
+      }
+    }
     a.lastPhysBits = physicalBitsOf(a.damage)
   }
   if (!fresh && a.controls.rest) core.living_place(body, ...a.controls.rest.at, ...a.controls.rest.rot)
@@ -2086,7 +2107,12 @@ function handle(said) {
     const changed = edit(ask.edit, loose)
     // A thing that comes with its controls lives at once: before the world is asked what the edit left unheld, or a
     // car set down on a sloping street would be let fall as loose cells first.
-    if (ask.thing?.controls !== undefined) live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40), emitEcho)
+    if (ask.thing?.controls !== undefined) {
+      if (ask.thing.controls && typeof ask.thing.controls === 'object' && 'damage' in ask.thing.controls) {
+        const c = { ...ask.thing.controls }; delete c.damage; ask.thing.controls = c
+      }
+      live(ask.thing.id, ask.thing.controls, ask.edit.slice(2), true, text(ask.thing.name ?? '', 40), emitEcho)
+    }
     if (ask.thing && bringing.has(ask.thing.id)) {
       const b = bringing.get(ask.thing.id)
       bringing.delete(ask.thing.id)
@@ -2108,6 +2134,9 @@ function handle(said) {
   // A thing that is there, given controls with a motor, lives from now on (the server sent its cells with the ask).
   else if (ask.thing) {
     if (ask.thing.controls !== undefined) {
+      if (ask.thing.controls && typeof ask.thing.controls === 'object' && 'damage' in ask.thing.controls) {
+        const c = { ...ask.thing.controls }; delete c.damage; ask.thing.controls = c
+      }
       const merged = live(ask.thing.id, ask.thing.controls, rows, true, text(ask.thing.name ?? '', 40), emitEcho)
       if (merged) ask.thing.controls = merged
     }

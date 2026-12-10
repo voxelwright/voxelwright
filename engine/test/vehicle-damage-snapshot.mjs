@@ -28,6 +28,7 @@ import { read as readTold } from '../page/told.ts'
 import { ECHO, LIVING, LOG, NOW, STATE } from '../page/frames.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID } from '../page/hero-limits.mjs'
 import {
+  accumulateGlassCrack,
   coarsePlaneFromSkinClip,
   damageOf,
   freshDamageSnapshot,
@@ -471,6 +472,51 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
     return t && clientPartial.alive.heroStatus(t).status === 'ready' ? t : null
   }, 5000)
   assert.ok(partialThing, 'partial-loss client mounted HMS1 hero')
+  // Verify HMS1 fallback without `controls.fine` preserves authored `per = 4` fine-rest scale (`piece.cell === 0.25`).
+  clientPartial.alive.frame(0.016)
+  const partialWorn = clientPartial.alive.pieces(partialThing).worn[0]
+  assert.ok(partialWorn, 'HMS1 fallback without fine cells created worn piece')
+  assert.equal(partialWorn.cell, 0.25, `HMS1 fallback keeps authored fine-rest cell=0.25 (got ${partialWorn.cell})`)
+  assert.deepEqual(
+    partialWorn.born.size,
+    [cSpec.size[0] * 4, cSpec.size[1] * 4, cSpec.size[2] * 4],
+    'HMS1 fallback upsamples baseline extent to 4x coarse size',
+  )
+  // Verify Z-facing glass crack zone matches `deform.ts` (front=2 hit at [5,5,9] cracks zone 0 front, not zone 2 left).
+  const zCrack = [0, 0, 0, 0]
+  accumulateGlassCrack(zCrack, [5, 5, 9], [10, 10, 10], 2, 70, 18000)
+  assert.ok(zCrack[0] > 0 && zCrack[2] === 0, `Z-facing front hit cracks zone 0 front, not left (got ${JSON.stringify(zCrack)})`)
+  // Verify `heroControlsOf` accepts full unsigned 32-bit `livery.equipmentParts` (bit 16 and 0xffffffff).
+  for (const equipmentParts of [1 << 16, 0xffffffff]) {
+    const hWithLiv = heroControlsOf({
+      ...SAMPLE_HERO,
+      livery: { variant: 'patrol', primary: [0.1, 0.2, 0.3], secondaryParts: 0x00ff, grille: 'honeycomb', blankPlates: false, equipmentParts },
+    })
+    assert.equal(hWithLiv?.livery?.equipmentParts, equipmentParts >>> 0, `heroControlsOf accepts equipmentParts=0x${equipmentParts.toString(16)}`)
+  }
+  // Verify replayed impacts never enter `unmatchedLiveImpacts`: missing strike A (rev 1) then missing nearby strike B (rev 2) applies BOTH.
+  const clientTwoMiss = makeHeadlessClient({ baseUrl: 'http://127.0.0.1:0', heroRenderer: makeFakeHeroRenderer().renderer })
+  clientTwoMiss.applyFrame(ECHO, enc({ by: 'tester', edit: [1, rows.length / 5, ...rows], box: [...cSpec.low, cSpec.low[0] + cSpec.size[0], cSpec.low[1] + cSpec.size[1], cSpec.low[2] + cSpec.size[2]], thing: { id: 'twomiss-1', name: 'Toro Furia', wish: '', at: [781, 2404, 4083], size: cSpec.size, facing: 'east', controls: baseCtrl } }))
+  clientTwoMiss.applyFrame(LOG, mkLogPayload(spawnedB.words))
+  clientTwoMiss.applyFrame(NOW, new Uint8Array(8))
+  clientTwoMiss.applyFrame(LIVING, enc({ thing: 'twomiss-1', body: spawnedB.id }))
+  const twoMissThing = await waitFor(() => {
+    const t = clientTwoMiss.alive.things.find((x) => x.ref === 'twomiss-1')
+    return t && clientTwoMiss.alive.heroStatus(t).status === 'ready' ? t : null
+  }, 5000)
+  assert.ok(twoMissThing, 'two-miss client mounted HMS1 hero')
+  const snapRev1 = damageOf({ ...freshDamageSnapshot(1), impacts: [{ at: [38, 4, 9], speed: 70, push: 18000 }] })
+  clientTwoMiss.made.heard({ by: 'the world', thing: { id: 'twomiss-1', controls: { ...baseCtrl, damage: snapRev1 } } }, true)
+  assert.equal(clientTwoMiss.alive.damage(twoMissThing).impactCount, 1, 'rev 1 replayed missed strike A')
+  const snapRev2 = damageOf({
+    ...freshDamageSnapshot(2),
+    impacts: [
+      { at: [38, 4, 9], speed: 70, push: 18000 },
+      { at: [38.5, 4, 9], speed: 71, push: 18500 },
+    ],
+  })
+  clientTwoMiss.made.heard({ by: 'the world', thing: { id: 'twomiss-1', controls: { ...baseCtrl, damage: snapRev2 } } }, true)
+  assert.equal(clientTwoMiss.alive.damage(twoMissThing).impactCount, 2, 'rev 2 replayed nearby missed strike B (not consumed by replayed A)')
   const pPose = clientPartial.pieces.get(spawnedB.id)
   // Client misses strike A ([38, 4, 9], speed 70) and receives ONLY strike B ([8, 4, 2], speed 55) live:
   const worldB = [
@@ -491,7 +537,7 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   const pDef = clientPartial.alive.damage(partialThing)
   assert.equal(pDef.impactCount, 2, `partial-STATE-loss client applied missed A without duplicating live B (got ${pDef.impactCount})`)
   const xs = Array.from({ length: pDef.impactCount }, (_, k) => pDef.impacts[k * 8]).sort((a, b) => a - b)
-  assert.ok(Math.abs(xs[0] - 8) < 2.5 && Math.abs(xs[1] - 38) < 2.5, `partial client impacts span both B (~8) and A (~38): [${xs.map((v) => v.toFixed(1))}]`)
+  assert.ok(Math.abs(xs[0] - 8 * 4) < 6 && Math.abs(xs[1] - 38 * 4) < 6, `partial client fine-cell impacts span both B (~32) and A (~152): [${xs.map((v) => v.toFixed(1))}]`)
 
   // Verify HSK1-only shared vehicle (no hero, no fine) keeps coarse body and is collected into HSK1 renderer.
   const clientHusk = makeHeadlessClient({ baseUrl: 'http://127.0.0.1:0' })
@@ -610,15 +656,18 @@ try {
 
   // Wait for durable `controls.damage` to record BOTH impacts (`STRUCK`) AND cuts (`SKIN_CLIP`).
   let lastDmg = null
-  const damagedRec = await waitFor(async () => {
+  const firstDamagedRec = await waitFor(async () => {
     const list = await (await fetch(`${server.url}/world/things`)).json()
     const t = list.find((x) => x.id === spawned.ref)
     const d = t?.controls?.damage ?? null
     lastDmg = d
     return d && d.rev > 0 && d.impacts.length > 0 && (d.partMask >>> 0) !== (HERO_ALL_PARTS >>> 0) ? t : null
   }, 8000, 100)
-  assert.ok(damagedRec, `durable controls.damage captured BOTH STRUCK impacts and SKIN_CLIP panel strip (got: ${JSON.stringify(lastDmg)}, pos=${JSON.stringify(pos.at)})`)
+  assert.ok(firstDamagedRec, `durable controls.damage captured BOTH STRUCK impacts and SKIN_CLIP panel strip (got: ${JSON.stringify(lastDmg)}, pos=${JSON.stringify(pos.at)})`)
   await driveLoop
+  await wait(1300)
+  const settledList = await (await fetch(`${server.url}/world/things`)).json()
+  const damagedRec = settledList.find((x) => x.id === spawned.ref) ?? firstDamagedRec
   const durDmg = damagedRec.controls.damage
   assert.ok(durDmg.impacts.length >= 1, `durable impacts recorded (${durDmg.impacts.length})`)
   assert.notEqual(durDmg.partMask >>> 0, HERO_ALL_PARTS >>> 0, `durable partMask reflects SKIN_CLIP breakaway panel (0x${(durDmg.partMask >>> 0).toString(16)})`)
@@ -628,14 +677,12 @@ try {
   assert.equal(durDmg.glassCrack.length, 4, 'durable glassCrack recorded')
   console.log(`  ok   server durable damage rev=${durDmg.rev}, impacts=${durDmg.impacts.length}, partMask=0x${(durDmg.partMask >>> 0).toString(16)}, detached_panels=${durDmg.detached_panels}, hull_crush=[${durDmg.hull_crush}]`)
 
-  // Wait for both fast clientA and slow client (which dropped ALL `STATE` / `STRUCK` frames!) to reconcile `durDmg.rev`.
+  // Wait for both fast clientA and slow client (which dropped ALL `STATE` / `STRUCK` frames!) to reconcile to at least `durDmg.rev` and the same settled rev.
   const slowThing = await waitFor(() => {
     const t = clientSlow.alive.things.find((x) => x.ref === spawned.ref)
-    return t && t.appliedDamageRev === durDmg.rev && clientSlow.alive.heroStatus(t).status === 'ready' ? t : null
+    return t && (t.appliedDamageRev ?? 0) >= durDmg.rev && (spawned.appliedDamageRev ?? 0) >= durDmg.rev && t.appliedDamageRev === spawned.appliedDamageRev && clientSlow.alive.heroStatus(t).status === 'ready' ? t : null
   }, 6000)
-  const fastReconciled = await waitFor(() => spawned.appliedDamageRev === durDmg.rev, 6000)
-  assert.ok(fastReconciled, 'fast client reconciled to latest durable damage rev')
-  assert.ok(slowThing, 'slow client (zero STATE frames) reconciled to latest durable damage rev with HMS1 hero ready')
+  assert.ok(slowThing, 'both fast and slow clients (zero STATE frames) reconciled to the same settled durable damage rev with HMS1 hero ready')
 
   const defFast = clientA.alive.damage(spawned)
   const defSlow = clientSlow.alive.damage(slowThing)
@@ -654,14 +701,16 @@ try {
   for (const f of lateFrames) clientLate.applyFrame(f.kind, f.payload)
   const lateThing = await waitFor(() => {
     const t = clientLate.alive.things.find((x) => x.ref === spawned.ref)
-    return t && t.appliedDamageRev === durDmg.rev && clientLate.alive.heroStatus(t).status === 'ready' ? t : null
+    return t && (t.appliedDamageRev ?? 0) >= durDmg.rev && clientLate.alive.heroStatus(t).status === 'ready' ? t : null
   }, 6000)
   assert.ok(lateThing, 'late-joining client mounted HMS1 hero and reconciled durable damage')
+  await waitFor(() => spawned.appliedDamageRev === lateThing.appliedDamageRev, 3000)
+  const defFastLate = clientA.alive.damage(spawned)
   const defLate = clientLate.alive.damage(lateThing)
-  assert.equal(defLate.dentCount, defFast.dentCount, 'late client dentCount matches fast')
-  assert.equal(defLate.impactCount, defFast.impactCount, 'late client impactCount matches fast')
-  assert.ok(Math.abs(defLate.scuff - defFast.scuff) < 1e-4, 'late client scuff matches fast')
-  for (let z = 0; z < 4; z++) assert.ok(Math.abs(defLate.glassCrack[z] - defFast.glassCrack[z]) < 1e-3, `late client glassCrack[${z}] matches fast (${defLate.glassCrack[z]} ~= ${defFast.glassCrack[z]})`)
+  assert.equal(defLate.dentCount, defFastLate.dentCount, 'late client dentCount matches fast')
+  assert.equal(defLate.impactCount, defFastLate.impactCount, 'late client impactCount matches fast')
+  assert.ok(Math.abs(defLate.scuff - defFastLate.scuff) < 1e-4, 'late client scuff matches fast')
+  for (let z = 0; z < 4; z++) assert.ok(Math.abs(defLate.glassCrack[z] - defFastLate.glassCrack[z]) < 1e-3, `late client glassCrack[${z}] matches fast (${defLate.glassCrack[z]} ~= ${defFastLate.glassCrack[z]})`)
   assert.equal(lateThing.husk?.id, 'toro_furia_60', 'late client preserved HSK1 husk reference')
   console.log('  ok   late-joining client recovered identical visual deformation, cuts, and HMS1/HSK1 parity')
 
@@ -765,6 +814,7 @@ try {
   console.log('  ok   full server restart restored identical visual deformation, core LIVE needsRepair, breakaway partMask, hull_crush, and HMS1/HSK1 parity')
 } finally {
   server.stop()
+  await wait(250)
   rmSync(scratch, { recursive: true, force: true })
 }
 console.log('vehicle-damage-snapshot: ok')

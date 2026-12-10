@@ -2818,13 +2818,20 @@ impl Bodies {
         if let Some(hull) = b.live.as_mut().and_then(|l| l.hull.as_mut()) {
             hull.restore_crush(hull_crush);
         }
-        if !cleared_any_panel {
-            super::carve::reweigh(b);
-        }
+        // Preserve mass and COM across both fresh panel restore and motor retunes (never reweigh a stripped chassis).
         fit_points_to_hull(b);
         b.rouse();
         if cleared_any_panel {
+            let (bid, bcount, bsize, bcom, bborn, bfaces) = (
+                b.id,
+                b.count,
+                b.size,
+                b.com,
+                b.born,
+                support::faces_of(&b.cells, b.size),
+            );
             self.broadphase_stale = true;
+            self.emit_born(bid, bcount, bsize, bcom, bborn, bfaces);
         }
         true
     }
@@ -8759,18 +8766,40 @@ mod handling_307_tests {
             let mut dst_bodies = Bodies::new();
             let d_low = level(&mut dst_bodies);
             let d_id = car(&mut dst_bodies, d_low);
+            let intact_mass = the(&dst_bodies, d_id).inv_mass;
+            let intact_com = the(&dst_bodies, d_id).com;
             assert!(dst_bodies.restore_damage(d_id, &p_snap));
             let db = the(&dst_bodies, d_id);
             let dl = db.live.as_ref().unwrap();
             assert_eq!(db.count, detached_count, "restore_damage must clear detached panel cells from coarse grid");
             assert!(!dl.detached_panel_cells[0].is_empty(), "restore_damage must populate repair cells for detached panel");
+            assert!((db.inv_mass - intact_mass).abs() < 1e-7, "first restore preserves chassis mass");
+            assert_eq!(db.com, intact_com, "first restore preserves chassis COM");
             let d_bounds = dl.hull_bounds().unwrap();
             for a in 0..3 {
                 assert!((d_bounds.0[a] - detached_bounds.0[a]).abs() < 1e-4, "panel-cleared hull lo[{a}] matches");
                 assert!((d_bounds.1[a] - detached_bounds.1[a]).abs() < 1e-4, "panel-cleared hull hi[{a}] matches");
             }
+            // Reapplying the same snapshot (as on a motor retune) must also preserve mass & COM!
+            assert!(dst_bodies.restore_damage(d_id, &p_snap));
+            assert!((the(&dst_bodies, d_id).inv_mass - intact_mass).abs() < 1e-7, "reapplying damage after retune preserves mass");
+            assert_eq!(the(&dst_bodies, d_id).com, intact_com, "reapplying damage after retune preserves COM");
             assert!(dst_bodies.repair(d_id));
             assert_eq!(the(&dst_bodies, d_id).count, intact_count, "repair after restore_damage must restore full intact panel cells");
+        }
+        // Part C: `restore_cut` operates directly in local grid coordinates, giving identical cells at solver X=0 vs X=512.
+        {
+            let mut b0 = Bodies::new();
+            let l0 = level(&mut b0);
+            let id0 = car(&mut b0, l0);
+            let mut b512 = Bodies::new();
+            let l512 = level(&mut b512);
+            let id512 = car(&mut b512, l512);
+            b512.list.iter_mut().find(|b| b.id == id512).unwrap().pos[0] += 512.0;
+            let params = [10.49999, 5.0, 9.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+            assert!(b0.restore_cut(id0, SKIN_CUT_PLANE, params) > 0);
+            assert!(b512.restore_cut(id512, SKIN_CUT_PLANE, params) > 0);
+            assert_eq!(the(&b0, id0).cells, the(&b512, id512).cells, "local restore_cut is invariant to solver world position");
         }
     }
 }

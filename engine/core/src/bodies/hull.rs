@@ -160,7 +160,8 @@ impl Hull {
     }
 
     /// Restores crushed box bounds from six non-negative inward face depths `[loX, loY, loZ, hiX, hiY, hiZ]`,
-    /// enforcing the same 55% survival span floor as `crush_local`. Returns false if any depth is non-finite.
+    /// preserving post-cut spans down to 1 cell (matching `keep_crush`; the 55% floor lives in `crush_local`).
+    /// Returns false if any depth is non-finite.
     pub(super) fn restore_crush(&mut self, depths: [f32; 6]) -> bool {
         if depths.iter().any(|v| !v.is_finite()) {
             return false;
@@ -169,7 +170,7 @@ impl Hull {
         let (mut lo, mut hi) = (orig_lo, orig_hi);
         for a in 0..3 {
             let span = orig_hi[a] - orig_lo[a];
-            let min_span = (span * 0.55).max(2.0).min(span);
+            let min_span = 1.0f32.min(span);
             let max_crush = (span - min_span).max(0.0);
             let mut d_lo = depths[a].max(0.0);
             let mut d_hi = depths[a + 3].max(0.0);

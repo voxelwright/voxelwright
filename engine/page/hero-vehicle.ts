@@ -85,6 +85,10 @@ export interface VehicleHero {
   surfaceMask?: HeroSurfaceMaskDescriptor
   /** HMS1 rest-grid dimensions (`size`, `per`, `low`) read from record metadata without decoding 2.5 cm fine voxel runs (#1141). */
   restBox?: { readonly size: [number, number, number]; readonly per: number; readonly low: [number, number, number] }
+  /** Authored fine-rest subdivision per coarse cell (default 4), preserved across shared spawn fallback (#1151). */
+  finePer?: number
+  /** Authored fine-rest origin offset in coarse cells (default `[0, 0, 0]`), preserved across shared spawn fallback (#1151). */
+  fineLow?: readonly [number, number, number]
 }
 
 const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]

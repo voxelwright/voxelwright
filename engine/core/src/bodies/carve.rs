@@ -460,6 +460,20 @@ pub fn carve_sphere_with(
         return CarveReport::empty();
     }
     let local = sphere_to_local(body, world_center, radius);
+    carve_sphere_local(body, local, opts, next_id)
+}
+
+/// Carves a body-local sphere directly in `body`'s grid without a world-space float round-trip (#1151).
+pub fn carve_sphere_local(
+    body: &mut Body,
+    local: LocalSphere,
+    opts: CarveOptions,
+    next_id: &mut u32,
+) -> CarveReport {
+    let radius = local.radius;
+    if body.count == 0 || !finite_v(local.center) || !radius.is_finite() || radius <= 0.0 {
+        return CarveReport::empty();
+    }
     // GLASS has the largest `gives` factor: 44/16 = 2.75.
     let max_r = if opts.respect_gives { radius * (44.0 / 16.0) } else { radius };
     let Some((lo, hi)) = clamp_aabb(
@@ -547,6 +561,25 @@ pub fn carve_capsule_with(
         return CarveReport::empty();
     }
     let cap = capsule_to_local(body, world_a, world_b, radius);
+    carve_capsule_local(body, cap, opts, next_id)
+}
+
+/// Carves a body-local capsule directly in `body`'s grid without a world-space float round-trip (#1151).
+pub fn carve_capsule_local(
+    body: &mut Body,
+    cap: LocalCapsule,
+    opts: CarveOptions,
+    next_id: &mut u32,
+) -> CarveReport {
+    let radius = cap.radius;
+    if body.count == 0
+        || !finite_v(cap.a)
+        || !finite_v(cap.b)
+        || !radius.is_finite()
+        || radius <= 0.0
+    {
+        return CarveReport::empty();
+    }
     let max_r = if opts.respect_gives { radius * (44.0 / 16.0) } else { radius };
     let min_p = [cap.a[0].min(cap.b[0]) - max_r, cap.a[1].min(cap.b[1]) - max_r, cap.a[2].min(cap.b[2]) - max_r];
     let max_p = [cap.a[0].max(cap.b[0]) + max_r, cap.a[1].max(cap.b[1]) + max_r, cap.a[2].max(cap.b[2]) + max_r];
@@ -619,6 +652,32 @@ pub fn carve_plane(
     }
     let Some(plane) = plane_to_local(body, world_point, world_normal, thickness * 0.5) else {
         return CarveReport::empty();
+    };
+    carve_plane_local(body, plane, next_id)
+}
+
+/// Slices `body` along a body-local plane directly in `body`'s grid without a world-space float round-trip (#1151).
+pub fn carve_plane_local(
+    body: &mut Body,
+    plane: LocalPlane,
+    next_id: &mut u32,
+) -> CarveReport {
+    if body.count == 0
+        || !finite_v(plane.point)
+        || !finite_v(plane.normal)
+        || !plane.half_thickness.is_finite()
+        || plane.half_thickness <= 0.0
+    {
+        return CarveReport::empty();
+    }
+    let n2 = dot(plane.normal, plane.normal);
+    if n2 < 1e-12 {
+        return CarveReport::empty();
+    }
+    let plane = LocalPlane {
+        point: plane.point,
+        normal: scale(plane.normal, 1.0 / n2.sqrt()),
+        half_thickness: plane.half_thickness,
     };
 
     let [sx, sy, sz] = body.size;

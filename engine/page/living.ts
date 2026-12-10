@@ -1886,11 +1886,6 @@ export function living(o: {
       )
       if (!state) return
       w.piece.deform = state
-      if (i === 0) {
-        const live = (thing.unmatchedLiveImpacts ??= [])
-        if (live.length >= 96) live.shift()
-        live.push({ at: [local[0] + w.low[0], local[1] + w.low[1], local[2] + w.low[2]], speed })
-      }
       const prevs = [was0, was1, was2, was3]
       if (w.glass.length) {
         let nearIdx = -1
@@ -2048,24 +2043,50 @@ export function living(o: {
       const cuts = snap.cuts ?? []
       if (cuts.length) {
         const appliedKeys = (primaryWorn.appliedCutKeys ??= new Set())
+        const [csx, csy, csz] = orig.coarseSize
         let fullMask: Uint32Array | null = null
-        let maskOffset: [number, number, number] | null = null
+        const maskOffset: [number, number, number] = [-shift[0], -shift[1], -shift[2]]
         for (const c of cuts) {
           const sig = cutSignature(c.kind, c.params)
           if (appliedKeys.has(sig)) continue
           appliedKeys.add(sig)
-          if (!fullMask) {
-            const [csx, csy, csz] = orig.coarseSize
-            fullMask = new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
-            maskOffset = [-shift[0], -shift[1], -shift[2]]
+          let maskBits: Uint32Array
+          if (c.kind === 2 && snap.planes.length) {
+            // For a cleave without a live SKIN_CLIP mask, derive the surviving-island half-space mask from `snap.planes`
+            // so both the kerf AND the detached side are removed instead of retaining both islands (#1151).
+            const [cx, cy, cz, cnx, cny, cnz] = c.params
+            const clen = Math.hypot(cnx, cny, cnz)
+            const half = Math.max(0, c.params[6] ?? 0)
+            const matchPlane = clen > 1e-8 ? snap.planes.find(([pnx, pny, pnz, pd]) => {
+              const dot = Math.abs((pnx * cnx + pny * cny + pnz * cnz) / clen)
+              if (dot < 0.98) return false
+              const dist = pnx * cx + pny * cy + pnz * cz + pd
+              return Math.abs(Math.abs(dist) - half) < 0.35
+            }) : undefined
+            if (matchPlane) {
+              const [pnx, pny, pnz, pd] = matchPlane
+              maskBits = new Uint32Array(Math.ceil((csx * csy * csz) / 32))
+              for (let my = 0; my < csy; my++) for (let mz = 0; mz < csz; mz++) for (let mx = 0; mx < csx; mx++) {
+                if ((mx + 0.5) * pnx + (my + 0.5) * pny + (mz + 0.5) * pnz + pd >= -1e-3) {
+                  const bit = (my * csz + mz) * csx + mx
+                  maskBits[bit >>> 5] |= 1 << (bit & 31)
+                }
+              }
+            } else {
+              fullMask ??= new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
+              maskBits = fullMask
+            }
+          } else {
+            fullMask ??= new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
+            maskBits = fullMask
           }
           const res = clipFineSkin({
             kinds: primaryWorn.kinds,
             size: primaryWorn.size,
             per: primaryWorn.per,
             surface: ensureWornSurface(thing.id, primaryWorn),
-            maskBits: fullMask,
-            maskOffset: maskOffset!,
+            maskBits,
+            maskOffset,
             maskSize: orig.coarseSize,
             cutKind: c.kind,
             cutParams: shiftCutParams(c.kind, c.params, shift),
@@ -2241,19 +2262,18 @@ export function living(o: {
       pendingSelfClips.delete(thing.id)
       if (primaryOrig && worn[0]) for (const clip of queuedClips) applySelfSkinClip(thing, primaryOrig, worn[0], clip)
     }
-    // Reconcile durable damage snapshot (`controls.damage`) BEFORE `loadHero` so HMS1 mounts with exact `partMask`/`planes`/`charred`/`deform`.
-    if (thing.durableDamage) {
-      pendingDents.delete(thing)
-      reconcileDamage(thing, thing.durableDamage)
-    }
-    if (primaryOrig && thing.hero) loadHero(thing, primaryOrig)
     // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
     const eye = clearEye(eyeOf(thing), thing.motor.front, wornParts)
     if (eye) thing.eye = eye
     thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), wornParts)
+    // Replay buffered live strikes FIRST so `unmatchedLiveImpacts` tracks them; `reconcileDamage` then consumes
+    // snapshot-covered hits without duplication while preserving newer/post-cap buffered strikes (#1151).
     const queued = pendingDents.get(thing)
     pendingDents.delete(thing)
     const windows = queued ? replayDents(thing, queued) : 0
+    // Reconcile durable damage snapshot (`controls.damage`) BEFORE `loadHero` so HMS1 mounts with exact `partMask`/`planes`/`charred`/`deform`.
+    if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
+    if (primaryOrig && thing.hero) loadHero(thing, primaryOrig)
     arrivalsWorn.push({ kit: fromKit > 0 && fromKit === worn.filter((w, i) => !(i > 0 && w.per > 4)).length, late, ms: +(performance.now() - t0).toFixed(2), at: t0, scans: lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes - work0, cells: worn.reduce((n, w) => n + w.kinds.length, 0), faces, glass: worn.reduce((n, w) => n + w.glass.length / 3, 0), dents: queued?.length ?? 0, windows })
     if (arrivalsWorn.length > 256) arrivalsWorn.shift()
     // On phones, solo cars (ambient and summoned/kept) keep carved skins on `looks`/`piece.skin`/`origSkins` and only
@@ -2763,16 +2783,30 @@ export function living(o: {
     o.hud.notice(thing.name ? `Your ${thing.name} is wrecked` : 'Vehicle wrecked', 4000)
   }
   if (o.world) {
-    /** Rebuilds a 1-per-coarse baseline Uint16Array from a shared record's rows so an HMS1 hero car with no fine cells still mounts its hero mesh (#1151). */
-    const coarseBaseline = (rec: { cells: Int32Array; box: readonly number[] }, size: readonly [number, number, number]): Uint16Array => {
-      const [w, h, d] = size, out = new Uint16Array(w * h * d)
+    /** Rebuilds a baseline Uint16Array upsampled to the authored fine-rest grid `(fineSize, per, fineLow)` so HMS1 keeps exact scale when fine voxels are unavailable (#1151). */
+    const coarseBaseline = (
+      rec: { cells: Int32Array; box: readonly number[] },
+      size: readonly [number, number, number],
+      per: number,
+      fineSize: readonly [number, number, number],
+      fineLow: readonly [number, number, number],
+    ): Uint16Array => {
+      const [w, h, d] = size
+      const [fw, fh, fd] = fineSize
+      const out = new Uint16Array(fw * fh * fd)
       const [x0, y0, z0] = rec.box
+      const [lox, loy, loz] = fineLow
       for (let i = 0; i + 4 < rec.cells.length; i += 5) {
-        const y = rec.cells[i + 2] - y0, z = rec.cells[i + 3] - z0, k = rec.cells[i + 4] & 0xffff
-        if (y < 0 || y >= h || z < 0 || z >= d || !k) continue
+        const cy = rec.cells[i + 2] - y0, cz = rec.cells[i + 3] - z0, k = rec.cells[i + 4] & 0xffff
+        if (cy < 0 || cy >= h || cz < 0 || cz >= d || !k) continue
         const a = Math.max(0, rec.cells[i] - x0), b = Math.min(w, rec.cells[i + 1] - x0)
-        const base = (y * d + z) * w
-        for (let x = a; x < b; x++) out[base + x] = k
+        const fy0 = Math.max(0, Math.round((cy - loy) * per)), fy1 = Math.min(fh, Math.round((cy + 1 - loy) * per))
+        const fz0 = Math.max(0, Math.round((cz - loz) * per)), fz1 = Math.min(fd, Math.round((cz + 1 - loz) * per))
+        const fx0 = Math.max(0, Math.round((a - lox) * per)), fx1 = Math.min(fw, Math.round((b - lox) * per))
+        if (fx0 >= fx1 || fy0 >= fy1 || fz0 >= fz1) continue
+        for (let fy = fy0; fy < fy1; fy++) for (let fz = fz0; fz < fz1; fz++) {
+          out.fill(k, (fy * fd + fz) * fw + fx0, (fy * fd + fz) * fw + fx1)
+        }
       }
       return out
     }
@@ -2818,14 +2852,19 @@ export function living(o: {
         void Promise.all(kept.map(fetchKinds)).then((all) => {
           const parts = kept.flatMap((f, i) => { const kinds = all[i]; return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
           if (parts.length) wear(thing, parts)
-          else if (thing.hero) wear(thing, [{ kinds: coarseBaseline(record, size), size, per: 1, low: [0, 0, 0] }])
-          else {
+          else if (thing.hero) {
+            const f0 = kept[0]
+            wear(thing, [{ kinds: coarseBaseline(record, size, f0.per, f0.size, f0.low), size: f0.size, per: f0.per, low: f0.low }])
+          } else {
             thing.kept = undefined
             if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
           }
         })
       } else if (thing.hero && o.look) {
-        wear(thing, [{ kinds: coarseBaseline(record, size), size, per: 1, low: [0, 0, 0] }])
+        const per = thing.hero.finePer ?? 4
+        const low: [number, number, number] = thing.hero.fineLow ? [thing.hero.fineLow[0], thing.hero.fineLow[1], thing.hero.fineLow[2]] : [0, 0, 0]
+        const fineSize: [number, number, number] = [size[0] * per, size[1] * per, size[2] * per]
+        wear(thing, [{ kinds: coarseBaseline(record, size, per, fineSize, low), size: fineSize, per, low }])
       } else if (thing.durableDamage) {
         reconcileDamage(thing, thing.durableDamage)
       }
@@ -3009,7 +3048,9 @@ export function living(o: {
               new Promise<Fine[]>((r) => setTimeout(() => r([]), 8_000)),
             ])
             : Promise.resolve([])
+        let firstFine: Fine | undefined
         void fineReady.then((fineList) => {
+          firstFine = fineList[0]
           // Skip uploading the interior voxel skin when the hero car carries a modular `cockpit` sub-mesh (#929, #1151).
           const hasCockpitSub = Boolean(making.hero?.subMeshes?.some((sub) => sub.slot === 'cockpit'))
           const uploadList = hasCockpitSub ? fineList.filter((f, i) => !(i > 0 && f.per > 4)) : fineList
@@ -3017,7 +3058,14 @@ export function living(o: {
         }).then((kept) => {
           if (!hoped.has(ref)) return
           const fine = kept.filter((f): f is FineKept => f !== null)
-          const hero = making.hero ? heroControlsOf(making.hero) ?? undefined : undefined
+          const heroInput = making.hero
+            ? {
+              ...making.hero,
+              ...(making.hero.finePer === undefined && firstFine ? { finePer: firstFine.per } : {}),
+              ...(making.hero.fineLow === undefined && firstFine ? { fineLow: firstFine.low } : {}),
+            }
+            : undefined
+          const hero = heroInput ? heroControlsOf(heroInput) ?? undefined : undefined
           const husk = making.husk ? huskControlsOf(making.husk) ?? undefined : undefined
           const controls: Controls = {
             scheme: making.controls ?? 'drive',
@@ -3259,16 +3307,17 @@ export function living(o: {
         }
       }
       if (hasClips && clips) for (const clip of clips) {
+        const bufferSelfClip = () => {
+          if (!pendingSelfClips.has(clip.parentId) && pendingSelfClips.size >= 64) {
+            const oldest = pendingSelfClips.keys().next().value
+            if (oldest !== undefined) pendingSelfClips.delete(oldest)
+          }
+          const list = pendingSelfClips.get(clip.parentId) ?? []
+          if (list.length < 32) { list.push(clip); pendingSelfClips.set(clip.parentId, list) }
+        }
         const orig = origSkins.get(clip.parentId)
         if (!orig || !o.look) {
-          if (clip.childId === clip.parentId && o.look) {
-            if (!pendingSelfClips.has(clip.parentId) && pendingSelfClips.size >= 64) {
-              const oldest = pendingSelfClips.keys().next().value
-              if (oldest !== undefined) pendingSelfClips.delete(oldest)
-            }
-            const list = pendingSelfClips.get(clip.parentId) ?? []
-            if (list.length < 32) { list.push(clip); pendingSelfClips.set(clip.parentId, list) }
-          }
+          if (clip.childId === clip.parentId && o.look) bufferSelfClip()
           continue
         }
         const shift = fineShiftOf(orig, clip.parentId)
@@ -3485,7 +3534,7 @@ export function living(o: {
         if (clip.childId === clip.parentId) {
           const thing = things.find((t) => t.id === clip.childId)
           const w = thing && looks.get(thing)?.[0]
-          if (!thing || !w) continue
+          if (!thing || !w) { bufferSelfClip(); continue }
           applySelfSkinClip(thing, orig, w, clip)
           continue
         }
