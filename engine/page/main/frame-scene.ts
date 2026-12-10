@@ -1187,6 +1187,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       )
       out.gtaoRan = march.gtaoRan
       const giRan = march.giRan
+      // Skinned people take their ambient light from the cascades the march's GI just wrote (#1066), before the overlays draw them.
+      if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, giRan ? giPass : null)
       const restirRan = march.restirRan
       out.giRan = giRan
       out.restirRan = restirRan
