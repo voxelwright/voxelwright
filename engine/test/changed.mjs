@@ -173,6 +173,7 @@ export const OUTSIDE_RUNNERS = {
   'water-layers.mjs': { kind: 'gpu-standalone', reason: 'standalone WebGPU multi-layer water brick check' },
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
+  'source-levels-perf.mjs': { kind: 'tool', reason: 'frame cost of the workbench source view per level (#947); needs the dev-only reduced copies on this machine, skips without them' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
   'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
