@@ -1494,6 +1494,7 @@ const isCookedBay = (body: TileBuffer): boolean =>
   body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
 
 let cookWorker: Worker | null = null
+let cookBridgesSent = false
 let cookSeq = 0
 let cookFailures = 0
 let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
@@ -1510,6 +1511,7 @@ function scheduleCookIdle() {
     if (cooking.size === 0 && cookWorker) {
       cookWorker.terminate()
       cookWorker = null
+      cookBridgesSent = false
     }
   }, 5000)
 }
@@ -1517,6 +1519,7 @@ function stopCookWorker(reason: string) {
   clearCookIdle()
   const w = cookWorker
   cookWorker = null
+  cookBridgesSent = false
   if (w) { try { w.terminate() } catch {} }
   const err = new Error(reason)
   for (const job of cooking.values()) job.reject(err)
@@ -1549,6 +1552,7 @@ function ensureCookWorker(): Worker | null {
       stopCookWorker('bay cook worker failed')
     }
     cookWorker = w
+    cookBridgesSent = false
     return w
   } catch {
     cookFailures = 3
@@ -1562,8 +1566,20 @@ function ensureCookWorker(): Worker | null {
  */
 async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
   if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
+  // Ensure the surveyed bridges buffer is available so the cook worker installs `bay_bridges` before its first tile
+  // and `level_street_mounds` applies the bridge + 12 m abutment guard identically to raw loads (#1115).
+  const bridges = await surveyedBridges().catch(() => null)
   const w = ensureCookWorker()
   if (!w) return stripWires ? stripWireFixtures(raw) : raw
+  if (!cookBridgesSent) {
+    cookBridgesSent = true
+    if (bridges && bridges.byteLength > 0) {
+      const copy = bridges.slice(0)
+      w.postMessage({ bridges: copy }, [copy])
+    } else {
+      w.postMessage({ bridges: null })
+    }
+  }
   const id = ++cookSeq
   return new Promise<ArrayBuffer>((resolve, reject) => {
     cooking.set(id, { resolve, reject })
@@ -2251,6 +2267,15 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           if (mine!.get(key) !== entry) {
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             return false
+          }
+          // Raw `BAY1` fallback tiles run `level_street_mounds` inside `bay_load`, so wait for `applySurvey`
+          // (`bay_bridges`) before ingesting raw packs; cooked `BAYC` tiles already applied it in `bay-cook.ts` (#1115).
+          if (b && b.byteLength >= 4 && new DataView(b, 0, 4).getUint32(0, true) === 0x31594142) {
+            await surveyReady(core)
+            if (mine!.get(key) !== entry) {
+              if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+              return false
+            }
           }
           const pace = owns && mine!.size > 4
           const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry, mode)

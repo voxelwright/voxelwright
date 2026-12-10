@@ -18,6 +18,7 @@ for (const [args, says] of [
   [['--list', '-1'], /--list takes a whole number/],
   [['--baseline'], /--baseline takes a value/],
   [['--baseline', '--strict'], /--baseline takes a value/],
+  [['--no-regressions'], /--no-regressions requires --baseline/],
 ]) {
   test(`refuses ${args.join(' ')}`, () => {
     const r = run(...args)

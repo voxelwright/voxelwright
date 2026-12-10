@@ -296,6 +296,23 @@ class StreetMoundsRepairTests(unittest.TestCase):
         np.testing.assert_array_equal(sq.ground[:, 0], seam_col0)
         np.testing.assert_array_equal(sq.ground[:, -1], seam_col_end)
 
+    def test_smooth_lower_mounds_never_raises_ground_above_original(self):
+        # Two-cell component [201, 205] above reference [198, 200] with all exterior neighbours at 203:
+        # boundary floor min_bound=203 must lower 205 -> 203 without ever raising 201 -> 203.
+        g = np.full((7, 7), 203.0, dtype=np.float32)
+        surf = np.full((7, 7), 203.0, dtype=np.float32)
+        g[3, 3], g[3, 4] = 201.0, 205.0
+        surf[3, 3], surf[3, 4] = 198.0, 200.0
+        elig = np.ones((7, 7), dtype=bool)
+        open_hi = np.zeros((7, 7), dtype=bool)
+        out, flat = street_detail._smooth_lower_mounds(g, surf, elig, open_hi, trigger=2.5, skirt=0.5, min_steep=2.0)
+        self.assertTrue((out <= g).all(), "ground must never be raised above its original height")
+        self.assertEqual(float(out[3, 3]), 201.0)
+        self.assertEqual(float(out[3, 4]), 203.0)
+        self.assertTrue(bool(flat[3, 4]))
+        self.assertFalse(bool(flat[3, 3]))
+
+
 
 
 if __name__ == "__main__":

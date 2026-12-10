@@ -45,6 +45,7 @@ if (!Number.isInteger(listN) || listN < 0) throw Error(`--list takes a whole num
 if (box && (box.length !== 4 || box.some((v) => !Number.isFinite(v)) || box[2] <= box[0] || box[3] <= box[1])) throw Error('--box takes x0,z0,x1,z1 in cells, x1 > x0 and z1 > z0')
 const strict = process.argv.includes('--strict')
 const noRegressions = process.argv.includes('--no-regressions')
+if (noRegressions && !baselinePath) throw Error('--no-regressions requires --baseline <file.json>')
 const BOUND = { mounds: 0, freshMounds: 0, freshPotholes: 0 }
 const HIGH = 3 // cells: 30 cm
 const POTHOLE_DEPTH = 3 // cells: 30 cm below fitted corridor surface
@@ -779,6 +780,92 @@ for (const key of keys) {
     }
   }
 
+  // ── 2b. Unkerbed surveyed OSM sidewalks (where no kerb fit covered the sidewalk corridor).
+  const localSw = new Set()
+  for (let bz = bz0; bz <= bz1; bz++) for (let bx = bx0; bx <= bx1; bx++) {
+    const arr = swBuckets.get(rKey(bx, bz))
+    if (arr) for (const si of arr) localSw.add(si)
+  }
+  const OSM_SW_HALF = 18 // 1.8 m half-width along surveyed OSM sidewalk centrelines
+  const osmSwBestDist = new Float32Array(N).fill(1e9)
+  for (const swi of localSw) {
+    const pts = swItems[swi].pts
+    if (pts.length < 2) continue
+    const run = new Float64Array(pts.length)
+    for (let i = 1; i < pts.length; i++) run[i] = run[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
+    const total = run[pts.length - 1]
+    if (total < 15) continue
+    const nSt = Math.max(2, Math.ceil(total / STATION) + 1)
+    let sStart = -1, sEnd = -1
+    for (let si = 0; si < nSt; si++) {
+      const s = Math.min(total, si * STATION)
+      const [px, pz] = samplePoly(pts, run, s)
+      if (px >= x0 && px <= x1 && pz >= z0 && pz <= z1) {
+        if (sStart < 0) sStart = si
+        sEnd = si
+      }
+    }
+    if (sStart < 0) continue
+    const m = sEnd - sStart + 1
+    if (m < 2) continue
+    const rawY = new Float64Array(m), valid = new Uint8Array(m)
+    for (let j = 0; j < m; j++) {
+      const s = Math.min(total, (sStart + j) * STATION)
+      const [px, pz, nx, nz] = samplePoly(pts, run, s)
+      const swVals = []
+      for (const d of [-10, -5, 0, 5, 10]) {
+        const cell = gridG(px + nx * d, pz + nz * d)
+        if (!cell) continue
+        if (cell.sort === PAVEMENT || (cell.sort === GRASS && (cell.stem || (cell.raw & CANOPY)))) swVals.push(cell.g)
+      }
+      if (!swVals.length) continue
+      rawY[j] = quantile(swVals, 0.30)
+      valid[j] = 1
+    }
+    if (valid.reduce((a, v) => a + v, 0) < 2) continue
+    const fitY = fitAsymmetricProfile(rawY, valid, 8.0)
+    for (let kSeg = 0; kSeg + 1 < pts.length; kSeg++) {
+      const ax = pts[kSeg][0], az = pts[kSeg][1], bx = pts[kSeg + 1][0], bz = pts[kSeg + 1][1]
+      if (Math.max(ax, bx) + OSM_SW_HALF < x0 || Math.min(ax, bx) - OSM_SW_HALF > x1 || Math.max(az, bz) + OSM_SW_HALF < z0 || Math.min(az, bz) - OSM_SW_HALF > z1) continue
+      const dx = bx - ax, dz = bz - az, segLen = Math.hypot(dx, dz)
+      if (segLen < 1e-4) continue
+      const aMin = Math.max(0, Math.floor((Math.min(ax, bx) - OSM_SW_HALF - x0) / S))
+      const aMax = Math.min(W - 1, Math.ceil((Math.max(ax, bx) + OSM_SW_HALF - x0) / S))
+      const bMin = Math.max(0, Math.floor((Math.min(az, bz) - OSM_SW_HALF - z0) / S))
+      const bMax = Math.min(W - 1, Math.ceil((Math.max(az, bz) + OSM_SW_HALF - z0) / S))
+      for (let b = bMin; b <= bMax; b++) {
+        const wz = z0 + b * S
+        for (let a = aMin; a <= aMax; a++) {
+          const k = b * W + a
+          // Keep carriageway (kind === 1) and kerb-fitted sidewalk (swBestDist < 1e8) intact.
+          if (kind[k] === 1 || swBestDist[k] < 1e8) continue
+          if (raw[k] < 0 || tagArr[k] === 1 || tagArr[k] === 2 || (raw[k] & BUILT) || sort[k] === WATER || g[k] <= -20) continue
+          if ((raw[k] & 7) === PAVEMENT && (raw[k] & STEPS)) continue
+          const isPave = (sort[k] === PAVEMENT || sort[k] === ROAD) && PAVED.has(matArr[k])
+          const isLeafySw = sort[k] === GRASS && (stem[k] || (raw[k] & CANOPY))
+          if (!isPave && !isLeafySw) continue
+          const wx = x0 + a * S
+          const rawF = ((wx - ax) * dx + (wz - az) * dz) / (segLen * segLen)
+          if (rawF < -0.05 || rawF > 1.05) continue
+          const f = Math.max(0, Math.min(1, rawF))
+          const cx = ax + dx * f, cz = az + dz * f
+          const dist = Math.hypot(wx - cx, wz - cz)
+          if (dist > OSM_SW_HALF || dist >= osmSwBestDist[k]) continue
+          const st = run[kSeg] + f * segLen
+          const idxF = st / STATION - sStart
+          if (idxF < -0.5 || idxF > m - 0.5) continue
+          const i0 = Math.max(0, Math.min(m - 1, Math.floor(idxF)))
+          const i1 = Math.min(m - 1, i0 + 1)
+          const t = Math.max(0, Math.min(1, idxF - i0))
+          osmSwBestDist[k] = dist
+          kind[k] = 2
+          surf[k] = fitY[i0] * (1 - t) + fitY[i1] * t
+          ownerChain[k] = -(kerbs.polys.length + swi + 1)
+        }
+      }
+    }
+  }
+
   // ── 3. Classify off-corridor paved samples (lots == 0 banks / park paths / unmapped asphalt) separately.
   for (let b = 0; b < W; b++) for (let a = 0; a < W; a++) {
     const k = b * W + a
@@ -945,29 +1032,52 @@ for (const key of keys) {
 let regression = null
 if (baselinePath) {
   const base = JSON.parse(readFileSync(resolve(baselinePath), 'utf8'))
-  if (Array.isArray(base.sampleTiles)) {
-    const sameTiles = base.sampleTiles.length === keys.length && base.sampleTiles.every((t, i) => t === keys[i])
-    if (!sameTiles) throw Error(`baseline ${baselinePath} sampled ${base.sampleTiles.length} tile(s) which do not match this run's ${keys.length} tile(s)`)
-  } else if (typeof base.tiles === 'number' && base.tiles !== keys.length) {
-    throw Error(`baseline ${baselinePath} sampled ${base.tiles} tile(s), but this run sampled ${keys.length} tile(s)`)
+  if (!Array.isArray(base.sampleTiles)) {
+    throw Error(`baseline ${baselinePath} has no sampleTiles list; regenerate it with the updated check-street-mounds.mjs before running regression checks`)
   }
-  const matchNear = (item, list) => list.some((b) => Math.hypot(item.at[0] - b.at[0], item.at[2] - b.at[2]) <= REGRESS_MATCH_M)
+  const sameTiles = base.sampleTiles.length === keys.length && base.sampleTiles.every((t, i) => t === keys[i])
+  if (!sameTiles) {
+    throw Error(`baseline ${baselinePath} sampled ${base.sampleTiles.length} tile(s) which do not match this run's ${keys.length} tile(s)`)
+  }
+  // Greedy closest-pair one-to-one matching within REGRESS_MATCH_M so a single baseline defect cannot mask two
+  // nearby candidate defects (e.g. an existing mound plus a new one 4 m away).
+  const diffOneToOne = (afterList, beforeList) => {
+    const pairs = []
+    for (let ai = 0; ai < afterList.length; ai++) {
+      const a = afterList[ai]
+      for (let bi = 0; bi < beforeList.length; bi++) {
+        const b = beforeList[bi]
+        const d = Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2])
+        if (d <= REGRESS_MATCH_M) pairs.push([d, ai, bi])
+      }
+    }
+    pairs.sort((p, q) => p[0] - q[0])
+    const usedAfter = new Uint8Array(afterList.length)
+    const usedBefore = new Uint8Array(beforeList.length)
+    for (const [, ai, bi] of pairs) {
+      if (usedAfter[ai] || usedBefore[bi]) continue
+      usedAfter[ai] = 1
+      usedBefore[bi] = 1
+    }
+    const fresh = afterList.filter((_, i) => !usedAfter[i])
+    const removed = beforeList.filter((_, i) => !usedBefore[i])
+    return { fresh, removed }
+  }
   const baseMounds = base.mounds || []
   const basePotholes = base.potholes || []
-  const freshMounds = mounds.filter((m) => !matchNear(m, baseMounds))
-  const removedMounds = baseMounds.filter((b) => !matchNear(b, mounds))
-  const freshPotholes = potholes.filter((p) => !matchNear(p, basePotholes))
+  const mDiff = diffOneToOne(mounds, baseMounds)
+  const pDiff = diffOneToOne(potholes, basePotholes)
   regression = {
     baseline: baselinePath,
     beforeMounds: baseMounds.length,
     afterMounds: mounds.length,
-    removedMounds: removedMounds.length,
-    freshMoundsCount: freshMounds.length,
+    removedMounds: mDiff.removed.length,
+    freshMoundsCount: mDiff.fresh.length,
     beforePotholes: basePotholes.length,
     afterPotholes: potholes.length,
-    freshPotholesCount: freshPotholes.length,
-    freshMounds,
-    freshPotholes,
+    freshPotholesCount: pDiff.fresh.length,
+    freshMounds: mDiff.fresh,
+    freshPotholes: pDiff.fresh,
   }
 }
 

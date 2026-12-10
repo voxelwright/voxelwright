@@ -15091,6 +15091,69 @@ mod tests {
     }
 
     #[test]
+    fn level_street_mounds_cook_and_raw_respect_bridge_guard() {
+        let (gw, tw, gstep, tstep) = (65i32, 128i32, 10i32, 5i32);
+        let mut ground = vec![200i16; (gw * gw) as usize];
+        // Two identical compact 1.4 m Gaussian road mounds:
+        // (20, 20) sits 5 m from a surveyed bridge deck end (x=80..150, z=200 -> guarded abutment);
+        // (50, 50) sits > 30 m away (unguarded control mound).
+        for &(cx, cz) in &[(20i32, 20i32), (50i32, 50i32)] {
+            for gj in (cz - 3)..=(cz + 3) {
+                for gi in (cx - 3)..=(cx + 3) {
+                    let r2 = ((gi - cx) as f32 / 2.0).powi(2) + ((gj - cz) as f32 / 2.0).powi(2);
+                    ground[(gj * gw + gi) as usize] += (14.0 * (-r2).exp()).round() as i16;
+                }
+            }
+        }
+        let mut raw = Vec::new();
+        for w in [MAGIC_BAY1 as i32, 0, 0, 640, gstep, gw, 0, 0, tstep, tw, 0, 0, 0, 0, 0, 0] {
+            raw.extend_from_slice(&w.to_le_bytes());
+        }
+        for g in &ground {
+            raw.extend_from_slice(&g.to_le_bytes());
+        }
+        for _ in 0..(tw * tw) {
+            raw.extend_from_slice(&NONE.to_le_bytes());
+        }
+        raw.extend(vec![ROAD; (tw * tw) as usize]);
+        raw.extend(vec![8u8; (tw * tw) as usize]);
+
+        // Install a 1-span bridge deck along x=[80..150], z=200 at y=280.
+        let mut br = Vec::new();
+        let flags: u16 = bridges::FLAG_MOTORWAY | (3 << 6) | (3 << 9);
+        for w in [0x4744_5242i32, 1, 1, 2, 0] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&flags.to_le_bytes());
+        br.push(14);
+        br.push(0);
+        br.extend_from_slice(&2u16.to_le_bytes());
+        br.extend_from_slice(&0u16.to_le_bytes());
+        for w in [80i32, 200, 1120] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&[40u8, 40, 0, 0]);
+        for w in [70i16, 0, 0] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&[40u8, 40, 0, 0]);
+
+        clear();
+        unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
+        assert_eq!(bridges(), 1);
+
+        // 1. Cooked BAYC path (mirrors bay-cook.ts once bridges.bin is installed).
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), room(raw.len()), raw.len()) };
+        let cooked_len = cook(false);
+        assert!(cooked_len > 0);
+        let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_len as usize).to_vec() };
+        let p_cooked = read(&cooked).expect("cooked BAYC read");
+        assert_eq!(p_cooked.ground[(20 * gw + 20) as usize], 214, "cooked path must preserve bridge-approach mound");
+        assert!(p_cooked.ground[(50 * gw + 50) as usize] <= 202, "cooked path must flatten unguarded control mound (got {})", p_cooked.ground[(50 * gw + 50) as usize]);
+
+        // 2. Raw BAY1 fallback path (mirrors bay.ts once surveyReady completes).
+        let p_raw = read_bay1(&raw, false).expect("raw BAY1 read");
+        assert_eq!(p_raw.ground[(20 * gw + 20) as usize], 214, "raw fallback must preserve bridge-approach mound");
+        assert!(p_raw.ground[(50 * gw + 50) as usize] <= 202, "raw fallback must flatten unguarded control mound (got {})", p_raw.ground[(50 * gw + 50) as usize]);
+
+        clear();
+    }
+
+    #[test]
     fn palm_fronds_and_trunks_stay_connected_with_no_floating_leaves() {
         let trunk = [100, 100, 240, 1 | TRUNK_PALM]; // feather palm, 14 m tall
         // Even over ROAD (`on_road = true`), the curving trunk itself must stay anchored at ground rather than severed above g + 32.

@@ -1049,8 +1049,8 @@ def _smooth_lower_mounds(g, surf, eligible, open_higher_mask, *, trigger=2.5, sk
             ex = excess[j, i]
             t = max(0.0, min(1.0, (ex - skirt) / max(trigger - skirt, 1e-6)))
             alpha = t * t * (3.0 - 2.0 * t)
-            # Maximum/minimum principle floor: never lower any sample below its lowest eligible boundary neighbour.
-            new_y = max(min_bound, min(g[j, i], g[j, i] - alpha * ex))
+            # Maximum/minimum principle floor, capped at original height so ground is never raised.
+            new_y = min(float(g[j, i]), max(min_bound, g[j, i] - alpha * ex))
             out[j, i] = new_y
         # Discrete no-local-pit guard: no lowered cell may sit below all four of its neighbours (prevents seam dips).
         for _ in range(4):
