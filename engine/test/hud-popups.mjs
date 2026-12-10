@@ -51,6 +51,14 @@ const HARNESS = `<!doctype html>
     root.classList.toggle('riding', !!s.driving)
     root.classList.toggle('driving', !!s.driving)
     root.classList.add('arrived')
+    // macOS and iOS set -apple-system wider than Linux's stand-in does, which wrapped the multiplier onto a second line.
+    // This gives that name a face 12% wider, so the same layout fault shows on any machine.
+    if (s.wide) {
+      const css = document.createElement('style')
+      css.textContent = '@font-face { font-family: "-apple-system"; src: local("Liberation Sans Bold"), local("Arial Bold"), local("Helvetica Bold"); size-adjust: 112%; font-weight: 100 900; }'
+      document.head.append(css)
+      await document.fonts.load('800 12px -apple-system')
+    }
     const panel = over.panel('stunts')
     if (s.stunt) {
       panel.dataset.state = 'active'
@@ -81,6 +89,8 @@ const HARNESS = `<!doctype html>
 const STATES = [
   { name: 'driving, a near miss and a witness', driving: true, stunt: 'NEAR MISS', notices: ['Witness calling SFPD...'] },
   { name: 'driving, a long stunt and a long notice', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'] },
+  { name: 'driving, a long stunt and a long notice in wider fonts', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true },
+  { name: 'driving, a new best in wider fonts', driving: true, stunt: 'NEW BEST · BANKED', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true },
   { name: 'driving, a phone message and a notice', driving: true, toast: true, notices: ['Locked to 30 fps for smoother play'] },
   { name: 'on foot, the session note beside a person', person: true, notices: ['The last session ended suddenly — a note is ready if you want to send it'] },
   { name: 'on foot, a phone message and a notice', toast: true, notices: ['Witness calling SFPD...'] },
@@ -128,8 +138,11 @@ try {
             if (r.left < p.left - 0.5 || r.right > p.right + 0.5) cut.push(`${sel} ${Math.round(r.left)}-${Math.round(r.right)} of ${Math.round(p.left)}-${Math.round(p.right)}`)
           }
         }
+        // Upright, the stunt's figures stay on one line: a second one pushes the notice under it into the middle.
+        const middleOf = (sel) => { const r = stunt.querySelector(sel).getBoundingClientRect(); return (r.top + r.bottom) / 2 }
+        const wrapped = stunt?.checkVisibility({ visibilityProperty: true }) ? ['.st-label', '.st-mult'].filter((sel) => Math.abs(middleOf(sel) - middleOf('.st-score')) > 8) : []
         return {
-          popups: out, cut,
+          popups: out, cut, wrapped,
           speed: d.checkVisibility() && b.width > 1 ? { name: 'speed', left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null,
           street: s.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && w.width > 1 ? { name: 'street', left: w.left, top: w.top, right: w.right, bottom: w.bottom } : null,
         }
@@ -138,7 +151,7 @@ try {
       const where = (p) => `${p.name}[${Math.round(p.left)},${Math.round(p.top)},${Math.round(p.right)},${Math.round(p.bottom)}]`
       const meet = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1
       const middle = { left: screen.width / 4, right: (screen.width * 3) / 4, top: screen.height / 3, bottom: (screen.height * 2) / 3 }
-      const { popups, speed, street, cut } = seen
+      const { popups, speed, street, cut, wrapped } = seen
       const wanted = [state.notices && 'notice', state.stunt && 'stunt', state.toast && 'message', state.person && 'person'].filter(Boolean)
       check(wanted.every((n) => popups.some((p) => p.name === n)), `${state.name}: shown ${popups.map(where).join(' ')}`)
       const central = popups.filter((p) => meet(p, middle))
@@ -146,6 +159,7 @@ try {
       const off = popups.filter((p) => p.left < screen.safe.left - 1 || p.top < screen.safe.top - 1 || p.right > screen.width - screen.safe.right + 1 || p.bottom > screen.height - screen.safe.bottom + 1)
       check(off.length === 0, `${state.name}: all inside the safe area (${off.map(where).join(' ') || 'inside'})`)
       if (state.stunt) check(cut.length === 0, `${state.name}: the stunt's name, score and multiplier are whole (${cut.join(', ') || 'whole'})`)
+      if (state.stunt && screen.height > screen.width) check(wrapped.length === 0, `${state.name}: the stunt's figures are on one line (${wrapped.join(', ') || 'one line'})`)
       const all = [...popups, speed, street].filter(Boolean)
       const stacked = []
       for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (meet(all[i], all[j])) stacked.push(`${where(all[i])} on ${where(all[j])}`)

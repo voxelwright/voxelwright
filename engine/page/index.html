@@ -136,7 +136,7 @@
      the minimap and the street's name; the keys of the car above them are at the right. */
   @media (pointer: coarse) and (orientation: portrait) {
     #notices { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; max-width: min(232px, 62vw); }
-    #notices p { text-align: left; font-size: 12px; padding: 5px 10px; }
+    #notices p { text-align: left; font-size: 12px; line-height: 1.25; padding: 4px 10px; }
     /* (The police's stars push the street's name down a line, and this column with it.) */
     html:not(.in-interior):has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #notices { top: calc(env(safe-area-inset-top, 0px) + 160px); }
     html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 190px); }
@@ -279,10 +279,14 @@
     [data-panel="stunts"] { max-width: min(210px, calc(100vw - 28px)); }
   }
   @media (pointer: coarse) and (orientation: portrait) {
-    [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(232px, 62vw); padding: 5px 10px 7px; border-radius: 8px; }
+    [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(256px, 70vw); padding: 4px 8px 6px; gap: 2px; border-radius: 8px; }
     [data-panel="stunts"].pop { transform: scale(1.04); transform-origin: left center; }
-    [data-panel="stunts"] .st-row { justify-content: flex-start; column-gap: 6px; }
-    [data-panel="stunts"] .st-label { letter-spacing: 0.03em; }
+    /* Upright the figures never wrap: Apple's wider fonts put the multiplier on a second line, which pushed the notice
+       under the panel into the middle of the screen. Smaller type leaves them room on the one line. */
+    [data-panel="stunts"] .st-row { flex-wrap: nowrap; justify-content: flex-start; column-gap: 5px; }
+    [data-panel="stunts"] .st-label { font-size: 10px; letter-spacing: 0.02em; }
+    [data-panel="stunts"] .st-score { font-size: 17px; }
+    [data-panel="stunts"] .st-mult { min-width: 22px; height: 17px; padding: 0 5px; font-size: 10px; white-space: nowrap; }
     /* The score and a phone message stand where the street's name does at the wheel: the name steps aside for them. */
     html.driving:has([data-panel="phone-toast"].show) #where,
     html.driving:has([data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #where { visibility: hidden; }
