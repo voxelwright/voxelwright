@@ -2177,13 +2177,21 @@ export function street(o: {
     const g = groundAt(x, z)
     if (!Number.isFinite(g) || g <= -25) return -30
     const cf = feetAt(x, z)
-    const c = Number.isFinite(centerY) && centerY > -25 && centerY >= g - 2 ? centerY : cf
+    const c = Number.isFinite(centerY) && centerY >= g && centerY <= cf + 6 ? centerY : cf
     const f1 = feetAt(x + sx * 2, z + sz * 2)
     const f2 = feetAt(x - sx * 2, z - sz * 2)
     const s1 = Number.isFinite(f1) && f1 > -25 && Math.abs(f1 - c) <= 12 ? f1 : c
     const s2 = Number.isFinite(f2) && f2 > -25 && Math.abs(f2 - c) <= 12 ? f2 : c
     const avg = (s1 + s2 + c) / 3
     return avg < g ? Math.max(g + 1, cf) : avg
+  }
+  /** Clamps a pedestrian's elevation onto loaded terrain/sidewalk surface (never below `groundAt` or floating > `maxAbove` cells above `feetAt`). */
+  const clampPedY = (y: number, x: number, z: number, maxAbove = 10): number => {
+    const g = groundAt(x, z)
+    if (!Number.isFinite(g) || g <= -25) return -30
+    const fy = feetAt(x, z)
+    if (!Number.isFinite(y) || y < g || y > fy + maxAbove) return Math.max(g + 1, fy)
+    return y
   }
   /** Crash-induced shocks for pedestrians (separate from bomb blasts in `o.shocks` so crashes never crater roads or toss unrelated cars). */
   const crashShocks: Shock[] = []
@@ -2831,7 +2839,7 @@ export function street(o: {
       let x = ev.x, z = ev.z, y = ev.at[1], yaw = ev.yaw
       const gNom = groundAt(x, z)
       if (!Number.isFinite(y) || y <= -25 || !Number.isFinite(gNom) || gNom <= -25) continue
-      if (y < gNom - 2) y = Math.max(gNom + 1, feetAt(x, z))
+      y = clampPedY(y, x, z, 10)
       const hx = ev.hx, hz = ev.hz
       let hornFlinch = 0, hornTurn = 0, hornToward = 0, hornGlance = 0
       let rtReact: { car: Car; env: number; toward: number; dist: number } | null = null
@@ -3026,14 +3034,21 @@ export function street(o: {
         const stGround = st ? groundAt(st.x, st.z) : gNom
         const stale = !st || rewound || clockJump || gapSinceSeen > 1.5 || seconds < st.seen - 0.5 || distNom > 800 || !Number.isFinite(stGround) || stGround <= -25
         if (stale) {
-          let sx = nomX, sz = nomZ, sy = y
+          let sx = nomX, sz = nomZ
+          const gNomPos = groundAt(sx, sz)
+          let sy = Number.isFinite(gNomPos) && gNomPos > -25
+            ? ((sx === x && sz === z) ? y : Math.max(gNomPos + 1, feetAt(sx, sz)))
+            : (sx = x, sz = z, y)
           if (effLod === 1 && !isPedSpotClear(sx, sy, sz, true, 1.3)) {
             outerSpawn: for (const rad of [4, 8, 13, 18]) {
               for (let di = 0; di < AWNING_DIRS.length; di++) {
                 const cx = nomX + AWNING_DIRS[di][0] * rad
                 const cz = nomZ + AWNING_DIRS[di][1] * rad
-                if (isPedSpotClear(cx, sy, cz, true, 1.3)) {
-                  sx = cx; sz = cz; sy = feetAt(cx, cz)
+                const cg = groundAt(cx, cz)
+                if (!Number.isFinite(cg) || cg <= -25) continue
+                const cfy = Math.max(cg + 1, feetAt(cx, cz))
+                if (Math.abs(cfy - sy) <= 18 && isPedSpotClear(cx, cfy, cz, true, 1.3)) {
+                  sx = cx; sz = cz; sy = cfy
                   break outerSpawn
                 }
               }
@@ -3063,7 +3078,7 @@ export function street(o: {
           st!.seen = seconds
           st!.clock = t
           st!.r2Pass = folkPass
-          if (!Number.isFinite(st!.y) || st!.y < stGround - 2) st!.y = Math.max(stGround + 1, feetAt(st!.x, st!.z))
+          st!.y = clampPedY(st!.y, st!.x, st!.z, 10)
         }
 
         if (o.shocks.length && down <= 0.3) {
@@ -3325,8 +3340,11 @@ export function street(o: {
                 const directUx = prefVx / wantSpd, directUz = prefVz / wantSpd
                 const probeRay = (ux: number, uz: number, maxD: number, stepD = 4): number => {
                   let clearD = 0
+                  let prevY = st!.y
                   for (let d = stepD; d <= maxD; d += stepD) {
-                    if (!isPedSpotClear(st!.x + ux * d, st!.y, st!.z + uz * d, true, 1.4)) break
+                    const px = st!.x + ux * d, pz = st!.z + uz * d
+                    if (!isPedSpotClear(px, prevY, pz, true, 1.4)) break
+                    prevY = feetAt(px, pz)
                     clearD = d
                   }
                   return clearD
@@ -3356,13 +3374,18 @@ export function street(o: {
                         // Check if stepping out to `stepOut` cells along this angle opens a clear forward lane past the obstacle!
                         const stepOut = Math.min(20, freeD)
                         const ox = st!.x + dx * stepOut, oz = st!.z + dz * stepOut
+                        const oy = feetAt(ox, oz)
                         let wrapBonus = 0
-                        if (isPedSpotClear(ox + baseUx * 10, st!.y, oz + baseUz * 10, true, 1.4)) wrapBonus += 10
-                        if (wrapBonus > 0 && isPedSpotClear(ox + baseUx * 20, st!.y, oz + baseUz * 20, true, 1.4)) wrapBonus += 12
+                        if (oy > -25 && isPedSpotClear(ox + baseUx * 10, oy, oz + baseUz * 10, true, 1.4)) wrapBonus += 10
+                        if (wrapBonus > 0) {
+                          const oy1 = feetAt(ox + baseUx * 10, oz + baseUz * 10)
+                          if (oy1 > -25 && isPedSpotClear(ox + baseUx * 20, oy1, oz + baseUz * 20, true, 1.4)) wrapBonus += 12
+                        }
                         // Also check deeper lateral escape (e.g. stepping around a full car width ~28 cells).
                         if (freeD >= 24) {
                           const ox2 = st!.x + dx * 28, oz2 = st!.z + dz * 28
-                          if (isPedSpotClear(ox2 + baseUx * 12, st!.y, oz2 + baseUz * 12, true, 1.4)) wrapBonus += 14
+                          const oy2 = feetAt(ox2, oz2)
+                          if (oy2 > -25 && isPedSpotClear(ox2 + baseUx * 12, oy2, oz2 + baseUz * 12, true, 1.4)) wrapBonus += 14
                         }
                         const hyst = st!.avoidSign === sign && freeD >= 8 ? 10 : 0
                         const fwdDot = dx * baseUx + dz * baseUz
@@ -3518,6 +3541,7 @@ export function street(o: {
             }
             x = st!.x; z = st!.z; y = st!.y
           } else if (dt <= 1e-4 && !stale) {
+            st!.y = clampPedY(st!.y, st!.x, st!.z, 10)
             x = st!.x; z = st!.z; y = st!.y
           } else if (lod === 1) {
             const prevX = st!.x, prevZ = st!.z
@@ -3776,7 +3800,11 @@ export function street(o: {
           if (!accepted) {
             st.vx = 0; st.vz = 0
             const curG = groundAt(st.x, st.z)
-            if (Number.isFinite(curG) && curG > -25 && st.y < curG - 2) st.y = Math.max(curG + 1, feetAt(st.x, st.z))
+            if (Number.isFinite(curG) && curG > -25) {
+              const curFy = feetAt(st.x, st.z)
+              if (!Number.isFinite(st.y) || st.y < curG || st.y > curFy + 10) st.y = Math.max(curG + 1, curFy)
+              else if (rvoDt > 0) st.y += (curFy - st.y) * yBlend
+            }
           } else {
             st.x = acceptX; st.z = acceptZ
             if (usedDepen) {
@@ -3790,8 +3818,8 @@ export function street(o: {
               st.vx = Number.isFinite(vx) ? (acceptX === tx ? vx : (acceptX - prevX) / Math.max(rvoDt, 1e-4)) : 0
               st.vz = Number.isFinite(vz) ? (acceptZ === tz ? vz : (acceptZ - prevZ) / Math.max(rvoDt, 1e-4)) : 0
             }
-            st.y = Math.abs(acceptFy - st.y) > 12 ? acceptFy : st.y + (acceptFy - st.y) * yBlend
-            if (st.y < acceptNg - 2) st.y = Math.max(acceptNg + 1, acceptFy)
+            st.y = Math.abs(acceptFy - st.y) > 10 ? acceptFy : st.y + (acceptFy - st.y) * yBlend
+            if (st.y < acceptNg) st.y = Math.max(acceptNg + 1, acceptFy)
           }
         }
         pr.movedSpeed = dt > 1e-4 ? Math.hypot(st.x - prevX, st.z - prevZ) / dt : Math.hypot(st.vx, st.vz)
@@ -3819,8 +3847,7 @@ export function street(o: {
           const sz = spd > 1.5 ? st.vz / spd : pr.ev.hz
           pr.y = smoothFeetAt(pr.x, pr.z, sx, sz, st.y)
         } else {
-          const g2 = groundAt(pr.x, pr.z)
-          pr.y = Number.isFinite(g2) && g2 > -25 ? Math.max(st.y, g2) : -30
+          pr.y = clampPedY(st.y, pr.x, pr.z, 4)
         }
         if (pr.mode === 'rain' && !pr.rainSheltered && st.rainSpot && Math.hypot(st.rainSpot.x - st.x, st.rainSpot.z - st.z) <= 6) {
           pr.rainSheltered = true
@@ -3830,6 +3857,20 @@ export function street(o: {
       // If solid clamping held or slid any pedestrian after `crowd_step`, re-separate any resulting ped-ped overlap
       // into clear space so dense crowds maintain zero overlap without pushing anyone into a solid obstacle (#1134).
       if (anyClamped && rvoPedCount > 1) {
+        const syncSeparatedY = (p: PedPrep, s: CrowdAgentState) => {
+          const g = groundAt(s.x, s.z)
+          if (!Number.isFinite(g) || g <= -25) return
+          const fy = Math.max(g + 1, feetAt(s.x, s.z))
+          s.y = fy
+          if (p.ev.lod === 1) {
+            const spd = Math.hypot(s.vx, s.vz)
+            const sx = spd > 1.5 ? s.vx / spd : p.ev.hx
+            const sz = spd > 1.5 ? s.vz / spd : p.ev.hz
+            p.y = smoothFeetAt(p.x, p.z, sx, sz, s.y)
+          } else {
+            p.y = fy
+          }
+        }
         const minPedDist = PED_RVO_RADIUS * 2 + 0.02
         const minPedDistSq = minPedDist * minPedDist
         for (let pass = 0; pass < 2; pass++) {
@@ -3854,14 +3895,14 @@ export function street(o: {
               const aOk = isPedSpotClear(ax, sta.y, az, true, 1.3)
               const bOk = isPedSpotClear(bx, stb.y, bz, true, 1.3)
               if (aOk && bOk) {
-                sta.x = ax; sta.z = az; pa.x = ax; pa.z = az
-                stb.x = bx; stb.z = bz; pb.x = bx; pb.z = bz
+                sta.x = ax; sta.z = az; pa.x = ax; pa.z = az; syncSeparatedY(pa, sta)
+                stb.x = bx; stb.z = bz; pb.x = bx; pb.z = bz; syncSeparatedY(pb, stb)
                 movedAny = true
               } else if (bOk && isPedSpotClear(stb.x + ux * pen, stb.y, stb.z + uz * pen, true, 1.3)) {
-                stb.x += ux * pen; stb.z += uz * pen; pb.x = stb.x; pb.z = stb.z
+                stb.x += ux * pen; stb.z += uz * pen; pb.x = stb.x; pb.z = stb.z; syncSeparatedY(pb, stb)
                 movedAny = true
               } else if (aOk && isPedSpotClear(sta.x - ux * pen, sta.y, sta.z - uz * pen, true, 1.3)) {
-                sta.x -= ux * pen; sta.z -= uz * pen; pa.x = sta.x; pa.z = sta.z
+                sta.x -= ux * pen; sta.z -= uz * pen; pa.x = sta.x; pa.z = sta.z; syncSeparatedY(pa, sta)
                 movedAny = true
               }
             }
@@ -3880,8 +3921,7 @@ export function street(o: {
           const sz = spd > 1.5 ? st.vz / spd : pr.ev.hz
           pr.y = smoothFeetAt(pr.x, pr.z, sx, sz, st.y)
         } else {
-          const g2 = groundAt(pr.x, pr.z)
-          pr.y = Number.isFinite(g2) && g2 > -25 ? Math.max(st.y, g2) : -30
+          pr.y = clampPedY(st.y, pr.x, pr.z, 4)
         }
         pr.movedSpeed = Math.hypot(st.vx, st.vz)
         if (pr.mode === 'rain' && !pr.rainSheltered && st.rainSpot && Math.hypot(st.rainSpot.x - st.x, st.rainSpot.z - st.z) <= 6) {
@@ -3912,7 +3952,11 @@ export function street(o: {
         crowdAgents.delete(seed)
         continue
       }
-      const y = pr.y < gFinal - 2 ? Math.max(gFinal + 1, feetAt(x, z)) : pr.y
+      const y = clampPedY(pr.y, x, z, 10)
+      if (y <= -25) {
+        crowdAgents.delete(seed)
+        continue
+      }
       if (pr.st && y !== pr.y) pr.st.y = y
       let yaw = pr.yaw
       let glance = 0

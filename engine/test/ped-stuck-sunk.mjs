@@ -324,6 +324,101 @@ console.log('3. sf-walks.mjs & street.ts never average unloaded BED=-30 across t
   })
 }
 
+// ── 4. Sloped SF street (~32% grade), curb, tile-stream height shift, and Ring-2 grounding (#1281) ─
+console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped SF streets, curbs, and tile-stream elevation shifts')
+{
+  const core = await freshCore()
+  const cx = 700, cz = 4070
+  let tileDropCells = 0
+  const slopeGround = (x, _z) => Math.round(220 + (x - cx) * 0.32) + tileDropCells
+  const slopeFeet = (x, z) => slopeGround(x, z) + (z >= cz - 4 ? 2 : 1)
+  const slopeTop = (_x, z) => (z >= cz - 4 ? 7 : 6)
+
+  const slopeLand = {
+    ...core,
+    memory: core.memory,
+    ground_at: (x, z) => slopeGround(x, z),
+    feet_at: (x, z) => slopeFeet(x, z),
+    top_at: (x, z) => slopeTop(x, z),
+    world_kind: (x, y, z) => (y <= slopeGround(x, z) + (z >= cz - 4 ? 1 : 0) ? 7 : 0),
+  }
+
+  // Sidewalk walks spanning Ring 1 and Ring 2 (0..600 cells from eye at cx-220) plus a stationary parked car
+  // on the slope at cx+10 to exercise `probeRay` detour steering and `anyClamped` ped-ped separation on a slope.
+  const walks = [
+    [500, 501, 0, 100, cx - 220, cz, cx + 480, cz],
+    [502, 503, 0, 100, cx - 220, cz + 3, cx + 480, cz + 3],
+    [504, 505, 0, 100, cx - 220, cz - 3, cx + 480, cz - 3],
+  ]
+  const livingThings = [{
+    alive: true,
+    controls: 'drive',
+    size: [42, 16, 20],
+    state: { speed: 0, go: 0 },
+    _where: { at: [cx + 10, slopeGround(cx + 10, cz) + 9, cz], front: [1, 0, 0], size: [42, 16, 20] },
+  }]
+
+  await runStreet(slopeLand, { cx: cx - 120, cz, walks, livingThings }, async ({ st, step, getSimSec }) => {
+    const viewSlope = { eye: [cx - 120, slopeFeet(cx - 120, cz) + 16, cz], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+    const prevMap = new Map(), overlapMap = new Map()
+    const sunkFindings = []
+    let minDelta = Infinity
+    let maxFloatAboveFeet = -Infinity
+    let ring1Samples = 0
+    let ring2Samples = 0
+    let ring1Walked = 0
+    let postDropMoved = 0
+    const preDropPos = new Map()
+    const dt = 0.05
+
+    for (let f = 0; f < 240; f++) {
+      // Simulate finer L0 tile streaming in with -12 cell drop (f=100) and +12 cell rise (f=160).
+      if (f === 100) {
+        for (const p of st.people) preDropPos.set(p.seed, [p.at[0], p.at[2]])
+        tileDropCells = -12
+      } else if (f === 160) {
+        tileDropCells = 0
+      }
+      // Step with dt=0 right after tile refinements to verify static snapshots also snap/clamp cleanly!
+      const list = (f === 101 || f === 161) ? st.folk(viewSlope, getSimSec()) : step(dt)
+      for (const p of list) {
+        const gx = Math.round(p.at[0]), gz = Math.round(p.at[2])
+        const g = slopeGround(gx, gz)
+        const fy = slopeFeet(gx, gz)
+        const delta = p.at[1] - g
+        const floatOverFeet = p.at[1] - fy
+        if (delta < minDelta) minDelta = delta
+        if (floatOverFeet > maxFloatAboveFeet) maxFloatAboveFeet = floatOverFeet
+        if (p.lod === 1) {
+          ring1Samples++
+          if ((p.walking ?? 0) > 0.5) ring1Walked++
+        } else if (p.lod === 2) {
+          ring2Samples++
+        }
+        if (f > 110 && preDropPos.has(p.seed)) {
+          const [px0, pz0] = preDropPos.get(p.seed)
+          if (Math.hypot(p.at[0] - px0, p.at[2] - pz0) > 4) postDropMoved++
+        }
+      }
+      if (f % 10 === 0) {
+        const findings = detectPedestrianGlitches(
+          list, prevMap, overlapMap, getSimSec() * 1000,
+          (x, z) => slopeGround(x, z), (x, z) => slopeTop(x, z),
+          [cx - 120, slopeFeet(cx - 120, cz), cz], 800,
+        )
+        for (const fd of findings) if (fd.subtype === 'sunk') sunkFindings.push(fd)
+      }
+    }
+
+    check(ring1Samples > 0 && ring2Samples > 0 && ring1Walked > 0, `observed active Ring-1 & Ring-2 sloped walkers (r1=${ring1Samples}, r2=${ring2Samples}, walking=${ring1Walked})`)
+    check(postDropMoved > 0, `walkers continued moving across sloped street after -12 cell tile-stream drop without mid-air freeze (moved=${postDropMoved})`)
+    check(
+      sunkFindings.length === 0 && minDelta >= 0 && maxFloatAboveFeet <= 10,
+      `sloped street & curb walkers never sink below ground or float mid-air (sunk=${sunkFindings.length}, minDelta=${minDelta.toFixed(2)} >= 0, maxFloatOverFeet=${maxFloatAboveFeet.toFixed(2)} <= 10)`,
+    )
+  })
+}
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)
