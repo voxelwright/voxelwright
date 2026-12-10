@@ -338,6 +338,7 @@ export const GLASS_WGSL = /* wgsl */ `
 // Glass (#961, #1141): a dark tint (the pane's 1x1 colour texture, alpha its cover) over Fresnel reflections of the same
 // studio the paint's coat reflects. Premultiplied: what shows through is the cabin, at (1 - alpha).
 fn shadeGlass(in: LitV, front: bool) -> vec4f {
+  if (ROLE_DEBUG) { return vec4f(0.08, 0.65, 0.76, 1.0); }
   let n = normalize(in.worldNormal) * select(-1.0, 1.0, front);
   let v = normalize(u.eye.xyz - in.world);
   let nv = max(dot(n, v), 0.001);
@@ -749,8 +750,8 @@ export function createHuskGpu(device: GPUDevice) {
   }
   const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
   const pipelines = new Map<string, GPURenderPipeline>()
-  const pipelineFor = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean) => {
-    const key = `${kind}:${fmt}:${vel ? 1 : 0}`
+  const pipelineFor = (kind: 'lit' | 'lit-solid' | 'glass' | 'glass-solid' | 'aux' | 'aux-carved', fmt: GPUTextureFormat, vel: boolean, role = false) => {
+    const key = `${kind}:${fmt}:${vel ? 1 : 0}:${role ? 1 : 0}`
     let p = pipelines.get(key)
     if (p) return p
     const blend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
@@ -768,7 +769,7 @@ export function createHuskGpu(device: GPUDevice) {
               : (vel ? 'fs_lit_vel' : 'fs_lit')
     p = device.createRenderPipeline({
       label: `husk-${key}`, layout, vertex, primitive,
-      fragment: { module, entryPoint, targets },
+      fragment: { module, entryPoint, targets, ...((isLit || isGlass) && role ? { constants: { ROLE_DEBUG: 1 } } : {}) },
       depthStencil: { format: DEPTH, depthWriteEnabled: isLit, depthCompare: isAux ? 'less-equal' : 'less' },
     })
     pipelines.set(key, p)
@@ -1363,7 +1364,8 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       drawWheels = wheels.prepare(input.target, v, input.temporal, input.main)
     }
     const clipped = input.clipBelowY > -1e8
-    active = { slot: si, lit: pipelineFor(clipped ? 'lit' : 'lit-solid', input.format, input.writeVelocity), glass: pipelineFor(clipped ? 'glass' : 'glass-solid', input.format, input.writeVelocity), wheels: drawWheels }
+    const role = input.debug === 'role'
+    active = { slot: si, lit: pipelineFor(clipped ? 'lit' : 'lit-solid', input.format, input.writeVelocity, role), glass: pipelineFor(clipped ? 'glass' : 'glass-solid', input.format, input.writeVelocity, role), wheels: drawWheels }
     return true
   }
 
