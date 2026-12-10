@@ -162,7 +162,8 @@ fn nrmOctEncode(n: vec3f) -> vec2f {
 }
 `
 
-const BUILD_WGSL = /* wgsl */ `
+/** The GPU's half of the upload: mip 0 from an `rg16uint` or `rgba8unorm` staging texture, and each further mip. */
+export const NORMAL_OCT_BUILD_WGSL = /* wgsl */ `
 ${NORMAL_OCT_WGSL}
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
@@ -180,8 +181,8 @@ ${NORMAL_OCT_WGSL}
   let n = select(vec3f(0.0, 0.0, 1.0), c / l, l > 1e-6);
   return vec4f(nrmOctEncode(n), 0.0, 1.0);
 }
-@group(0) @binding(2) var mipSrc: texture_2d<f32>;
 // Each source has its own binding, so every pipeline's 'auto' group 0 holds only its own.
+@group(0) @binding(2) var mipSrc: texture_2d<f32>;
 // One texel of the next mip: the parents it covers (2 x 2, 3 on an odd side) decoded, averaged, renormalised, re-encoded.
 @fragment fn fs_mip(@builtin(position) at: vec4f) -> @location(0) vec4f {
   let src = textureDimensions(mipSrc, 0);
@@ -219,26 +220,30 @@ export const normalMips = (width: number, height: number) => Math.floor(Math.log
  * rows a `step`, then converts mip 0 and builds the chain on the GPU in one submit and frees the staging texture.
  */
 export function createNormalOctGpu(device: GPUDevice) {
+  // Made once, asynchronously, when the helper is: a first pipeline from unseen shader text can take a second in
+  // Safari (raw-webgpu), which must not land inside a frame's upload step. `begin` waits for them.
   let pipes: { oct: GPURenderPipeline; rgb: GPURenderPipeline; mip: GPURenderPipeline } | null = null
-  const pipelines = () => {
-    if (pipes) return pipes
-    const module = device.createShaderModule({ label: 'normal-oct-build', code: BUILD_WGSL })
-    const make = (entryPoint: string) => device.createRenderPipeline({
+  const ready = (async () => {
+    const module = device.createShaderModule({ label: 'normal-oct-build', code: NORMAL_OCT_BUILD_WGSL })
+    const make = (entryPoint: string) => device.createRenderPipelineAsync({
       label: `normal-oct-${entryPoint}`, layout: 'auto',
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint, targets: [{ format: NORMAL_OCT_FORMAT }] },
       primitive: { topology: 'triangle-list' },
     })
-    pipes = { oct: make('fs_oct'), rgb: make('fs_rgb'), mip: make('fs_mip') }
-    return pipes
-  }
+    const [oct, rgb, mip] = await Promise.all([make('fs_oct'), make('fs_rgb'), make('fs_mip')])
+    pipes = { oct, rgb, mip }
+  })()
+  // A failure is reported by every `begin` that awaits it; this only keeps it from being an unhandled rejection meanwhile.
+  ready.catch(() => {})
   const texture = (label: string, width: number, height: number) => device.createTexture({
     label, size: [width, height], format: NORMAL_OCT_FORMAT, mipLevelCount: normalMips(width, height),
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
   })
   /** Draws mip 0 from the staging texture and every further mip from the one above it, then frees the staging. */
   const build = (target: GPUTexture, staging: GPUTexture, fromOct: boolean) => {
-    const p = pipelines()
+    const p = pipes
+    if (!p) throw new Error('normal oct pipelines are not ready')
     const enc = device.createCommandEncoder({ label: 'normal-oct-build' })
     const draw = (pipe: GPURenderPipeline, binding: number, src: GPUTextureView, level: number) => {
       const pass = enc.beginRenderPass({ colorAttachments: [{ view: target.createView({ baseMipLevel: level, mipLevelCount: 1 }), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] })
@@ -256,6 +261,7 @@ export function createNormalOctGpu(device: GPUDevice) {
   async function begin(target: GPUTexture, source: NormalSource): Promise<NormalUpload> {
     const { width, height } = normalSourceSize(source)
     if (target.width !== width || target.height !== height) throw new Error(`normal map is ${width}x${height}, its texture ${target.width}x${target.height}`)
+    await ready
     if (source.kind === 'oct') {
       const rows = normalOctRows(source.bytes, width, height)
       const staging = device.createTexture({ label: `${target.label}-oct-staging`, size: [width, height], format: 'rg16uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })

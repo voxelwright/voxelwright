@@ -236,6 +236,7 @@ let checks = [
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['husk-lamps', 'node', ['test/husk-lamps.mjs'], true],
   ['husk-materials', 'node', ['test/husk-materials.mjs'], true],
+  ['normal-oct', 'node', ['test/normal-oct.mjs'], true],
   ['wheel-stance', 'node', ['test/wheel-stance.mjs'], false],
   ['source-gate', 'node', ['test/source-gate.mjs'], false],
   ['gates-oracle', 'node', ['test/gates-oracle.mjs'], false],

@@ -36,6 +36,7 @@ try {
       { HUSK_WORLD_WGSL, GLASS_WGSL, HUSK_SHADOW_WGSL },
       { HERO_SHADOW_WGSL },
       { WHEELS_WGSL },
+      { NORMAL_OCT_BUILD_WGSL },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
       import('/page/lights-cluster.ts'),
@@ -54,6 +55,7 @@ try {
       import('/page/husk-view.ts'),
       import('/page/hero-mesh.ts'),
       import('/page/wheels.ts'),
+      import('/page/normal-oct.ts'),
     ])
     const snippets = {
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
@@ -77,6 +79,7 @@ try {
       HUSK_SHADOW_WGSL,
       // The wheels with the world's sun maps (#948).
       WHEELS: WHEELS_WGSL,
+      NORMAL_OCT_BUILD: NORMAL_OCT_BUILD_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
       MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
