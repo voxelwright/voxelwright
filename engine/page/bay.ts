@@ -1559,6 +1559,13 @@ function ensureCookWorker(): Worker | null {
     return null
   }
 }
+/** True only for fine L0 `BAY1` packs (`gstep == 10 && tstep == 5`) where `level_street_mounds` runs (#1115). */
+function isFineBay1(b: TileBuffer | null): boolean {
+  if (!b || b.byteLength < 64) return false
+  const dv = new DataView(b, 0, 36)
+  return dv.getUint32(0, true) === 0x31594142 && dv.getInt32(16, true) === 10 && dv.getInt32(32, true) === 5
+}
+
 /**
  * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
  * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
@@ -1566,24 +1573,27 @@ function ensureCookWorker(): Worker | null {
  */
 async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
   if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
-  // Ensure the surveyed bridges buffer is available so the cook worker installs `bay_bridges` before its first tile
-  // and `level_street_mounds` applies the bridge + 12 m abutment guard identically to raw loads (#1115).
-  const bridges = await surveyedBridges().catch(() => null)
+  const needsBridges = isFineBay1(raw)
+  // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
+  // tiles must never wait on the bridge download (#1115).
+  const bridges = needsBridges ? await surveyedBridges().catch(() => null) : null
   const w = ensureCookWorker()
   if (!w) return stripWires ? stripWireFixtures(raw) : raw
-  if (!cookBridgesSent) {
-    cookBridgesSent = true
-    if (bridges && bridges.byteLength > 0) {
-      const copy = bridges.slice(0)
-      w.postMessage({ bridges: copy }, [copy])
-    } else {
-      w.postMessage({ bridges: null })
-    }
-  }
   const id = ++cookSeq
   return new Promise<ArrayBuffer>((resolve, reject) => {
     cooking.set(id, { resolve, reject })
     try {
+      if (needsBridges && !cookBridgesSent) {
+        if (bridges && bridges.byteLength > 0) {
+          // Copy into a fresh transferable ArrayBuffer (surveyedBridges may return SharedArrayBuffer on isolated pages).
+          const copy = new Uint8Array(bridges.byteLength)
+          copy.set(new Uint8Array(bridges))
+          w.postMessage({ bridges: copy.buffer }, [copy.buffer])
+        } else {
+          w.postMessage({ bridges: null })
+        }
+        cookBridgesSent = true
+      }
       w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
     } catch (err) {
       cooking.delete(id)
@@ -2002,21 +2012,35 @@ export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
 }
 
 const surveyWait = new WeakMap<object, Promise<void>>()
+const bridgesWait = new WeakMap<object, Promise<void>>()
 /** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
 export const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
+/** Resolves once deferred `bridges.bin` installation has settled for `core`, independent of `kerbs.bin` (#1115). */
+const bridgesReady = (core: object): Promise<void> => bridgesWait.get(core) ?? Promise.resolve()
+
+function applyKerbs(core: Core, kerbs: TileBuffer | null): void {
+  if (!opened.includes(core) || !kerbs || !core.bay_kerbs) return
+  const at = core.bay_room(kerbs.byteLength)
+  wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
+  if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+}
+
+function applyBridges(core: Core, bridges: TileBuffer | null): void {
+  if (!opened.includes(core) || !bridges || !core.bay_bridges) return
+  const at = core.bay_room(bridges.byteLength)
+  wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
+  if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
+}
 
 function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
-  if (!opened.includes(core)) return
-  if (kerbs && core.bay_kerbs) {
-    const at = core.bay_room(kerbs.byteLength)
-    wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
-    if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+  let kerbErr: unknown = null
+  try {
+    applyKerbs(core, kerbs)
+  } catch (err) {
+    kerbErr = err
   }
-  if (bridges && core.bay_bridges) {
-    const at = core.bay_room(bridges.byteLength)
-    wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
-    if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
-  }
+  applyBridges(core, bridges)
+  if (kerbErr) throw kerbErr
 }
 
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
@@ -2038,8 +2062,12 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   // themselves come later, for the march alone (`marks`).
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
   if (opts?.deferSurvey && owns) {
-    const pending = Promise.all([kerbsP, bridgesP]).then(([kerbs, bridges]) => { applySurvey(core, kerbs, bridges) })
+    const bDone = bridgesP.then((bridges) => { applyBridges(core, bridges) })
+    const kDone = kerbsP.then((kerbs) => { applyKerbs(core, kerbs) })
+    const bSettled = bDone.catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
+    const pending = Promise.all([kDone, bDone]).then(() => {})
     pending.catch(() => {})
+    bridgesWait.set(core, bSettled)
     surveyWait.set(core, pending)
   } else {
     const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])
@@ -2268,10 +2296,10 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             return false
           }
-          // Raw `BAY1` fallback tiles run `level_street_mounds` inside `bay_load`, so wait for `applySurvey`
-          // (`bay_bridges`) before ingesting raw packs; cooked `BAYC` tiles already applied it in `bay-cook.ts` (#1115).
-          if (b && b.byteLength >= 4 && new DataView(b, 0, 4).getUint32(0, true) === 0x31594142) {
-            await surveyReady(core)
+          // Raw fine L0 `BAY1` fallback tiles run `level_street_mounds` inside `bay_load`, so wait for `bridges.bin`
+          // independently of `kerbs.bin`; coarse L1/L2 and cooked `BAYC` tiles ingest immediately (#1115).
+          if (isFineBay1(b)) {
+            await bridgesReady(core)
             if (mine!.get(key) !== entry) {
               if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
               return false

@@ -312,6 +312,49 @@ class StreetMoundsRepairTests(unittest.TestCase):
         self.assertTrue(bool(flat[3, 4]))
         self.assertFalse(bool(flat[3, 3]))
 
+    def test_bridge_endpoint_caps_unkerbed_osm_sidewalk_and_paper_street(self):
+        # 1. Bridge ends at x = x0 + 300; approach lump 6 m past end (gi=36) stays untouched, lump 30 m past end (gi=60) flattens.
+        # 2. Unkerbed mapped OSM sidewalk along z = z0 + 700 (no kerbs) flattens a sidewalk lump at gi=50, gj=70.
+        # 3. Steep bare paper street marked in `sq.alongside` keeps PAVEMENT (not reclassified to ROCK).
+        x0, z0 = 520000, 670000
+        sq = SyntheticSquare(x0, z0, base_g=200)
+        sq.cls[40:60, :] = 0  # ROAD at z = z0 + 250 (gj=25)
+        sq.cls[132:148, :] = 1  # unkerbed OSM sidewalk at z = z0 + 700 (gj=70)
+        sq.cls[160:196, 20:60] = 1  # steep hillside with paper street in col 30..40
+        for gj in range(80, 101):
+            sq.ground[gj, :] = 200 + (gj - 80) * 6  # 60% slope
+        sq.alongside = np.zeros((200, 200), dtype=bool)
+        sq.alongside[160:196, 30:40] = True
+        for cx, cz in ((36, 25), (60, 25), (50, 70)):
+            for gj in range(cz - 2, cz + 3):
+                for gi in range(cx - 2, cx + 3):
+                    r2 = ((gi - cx) / 1.7) ** 2 + ((gj - cz) / 1.7) ** 2
+                    sq.ground[gj, gi] += int(round(12.0 * np.exp(-r2)))
+        sq.sync_g2()
+        before_abutment = int(sq.ground[25, 36])
+
+        network = {
+            "roads": [
+                {"id": "70/1/2", "nodes": [1, 2], "line": [[x0, z0 + 250], [x0 + 300, z0 + 250]], "lanes": 2, "bridge": "yes", "tunnel": "no"},
+                {"id": "71/2/3", "nodes": [2, 3], "line": [[x0 + 300, z0 + 250], [x0 + 1000, z0 + 250]], "lanes": 2, "bridge": "no", "tunnel": "no"},
+            ],
+            "closed": [],
+            "kerbs": [],
+            "pavements": [
+                {"id": "sw_osm", "kind": "sidewalk", "line": [[x0, z0 + 700], [x0 + 1000, z0 + 700]]},
+            ],
+        }
+        stats = Counter()
+        with make_archive() as src:
+            street_detail.street_mounds(sq, src, network, stats)
+
+        self.assertEqual(int(sq.ground[25, 36]), before_abutment, "lump 6 m past bridge endpoint must stay untouched")
+        self.assertLessEqual(int(sq.ground[25, 60]), 202, "lump 30 m past bridge endpoint must flatten")
+        self.assertLessEqual(int(sq.ground[70, 50]), 202, "unkerbed mapped OSM sidewalk lump must flatten")
+        self.assertTrue(((sq.cls[165:190, 32:38] & 7) == 1).all(), "paper street paving owned by paths() must stay PAVEMENT")
+        self.assertTrue(((sq.cls[165:190, 46:54] & 7) == 7).all(), "unrelated steep bare hillside bank turns ROCK")
+
+
 
 
 

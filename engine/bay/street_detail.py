@@ -1110,7 +1110,7 @@ def street_mounds(sq, src, network, stats):
     open_ground_g = ~bldg_g & ~water_g & ~steps_g
 
     kerb_wall = _raster_kerb_wall(network, h)
-    # Also exclude samples within 12 m of OSM bridge segments so bridge abutments stay untouched.
+    # Also exclude samples within 12 m of OSM bridge segments (including rounded 12 m endpoint caps) so abutments stay untouched.
     bridge_img = Image.new("1", (tw, tw), 0)
     bdraw = ImageDraw.Draw(bridge_img)
     for r in list(network.get("roads", ())) + list(network.get("closed", ())):
@@ -1118,6 +1118,8 @@ def street_mounds(sq, src, network, stats):
             pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in r["line"]]
             if len(pts) >= 2:
                 bdraw.line(pts, fill=1, width=48)  # 12 m radius on 0.5 m pixels
+                for px, pz in pts:
+                    bdraw.ellipse((px - 24, pz - 24, px + 24, pz + 24), fill=1)
     near_bridge_g = np.zeros((gh, gw), dtype=bool)
     near_bridge_g[:ch, :cw] = np.asarray(bridge_img, dtype=bool)[::2, ::2][:ch, :cw]
 
@@ -1352,6 +1354,85 @@ def street_mounds(sq, src, network, stats):
                     sw_dist[gj, gi] = dist
                     sw_surf[gj, gi] = float(np.interp(st, t_vals, fit_y)) + 0.12 * max(0.0, signed - 10.0)
 
+    # ── 2b. Mapped OSM sidewalks without a surveyed kerb: fill `sw_surf` only where no kerb fit applies.
+    kerb_covered = np.isfinite(sw_surf)
+    osm_sw_half = 18.0  # 1.8 m half-width along surveyed OSM sidewalk centrelines
+    osm_sw_dist = np.full((gh, gw), 1e9, dtype=np.float64)
+    for edge in network.get("pavements", ()):
+        if edge.get("kind") not in ("sidewalk", "pedestrian"):
+            continue
+        pts = np.asarray(edge.get("line", ()), dtype=np.float64)
+        if len(pts) < 2:
+            continue
+        diffs = np.diff(pts, axis=0)
+        lens = np.hypot(diffs[:, 0], diffs[:, 1])
+        keep_seg = lens > 1e-4
+        if not keep_seg.any():
+            continue
+        run = np.concatenate(([0.0], np.cumsum(lens)))
+        total = float(run[-1])
+        if total < 15.0:
+            continue
+        t_vals = np.arange(0.0, total + 1e-6, station)
+        m = len(t_vals)
+        if m < 2:
+            continue
+        raw_y = np.zeros(m, dtype=np.float64)
+        valid = np.zeros(m, dtype=bool)
+        for j, s in enumerate(t_vals):
+            idx = int(np.searchsorted(run, s, side="right")) - 1
+            idx = max(0, min(len(pts) - 2, idx))
+            seg_len = float(lens[idx])
+            if seg_len < 1e-4:
+                continue
+            f = max(0.0, min(1.0, (s - run[idx]) / seg_len))
+            px = pts[idx, 0] + diffs[idx, 0] * f
+            pz = pts[idx, 1] + diffs[idx, 1] * f
+            nx, nz = -diffs[idx, 1] / seg_len, diffs[idx, 0] / seg_len
+            vals = []
+            for d in (-10.0, -5.0, 0.0, 5.0, 10.0):
+                gi = int(round((px + nx * d - h[6]) / h[4]))
+                gj = int(round((pz + nz * d - h[7]) / h[4]))
+                if 0 <= gi < gw and 0 <= gj < gh and open_ground_g[gj, gi] and not near_bridge_g[gj, gi]:
+                    if sort_g[gj, gi] == 1 or (sort_g[gj, gi] == 2 and (raw_g[gj, gi] & 8)):
+                        vals.append(float(g_after_road[gj, gi]))
+            if not vals:
+                continue
+            raw_y[j] = float(np.quantile(vals, 0.30))
+            valid[j] = True
+        if int(valid.sum()) < 2:
+            continue
+        fit_y = _fit_asymmetric_profile(raw_y, valid, lam=8.0)
+        for k_seg in range(len(pts) - 1):
+            seg_len = float(lens[k_seg])
+            if seg_len < 1e-4:
+                continue
+            ax, az = float(pts[k_seg, 0]), float(pts[k_seg, 1])
+            dx, dz = float(diffs[k_seg, 0]), float(diffs[k_seg, 1])
+            gi_lo = max(0, int(math.floor((min(ax, ax + dx) - osm_sw_half - h[6]) / h[4])))
+            gi_hi = min(gw - 1, int(math.ceil((max(ax, ax + dx) + osm_sw_half - h[6]) / h[4])))
+            gj_lo = max(0, int(math.floor((min(az, az + dz) - osm_sw_half - h[7]) / h[4])))
+            gj_hi = min(gh - 1, int(math.ceil((max(az, az + dz) + osm_sw_half - h[7]) / h[4])))
+            for gj in range(gj_lo, gj_hi + 1):
+                wz = h[7] + gj * h[4]
+                for gi in range(gi_lo, gi_hi + 1):
+                    if kerb_covered[gj, gi] or not open_ground_g[gj, gi] or near_bridge_g[gj, gi]:
+                        continue
+                    if not (sort_g[gj, gi] == 1 or sort_g[gj, gi] == 2):
+                        continue
+                    wx = h[6] + gi * h[4]
+                    f = ((wx - ax) * dx + (wz - az) * dz) / (seg_len * seg_len)
+                    if f < -0.05 or f > 1.05:
+                        continue
+                    fc = max(0.0, min(1.0, f))
+                    dist = math.hypot(wx - (ax + dx * fc), wz - (az + dz * fc))
+                    if dist > osm_sw_half or dist >= osm_sw_dist[gj, gi]:
+                        continue
+                    st = float(run[k_seg]) + fc * seg_len
+                    osm_sw_dist[gj, gi] = dist
+                    sw_dist[gj, gi] = min(sw_dist[gj, gi], dist)
+                    sw_surf[gj, gi] = float(np.interp(st, t_vals, fit_y))
+
     sw_elig = open_ground_g & ~near_bridge_g & np.isfinite(sw_surf) & ((sort_g == 1) | ((sort_g == 2) & (((raw_g & 8) != 0) | (sw_dist <= 25.0))))
     g_final, sw_flat = _smooth_lower_mounds(g_after_road, sw_surf, sw_elig, open_non_bldg & ~sw_elig & ~road_elig, trigger=2.5, skirt=0.5)
     stats["sidewalkMoundSamplesFlattened"] = int(sw_flat.sum())
@@ -1376,7 +1457,8 @@ def street_mounds(sq, src, network, stats):
             pts = [((p[0] - h[10]) / 5.0, (p[1] - h[11]) / 5.0) for p in edge.get("line", ())]
             if len(pts) >= 2:
                 wdraw.line(pts, fill=1, width=7)
-    corridor_px = np.asarray(road_corridor_px, dtype=bool) | np.asarray(sw_strip_px, dtype=bool) | np.asarray(walked_px, dtype=bool)
+    paper_px = getattr(sq, "alongside", np.zeros((tw, tw), dtype=bool))
+    corridor_px = np.asarray(road_corridor_px, dtype=bool) | np.asarray(sw_strip_px, dtype=bool) | np.asarray(walked_px, dtype=bool) | paper_px
     gy_s, gx_s = np.gradient(sq.ground.astype(np.float32) / 10.0)
     slope_1m = np.hypot(gx_s, gy_s)
     slope_px = np.repeat(np.repeat(slope_1m[:-1, :-1], 2, 0), 2, 1)[:tw, :tw]

@@ -50,11 +50,23 @@ async function openCore(): Promise<CookCore> {
 let corePromise: Promise<CookCore> | null = null
 const getCore = (): Promise<CookCore> => (corePromise ??= openCore())
 let queue: Promise<void> = Promise.resolve()
+let bridgesFailed = false
+
+const isFineBay1 = (buf: ArrayBuffer): boolean => {
+  if (buf.byteLength < 64) return false
+  const dv = new DataView(buf, 0, 36)
+  return dv.getUint32(0, true) === 0x31594142 && dv.getInt32(16, true) === 10 && dv.getInt32(32, true) === 5
+}
 
 async function handle(ask: CookAsk): Promise<void> {
   const { id, buf, stripWires, style } = ask
   let transferredBack = false
   try {
+    if (bridgesFailed && isFineBay1(buf)) {
+      transferredBack = true
+      worker.postMessage({ id, error: 'bridge survey invalid in cook worker', buf }, [buf])
+      return
+    }
     const core = await getCore()
     core.bay_style?.(style ? 1 : 0)
     const bytes = new Uint8Array(buf)
@@ -93,7 +105,13 @@ async function installBridges(buf: ArrayBuffer | null): Promise<void> {
     const bytes = new Uint8Array(buf)
     const at = core.bay_room(bytes.length)
     wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
-    core.bay_bridges()
+    if (core.bay_bridges() < 0) {
+      bridgesFailed = true
+    } else {
+      bridgesFailed = false
+    }
+  } catch {
+    bridgesFailed = true
   } finally {
     releaseBuffer(buf)
   }

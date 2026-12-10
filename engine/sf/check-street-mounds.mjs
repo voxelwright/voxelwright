@@ -184,8 +184,20 @@ const bridgeSegs = []
 const stepSegs = []
 const sidewalkSegs = []
 const seenPave = new Set()
+const surveyedBoxes = []
+let surveyMinX = Infinity, surveyMinZ = Infinity, surveyMaxX = -Infinity, surveyMaxZ = -Infinity
 
-for (const ginfo of Object.values(manifest.graph || {})) {
+for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
+  const parts = sqKey.split('_').map(Number)
+  if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+    const sx0 = Math.round((parts[0] - 500) * 10000)
+    const sz0 = Math.round((4250 - parts[1] - 1) * 10000)
+    surveyedBoxes.push([sx0, sz0, sx0 + 10000, sz0 + 10000])
+    surveyMinX = Math.min(surveyMinX, sx0)
+    surveyMinZ = Math.min(surveyMinZ, sz0)
+    surveyMaxX = Math.max(surveyMaxX, sx0 + 10000)
+    surveyMaxZ = Math.max(surveyMaxZ, sz0 + 10000)
+  }
   const graph = JSON.parse(readFileSync(join(release, ginfo.path), 'utf8'))
   for (const r of [...(graph.roads || []), ...(graph.closed || [])]) {
     const way = r.id.split('/')[0]
@@ -523,8 +535,9 @@ function samplePoly(pts, run, s) {
 }
 
 const t0 = Date.now()
-const mounds = [], banks = [], kept = [], potholes = []
+const mounds = [], banks = [], kept = [], potholes = [], unsurveyedRoadTiles = []
 let corridorM2 = 0, bankM2 = 0
+const inSurveyedGraph = (wx, wz) => surveyedBoxes.some(([ax, az, bx, bz]) => wx >= ax && wx <= bx && wz >= az && wz <= bz)
 
 for (const key of keys) {
   const [ti, tj] = key.split('_').map(Number)
@@ -532,11 +545,24 @@ for (const key of keys) {
   const [x0, z0] = [ti * size - MARGIN * S, tj * size - MARGIN * S]
   const [x1, z1] = [x0 + W * S, z0 + W * S]
 
+  let hasDrawnRoad = false
+  let hasUnsurveyedRoad = false
+  let hasSurveyedBboxRoad = false
   for (let b = 0; b < W; b++) for (let a = 0; a < W; a++) {
     const k = b * W + a
-    const at = api.bay_street_probe(x0 + a * S, z0 + b * S)
+    const wx = x0 + a * S, wz = z0 + b * S
+    const at = api.bay_street_probe(wx, wz)
     const p = new Int32Array(api.memory.buffer, at, 8)
     raw[k] = p[0]; sort[k] = p[1] & 7; g[k] = p[2]; tagArr[k] = p[3]; stem[k] = p[6]; matArr[k] = p[7] & 15
+    if (a >= MARGIN && b >= MARGIN && a < MARGIN + T && b < MARGIN + T && raw[k] >= 0 && sort[k] === ROAD && !(raw[k] & BUILT)) {
+      hasDrawnRoad = true
+      if (!inSurveyedGraph(wx, wz)) {
+        hasUnsurveyedRoad = true
+        if (surveyedBoxes.length === 0 || (wx >= surveyMinX && wx <= surveyMaxX && wz >= surveyMinZ && wz <= surveyMaxZ)) {
+          hasSurveyedBboxRoad = true
+        }
+      }
+    }
   }
 
   kind.fill(0)
@@ -554,6 +580,11 @@ for (const key of keys) {
       localKerbs.add(seg.pi)
       rasterKerbSeg(seg.ax, seg.az, seg.bx, seg.bz, x0, z0)
     }
+  }
+  // Flag tiles with drawn roads lacking manifest.graph coverage inside the surveyed city (or wherever kerbs.bin
+  // confirms surveyed city streets exist, or when manifest.graph is empty), while ignoring outer-county earth.py tiles.
+  if (hasDrawnRoad && hasUnsurveyedRoad && (hasSurveyedBboxRoad || localKerbs.size > 0 || surveyedBoxes.length === 0)) {
+    unsurveyedRoadTiles.push(key)
   }
 
   const gridG = (wx, wz) => {
@@ -1039,28 +1070,42 @@ if (baselinePath) {
   if (!sameTiles) {
     throw Error(`baseline ${baselinePath} sampled ${base.sampleTiles.length} tile(s) which do not match this run's ${keys.length} tile(s)`)
   }
-  // Greedy closest-pair one-to-one matching within REGRESS_MATCH_M so a single baseline defect cannot mask two
-  // nearby candidate defects (e.g. an existing mound plus a new one 4 m away).
+  // Maximum-cardinality one-to-one matching within REGRESS_MATCH_M (Kuhn augmenting paths with edges sorted by
+  // ascending distance so maximum cardinality is guaranteed before preferring shorter distances, and no single
+  // baseline defect can mask two nearby candidate defects).
   const diffOneToOne = (afterList, beforeList) => {
-    const pairs = []
-    for (let ai = 0; ai < afterList.length; ai++) {
-      const a = afterList[ai]
+    const adj = afterList.map((a) => {
+      const edges = []
       for (let bi = 0; bi < beforeList.length; bi++) {
         const b = beforeList[bi]
         const d = Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2])
-        if (d <= REGRESS_MATCH_M) pairs.push([d, ai, bi])
+        if (d <= REGRESS_MATCH_M) edges.push([d, bi])
       }
+      edges.sort((p, q) => p[0] - q[0])
+      return edges.map((e) => e[1])
+    })
+    const matchBefore = new Int32Array(beforeList.length).fill(-1)
+    const matchAfter = new Int32Array(afterList.length).fill(-1)
+    const vis = new Uint8Array(beforeList.length)
+    const augment = (ai) => {
+      for (const bi of adj[ai]) {
+        if (vis[bi]) continue
+        vis[bi] = 1
+        if (matchBefore[bi] === -1 || augment(matchBefore[bi])) {
+          matchBefore[bi] = ai
+          matchAfter[ai] = bi
+          return true
+        }
+      }
+      return false
     }
-    pairs.sort((p, q) => p[0] - q[0])
-    const usedAfter = new Uint8Array(afterList.length)
-    const usedBefore = new Uint8Array(beforeList.length)
-    for (const [, ai, bi] of pairs) {
-      if (usedAfter[ai] || usedBefore[bi]) continue
-      usedAfter[ai] = 1
-      usedBefore[bi] = 1
+    for (let ai = 0; ai < afterList.length; ai++) {
+      if (!adj[ai].length) continue
+      vis.fill(0)
+      augment(ai)
     }
-    const fresh = afterList.filter((_, i) => !usedAfter[i])
-    const removed = beforeList.filter((_, i) => !usedBefore[i])
+    const fresh = afterList.filter((_, i) => matchAfter[i] === -1)
+    const removed = beforeList.filter((_, i) => matchBefore[i] === -1)
     return { fresh, removed }
   }
   const baseMounds = base.mounds || []
@@ -1085,10 +1130,14 @@ const count = mounds.length
 const km2 = corridorM2 / 1e6
 const bankKm2 = bankM2 / 1e6
 const failBound = count > BOUND.mounds
+const failCoverage = unsurveyedRoadTiles.length > 0
 const failRegress = regression != null && (regression.freshMoundsCount > BOUND.freshMounds || regression.freshPotholesCount > BOUND.freshPotholes)
 const by = (f) => mounds.filter(f).length
 console.log(`mounds: ${count} on ${km2.toFixed(2)} km² of street corridor in ${keys.length} tiles (${by((m) => m.on === 'road')} on roads, ${by((m) => m.on === 'pavement')} on pavements, ${by((m) => m.on === 'sidewalk-grass')} leafy on sidewalks; ${by((m) => m.high >= 1)} a metre or more high; ${by((m) => m.tree)} by a surveyed tree; ${by((m) => m.wide)} wider than ${WIDE} m²), bound ${BOUND.mounds} ${failBound ? (strict ? 'FAIL' : 'over (listed; --strict fails it)') : 'pass'}`)
 console.log(`potholes: ${potholes.length} on street corridors; banks: ${banks.length} off-corridor/edge overlaps (${bankKm2.toFixed(2)} km²); kept: ${kept.length} over surveyed steps or bridge abutments`)
+if (failCoverage) {
+  console.log(`coverage: ${unsurveyedRoadTiles.length} tile(s) have drawn roads outside manifest.graph (${unsurveyedRoadTiles.slice(0, 10).join(', ')}) ${(strict || noRegressions) ? 'FAIL' : 'warn'}`)
+}
 if (regression) {
   console.log(`regression vs ${baselinePath}: mounds ${regression.beforeMounds} -> ${regression.afterMounds} (${regression.removedMounds} removed, ${regression.freshMoundsCount} fresh), potholes ${regression.beforePotholes} -> ${regression.afterPotholes} (${regression.freshPotholesCount} fresh) ${failRegress ? 'FAIL' : 'pass'}`)
   for (const m of regression.freshMounds.slice(0, 10))
@@ -1099,8 +1148,8 @@ if (regression) {
 const worst = [...mounds].sort((p, q) => q.high * Math.min(q.area, WIDE) - p.high * Math.min(p.area, WIDE))
 for (const m of worst.slice(0, listN))
   console.log(`    ${m.tile} at [${m.at.map((v) => v.toFixed(1))}] m: ${m.high.toFixed(1)} m high over ${m.area.toFixed(1)} m², side ${(m.steep * 100).toFixed(0)}%, on a ${m.on}${m.tree ? ', by a surveyed tree' : ''}${m.wide ? ', wide' : ''}`)
-const shouldFail = (strict && (failBound || failRegress)) || (noRegressions && failRegress)
+const shouldFail = (strict && (failBound || failRegress || failCoverage)) || (noRegressions && (failRegress || failCoverage))
 console.log(`${shouldFail ? 'FAIL' : 'pass'}: release ${pointer.release.slice(0, 12)}, ${keys.length} tiles, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
 const out = arg('json', null)
-if (out) writeFileSync(out, JSON.stringify({ release: pointer.release, tiles: keys.length, sampleTiles: keys, streetKm2: km2, bankKm2, bound: BOUND, count, mounds: worst, potholes, banks, kept, regression }, null, 2))
+if (out) writeFileSync(out, JSON.stringify({ release: pointer.release, tiles: keys.length, sampleTiles: keys, unsurveyedRoadTiles, streetKm2: km2, bankKm2, bound: BOUND, count, mounds: worst, potholes, banks, kept, regression }, null, 2))
 process.exit(shouldFail ? 1 : 0)
