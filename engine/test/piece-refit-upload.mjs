@@ -4,7 +4,7 @@
 // and holds the bytes to a budget, the old faces to drawing until the new are whole, and the new to be the same bytes.
 // Then the sort (#958): a car's faces sorted on the page's thread took 128 ms in one frame on an Ally. The worker that
 // makes them (streetfaces.ts, asked by main/smoother.ts) sorts them; `refit` writes those words as they are, one copy
-// for every piece wearing the look, and sorts on the page's thread only when no words came.
+// for every piece wearing the look. When no words came, the page sorts a slice at a time.
 //
 //   node test/piece-refit-upload.mjs
 import { createSmoother } from '../page/main/smoother.ts'
@@ -90,6 +90,7 @@ check(car.count === 90_000 && car.faces !== oldBuffer, 'the piece is drawing the
 check(total === bytes, `every byte of them is written once (${total} of ${bytes})`)
 check(worstCall <= 256 * 1024, `no call writes over 256 KB (the worst wrote ${worstCall})`)
 check(worstFrame <= 256 * 1024, `no frame writes over 256 KB (the worst wrote ${worstFrame})`)
+check(perFrame[0] === 0, 'when the worker supplied no sorted words, a large sort yields before the first upload')
 check(perFrame.length > 1, 'and it takes more than one frame')
 check(during.slice(0, -1).every((d) => d.faces === oldBuffer && d.count === oldCount), 'the old faces draw, untouched, until the new are whole')
 const written = buffers.find((b) => b.label === 'piece faces' && b.size === bytes)

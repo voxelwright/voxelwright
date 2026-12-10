@@ -1077,12 +1077,14 @@ export function createSocial(opts: SocialOptions): SocialController {
       '#minimap',
       '#where',
       '#ask-row',
-      '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)',
+      '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)',
       '#realm .held',
       '[data-panel="summon"] button',
       '[data-panel="phone-trigger"]',
       '[data-panel="radio-trigger"]',
       '#realm .time-stop-pill',
+      '#notices p',
+      '[data-panel="phone-toast"].show .ph-island',
     ]
     for (const sel of blockerSelectors) {
       const found: Element[] = typeof doc?.querySelectorAll === 'function'
@@ -1122,6 +1124,15 @@ export function createSocial(opts: SocialOptions): SocialController {
     const topBlockers = blockers.filter((b) => b.bottom < vh * 0.45)
     const topChromeBottom = topBlockers.length ? Math.max(...topBlockers.map((b) => b.bottom)) : 0
 
+    // By touch the middle of the picture is the player's (#1276): a prompt that has to move never lands in it.
+    const byTouch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    const middle: HudBox | null = byTouch ? { left: vw / 4, right: (vw * 3) / 4, top: vh / 3, bottom: (vh * 2) / 3 } : null
+    const inMiddle = (b: HudBox) => middle !== null && rectsMeet(b, middle, 0)
+    // Upright, the free places left are in the top band: at the right, just under whatever stands above them.
+    const topBandShifts: [number, number][] = byTouch && vh > vw
+      ? topBlockers.map((b) => b.bottom).sort((a, b) => a - b).map((under) => [Math.floor(vw - 14 - box.right), Math.ceil(under + 8 - box.top)] as [number, number])
+      : []
+
     // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
     const portraitShifts: [number, number][] = vh > vw
       ? [
@@ -1149,6 +1160,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],
       [Math.ceil(rightHit + 14 - box.left), Math.floor(topHit - 14 - box.bottom)],
       ...(highRowDy < 0 ? [[0, highRowDy] as [number, number]] : []),
+      ...topBandShifts,
     ]
     for (const [dx, dy] of shifts) {
       const moved: HudBox = {
@@ -1158,7 +1170,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
+      if (!inMiddle(moved) && !blockers.some((b) => rectsMeet(moved, b, 6))) {
         const zoom = hudZoom(promptEl)
         promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
         promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
@@ -1174,7 +1186,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
+      if (!inMiddle(moved) && !bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
         const zoom = hudZoom(promptEl)
         promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
         promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)

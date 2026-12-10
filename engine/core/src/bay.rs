@@ -13,6 +13,7 @@ use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
 use crate::heroes;
 use crate::kinds::*;
+use crate::roofs::{self, FitInput, FittedRoof, RoofBox, RoofEval, RoofFitScratch, RoofKind, FITTED_ROOF_BAYC_BYTES, ROOF_BOX_BAYC_BYTES};
 use crate::scratch::{Run, Scratch};
 use crate::tree::{Kind, SIDE, at};
 use std::cell::{Cell, RefCell};
@@ -28,6 +29,7 @@ thread_local! {
     static HEROES: RefCell<Vec<Hero>> = const { RefCell::new(Vec::new()) };
     static LANDMARKS: Cell<bool> = const { Cell::new(true) };
     static STYLE_C: Cell<bool> = const { Cell::new(false) };
+    static FIT_ROOFS: Cell<bool> = const { Cell::new(true) };
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
     static BRIDGES: RefCell<Bridges> = RefCell::new(Bridges::default());
@@ -726,6 +728,50 @@ pub fn is_style_c() -> bool {
     STYLE_C.get()
 }
 
+/// Whether clean parametric roof fitting is active on Bay tile loads (#1108): default on.
+pub fn roofs(on: bool) {
+    FIT_ROOFS.set(on);
+    bump_gen();
+}
+
+/// Whether clean parametric roof fitting is active in this core instance (#1108).
+#[inline]
+pub fn is_fit_roofs() -> bool {
+    FIT_ROOFS.get()
+}
+
+/// Diagnostic: fitted roof kind code for building `bldg_idx` in loaded pack `pack_idx` (#1108).
+pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
+    let (Ok(pi), Ok(bi)) = (usize::try_from(pack_idx), usize::try_from(bldg_idx)) else {
+        return -1;
+    };
+    PACKS.with_borrow(|packs| {
+        let Some(p) = packs.get(pi) else { return -1 };
+        if bi >= p.buildings.len() {
+            return -1;
+        }
+        p.roofs.get(bi).map_or(0, FittedRoof::kind_code)
+    })
+}
+
+/// Diagnostic: how many cells the parapet of building `bldg_idx`'s fitted flat roof rises (`0` = no ring), or
+/// `-1` if it has no fitted flat roof (#1108).
+pub fn roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
+    let (Ok(pi), Ok(bi)) = (usize::try_from(pack_idx), usize::try_from(bldg_idx)) else {
+        return -1;
+    };
+    PACKS.with_borrow(|packs| match packs.get(pi).and_then(|p| p.roofs.get(bi)).map(|r| r.kind) {
+        Some(RoofKind::Flat { parapet_h, .. }) => i32::from(parapet_h),
+        _ => -1,
+    })
+}
+
+/// Diagnostic: count of clean rooftop boxes in loaded pack `pack_idx` (#1108).
+pub fn roof_boxes_count(pack_idx: i32) -> i32 {
+    let Ok(pi) = usize::try_from(pack_idx) else { return -1 };
+    PACKS.with_borrow(|packs| packs.get(pi).map_or(-1, |p| p.roof_boxes.len() as i32))
+}
+
 /// Whether the world is the Bay's: a pack has been loaded.
 #[inline]
 pub fn on() -> bool {
@@ -904,6 +950,10 @@ struct Pack {
     lows: Vec<i16>,
     highs: Vec<i16>,
     bw: i32,
+    /// Per-building fitted parametric roofs (`len() == buildings.len()` when enabled, else empty; #1108).
+    roofs: Vec<FittedRoof>,
+    /// Flat array of clean building-aligned rooftop boxes indexed by `FittedRoof::box_first..+box_count` (#1108).
+    roof_boxes: Vec<RoofBox>,
 }
 
 /// An elevated pedestrian skybridge/overpass merged into a 2D building footprint (e.g. Pier 39 over The Embarcadero):
@@ -1049,7 +1099,9 @@ pub fn packs_mem() -> (usize, usize) {
                 + p.fixtures_near.heap_bytes()
                 + p.restored_sidewalk.capacity() * 8
                 + p.lows.capacity() * 2
-                + p.highs.capacity() * 2;
+                + p.highs.capacity() * 2
+                + p.roofs.capacity() * std::mem::size_of::<FittedRoof>()
+                + p.roof_boxes.capacity() * std::mem::size_of::<RoofBox>();
         }
         (packs.len(), bytes)
     })
@@ -1122,7 +1174,7 @@ pub fn clear() {
 
 const MAGIC_BAY1: u32 = 0x3159_4142; // 'BAY1'
 const MAGIC_BAYC: u32 = 0x4359_4142; // 'BAYC'
-const BAYC_VERSION: u32 = 1;
+const BAYC_VERSION: u32 = 2;
 const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 const WIRE_MAX_RADIUS: i32 = 3;
 
@@ -1155,7 +1207,9 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         + (p.ground.len() + p.top.len() + p.walls.len() + stored_lows * 2) * 2
         + p.class.len()
         + p.tint.len()
-        + p.under_leaf_road.len();
+        + p.under_leaf_road.len()
+        + p.roofs.len() * FITTED_ROOF_BAYC_BYTES
+        + p.roof_boxes.len() * ROOF_BOX_BAYC_BYTES;
     out.clear();
     if out.capacity() < total {
         out.reserve_exact(total - out.capacity());
@@ -1192,8 +1246,8 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         p.skybridges.len() as u32,
         p.restored_sidewalk.len() as u32,
         stored_lows as u32,
-        0,
-        0,
+        p.roofs.len() as u32,
+        p.roof_boxes.len() as u32,
         0,
     ];
     for w in head {
@@ -1287,6 +1341,12 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
     out.extend_from_slice(&p.class);
     out.extend_from_slice(&p.tint);
     out.extend_from_slice(&p.under_leaf_road);
+    for r in &p.roofs {
+        roofs::write_fitted_roof_bayc(r, out);
+    }
+    for bx in &p.roof_boxes {
+        roofs::write_roof_box_bayc(bx, out);
+    }
     debug_assert_eq!(out.len(), total);
 }
 
@@ -1351,11 +1411,14 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     let n_skybridges = h[26] as usize;
     let n_restored = h[27] as usize;
     let n_lows = h[28] as usize;
+    let n_roofs = h[29] as usize;
+    let n_roof_boxes = h[30] as usize;
     if n_ground != (gw as usize).checked_mul(gw as usize)?
         || n_samples != (tw as usize).checked_mul(tw as usize)?
         || (n_walls != 0 && n_walls != n_samples)
         || (n_lows != 0 && n_lows != bcells)
         || (n_lows == 0 && (n_trunks != 0 || n_fixtures != 0))
+        || (n_roofs != 0 && n_roofs != n_buildings)
     {
         return None;
     }
@@ -1490,6 +1553,16 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     let class = take(n_samples)?.to_vec();
     let tint = take(n_samples)?.to_vec();
     let under_leaf_road = take(n_under_leaf)?.to_vec();
+    let roofs_bytes = take(n_roofs.checked_mul(FITTED_ROOF_BAYC_BYTES)?)?;
+    let mut roofs = Vec::with_capacity(n_roofs);
+    for c in roofs_bytes.chunks_exact(FITTED_ROOF_BAYC_BYTES) {
+        roofs.push(roofs::read_fitted_roof_bayc(c, n_roof_boxes)?);
+    }
+    let boxes_bytes = take(n_roof_boxes.checked_mul(ROOF_BOX_BAYC_BYTES)?)?;
+    let mut roof_boxes = Vec::with_capacity(n_roof_boxes);
+    for c in boxes_bytes.chunks_exact(ROOF_BOX_BAYC_BYTES) {
+        roof_boxes.push(roofs::read_roof_box_bayc(c)?);
+    }
     if from != b.len() {
         return None;
     }
@@ -1497,7 +1570,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         gstep, gw, gx0, gz0, ground,
         tstep, tw, tx0, tz0, top, class, tint, under_leaf_road, walls,
         buildings, verts, edge_len, trunks, near, stems, fixtures, fixtures_near,
-        skybridges, restored_sidewalk, pw, lows, highs, bw,
+        skybridges, restored_sidewalk, pw, lows, highs, bw, roofs, roof_boxes,
     };
     if n_lows == 0 {
         fill_block_bounds(&mut pack);
@@ -1572,6 +1645,26 @@ fn fill_block_bounds(p: &mut Pack) {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    if p.bw > 0 && p.roofs.len() == p.buildings.len() {
+        let bw = p.bw as usize;
+        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1) as usize;
+        for (b, rf) in p.buildings.iter().zip(&p.roofs) {
+            if !rf.is_fitted() || rf.max_h == NONE {
+                continue;
+            }
+            let x0 = block(b.low[0] - p.gx0);
+            let x1 = block(b.high[0] - p.gx0);
+            let z0 = block(b.low[1] - p.gz0);
+            let z1 = block(b.high[1] - p.gz0);
+            for bz in z0..=z1 {
+                let row = bz * bw;
+                for bx in x0..=x1 {
+                    let k = row + bx;
+                    p.highs[k] = p.highs[k].max(rf.max_h);
                 }
             }
         }
@@ -1751,7 +1844,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
+    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
     // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
@@ -4296,6 +4389,7 @@ struct RoofRepairScratch {
     valid_heights: Vec<i16>,
     xs: Vec<f32>,
     edges: Vec<(f32, f32, f32, f32)>,
+    fit: RoofFitScratch,
 }
 
 thread_local! {
@@ -4313,11 +4407,19 @@ fn repair_building_roofs(p: &mut Pack) {
     }
     let (tw, tstep, tx0, tz0) = (p.tw, p.tstep, p.tx0, p.tz0);
     let nb = p.buildings.len();
+    let fit_enabled = is_fit_roofs();
+    if fit_enabled {
+        p.roofs = vec![FittedRoof::SCAN; nb];
+        p.roof_boxes.clear();
+    } else {
+        p.roofs.clear();
+        p.roof_boxes.clear();
+    }
     ROOF_SCRATCH.with(|cell| {
     let mut sc = cell.borrow_mut();
     let RoofRepairScratch {
         inside, min_roof, repaired, filled, valid_pad, med_buf, closed_buf, b2_pad, b2_writes,
-        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges,
+        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges, fit,
     } = &mut *sc;
     for bi in 0..nb {
         if p.buildings[bi].special != 0 {
@@ -4382,9 +4484,6 @@ fn repair_building_roofs(p: &mut Pack) {
             }
             flat_ground = (g_max as i32) <= cap_g;
         }
-        let stride = w + 2;
-        valid_pad.clear();
-        valid_pad.resize(stride * (h + 2), NONE);
         let mut has_dropout = false;
         for lj in 0..h {
             let j = j0 + lj as i32;
@@ -4402,7 +4501,6 @@ fn repair_building_roofs(p: &mut Pack) {
             xs.sort_unstable_by(f32::total_cmp);
             let row_top = (j * tw) as usize;
             let row_k = lj * w;
-            let dst_row = (lj + 1) * stride + 1;
             let mut idx = 0usize;
             while idx + 1 < xs.len() {
                 let x_lo = xs[idx];
@@ -4430,7 +4528,6 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= base_floor {
                             valid_heights.push(v);
-                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -4446,7 +4543,6 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= floor_y {
                             valid_heights.push(v);
-                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -4456,6 +4552,177 @@ fn repair_building_roofs(p: &mut Pack) {
         }
         if valid_heights.is_empty() {
             continue;
+        }
+        if fit_enabled {
+            // `min_roof` is `ground + 16` held over `b_base + 22`, so it hides ground up to 0.6 m over the base,
+            // where rendering's `ground + 22` still lifts a deck under `b_base + 28`. Read such a lot cell by cell.
+            let mut ground_clear = i32::MIN;
+            if valid_heights.iter().any(|&v| i32::from(v) < b_base + 28) {
+                for lj in 0..h {
+                    for li in 0..w {
+                        if inside[lj * w + li] {
+                            let x = tx0 + (i0 + li as i32) * tstep + half;
+                            let z = tz0 + (j0 + lj as i32) * tstep + half;
+                            ground_clear = ground_clear.max(p.ground(x, z) + 22);
+                        }
+                    }
+                }
+            }
+            let fitted = roofs::fit_building(
+                &FitInput {
+                    verts: &p.verts[b_first..b_first + b_count],
+                    b_base,
+                    w,
+                    h,
+                    i0,
+                    j0,
+                    tx0,
+                    tz0,
+                    tw: tw as usize,
+                    tstep,
+                    inside,
+                    repaired,
+                    min_roof,
+                    ground_clear,
+                    pack_tint: &p.tint,
+                    is_living_foliage: living_roof_foliage,
+                },
+                fit,
+                &mut p.roof_boxes,
+            );
+            if fitted.is_fitted() {
+                p.roofs[bi] = fitted;
+                // Commit fitted surface heights (base plane + clean rooftop boxes) and uniform median tint to `p.top`/`p.tint`.
+                match (fitted.kind, fitted.box_count) {
+                    (RoofKind::Flat { height, .. }, 0) => {
+                        for lj in 0..h {
+                            let row_top = ((j0 + lj as i32) * tw) as usize;
+                            let row_k = lj * w;
+                            for li in 0..w {
+                                if inside[row_k + li] {
+                                    let idx = row_top + (i0 + li as i32) as usize;
+                                    p.top[idx] = height;
+                                    p.tint[idx] = fitted.tint;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let du_di = step_f * fitted.ux;
+                        let dv_di = -step_f * fitted.uz;
+                        let du_dj = step_f * fitted.uz;
+                        let dv_dj = step_f * fitted.ux;
+                        let x_base = px0 - fitted.cx;
+                        let z_base = (tz0 + j0 * tstep + half) as f32 + 0.5 - fitted.cz;
+                        let u0_g = x_base * fitted.ux + z_base * fitted.uz;
+                        let v0_g = -x_base * fitted.uz + z_base * fitted.ux;
+                        let b0 = fitted.box_first as usize;
+                        let b1 = (b0 + fitted.box_count as usize).min(p.roof_boxes.len());
+                        let boxes = &p.roof_boxes[b0..b1];
+                        for lj in 0..h {
+                            let row_top = ((j0 + lj as i32) * tw) as usize;
+                            let row_k = lj * w;
+                            let u_row = u0_g + lj as f32 * du_dj;
+                            let v_row = v0_g + lj as f32 * dv_dj;
+                            for li in 0..w {
+                                if !inside[row_k + li] {
+                                    continue;
+                                }
+                                let u = u_row + li as f32 * du_di;
+                                let v = v_row + li as f32 * dv_di;
+                                if let Some(mut sh) = fitted.eval_base_uv(u, v) {
+                                    for bx in boxes {
+                                        if u >= bx.u0 && u <= bx.u1 && v >= bx.v0 && v <= bx.v1 {
+                                            sh = sh.max(bx.top as i32);
+                                        }
+                                    }
+                                    let idx = row_top + (i0 + li as i32) as usize;
+                                    p.top[idx] = sh.clamp(-32767, 32767) as i16;
+                                    p.tint[idx] = fitted.tint;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Sync outer-ring eaves and `eave_med` cleanly to the fitted roof so cornices and facades align exactly.
+                let ring_end = p.verts[b_first..b_first + b_count]
+                    .iter()
+                    .position(|v| v[2] & 4 != 0)
+                    .map_or(b_count, |idx| idx + 1);
+                match fitted.kind {
+                    RoofKind::Flat { height, .. } => {
+                        let eave = height as i32;
+                        for ei in 0..ring_end {
+                            let f = p.verts[b_first + ei][2];
+                            if f & 2 != 0 || f & 128 != 0 {
+                                p.verts[b_first + ei][2] = (f & !0xff_ff00) | 128 | ((eave & 0xffff) << 8);
+                            }
+                        }
+                        p.buildings[bi].eave_med = eave;
+                    }
+                    RoofKind::Shed { eave_min, .. } => {
+                        for ei in 0..ring_end {
+                            let a = p.verts[b_first + ei];
+                            if a[2] & 2 == 0 && a[2] & 128 == 0 {
+                                continue;
+                            }
+                            let c = p.verts[b_first + (ei + 1) % ring_end];
+                            if let (Some(ha), Some(hc)) = (
+                                fitted.eval_base_world(a[0] as f32, a[1] as f32),
+                                fitted.eval_base_world(c[0] as f32, c[1] as f32),
+                            ) {
+                                if (ha - hc).abs() <= 4 {
+                                    let ev = (ha + hc) / 2;
+                                    p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((ev & 0xffff) << 8);
+                                } else {
+                                    p.verts[b_first + ei][2] = a[2] & !(128 | 0xff_ff00);
+                                }
+                            }
+                        }
+                        p.buildings[bi].eave_med = eave_min as i32;
+                    }
+                    RoofKind::Gable { eave_h, .. } | RoofKind::Hip { eave_h, .. } => {
+                        for ei in 0..ring_end {
+                            let a = p.verts[b_first + ei];
+                            if a[2] & 2 == 0 && a[2] & 128 == 0 {
+                                continue;
+                            }
+                            let c = p.verts[b_first + (ei + 1) % ring_end];
+                            if let (Some(ha), Some(hc)) = (
+                                fitted.eval_base_world(a[0] as f32, a[1] as f32),
+                                fitted.eval_base_world(c[0] as f32, c[1] as f32),
+                            ) {
+                                if (ha - hc).abs() <= 4 {
+                                    let ev = (ha + hc) / 2;
+                                    p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((ev & 0xffff) << 8);
+                                } else {
+                                    p.verts[b_first + ei][2] = a[2] & !(128 | 0xff_ff00);
+                                }
+                            }
+                        }
+                        p.buildings[bi].eave_med = eave_h.round() as i32;
+                    }
+                    RoofKind::Scan => {}
+                }
+                continue;
+            }
+        }
+        // Populate `valid_pad` only for fallback buildings that proceed through legacy Passes A..D.
+        let stride = w + 2;
+        valid_pad.clear();
+        valid_pad.resize(stride * (h + 2), NONE);
+        for lj in 0..h {
+            let row_k = lj * w;
+            let dst_row = (lj + 1) * stride + 1;
+            for li in 0..w {
+                let k = row_k + li;
+                if inside[k] {
+                    let v = repaired[k];
+                    if v != NONE && v >= min_roof[k] {
+                        valid_pad[dst_row + li] = v;
+                    }
+                }
+            }
         }
         let q = valid_heights.len() / 4;
         let (_, &mut roof_lo, _) = valid_heights.select_nth_unstable(q);
@@ -5292,6 +5559,12 @@ fn repair_building_roofs(p: &mut Pack) {
 }
 
 impl Pack {
+    /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
+    #[inline]
+    fn eval_fitted_roof(&self, bi: usize, x: i32, z: i32, probe_far: f32, size: i32) -> Option<RoofEval> {
+        self.roofs.get(bi)?.eval(x, z, probe_far, size, &self.roof_boxes)
+    }
+
     /// Computes `(roof, wall_top, pitched)` near a building's perimeter edge.
     /// Smoothly blends an eave into a flat or pitched roof over `far = 5..15`, but never smears a sheer
     /// `> 2.0 m` vertical setback or awning step into an 80-degree diagonal staircase ramp.
@@ -7598,11 +7871,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let what = match p.building_idx(x, z) {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
-            let raster = p.roof_raster(b, x, z);
-            let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-            let roof = roof.max(g + 22);
+            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
+                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
+                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
+                } else {
+                    let raster = p.roof_raster(b, x, z);
+                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
+                    (roof.max(g + 22), wall_top, pitched, tint, false)
+                };
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
+            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
                 let far = probe.far.max(0.01);
                 let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
@@ -7628,7 +7906,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
                 ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
-            OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
+            OwnedWhat::In(pi, bi, probe, roof, roof_tint_byte, pitched, wall_top, step_below, step_far, skybridge)
         }
         Some((bi, probe)) if size <= 2 && probe.looks & 2 != 0 => {
             if p.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) {
@@ -7790,7 +8068,9 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
         Some((bi, probe)) => {
             let b = &p.buildings[bi];
             let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
-            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > p.roof_raster(b, x, z) + 8 {
+            let roof_h = p.eval_fitted_roof(bi, x, z, probe.far, 1)
+                .map_or_else(|| p.roof_raster(b, x, z), |ev| ev.roof);
+            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > roof_h + 8 {
                 Some(false)
             } else {
                 None
@@ -8137,17 +8417,22 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let what = match p.building_idx(x, z) {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
-            let raster = p.roof_raster(b, x, z);
-            // Glass and the vertical wall can be the highest lidar return at its edge.
-            // Give a surveyed plane one eave; blend into the roof over the next metre.
-            // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
-            // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
-            let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-            let roof = roof.max(g + 22);
+            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
+                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
+                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
+                } else {
+                    let raster = p.roof_raster(b, x, z);
+                    // Glass and the vertical wall can be the highest lidar return at its edge.
+                    // Give a surveyed plane one eave; blend into the roof over the next metre.
+                    // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
+                    // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
+                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
+                    (roof.max(g + 22), wall_top, pitched, tint, false)
+                };
             // Exposed stepped-back upper walls (e.g. a genuine upper storey >= 2.4 m tall rising behind a lower wing,
             // backed by a plateau >= 1.5 m deep so 1 m lidar spikes never sprout sliced half-windows) sit past `probe.far >= 3*size`.
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
+            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
                 let far = probe.far.max(0.01);
                 let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
@@ -8175,7 +8460,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
                 ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
-            What::In(b, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
+            What::In(b, probe, roof, roof_tint_byte, pitched, wall_top, step_below, step_far, skybridge)
         }
         Some((bi, probe)) if size <= 2 && probe.looks & 2 != 0 => {
             if p.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) {
@@ -9755,7 +10040,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
         }
         What::In(b, p, roof, tint, pitched, wall_top, step_below, step_far, false) => {
             let is_house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
-            let max_slope_h = if *pitched || is_house { 20 } else { 4 };
+            let max_slope_h = if *pitched { 48 } else if is_house { 20 } else { 4 };
             let on_roof_slope = (p.far >= 3.0 * size as f32 || (is_house && p.looks & 2 == 0))
                 && *roof - *wall_top <= max_slope_h && mid > *wall_top && mid <= *step_below;
             let cell = if mid > *roof {
@@ -9977,8 +10262,12 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         if skybridge {
             skybridge_bi = Some(bi);
         } else if tower_base(b, &probe, 16, 1) != Some(0) {
-            let raster = p.roof_raster(b, x, z);
-            let (roof, _, _) = p.edge_roof(b, &probe, x, z, raster);
+            let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
+                ev.roof
+            } else {
+                let raster = p.roof_raster(b, x, z);
+                p.edge_roof(b, &probe, x, z, raster).0
+            };
             return (roof.max(g + 22) + 1, false);
         }
     }
@@ -10256,11 +10545,16 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
                     (g, 0 as Kind)
                 } else {
                     let b = &p.buildings[bi];
-                    let mut roof = p.roof_raster(b, x, z);
-                    if probe.looks & 128 != 0 && probe.far < 15.0 {
-                        let eave = (probe.looks >> 8) as i16 as i32;
-                        roof = roof.max(eave + 3);
-                    }
+                    let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
+                        ev.roof
+                    } else {
+                        let mut r = p.roof_raster(b, x, z);
+                        if probe.looks & 128 != 0 && probe.far < 15.0 {
+                            let eave = (probe.looks >> 8) as i16 as i32;
+                            r = r.max(eave + 3);
+                        }
+                        r
+                    };
                     (roof.max(g + 22), b.wall)
                 }
             }
@@ -10350,11 +10644,16 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                     match p.building_idx(x, z) {
                         Some((bi, probe)) if probe.inside && !p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0) => {
                             let b = &p.buildings[bi];
-                            let mut roof = p.roof_raster(b, x, z);
-                            if probe.looks & 128 != 0 && probe.far < 15.0 {
-                                let eave = (probe.looks >> 8) as i16 as i32;
-                                roof = roof.max(eave + 3);
-                            }
+                            let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
+                                ev.roof
+                            } else {
+                                let mut r = p.roof_raster(b, x, z);
+                                if probe.looks & 128 != 0 && probe.far < 15.0 {
+                                    let eave = (probe.looks >> 8) as i16 as i32;
+                                    r = r.max(eave + 3);
+                                }
+                                r
+                            };
                             let top = roof.max(g + 22);
                             col.build_lo = g;
                             col.build_hi = top + 1;
@@ -14877,6 +15176,7 @@ mod tests {
             skybridges: Vec::new(),
             restored_sidewalk: Vec::new(),
             pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+            roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
         for j in 19..=23usize {
@@ -14931,6 +15231,7 @@ mod tests {
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
         for j in 0..tw {
@@ -14978,6 +15279,7 @@ mod tests {
                 near: PatchIndex::default(), stems: PatchIndex::default(),
                 fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
                 skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+                roofs: Vec::new(), roof_boxes: Vec::new(),
             }
         };
 
@@ -15384,6 +15686,7 @@ mod tests {
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+            roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         clean_sidewalks(&mut p);
 
@@ -16098,6 +16401,430 @@ mod style_c_roofs {
         let red = kind(PLASTER, colour(0, 4));
         assert_eq!(style_c_cap(red, &b, 0, 1), red, "coloured trim is left");
         style(false);
+    }
+
+    /// #1108: noisy flat roofs (both axis-aligned and 45°-rotated) snap to one single interior height
+    /// with a crisp 1-cell parapet ring on the outline and one uniform median aerial roof colour (with
+    /// Style C `roof_tint` still layering cleanly on top).
+    #[test]
+    fn fitted_flat_roof_snaps_to_single_height_with_crisp_parapet_and_uniform_tint() {
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 2, 8, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(100i16.to_le_bytes()); }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        let mut tint = vec![grey(5); (tw * tw) as usize];
+
+        // Bldg 0: axis-aligned 12 m x 10 m flat roof at ~240 with drainage tilt, ±2 cell lidar noise,
+        // scalloped perimeter parapet, and mottled aerial greys.
+        for j in 6..26 {
+            for i in 4..28 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let noise = (((i * 7 + j * 13) % 5) - 2) as i16;
+                let tilt = ((i - 16) / 6) as i16;
+                let on_edge = i == 4 || i == 27 || j == 6 || j == 25;
+                top[k] = if on_edge { 246 + (i % 3) as i16 - 1 } else { 240 + noise + tilt };
+                tint[k] = grey((4 + ((i + j) % 5)) as u8);
+            }
+        }
+        // Bldg 1: 45-degree rotated square centered at (230, 160), half-diagonal 50, flat at ~320 with ±2 noise.
+        for j in 0..tw {
+            for i in 0..tw {
+                let cx = i * tstep + 2;
+                let cz = j * tstep + 2;
+                if (cx - 230).abs() + (cz - 160).abs() <= 50 {
+                    let k = (j * tw + i) as usize;
+                    cls[k] = BUILT | PAVEMENT;
+                    let noise = (((i * 11 + j * 3) % 5) - 2) as i16;
+                    top[k] = 320 + noise;
+                    tint[k] = grey((6 + ((i * 3 + j) % 4)) as u8);
+                }
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(&tint);
+        let bstyle = 32 | (30 << 8);
+        for (first, base) in [(0i32, 100i32), (4, 100)] {
+            for v in [first, 4, kind(PLASTER, WHITE) as i32, kind(PLASTER, WHITE) as i32, bstyle, base] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for [x, z, l] in [
+            // Bldg 0: x=20..140, z=30..130
+            [20i32, 130, 3], [20, 30, 1], [140, 30, 1], [140, 130, 4 | 1],
+            // Bldg 1: 45° diamond around (230, 160)
+            [230, 110, 3], [280, 160, 1], [230, 210, 1], [180, 160, 4 | 1],
+        ] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+
+        clear();
+        roofs(true);
+        style(false);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(roof_kind(0, 0), 1, "bldg 0 must fit as Flat");
+        assert_eq!(roof_kind(0, 1), 1, "rotated bldg 1 must fit as Flat");
+        assert_eq!(roof_parapet(0, 0), footing(20, 80).0 - footing(21, 80).0, "reported rim matches the drawn one");
+        assert_eq!(roof_parapet(0, 2), -1, "no such building");
+
+        // 1. Interior flat facet of Bldg 0 is literally ONE height (zero terraced contours) and ONE tint.
+        let mut deck_heights = std::collections::BTreeSet::new();
+        let mut deck_kinds = std::collections::BTreeSet::new();
+        for z in 32..128 {
+            for x in 22..138 {
+                let h = footing(x, z).0 - 1;
+                deck_heights.insert(h);
+                if x % 5 == 0 && z % 5 == 0 {
+                    deck_kinds.insert(kind_single(x, h, z));
+                }
+            }
+        }
+        assert_eq!(deck_heights.len(), 1, "flat deck must have 1 distinct height, got {deck_heights:?}");
+        let deck_h = *deck_heights.iter().next().unwrap();
+        assert!((deck_h - 240).abs() <= 1, "flat deck height {deck_h} strayed from 240");
+        assert_eq!(deck_kinds.len(), 1, "flat roof must take one uniform median tint, got {deck_kinds:?}");
+        assert_eq!(material(*deck_kinds.iter().next().unwrap()), ROOFING);
+
+        // 2. Parapet ring sits strictly on the 1-cell outline (x=20, x=139, z=30, z=129) at one fixed height,
+        //    and drops immediately back to `deck_h` at 2 cells inward (x=21, x=138, z=31, z=128).
+        let parapet_h = footing(20, 80).0 - 1;
+        assert!(parapet_h >= deck_h + 3 && parapet_h <= deck_h + 10, "parapet {parapet_h} vs deck {deck_h}");
+        for z in 30..130 {
+            assert_eq!(footing(20, z).0 - 1, parapet_h, "west parapet at z={z}");
+            assert_eq!(footing(139, z).0 - 1, parapet_h, "east parapet at z={z}");
+        }
+        for x in 20..140 {
+            assert_eq!(footing(x, 30).0 - 1, parapet_h, "north parapet at x={x}");
+            assert_eq!(footing(x, 129).0 - 1, parapet_h, "south parapet at x={x}");
+        }
+        assert_eq!(footing(21, 80).0 - 1, deck_h, "parapet must not stray 2 cells inward");
+
+        // 3. 45-degree rotated Bldg 1 also has a single flat interior height + crisp diagonal parapet.
+        let mut rot_deck = std::collections::BTreeSet::new();
+        for z in 125i32..195 {
+            for x in 195i32..265 {
+                if (x - 230).abs() + (z - 160).abs() <= 44 {
+                    rot_deck.insert(footing(x, z).0 - 1);
+                }
+            }
+        }
+        assert_eq!(rot_deck.len(), 1, "rotated flat roof must have 1 interior height, got {rot_deck:?}");
+        let rot_h = *rot_deck.iter().next().unwrap();
+        // Diagonal parapet along NE edge (x - 230) + (160 - z) = 49 (probe.far ~= 0.71 <= 1.0).
+        let rot_rim = footing(255, 136).0 - 1;
+        assert_eq!(rot_rim, rot_h + 4, "45-degree parapet must follow diagonal outline cleanly");
+
+        // 4. Style C `roof_tint` still applies on top of fitted roofs.
+        let off_kind = kind_single(80, deck_h, 80);
+        style(true);
+        let on_kind = kind_single(80, deck_h, 80);
+        assert_eq!(material(on_kind), ROOFING);
+        assert_eq!(on_kind, kind(ROOFING, roof_tint((off_kind >> 8) as u8, || PACKS.with_borrow(|p| style_c_key(&p[0].buildings[0])))));
+        style(false);
+        clear();
+    }
+
+    /// #1108: noisy Gable, Hip, and Shed roofs fit clean analytical planes without 0.5 m stair-stepping
+    /// or lidar spikes, with gable/hip ridges snapped to the outline's long axis.
+    #[test]
+    fn fitted_pitched_gable_hip_and_shed_roofs_produce_clean_planes_without_jagged_noise() {
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 3, 12, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(100i16.to_le_bytes()); }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+
+        // Bldg 0 (Gable, long axis along z=20..140, short axis x=20..100, ridge at x=60, eave 180 -> ridge 204):
+        for j in 4..28 {
+            for i in 4..20 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let wx = (i * tstep + 2) as f32 + 0.5;
+                let ideal = 204.0 - 0.6 * (wx - 60.0).abs();
+                let noise = (((i * 5 + j * 9) % 5) - 2) as f32;
+                top[k] = (ideal + noise).round() as i16;
+            }
+        }
+        // Bldg 1 (Hip, long axis x=140..280 (hu=70), short axis z=20..100 (hv=40), eave 190 -> ridge 218):
+        for j in 4..20 {
+            for i in 28..56 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let wx = (i * tstep + 2) as f32 + 0.5;
+                let wz = (j * tstep + 2) as f32 + 0.5;
+                let tv = (wz - 60.0).abs() / 40.0;
+                let tu = ((wx - 210.0).abs() - 30.0).max(0.0) / 40.0;
+                let ideal = 218.0 - 28.0 * tv.max(tu);
+                let noise = (((i * 3 + j * 11) % 3) - 1) as f32;
+                top[k] = (ideal + noise).round() as i16;
+            }
+        }
+        // Bldg 2 (Shed, x=140..260, z=160..240, pure slope along x rising from 200 to 236):
+        for j in 32..48 {
+            for i in 28..52 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let wx = (i * tstep + 2) as f32 + 0.5;
+                let ideal = 200.0 + 0.3 * (wx - 140.0);
+                let noise = (((i * 7 + j * 5) % 3) - 1) as f32;
+                top[k] = (ideal + noise).round() as i16;
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(vec![colour(2, 6); (tw * tw) as usize]);
+        let bstyle = 32 | (30 << 8) | (1 << 16);
+        for (first, base) in [(0i32, 100i32), (4, 100), (8, 100)] {
+            for v in [first, 4, kind(PLASTER, colour(3, 1)) as i32, kind(PLASTER, WHITE) as i32, bstyle, base] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for [x, z, l] in [
+            [20i32, 140, 3], [20, 20, 1], [100, 20, 1], [100, 140, 4 | 1],
+            [140, 100, 3], [140, 20, 1], [280, 20, 1], [280, 100, 4 | 1],
+            [140, 240, 3], [140, 160, 1], [260, 160, 1], [260, 240, 4 | 1],
+        ] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+
+        clear();
+        roofs(true);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+
+        assert_eq!(roof_kind(0, 0), 3, "bldg 0 must fit as Gable");
+        assert_eq!(roof_kind(0, 1), 4, "bldg 1 must fit as Hip");
+        assert_eq!(roof_kind(0, 2), 2, "bldg 2 must fit as Shed");
+
+        // Gable cross-section at z=80 rises monotonically to ridge x=60 and descends smoothly with step <= 1 cell!
+        let mut prev = footing(22, 80).0 - 1;
+        for x in 23..=59 {
+            let cur = footing(x, 80).0 - 1;
+            assert!(cur >= prev && cur - prev <= 1, "gable noise/step at x={x}: {prev} -> {cur}");
+            prev = cur;
+        }
+        assert!(prev >= 200, "gable ridge height {prev} too low");
+        // Ridge along z (long axis) stays perfectly level!
+        let ridge_h = footing(60, 40).0 - 1;
+        for z in 40..120 {
+            assert_eq!(footing(60, z).0 - 1, ridge_h, "gable ridge wavered along long axis at z={z}");
+        }
+
+        // Hip slopes smoothly along both u (ends) and v (sides) with zero jitter.
+        let mut prev_h = footing(142, 60).0 - 1;
+        for x in 143..=180 {
+            let cur = footing(x, 60).0 - 1;
+            assert!(cur >= prev_h && cur - prev_h <= 1, "hip end slope jitter at x={x}: {prev_h} -> {cur}");
+            prev_h = cur;
+        }
+        assert!(prev_h >= 214, "hip ridge height {prev_h} too low");
+
+        // Shed slopes monotonically along x and stays perfectly flat along z (snapped to principal axis).
+        let mut prev_s = footing(142, 200).0 - 1;
+        for x in 143..=258 {
+            let cur = footing(x, 200).0 - 1;
+            assert!(cur >= prev_s && cur - prev_s <= 1, "shed slope jitter at x={x}: {prev_s} -> {cur}");
+            prev_s = cur;
+        }
+        let s_mid = footing(200, 170).0 - 1;
+        for z in 170..230 {
+            assert_eq!(footing(200, z).0 - 1, s_mid, "shed cross-axis wavered at z={z}");
+        }
+        clear();
+    }
+
+    /// A one-roof `BAY1` pack for the fitter: a 16 m square building (x, z = 20..180, base 100) on a lot at
+    /// `ground` cells, its roof samples `tstep` apart and `roof(i, j)` high.
+    fn one_roof_pack(ground: i16, tstep: i32, roof: impl Fn(i32, i32) -> i16) -> Vec<u8> {
+        let (gw, gstep, tw) = (33i32, 10i32, 320 / tstep);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, 4, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(ground.to_le_bytes()); }
+        let built = |i: i32, j: i32| [i, j].iter().all(|&n| (20..180).contains(&(n * tstep + tstep / 2)));
+        for j in 0..tw {
+            for i in 0..tw {
+                bytes.extend(if built(i, j) { roof(i, j) } else { NONE }.to_le_bytes());
+            }
+        }
+        for j in 0..tw {
+            for i in 0..tw {
+                bytes.push(if built(i, j) { BUILT | PAVEMENT } else { PAVEMENT });
+            }
+        }
+        bytes.extend(vec![grey(8); (tw * tw) as usize]);
+        for v in [0, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, 35 | (32 << 8), 100] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for [x, z, l] in [[20i32, 180, 3], [20, 20, 1], [180, 20, 1], [180, 180, 4 | 1]] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+        bytes
+    }
+
+    fn load_pack(bytes: &[u8]) {
+        clear();
+        roofs(true);
+        style(false);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+    }
+
+    /// #1108: rendering lifts every roof to `ground + 22`, so a flat deck under that on a lot up to 0.6 m over
+    /// the building's base must not be fitted.
+    #[test]
+    fn fitted_flat_roof_never_needs_the_ground_clearance_lift() {
+        load_pack(&one_roof_pack(106, 5, |_, _| 122));
+        assert_eq!(roof_kind(0, 0), 0, "a deck at 122 over ground at 106 would be drawn at 128");
+        load_pack(&one_roof_pack(106, 5, |_, _| 128));
+        assert_eq!(roof_kind(0, 0), 1, "a deck at 128 clears the same lot");
+        assert_eq!(footing(100, 100).0 - 1, 128);
+        load_pack(&one_roof_pack(100, 5, |_, _| 122));
+        assert_eq!(roof_kind(0, 0), 1, "a deck at 122 clears a lot at the base");
+        assert_eq!(footing(100, 100).0 - 1, 122);
+        clear();
+    }
+
+    /// #1108: a rooftop box qualifies by its size in metres, so at 1 m sample spacing four samples are enough.
+    #[test]
+    fn fitted_rooftop_box_qualifies_by_size_at_one_metre_spacing() {
+        load_pack(&one_roof_pack(100, 10, |i, j| if (6..8).contains(&i) && (6..8).contains(&j) { 316 } else { 300 }));
+        assert_eq!(roof_kind(0, 0), 1, "the roof must fit as Flat");
+        assert_eq!(roof_boxes_count(0), 1, "a 2 m square, 1.6 m tall box must be kept");
+        assert_eq!(footing(70, 70).0 - 1, 316);
+        clear();
+    }
+
+    /// #1108: clean rooftop boxes (>= 1.0 m tall and >= 1.5 x 1.5 m) stay well-formed while smaller
+    /// clutter (< 1.5 x 1.5 m or < 1.0 m) is dropped; high-residual roofs fall back cleanly; and
+    /// `BAYC` pre-cooking preserves fitted roofs and boxes bit-for-bit.
+    #[test]
+    fn fitted_rooftop_boxes_fallback_and_bayc_roundtrip() {
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 2, 8, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(100i16.to_le_bytes()); }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+
+        // Bldg 0: 16 m x 16 m flat commercial roof at 300 (x=20..180, z=20..180, i=4..36, j=4..36):
+        // - Kept penthouse box: 2.5 m x 2.5 m (i=10..15, j=10..15) at 322 (+2.2 m) with ±1 noise.
+        // - Dropped small vent: 1.0 m x 1.0 m (i=24..26, j=10..12) at 315 (+1.5 m, too narrow).
+        // - Dropped low skylight: 2.0 m x 2.0 m (i=24..28, j=22..26) at 306 (+0.6 m, too short).
+        for j in 4..36 {
+            for i in 4..36 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                top[k] = if (10..15).contains(&i) && (10..15).contains(&j) {
+                    322 + ((i + j) % 3 - 1) as i16
+                } else if (24..26).contains(&i) && (10..12).contains(&j) {
+                    315
+                } else if (24..28).contains(&i) && (22..26).contains(&j) {
+                    306
+                } else {
+                    300 + ((i * 3 + j) % 3 - 1) as i16
+                };
+            }
+        }
+        // Bldg 1: irregular multi-level turret/mansard complex (x=200..300, z=20..120, i=40..60, j=4..24)
+        // with three distinct terraces (240 / 310 / 390) -> must fall back to `Scan`!
+        for j in 4..24 {
+            for i in 40..60 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                top[k] = if i < 47 { 240 } else if i < 54 { 310 } else { 390 };
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(vec![grey(8); (tw * tw) as usize]);
+        let bstyle = 35 | (32 << 8);
+        for (first, base) in [(0i32, 100i32), (4, 100)] {
+            for v in [first, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, bstyle, base] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for [x, z, l] in [
+            [20i32, 180, 3], [20, 20, 1], [180, 20, 1], [180, 180, 4 | 1],
+            [200, 120, 3], [200, 20, 1], [300, 20, 1], [300, 120, 4 | 1],
+        ] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+
+        clear();
+        roofs(true);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+
+        assert_eq!(roof_kind(0, 0), 1, "bldg 0 must fit as Flat");
+        assert_eq!(roof_boxes_count(0), 1, "exactly 1 large penthouse box must be kept");
+        assert_eq!(roof_kind(0, 1), 0, "multi-tier irregular bldg 1 must fall back to Scan");
+
+        // Kept penthouse box is uniformly flat at ~322 with crisp wall sides (CONCRETE), not shingles!
+        let mut box_heights = std::collections::BTreeSet::new();
+        for z in 52..73 {
+            for x in 52..73 {
+                box_heights.insert(footing(x, z).0 - 1);
+            }
+        }
+        assert_eq!(box_heights.len(), 1, "rooftop penthouse box top must be 1 clean height, got {box_heights:?}");
+        let bh = *box_heights.iter().next().unwrap();
+        assert!((bh - 322).abs() <= 1, "penthouse box height {bh} expected ~322");
+        assert_eq!(material(kind_single(55, 310, 55)), CONCRETE, "penthouse vertical side wall must stay building wall material");
+
+        // Small vent (1.0 x 1.0 m at x=125, z=55) and low skylight (+0.6 m at x=130, z=120) are dropped to flat deck (300).
+        let deck_h = footing(100, 100).0 - 1;
+        assert_eq!(footing(125, 55).0 - 1, deck_h, "small < 1.5 m vent must be dropped");
+        assert_eq!(footing(130, 120).0 - 1, deck_h, "low < 1.0 m skylight must be dropped");
+
+        // Fallback Bldg 1 preserves all three terrace levels untouched.
+        assert_eq!(footing(215, 70).0 - 1, 240);
+        assert_eq!(footing(252, 70).0 - 1, 310);
+        assert_eq!(footing(285, 70).0 - 1, 390);
+
+        // BAYC pre-cook round-trip preserves FittedRoof + RoofBox identically!
+        let at_c = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at_c, bytes.len()) };
+        let clen = cook(false);
+        assert!(clen > 128, "cook must succeed");
+        let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), clen as usize) }.to_vec();
+        clear();
+        let at2 = room(cooked.len());
+        unsafe { std::ptr::copy_nonoverlapping(cooked.as_ptr(), at2, cooked.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(roof_kind(0, 0), 1);
+        assert_eq!(roof_boxes_count(0), 1);
+        assert_eq!(roof_kind(0, 1), 0);
+        assert_eq!(footing(60, 60).0 - 1, bh);
+        assert_eq!(footing(20, 100).0 - 1, deck_h + 4);
+        assert_eq!(footing(125, 55).0 - 1, deck_h);
+
+        // `bay_roofs(0)` disables fitting cleanly.
+        clear();
+        roofs(false);
+        let at3 = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at3, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(roof_kind(0, 0), 0, "roofs(false) must leave all buildings in Scan mode");
+        assert_eq!(roof_boxes_count(0), 0);
+        roofs(true);
+        clear();
     }
 }
 

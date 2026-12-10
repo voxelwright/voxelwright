@@ -37,6 +37,7 @@ pub mod nav;
 pub mod perception;
 pub mod podium;
 pub mod ragdoll;
+mod roofs;
 pub mod scratch;
 pub mod solver;
 mod source_gate;
@@ -1143,6 +1144,33 @@ pub extern "C" fn bay_landmarks(on: i32) {
 pub extern "C" fn bay_style(on: i32) {
     bay::style(on != 0);
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
+/// Default on (`1`); set `0` to keep the legacy cleaned lidar roof scan for A/B checks.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roofs(on: i32) {
+    bay::roofs(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// Diagnostic: fitted roof kind for building `bldg_idx` in loaded pack `pack_idx` (#1108).
+/// Returns `0=Scan`, `1=Flat`, `2=Shed`, `3=Gable`, `4=Hip`, or `-1` if out of bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
+    bay::roof_kind(pack_idx, bldg_idx)
+}
+
+/// Diagnostic: cells the parapet of a fitted flat roof rises (`0` = no ring, #1108), or `-1` for any other building.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
+    bay::roof_parapet(pack_idx, bldg_idx)
+}
+
+/// Diagnostic: number of kept clean rooftop boxes in loaded pack `pack_idx` (#1108), or `-1` if out of bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_boxes(pack_idx: i32) -> i32 {
+    bay::roof_boxes_count(pack_idx)
 }
 
 /// Maximum padded cell volume for bake-time `hero_faces` calls (64M cells: safely above City Hall's ~23.5M far-bake
@@ -6126,9 +6154,11 @@ mod tests {
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
         check_invalidation("bay_style", &|| { bay_style(1); });
+        check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
         bay_style(0);
+        bay_roofs(1);
         bay::clear();
         world_forget();
     }
