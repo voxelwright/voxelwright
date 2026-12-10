@@ -190,6 +190,24 @@ fn feet_held(body: &Body, removed: &[([usize; 3], Kind)]) -> u8 {
     held
 }
 
+/// Refreshes a vehicle's collision points and hull from its updated `cells` after detaching or restoring a
+/// breakaway panel, keeping `com`, `pos`, `inv_mass` and `inv_inertia` fixed so losing a body panel never
+/// shifts the chassis coordinate frame or causes a world-space jump (#1141).
+pub fn refresh_panel_geometry(body: &mut Body) {
+    let old_hull = crushed_hull(body);
+    body.count = body.cells.iter().filter(|&&k| k != 0).count();
+    SCRATCH.with(|cell| {
+        let s = &mut *cell.borrow_mut();
+        rebuild_surface_points(body, &mut s.sharp, &mut s.flat);
+    });
+    sync_hull_after_carve(body);
+    if let (Some(planes), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
+        hull.keep_crush(planes, [0.0; 3]);
+    }
+    super::living::off_the_wheels(body);
+    super::living::fit_points_to_hull(body);
+}
+
 /// Weighs a body again after some of its cells changed kind but none went (charred by fire): its mass, middle,
 /// inertia and points, with it left where it was in the world.
 pub fn reweigh(body: &mut Body) {
@@ -233,6 +251,26 @@ fn after_crop(body: &mut Body, lo: [usize; 3], old_com: V, old_hull: Option<supe
         }
         live.carved_wheels |= gone;
         live.detached_wheels |= gone;
+        for (p_idx, saved) in live.detached_panel_cells.iter_mut().enumerate() {
+            if saved.is_empty() {
+                continue;
+            }
+            saved.retain_mut(|(c, _)| {
+                if c[0] >= lo[0] && c[1] >= lo[1] && c[2] >= lo[2] {
+                    let nx = c[0] - lo[0];
+                    let ny = c[1] - lo[1];
+                    let nz = c[2] - lo[2];
+                    if nx < size[0] && ny < size[1] && nz < size[2] {
+                        *c = [nx, ny, nz];
+                        return true;
+                    }
+                }
+                false
+            });
+            if saved.is_empty() {
+                live.carved_panels |= 1u8 << p_idx;
+            }
+        }
     }
     sync_hull_after_carve(body);
     if let (Some(planes), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
@@ -1211,6 +1249,16 @@ fn rebuild_physics(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
     }
     let inertia = [[i_xx, i_xy, i_xz], [i_xy, i_yy, i_yz], [i_xz, i_yz, i_zz]];
     body.inv_inertia = invert(&inertia);
+
+    rebuild_surface_points(body, sharp, flat);
+}
+
+/// Pass 3 of `rebuild_physics`: rebuilds `body.points` and `body.radius` from `body.cells` about `body.com`.
+fn rebuild_surface_points(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>) {
+    let [sx, sy, sz] = body.size;
+    let stride_y = sx * sz;
+    let cells = &body.cells;
+    let com = body.com;
 
     // Pass 3: surface collision corners (`sharp` & `flat`) and bounding sphere radius.
     sharp.clear();
