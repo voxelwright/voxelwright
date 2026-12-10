@@ -1324,16 +1324,23 @@ test('surfaceMask drops quad-seam UV jumps to mip 0 and caps smooth footprints a
   assert.doesNotMatch(HERO_SHADER, /\(4\.0\/f32\(textureDimensions\(surfaceMask\)\.x\)\)/)
 })
 
-test('covered() uses HERO_GPU_FLAG_BASELINE_SUPPORTED for intact pieces before material() in fragment entrypoints and markBaselineSupported tags only full triangles (#584)', () => {
-  assert.match(HERO_SHADER, /if \(\(obj\.sizeMode\.w & 1u\) == 0u && \(in\.tags\.y & 8u\) != 0u\) \{ return true; \}/)
+test('Early-Z solid entry points omit discard while carved entry points evaluate occStatus before material (#584, #1141)', () => {
   assert.doesNotMatch(HERO_SHADER, /fn hasBaselineSupport\(/)
+  assert.doesNotMatch(HERO_SHADER, /fn supportedCell\(/)
+  for (const fn of ['colourSolid', 'colourVelSolid', 'auxSolid']) {
+    const idx = HERO_SHADER.indexOf(`@fragment fn ${fn}(`)
+    assert.ok(idx >= 0, `missing Early-Z fragment entrypoint ${fn}`)
+    const next = HERO_SHADER.indexOf('@fragment fn ', idx + 12)
+    const body = next > idx ? HERO_SHADER.slice(idx, next) : HERO_SHADER.slice(idx, idx + 400)
+    assert.doesNotMatch(body, /\bdiscard\b/, `${fn} must preserve Early-Z (zero discard)`)
+  }
   for (const fn of ['colour', 'colourVel', 'aux', 'probe']) {
     const idx = HERO_SHADER.indexOf(`@fragment fn ${fn}(`)
     assert.ok(idx >= 0, `missing fragment entrypoint ${fn}`)
     const body = HERO_SHADER.slice(idx, idx + 320)
-    const keepPos = body.indexOf('let keep = covered(in,front);')
-    const matPos = body.indexOf('let m = material(in,front);')
-    assert.ok(keepPos >= 0 && matPos > keepPos, `${fn} must evaluate covered() before material()`)
+    const keepPos = body.indexOf('let status = occStatus(in,front);')
+    const matPos = body.indexOf('var m = material(in,front);')
+    assert.ok(keepPos >= 0 && matPos > keepPos, `${fn} must evaluate occStatus() before material()`)
   }
   const size = [12, 12, 12]
   const kinds = new Uint8Array(12 * 12 * 12)
