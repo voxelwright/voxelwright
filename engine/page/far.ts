@@ -496,11 +496,21 @@ fn shadeFar(in: Out) -> vec4f {
 // Offset 0.3% behind met so MERGE (depthCompare: 'less') and march-patch-vel never mistake seeded pixels for far hits
 // (depth32float near 1.0 has ~6e-8 ULP, so 0.3% covers >1 ULP out to ~5e4 cells; non-grounded/shoreline tiles where
 // marched ground/sea remains past reach stay on fs/ours() via t.owned).
-@fragment fn fsSeed(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 {
+struct SeedOut { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
+struct SeedPortalOut { @location(0) colour: vec4f, @location(1) mask: f32, @builtin(frag_depth) depth: f32 }
+fn seedDepth(at: vec4f) -> f32 {
   let z = textureLoad(marched, vec2i(at.xy), 0);
   if (z >= 1.0) { return 0.0; }
   let met = NEAR / max(1.0 - z * (FAR - NEAR) / FAR, 1e-9);
   return clamp(1.0 / (met * 1.003 + 0.02), 0.0, 1.0);
+}
+// Color outputs are masked off (writeMask: 0) but still declared in the return struct: WebKit's pipeline validator
+// rejects a bare scalar @builtin(frag_depth) fragment return whenever fragment.targets is non-empty (#1267).
+@fragment fn fsSeed(@builtin(position) at: vec4f) -> SeedOut {
+  return SeedOut(vec4f(0.0), seedDepth(at));
+}
+@fragment fn fsSeedPortal(@builtin(position) at: vec4f) -> SeedPortalOut {
+  return SeedPortalOut(vec4f(0.0), 0.0, seedDepth(at));
 }
 @fragment fn fs(in: Out) -> Drawn {
   if (!ours(in)) { discard; }
@@ -1199,7 +1209,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const seedPipelineDesc = (mod: GPUShaderModule, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
     label: targets.length > 1 ? 'far fsSeedPortal' : 'far fsSeed', layout: seedLayout,
     vertex: { module: mod, entryPoint: 'vsSeed' },
-    fragment: { module: mod, entryPoint: 'fsSeed', targets: targets.map((format) => ({ format, writeMask: 0 })) },
+    fragment: { module: mod, entryPoint: targets.length > 1 ? 'fsSeedPortal' : 'fsSeed', targets: targets.map((format) => ({ format, writeMask: 0 })) },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
   })
   // Compile critical Frame-1 `far fs`, `far fsOpaque`, `far fsSeed`, and `far depth` in parallel; defer `fsPortal` and `fsIds`.
