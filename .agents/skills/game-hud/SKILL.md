@@ -22,6 +22,10 @@ expands into a centered composer only when opened; mobile puts the minimap top-l
 icon-led slim voxel thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
 
 **Cross-lane slots (November 26):**
+- **Popups by touch (#1276):** nothing in the middle half across by the middle third down. Upright, `#notices`, the
+  stunt panel and the phone toast share a left column from `safe-top + 134px`; on its side, the top band (a notice goes
+  to the bottom edge while a toast is up at the wheel). A new popup takes one of these and joins
+  `test/hud-popups.mjs`.
 - **Get in (#1277, `engine/page/hud-enter.ts`, `.act .drive`):** a `56×56` steering-wheel key in a second column left of
   the thumb keys, shown only within 2 m of a vehicle that is looked at. No pill or label floats over a vehicle. At a desk
   or with a pad there is only F / Triangle, plus one top-left line until the player has got in once
