@@ -61,6 +61,8 @@ const TELEPORT_CELLS = 30
 /** Elbows of a standing body (idle, phone, seated) beyond this many cells out from the shoulder are drawn in (#1130). */
 export const ELBOW_SOFT_OUT = 0.9
 const ELBOW_OUT_KEEP = 0.2
+/** On the phone, each hand within this many cells of the body's middle (the phone is held in both). */
+const PHONE_HAND_HALF = 1.4
 
 /** Gameplay end-clamp fractions for non-looping Mixamo clips that loop back to their start pose at the very end. */
 const VAULT_END_FRAC = 0.68
@@ -1059,7 +1061,8 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
   const rig = limbRigFor(asset)
   if (rig.hips < 0 || !rig.spine.length) return
   const warp = Math.abs(inst.warp) > 1e-3 ? inst.warp : 0
-  const grounded = inst.loco.aloftFor <= 0 && !p.frame && !p.canopy
+  // A frame or two off the ground (the grace before the jump clip) still stands on the slope.
+  const grounded = inst.loco.aloftFor < ALOFT_GRACE_SECONDS && !p.frame && !p.canopy
   // The slope, as rise per cell along the model's own X and Z (feet at the origin, facing -Z).
   let gmx = 0, gmz = 0
   if (grounded && speedH > 2 && Math.abs(inst.grade) > 0.02) {
@@ -1145,8 +1148,10 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
     }
   }
 
-  // 5. Standing about, elbows further out than ELBOW_SOFT_OUT from the shoulder come in toward the sides; the hands
-  // stay where the clip holds them (a phone, a cup), so only the arm's bend turns.
+  // 5. Standing about, an elbow further out than ELBOW_SOFT_OUT from the shoulder swings in toward the side, the whole
+  // arm turning at the shoulder about the body's forward axis: the lent phone clip held each hand about 29 cm out at the
+  // hip with the elbows splayed (#1130), and with the hands left there no bend of the arm brings an elbow in. The hand
+  // comes in front of the belly with it and keeps its own turn (a phone's screen still faces the eyes).
   if (standing) {
     const chest = rig.spine[n - 1]
     for (const arm of [rig.armL, rig.armR]) {
@@ -1155,10 +1160,29 @@ function adjustPose(inst: CharacterAnimInstance, p: Person, plan: LayeredClipPla
       const side = Math.sign(wm[a * 16 + 12] - wm[chest * 16 + 12]) || 1
       const out = (wm[b * 16 + 12] - wm[a * 16 + 12]) * side
       if (out <= ELBOW_SOFT_OUT) continue
+      const down = wm[a * 16 + 13] - wm[b * 16 + 13]
+      const r = Math.hypot(out, down)
       const want = ELBOW_SOFT_OUT + (out - ELBOW_SOFT_OUT) * ELBOW_OUT_KEEP
-      solveTwoBone(asset, wm, inst.localR, arm,
-        wm[c * 16 + 12], wm[c * 16 + 13], wm[c * 16 + 14],
-        want * side, wm[b * 16 + 13] - wm[a * 16 + 13], wm[b * 16 + 14] - wm[a * 16 + 14], 1)
+      if (!(r > want)) continue
+      const swing = Math.atan2(out, down) - Math.asin(want / r)
+      if (!(swing > 1e-4)) continue
+      // Turning down toward the outside is +angle about (0, 0, side); in is the other way.
+      rotateNodeModelAxis(asset, wm, inst.localR, a, 0, 0, side, -swing)
+      rotateNodeModelAxis(asset, wm, inst.localR, c, 0, 0, side, swing)
+    }
+    // On the phone both hands hold it: a hand further than PHONE_HAND_HALF from the middle comes in, bending the elbow.
+    if (plan.base.clip === asset.clipAliases.phoneRead) {
+      forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+      const mid = wm[chest * 16 + 12]
+      for (const arm of [rig.armL, rig.armR]) {
+        if (!arm) continue
+        const [a, b, c] = arm
+        const side = Math.sign(wm[a * 16 + 12] - mid) || 1
+        const off = (wm[c * 16 + 12] - mid) * side
+        if (off <= PHONE_HAND_HALF) continue
+        solveTwoBone(asset, wm, inst.localR, arm, mid + side * PHONE_HAND_HALF, wm[c * 16 + 13], wm[c * 16 + 14],
+          wm[b * 16 + 12] - wm[a * 16 + 12], wm[b * 16 + 13] - wm[a * 16 + 13], wm[b * 16 + 14] - wm[a * 16 + 14], 1)
+      }
     }
   }
 }
@@ -1204,10 +1228,12 @@ export function stepCharacterAnim(
       inst.velZ += (dz / dt - inst.velZ) * k
       // Rise over run while on the ground and going somewhere; a step of a stepped slope is one frame's jump in
       // height, so the grade is eased over a fifth of a second. Standing, it fades (the way uphill is not known).
+      // (Each frame's own rise is not clamped: a one-cell step over 0.6 cells of run is a grade of 1.7 for that frame,
+      // and clamping it read a 30% stepped street as 18%. The eased grade is.)
       if (!p.aloft && !p.inCar && !p.frame && run / dt > 2) {
-        const g = Math.max(-1, Math.min(1, dy / run))
-        inst.grade += (g - inst.grade) * (1 - Math.exp(-dt * 5))
-      } else inst.grade *= Math.exp(-dt * 3)
+        const g = Math.max(-4, Math.min(4, dy / run))
+        inst.grade = Math.max(-1, Math.min(1, inst.grade + (g - inst.grade) * (1 - Math.exp(-dt * 5))))
+      } else if (!p.aloft || inst.loco.aloftFor >= ALOFT_GRACE_SECONDS) inst.grade *= Math.exp(-dt * 3)
     }
   }
   if (teleported) { inst.velX = 0; inst.velZ = 0; inst.grade = 0 }
