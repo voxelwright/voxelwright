@@ -403,13 +403,45 @@ try {
   reviewRows.pop()
 
   // Add: the car goes to the garage and to the workbench's husk folder (plus `<name>.json` coarse core).
+  assert.throws(() => factory.runner.portraitsArgs(id), /must be added/)
   job = factory.runner.add(id, { by: 'test', carId: 'Acme Test' })
   assert.equal(job.status, 'added')
   for (const f of ['acme-test.bin', 'acme-test.json', 'car.glb', 'car.json', 'car-meta.json', 'pics/car-side.png', 'badge.png']) assert.ok(existsSync(join(data, 'garage', 'acme-test', f)), `garage has ${f}`)
   assert.ok(existsSync(join(data, 'wb', 'husk', 'acme-test.bin')), 'the workbench reads it with ?husk=acme-test')
   assert.ok(existsSync(join(data, 'wb', 'acme-test.json')), 'the workbench has the car\'s own coarse core')
+  const pArgs = factory.runner.portraitsArgs(id, { outDir: join(data, 'valet-out'), rolesDir: join(data, 'roles-out'), check: true })
+  assert.ok(pArgs.args.includes('--husk') && pArgs.args.includes(join(data, 'garage', 'acme-test', 'acme-test.bin')) && pArgs.args.includes('--core') && pArgs.args.includes('--check'))
+  let activePortraits = 0, maxPortraits = 0
+  await Promise.all([
+    factory.runner.portraits(id, {
+      outDir: join(data, 'valet-out'),
+      rolesDir: join(data, 'roles-out'),
+      runProgram: async () => {
+        activePortraits++
+        maxPortraits = Math.max(maxPortraits, activePortraits)
+        await new Promise((r) => setTimeout(r, 25))
+        activePortraits--
+        return 'ok'
+      },
+    }),
+    factory.runner.portraits(id, {
+      outDir: join(data, 'valet-out'),
+      rolesDir: join(data, 'roles-out'),
+      runProgram: async () => {
+        activePortraits++
+        maxPortraits = Math.max(maxPortraits, activePortraits)
+        await new Promise((r) => setTimeout(r, 25))
+        activePortraits--
+        return 'ok'
+      },
+    }),
+  ])
+  assert.equal(maxPortraits, 1, 'concurrent portraits() calls serialize against the shared workbench daemon')
+  const ranPortraits = await factory.runner.portraits(id, { outDir: join(data, 'valet-out'), rolesDir: join(data, 'roles-out'), runProgram: async () => 'ok' })
+  assert.equal(ranPortraits.id, 'acme-test')
+  assert.equal(factory.runner.job(id).car.portraits.outDir, join(data, 'valet-out'))
   assert.throws(() => factory.runner.retry(id), /added to the game/)
-  ok('Add blocks failed coarse-core gates and puts the pack, coarse core, car, renders and badge in the garage and workbench')
+  ok('Add blocks failed coarse-core gates and puts the pack, coarse core, car, renders and badge in the garage and workbench; portraitsArgs/portraits target the added pack')
 
   // The HTTP API: the page by its origin, agents by the token, nobody else.
   const token = 'test-token'

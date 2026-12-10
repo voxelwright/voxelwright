@@ -64,6 +64,8 @@ jobs held the load average at 4 to 10. Times are in seconds:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0.0 | 4.3 | 0.7 | 0.1 | 20.2 | 78.2 | 0.0 | 2.2 | 28.8 | 4.7 | 0.2 |
 
+On the uncut route `interior` (the cabin behind the glass, #1214) takes 0.25 to 0.4 s a car and `interiorgate` 0.4 s (open3d ray casts; the Furia, December 9, 2026).
+
 The total is 329 s with the optional sheet node. No node takes 5 minutes; `reduce` (Blender) and `render` (pictures for
 people) were 60% of it. (*December 9–10, #976: `paintcolour`, `paint` and `seamfair` (134 s on the Rove) are replaced by
 `sourceref` (zebra on the source, 8.8 s) and `normals` (15.2 s at 4096 px / 1.81 mm pitch on the Rove, 16.9 s Patrol, 16.1 s Furia; budget 20 s); a forced uncut Rove run takes ~240 s, `fairdark` 57 s and `render` 70 s of it.) Since #1002 `reduce` runs the fast route by default: 26.9 s on that car and 26.3 s on a second, against 118 s

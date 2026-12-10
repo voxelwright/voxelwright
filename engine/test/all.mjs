@@ -388,6 +388,7 @@ let checks = [
   ['heard', 'node', ['test/heard.mjs'], true],
   ['played', 'node', ['test/played.mjs'], true],
   ['garage', 'node', ['test/garage.mjs'], true],
+  ['valet-pipeline', 'node', ['test/valet-pipeline.mjs'], false, here, { noCore: true }],
   ['valet-portraits', 'node', ['test/valet-portraits.mjs'], false, here, { noCore: true, ciSkip: 'decodes the portraits in Chromium, which the CI runner does not install' }],
   ['drive-smooth', 'node', ['test/drive-smooth.mjs'], true],
   ['flight', 'node', ['test/flight.mjs'], true],
