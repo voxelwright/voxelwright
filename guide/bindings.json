@@ -885,7 +885,7 @@
     "engine/door.mjs": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
     "engine/page/wire.ts": "lines:^export const|setTimeout\\(end",
     "engine/page/door.ts": "lines:namedCurve|indexedDB\\.open|createDataChannel\\('|^const (OPEN_WAIT|SILENT)",
-    "engine/serve.mjs": "lines:^const (LOG_MOST|SIDE_MOST|STRANGER_RECORD_MOST) ",
+    "engine/serve.mjs": "lines:^const (LOG_MOST|SIDE_MOST|STRANGER_RECORD_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST) ",
     "engine/page/local.ts": "lines:^lobbies\\?:",
     "engine/sf/realm.json": [
       "rules.lobbies"

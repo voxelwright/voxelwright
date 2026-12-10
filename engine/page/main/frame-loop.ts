@@ -493,7 +493,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
   let streetLifeForHusk: Street | null = null
-  const collectHuskCars = (id: string, out: HuskCarPose[]) => streetLifeForHusk!.huskCars(id, out)
+  let aliveForHusk: { huskCars(id: string, out: HuskCarPose[]): HuskCarPose[] } | null = null
+  const collectHuskCars = (id: string, out: HuskCarPose[]) => {
+    if (streetLifeForHusk) streetLifeForHusk.huskCars(id, out)
+    else out.length = 0
+    aliveForHusk?.huskCars(id, out)
+    return out
+  }
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let coldShadeSeen = 0
   let lastColdShadeDrawAt = 0
@@ -876,9 +882,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
           // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
           const husk = huskStreet()
-          if (husk && streetLife) {
-            streetLifeForHusk = streetLife
-            try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null }
+          if (husk) {
+            streetLifeForHusk = streetLife ?? null
+            aliveForHusk = ph?.alive ?? null
+            try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null; aliveForHusk = null }
           }
         }
         lap('street')

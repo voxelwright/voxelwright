@@ -145,6 +145,48 @@ impl Hull {
         self.set_bounds(lo, hi);
     }
 
+    /// Non-negative inward crush depth on each of the six box faces `[loX, loY, loZ, hiX, hiY, hiZ]`.
+    pub(super) fn crush_depths(&self) -> [f32; 6] {
+        let (lo, hi) = self.bounds();
+        let (orig_lo, orig_hi) = self.original;
+        [
+            (lo[0] - orig_lo[0]).max(0.0),
+            (lo[1] - orig_lo[1]).max(0.0),
+            (lo[2] - orig_lo[2]).max(0.0),
+            (orig_hi[0] - hi[0]).max(0.0),
+            (orig_hi[1] - hi[1]).max(0.0),
+            (orig_hi[2] - hi[2]).max(0.0),
+        ]
+    }
+
+    /// Restores crushed box bounds from six non-negative inward face depths `[loX, loY, loZ, hiX, hiY, hiZ]`,
+    /// preserving post-cut spans down to 1 cell (matching `keep_crush`; the 55% floor lives in `crush_local`).
+    /// Returns false if any depth is non-finite.
+    pub(super) fn restore_crush(&mut self, depths: [f32; 6]) -> bool {
+        if depths.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let (orig_lo, orig_hi) = self.original;
+        let (mut lo, mut hi) = (orig_lo, orig_hi);
+        for a in 0..3 {
+            let span = orig_hi[a] - orig_lo[a];
+            let min_span = 1.0f32.min(span);
+            let max_crush = (span - min_span).max(0.0);
+            let mut d_lo = depths[a].max(0.0);
+            let mut d_hi = depths[a + 3].max(0.0);
+            let sum = d_lo + d_hi;
+            if sum > max_crush && sum > 0.0 {
+                let s = max_crush / sum;
+                d_lo *= s;
+                d_hi *= s;
+            }
+            lo[a] = orig_lo[a] + d_lo;
+            hi[a] = orig_hi[a] - d_hi;
+        }
+        self.set_bounds(lo, hi);
+        true
+    }
+
     /// Shorten the struck faces, as indicated by the outward local normal, keeping at least 55% of each span.
     pub(super) fn crush_local(&mut self, normal: V, depth: f32) {
         let (mut lo, mut hi) = self.bounds();

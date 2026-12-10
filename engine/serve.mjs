@@ -423,6 +423,11 @@ const GROUND_WAIT = Number(arg('ground-wait', '3000')), TILES_MOST = Number(arg(
 const groundWord = () => ({ release: ground?.release ?? null, pointer: ground ? '/release/current.json' : null, arrive: ground ? { at: ground.arrive.at, yaw: ground.arrive.yaw, pitch: ground.arrive.pitch ?? 0 } : null })
 /** The page, with its ground said in it (bay.ts `WORLD`), where this server keeps a world. */
 const pageWith = (body) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify(groundWord()).replace(/</g, '\\u003c')}</script>\n</head>`))
+/** The fields other lanes own. To this server each is JSON of at most so many UTF-8 bytes: whoever uses one checks it. */
+const OPEN_FIELDS = ['parts', 'behaviour', 'affordances', 'controls', 'seats', 'sounds', 'facts']
+const FIELD_MOST = 16384
+const CONTROLS_MOST = 32768
+const FACTS_MOST = 1024
 /** What someone outside a browser is told when they ask what this is. */
 const GUIDE = `A shared world of 10 cm cells (Village's engine). Everyone in it sees what anyone does. What is done to the world is kept; where people are and what they say is not.
 
@@ -468,7 +473,7 @@ POST /world/ask           {"by": name, "edit": [1, rows, ...], "release": [x, y,
                           {"by": name, "hold": id}   pick up a made thing: its cells leave the world and it is in your right hand (one thing at a time: a hand that is full puts down what it held, at your feet; not a thing that lives)
                           {"by": name, "throw": true, "to": [dx, dy, dz]}   throw what you hold that way: it leaves your hand as a body of its own cells and lies where it stops. Every rule hears thrown and landed
                           {"by": name, "put": true, "at": [x, y, z]}   put down what you hold, there (or at your feet with no at): it stands on what is there, and nothing of the world is written over
-                          {"by": name, "thing": {"id": id, "sounds": ...}}   sets parts, behaviour, controls, seats or sounds of a thing that is there (each at most ${16384} bytes of JSON), or at and facing when it has come to rest somewhere else. Every change is kept and told to every page that joins: it is not for where a moving thing is from moment to moment
+                          {"by": name, "thing": {"id": id, "sounds": ...}}   sets parts, behaviour, controls, seats or sounds of a thing that is there (each at most ${FIELD_MOST} UTF-8 bytes of JSON, controls up to ${CONTROLS_MOST} UTF-8 bytes, facts up to ${FACTS_MOST} UTF-8 bytes), or at and facing when it has come to rest somewhere else. Every change is kept and told to every page that joins: it is not for where a moving thing is from moment to moment
                           {"by": name, "gone": id}   forgets a thing's record; its cells are left as they are (empty them with an edit). A living thing is taken out whole, wherever it has gone (whoever rides it is set down); with "wait": true the reply comes once it is
 
 A thing lives once its controls have a motor (engine/page/living.ts \`Controls\`: {scheme: "drive" | "fly" | "hover" | "ride", motor: {...}}): its cells leave the world and it is a body that the world's own process moves, stood on its feet, asleep until told something. Set them as any field of a thing is set. It breaks what it hits; a hard enough hit or a blast breaks it, and then its record is gone and its pieces are cells where they lie. Its look may be in finer cells (\`controls.fine\`: [{size: [w, h, d], per: 4 or 8 of them along one of its cells, low: [x, y, z] in its own cells, kept}]): send each part's cells first to POST /world/fine as bytes (16-bit kinds, laid (y * d + z) * w + x), which answers {"kept": name} (HEAD /world/fine/<name> says whether it is kept already); every page then draws that in place of its cells of 10 cm. \`controls.eye\`: [x, y, z], the driver's eye in its own cells.
@@ -700,8 +705,6 @@ const place = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => whole(
 // whatever the lanes that own them put under parts, behaviour, controls, seats, sounds and facts. A record comes on the
 // same ask as the edit that is the thing's cells, so there are never cells of a thing without one; the cells are
 // kept once, as that edit. Records are in the world's file as the asks that made and changed them.
-/** The fields other lanes own. To this server each is JSON of at most so many bytes: whoever uses one checks it. */
-const OPEN_FIELDS = ['parts', 'behaviour', 'affordances', 'controls', 'seats', 'sounds', 'facts'], FIELD_MOST = 16384, FACTS_MOST = 1024
 const FACINGS = ['south', 'north', 'east', 'west']
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 /** A thing's record as it may be kept: `whole` for a new one (it has all of what the making lane owns), else a change (an id and open fields). Or why not. */
@@ -718,8 +721,8 @@ function record(t, by, whole_) {
   }
   for (const key of Object.keys(t)) {
     if (OPEN_FIELDS.includes(key)) {
-      const most = key === 'facts' ? FACTS_MOST : FIELD_MOST
-      if (JSON.stringify(t[key]).length > most) return `a thing's ${key} is at most ${most} bytes of JSON`
+      const most = key === 'facts' ? FACTS_MOST : key === 'controls' ? CONTROLS_MOST : FIELD_MOST
+      if (Buffer.byteLength(JSON.stringify(t[key])) > most) return `a thing's ${key} is at most ${most} bytes of JSON`
       out[key] = t[key]
     } else if (!whole_ && key === 'at') { if (!place(t.at)) return 'a thing is at a place: [x, y, z]'; out.at = t.at }
     else if (!whole_ && key === 'facing') { if (!FACINGS.includes(t.facing)) return `a thing faces ${FACINGS.join(', ')}`; out.facing = t.facing }
@@ -935,10 +938,10 @@ function allowed(body) {
 const MOTOR = { front: [0, 3], grip: [0, 4], power: [0, 2000], top: [0, 1500], steer: [0, 1.2], hover: [0, 200], lift: [0, 600], upright: [0, 60], turns: [0, 12], jump: [0, 300], tough: [10, 2000] }
 /** The most a stranger's thing may be along a side (a program's grid, make/program.mjs), and a living one (make/alive.mjs `BODY_MOST`); how far a foot, a seat or a look may lie outside a body (`OUT_MOST`). */
 const SIDE_MOST = 256, BODY_SIDE_MOST = 96, OUT = 8
-/** The most a stranger's whole record may be, bytes of JSON: the fields the maker sends, each well under `FIELD_MOST`. */
-const STRANGER_RECORD_MOST = 24576
-/** What of a living thing's controls a stranger may say (the world's process writes `rest` and `driven`). */
-const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare']
+/** The most a stranger's whole record may be, bytes of JSON: the fields the maker sends, each well under `FIELD_MOST` (`CONTROLS_MOST` for hero vehicles). */
+const STRANGER_RECORD_MOST = 40960
+/** What of a living thing's controls a stranger may say (the world's process writes `rest`, `driven` and `damage`). */
+const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare', 'hero', 'husk', 'powertrain']
 const within = (v, [lo, hi]) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
 const near3 = (p, size, out) => Array.isArray(p) && p.length === 3 && p.every((v, a) => within(v, [-out, size[a] + out]))
 /** Why a living thing's controls, as a stranger sent them, are not taken; or null. `body` is its size as its record says it: before it was turned to face, so its feet and seats are held to its footprint either way. */
@@ -955,7 +958,11 @@ function strangerControls(c, body) {
   // Where its riders sit and the eye is when it is drawn as its own cells, cut (#332, living.ts `car`): on its body too.
   const bare = c.bare
   if (bare !== undefined && !(bare && typeof bare === 'object' && !Array.isArray(bare) && Object.keys(bare).every((k) => k === 'seats' || k === 'eye') && Array.isArray(bare.seats) && bare.seats.length <= 8 && bare.seats.every((p) => near3(p, size, OUT)) && (bare.eye === undefined || near3(bare.eye, size, OUT + 12)))) return 'a cut living thing has at most 8 seats and an eye, on its body'
-  if (c.fine !== undefined && !(Array.isArray(c.fine) && controlsOf(c).fine?.length === c.fine.length)) return 'a living thing\'s look is at most 8 parts of kept cells'
+  const checked = controlsOf(c)
+  if (c.fine !== undefined && !(Array.isArray(c.fine) && checked.fine?.length === c.fine.length)) return 'a living thing\'s look is at most 8 parts of kept cells'
+  if (c.hero !== undefined && !checked.hero) return 'a living thing\'s hero mesh descriptor is invalid'
+  if (c.husk !== undefined && !checked.husk) return 'a living thing\'s HSK1 mesh descriptor is invalid'
+  if (c.powertrain !== undefined && checked.powertrain !== c.powertrain) return 'a living thing\'s powertrain is combustion, electric or scooter'
   if (c.size !== undefined && !(Array.isArray(c.size) && c.size.length === 3 && c.size.every((v) => within(v, [1, BODY_SIDE_MOST])))) return `a living thing's size is at most ${BODY_SIDE_MOST} cells a side`
   return null
 }
@@ -978,12 +985,12 @@ function stranger(ask, as, was) {
   if (ask.edit) {
     const most = living ? BODY_SIDE_MOST : SIDE_MOST
     if (!t.size.every((v) => v <= most)) return `a ${living ? 'living ' : ''}thing is at most ${most} cells along a side`
-    if (JSON.stringify(t).length > STRANGER_RECORD_MOST) return `a thing's record is at most ${STRANGER_RECORD_MOST} bytes`
+    if (Buffer.byteLength(JSON.stringify(t)) > STRANGER_RECORD_MOST) return `a thing's record is at most ${STRANGER_RECORD_MOST} bytes`
     // Its box, in the world's cells (`allowed` worked it out from the rows): within its footprint either way it faces, and its feet carried down.
     const half = Math.ceil(Math.max(t.size[0], t.size[2]) / 2) + 2, b = ask.box
     if (b[0] < t.at[0] - half || b[3] > t.at[0] + half + 1 || b[2] < t.at[2] - half || b[5] > t.at[2] + half + 1 || b[1] < t.at[1] - 64 || b[4] > t.at[1] + t.size[1] + 2) return 'the cells of a thing lie in its own box'
   } else {
-    const change = JSON.stringify(t).length
+    const change = Buffer.byteLength(JSON.stringify(t))
     if (change > STRANGER_RECORD_MOST) return `a change to a thing is at most ${STRANGER_RECORD_MOST} bytes`
   }
   if (t.at) {
@@ -1114,7 +1121,7 @@ function open(of) {
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let extractionFrame = null
   let offered = null, showing = null, bodied = null
-  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; appendFileSync(worldFile, f); for (const r of readers) r.write(f) }
+  const keep = (kind, payload) => { const f = frame(kind, log.length, payload); log.push(f); logBytes += f.length; try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e } for (const r of readers) r.write(f) }
   /** Takes out of the world's file, and of what a page that joins is sent, what heals have made worthless. Pages here already have done it all. */
   function compact() {
     const began = performance.now(), had = log.length, bytes = logBytes, left = compacted(log)
@@ -1213,9 +1220,18 @@ function open(of) {
     get readers() { return readers.size },
     /** Stops it: what waits is answered first, whoever reads is hung up on, and the process ends. What was done to it is in its file. */
     async close() {
+      const workerAlive = !down
       closing = true
       if (!down) down = 'this realm has been stopped'
       for (let i = 0; i < 40 && waiting.size; i++) await new Promise((r) => setTimeout(r, 50))
+      if (workerAlive) {
+        const fid = questions++
+        await Promise.race([
+          new Promise((resolve) => { waiting.set(fid, resolve); thread.postMessage({ flushDamage: true, id: fid }) }),
+          new Promise((r) => setTimeout(r, 1000)),
+        ])
+        waiting.delete(fid)
+      }
       settleWaiting('this realm has been stopped')
       for (const r of readers) r.end()
       readers.clear()
@@ -1703,19 +1719,29 @@ if (worldFile || realmsDir) {
   // A realm nobody has needed for a while is stopped: what was done to it is in its file, and it starts again when needed.
   setInterval(() => { for (const r of realms.values()) if (r.world?.idle && Date.now() - r.used > IDLE * 1000) rest(r) }, Math.min(10_000, IDLE * 250)).unref()
 }
-const rest = (r) => { const was = r.world; r.world = null; console.log(`the realm ${r.id} rests`); return was?.close() }
-/** A realm's world, started if it was not running; or null when too many are awake and none of them can be stopped. */
-function awake(r) {
+const rest = (r) => {
+  const was = r.world
+  r.world = null
+  console.log(`the realm ${r.id} rests`)
+  if (!was) return r.closing ?? Promise.resolve()
+  const p = was.close().finally(() => { if (r.closing === p) r.closing = null })
+  r.closing = p
+  return p
+}
+/** A realm's world, started if it was not running (waiting for any in-flight close/damage flush first); or null when too many are awake and none of them can be stopped. */
+async function awake(r) {
   r.used = Date.now()
   if (r.world && !r.world.dead) return r.world
-  if (r.world) void rest(r)
+  if (r.world) await rest(r)
+  else if (r.closing) await r.closing
+  if (r.world && !r.world.dead) return r.world
   const up = [...realms.values()].filter((o) => o.world)
   if (up.length >= AWAKE_MOST) {
     const idlest = up.filter((o) => o.world.idle && o.id !== HOME).sort((a, b) => a.used - b.used)[0]
     if (!idlest) return null
-    void rest(idlest)
+    await rest(idlest)
   }
-  return r.world = open(r)
+  return r.world && !r.world.dead ? r.world : (r.world = open(r))
 }
 /** When a realm was made: when its file was (ms), asked once. Two realms of one name are told apart by it. */
 const madeAt = (r) => { if (r.made === undefined) { try { r.made = Math.round(statSync(r.file).birthtimeMs) } catch { r.made = 0 } } return r.made }
@@ -1962,39 +1988,41 @@ const server = createServer((req, res) => {
     if (req.method === 'POST' && route === '/world/fine') return done(fineKeep(req, res))
     const fineAsked = /^\/world\/fine\/([0-9a-f]{64})$/.exec(route)
     if ((req.method === 'GET' || req.method === 'HEAD') && fineAsked) return fineSend(fineAsked[1], res, req.method === 'HEAD')
-    const world = awake(realm)
-    if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
-    if (req.method === 'GET' && route === '/world/ground') return done(world.ground(res))
-    if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0)
-    if (req.method === 'POST' && route === '/world/ask') return done(world.ask(req, res))
-    if (req.method === 'POST' && route === '/world/here') return done(world.here(req, res))
-    if (req.method === 'POST' && route === '/world/act') return done(world.act(req, res))
-    if (req.method === 'POST' && route === '/world/pick') return done(world.pick(req, res))
-    if (req.method === 'POST' && route === '/world/drive') return done(world.drive(req, res))
-    const op = route.slice(7)
-    if (req.method === 'POST' && ['join', 'walk', 'turn', 'say', 'leave'].includes(op)) return done(world.body(req, 2048).then((b) => world.seat(op, b, res)))
-    if (req.method === 'GET' && (op === 'me' || op === 'around')) return done(world.seat(op, Object.fromEntries(url.searchParams), res))
-    if (req.method === 'GET' && route === '/world/at') return done(world.at(url, res))
-    if (req.method === 'GET' && route === '/world/look') return done(world.look(url, res))
-    if (req.method === 'GET' && route === '/world/tops') {
-      // The world answers one thing at a time: so many columns a second for everyone together, and no more.
-      const now = Date.now(), columns = Math.max(0, (Number(url.searchParams.get('x1')) - Number(url.searchParams.get('x0'))) * (Number(url.searchParams.get('z1')) - Number(url.searchParams.get('z0')))) || 0
-      if (now - topsSince > 1000) { topsSince = now; topsAsked = 0 }
-      if (columns <= TOPS_MOST && (topsAsked += columns) > TOPS_MOST * 2) return send(res, 429, 'too many columns asked after: wait a second')
-      return done(world.tops(url, res))
-    }
-    if (req.method === 'GET' && route === '/world/things') return world.things(url, res)
-    if (req.method === 'GET' && route === '/world/rules') return done(world.rules(url, res))
-    if (req.method === 'GET' && route === '/world/realm') return world.realm(res)
-    if (req.method === 'GET' && route === '/world/city') return done(world.city(res))
-    if ((req.method === 'GET' || req.method === 'POST') && route === '/world/anchors') return done(world.anchors(req, res))
-    const anchor = /^\/world\/anchors\/([a-z0-9][a-z0-9-]{0,39})$/.exec(route)
-    if (req.method === 'DELETE' && anchor) return done(world.anchors(req, res, anchor[1]))
-    if (req.method === 'POST' && route === '/world/social') return done(world.social(req, res))
-    if (req.method === 'GET' && route === '/world/minds') return world.minds(url, res)
-    if (req.method === 'POST' && route === '/world/mind') return done(world.mind(req, res))
-    if (req.method === 'GET' && route === '/world/') return done(world.guide(res))
-    return send(res, 404, 'not here')
+    return void done((async () => {
+      const world = await awake(realm)
+      if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
+      if (req.method === 'GET' && route === '/world/ground') return await world.ground(res)
+      if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0)
+      if (req.method === 'POST' && route === '/world/ask') return await world.ask(req, res)
+      if (req.method === 'POST' && route === '/world/here') return await world.here(req, res)
+      if (req.method === 'POST' && route === '/world/act') return await world.act(req, res)
+      if (req.method === 'POST' && route === '/world/pick') return await world.pick(req, res)
+      if (req.method === 'POST' && route === '/world/drive') return await world.drive(req, res)
+      const op = route.slice(7)
+      if (req.method === 'POST' && ['join', 'walk', 'turn', 'say', 'leave'].includes(op)) return await world.body(req, 2048).then((b) => world.seat(op, b, res))
+      if (req.method === 'GET' && (op === 'me' || op === 'around')) return await world.seat(op, Object.fromEntries(url.searchParams), res)
+      if (req.method === 'GET' && route === '/world/at') return await world.at(url, res)
+      if (req.method === 'GET' && route === '/world/look') return await world.look(url, res)
+      if (req.method === 'GET' && route === '/world/tops') {
+        // The world answers one thing at a time: so many columns a second for everyone together, and no more.
+        const now = Date.now(), columns = Math.max(0, (Number(url.searchParams.get('x1')) - Number(url.searchParams.get('x0'))) * (Number(url.searchParams.get('z1')) - Number(url.searchParams.get('z0')))) || 0
+        if (now - topsSince > 1000) { topsSince = now; topsAsked = 0 }
+        if (columns <= TOPS_MOST && (topsAsked += columns) > TOPS_MOST * 2) return send(res, 429, 'too many columns asked after: wait a second')
+        return await world.tops(url, res)
+      }
+      if (req.method === 'GET' && route === '/world/things') return world.things(url, res)
+      if (req.method === 'GET' && route === '/world/rules') return await world.rules(url, res)
+      if (req.method === 'GET' && route === '/world/realm') return world.realm(res)
+      if (req.method === 'GET' && route === '/world/city') return await world.city(res)
+      if ((req.method === 'GET' || req.method === 'POST') && route === '/world/anchors') return await world.anchors(req, res)
+      const anchor = /^\/world\/anchors\/([a-z0-9][a-z0-9-]{0,39})$/.exec(route)
+      if (req.method === 'DELETE' && anchor) return await world.anchors(req, res, anchor[1])
+      if (req.method === 'POST' && route === '/world/social') return await world.social(req, res)
+      if (req.method === 'GET' && route === '/world/minds') return world.minds(url, res)
+      if (req.method === 'POST' && route === '/world/mind') return await world.mind(req, res)
+      if (req.method === 'GET' && route === '/world/') return await world.guide(res)
+      return send(res, 404, 'not here')
+    })())
   }
   if (req.method !== 'GET') return send(res, 405, 'GET or POST /report')
   // A tile of anywhere on Earth (#373, bay/earth.py): made the first time it is asked for, from open map data, by a
@@ -2074,6 +2102,23 @@ try { coreIs = coreOnDisk() } catch { /* no core built: nothing serves a world a
 server.listen(port, '127.0.0.1', () => {
   const pageUrl = `http://127.0.0.1:${server.address().port}`
   console.log(`engine page on ${pageUrl}/ (reports kept in ${reports})`)
+  let stopping = false
+  const shutdown = () => {
+    if (stopping) return
+    stopping = true
+    const tasks = []
+    for (const r of realms.values()) {
+      if (!r.world) continue
+      const w = r.world
+      r.world = null
+      tasks.push(w.close().catch(() => {}))
+    }
+    if (studioBridge) tasks.push(studioBridge.close().catch(() => {}))
+    server.close()
+    void Promise.allSettled(tasks).finally(() => process.exit(0))
+  }
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
   if (studioOn) {
     void import('./studio/bridge.mjs').then(({ createStudioBridge }) =>
       createStudioBridge({
@@ -2084,9 +2129,6 @@ server.listen(port, '127.0.0.1', () => {
         studioBridge = b
         console.log(`Voxelwright Studio Bridge on ${b.url} (MCP: ${b.url}/mcp)`)
         console.log(`Open ${pageUrl}/city — native T3 Studio IDE loads automatically`)
-        const stop = () => void b.close().finally(() => process.exit(0))
-        process.once('SIGINT', stop)
-        process.once('SIGTERM', stop)
       }),
     ).catch((e) => console.error(`studio bridge failed to start: ${e.message}`))
   }
