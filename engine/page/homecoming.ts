@@ -207,6 +207,11 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       n.hold?.({ x: s.x / M, z: s.z / M })
       return { at: [s.x, s.y, s.z], yaw: s.yaw, name: s.name }
     },
+    abandoned() {
+      if (arrived.landed) return
+      if (arrived.spot) n.claim?.(null)
+      n.hold?.(null)
+    },
     landed() {
       arrived.landed = true
       const s = arrived.spot

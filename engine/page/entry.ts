@@ -78,6 +78,8 @@ export interface Arrival {
   ready?(stand: { at: V3; yaw: number }): void
   /** As the camera comes down: what they are found doing near where they stand (a seat, a shop's front), or null. */
   spot?(stand: { at: V3; yaw: number }): { at: V3; yaw: number; /** The square's or the shop's name: the pin says it. */ name?: string } | null
+  /** The arrival was cancelled (the map opened, another trip began): give back whatever was reserved for a landing that has not happened. */
+  abandoned?(): void
   /** The body is down (as the camera swings in to it): set what it is doing (sitting, looking at a phone). */
   landed?(at: { at: V3; yaw: number }, spotted: boolean): void
   /** Whether what stands round the place (squares, shops, their tables and planters) is all built: the map waits for it before it gives way. */
@@ -830,6 +832,7 @@ export function createEntry(o: EntryNeeds): EntryController {
       arriving(false)
       if (o.first.engaged) { o.setFov(openFov()); state = 'in' } else { o.setFov(o.home().fov); state = 'idle' }
       tellShown()
+      a.abandoned?.()
       resolvePending?.()
       resolvePending = null
     }
