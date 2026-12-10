@@ -789,10 +789,10 @@ fn styleCNoiseGrad(p: vec2f) -> vec3f {
 }
 
 fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
-  // Style C (#1159): 7 incommensurate directional waves (0.89 m chop to 24 m swells, fanned across natural Bay wind
-  // angles with zero axis/45-deg or orthogonal pairs) blended with 3 octaves of analytic organic chop gradients.
-  // Phase warps stay gentle (<= 0.22 cycles so crests never curl into concentric fingerprint loops) and envelopes
-  // modulate smoothly (0.48..1.35) so there are zero bald puddles, zero lattices, and zero contour ribbons.
+  // Style C (#1159): 8 multi-scale directional wave components (0.41 m chop to 24 m Bay swells, zero axis/45-deg
+  // directions) blended with 4 integer-rotated analytic noise octaves. Phase warps stay gentle (<= 0.24 cycles so
+  // crests never curl into concentric fingerprint loops) and envelopes modulate smoothly (0.50..1.38) so there are
+  // zero bald puddles, zero lattices, and zero contour ribbons.
   let toP = p - g.eye;
   let fwd = normalize(toP.xz + vec2f(0.0001, 0.0));
   let pxSide = max(dist, 1.0) * g.pixel;
@@ -800,13 +800,14 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let pxDepth = pxSide / grazing;
   let wPos = p.xz + shadeExtra.anchorInfo.xz;
 
-  // Four anchor-continuous analytic noise octaves using integer-rotated coordinates ([[2,1],[-1,2]] -> +26.6 deg,
-  // [[1,-2],[2,1]] -> -63.4 deg; preserves mod-2048 wrap across 64-cell anchor hops while eliminating axis-aligned
-  // bilinear pillows). Supplies gentle warp, smooth wave-group envelopes, wind patches, and rotated micro-glint cells.
-  let midF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.006);
-  let fineF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.028);
-  let chopF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.10);
-  let microF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.24);
+  // Four anchor-continuous analytic noise octaves using integer-rotated coordinates ([[1,1],[1,-1]] -> 45 deg,
+  // [[2,1],[-1,2]] -> +26.6 deg, [[1,-2],[2,1]] -> -63.4 deg, [[2,-1],[1,2]] -> -26.6 deg; preserves mod-2048 wrap
+  // across 64-cell anchor hops while eliminating axis-aligned bilinear pillows). Each filter uses the octave's actual
+  // rotated spatial frequency (sqrt(2)*0.006, sqrt(5)*0.023, sqrt(5)*0.045, sqrt(5)*0.11).
+  let midF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.0085);
+  let fineF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.051);
+  let chopF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.101);
+  let microF = 1.0 - smoothstep(0.10, 0.34, pxDepth * 0.246);
 
   let qMid = p.xz * 0.006 + shadeExtra.patDeep4.xy;
   let qFine = p.xz * 0.023 + shadeExtra.patDeep3.xy;
@@ -825,7 +826,7 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let eFineA = mix(0.50, 1.38, smoothstep(0.20, 0.80, mix(0.5, nFine.x, fineF)));
   let eFineB = mix(0.50, 1.38, smoothstep(0.20, 0.80, mix(0.5, 1.0 - nFine.x, fineF)));
 
-  // 8-wave incommensurate spectrum: macro swell (24 m) + mid-Bay waves (7.45 m, 5.27 m, 3.27 m) + near chop (1.94 m, 1.32 m, 0.89 m, 0.41 m).
+  // 8-wave multi-scale spectrum: macro swell (24 m) + mid-Bay waves (7.45 m, 5.27 m, 3.27 m) + near chop (1.94 m, 1.32 m, 0.89 m, 0.41 m).
   let k1 = vec2f(0.0036, -0.0021);
   let w1 = styleCWavePhase(fract(dot(wPos, k1) + g.time * 0.045), k1, 0.048, 0.70, warpMid * 0.20, eMidA, fwd, pxSide, pxDepth);
   let w2 = styleCWave(qMid, vec2f(1.0, 2.0), vec2f(0.006, 0.012), 0.095, 0.92, warpMid * 0.22, eMidA, fwd, pxSide, pxDepth);
@@ -845,19 +846,21 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let farCalm = 1.0 - 0.68 * smoothstep(2000.0, 8500.0, dist);
   let grad = (w1.xy + w2.xy + w3.xy + w4.xy + w5.xy + w6.xy + w7.xy + w8.xy + orgGrad) * farCalm;
 
-  // Broad wind patches (~170 m, ~20 m, ~10 m) carry organic mid-Bay tone variation without creating horizontal seams.
+  // Broad wind patches (~118 m, ~20 m, ~10 m) carry organic mid-Bay tone variation without creating horizontal seams.
   let wind = ((nMid.x - 0.5) * 1.15 * midF + (nFine.x - 0.5) * 0.72 * fineF + (nChop.x - 0.5) * 0.30 * chopF)
            * (1.0 - 0.55 * smoothstep(2200.0, 9000.0, dist));
   let crestRaw = wind + w1.z * 0.48 + w2.z * 0.94 + w3.z * 0.96 + w4.z * 0.92 + w5.z * 0.86 + w6.z * 0.80 + w7.z * 0.72 + w8.z * 0.58;
 
-  // Separated crisp glints on sunlit upper wave crests (rotated micro-chop facets + steep local slope, filtered
-  // before thresholding so far/grazing water never sparkles with subpixel noise).
+  // Separated crisp glints on sunlit upper wave crests: each rotated noise octave is footprint-filtered individually
+  // before combining and thresholding so mid/far water never shimmers with subpixel noise.
   let chopSlope = length(w5.xy + w6.xy + w7.xy + w8.xy + orgGrad);
-  let chopAmp = max(chopF, microF);
-  let glintFine = smoothstep(0.54, 0.74, mix(0.5, nFine.x * 0.55 + nChop.x * 0.45, max(fineF, chopF))) * fineF;
-  let glintNear = smoothstep(0.52, 0.71, mix(0.5, nChop.x * 0.52 + nMicro.x * 0.48, chopAmp)) * chopAmp;
+  let fFine = mix(0.5, nFine.x, fineF);
+  let fChop = mix(0.5, nChop.x, chopF);
+  let fMicro = mix(0.5, nMicro.x, microF);
+  let glintFine = smoothstep(0.54, 0.72, fFine * 0.60 + fChop * 0.40) * fineF;
+  let glintNear = smoothstep(0.52, 0.70, fChop * 0.55 + fMicro * 0.45) * chopF;
   let crestTip = smoothstep(0.02, 0.42, w4.z * 0.35 + w5.z * 0.50 + w6.z * 0.60 + w7.z * 0.65 + w8.z * 0.55);
-  let sparkRaw = max(glintNear, glintFine * 0.88) * (0.45 + 0.55 * smoothstep(0.04, 0.22, chopSlope)) * (0.30 + 0.70 * crestTip);
+  let sparkRaw = max(glintNear, glintFine * 0.90) * (0.45 + 0.55 * smoothstep(0.04, 0.22, chopSlope)) * (0.30 + 0.70 * crestTip);
 
   var out: StyleCWaterSurface;
   out.normal = normalize(baseN + vec3f(-grad.x, 0.0, -grad.y));

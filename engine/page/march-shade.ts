@@ -1625,7 +1625,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     n = asph.n;
     asphRough = asph.rough;
   }` : ''}
-  if (farHillW > 0.0) { n = normalize(mix(n, hillFoldN, farHillW)); }
+  if (farHillW > 0.0) {
+    let blendedN = mix(n, hillFoldN, farHillW);
+    n = select(hillFoldN, normalize(blendedN), dot(blendedN, blendedN) > 1e-4);
+  }
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
   if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0 && farHillW < 0.999) {
@@ -1694,6 +1697,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ambientAo = mix(ambientAo, vec3f(1.0), farHillW);
       specAo = mix(specAo, 1.0, farHillW);
       aoScalar = mix(aoScalar, 1.0, farHillW);
+      directOpen = mix(directOpen, 1.0, farHillW);
     }
   }
   // Subtle GTAO-driven crevice grime on porous masonry/pavement joints (#601).

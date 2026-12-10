@@ -79,18 +79,32 @@ function neighbourSteps(img, x0, y0, x1, y1) {
   const L = (x, y) => { const o = (y * w + x) * ch; return luma(data[o], data[o + 1], data[o + 2]) }
   const steps = []
   const sats = []
+  let waterHueOk = 0
+  let nonSkyLand = 0
   for (let y = Math.floor(h * y0); y < Math.floor(h * y1) - 1; y++) {
     for (let x = Math.floor(w * x0); x < Math.floor(w * x1) - 1; x++) {
       const l = L(x, y)
       steps.push(Math.abs(l - L(x + 1, y)) + Math.abs(l - L(x, y + 1)))
       const o = (y * w + x) * ch
-      sats.push(rgb2hsv(data[o], data[o + 1], data[o + 2])[1])
+      const r = data[o], g = data[o + 1], b = data[o + 2]
+      const [hue, sat] = rgb2hsv(r, g, b)
+      sats.push(sat)
+      if (sat >= 0.15 && hue >= BOUNDS.waterHueMin && hue <= BOUNDS.waterHueMax) waterHueOk++
+      if (!((b > 195 && b > g + 5) || Math.min(r, g, b) > 190)) nonSkyLand++
     }
   }
   const mean = steps.reduce((a, v) => a + v, 0) / Math.max(steps.length, 1)
   steps.sort((a, b) => a - b)
   sats.sort((a, b) => a - b)
-  return { mean, p90: pct(steps, 0.9), sat: pct(sats, 0.5), samples: steps.length }
+  const n = steps.length
+  return {
+    mean,
+    p90: pct(steps, 0.9),
+    sat: pct(sats, 0.5),
+    samples: n,
+    waterHueShare: n ? waterHueOk / n : 0,
+    landShare: n ? nonSkyLand / n : 0,
+  }
 }
 
 export function measurePier(pngBuf) {
@@ -181,6 +195,8 @@ export function measurePier(pngBuf) {
   return {
     farWaterSat: far.sat,
     farWaterStep: far.mean,
+    farWaterSamples: far.samples,
+    farWaterHueShare: far.waterHueShare,
     roofSamples: roofN,
     roofClipShare: roofN ? roofClip / roofN : NaN,
     roofIridescentShare: roofN ? roofIrid / roofN : NaN,
@@ -208,6 +224,8 @@ export function judgePier(m) {
   if (!(m.midWaterLuma <= BOUNDS.midWaterLumaMax)) fails.push(`mid-Bay water bleached white: median luma ${m.midWaterLuma.toFixed(0)} (max ${BOUNDS.midWaterLumaMax})`)
   if (!(m.midWaterContrast >= BOUNDS.midWaterContrastMin)) fails.push(`mid-Bay water flat sheet: p95-p10 luma ${m.midWaterContrast.toFixed(0)} (min ${BOUNDS.midWaterContrastMin})`)
   if (!(m.midWaterHueShare >= BOUNDS.waterHueShareMin)) fails.push(`mid-Bay water off-hue: ${(m.midWaterHueShare * 100).toFixed(1)}% in [${BOUNDS.waterHueMin}, ${BOUNDS.waterHueMax}] (min ${BOUNDS.waterHueShareMin * 100}%)`)
+  if (!(m.farWaterSamples >= 50)) fails.push(`far Bay water box too small (${m.farWaterSamples} px)`)
+  if (!(m.farWaterHueShare >= BOUNDS.waterHueShareMin)) fails.push(`far Bay water missing coastal blue-cyan pixels: ${(m.farWaterHueShare * 100).toFixed(1)}% in [${BOUNDS.waterHueMin}, ${BOUNDS.waterHueMax}] (min ${BOUNDS.waterHueShareMin * 100}%)`)
   if (!(m.farWaterSat <= BOUNDS.farWaterSatMax)) fails.push(`far Bay water under the bridge over-saturated: median sat ${m.farWaterSat.toFixed(2)} (max ${BOUNDS.farWaterSatMax})`)
   if (!(m.farWaterStep <= BOUNDS.farWaterStepMax)) fails.push(`far Bay water under the bridge over-contrasted ripples: mean neighbour luma step ${m.farWaterStep.toFixed(1)} (max ${BOUNDS.farWaterStepMax})`)
   if (!(m.farBaySeam <= BOUNDS.farBaySeamMax)) fails.push(`far-Bay abrupt horizontal seam: ${m.farBaySeam.toFixed(1)} luma jump (max ${BOUNDS.farBaySeamMax})`)
@@ -252,12 +270,13 @@ export function judgeHillTree(m) {
 // Angel Island hillside body above the car roof in hill-day-car (x 48.6-52.4%, y 35.8-37.4%, strictly inside the island with 0% sky).
 export function measureFarHill(pngBuf) {
   const s = neighbourSteps(decodePng(pngBuf), 0.486, 0.358, 0.524, 0.374)
-  return { step: s.mean, stepP90: s.p90, samples: s.samples }
+  return { step: s.mean, stepP90: s.p90, samples: s.samples, landShare: s.landShare }
 }
 
 export function judgeFarHill(m) {
   const fails = []
   if (!(m.samples >= 500)) fails.push(`distant hillside box too small (${m.samples} px)`)
+  if (!(m.landShare >= 0.70)) fails.push(`distant hillside box missing hillside terrain (${(m.landShare * 100).toFixed(1)}% non-sky, min 70%)`)
   if (!(m.step <= BOUNDS.farHillStepMax)) fails.push(`distant hillside speckled: mean neighbour luma step ${m.step.toFixed(1)} (max ${BOUNDS.farHillStepMax})`)
   if (!(m.stepP90 <= BOUNDS.farHillStepP90Max)) fails.push(`distant hillside flecks: p90 neighbour luma step ${m.stepP90.toFixed(1)} (max ${BOUNDS.farHillStepP90Max})`)
   return fails
@@ -353,10 +372,30 @@ function runSelfCheck() {
   }
   const calmFar = judgePier(measurePier(goodPier)).filter((s) => s.includes('far Bay water under'))
   if (calmFar.length) throw new Error(`calm far water failed: ${calmFar.join('; ')}`)
+  const greyFar = fill((fx, fy, x, y) => {
+    if (fy >= 0.43 && fy < 0.456 && fx < 0.48) return [150, 150, 150] // flat grey must fail far-water hue check
+    if (fy >= 0.456 && fy < 0.52 && fx >= 0.02 && fx < 0.44) return (x + y) % 4 === 0 ? [138, 192, 224] : [88, 145, 182]
+    if (fy >= 0.56 && fy < 0.86 && fx >= 0.56 && fx < 0.92) {
+      if ((x * 7 + y * 13) % 40 === 0) return [230, 238, 242]
+      return (x + y) % 3 === 0 ? [112, 176, 196] : [82, 142, 172]
+    }
+    return [122, 125, 124]
+  })
+  if (!judgePier(measurePier(greyFar)).some((s) => s.includes('missing coastal blue-cyan'))) {
+    throw new Error('flat grey far water must fail far-water hue check')
+  }
   const fleckHill = fill((fx, fy, x, y) => ((x * 3 + y * 5) % 4 < 2 ? [70, 110, 170] : [150, 170, 110]), 3384, 1289)
   if (judgeFarHill(measureFarHill(fleckHill)).length < 2) throw new Error('flecked synthetic distant hillside should fail')
   const smoothHill = fill((fx) => [Math.round(90 + fx * 30), 120, 70], 3384, 1289)
   if (judgeFarHill(measureFarHill(smoothHill)).length) throw new Error('smooth synthetic distant hillside failed')
+  const skyHill = fill(() => [140, 200, 250], 3384, 1289)
+  if (!judgeFarHill(measureFarHill(skyHill)).some((s) => s.includes('missing hillside terrain'))) {
+    throw new Error('flat sky must fail far-hill terrain guard')
+  }
+  const tinyHill = fill(() => [100, 120, 70], 200, 100)
+  if (!judgeFarHill(measureFarHill(tinyHill)).some((s) => s.includes('box too small'))) {
+    throw new Error('undersized frame must fail far-hill min-samples guard')
+  }
 
   const goodHill = fill(() => [48, 108, 30])
   if (judgeHillTree(measureHillTree(goodHill)).length) throw new Error('good synthetic hill tree failed')
