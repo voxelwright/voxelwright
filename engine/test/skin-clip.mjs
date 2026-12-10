@@ -15,6 +15,7 @@ import { clipHeroPlane, heroInstance, remapCoarseClip } from '../page/hero-vehic
 import { createLocalLights } from '../page/lights.ts'
 import { puffs } from '../page/puffs.ts'
 import { read as readTold } from '../page/told.ts'
+import { filterCarvedSurface } from '../page/wheel-carve.ts'
 import {
   CUT_CAPSULE,
   CUT_NONE,
@@ -28,7 +29,9 @@ import {
   panelCoarseBox,
   shellWork,
   stripAllGlass,
+  growOutsideAir,
   stripPanelFromSkin,
+  stripPanelsFromSkin,
   stripWindowGlass,
 } from '../page/skin-clip.ts'
 
@@ -303,6 +306,64 @@ console.log('\n3. stripWindowGlass & stripAllGlass (zone isolation, all 4 fronts
     check(shellWork.air === before && shared.removedCount > 0, `a breaking panel's shell floods no outside air of its own when handed the car's (${shared.removedCount} core cells kept out)`)
     const flooded = keepExteriorPanelShell(panel.kinds, panel.size, undefined, { ...opts, origKinds: coupe.cells.slice() })
     check(shellWork.air === before + 1 && flooded.kinds.every((k, i) => k === shared.kinds[i]), 'and its cells are those of the shell that floods its own')
+  }
+  // 3b. A burned hulk's detached panels (#958): stripped in turn with the outside air flooded once and grown after each
+  // strip, not flooded again a panel (22-28 ms of one crash's task on knz-omarchy). The grown air is the flooded air
+  // byte for byte after every strip, and the cells and surface are those of the strips that flood their own.
+  {
+    const size = coupe.size, [cw, ch, cd] = size, per = 4
+    const coarse = [Math.ceil(cw / per), Math.ceil(ch / per), Math.ceil(cd / per)]
+    const air0 = outsideAir(coupe.cells, size)
+    const corners = new Set()
+    for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+      const i = idxOf(x, y, z, size)
+      if (!coupe.cells[i]) continue
+      const open = x === 0 || x === cw - 1 || y === 0 || y === ch - 1 || z === 0 || z === cd - 1 ||
+        air0[i - 1] || air0[i + 1] || air0[i - cw] || air0[i + cw] || air0[i - cw * cd] || air0[i + cw * cd]
+      if (open) for (let c = 0; c < 8; c++) corners.add(cIdxOf(x + (c & 1), y + ((c >> 1) & 1), z + ((c >> 2) & 1), size))
+    }
+    const surface = new Uint32Array([...corners].sort((a, b) => a - b).flatMap((c) => [c, (c * 2654435761) >>> 0 | 1]))
+    const cut = clipFineSkin({ kinds: coupe.cells, size, per, surface, maskBits: makeMask(coarse), maskOffset: [0, 0, 0], maskSize: coarse,
+      cutKind: CUT_PLANE, cutParams: [coarse[0] * 0.3, 0, 0, -1, 0, 0, 0.5], crop: false })
+    const sameAir = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
+    let opened = 0, grownChecks = 0
+    for (const [name, start] of [['the whole coupe', { kinds: coupe.cells, surface }], ['a coupe cut through', cut]]) {
+      check(start.kinds.length === coupe.cells.length && start.surface.length > 0, `${name} is a full skin with a baked surface`)
+      for (let front = 0; front < 4; front++) {
+        const boxes = [0, 1, 2, 3, 4, 5].map((p) => panelCoarseBox(coarse, front, p))
+        // The old way: each strip floods its own outside air.
+        let k = start.kinds, srf = start.surface, oldRemoved = 0
+        for (const box of boxes) { const r = stripPanelFromSkin(k, size, per, srf, box, 0); k = r.kinds; srf = r.surface; oldRemoved += r.removedCount }
+        // The air grown strip by strip, against a whole flood after each.
+        const air = outsideAir(start.kinds, size)
+        let gk = start.kinds, gs = start.surface, allSame = true
+        for (const box of boxes) {
+          const removed = []
+          const r = stripPanelFromSkin(gk, size, per, gs, box, 0, air, removed)
+          const grew = growOutsideAir(r.kinds, size, air, removed)
+          if (grew > removed.length) opened++
+          // The surface filtered within the strip's box is the one filtered over the whole car.
+          const carved = new Uint8Array(gk.length)
+          for (const i of removed) carved[i] = 1
+          const whole = r.removedCount > 0 ? filterCarvedSurface(gs, size, carved) : gs
+          allSame &&= sameAir(air, outsideAir(r.kinds, size)) && removed.length === r.removedCount && sameAir(r.surface, whole)
+          grownChecks++
+          gk = r.kinds; gs = r.surface
+        }
+        check(allSame, `${name}, front ${front}: the grown outside air is the flooded one, and the surface the whole car's filter, after each of 6 strips`)
+        const before = shellWork.air
+        const once = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0)
+        const handedAir = outsideAir(start.kinds, size), handedBefore = handedAir.slice()
+        const handed = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0, handedAir)
+        check(shellWork.air === before + 1, `${name}, front ${front}: six panels flood the outside air once, and not at all when handed it`)
+        check(once.removedCount === oldRemoved && once.removedCount > 0 && once.kinds.every((v, i) => v === k[i]) && handed.kinds.every((v, i) => v === k[i]) &&
+          once.surface.length === srf.length && once.surface.every((v, i) => v === srf[i]) && sameAir(once.outside, outsideAir(k, size)),
+          `${name}, front ${front}: the same ${oldRemoved} cells and surface as strips that flood their own, and the air of what is left`)
+        check(sameAir(handedAir, handedBefore) && handed.outside !== handedAir && sameAir(handed.outside, once.outside) && sameAir(handed.surface, srf),
+          `${name}, front ${front}: the air handed in (a model's, shared by its cars) is left as it was, and the handed run ends the same`)
+      }
+    }
+    check(opened > 0, `some strip opens air shut inside to the outside (${opened} of ${grownChecks}), so growing is more than the cleared cells`)
   }
   const coupeAll = stripAllGlass(coupe.cells, coupe.size)
   const coupeZones = [0, 1, 2, 3].map((z) => stripWindowGlass(coupe.cells, coupe.size, 4, 0, z))
