@@ -3341,13 +3341,45 @@ fn style_c_roof(key: u32) -> (u8, u8) {
 }
 
 /// The colour a roof is drawn in. The bake's roof tints are aerial greys (colour bytes 1 to 11, sRGB 0.86 to 0.29,
-/// most of them light: tar and gravel read light from above), and a flat roof under a high sun comes out near-white
-/// (#1101). Under Style C a grey roof takes its building's own tone (`style_c_roof`), so neighbouring roofs can be
-/// told apart. Darker greys, hues and the material's own colour are left. Style off returns the tint as it is, without
-/// asking for the key.
+/// most of them light: tar and gravel read light from above) plus sky-cast cyan, teal and lilac orthophoto tints
+/// (`16..=255` on membrane/metal pier sheds, #1159); a flat roof under a high sun comes out near-white or iridescently
+/// mottled (#1101, #1159). Under Style C every non-dark roof tint takes its building's own clean tone (`style_c_roof`),
+/// so each roof reads as one sunlit surface and neighbouring roofs can be told apart. Dark charcoal greys (`12..=15`)
+/// and the material's own colour (`OWN`) are left (living green roofs branch to `GRASS` before this call). Style off
+/// returns the tint as it is, without asking for the key.
 #[inline]
 fn roof_tint(tint: u8, key: impl FnOnce() -> u32) -> u8 {
-    if is_style_c() && (1..=11).contains(&tint) { style_c_roof(key()).0 } else { tint }
+    if is_style_c() && tint != OWN && !(12..=15).contains(&tint) { style_c_roof(key()).0 } else { tint }
+}
+
+/// Style C foliage tint (#1159): baked aerial foliage tints are often dusty (`t8`/`t9`, S ~ 0.26) or pastel mint
+/// (`t2`, S ~ 0.22) and drift from olive-brown (hue 4) to teal-grey (hue 10). Under Style C, remap leaves into clean,
+/// saturated leaf greens (hues 6..=8, tones 5/6 — matching W-01 and C-03 plates) with sunlit upper crowns (`t5`) and
+/// deeper shaded undersides (`t6`). Style off returns the tint unchanged.
+#[inline]
+fn foliage_tint(tint: u8, lower: bool) -> u8 {
+    if !is_style_c() {
+        return tint;
+    }
+    if tint < 16 {
+        return colour(7, if lower { 6 } else { 5 });
+    }
+    let raw_hue = (tint - 16) / 10;
+    let raw_tone = (tint - 16) % 10;
+    // Plates W-01 / C-02 / C-03 sit in H = 85..107 deg (hues 6 and 7); avoid neon-emerald hue 8 (120 deg).
+    let hue = if raw_hue <= 6 { 6 } else { 7 };
+    let tone = if raw_tone == 6 || (lower && matches!(raw_tone, 5 | 8 | 9)) { 6 } else { 5 };
+    colour(hue, tone)
+}
+
+/// Style C lawn/grass tint (#1159): replaces muted default grass (`OWN`) with saturated lush green (`colour(6, 5)`),
+/// and remaps living-roof aerial tints through `foliage_tint`. Style off returns `tint` unchanged.
+#[inline]
+fn grass_tint(tint: u8) -> u8 {
+    if !is_style_c() {
+        return tint;
+    }
+    if tint >= 16 { foliage_tint(tint, false) } else { colour(6, 5) }
 }
 
 /// Style C's roofline cap (#1101): the top course of a cornice or eave trim stands out past the wall, and where it was
@@ -6894,7 +6926,7 @@ fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>,
             *ground = if slope_sq > 1.21 {
                 kind(ROCK, grey(9))
             } else {
-                kind(GRASS, OWN)
+                kind(GRASS, grass_tint(OWN))
             };
             *kerb = 0;
         }
@@ -6928,7 +6960,7 @@ fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>,
         if adj_road && !adj_pave {
             *ground = kind(CONCRETE, grey(8));
         } else if slope_sq > 0.0361 {
-            *ground = kind(GRASS, OWN);
+            *ground = kind(GRASS, grass_tint(OWN));
             *kerb = 0;
         }
     }
@@ -6975,7 +7007,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
         ROAD => (kind(ASPHALT, asphalt.unwrap_or(OWN)), 0),
         // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
         PAVEMENT => (kind(CONCRETE, grey(5)), 1),
-        GRASS_HERE => (kind(GRASS, OWN), 0),
+        GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
         YARD => (kind(CONCRETE, tint), 0),
@@ -7514,7 +7546,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
         // Pavement a grey step under the concrete's own: in sun it read brighter than the street photographs' (#450).
         // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
         PAVEMENT => (kind(CONCRETE, grey(5)), 1),
-        GRASS_HERE => (kind(GRASS, OWN), 0),
+        GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
@@ -7832,7 +7864,7 @@ fn palm_column(
                 let u = (r2.sqrt() / r_coarse.max(1.0)).clamp(0.0, 1.0);
                 let lo = (head_y - 2 - (bud_rise * 0.25 * u).round() as i32).max(min_clear);
                 let hi = (head_y + (bud_rise * (0.98 - 0.48 * u * u)).round() as i32).max(lo + size / 2);
-                let col = if measured_foliage(tint) { tint } else if u < 0.5 { colour(6, 5) } else { colour(6, 6) };
+                let col = if measured_foliage(tint) { foliage_tint(tint, u >= 0.5) } else if u < 0.5 { colour(6, 5) } else { colour(6, 6) };
                 push_frond(lo, hi, col);
             }
         } else {
@@ -9122,7 +9154,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 0
             } else if mid > *roof - size {
                 if living_roof_foliage(*tint) {
-                    kind(GRASS, *tint)
+                    kind(GRASS, grass_tint(*tint))
                 } else {
                     kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
@@ -9154,7 +9186,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 if material(b.wall) == GLASS {
                     kind(GLASS, colour(14, 7))
                 } else if living_roof_foliage(*tint) {
-                    kind(GRASS, *tint)
+                    kind(GRASS, grass_tint(*tint))
                 } else {
                     kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
@@ -9177,7 +9209,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
+            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, grass_tint(*tint)) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
         } else { *wall },
         What::By(b, p, roof, stepped) => {
             if size == 1 && mid <= c.g + c.kerb {
@@ -9268,9 +9300,11 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             } else if mid < *foot || mid > *top {
                 0
             } else if measured_foliage(*tint) {
+                let lower = mid < *foot + (*top - *foot) * 2 / 5;
+                let leaf_col = foliage_tint(*tint, lower);
                 if grounded_bush {
                     // A thin skirt needs every cell to keep its profile against the ground (#425).
-                    return kind(LEAVES, *tint);
+                    return kind(LEAVES, leaf_col);
                 }
                 // Fine dappled openings expose branch structure and sky while keeping thin crowns & outer shells connected.
                 let span = *top - *foot;
@@ -9281,11 +9315,14 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 let gap = !compact && !thin && size <= 8 && cluster % 100 < if fringe { 24 } else { 10 };
                 if gap || (size <= 2 && !compact && !thin && hash3(x >> 1, mid >> 1, z >> 1, 3) % 11 == 0) {
                     0
-                } else { kind(LEAVES, *tint) }
+                } else { kind(LEAVES, leaf_col) }
             } else if !grounded_bush && size == 1 && *top - *foot >= 18 && mid <= *top - 4 && mid >= *foot + 4 && hash3(x >> 1, y >> 1, z >> 1, 3) % 7 == 0 {
                 0 // light comes through a crown
             } else {
-                kind(LEAVES, if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(7, 5) } else { OWN })
+                let lower = mid < *foot + (*top - *foot) * 2 / 5;
+                kind(LEAVES, if is_style_c() {
+                    if lower { colour(7, 6) } else if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(6, 5) } else { colour(7, 5) }
+                } else if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(7, 5) } else { OWN })
             }
         }
         What::Palm(palm) => {
@@ -9715,7 +9752,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                             kerb = 1;
                             gk = kind(CONCRETE, grey(3));
                         } else if cls == GRASS_HERE {
-                            gk = kind(GRASS, OWN);
+                            gk = kind(GRASS, grass_tint(OWN));
                         } else if cls == WATER_HERE {
                             gk = kind(SAND, OWN);
                         }
@@ -14917,7 +14954,37 @@ mod style_c_roofs {
                 assert!(c < 16 || !matches!((c - 16) % 10, 0 | 1 | 7), "roof tone {c} is pale");
             }
         }
-        for t in (0..=0u8).chain(12..=255) { assert_eq!(roof_tint(t, || 1), t, "style on changed non-pale roof tint {t}"); }
+        for t in (0..=0u8).chain(12..=15) { assert_eq!(roof_tint(t, || 1), t, "style on changed dark/own roof tint {t}"); }
+        // #1159: pale/iridescent aerial tints on pier sheds (cyan, teal, lilac) also take the building's roof tone.
+        for t in [colour(13, 8), colour(14, 1), colour(16, 0), colour(20, 0)] {
+            assert_eq!(roof_tint(t, || 42), roof_tint(3, || 42), "aerial roof tint {t} did not unify to building roof tone");
+        }
+        style(false);
+    }
+
+    /// #1159: Style C foliage remaps pale mint (`t2`) and muddy dusty (`t8`/`t9`) aerial leaves into rich saturated greens
+    /// (`hue 6..=8`, `tone 5 | 6`) and lifts `GRASS` lawns off muted `OWN`; style off leaves every tint untouched.
+    #[test]
+    fn style_c_foliage_saturates_and_style_off_is_unchanged() {
+        style(false);
+        for t in 0..=255u8 {
+            assert_eq!(foliage_tint(t, false), t, "style off changed upper foliage tint {t}");
+            assert_eq!(foliage_tint(t, true), t, "style off changed lower foliage tint {t}");
+            assert_eq!(grass_tint(t), t, "style off changed grass tint {t}");
+        }
+        style(true);
+        assert_eq!(grass_tint(OWN), colour(6, 5));
+        for &(raw, lower, want_hue, want_tone) in &[
+            (colour(9, 2), false, 7, 5),  // pastel mint -> rich kelly leaf
+            (colour(10, 8), false, 7, 5), // dusty teal -> rich kelly leaf
+            (colour(10, 9), true, 7, 6),  // dusty dark lower crown -> deep forest
+            (colour(4, 8), false, 6, 5),  // muddy olive -> warm leaf green
+            (colour(7, 8), false, 7, 5),  // dusty kelly -> rich kelly
+            (colour(7, 6), false, 7, 6),  // dark leaf stays deep
+        ] {
+            let got = foliage_tint(raw, lower);
+            assert_eq!(got, colour(want_hue, want_tone), "foliage_tint({raw}, {lower})");
+        }
         style(false);
     }
 

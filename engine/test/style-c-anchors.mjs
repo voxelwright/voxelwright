@@ -176,6 +176,47 @@ export const ANCHORS = [
       secondary: ['watermarked_img_6029581207895637341.jpg'],
     },
   },
+  {
+    name: 'skyline-street',
+    description: 'Street-level downhill view along Columbus Ave in North Beach opening onto the full pointed-tower and downtown skyline silhouette at clear noon (matches C-01 framing, #1159)',
+    at: [52130.0, 30.2, 66362.0],
+    yaw: 137.2,
+    pitch: 2.5,
+    fov: 58,
+    hour: 12.5,
+    weather: { sky: 'clear', fog: 0, rain: 0 },
+    car: null,
+    patches: {
+      skyZenith: [0.36, 0.02, 0.60, 0.14],
+      horizonBand: [0.40, 0.24, 0.56, 0.34],
+      carHood: null,
+    },
+    plates: {
+      codes: ['C-01'],
+      primary: 'watermarked_img_9347271934105064162.jpg',
+    },
+  },
+  {
+    name: 'pier-boardwalk',
+    description: 'Boardwalk-level Embarcadero waterfront route looking southeast along the promenade with waterfront buildings/greenery and calm sparkling Bay water toward the Bay Bridge (matches C-02 / DR-03 framing, #1159)',
+    at: [53629.5, 4.3, 67012.5],
+    yaw: 118.0,
+    pitch: -1.5,
+    fov: 60,
+    hour: 12.5,
+    weather: { sky: 'clear', fog: 0, rain: 0 },
+    car: null,
+    patches: {
+      skyZenith: [0.36, 0.02, 0.64, 0.16],
+      horizonBand: [0.10, 0.28, 0.55, 0.38],
+      carHood: null,
+    },
+    plates: {
+      codes: ['C-02', 'DR-03'],
+      primary: 'watermarked_img_3526904867125420561.jpg',
+      secondary: ['watermarked_img_13973737451996373173.jpg'],
+    },
+  },
 ]
 
 const round1 = (n) => Math.round(n * 10) / 10
@@ -374,7 +415,7 @@ export function encodePngRgba(w, h, rgba) {
 
 /** Validates anchor table and runs pure-Node unit tests on measurement & spread math. */
 function runSelfCheck() {
-  if (ANCHORS.length !== 7) throw new Error(`expected 7 anchors, got ${ANCHORS.length}`)
+  if (ANCHORS.length !== 9) throw new Error(`expected 9 anchors, got ${ANCHORS.length}`)
   const seen = new Set()
   for (const a of ANCHORS) {
     if (seen.has(a.name)) throw new Error(`duplicate anchor name: ${a.name}`)
@@ -745,7 +786,31 @@ async function runCli() {
           }
         }
 
-        // 3. Restore full target render scale, reset temporal histories, and wait for sun maps + TAA/GI/froxel/cloud convergence.
+        // 3. Wait for deferred GI / volumetric cloud pipelines to finish compiling before settling (so camera #1 never races ahead of secondary warmup),
+        //    then restore full target render scale, reset temporal histories, and wait for sun maps + TAA/GI/froxel/cloud convergence.
+        const needDayClouds = cam.hour >= 6.0 && cam.hour <= 19.5
+        try {
+          await page.waitForFunction((wantClouds) => {
+            const e = globalThis.engine
+            const giOk = !e.gi?.enabled || Boolean(e.gi.active)
+            const cloudsOk = !wantClouds || !e.volClouds?.enabled || Boolean(e.volClouds.active)
+            return giOk && cloudsOk
+          }, needDayClouds, { timeout: 60_000, polling: 250 })
+        } catch {
+          const state = await page.evaluate((wantClouds) => {
+            const e = globalThis.engine
+            return {
+              giEnabled: Boolean(e.gi?.enabled),
+              giActive: Boolean(e.gi?.active),
+              cloudsEnabled: Boolean(wantClouds && e.volClouds?.enabled),
+              cloudsActive: Boolean(e.volClouds?.active),
+            }
+          }, needDayClouds)
+          const inactive = []
+          if (state.giEnabled && !state.giActive) inactive.push('giActive')
+          if (state.cloudsEnabled && !state.cloudsActive) inactive.push('volCloudsActive')
+          throw new Error(`${cam.name}: deferred pipeline readiness timed out after 60 s (inactive: ${inactive.join(', ') || 'unknown'})`)
+        }
         vlog(cam.name, 'restoring scale & settling sun + temporal passes...')
         await page.evaluate((scale) => {
           const e = globalThis.engine

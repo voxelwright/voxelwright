@@ -2189,7 +2189,7 @@ struct ShadeExtra {
   patRipple: vec4f,
   hover: vec4u,
   skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
   skyReflect: vec4f,
 }
 struct ReflParams {
@@ -2305,6 +2305,31 @@ fn reflSkyBasePhys(rd: vec3f) -> vec3f {
     phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
   }
   let up = clamp(rd.y, 0.0, 1.0);
+  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
+  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
+  return mix(analytic, phys, lutBlend);
+}
+// Style C Bay water sky reflection (#1159): shared math with march-shade's skyWaterBasePhys so open Bay water has
+// zero seam at the reflection trace cutoff and never inherits car-paint whitening.
+fn reflSkyWaterBasePhys(rd: vec3f) -> vec3f {
+  let liftRd = normalize(vec3f(rd.x, max(rd.y, 0.14), rd.z));
+  let analytic = skyBaseRaw(liftRd) * g.skyGain.x * 0.90;
+  let lutBlend = shadeExtra.atmoInfo.x;
+  if (lutBlend <= 0.001) { return analytic; }
+  let physSun = shadeExtra.skySunDir.xyz;
+  let expo = shadeExtra.skyExposures.x * 0.90;
+  var phys = sampleSkyView(liftRd, physSun) * expo;
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Gently calm cobalt extremes toward coastal azure so open Bay reflections never turn electric blue (#1159).
+  let dayFade = shadeExtra.skyOvercast.w;
+  let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
+  phys = mix(phys, vec3f(lum * 0.80, lum * 1.02, lum * 1.14), 0.24 * dayFade);
+  let ov = shadeExtra.skyOvercast.x;
+  if (ov > 0.001) {
+    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
+    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
+  }
+  let up = clamp(liftRd.y, 0.0, 1.0);
   let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
   phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
   return mix(analytic, phys, lutBlend);
@@ -2720,7 +2745,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
     if (isGlass && across >= 2.0) {
       res = ReflClass(true, false, true, false, false, 0.045);
-    } else if (isWater && v1.x < 6000.0) {
+    } else if (isWater && v1.x < select(6000.0, 10000.0, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
       let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
@@ -2851,9 +2876,25 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   if (isGlass) { effRough = 0.045; }
   else if (isWater) {
     effRough = 0.06;
-    let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
-      + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
-    n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+    if (shadeExtra.skyReflect.y > 0.001) {
+      let pxSpan = max(v1.x, 1.0) * g.pixel;
+      let distCalm = 1.0 - smoothstep(2600.0, 11000.0, v1.x);
+      let swellF = (1.0 - smoothstep(28.0, 120.0, pxSpan)) * distCalm;
+      let midF = (1.0 - smoothstep(8.0, 36.0, pxSpan)) * distCalm;
+      let fineF = 1.0 - smoothstep(1.4, 8.0, pxSpan);
+      let wA = noise2(vec2f(p.x * 0.023 + shadeExtra.patDeep3.x, p.z * 0.045 + shadeExtra.patDeep3.w)) - 0.5;
+      let wB = noise2(vec2f(p.x * 0.045 + shadeExtra.patDeep3.z, p.z * 0.023 + shadeExtra.patDeep3.y)) - 0.5;
+      let wC = noise2(vec2f(p.x * 0.047 + shadeExtra.patDeep0.z, p.z * 0.11 + shadeExtra.patWater0.y)) - 0.5;
+      let r0 = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5);
+      let r1 = vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5);
+      let gradXZ = vec2f(wA * 0.45 + wC * 0.40, wB * 0.50 + wC * 0.55) * vec2f(0.08 * swellF + 0.10 * midF, 0.12 * swellF + 0.14 * midF)
+        + (r0 * 0.16 + r1 * 0.09) * fineF;
+      n = normalize(n + vec3f(gradXZ.x, 0.0, gradXZ.y));
+    } else {
+      let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
+        + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
+      n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+    }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
     let wp = evalWetPuddle(p, n, stuff, level, wide);
     if (wp.localWet > 0.01) {
@@ -2870,7 +2911,16 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let reflectCloud = select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5);
-  let skySeen = reflSky(safe, reflectCloud);
+  let waterDayR = select(0.0, shadeExtra.skyReflect.y * clamp(g.day * 1.4, 0.0, 1.0), isWater);
+  var skySeen = vec3f(0.0);
+  if (waterDayR >= 0.999) {
+    skySeen = max(reflSkyWaterBasePhys(safe), vec3f(0.0));
+  } else {
+    skySeen = reflSky(safe, reflectCloud);
+    if (waterDayR > 0.001) {
+      skySeen = mix(skySeen, max(reflSkyWaterBasePhys(safe), vec3f(0.0)), waterDayR);
+    }
+  }
   let roughTrace = isWater || effRough >= 0.14;
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let stepCap = select(64u, 48u, effRough >= 0.14 && !isWater);
@@ -2881,7 +2931,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     outReflT = min(hitR.t, 59000.0);
     let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
     if (isWater) {
-      let waterFade = (1.0 - smoothstep(1800.0, 5600.0, v1.x)) * (1.0 - smoothstep(2400.0, 7200.0, hitR.t));
+      let styleWater = shadeExtra.skyReflect.y > 0.001;
+      let distEnd = select(5600.0, 9500.0, styleWater);
+      let hitEnd = select(7200.0, 8800.0, styleWater);
+      let waterFade = (1.0 - smoothstep(select(1800.0, 2400.0, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(2400.0, hitEnd, hitR.t));
       seen = mix(skySeen, reflCol, waterFade);
     } else {
       seen = reflCol;

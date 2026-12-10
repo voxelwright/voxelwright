@@ -75,18 +75,36 @@ const FAR_PAINT = STYLE_C ? /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 // Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
 // is red or blue. (Some towers' glass was baked greenish too, and has windows.)
-fn farLeaf(wall: vec3f, style: u32) -> bool { return b.whole == 2u || (style == 0u && wall.g > max(wall.r, wall.b) * 1.25); }
+fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
+  if (b.whole == 2u) { return 1.0; }
+  if (style != 0u) { return 0.0; }
+  // Smoothly include both sunlit green and cool shaded hillside foliage (e.g. Angel Island) while excluding warm/grey concrete.
+  let overR = smoothstep(0.95, 1.15, wall.g / max(wall.r, 0.001));
+  let overB = smoothstep(0.68, 1.05, wall.g / max(wall.b, 0.001));
+  let darkCool = (1.0 - smoothstep(0.10, 0.22, dot(wall, vec3f(0.2126, 0.7152, 0.0722)))) * smoothstep(0.96, 1.10, wall.g / max(wall.r, 0.001));
+  return clamp(max(overR * overB, darkCool * 0.85), 0.0, 1.0);
+}
+fn farLeaf(wall: vec3f, style: u32) -> bool { return farLeafWeight(wall, style) > 0.5; }
 fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
-  if (farLeaf(wall, style)) { return mix(wall, glass, pane); }
   let day = farDay();
   let y = dot(wall, vec3f(0.2126, 0.7152, 0.0722));
   // The floor scales the colour, so dark brick stays brick.
   var face = (wall + vec3f(0.01)) * (sqrt(y * y + 0.2 * 0.2) / (y + 0.01));
   if (up > 0.5) { face = wall * (min(y, 0.07 + (y - 0.07) * 0.2) / max(y, 0.001)); }
-  return mix(mix(wall, glass, pane), mix(face, max(glass, vec3f(0.15, 0.18, 0.22)), pane), day);
+  let built = mix(mix(wall, glass, pane), mix(face, max(glass, vec3f(0.15, 0.18, 0.22)), pane), day);
+  // Style C (#1159): broad, muted olive distant hillsides without pale-mint glare or high-contrast blue shadow spots (W-01).
+  let leafW = farLeafWeight(wall, style);
+  if (leafW <= 0.001) { return built; }
+  let rawOlive = vec3f(wall.r * 1.02 + wall.g * 0.14, wall.g * 0.88 + wall.r * 0.08, wall.b * 0.44);
+  let olive = clamp(rawOlive, vec3f(0.048, 0.068, 0.032), vec3f(0.145, 0.185, 0.072));
+  let leafCol = mix(wall, olive, day * 0.92);
+  return mix(built, leafCol, leafW);
 }
 fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
-  return skyLit * (1.1 * farDay() * f32(abs(up) < 0.5 && !farLeaf(wall, style)));
+  let leafW = farLeafWeight(wall, style);
+  let builtFill = skyLit * (1.1 * farDay() * f32(abs(up) < 0.5));
+  let hillFill = vec3f(0.036, 0.048, 0.022) * farDay();
+  return mix(builtFill, hillFill, leafW);
 }` : /* wgsl */ `
 fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
   return mix(wall, glass, pane);

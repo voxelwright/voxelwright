@@ -298,6 +298,8 @@ interface MutableMarchExtra {
   visibleSkyGain: number
   reflectedSkyGain: number
   reflectedSkyWhiten: number
+  bayWaterStyle: number
+  foliageClean: number
   skyShExposure: number
   aerialExposure: number
   skyOvercast: number
@@ -502,6 +504,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     visibleSkyGain: 1.0,
     reflectedSkyGain: 1.0,
     reflectedSkyWhiten: 0,
+    bayWaterStyle: 0,
+    foliageClean: 0,
     skyShExposure: DEFAULT_SKY_EXPOSURE,
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     skyOvercast: 0,
@@ -1121,6 +1125,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
       marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
       marchExtraScratch.reflectedSkyWhiten = skyControls.reflectedSkyWhiten
+      marchExtraScratch.bayWaterStyle = skyControls.bayWaterStyle
+      marchExtraScratch.foliageClean = skyControls.foliageClean
       marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
       marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
       marchExtraScratch.skyOvercast = overcast
