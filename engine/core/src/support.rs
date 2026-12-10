@@ -3418,15 +3418,30 @@ pub(crate) fn release_far_waves_with_kind(
                 let bx_i = ((wx - r.low[0]) / by) as usize;
                 let is_loose = loose[r.at(bx_i, by_i, bz_i)];
                 if is_loose {
-                    if probe([wx, wy, wz], false).0 {
-                        if material(k) == LEAVES {
+                    if material(k) == LEAVES {
+                        let (solid, exact) = probe([wx, wy, wz], true);
+                        if !solid {
+                            part.cells[i] = 0;
+                            continue;
+                        }
+                        let live_k = exact.unwrap_or(k);
+                        if exact.is_some() && live_k != k {
+                            part.cells[i] = live_k;
+                        }
+                        if is_ground(live_k) {
+                            continue;
+                        }
+                        if material(live_k) == LEAVES {
                             loose_leaves.push(i);
                         } else {
                             loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
                             any_loose = true;
                         }
+                    } else if probe([wx, wy, wz], false).0 {
+                        loose_bits[rw_off + (x >> 6)] |= 1u64 << (x & 63);
+                        any_loose = true;
                     } else {
-                        // Drop stale gathered cells (including LEAVES) before any support search runs.
+                        // Drop stale gathered cells before any support search runs.
                         part.cells[i] = 0;
                     }
                 }
@@ -3455,56 +3470,75 @@ pub(crate) fn release_far_waves_with_kind(
                     let wx = part.low[0] + x as i32;
                     let bx_i = ((wx - r.low[0]) / by) as usize;
                     let in_held_block = !loose[r.at(bx_i, by_i, bz_i)];
-                    if in_held_block && !probe([wx, wy, wz], false).0 {
-                        // Clear stale !loose leaf cells so Dijkstra cannot traverse vanished foliage.
-                        part.cells[i] = 0;
-                        continue;
+                    if in_held_block {
+                        let (solid, exact) = probe([wx, wy, wz], true);
+                        if !solid {
+                            // Clear stale !loose leaf cells so Dijkstra cannot traverse vanished foliage.
+                            part.cells[i] = 0;
+                            continue;
+                        }
+                        if let Some(live_k) = exact && material(live_k) != LEAVES {
+                            // Reconcile edits that replaced a held leaf with non-leaf material before searching.
+                            part.cells[i] = live_k;
+                            continue;
+                        }
                     }
-                    let anchored = in_held_block
-                        || (y > 0 && {
-                            let below_i = i - layer;
-                            let bk = part.cells[below_i];
-                            if bk == 0 || material(bk) == LEAVES {
-                                false
-                            } else if is_ground(bk) {
-                                true
+                    let mut seed_cost = if in_held_block { Some(0usize) } else { None };
+                    if seed_cost.is_none() && y > 0 {
+                        let below_i = i - layer;
+                        let bk = part.cells[below_i];
+                        if bk != 0 && material(bk) != LEAVES {
+                            if is_ground(bk) {
+                                seed_cost = Some(0);
                             } else {
                                 let is_loose_below = (loose_bits[(y - 1) * layer_words + z * words_x + (x >> 6)] & (1u64 << (x & 63))) != 0;
-                                if is_loose_below {
-                                    false
-                                } else if probe([wx, wy - 1, wz], false).0 {
-                                    true
-                                } else {
-                                    part.cells[below_i] = 0;
-                                    false
+                                if !is_loose_below {
+                                    let (solid, exact) = probe([wx, wy - 1, wz], true);
+                                    if !solid {
+                                        part.cells[below_i] = 0;
+                                    } else if let Some(live_bk) = exact {
+                                        part.cells[below_i] = live_bk;
+                                        if is_ground(live_bk) || material(live_bk) != LEAVES {
+                                            seed_cost = Some(0);
+                                        }
+                                    } else {
+                                        seed_cost = Some(0);
+                                    }
                                 }
                             }
-                        })
-                        || ((x == 0 || x + 1 == nx || z == 0 || z + 1 == nz || y == 0) && {
-                            let mut outer_held = |bx: i32, by_c: i32, bz: i32, ox: i32, oy: i32, oz: i32, require_leaf: bool| -> bool {
-                                if bx < 0 || by_c < 0 || bz < 0 || bx as usize >= r.size[0] || by_c as usize >= r.size[1] || bz as usize >= r.size[2] {
-                                    return false;
-                                }
-                                let bi = r.at(bx as usize, by_c as usize, bz as usize);
-                                if loose[bi] || (blocks.count[bi] == 0 && (require_leaf || !is_ground(r.cells[bi]))) {
-                                    return false;
-                                }
-                                if require_leaf {
-                                    let (solid, exact) = probe([ox, oy, oz], true);
-                                    solid && material(exact.unwrap_or(r.cells[bi])) == LEAVES
-                                } else {
-                                    probe([ox, oy, oz], false).0
-                                }
-                            };
-                            (x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, true))
-                                || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, true))
-                                || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, true))
-                                || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, true))
-                                || (y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, false))
-                        });
-                    if anchored {
-                        leaf_cost[i] = 0;
-                        waiting[0].push(i);
+                        }
+                    }
+                    if seed_cost.is_none() && (x == 0 || x + 1 == nx || z == 0 || z + 1 == nz || y == 0 || y + 1 == ny) {
+                        let mut outer_held = |bx: i32, by_c: i32, bz: i32, ox: i32, oy: i32, oz: i32, require_leaf: bool| -> bool {
+                            if bx < 0 || by_c < 0 || bz < 0 || bx as usize >= r.size[0] || by_c as usize >= r.size[1] || bz as usize >= r.size[2] {
+                                return false;
+                            }
+                            let bi = r.at(bx as usize, by_c as usize, bz as usize);
+                            if loose[bi] || (blocks.count[bi] == 0 && (require_leaf || !is_ground(r.cells[bi]))) {
+                                return false;
+                            }
+                            if require_leaf {
+                                let (solid, exact) = probe([ox, oy, oz], true);
+                                solid && material(exact.unwrap_or(r.cells[bi])) == LEAVES
+                            } else {
+                                probe([ox, oy, oz], false).0
+                            }
+                        };
+                        let side_or_below = (x == 0 && outer_held(bx_i as i32 - 1, by_i as i32, bz_i as i32, wx - 1, wy, wz, true))
+                            || (x + 1 == nx && outer_held(bx_i as i32 + 1, by_i as i32, bz_i as i32, wx + 1, wy, wz, true))
+                            || (z == 0 && outer_held(bx_i as i32, by_i as i32, bz_i as i32 - 1, wx, wy, wz - 1, true))
+                            || (z + 1 == nz && outer_held(bx_i as i32, by_i as i32, bz_i as i32 + 1, wx, wy, wz + 1, true))
+                            || (y == 0 && outer_held(bx_i as i32, by_i as i32 - 1, bz_i as i32, wx, wy - 1, wz, false));
+                        if side_or_below {
+                            seed_cost = Some(0);
+                        } else if y + 1 == ny && 2 <= max_span && outer_held(bx_i as i32, by_i as i32 + 1, bz_i as i32, wx, wy + 1, wz, true) {
+                            // Downward HANGS join from an exterior supporting leaf above costs 2 (matches support.rs).
+                            seed_cost = Some(2);
+                        }
+                    }
+                    if let Some(cost) = seed_cost {
+                        leaf_cost[i] = cost as u8;
+                        waiting[cost].push(i);
                     }
                 }
             }
@@ -7116,6 +7150,48 @@ mod tests {
         }
         let (upieces, udust) = release_far(&mut upart, &under_blocks, &under_loose, |_| true);
         assert_eq!(total_released(&upieces, &udust), 0, "leaf resting directly on held brick below part boundary stays supported");
+
+        // 5. Material edit replacing a gathered !loose leaf bridge with BRICK between gather slices must break the bridge.
+        let mut mat_edited = make_stale_part();
+        let (mpieces, mdust, _) = release_far_waves_with_kind(&mut mat_edited, &blocks, &loose, false, false, |c, want_kind| {
+            let k = if c == [7, 3, 4] { wall } else { stale_reg.cells[stale_reg.at(c[0] as usize, c[1] as usize, c[2] as usize)] };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&mpieces, &mdust), 3, "leaf bridge edited to BRICK must not conduct foliage support");
+
+        // 6. Foliage hanging directly below an exterior held mixed WOOD/LEAVES block stays supported; hanging under brick releases.
+        let mut hang_adj = Region::new([0, 0, 0], [8, 16, 8]);
+        put(&mut hang_adj, 2, 9, 4, wood);
+        put(&mut hang_adj, 4, 8, 4, leaves);
+        put(&mut hang_adj, 4, 7, 4, leaves);
+        let hang_blocks = Blocks::of(&hang_adj, 8);
+        let mut hang_loose = vec![false; hang_blocks.count.len()];
+        hang_loose[hang_blocks.region.at(0, 0, 0)] = true;
+        let (hlo, hhi) = far_box(&hang_blocks, &hang_loose).unwrap();
+        let make_hang_part = || {
+            let mut p = Region::new(hlo, [(hhi[0] - hlo[0]) as usize, (hhi[1] - hlo[1]) as usize, (hhi[2] - hlo[2]) as usize]);
+            for y in 0..8 {
+                for z in 0..8 {
+                    for x in 0..8 {
+                        put(&mut p, x, y, z, hang_adj.cells[hang_adj.at(x, y, z)]);
+                    }
+                }
+            }
+            p
+        };
+        let mut hpart_ok = make_hang_part();
+        let (hpieces, hdust, _) = release_far_waves_with_kind(&mut hpart_ok, &hang_blocks, &hang_loose, false, false, |c, want_kind| {
+            let k = if c[1] < 16 { hang_adj.cells[hang_adj.at(c[0] as usize, c[1] as usize, c[2] as usize)] } else { 0 };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&hpieces, &hdust), 0, "leaf hanging below exterior held leaf in mixed WOOD/LEAVES block stays anchored");
+
+        let mut hpart_brick = make_hang_part();
+        let (hbpieces, hbdust, _) = release_far_waves_with_kind(&mut hpart_brick, &hang_blocks, &hang_loose, false, false, |c, want_kind| {
+            let k = if c == [4, 8, 4] { wall } else if c[1] < 16 { hang_adj.cells[hang_adj.at(c[0] as usize, c[1] as usize, c[2] as usize)] } else { 0 };
+            (k != 0, want_kind.then_some(k))
+        });
+        assert_eq!(total_released(&hbpieces, &hbdust), 1, "leaf cannot hang from non-leaf material above cropped part");
     }
 
     #[test]
