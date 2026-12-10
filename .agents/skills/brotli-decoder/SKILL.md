@@ -41,7 +41,7 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
   - CI's `engine/page/core.wasm` cache (keyed by `engine/core/**`) holds both files.
 - **Bundling.** [sf/bundle.mjs](../../../engine/sf/bundle.mjs) writes it as `assets/brotli-<hash>.wasm`, maps
   `brotli-worker.ts` to its own chunk, and fails the build when it is missing (as for `engine/page/core.wasm`).
-- **ABI.** The exports are `input(n) -> ptr`, `decode(n) -> len | -1`, `output() -> ptr` and `release()`, with no
+- **ABI.** The exports are `input(n) -> ptr`, `decode(n) -> len | -1`, `output() -> ptr`, with no
   imports and no glue. One input and one output buffer are reused, and the caller copies the output out.
 
 ## Measured (December 9, 2026, macbook)
@@ -66,6 +66,8 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
 - **When stored.ts gives up on copies.** Only when three `.br` misses in a row come while the plain address answers
   200, and no copy has ever come on that host (the page server). A file without a copy never stops it on a host that
   has copies.
+- **The landing.** zahynailo.dev's landing (`VW_LANDING`) has no `.br` copies; it reads `.gz` ones through its own
+  `fetch` (landing-setup.ts), so stored.ts asks plain addresses there and never wastes a 404.
 - **The service worker.** It keeps whatever came over the wire. Decoded answers name it in `X-VW-Wire`, and bay.ts
   marks and evicts that address, one entry per file.
 - **Retiring it.** Remove the wasm path when Chromium ships `DecompressionStream('brotli')`, or if the releases move

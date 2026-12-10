@@ -49,13 +49,6 @@ pub extern "C" fn output() -> *const u8 {
     OUTPUT.with_borrow(|v| v.as_ptr())
 }
 
-/// Lets go of both buffers' capacity (the memory itself stays grown, as wasm memory does).
-#[no_mangle]
-pub extern "C" fn release() {
-    INPUT.with_borrow_mut(|v| *v = Vec::new());
-    OUTPUT.with_borrow_mut(|v| *v = Vec::new());
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

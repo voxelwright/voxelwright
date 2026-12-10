@@ -143,6 +143,16 @@ console.log('the wasm decoder, as Chromium uses it')
   check(!posted.some((m) => m.type === 'EVICT_RELEASE_ASSET' && /w[01]\.bin\.br$/.test(m.url)), 'a decoder that will not load evicts nothing')
 }
 
+console.log('the landing reads its own .gz copies')
+{
+  globalThis.VW_LANDING = true
+  const landing = await import('../page/stored.ts?landing')
+  delete globalThis.VW_LANDING
+  asked.length = 0
+  await landing.fetchStored(at('/releases/abc/manifest.json'))
+  check(asked.join() === '/releases/abc/manifest.json', `on the landing, never a .br ask (${asked.join()})`)
+}
+
 console.log('the deploy sends copies as static assets')
 {
   // deploy/cloudflare.config.ts's world rules, through Cloudflare's matcher (workers-shared rules-engine.ts:

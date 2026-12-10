@@ -16,7 +16,9 @@ export const decodesBrotli = (() => {
 })()
 
 /** How this context decodes: in a stream, with the wasm decoder, or not at all (the plain address every time). */
-let decoder: 'stream' | 'wasm' | 'none' = decodesBrotli ? 'stream' : typeof WebAssembly === 'object' ? 'wasm' : 'none'
+// The landing on zahynailo.dev (`VW_LANDING`, landing-setup.ts) has no `.br` copies: it reads its own `.gz` ones.
+let decoder: 'stream' | 'wasm' | 'none' = (globalThis as { VW_LANDING?: boolean }).VW_LANDING === true ? 'none'
+  : decodesBrotli ? 'stream' : typeof WebAssembly === 'object' ? 'wasm' : 'none'
 /** For the checks: decode with the wasm decoder even where a stream would do. */
 export const useWasmDecoder = () => { decoder = 'wasm' }
 

@@ -43,7 +43,9 @@ const storedCopy = (path) => /^\/(?:releases|bay)\/.*\.br$/.test(path)
 context.on('response', (res) => {
   const to = new URL(res.url())
   if (res.fromServiceWorker() || !hosts.has(to.host)) return
-  if (storedCopy(to.pathname)) copies.push(Date.now())
+  // The Worker sends `Vary: Accept-Encoding` with what it answers under releases/ (deploy/worker.mjs); a static asset
+  // does not. A copy that carries it ran the Worker: runWorkerFirst's `!` rules did not hold on this host.
+  if (storedCopy(to.pathname) && !/accept-encoding/i.test(res.headers().vary ?? '')) copies.push(Date.now())
   else if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
 })
 const sent = (to) => {
