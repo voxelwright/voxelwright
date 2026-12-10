@@ -464,7 +464,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
           + valueNoise3(qb * 2.2 + vec3f(7.1, 3.3, 1.9)) * 0.28
           + valueNoise3(qb * 4.5 + vec3f(13.7, 5.1, 9.3)) * 0.16;
         let ragged = nb + (wisp - 0.5) * 0.30;
-        let mask = smoothstep(0.45, 0.76, ragged);
+        let mask = smoothstep(0.51, 0.80, ragged);
         bankMod = mix(1.0, mask, breakup);
         // Uneven billowing crests: thin edges hug the water while dense bank cores swell organically upward.
         topMod = mix(topMod, 180.0 + pow(mask, 1.15) * 920.0 + (wisp - 0.5) * 280.0, breakup);
