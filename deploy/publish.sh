@@ -95,8 +95,14 @@ publish() (
     status=$(get "$manifest.br")
     echo "$origin$manifest.br $status"
     test "$status" = 200
-    ! grep -qi '^content-encoding:' "headers.$worker.txt"
-    ! grep -qi '^vary:.*accept-encoding' "headers.$worker.txt"
+    if grep -qi '^content-encoding:' "headers.$worker.txt"; then
+      echo "$origin$manifest.br unexpectedly carried Content-Encoding" >&2
+      exit 1
+    fi
+    if grep -qi '^vary:.*accept-encoding' "headers.$worker.txt"; then
+      echo "$origin$manifest.br unexpectedly carried Vary: Accept-Encoding (ran the Worker)" >&2
+      exit 1
+    fi
     grep -qi "^content-length: $(stat -c%s "$folder$manifest.br")"$'\r'"\?$" "headers.$worker.txt"
     # Does this Worker have its feedback database? Without the FEEDBACK_DB binding it answers 503 and the page keeps
     # every bug report offline (#1187). With it, an empty report is refused (400), or rate-limited (429) if this runner
