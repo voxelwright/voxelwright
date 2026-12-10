@@ -1,7 +1,8 @@
 // Real WebGPU skinned character check: exercises `characters.ts` shader compilation, GPU buffer/texture
 // upload, live draw into the shared TBDR overlay pass, hot-swap re-import (Bug 2), corrupt-texture
-// error-scope & buffer cleanup (Bug 3), vault-clip gating (Regression 4), and voxel-only fallback
-// for phone reading (Regression 6) in headless Chrome with zero external asset files required.
+// error-scope & buffer cleanup (Bug 3), vault-clip gating (Regression 4), phone reading staying skinned, and a crowd
+// past the draw budget with no voxel figures, nearest drawn first, varied heights and phases (#1097), in headless
+// Chrome with zero external asset files required.
 //
 //   node test/character-gpu.mjs
 import { mkdtempSync } from 'node:fs'
