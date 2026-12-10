@@ -210,6 +210,7 @@ let checks = [
   ['pop-in', 'node', ['test/pop-in.mjs'], false, here, { noCore: true }],
   ['street-mesh-page', 'node', ['test/street-mesh-page.mjs', '--mode', 'on'], true, here, { timeoutSec: 1200 }],
   ['wheel-spec', 'node', ['test/wheel-spec.mjs'], false],
+  ['wheel-lod', 'node', ['--test', 'test/wheel-lod.mjs'], false, here, { noCore: true }],
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
   ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
