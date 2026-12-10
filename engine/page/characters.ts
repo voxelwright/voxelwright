@@ -1378,9 +1378,10 @@ export function createCharacterRenderer(
         return 'figure'
       }
       if (!p.own) {
-        // Only someone with a skin that is loaded or may still load asks for a place in the budget: one whose every skin
-        // failed is left out (`wears`) without pulling the radius in on those who can be drawn.
-        if (wears && wantedCount < wanted.length && (npcMap.has(p.seed) || npcDefaultId || skinFor(p))) wanted[wantedCount++] = distCells
+        // Only someone with a skin that is loaded or may still load asks for a place in the budget, chosen as `avatarFor`
+        // chooses (an explicit `avatar` passes over the NPC assignment and default): one whose every skin failed is left
+        // out (`wears`) without pulling the radius in on those who can be drawn.
+        if (wears && wantedCount < wanted.length && (!p.avatar && (npcMap.has(p.seed) || npcDefaultId) || skinFor(p))) wanted[wantedCount++] = distCells
         const leftOut = distCells >= drawRadius ? 'far' : queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS ? 'slots' : null
         if (leftOut) {
           if (wears && (nearestLeavingOut < 0 || distCells < nearestLeavingOut)) nearestLeavingOut = distCells
