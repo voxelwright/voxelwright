@@ -291,7 +291,7 @@
     html.driving:has([data-panel="phone-toast"].show) #where,
     html.driving:has([data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #where { visibility: hidden; }
     [data-panel="stunts"] .st-chain { display: none; }
-    html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 160px); }
+    html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 154px); }
     /* (A message from the phone has the column's top while it is up.) */
     html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }

@@ -59,6 +59,8 @@ const HARNESS = `<!doctype html>
       document.head.append(css)
       await document.fonts.load('800 12px -apple-system')
     }
+    // The police's stars push the column down a line: only the elements the page's styles look for.
+    if (s.wanted) document.body.insertAdjacentHTML('beforeend', '<div class="police-hud"><div class="ph-wanted"></div></div>')
     const panel = over.panel('stunts')
     if (s.stunt) {
       panel.dataset.state = 'active'
@@ -91,6 +93,7 @@ const STATES = [
   { name: 'driving, a long stunt and a long notice', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'] },
   { name: 'driving, a long stunt and a long notice in wider fonts', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true },
   { name: 'driving, a new best in wider fonts', driving: true, stunt: 'NEW BEST · BANKED', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true },
+  { name: 'driving wanted, a long stunt and a long notice in wider fonts', driving: true, stunt: 'CLOSE NEAR MISS!', score: '112,480', notices: ['Applying graphics settings, please wait…'], wide: true, wanted: true },
   { name: 'driving, a phone message and a notice', driving: true, toast: true, notices: ['Locked to 30 fps for smoother play'] },
   { name: 'on foot, the session note beside a person', person: true, notices: ['The last session ended suddenly — a note is ready if you want to send it'] },
   { name: 'on foot, a phone message and a notice', toast: true, notices: ['Witness calling SFPD...'] },
@@ -160,6 +163,11 @@ try {
       check(off.length === 0, `${state.name}: all inside the safe area (${off.map(where).join(' ') || 'inside'})`)
       if (state.stunt) check(cut.length === 0, `${state.name}: the stunt's name, score and multiplier are whole (${cut.join(', ') || 'whole'})`)
       if (state.stunt && screen.height > screen.width) check(wrapped.length === 0, `${state.name}: the stunt's figures are on one line (${wrapped.join(', ') || 'one line'})`)
+      // The stunt's column is the tallest: upright it ends in the top third, with no pixel of slack.
+      if (state.stunt && screen.height > screen.width) {
+        const lowest = Math.max(...popups.filter((p) => p.name === 'stunt' || p.name === 'notice').map((p) => p.bottom))
+        check(lowest <= middle.top, `${state.name}: the column ends in the top third (${Math.round(lowest)} of ${Math.round(middle.top)})`)
+      }
       const all = [...popups, speed, street].filter(Boolean)
       const stacked = []
       for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (meet(all[i], all[j])) stacked.push(`${where(all[i])} on ${where(all[j])}`)
