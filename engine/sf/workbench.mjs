@@ -1500,15 +1500,24 @@ async function cmdReload(opts = {}) {
     if (st.lastLoad?.file) {
       const staged = stageLocalAsset(st, st.lastLoad.file)
       const reloadProv = st.lastLoad.provenanceUrl !== undefined ? st.lastLoad.provenanceUrl : staged.provenanceUrl
+      const variant = st.lastLoad.husk
+        ? undefined
+        : (prevStatus?.asset?.variant !== undefined ? prevStatus.asset.variant : st.lastLoad.variant)
       const loadArgs = {
         url: staged.assetUrl,
         ...(reloadProv !== undefined ? { provenanceUrl: reloadProv } : {}),
         ...(st.lastLoad.type ? { type: st.lastLoad.type } : {}),
         ...(st.lastLoad.id ? { id: st.lastLoad.id } : {}),
-        ...(prevStatus?.asset?.variant !== undefined ? { variant: prevStatus.asset.variant } : st.lastLoad.variant !== undefined ? { variant: st.lastLoad.variant } : {}),
+        ...(variant !== undefined ? { variant } : {}),
         hotSwap: false,
       }
       await invokeTool(st, 'game_ext_workbench_load', loadArgs)
+      if (st.lastLoad.husk) {
+        await invokeTool(st, 'game_ext_workbench_action', {
+          action: 'setHuskDisplay',
+          params: { on: true, name: st.lastLoad.husk, reload: true },
+        })
+      }
       status = await invokeTool(st, 'game_ext_workbench_status', {})
       restored = true
     }
@@ -1959,10 +1968,13 @@ async function cmdSweep(opts = {}) {
 
 async function cmdCheck() {
   const t0 = performance.now()
-  const { st, autoStarted, autoReloaded } = await ensureDaemonHealthy({
-    noReload: hasFlag('no-reload'),
-    restoreOnReload: true,
-  })
+  const noStart = hasFlag('no-start')
+  const { st, autoStarted, autoReloaded } = noStart
+    ? { st: readDaemonState(), autoStarted: false, autoReloaded: false }
+    : await ensureDaemonHealthy({
+      noReload: hasFlag('no-reload'),
+      restoreOnReload: true,
+    })
   const health = await checkSessionHealth(st, 'check')
   const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
   if (asset?.heroMesh && asset.renderer !== 'hero-mesh') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)

@@ -11,7 +11,7 @@
 // Auto-starts a workbench daemon (and stops it when done) if none is running (`--no-auto-serve` disables). Requires
 // ImageMagick (`magick`) or `ffmpeg` (the check does not).
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from './detail.mjs'
@@ -174,10 +174,44 @@ export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
 
 function daemonRunning() {
   try {
-    execFileSync(process.execPath, [workbench, 'check'], { stdio: 'ignore' })
+    execFileSync(process.execPath, [workbench, 'check', '--no-start'], { stdio: 'ignore' })
     return true
   } catch {
     return false
+  }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (e) { return e?.code === 'EPERM' }
+}
+
+/** Serializes podium workbench captures across concurrent processes sharing the warm workbench session. */
+async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
+  mkdirSync(scratch, { recursive: true })
+  const lockPath = join(scratch, 'valet-podium.lock')
+  const deadline = Date.now() + timeoutMs
+  let fd = null
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, 'wx')
+      writeFileSync(fd, `${process.pid}\n`)
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e
+      const ownerPid = (() => { try { return Number(readFileSync(lockPath, 'utf8').trim()) } catch { return 0 } })()
+      if (ownerPid && !pidAlive(ownerPid)) {
+        rmSync(lockPath, { force: true })
+        continue
+      }
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockPath} (held by pid ${ownerPid || 'unknown'})`)
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  try {
+    return await fn()
+  } finally {
+    try { closeSync(fd) } catch { /* ignore */ }
+    rmSync(lockPath, { force: true })
   }
 }
 
@@ -211,7 +245,8 @@ function photograph(id, { target, outDir, rolesOutDir, tmp, encoder }) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const opts = parseValetPodiumArgs(process.argv.slice(2))
-  let ids = opts.ids.length ? opts.ids : [...meshFleet]
+  const requestedIds = opts.ids.length ? opts.ids : [...meshFleet]
+  let ids = requestedIds
   if (opts.missing) {
     const missing = findMissingValetPortraits({ models: ids, mesh: ids, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir })
     ids = missing.missingMeshIds
@@ -223,23 +258,24 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const encoder = encoderKind()
     const targets = ids.map((id) => ({ id, target: resolvePortraitTarget(id, opts) }))
     const scratch = fileURLToPath(new URL('../../.voxelwright/', import.meta.url))
-    mkdirSync(scratch, { recursive: true })
-    const tmp = mkdtempSync(join(scratch, 'valet-podium-'))
-    let startedDaemon = false
-    try {
-      if (!daemonRunning()) {
-        if (!opts.autoServe) throw new Error('no running workbench daemon: run `node engine/sf/workbench.mjs serve --detached` or drop --no-auto-serve')
-        wb('serve', '--detached')
-        startedDaemon = true
+    await withPodiumLock(scratch, () => {
+      const tmp = mkdtempSync(join(scratch, 'valet-podium-'))
+      let startedDaemon = false
+      try {
+        if (!daemonRunning()) {
+          if (!opts.autoServe) throw new Error('no running workbench daemon: run `node engine/sf/workbench.mjs serve --detached` or drop --no-auto-serve')
+          wb('serve', '--detached')
+          startedDaemon = true
+        }
+        for (const { id, target } of targets) photograph(id, { target, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir, tmp, encoder })
+      } finally {
+        if (startedDaemon) try { wb('stop') } catch { /* ignore stop errors */ }
+        rmSync(tmp, { recursive: true, force: true })
       }
-      for (const { id, target } of targets) photograph(id, { target, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir, tmp, encoder })
-    } finally {
-      if (startedDaemon) try { wb('stop') } catch { /* ignore stop errors */ }
-      rmSync(tmp, { recursive: true, force: true })
-    }
+    })
   }
   if (opts.check) {
     const checkScript = fileURLToPath(new URL('../test/valet-portraits.mjs', import.meta.url))
-    execFileSync(process.execPath, [checkScript, '--dir', opts.outDir, '--roles-dir', opts.rolesOutDir], { stdio: 'inherit' })
+    execFileSync(process.execPath, [checkScript, '--dir', opts.outDir, '--roles-dir', opts.rolesOutDir, '--ids', requestedIds.join(',')], { stdio: 'inherit' })
   }
 }

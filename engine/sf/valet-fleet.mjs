@@ -76,7 +76,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   // Always include the Delivery Scooter as a free Valet vehicle (#1087). If the pinned release
   // already provides a unified-pipeline mesh scooter, keep that entry; otherwise check --husk-dir or pack fallback.
   if (!models[DELIVERY_SCOOTER_ID]) {
-    const scooterHasMesh = hasHuskPack(DELIVERY_SCOOTER_ID, opts.huskDirs)
+    // Only mark the fallback scooter as mesh when <cars>/scooter.json exists too (local-ui fetches meshFleet from cars/).
+    const scooterHasMesh = existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`)) && hasHuskPack(DELIVERY_SCOOTER_ID, opts.huskDirs)
     const { cells, fine, ...data } = buildDeliveryScooter(defaultUpgrades())
     if (scooterHasMesh) {
       mesh.push(DELIVERY_SCOOTER_ID)

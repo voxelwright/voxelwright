@@ -1,10 +1,6 @@
 // Restock the pinned San Francisco release with mesh cars (#584, #1260): one command per car added, no hand edits.
 //
-<<<<<<< HEAD
-//   node engine/sf/ship-cars.mjs --baked <glb dir> [--add id1,id2] [--lib <dir>] [--pin] [--no-fetch]
-=======
-//   node engine/sf/ship-cars.mjs --baked <glb dir> [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin]
->>>>>>> 90293c5c4 ([#1260] Systemic Valet podium portraits for HMS1 and HSK1 cars)
+//   node engine/sf/ship-cars.mjs --baked <glb dir> [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
 //
 // 1. The library starts as the pinned release's own `cars/` (engine/sf/pilot/current.json, read from the paint folder).
 //    When the pinned release is not yet staged locally and `deploy/data.json` names the same pin, `ship-cars.mjs`
@@ -61,7 +57,6 @@ const run = (cmd, args, opts = {}) => {
   return r.stdout ?? ''
 }
 
-<<<<<<< HEAD
 /**
  * Ensures the pinned release is staged under `paintDir` before restocking. When missing locally and `deploy/data.json`
  * names the same pin, automatically restores it via `node deploy/data.mjs fetch` (unless `autoFetch` is false).
@@ -152,18 +147,23 @@ function main(argv) {
   console.log('library', lib, 'staged as', digest)
 
   if (!skipValet) {
-    run('node', ['engine/sf/valet-fleet.mjs', lib, ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
+    run(process.execPath, ['engine/sf/valet-fleet.mjs', lib, ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
+    const allModels = [...readFleetIds(), 'coupe', 'kart']
     const mesh = readMeshFleetIds()
+    const cell = allModels.filter((id) => !mesh.includes(id))
     const missing = findMissingValetPortraits({
-      models: [...readFleetIds(), 'coupe', 'kart'],
+      models: allModels,
       mesh,
       colors: Object.keys(carColors),
       outDir: join(repo, 'engine/page/valet'),
       rolesOutDir: join(repo, 'engine/test/fixtures/valet-roles'),
     })
-    const plan = planShipValet({ add, mesh, missingMeshIds: missing.missingMeshIds, pin: doPin, portraits: portraitsArg, skipPortraits, skipValet })
+    const plan = planShipValet({ add, mesh, cell, missingMeshIds: missing.missingMeshIds, missingCellIds: missing.missingCellIds, pin: doPin, portraits: portraitsArg, skipPortraits, skipValet })
     if (plan.portraitIds.length) {
       run(process.execPath, ['engine/sf/valet-podium.mjs', '--assets', lib, ...huskDirs.flatMap((d) => ['--husk-dir', d]), ...plan.portraitIds], { stdio: 'inherit' })
+    }
+    if (plan.cellIds.length) {
+      run(process.execPath, ['engine/sf/valet-portraits.mjs', ...plan.cellIds], { stdio: 'inherit' })
     }
     if (plan.verifyPortraits) {
       run(process.execPath, ['engine/test/valet-portraits.mjs'], { stdio: 'inherit' })
@@ -175,7 +175,7 @@ function main(argv) {
   mkdirSync(dest, { recursive: true })
   copyFileSync(join(PAINT, 'releases', digest, 'manifest.json'), join(dest, 'manifest.json'))
   writeFileSync(join(repo, 'engine/sf/pilot/current.json'), JSON.stringify({ version: 1, release: digest, manifest: `releases/${digest}/manifest.json` }, null, 2) + '\n')
-  run(process.execPath, ['engine/sf/build.mjs'], { stdio: 'inherit' })
+  run(process.execPath, ['engine/sf/build.mjs', ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
   run(process.execPath, ['deploy/data.mjs', 'pack'], { stdio: 'inherit' })
   console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, deploy/data.json, and engine/page/valet/ together`)
 }

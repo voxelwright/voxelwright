@@ -411,6 +411,32 @@ try {
   assert.ok(existsSync(join(data, 'wb', 'acme-test.json')), 'the workbench has the car\'s own coarse core')
   const pArgs = factory.runner.portraitsArgs(id, { outDir: join(data, 'valet-out'), rolesDir: join(data, 'roles-out'), check: true })
   assert.ok(pArgs.args.includes('--husk') && pArgs.args.includes(join(data, 'garage', 'acme-test', 'acme-test.bin')) && pArgs.args.includes('--core') && pArgs.args.includes('--check'))
+  let activePortraits = 0, maxPortraits = 0
+  await Promise.all([
+    factory.runner.portraits(id, {
+      outDir: join(data, 'valet-out'),
+      rolesDir: join(data, 'roles-out'),
+      runProgram: async () => {
+        activePortraits++
+        maxPortraits = Math.max(maxPortraits, activePortraits)
+        await new Promise((r) => setTimeout(r, 25))
+        activePortraits--
+        return 'ok'
+      },
+    }),
+    factory.runner.portraits(id, {
+      outDir: join(data, 'valet-out'),
+      rolesDir: join(data, 'roles-out'),
+      runProgram: async () => {
+        activePortraits++
+        maxPortraits = Math.max(maxPortraits, activePortraits)
+        await new Promise((r) => setTimeout(r, 25))
+        activePortraits--
+        return 'ok'
+      },
+    }),
+  ])
+  assert.equal(maxPortraits, 1, 'concurrent portraits() calls serialize against the shared workbench daemon')
   const ranPortraits = await factory.runner.portraits(id, { outDir: join(data, 'valet-out'), rolesDir: join(data, 'roles-out'), runProgram: async () => 'ok' })
   assert.equal(ranPortraits.id, 'acme-test')
   assert.equal(factory.runner.job(id).car.portraits.outDir, join(data, 'valet-out'))

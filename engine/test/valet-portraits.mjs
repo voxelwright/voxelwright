@@ -27,6 +27,9 @@ const at = process.argv.indexOf('--dir')
 const dir = at >= 0 ? process.argv[at + 1] : fileURLToPath(new URL('../page/valet/', import.meta.url))
 const rolesAt = process.argv.indexOf('--roles-dir')
 const rolesDir = rolesAt >= 0 ? process.argv[rolesAt + 1] : fileURLToPath(new URL('./fixtures/valet-roles/', import.meta.url))
+const idsAt = process.argv.indexOf('--ids')
+const targetIds = idsAt >= 0 ? process.argv[idsAt + 1].split(',').map((s) => s.trim()).filter(Boolean) : [...meshFleet]
+const checkCellModels = idsAt < 0
 
 /** The role a role-frame pixel is drawn in (sf/valet-podium.mjs), by its flat colour; null for the podium or a tyre. */
 export function roleOf(r, g, b) {
@@ -113,7 +116,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const browser = await launchChrome({ ...CHROME, args: ['--disable-gpu'] })
   try {
     const page = await browser.newPage()
-    for (const id of meshFleet) {
+    for (const id of targetIds) {
       const role = readPng(readFileSync(join(rolesDir, `${id}.png`)))
       assert.deepEqual([role.width, role.height], [W, H], `${id}: role frame is ${role.width} x ${role.height}`)
       const masks = roleMasks(role)
@@ -130,13 +133,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       console.log(`${id}: ${seen.join(' | ')}`)
     }
     // The cars drawn from cells have no role frame: their portraits must be there, at the size the page shows.
-    for (const id of Object.keys(carModels).filter((m) => !meshFleet.includes(m))) {
-      for (const colour of Object.keys(carColors)) await decode(page, join(dir, `${id}-${colour}.webp`))
+    if (checkCellModels) {
+      for (const id of Object.keys(carModels).filter((m) => !meshFleet.includes(m))) {
+        for (const colour of Object.keys(carColors)) await decode(page, join(dir, `${id}-${colour}.webp`))
+      }
     }
   } finally { await browser.close() }
   if (failed.length) {
     console.error(failed.join('\n'))
-    throw new Error(`${failed.length} of ${meshFleet.length * Object.keys(carColors).length} mesh-car portraits do not show their lamps and glass`)
+    throw new Error(`${failed.length} of ${targetIds.length * Object.keys(carColors).length} mesh-car portraits do not show their lamps and glass`)
   }
-  console.log(`valet portraits: ${meshFleet.length} mesh cars x ${Object.keys(carColors).length} colours show their lamps and glass where the podium frame has them`)
+  console.log(`valet portraits: ${targetIds.length} mesh cars x ${Object.keys(carColors).length} colours show their lamps and glass where the podium frame has them`)
 }

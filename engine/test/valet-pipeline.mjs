@@ -111,31 +111,44 @@ try {
   const crop = portraitCrop(role)
   assert.ok(crop.w > 120 && crop.h > 60 && Math.abs(crop.w / crop.h - PORTRAIT[0] / PORTRAIT[1]) < 0.05)
 
-  // 6. planShipValet covers --add, missing portraits on --pin, --portraits=all, --skip-portraits, --no-valet.
-  assert.deepEqual(planShipValet({ add: ['paymo', 'voxelcar'], mesh: ['patrol', 'paymo', 'suv'], missingMeshIds: ['suv'], pin: false }), {
-    runFleet: true, portraitIds: ['paymo', 'suv'], verifyPortraits: false,
+  // 6. planShipValet covers --add, missing portraits on --pin, --portraits=all, --skip-portraits, --no-valet, and cell cars.
+  assert.deepEqual(planShipValet({ add: ['paymo', 'voxelcar'], mesh: ['patrol', 'paymo', 'suv'], cell: ['voxelcar'], missingMeshIds: ['suv'], missingCellIds: [], pin: false }), {
+    runFleet: true, portraitIds: ['paymo', 'suv'], cellIds: ['voxelcar'], verifyPortraits: false,
   })
-  assert.deepEqual(planShipValet({ add: [], mesh: ['patrol', 'paymo'], missingMeshIds: ['paymo'], pin: true }), {
-    runFleet: true, portraitIds: ['paymo'], verifyPortraits: true,
+  assert.deepEqual(planShipValet({ add: [], mesh: ['patrol', 'paymo'], cell: ['coupe'], missingMeshIds: ['paymo'], missingCellIds: ['coupe'], pin: true }), {
+    runFleet: true, portraitIds: ['paymo'], cellIds: ['coupe'], verifyPortraits: true,
   })
-  assert.deepEqual(planShipValet({ add: ['paymo'], mesh: ['patrol', 'paymo'], portraits: 'all', pin: true }), {
-    runFleet: true, portraitIds: ['patrol', 'paymo'], verifyPortraits: true,
+  assert.deepEqual(planShipValet({ add: ['paymo'], mesh: ['patrol', 'paymo'], cell: ['coupe'], portraits: 'all', pin: true }), {
+    runFleet: true, portraitIds: ['patrol', 'paymo'], cellIds: ['coupe'], verifyPortraits: true,
   })
-  assert.deepEqual(planShipValet({ add: ['paymo'], mesh: ['patrol', 'paymo'], skipPortraits: true, pin: true }), {
-    runFleet: true, portraitIds: [], verifyPortraits: false,
+  assert.deepEqual(planShipValet({ add: ['paymo'], mesh: ['patrol', 'paymo'], cell: ['coupe'], skipPortraits: true, pin: true }), {
+    runFleet: true, portraitIds: [], cellIds: [], verifyPortraits: false,
   })
-  assert.deepEqual(planShipValet({ add: ['paymo'], mesh: ['patrol', 'paymo'], skipValet: true, pin: true }), {
-    runFleet: false, portraitIds: [], verifyPortraits: false,
+  assert.deepEqual(planShipValet({ add: ['paymo'], mesh: ['patrol', 'paymo'], cell: ['coupe'], skipValet: true, pin: true }), {
+    runFleet: false, portraitIds: [], cellIds: [], verifyPortraits: false,
   })
 
-  // 7. HSK1 ROLE_DEBUG & SourceDisplayInput.debug wiring.
+  // 7. HSK1 ROLE_DEBUG, reload restoration, daemon --no-start probe, podium lock, --ids, and build/fleet invariants.
   const oracleSrc = readFileSync(join(engineRoot, 'page/oracle-glb.ts'), 'utf8')
   const huskViewSrc = readFileSync(join(engineRoot, 'page/husk-view.ts'), 'utf8')
   const overlaysSrc = readFileSync(join(engineRoot, 'page/main/frame-overlays.ts'), 'utf8')
+  const podiumSrc = readFileSync(join(engineRoot, 'sf/valet-podium.mjs'), 'utf8')
+  const wbSrc = readFileSync(join(engineRoot, 'sf/workbench.mjs'), 'utf8')
+  const shipSrc = readFileSync(join(engineRoot, 'sf/ship-cars.mjs'), 'utf8')
+  const fleetSrc = readFileSync(join(engineRoot, 'sf/valet-fleet.mjs'), 'utf8')
+  const portraitsCheckSrc = readFileSync(join(engineRoot, 'test/valet-portraits.mjs'), 'utf8')
   assert.ok(oracleSrc.includes('override ROLE_DEBUG: bool = false;'), 'oracle-glb declares ROLE_DEBUG override')
   assert.ok(huskViewSrc.includes('if (ROLE_DEBUG)'), 'husk-view handles ROLE_DEBUG in glass shader')
   assert.ok(huskViewSrc.includes("input.debug === 'role'"), 'husk-view enables ROLE_DEBUG pipeline on role mode')
   assert.ok(overlaysSrc.includes('sourceDisplayInputScratch.debug ='), 'frame-overlays passes debug mode to sourceDisplay')
+  assert.ok(podiumSrc.includes("'check', '--no-start'"), 'valet-podium probes workbench daemon without auto-starting one')
+  assert.ok(podiumSrc.includes('valet-podium.lock'), 'valet-podium serializes shared daemon captures via lockfile')
+  assert.ok(podiumSrc.includes("'--ids'"), 'valet-podium forwards target ids to valet-portraits check')
+  assert.ok(wbSrc.includes("hasFlag('no-start')"), 'workbench check honors --no-start')
+  assert.ok(wbSrc.includes('st.lastLoad.husk') && wbSrc.includes("action: 'setHuskDisplay'"), 'workbench reload --restore restores HSK1 display')
+  assert.ok(shipSrc.includes("'engine/sf/build.mjs', ...huskDirs"), 'ship-cars forwards --husk-dir to sf/build.mjs')
+  assert.ok(fleetSrc.includes('existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`))'), 'valet-fleet requires <cars>/scooter.json before promoting fallback scooter to meshFleet')
+  assert.ok(portraitsCheckSrc.includes("indexOf('--ids')"), 'valet-portraits accepts --ids for standalone Factory vehicle verification')
 
   console.log('valet-pipeline: all systemic Valet portrait pipeline checks passed')
 } finally {

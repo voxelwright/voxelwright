@@ -688,23 +688,28 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return { job, args }
   }
 
-  async function portraits(id, opts = {}) {
-    const { job, args } = portraitsArgs(id, opts)
-    const runPortraits = opts.runProgram ?? ((cmd, cmdArgs) => new Promise((resolveRun, rejectRun) => {
-      const child = spawn(cmd, cmdArgs, { cwd: REPO, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
-      let out = '', err = ''
-      child.stdout.on('data', (d) => { out += d })
-      child.stderr.on('data', (d) => { err += d })
-      child.on('error', rejectRun)
-      child.on('close', (code) => code === 0 ? resolveRun(out) : rejectRun(new Error((err || out || `exit ${code}`).trim())))
-    }))
-    await runPortraits(process.execPath, args)
-    const outDir = resolve(opts.outDir ?? join(REPO, 'engine/page/valet'))
-    const rolesDir = resolve(opts.rolesDir ?? join(REPO, 'engine/test/fixtures/valet-roles'))
-    job.car.portraits = { outDir, rolesDir, updated: iso() }
-    log(job, `photographed Valet portraits for ${job.car.id} into ${outDir}`)
-    save(job)
-    return { id: job.car.id, outDir, rolesDir, portraits: job.car.portraits }
+  let portraitQueue = Promise.resolve()
+  function portraits(id, opts = {}) {
+    const run = portraitQueue.then(async () => {
+      const { job, args } = portraitsArgs(id, opts)
+      const runPortraits = opts.runProgram ?? ((cmd, cmdArgs) => new Promise((resolveRun, rejectRun) => {
+        const child = spawn(cmd, cmdArgs, { cwd: REPO, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = '', err = ''
+        child.stdout.on('data', (d) => { out += d })
+        child.stderr.on('data', (d) => { err += d })
+        child.on('error', rejectRun)
+        child.on('close', (code) => code === 0 ? resolveRun(out) : rejectRun(new Error((err || out || `exit ${code}`).trim())))
+      }))
+      await runPortraits(process.execPath, args)
+      const outDir = resolve(opts.outDir ?? join(REPO, 'engine/page/valet'))
+      const rolesDir = resolve(opts.rolesDir ?? join(REPO, 'engine/test/fixtures/valet-roles'))
+      job.car.portraits = { outDir, rolesDir, updated: iso() }
+      log(job, `photographed Valet portraits for ${job.car.id} into ${outDir}`)
+      save(job)
+      return { id: job.car.id, outDir, rolesDir, portraits: job.car.portraits }
+    })
+    portraitQueue = run.catch(() => {})
+    return run
   }
 
   /** Loads every job, puts interrupted steps right, and starts the queue. */
