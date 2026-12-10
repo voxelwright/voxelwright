@@ -443,20 +443,25 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         wisp = fbm3(advectedRelPos, gid.z < 28u);
       }
       // Wavy marine-layer ceiling modulated by Pacific-drifted FBM + orographic ridge contour.
-      let topMod = yTop + (wisp - 0.5) * noiseAmt * 260.0;
+      var topMod = yTop + (wisp - 0.5) * noiseAmt * 260.0;
       let span = max(1.0 / max(invFalloff, 1e-6), 1.0);
-      let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
-      let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
-      let wispMod = mix(1.0, 0.35 + 1.3 * wisp, noiseAmt);
-      // Broken banks (Style C dawn, #1160): a slow, nearly 2D world noise splits the low bank into irregular banks about
-      // 300 m across with open water between them. Zero (the default) leaves the bank whole.
+      // Broken billowing banks (Style C dawn, #1160): multi-scale world noise carves irregular openings with open water
+      // between them AND swells bank cores vertically into rounded billows instead of a flat-topped horizontal sheet.
+      // Zero (the default) leaves the bank whole.
       var bankMod = 1.0;
       let breakup = u.timing.y;
       if (breakup > 0.0) {
-        let qb = (u.counts.yzw + advectedRelPos * u.windScale.w) * vec3f(0.6, 0.12, 0.6);
-        let nb = valueNoise3(qb) * 0.65 + valueNoise3(qb * 2.3 + vec3f(7.1, 3.3, 1.9)) * 0.35;
-        bankMod = mix(1.0, smoothstep(0.47, 0.66, nb), breakup);
+        let qb = (u.counts.yzw + advectedRelPos * u.windScale.w) * vec3f(0.75, 0.14, 0.75);
+        let nb = valueNoise3(qb) * 0.52
+          + valueNoise3(qb * 2.15 + vec3f(7.1, 3.3, 1.9)) * 0.30
+          + valueNoise3(qb * 4.4 + vec3f(13.7, 5.1, 9.3)) * 0.18;
+        let ragged = nb + (wisp - 0.5) * 0.22;
+        bankMod = mix(1.0, smoothstep(0.45, 0.68, ragged), breakup);
+        topMod += (ragged - 0.45) * 780.0 * breakup;
       }
+      let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
+      let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
+      let wispMod = mix(1.0, 0.35 + 1.3 * wisp, noiseAmt);
       sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y * bankMod;
       crestFactor = smoothstep(topMod - span * 1.4, topMod, y);
     } else {

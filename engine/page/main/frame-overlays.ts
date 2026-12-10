@@ -1576,14 +1576,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         fAlbedoScratch[0] = 0.92 + 0.08 * clearGolden
         fAlbedoScratch[1] = 0.94 - 0.02 * clearGolden
         fAlbedoScratch[2] = 0.97 - 0.18 * clearGolden
-        // Style C dawn bank (C-03, #1160): a low sun lights the bank cream, not the cool grey of a midday fog. 0 with the switch off and at night.
+        // Style C dawn bank (C-03, #1160): a low sun lights the bank warm ivory-cream (R > G > B, not yellow or cool grey). 0 with the switch off and at night.
         const bankWarm = fogBankWarmAmount(skyC, march.sun.s[1], fogLvl, fogDayBlend)
         if (bankWarm > 0) {
-          fSunColScratch[0] *= 1 + 0.30 * bankWarm; fSunColScratch[1] *= 1 - 0.02 * bankWarm; fSunColScratch[2] *= 1 - 0.56 * bankWarm
-          fAmbSkyScratch[0] *= 1 + 0.24 * bankWarm; fAmbSkyScratch[1] *= 1 + 0.01 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.44 * bankWarm
-          fAmbGndScratch[0] *= 1 + 0.24 * bankWarm; fAmbGndScratch[1] *= 1 + 0.01 * bankWarm; fAmbGndScratch[2] *= 1 - 0.44 * bankWarm
-          fAlbedoScratch[0] = Math.min(1, fAlbedoScratch[0] + 0.06 * bankWarm)
-          fAlbedoScratch[2] = Math.max(0.5, fAlbedoScratch[2] - 0.08 * bankWarm)
+          fSunColScratch[0] *= 1 + 0.28 * bankWarm; fSunColScratch[1] *= 1 - 0.02 * bankWarm; fSunColScratch[2] *= 1 - 0.48 * bankWarm
+          fAmbSkyScratch[0] *= 1 + 0.15 * bankWarm; fAmbSkyScratch[1] *= 1 - 0.05 * bankWarm; fAmbSkyScratch[2] *= 1 - 0.28 * bankWarm
+          fAmbGndScratch[0] *= 1 + 0.15 * bankWarm; fAmbGndScratch[1] *= 1 - 0.05 * bankWarm; fAmbGndScratch[2] *= 1 - 0.28 * bankWarm
+          fAlbedoScratch[0] = Math.min(1, fAlbedoScratch[0] + 0.03 * bankWarm)
+          fAlbedoScratch[2] = Math.max(0.5, fAlbedoScratch[2] - 0.04 * bankWarm)
         }
         const fogSkyWeight = Math.min(1, Math.max(0, fogLvl * 1.15 + march.rain * 0.65 + cloudMist * 0.45))
         // Quality step `fogHalfRate` (res-governor.ts): the volume is refreshed every other frame and composited every
@@ -1602,8 +1602,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.baseDensity = baseDens
           froxelUpdateParamsScratch.heightDensity = heightDens
           froxelUpdateParamsScratch.heightBase = 0
-          froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + 450 * fogLow
-          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + 160 * fogLow
+          froxelUpdateParamsScratch.heightTop = (fogLvl < 0.05 && clearGolden > 0.04 ? 1050 : 1200) * (1 - fogLow) + (450 + 130 * fogLowDay) * fogLow
+          froxelUpdateParamsScratch.heightFalloff = (fogLvl < 0.05 && clearGolden > 0.04 ? 300 : 360) * (1 - fogLow) + (160 + 80 * fogLowDay) * fogLow
           froxelUpdateParamsScratch.noiseAmount = wNoise
           froxelUpdateParamsScratch.extinctionScale = 1.0
           froxelUpdateParamsScratch.sunDir = march.sun.s

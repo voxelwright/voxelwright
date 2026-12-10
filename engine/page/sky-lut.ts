@@ -544,27 +544,35 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
   // Art-directed horizon band (#1051, #1160): pull the low sky toward its channel mean so a deep zenith keeps a light,
   // off-white horizon instead of a saturated cyan one. When dawnHorizonWhiten pushes whiten above 0.5 (Style C dawn fog),
-  // widen the band and warm the target slightly so the blue-poor low-sun Rayleigh scattering leaves no mint fringe above the shore.
+  // soften the cobalt zenith to C-03's muted cyan-blue and grade into warm sunrise cream ABOVE the hills, strongest toward the sun.
   // Zero (the default) leaves the physical radiance untouched; clear day (whiten <= 0.5) is bit-identical to #1051.
   let whiten = u.sunIllum.w;
   if (whiten > 0.0) {
     let dawnExtra = clamp((whiten - 0.5) * 2.0, 0.0, 1.0);
-    let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), mix(6.0, 2.4, dawnExtra));
+    if (dawnExtra > 0.0) {
+      let y0 = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
+      let cyanSky = vec3f(y0) * vec3f(0.62, 0.98, 1.38);
+      lum = mix(lum, cyanSky, 0.48 * dawnExtra * smoothstep(0.05, 0.45, sinLat));
+    }
+    let toSunDawn = pow(0.5 + 0.5 * cos(az), 1.5);
+    let bandExp = mix(6.0, mix(2.2, 1.35, toSunDawn), dawnExtra);
+    let band = pow(1.0 - clamp(abs(sinLat), 0.0, 1.0), bandExp);
     let mean = (lum.r + lum.g + lum.b) * (1.0 / 3.0);
-    let target = vec3f(mean) * mix(vec3f(1.0), vec3f(1.05, 0.99, 0.93), dawnExtra);
-    lum = mix(lum, target, whiten * band);
+    let dawnCream = mix(vec3f(1.05, 0.99, 0.91), vec3f(1.16, 1.03, 0.80), toSunDawn);
+    let target = vec3f(mean) * mix(vec3f(1.0), dawnCream, dawnExtra);
+    lum = mix(lum, target, clamp(whiten * band, 0.0, 1.0));
   }
 
-  // Golden-hour warm (#1051, #1160): the clear sky up to about 50 degrees grades rose away from the sun and amber toward it,
-  // luminance kept; above that it keeps its blue, as C-04's does. Zero leaves the radiance untouched.
+  // Golden-hour warm (#1051, #1160): the low clear sky up to ~33 degrees grades luminous apricot-peach away from the sun
+  // and warm gold toward it, luminance kept; higher up it retains C-04's clearer sunset blue. Zero leaves the radiance untouched.
   let warm = u.camUp.w;
   if (warm > 0.0) {
     // Rows below horizontal (which at camera height still see sky past the dip) take the full low-sky weight, so the grade has no seam at the horizon.
-    let low = 1.0 - smoothstep(0.08, 0.8, sinLat);
+    let low = 1.0 - smoothstep(0.05, 0.55, sinLat);
     let toSun = pow(0.5 + 0.5 * cos(az), 2.0);
     let k = warm * low * (0.95 + 0.05 * toSun);
     let y = dot(lum, vec3f(0.2126, 0.7152, 0.0722));
-    let hue = mix(vec3f(1.0, 0.66, 0.52) * (1.0 / 0.722), vec3f(1.0, 0.62, 0.36) * (1.0 / 0.68), toSun);
+    let hue = mix(vec3f(1.0, 0.73, 0.46) * (1.0 / 0.768), vec3f(1.0, 0.68, 0.36) * (1.0 / 0.725), toSun);
     lum = mix(lum, vec3f(y) * hue, k);
   }
 
