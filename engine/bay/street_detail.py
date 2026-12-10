@@ -1616,8 +1616,9 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
                 for tx, tz in trunk_bins.get((bx + dx, bz + dz), ())
             ):
                 continue
-            pi0 = int(round((x - h[10]) / 5.0))
-            pj0 = int(round((z - h[11]) / 5.0))
+            # Use containing-pixel floor division to match Pack::cell in engine/core/src/bay.rs.
+            pi0 = int((x - h[10]) // 5)
+            pj0 = int((z - h[11]) // 5)
             if not (0 <= pi0 < tw and 0 <= pj0 < tw):
                 continue
             # Never plant inside a building, water, or steps; if the survey coordinate lands on ROAD at the kerb edge,

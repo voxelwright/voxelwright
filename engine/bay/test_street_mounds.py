@@ -194,14 +194,19 @@ class StreetMoundsRepairTests(unittest.TestCase):
         sq.ground[51:53, 76:82] = 212
         sq.sync_g2()
 
-        # DataSF broadleaf tree right at the flattened mound, plus a fan palm 15 m east with no lidar trunk.
+        # DataSF broadleaf tree right at the flattened mound, a fan palm 15 m east with no lidar trunk,
+        # and a kerb-edge tree at z0 + 498 (containing pixel 99 = ROAD, whereas round(498/5)=100 = PAVEMENT)
+        # that must be relocated onto PAVEMENT so bay.rs Pack::cell does not discard it as ROAD.
         tx_mound, tz_mound = x0 + 505, z0 + 515
         tx_palm, tz_palm = x0 + 655, z0 + 515
+        tx_edge, tz_edge = x0 + 305, z0 + 498
         lon_m, lat_m = lonlat(500000 + tx_mound / 10.0, 4250000 - tz_mound / 10.0)
         lon_p, lat_p = lonlat(500000 + tx_palm / 10.0, 4250000 - tz_palm / 10.0)
+        lon_e, lat_e = lonlat(500000 + tx_edge / 10.0, 4250000 - tz_edge / 10.0)
         tree_features = [
             {"type": "Feature", "properties": {"planttype": "Tree", "species": "Platanus x hispanica :: London Plane", "longitude": str(lon_m), "latitude": str(lat_m)}},
             {"type": "Feature", "properties": {"planttype": "Tree", "species": "Washingtonia robusta :: Mexican Fan Palm", "longitude": str(lon_p), "latitude": str(lat_p)}},
+            {"type": "Feature", "properties": {"planttype": "Tree", "species": "Platanus x hispanica :: London Plane", "longitude": str(lon_e), "latitude": str(lat_e)}},
         ]
 
         network = {
@@ -223,11 +228,14 @@ class StreetMoundsRepairTests(unittest.TestCase):
         self.assertGreater(int(sq.top[102, 100]), 230)
         # Surveyed STEPS were untouched.
         self.assertEqual(int(sq.ground[52, 78]), 212)
-        # Both DataSF trees were emitted into sq.trunks with proper species flags.
-        self.assertEqual(stats["replacedMoundTrees"], 2)
-        self.assertEqual(len(sq.trunks), 2)
-        self.assertEqual(stats["broadleafTrunks"], 1)
+        # All three DataSF trees were emitted into sq.trunks with proper species flags, and none sit on ROAD pixels.
+        self.assertEqual(stats["replacedMoundTrees"], 3)
+        self.assertEqual(len(sq.trunks), 3)
+        self.assertEqual(stats["broadleafTrunks"], 2)
         self.assertEqual(stats["palmTrunks"], 1)
+        for tr in sq.trunks:
+            tpi, tpj = (tr[0] - x0) // 5, (tr[1] - z0) // 5
+            self.assertNotEqual(int(sq.cls[tpj, tpi] & 7), 0, f"replacement trunk landed on ROAD pixel ({tpi},{tpj})")
         palm_tr = next(t for t in sq.trunks if t[3] & street_detail.TRUNK_PALM)
         self.assertNotEqual(palm_tr[3] & street_detail.TRUNK_PALM_FAN, 0)
         self.assertNotEqual(palm_tr[3] & street_detail.TRUNK_SPECIES_KNOWN, 0)

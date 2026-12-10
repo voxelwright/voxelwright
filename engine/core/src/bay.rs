@@ -31,6 +31,7 @@ thread_local! {
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
     static BRIDGES: RefCell<Bridges> = RefCell::new(Bridges::default());
+    static BRIDGES_LOADED: Cell<bool> = const { Cell::new(false) };
     static SECTOR_COLS: RefCell<SectorColCache> = RefCell::new(SectorColCache::default());
     static SOLID_CACHE: RefCell<Box<[SolidEntry; 2048]>> = RefCell::new(Box::new([SolidEntry::EMPTY; 2048]));
     static FOOTING_CACHE: RefCell<Box<[FootingEntry; 1024]>> = RefCell::new(Box::new([FootingEntry::EMPTY; 1024]));
@@ -629,6 +630,7 @@ pub fn bridges() -> i32 {
     };
     let n = parsed.span_count() as i32;
     BRIDGES.with_borrow_mut(|held| *held = parsed);
+    BRIDGES_LOADED.set(true);
     bump_gen();
     n
 }
@@ -1113,6 +1115,7 @@ pub fn clear() {
     PACKS.with_borrow_mut(|p| p.clear());
     KERBS.with_borrow_mut(|k| *k = Kerbs::default());
     BRIDGES.with_borrow_mut(|b| *b = Bridges::default());
+    BRIDGES_LOADED.set(false);
     ON.set(false);
     bump_gen();
 }
@@ -1750,7 +1753,12 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     }
     let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
     clean_ground(&mut p);
-    level_street_mounds(&mut p);
+    // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
+    // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
+    // fine tile loading or risking unguarded bridge abutments.
+    if BRIDGES_LOADED.get() {
+        level_street_mounds(&mut p);
+    }
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
     if p.tstep > 0 {
@@ -15170,6 +15178,25 @@ mod tests {
         br.extend_from_slice(&[40u8, 40, 0, 0]);
 
         clear();
+        // 0. Missing or invalid bridge survey must disable load-time repair cleanly (both cooked and raw paths)
+        // so fine tiles still load without risking unguarded bridge abutments (#1115).
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), room(raw.len()), raw.len()) };
+        let cooked_no_br_len = cook(false);
+        assert!(cooked_no_br_len > 0);
+        let cooked_no_br = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_no_br_len as usize).to_vec() };
+        let p_cooked_no_br = read(&cooked_no_br).expect("cooked BAYC read without bridges");
+        assert_eq!(p_cooked_no_br.ground[(20 * gw + 20) as usize], 214, "cooked path without bridges must skip repair");
+        assert_eq!(p_cooked_no_br.ground[(50 * gw + 50) as usize], 214, "cooked path without bridges must skip repair");
+        let p_raw_no_br = read_bay1(&raw, false).expect("raw BAY1 read without bridges");
+        assert_eq!(p_raw_no_br.ground[(20 * gw + 20) as usize], 214, "raw path without bridges must skip repair");
+        assert_eq!(p_raw_no_br.ground[(50 * gw + 50) as usize], 214, "raw path without bridges must skip repair");
+
+        let truncated = &br[..8];
+        unsafe { std::ptr::copy_nonoverlapping(truncated.as_ptr(), room(truncated.len()), truncated.len()) };
+        assert_eq!(bridges(), -1, "truncated bridge survey must fail cleanly");
+        let p_raw_bad_br = read_bay1(&raw, false).expect("raw BAY1 read after invalid bridges");
+        assert_eq!(p_raw_bad_br.ground[(50 * gw + 50) as usize], 214, "invalid bridges must leave repair disabled");
+
         unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
         assert_eq!(bridges(), 1);
 

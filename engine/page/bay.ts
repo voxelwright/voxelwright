@@ -1589,8 +1589,6 @@ async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuf
           const copy = new Uint8Array(bridges.byteLength)
           copy.set(new Uint8Array(bridges))
           w.postMessage({ bridges: copy.buffer }, [copy.buffer])
-        } else {
-          w.postMessage({ bridges: null })
         }
         cookBridgesSent = true
       }
@@ -2062,13 +2060,15 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   // themselves come later, for the march alone (`marks`).
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
   if (opts?.deferSurvey && owns) {
-    const bDone = bridgesP.then((bridges) => { applyBridges(core, bridges) })
+    const bDone = bridgesP
+      .then((bridges) => { applyBridges(core, bridges) })
+      .catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
     const kDone = kerbsP.then((kerbs) => { applyKerbs(core, kerbs) })
-    bDone.catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
     const pending = Promise.all([kDone, bDone]).then(() => {})
     pending.catch(() => {})
-    // Keep bridge-installation rejection in `bridgesWait` so fine raw fallback tiles never run `level_street_mounds`
-    // unguarded after a truncated `bridges.bin`, while remaining independent of `kerbs.bin` failures (#1115).
+    // Wait for the initial `bridges.bin` install attempt before ingesting raw fine `BAY1` fallback tiles;
+    // `bay.rs` skips `level_street_mounds` whenever `bridges.bin` was missing or invalid, so a missing or
+    // truncated survey safely disables repair without permanently blocking fine tile loads (#1115).
     bridgesWait.set(core, bDone)
     surveyWait.set(core, pending)
   } else {
