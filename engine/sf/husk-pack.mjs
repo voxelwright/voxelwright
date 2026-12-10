@@ -30,8 +30,14 @@
 // with their window zones and the body grid the panels were cut in (`body`: the record's, from the bake's own formula,
 // or `--body-size` when the record is at hand). A version 2 pack has none.
 //
+// Normal map (#976): the glTF `normalTexture` (an 8- or 16-bit RGB or RGBA PNG, tangent space `rgb * 2 - 1` in the
+// frame `vertexTangentFrames` computes) is kept as `<part>.normalOct`: octahedral, 12 bits a channel in u16, Up row
+// deltas in byte planes (page/normal-oct.ts owns the convention), with the part's meta `normalMap` = { encoding, bits,
+// width, height }. Every pack writes this one form; the page puts it on the GPU as `rg16float` with a full mip chain.
+// Packs written before #976 hold `<part>.normal` as an 8-bit RGB PNG and no `normalMap`; the page still reads them.
+//
 // Phone variant (`--phone` / `{ variant: 'phone' }`, #961): top level L1 (omits L0) and caps every texture at 1024 px
-// so each model's GPU allocation (geometry buffers + full RGBA8 mip chains) stays within `HUSK_PHONE_MAX_BYTES` (30 MB).
+// so each model's GPU allocation (geometry buffers + full 4-byte-a-texel mip chains) stays within `HUSK_PHONE_MAX_BYTES` (30 MB).
 //
 //   node sf/husk-pack.mjs <car.glb> <car.json> <out.bin> [--phone]
 
@@ -39,9 +45,10 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { MeshoptSimplifier as Simplifier } from 'meshoptimizer'
-import { readPng, writePng } from './detail.mjs'
+import { readPng, readPng16, writePng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS, readContainer, vertexTangentFrames, wheelArchFit, writeContainer } from './oracle-diff.mjs'
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
+import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
 import { decodeHuskPack, HUSK_MAGIC, huskFrame, huskWheels, MM_PER_FINE, PART_KINDS, partKind, readGlbParts } from './husk-read.mjs'
 
@@ -142,7 +149,7 @@ export function pngDimensions(bytes) {
 
 /**
  * Downsamples an RGBA pixel buffer so neither side exceeds `maxSize`, preserving aspect ratio.
- * `mode`: `'srgb'` (colour, box-averaged in linear space), `'normal'` (tangent-space normal, re-normalised), or `'linear'` (mask).
+ * `mode`: `'srgb'` (colour, box-averaged in linear space) or `'linear'` (mask). Normal maps go through `downsampleNormals`.
  */
 export function downsampleRgba({ width, height, data }, maxSize, mode = 'linear') {
   if (!(maxSize > 0) || (width <= maxSize && height <= maxSize)) return { width, height, data }
@@ -159,8 +166,6 @@ export function downsampleRgba({ width, height, data }, maxSize, mode = 'linear'
           const i = (sy * width + sx) * 4
           if (mode === 'srgb') {
             r += SRGB_TO_LIN[data[i]]; g += SRGB_TO_LIN[data[i + 1]]; b += SRGB_TO_LIN[data[i + 2]]; a += data[i + 3]
-          } else if (mode === 'normal') {
-            r += data[i] / 127.5 - 1; g += data[i + 1] / 127.5 - 1; b += data[i + 2] / 127.5 - 1; a += data[i + 3]
           } else {
             r += data[i]; g += data[i + 1]; b += data[i + 2]; a += data[i + 3]
           }
@@ -170,18 +175,59 @@ export function downsampleRgba({ width, height, data }, maxSize, mode = 'linear'
       const o = (y * tw + x) * 4
       if (mode === 'srgb') {
         out[o] = linToSrgbByte(r / n); out[o + 1] = linToSrgbByte(g / n); out[o + 2] = linToSrgbByte(b / n); out[o + 3] = Math.round(a / n)
-      } else if (mode === 'normal') {
-        const len = Math.hypot(r, g, b) || 1
-        out[o] = Math.round((r / len * 0.5 + 0.5) * 255)
-        out[o + 1] = Math.round((g / len * 0.5 + 0.5) * 255)
-        out[o + 2] = Math.round((b / len * 0.5 + 0.5) * 255)
-        out[o + 3] = 255
       } else {
         out[o] = Math.round(r / n); out[o + 1] = Math.round(g / n); out[o + 2] = Math.round(b / n); out[o + 3] = Math.round(a / n)
       }
     }
   }
   return { width: tw, height: th, data: out }
+}
+
+/** A tangent-space normal map PNG (8- or 16-bit) as unit normals, xyz a texel; a texel of length 0 reads as flat (0, 0, 1). */
+export function normalsFromPng(pngBytes) {
+  const { width, height, data } = readPng16(pngBytes)
+  const normals = new Float32Array(width * height * 3)
+  for (let t = 0; t < width * height; t++) {
+    const x = data[t * 4] / 32767.5 - 1, y = data[t * 4 + 1] / 32767.5 - 1, z = data[t * 4 + 2] / 32767.5 - 1
+    const l = Math.hypot(x, y, z)
+    if (l > 1e-6) { normals[t * 3] = x / l; normals[t * 3 + 1] = y / l; normals[t * 3 + 2] = z / l } else normals[t * 3 + 2] = 1
+  }
+  return { width, height, normals }
+}
+
+/** Unit normals cut so neither side exceeds `maxSize` (the same boxes as `downsampleRgba`): unit vectors averaged, renormalised. */
+export function downsampleNormals({ width, height, normals }, maxSize) {
+  if (!(maxSize > 0) || (width <= maxSize && height <= maxSize)) return { width, height, normals }
+  const scale = maxSize / Math.max(width, height)
+  const tw = Math.max(1, Math.round(width * scale)), th = Math.max(1, Math.round(height * scale))
+  const out = new Float32Array(tw * th * 3)
+  for (let y = 0; y < th; y++) {
+    const ay = y * height / th, by = (y + 1) * height / th
+    const sy0 = Math.floor(ay), sy1 = Math.max(sy0 + 1, Math.ceil(by))
+    for (let x = 0; x < tw; x++) {
+      const ax = x * width / tw, bx = (x + 1) * width / tw
+      const sx0 = Math.floor(ax), sx1 = Math.max(sx0 + 1, Math.ceil(bx))
+      let r = 0, g = 0, b = 0
+      for (let sy = sy0; sy < sy1 && sy < height; sy++) {
+        const wy = Math.max(0, Math.min(by, sy + 1) - Math.max(ay, sy))
+        for (let sx = sx0; sx < sx1 && sx < width; sx++) {
+          const w = wy * Math.max(0, Math.min(bx, sx + 1) - Math.max(ax, sx))
+          const i = (sy * width + sx) * 3
+          r += normals[i] * w; g += normals[i + 1] * w; b += normals[i + 2] * w
+        }
+      }
+      const l = Math.hypot(r, g, b), o = (y * tw + x) * 3
+      if (l > 1e-6) { out[o] = r / l; out[o + 1] = g / l; out[o + 2] = b / l } else out[o + 2] = 1
+    }
+  }
+  return { width: tw, height: th, normals: out }
+}
+
+/** A normal map PNG as the pack keeps it (#976): `{ bytes, meta }`, the `.normalOct` section and the part's `normalMap`. */
+export function packNormalMap(pngBytes, maxSize = 0) {
+  const { width, height, normals } = downsampleNormals(normalsFromPng(pngBytes), maxSize)
+  const bytes = encodeNormalOctSection(quantiseNormals(normals, width * height), width, height)
+  return { bytes, meta: { encoding: NORMAL_OCT_ENCODING, bits: NORMAL_OCT_BITS, width, height } }
 }
 
 /** Downsamples a PNG buffer if larger than `maxSize`; returns the input unchanged when already within bounds. */
@@ -195,8 +241,10 @@ function downsamplePng(pngBytes, maxSize, mode) {
 
 /**
  * Exact GPU memory allocated by `husk-view.ts` `loadSliced` for an `HSK1` pack (bytes):
- * vertex + tangent-frame + index buffers across every kept level, plus RGBA8 full mip chains (`w * h * 4 * 4/3`)
- * for each unique texture section referenced by the kept levels (normal maps are only bound below level 2).
+ * vertex + tangent-frame + index buffers across every kept level, plus full mip chains at 4 bytes a texel
+ * (`w * h * 4 * 4/3`: RGBA8 colour, mask and material, `rg16float` normal) for each unique texture section referenced
+ * by the kept levels (normal maps are only bound above level 2). The normal map's `rg16uint` or `rgba8unorm` staging
+ * texture (mip 0 only, freed once the chain is built) is transient and not counted.
  */
 export function huskGpuBytes(buf) {
   const { header, section } = readContainer(buf, HUSK_MAGIC)
@@ -205,11 +253,11 @@ export function huskGpuBytes(buf) {
   let totalVertices = 0, totalIndices = 0
   const texSeen = new Map()
   const tintSeen = new Set()
-  const addTex = (slot, name) => {
+  const addTex = (slot, name, dims = null) => {
     const key = `${slot}:${name}`
     if (!name || texSeen.has(key)) return
-    const { width, height } = pngDimensions(section(name))
-    texSeen.set(key, { name, slot, width, height, bytes: Math.round(width * height * 4 * 4 / 3) })
+    const { width, height } = dims ?? pngDimensions(section(name))
+    texSeen.set(key, { name, slot, width, height, bytes: mipChainBytes(width, height, 4) })
   }
   for (const L of levels) {
     const flat = L.level >= 2
@@ -221,9 +269,10 @@ export function huskGpuBytes(buf) {
         tintSeen.add(JSON.stringify(m.tint ?? null))
       } else {
         if (m.colour) addTex('colour', m.colour)
-        if (!flat && m.normal) addTex('normal', m.normal)
-        if (m.mask) addTex('mask', m.mask)
       }
+      if (!flat && m.normal) addTex('normal', m.normal, m.normalMap ?? null)
+      if (m.mask) addTex('mask', m.mask)
+      if (m.material) addTex('material', m.material)
     }
   }
   const vertexBytes = Math.max(16, totalVertices * PACK_VERTEX_FLOATS * 4)
@@ -259,7 +308,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
     }
     base.push({ name: p.name, kind, vertex, index: p.indices, frame: null })
-    const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, mask: null, frame: false, roughness: p.roughness, tint: null }
+    const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
     if (p.maskPng && p.uvs && kind !== 'glass') {
@@ -273,8 +322,10 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       const f = vertexTangentFrames(p.positions, p.normals, p.uvs, p.indices)
       if (frame.sx < 0) for (let i = 0; i < f.length; i += 3) { f[i] = -f[i]; f[i + 2] = -f[i + 2] }
       base[base.length - 1].frame = f
-      sections[`${p.name}.normal`] = downsamplePng(p.normalPng, capTex, 'normal')
-      meta.normal = `${p.name}.normal`
+      const nm = packNormalMap(p.normalPng, capTex)
+      sections[`${p.name}.normalOct`] = nm.bytes
+      meta.normal = `${p.name}.normalOct`
+      meta.normalMap = nm.meta
       meta.frame = true
     }
     metas.push(meta)

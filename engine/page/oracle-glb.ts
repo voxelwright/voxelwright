@@ -15,6 +15,7 @@ import { DEFORM_SMOOTH_WGSL, DEFORM_STRUCT, DEFORM_WGSL } from './deform.ts'
 import { HUSK_MIN_ROUGHNESS, HUSK_PBR_WGSL } from './husk-materials.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
+import { createNormalOctGpu, NORMAL_OCT_WGSL, normalSourceSize } from './normal-oct.ts'
 import { DEPTH, FAR, NEAR, viewProjection, type Offscreen } from '../probe/gpu.ts'
 
 export interface OracleHost {
@@ -236,6 +237,7 @@ ${HUSK_PBR_WGSL}
 ${DEFORM_STRUCT}
 ${DEFORM_WGSL}
 ${DEFORM_SMOOTH_WGSL}
+${NORMAL_OCT_WGSL}
 
 struct LitU {
   vp: mat4x4f,
@@ -258,7 +260,8 @@ struct LitU {
 @group(0) @binding(2) var albedoSampler: sampler;
 @group(0) @binding(3) var<uniform> tubeLights: TubeLights;
 @group(0) @binding(4) var<uniform> knobs: WorkbenchKnobs;
-// Linear rgba8unorm, glTF convention (+Y image-up); a 1x1 flat texel when the pack has none.
+// Tangent-space normal as octahedral (u, v) in rg16float (#976, page/normal-oct.ts), glTF convention (+Y image-up);
+// a 1x1 (0, 0) texel, the flat normal, when the pack has none.
 @group(0) @binding(5) var normalTex: texture_2d<f32>;
 ${instanced ? LIT_INSTANCED_WGSL : LIT_ONE_CAR_WGSL}
 
@@ -417,7 +420,7 @@ fn litShade(in: LitV, front: bool, rimCarved: bool) -> vec3f {
   var baseCol0 = litBaseAlbedo(in, mask, mat);
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
   // coat follows the baked surface rather than the low mesh's triangle-sized kinks.
-  let tn = (textureSample(normalTex, albedoSampler, in.uv).xyz * 2.0 - 1.0) * vec3f(1.0, u.material.y, 1.0);
+  let tn = nrmOctSample(normalTex, in.uv) * vec3f(1.0, u.material.y, 1.0);
   let mapped = tn.x * in.worldT + tn.y * in.worldB + tn.z * in.worldN;
   let useMap = u.material.x > 0.5 && dot(mapped, mapped) > 1e-12;
   let nSrc = select(in.worldNormal, mapped, useMap);
@@ -800,9 +803,8 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
   let hasPrevPose = false
   const litWords = new Float32Array(LIT_WORDS)
   // The source carries no normal map: one flat texel stands in, so the shader samples unconditionally.
-  const flatNormal = device.createTexture({ label: 'oracle-flat-normal', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-  device.queue.writeTexture({ texture: flatNormal }, new Uint8Array([128, 128, 255, 255]), { bytesPerRow: 4 }, [1, 1])
-  const flatNormalView = flatNormal.createView()
+  const normalGpu = createNormalOctGpu(device)
+  const flatNormalView = normalGpu.flat('oracle-flat-normal').createView()
   const vpScratch = new Float32Array(16)
   const prevVpScratch = new Float32Array(16)
   const worldScratch = new Float32Array(16)
@@ -920,7 +922,8 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
     const index = device.createBuffer({ label: 'oracle-index', size: indexBytes.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(index, 0, indexBytes)
     // Mips by the browser's own high-quality resize: no shader of ours, and minified albedo never aliases. Base colour
-    // is sRGB (decoded by the texture format); the normal map is linear data, so it goes into a plain unorm texture.
+    // is sRGB (decoded by the texture format). The normal map (8-bit RGB PNG) goes the street's way (page/normal-oct.ts):
+    // octahedral rg16float, its mips built on the GPU, so the lit shader has one decode.
     const mippedTexture = async (bytes: Uint8Array, label: string, format: GPUTextureFormat) => {
       const full = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
       const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
@@ -936,24 +939,38 @@ export function createDiffOracle(host: OracleHost): DiffOracle {
       full.close()
       return { tex, mips, dims }
     }
-    const albedo = await mippedTexture(png, 'oracle-albedo', 'rgba8unorm-srgb')
-    const texture = albedo.tex, mips = albedo.mips, size = albedo.dims
-    let frame: GPUBuffer | null = null, normalTexture: GPUTexture | null = null
-    if (frameBytes) {
-      frame = device.createBuffer({ label: 'oracle-frame', size: frameBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(frame, 0, frameBytes)
-      normalTexture = (await mippedTexture(section('normalPng'), 'oracle-normal', 'rgba8unorm')).tex
+    let texture: GPUTexture | null = null, frame: GPUBuffer | null = null, normalTexture: GPUTexture | null = null, uniform: GPUBuffer | null = null
+    let up: { step(n: number): boolean; cancel(): void } | null = null
+    let size: readonly [number, number] = [0, 0], mips = 0
+    try {
+      const albedo = await mippedTexture(png, 'oracle-albedo', 'rgba8unorm-srgb')
+      texture = albedo.tex; mips = albedo.mips; size = albedo.dims
+      if (frameBytes) {
+        frame = device.createBuffer({ label: 'oracle-frame', size: frameBytes.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        device.queue.writeBuffer(frame, 0, frameBytes)
+        const source = { kind: 'png', bytes: section('normalPng') } as const, { width, height } = normalSourceSize(source)
+        normalTexture = normalGpu.texture('oracle-normal', width, height)
+        up = await normalGpu.begin(normalTexture, source)
+        while (up.step(Infinity));
+        up = null
+      }
+      uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const textureView = texture.createView()
+      const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
+        { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: textureView }, { binding: 2, resource: sampler },
+      ] })
+      const error = await device.popErrorScope()
+      if (error) throw new Error(`oracle load: ${error.message}`)
+      loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView, bodyOnly: packIsBodyOnly(header) }
+      hasPrevPose = false
+      return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
+    } catch (e) {
+      up?.cancel()
+      vertex.destroy(); index.destroy(); texture?.destroy(); frame?.destroy(); normalTexture?.destroy(); uniform?.destroy()
+      // Balance the validation scope if we failed before popErrorScope() ran above.
+      if (!(e instanceof Error && e.message.startsWith('oracle load:'))) await device.popErrorScope().catch(() => {})
+      throw e
     }
-    const uniform = device.createBuffer({ label: 'oracle-uniform', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    const textureView = texture.createView()
-    const bind = device.createBindGroup({ layout: rawPipeline.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: textureView }, { binding: 2, resource: sampler },
-    ] })
-    const error = await device.popErrorScope()
-    if (error) throw new Error(`oracle load: ${error.message}`)
-    loaded = { vertex, index, indexCount, texture, textureView, bind, uniform, frame, normalTexture, normalView: normalTexture?.createView() ?? flatNormalView, bodyOnly: packIsBodyOnly(header) }
-    hasPrevPose = false
-    return { vertexCount, indexCount, texture: size, mips, normalMapped: frame !== null }
   }
 
   async function capture(opts: OracleCaptureOptions): Promise<OracleCaptureResult> {

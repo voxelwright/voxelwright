@@ -156,8 +156,10 @@ The default route when `--glass` is not given: one sealed mesh with glass and no
   (Rove 6.2 / 14.5 mm and 0.84, Furia 3.8 / 8.9 mm and 0.93). Rounded to 8 bits, the Rove's flat doors step (27.8 / 19.9 mm), while the Furia
   (11.2 / 10.9, 0.93) and the faired patrol (13.0 / 9.9, 0.87) still pass. The uncut `paint` node therefore builds flat paint and the bake, gates
   both, and keeps the bake only when it passes both rows (`smoothshade.py --or-bake`; `<out>/work/car-smooth.json` `pick`). A tilt dead zone, dither, hard
-  low-mesh edges and longer smoothing all did worse than one of the two. The Rove's crease row waits on a finer normal encoding in the pack and the
-  page's decoder (`engine/sf/husk-pack.mjs`, `engine/page`).
+  low-mesh edges and longer smoothing all did worse than one of the two. The pack and the page now carry the map finely enough (#976):
+  `engine/sf/husk-pack.mjs` reads an 8- or 16-bit PNG and keeps it as octahedral 12-bit (as clean as float: 5.9 / 14.1 mm on the Rove,
+  where 10 bits gave 10.7), and the page draws it as `rg16float` (`engine/page/normal-oct.ts`). The 8-bit PNG in `car.glb` is now the
+  coarse step; a 16-bit one passes through unchanged.
 - `zebra.py` skips pixels within 10 mm of a crease, so a jagged highlight running along a character line passes its gate. Look at the renders.
 
 ## Refresh when
