@@ -141,7 +141,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     volumetrics: false,
     gi: false,
     fastShade: true,
-    maxCanvasPixels: 614_400,
+    maxCanvasPixels: 480_000,
     marchDetail: 2.25,
     farDetail: 2.0,
     autotile: false,

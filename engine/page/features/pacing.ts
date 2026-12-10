@@ -200,7 +200,7 @@ const apply = () => {
   profile = perfProfile(tier, mode)
   pacer = limited ? createFramePacer(rate, LIMIT_ROUNDING, meter) : createFramePacer(rate, LOCK_ROUNDING[mode], meter, mode === 'performance' ? perfProfile(tier, 'quality').targetFps : 0)
   if (profile.simHz !== simHz) fixed = createFixedStep(profile.simHz)
-  governor.setRole(mode === 'quality' && !keepDrivingRole ? 'guard' : 'drive')
+  governor.setRole(mode === 'quality' && !keepDrivingRole ? 'guard' : 'drive', keepDrivingRole)
   heldAtQuality = false
   applyBlur()
 }

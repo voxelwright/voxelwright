@@ -25,8 +25,8 @@ export const AUTODETECT_TTL_MS = 30 * 24 * 60 * 60 * 1000
 export const RESIZE_REEVAL_RATIO = 1.25
 /** Cap backing canvas pixels on `'constrained'` memory so 13" iPad Pro G-buffers stay inside WebKit's 2 GB jetsam ceiling. */
 export const CONSTRAINED_MAX_CANVAS_PIXELS = 2_073_600
-/** Cap backing canvas pixels on `'min'` (`fastShade`) quality tier (~576p / 1024x600 pixel count, #941). */
-export const MIN_QUALITY_MAX_CANVAS_PIXELS = 614_400
+/** Cap backing canvas pixels on `'min'` (`fastShade`) quality tier (480k px / 800x600 pixel count, #941). */
+export const MIN_QUALITY_MAX_CANVAS_PIXELS = 480_000
 
 export interface AdapterHints {
   readonly vendor?: string
@@ -336,9 +336,9 @@ interface TierCostModel {
 
 export const TIER_COST_MODELS: Readonly<Record<AutoQualityTier, TierCostModel>> = {
   min: {
-    kMarch: 5.2,
-    fixedMarchMP: 1.0,
-    kBw: 1.5,
+    kMarch: 5.8,
+    fixedMarchMP: 1.2,
+    kBw: 1.6,
     fixedBwMP: 0.4,
     minNominalScale: 0.75,
     maxNominalScale: 0.80,

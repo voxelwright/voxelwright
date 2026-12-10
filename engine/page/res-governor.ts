@@ -344,8 +344,8 @@ export interface Governor {
    * and Min share one range, and a lock kept from Ultra would lower them too, one after another).
    */
   setRange(range: GovernorRange, fresh?: boolean): void
-  /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Ignored while pinned. */
-  setRole(role: 'drive' | 'guard'): void
+  /** `drive` or `guard` (from the mode); `guard` lowers its resting scale to the mode's ceiling. Pass `startAtFloor = true` on an exhausted fallback lock so `drive` starts cleanly at its floor (#941). Ignored while pinned. */
+  setRole(role: 'drive' | 'guard', startAtFloor?: boolean): void
   /** Pins the scale (manual resolution, `?scale=`): the role is `off` until `unpin`. */
   pin(scale: number): void
   unpin(): void
@@ -1078,15 +1078,15 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       if (fresh) { pending = false; late = 0; miss = 0 }
       if (!pinned) scale = clamp(scale, floor(), ceiling())
     },
-    setRole(next: 'drive' | 'guard') {
-      if (next === wantRole && role !== 'off') return
+    setRole(next: 'drive' | 'guard', startAtFloor = false) {
+      if (next === wantRole && role !== 'off' && !startAtFloor) return
       wantRole = next
       if (pinned) return
       role = next
-      shed = 0; late = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; restoreRun = 0; measureIn = 0
+      shed = 0; late = 0; miss = 0; calmRun = 0; raiseRun = 0; overMinRun = 0; restoreRun = 0; measureIn = 0
       settle()
-      // Quality rests at its ceiling; Performance starts from where it was (or the ceiling) and finds its level.
-      scale = next === 'guard' ? ceiling() : clamp(scale, floor(), ceiling())
+      // Quality rests at its ceiling; Performance starts from where it was (or its floor on an exhausted fallback lock) and finds its level.
+      scale = next === 'guard' ? ceiling() : startAtFloor ? floor() : clamp(scale, floor(), ceiling())
       sinceChange = 1e6
     },
     pin(at: number) {

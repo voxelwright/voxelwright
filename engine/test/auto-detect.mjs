@@ -135,9 +135,9 @@ check('effectiveDisplayPixels clamps dpr to 2 and caps constrained iPad Pro G-bu
   // 13" iPad Pro 1376x1032 at dpr=2 (5.68 MP) capped to 2,073,600 px on constrained memory
   const ipadPx = effectiveDisplayPixels({ cssWidth: 1376, cssHeight: 1032, dpr: 2 }, 'med', 'constrained')
   assert.equal(ipadPx, CONSTRAINED_MAX_CANVAS_PIXELS)
-  // Min quality caps desktop 4K to MIN_QUALITY_MAX_CANVAS_PIXELS (614,400 px / ~576p, #941)
+  // Min quality caps desktop 4K to MIN_QUALITY_MAX_CANVAS_PIXELS (480,000 px / 800x600, #941)
   const min4k = effectiveDisplayPixels({ cssWidth: 3840, cssHeight: 2160, dpr: 1 }, 'min', 'standard')
-  assert.equal(min4k, 614_400)
+  assert.equal(min4k, 480_000)
 })
 
 check('targetFrameMs matches refreshesPerFrame on 60/120/144/165/75 Hz and XR', () => {
