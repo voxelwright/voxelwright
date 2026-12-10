@@ -898,4 +898,10 @@ test('context_json keeps critical/high anomalies and previousCrash ahead of medi
     scale: 0.5,
     recentEvents: ['boot', 'memory_pressure'],
   })
+  // String anomalies (priority 0) are also retained up to the cap instead of being dropped.
+  const stringOnly = Array.from({ length: 15 }, (_, i) => `legacy-note-${i}`)
+  const parsedStrings = JSON.parse(buildBoundedContextJson({ version: 1, sessionId: 's-str' }, spatial, stringOnly))
+  assert.equal(parsedStrings.anomalies.length, 12)
+  assert.equal(parsedStrings.anomalies[0], 'legacy-note-3')
+  assert.equal(parsedStrings.anomalies[11], 'legacy-note-14')
 })

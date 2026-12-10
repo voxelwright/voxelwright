@@ -170,7 +170,7 @@ export function selectPriorityAnomalies<T>(anomalies: readonly T[], limit: numbe
   if (!Array.isArray(anomalies) || limit <= 0) return []
   if (anomalies.length <= limit) return anomalies.slice()
   const chosen: number[] = []
-  for (const tier of [3, 2, 1]) {
+  for (const tier of [3, 2, 1, 0]) {
     for (let i = anomalies.length - 1; i >= 0 && chosen.length < limit; i--) {
       if (anomalyPriority(anomalies[i]) === tier) chosen.push(i)
     }
