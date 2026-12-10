@@ -51,6 +51,9 @@ const EVICT_RADIUS_M = 46
 const MAX_HYDRATED = DEVICE === 'phone' ? 1 : 2
 // Cells of an angled shell walked a frame (#958): about 0.8 ms on an M1 Pro, inside the 1.5 ms a frame a room may take.
 export const SHELL_CELLS_PER_FRAME = 120_000
+// Each stock module is at most 80 KB of packed faces. Count shared modules too so a cold shop fits the same budget.
+const FURNITURE_BYTES_PER_FRAME = 96 * 1024
+const FURNITURE_MODULES_PER_FRAME = 8
 // Built shells kept to lay again without building (an angled shell is about 0.6 MB of runs).
 const SHELL_CACHE_BYTES = (DEVICE === 'phone' ? 8 : 24) * 1024 * 1024
 
@@ -991,8 +994,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
     return fit
   }
-  // A room is made in three turns, each on its own frame: its shell built a slice a frame (`startWalkInShell`),
-  // the shell laid in the world, then its furniture and signs. One room is made at a time, nearest first (#958).
+  // One room at a time: build the shell and stage hidden furniture in separate slices, then open the room (#958).
   // A built shell is kept (`shells`, bounded), so a room whose cells the world let go is laid again, not rebuilt.
   interface ShopJob {
     place: StorePlaceMeta
@@ -1001,8 +1003,17 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     bp: InteriorBlueprint
     build: WalkInShellBuild | null
     edit: Edit | null
+    moduleAt: number
+    furnitureReady: boolean
+    furniture: { piece: Piece; cell: number }[]
+    colliders: HydratedShop['colliders']
   }
   let job: ShopJob | null = null
+  const cancelJob = () => {
+    if (!job) return
+    for (const { piece } of job.furniture) piece.destroy()
+    job = null
+  }
   const lastWork = { cells: 0, laid: 0, furnished: 0 }
   const shells = new Map<string, Edit>()
   let shellBytes = 0
@@ -1052,7 +1063,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const bp = fitBlueprintToWalkIn(opts.blueprintFor(place, driverQueueCount), fit)
     const kept = needsShell(place.id) ? shells.get(place.id) ?? null : null
     const build = needsShell(place.id) && !kept ? startWalkInShell(bp, fit) : null
-    return { place, driverQueueCount, fit, bp, build, edit: kept }
+    return { place, driverQueueCount, fit, bp, build, edit: kept, moduleAt: 0, furnitureReady: false, furniture: [], colliders: [] }
   }
   const layShell = (j: ShopJob) => {
     if (!j.edit || !needsShell(j.place.id)) return
@@ -1062,7 +1073,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     carvedMeta.set(j.place.id, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount, editIndex })
     if (!cached) carvedFits.push(j.fit)
   }
-  /** Moves the room being made on by one turn: a slice of its shell, the laying of it, or its furniture. */
+  /** One shell or furniture slice, or publication of the complete room. */
   const pump = (cellBudget: number, keep?: ReadonlySet<string>): HydratedShop | null => {
     const j = job
     if (!j) return null
@@ -1076,40 +1087,44 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       keepShell(j.place.id, edit)
       if (Number.isFinite(cellBudget)) return null
     }
-    if (j.edit) {
-      layShell(j)
-      j.edit = null
+    if (!j.furnitureReady) {
+      j.furnitureReady = stageFurniture(j, Number.isFinite(cellBudget))
       if (Number.isFinite(cellBudget)) return null
     }
+    if (!evictFor(keep, false)) {
+      cancelJob()
+      return null
+    }
+    layShell(j)
     job = null
     lastWork.furnished++
-    return furnish(j, keep)
+    return furnish(j)
   }
-  const hydrateShop = (place: StorePlaceMeta, driverQueueCount = 2, keep?: ReadonlySet<string>): HydratedShop | null => {
+  const hydrateShop = (place: StorePlaceMeta, driverQueueCount = 2): HydratedShop | null => {
     const existing = hydrated.get(place.id)
     if (existing) return existing
-    if (job && job.place.id !== place.id) job = null
-    job ??= startJob(place, driverQueueCount, keep)
-    return pump(Infinity, keep)
+    if (job && job.place.id !== place.id) cancelJob()
+    job ??= startJob(place, driverQueueCount)
+    return pump(Infinity)
   }
-  const furnish = (j: ShopJob, keep?: ReadonlySet<string>): HydratedShop | null => {
-    const { place, fit, bp } = j
-    if (!evictFor(keep, false)) return null
-
-    const outYaw = Math.atan2(fit.nx, -fit.nz)
-    const roomQuatYaw = -outYaw
-    const pieces: Piece[] = []
-    const colliders: { x0: number; x1: number; z0: number; z1: number }[] = []
-
-    for (const m of bp.modules) {
+  const stageFurniture = (j: ShopJob, paced: boolean): boolean => {
+    const { fit, bp, furniture, colliders } = j
+    const roomQuatYaw = -Math.atan2(fit.nx, -fit.nz)
+    const end = paced ? Math.min(bp.modules.length, j.moduleAt + FURNITURE_MODULES_PER_FRAME) : bp.modules.length
+    let bytes = 0
+    for (; j.moduleAt < end; j.moduleAt++) {
+      const m = bp.modules[j.moduleAt]
       const asset = moduleKit[m.kind]
       if (!asset) continue
+      const size = asset.born.faces.length * 12
+      if (paced && bytes > 0 && bytes + size > FURNITURE_BYTES_PER_FRAME) break
+      bytes += size
       const pc = opts.pieces.add(asset.born, true)
       const localYaw = m.yaw ?? 0
       pc.pos = walkInLocalToWorld(fit, m.x, m.y ?? 0.1, m.z)
       pc.rot = yawQuat(roomQuatYaw + localYaw)
-      pc.cell = asset.cell
-      pieces.push(pc)
+      pc.cell = 0
+      furniture.push({ piece: pc, cell: asset.cell })
       if (asset.solid) {
         const rotated = Math.abs(Math.sin(localYaw)) > 0.5
         const hx = m.collider ? m.collider[0] : (rotated ? asset.halfZ : asset.halfX)
@@ -1117,6 +1132,16 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         colliders.push({ x0: m.x - hx - 0.10, x1: m.x + hx + 0.10, z0: m.z - hz - 0.10, z1: m.z + hz + 0.10 })
       }
     }
+    return j.moduleAt === bp.modules.length
+  }
+  const furnish = (j: ShopJob): HydratedShop => {
+    const { place, fit, bp, colliders } = j
+    const outYaw = Math.atan2(fit.nx, -fit.nz)
+    const roomQuatYaw = -outYaw
+    const pieces = j.furniture.map(({ piece, cell }) => {
+      piece.cell = cell
+      return piece
+    })
 
     if ((place.lot || fit.compact) && bp.signs[0]) {
       bp.signs.push({ ...bp.signs[0], id: 'front-name', title: place.name.toUpperCase(), subtitle: undefined,
@@ -1180,6 +1205,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
     }
 
+    // Stop a passerby's pending work immediately when they get into a car, even between scans.
+    if (job && !player.onFoot && job.place.id !== priorityStore?.id) cancelJob()
+
     // 2. Throttled proximity streaming: choose the nearest street-level storefronts, evict distant ones.
     scanAcc += dt
     if (scanAcc >= 0.35) {
@@ -1239,7 +1267,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         scanKeep = selected
       }
       // A room no longer wanted (walked away, or got in a car) is not finished.
-      if (job && !picks.has(job.place.id)) job = null
+      if (job && !picks.has(job.place.id)) cancelJob()
     }
     // One turn of the room being made, on every frame.
     if (job) pump(SHELL_CELLS_PER_FRAME, scanKeep)
@@ -1674,7 +1702,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       nearbyPlaces = []
       taskBinding = null
       scanAcc = 0
-      job = null
+      cancelJob()
       shells.clear()
       shellBytes = 0
       currentInside = null

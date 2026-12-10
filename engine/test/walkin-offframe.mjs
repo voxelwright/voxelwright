@@ -62,11 +62,18 @@ const inBuilding = (cx, cy, cz) => cy >= 400 && cy <= 500 && shops.some((s) => {
 const land = { ground_at: () => 400, top_at: () => 7, world_kind: (cx, cy, cz) => (inBuilding(cx, cy, cz) ? 8 : 0) }
 
 // One frame's work, counted from the outside: shells laid, furniture pieces added, signs painted, cells walked.
-let laid = [], retained = true, piecesAdded = 0
-const frame = { lays: 0, pieces: 0, paints: 0 }
+let laid = [], retained = true, piecesAdded = 0, packedBytes = 0
+const livePieces = new Set()
+const frame = { lays: 0, pieces: 0, paints: 0, bytes: 0 }
 const walkin = createWalkInManager({
   device, format: 'rgba16float',
-  pieces: { add: () => { piecesAdded++; return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+  pieces: { add(born) {
+    piecesAdded++
+    packedBytes += (born.faces.length / 2) * 24
+    const piece = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() { livePieces.delete(this) } }
+    livePieces.add(piece)
+    return piece
+  } },
   hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
   input: { push: () => () => {} },
   land,
@@ -74,13 +81,14 @@ const walkin = createWalkInManager({
   shellRetained: () => retained,
   blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
 })
-const tick = async (player) => {
-  const lays = laid.length, pieces = piecesAdded, painted = paints
-  walkin.frame(1 / 60, player, shops, null)
+const tick = async (player, priority = null) => {
+  const lays = laid.length, pieces = piecesAdded, painted = paints, bytes = packedBytes
+  walkin.frame(1 / 60, player, shops, priority)
   walkin.prepareSigns({ size: [1280, 720] }, { eye: [0, 0, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }, [0, 1, 0], 1, 0)
   await new Promise((r) => setImmediate(r))
   frame.lays = laid.length - lays; frame.pieces = piecesAdded - pieces; frame.paints = paints - painted
   frame.cells = walkin.work?.().cells
+  frame.bytes = packedBytes - bytes
 }
 const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
 
@@ -97,6 +105,7 @@ const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
 // 2. On foot at the first shop's door: the room is made over frames, no frame walking more than its budget of cells,
 // laying a shell and furnishing on the same frame, or painting more than one sign.
 let worstCells = 0, worstPaints = 0, layAndFurnish = 0, framesToReady = -1, cellsSeen = 0
+let worstFurnitureBytes = 0, worstFurniturePieces = 0
 const paintsBefore2 = paints
 {
   const at = out(shops[0], 3)
@@ -104,6 +113,8 @@ const paintsBefore2 = paints
     await tick({ x: at.x, y: 40.2, z: at.z, yaw: 0, onFoot: true, driving: false })
     if (typeof frame.cells === 'number') { worstCells = Math.max(worstCells, frame.cells); cellsSeen += frame.cells }
     worstPaints = Math.max(worstPaints, frame.paints)
+    worstFurnitureBytes = Math.max(worstFurnitureBytes, frame.bytes)
+    worstFurniturePieces = Math.max(worstFurniturePieces, frame.pieces)
     if (frame.lays && frame.pieces) layAndFurnish++
     if (framesToReady < 0 && walkin.isWalkInReady(shops[0].id)) framesToReady = f
   }
@@ -118,6 +129,8 @@ const whole = fit ? buildWalkInShellEdit(fitBlueprintToWalkIn(synthesizeInterior
 check(laid.length >= 1 && !!whole && laid[0].words.length === whole.words.length && laid[0].words.every((w, i) => w === whole.words[i]),
   `the shell laid is the shell built whole, word for word (${whole?.words.length ?? 0} words)`)
 check(typeof budget === 'number' && cellsSeen > 0 && worstCells <= Math.max(budget, layer), `no frame walks more than ${budget} cells of a shell (worst ${worstCells}, ${cellsSeen} in all)`)
+check(worstFurnitureBytes > 0 && worstFurnitureBytes <= 96 * 1024, `a cold room packs at most 96 KiB of furniture faces per frame (worst ${worstFurnitureBytes} B)`)
+check(worstFurniturePieces <= 8, `a frame stages at most eight furniture modules (worst ${worstFurniturePieces})`)
 check(layAndFurnish === 0, `no frame both lays a shell and furnishes the room (${layAndFurnish})`)
 check(worstPaints <= 1, `no frame paints more than one sign (worst ${worstPaints})`)
 const signsOf = (s) => { const f = fitWalkInFootprint(s, land, shops); return f ? fitBlueprintToWalkIn(synthesizeInteriorBlueprint(s, 2), f).signs.length : 0 }
@@ -142,6 +155,18 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   }
   check(ready >= 0 && ready <= 25, `back at its door, the first room is ready within 25 frames, the next scan (${ready})`)
   check(walked === 0 && laid.length > lays, `and its shell is laid again from the one kept, walking no cells (${walked})`)
+}
+
+// 4. Leave partway through the furniture stage. No partial room becomes visible or survives cancellation.
+{
+  walkin.reset()
+  const at = { ...out(shops[1], 3), y: 40.2, yaw: 0 }
+  for (let f = 0; f < 45 && livePieces.size === 0; f++) await tick({ ...at, onFoot: true, driving: false })
+  check(livePieces.size > 0 && [...livePieces].every(p => p.cell === 0) && !walkin.isWalkInReady(shops[1].id), 'staged furniture stays hidden until its shell and colliders can publish with it')
+  await tick({ ...at, onFoot: false, driving: true })
+  check(livePieces.size === 0 && !walkin.isWalkInReady(shops[1].id), 'entering the car drops hidden furniture on the very next frame')
+  for (let f = 0; f < 60 && !walkin.isWalkInReady(shops[1].id); f++) await tick({ ...at, onFoot: false, driving: true }, shops[1])
+  check(walkin.isWalkInReady(shops[1].id) && livePieces.size > 0 && [...livePieces].every(p => p.cell > 0), 'the active pickup still opens its complete room for a driver')
 }
 
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
