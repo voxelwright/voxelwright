@@ -552,7 +552,8 @@ test('skin_backing fails skin the runtime finds no core behind, where mesh_agree
   assert.equal(hollow.rows.skin_backing.pass, false, hollow.rows.skin_backing.why)
   assert.ok(hollow.rows.skin_backing.worstPatchCm2 >= 1000, hollow.rows.skin_backing.why)
   assert.equal(hollow.rows.skin_backing.blocking, SKIN_BACKING_BLOCKING)
-  assert.equal(hollow.why.includes('skin_backing'), SKIN_BACKING_BLOCKING, 'a report-only row never fails the car')
+  assert.equal(hollow.why.includes('skin_backing:'), SKIN_BACKING_BLOCKING, 'a report-only row never fails the car')
+  assert.match(hollow.why, SKIN_BACKING_BLOCKING ? /skin_backing:/ : /skin_backing \(report-only\):/, 'a report-only failure still shows in why')
 
   // 3. Offset drift: the same skin over a core registered one cell off.
   const drift = gateHeroCar({ record: recordOf(solid, [1, 0, 0]), hmsBytes: boxBytes })

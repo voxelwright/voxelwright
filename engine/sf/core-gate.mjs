@@ -628,11 +628,13 @@ export function evaluateCoarseCoreGate({ record, meshPts, wheels, limits = CORE_
   }
   // A report-only row (`blocking: false`) prints its verdict but never fails the car.
   const failing = Object.entries(rows).filter(([, r]) => !r.pass && r.blocking !== false).map(([k, r]) => `${k}: ${r.why}`)
+  const warnings = Object.entries(rows).filter(([, r]) => !r.pass && r.blocking === false).map(([k, r]) => `${k} (report-only): ${r.why}`)
+  const why = failing.length ? failing.join(' | ') : warnings.length ? 'all blocking coarse-core gate rows pass' : 'all coarse-core gate rows pass'
   return {
     pass: failing.length === 0,
     limits,
     rows,
-    why: failing.length ? failing.join(' | ') : 'all coarse-core gate rows pass',
+    why: [why, ...warnings].join(' | '),
   }
 }
 
