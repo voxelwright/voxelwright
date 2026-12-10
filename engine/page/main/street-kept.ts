@@ -59,6 +59,7 @@ export type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & {
   looks?: KeptLook[]
   heroMesh?: VehicleHero['descriptor']
   heroCharts?: VehicleHero['charts']
+  heroRestBox?: VehicleHero['restBox']
   mechanical?: unknown
   heroWheels?: unknown
   heroSubMeshes?: unknown
@@ -232,9 +233,11 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       }
       try {
         hero = hv.vehicleHero(m, file, paint === undefined ? undefined : {}, cells)
-        const primaryMeta = rawLooks?.[0]
-        if (hero && primaryMeta) {
-          hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+        if (hero && !hero.restBox) {
+          const primaryMeta = rawLooks?.[0]
+          if (primaryMeta) {
+            hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+          }
         }
       } catch (error) { console.warn(`${file}: ${String(error)}`) }
       if (hero) return { ...m, cells, fine: undefined, hero }

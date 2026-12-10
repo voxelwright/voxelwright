@@ -294,7 +294,7 @@ function runCli(argv = process.argv.slice(2)) {
           ...(hasSheet ? { sheetPath: sheet, matsPath: mats } : {}),
         })
         let record = rawRecord
-        if (skipCabin) {
+        if (skipCabin && !stats.coarseOnly) {
           const arch = HANDLING[id] ?? HANDLING.saloon
           if (record.motor && arch) {
             record = { ...record, motor: { ...record.motor, grip: arch.grip, power: arch.power, top: arch.top, steer: arch.steer, tough: arch.tough } }
@@ -302,10 +302,14 @@ function runCli(argv = process.argv.slice(2)) {
           record = mergePrimaryWithExistingCabin(record, existingCabin)
         }
         const totalMs = Math.round(performance.now() - t0)
-        const cabinSummary = skipCabin
-          ? `reused per=8 cabin (${existingCabin.look.size.join('x')}, skipped cabin rebuild)`
-          : `${stats.cabinCells} cabin cells`
-        console.log(`  ${id}: baked from GLB ${glbPath}${skipCabin ? ' [--primary-only]' : ''}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${cabinSummary} (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
+        if (stats.coarseOnly) {
+          console.log(`  ${id}: baked from GLB ${glbPath}: coarse ${stats.bodySize.join('x')} (${stats.coarseCells} cells, no fine skin) (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
+        } else {
+          const cabinSummary = skipCabin
+            ? `reused per=8 cabin (${existingCabin.look.size.join('x')}, skipped cabin rebuild)`
+            : `${stats.cabinCells} cabin cells`
+          console.log(`  ${id}: baked from GLB ${glbPath}${skipCabin ? ' [--primary-only]' : ''}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${cabinSummary} (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
+        }
         wrote(id, record, heroBytes, heroSubMeshes ?? null, heroLod1Bytes ?? null, heroSurfaceMaskBytes ?? null)
         if (provenance) writeProvenance(join(out, id), provenance)
         return

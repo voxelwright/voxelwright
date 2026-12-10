@@ -38,6 +38,7 @@ export interface StreetMeshModel {
   readonly variants: readonly { name: string }[]
   readonly looks: readonly { size: [number, number, number]; per: number; low: [number, number, number] }[]
   readonly heroMesh?: unknown
+  readonly heroRestBox?: { readonly size: readonly [number, number, number]; readonly per: number; readonly low: readonly [number, number, number] }
 }
 
 interface TypeReady {
@@ -116,24 +117,30 @@ export function createStreetMesh(o: {
       try {
         const i = o.primary(m)
         const motor = m.motor
-        if (i === undefined || !motor) throw new Error('no worn look')
-        const look = m.looks[i]
+        if (!motor) throw new Error('no motor')
+        let look: { size: V3; per: number; low: V3 }
         let r: HeroRenderer
         let kinds: Uint16Array
         let baseline: { size: V3; kinds: ArrayLike<number>; restSize?: V3; per?: number; origin?: V3 }
         let hero: VehicleHero | undefined
         let wheels: WheelProfile | undefined
         if (o.body) {
-          // Coarse 10 cm body only — zero 2.5 cm fine voxel decode or wheel-well carving (#1141).
+          // Coarse 10 cm body only — zero 2.5 cm fine voxel decode or wheel-well carving (#1141, #1213).
           r = await o.renderer()
           renderer = r
           const bodyCells = o.body(m, paint)
           kinds = bodyCells instanceof Uint16Array ? bodyCells : Uint16Array.from(bodyCells)
           hero = vehicleHero(m as Parameters<typeof vehicleHero>[0], new URL(`${m.id}.json`, o.cars).href, paint >= 0 ? { variant: m.variants[paint].name } : undefined, kinds)
           if (!hero) throw new Error('no hero mesh')
+          const rb = hero.restBox ?? (i !== undefined ? m.looks[i] : undefined)
+            ?? { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4] as V3, per: 4, low: [0, 0, 0] as V3 }
+          look = { size: [rb.size[0], rb.size[1], rb.size[2]], per: rb.per, low: [rb.low[0], rb.low[1], rb.low[2]] }
           baseline = { size: [m.size[0], m.size[1], m.size[2]], kinds, restSize: [...look.size], per: look.per, origin: [...look.low] }
           wheels = hero.wheels && hero.wheels.feet.length === motor.feet.length ? hero.wheels : undefined
         } else {
+          if (i === undefined) throw new Error('no worn look')
+          const rawLook = m.looks[i]
+          look = { size: [...rawLook.size], per: rawLook.per, low: [...rawLook.low] }
           const [rr, rawCells] = await Promise.all([o.renderer(), o.cells(m, paint, i)])
           r = rr
           renderer = r

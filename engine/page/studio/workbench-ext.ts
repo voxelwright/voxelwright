@@ -211,7 +211,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
             for (const [id, label] of [['suv', 'SUV (Richter K3)'], ['saloon', 'Saloon (Marconi 3)']] as const) {
               const b = el('button', `st-btn sm ${asset?.id === id ? 'on' : ''}`, label)
               b.onclick = () => {
-                void wb.load({ id, url: `/workbench/asset/${id}.json?t=${Date.now()}`, provenanceUrl: `/workbench/asset/${id}.json` })
+                void wb.load({ id, url: `/workbench/asset/${id}.json?t=${Date.now()}` })
                   .then(() => wb.setCamera('three-quarter'))
                   .then(render)
                   .catch((err) => { statusOut.textContent = String(err) })

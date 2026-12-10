@@ -23,7 +23,11 @@ for (const { id, path } of JSON.parse(readFileSync(join(cars, 'index.json'))).ca
   const { name, controls, size, motor, seats, eye, body, looks, detail, heroMesh } = JSON.parse(readFileSync(join(cars, path)))
   // 'rove' is excluded from the game for now while unfinished.
   if (id === 'coupe' || id === 'rove' || controls !== 'drive') continue
-  if (heroMesh) mesh.push(id)
+  if (heroMesh) {
+    mesh.push(id)
+    keep(id, { name, controls, size, motor, seats, eye, body })
+    continue
+  }
   keep(id, { name, controls, size, motor, seats, eye, body, fine: wornLooks(looks), detail })
 }
 

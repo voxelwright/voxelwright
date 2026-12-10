@@ -203,6 +203,7 @@ let checks = [
   ['car-destruction', 'node', ['test/car-destruction.mjs'], false],
   ['vehicle-damage-snapshot', 'node', ['test/vehicle-damage-snapshot.mjs'], false],
   ['bake-mesh', 'node', ['test/bake-mesh.mjs'], false],
+  ['coarse-core', 'node', ['test/coarse-core.mjs'], false],
   ['mesh-car-wheels', 'node', ['test/mesh-car-wheels.mjs'], false],
   ['wheel-carve', 'node', ['test/wheel-carve.mjs'], false],
   ['brake-heat', 'node', ['test/brake-heat.mjs'], false],

@@ -192,12 +192,24 @@ export function parseHeroWheels(feet: unknown, url: string): WheelProfile | unde
   return { feet: feet as FootProfile[] }
 }
 
+/** Validate `record.heroRestBox` (`{ size, per, low }`); anything malformed throws rather than silently falling back (#1213). */
+export function parseHeroRestBox(raw: unknown, url: string): VehicleHero['restBox'] {
+  if (raw === undefined) return undefined
+  const fail = (why: string) => new Error(`Invalid heroRestBox for ${url}: ${why}`)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail('not an object')
+  const { size, per, low } = raw as Record<string, unknown>
+  if (!Array.isArray(size) || size.length !== 3 || !size.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)) throw fail('size')
+  if (typeof per !== 'number' || !Number.isFinite(per) || per <= 0) throw fail('per')
+  if (!Array.isArray(low) || low.length !== 3 || !low.every(n => typeof n === 'number' && Number.isFinite(n))) throw fail('low')
+  return { size: [size[0], size[1], size[2]], per, low: [low[0], low[1], low[2]] }
+}
+
 /**
  * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
  * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
  * caller has none: a plain paint then keeps the hero's own white unless it is a named OEM finish).
  */
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown; heroLamps?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown; heroLamps?: unknown; heroRestBox?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -219,8 +231,10 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   }
   const livery = parseHeroLivery(doc.heroLivery, url)
   const lamps = parseHeroLamps(doc.heroLamps, url)
+  const restBox = parseHeroRestBox(doc.heroRestBox, url)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
     ...heroAppearance(livery, paint, outside), ...(livery ? { livery } : {}), ...(lamps ? { lamps } : {}),
+    ...(restBox ? { restBox } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }

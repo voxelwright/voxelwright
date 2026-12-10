@@ -548,6 +548,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   function add(id, { by = 'page', carId = null } = {}) {
     const job = held(id)
     if (job.status !== 'review') throw Object.assign(new Error(`job ${id} is ${job.status}, not ready for review`), { status: 409 })
+    const badCore = (job.review?.rows ?? []).find((r) => (r.row === 'coarse_core' || r.gate === 'coregate') && !r.pass)
+    if (badCore) throw Object.assign(new Error(`job ${id} failed the coarse-core gate (${badCore.why ?? badCore.row}); fix and retry before adding to the game`), { status: 409 })
     const asm = job.snapshot.nodes.find((n) => n.assembler)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
     if (!asm || !pack) throw Object.assign(new Error('this workflow makes no game car'), { status: 400 })
@@ -559,17 +561,21 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(dir, `${name}.bin`))
     copyFileSync(join(asmDir, asm.out.car), join(dir, 'car.glb'))
     copyFileSync(join(asmDir, asm.out.manifest), join(dir, 'car.json'))
+    const coreSrc = asm.out.core ? join(asmDir, asm.out.core) : null
+    const hasCore = Boolean(coreSrc && existsSync(coreSrc))
+    if (hasCore) copyFileSync(coreSrc, join(dir, `${name}.json`))
     if (existsSync(join(asmDir, asm.out.pics))) cpSync(join(asmDir, asm.out.pics), join(dir, 'pics'), { recursive: true })
     const badge = job.inputs.brand?.badge ?? (job.nodes.badge?.status === 'done' ? join(nodeDir(job, 'badge'), nodeOf(job, 'badge').out.image) : null)
     if (badge && existsSync(badge)) copyFileSync(badge, join(dir, `badge${EXT[sniff(readFileSync(badge))] ?? '.png'}`))
     if (config.workbenchDir) {
       mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
       copyFileSync(join(dir, `${name}.bin`), join(config.workbenchDir, 'husk', `${name}.bin`))
+      if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
     }
     const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
     writeFileSync(join(dir, 'car-meta.json'), JSON.stringify(meta, null, 1) + '\n')
     job.status = 'added'
-    job.car = { id: name, dir, pack: join(dir, `${name}.bin`) }
+    job.car = { id: name, dir, pack: join(dir, `${name}.bin`), ...(hasCore ? { core: join(dir, `${name}.json`) } : {}) }
     log(job, `added to the game as ${name} by ${by}`)
     save(job)
     return job
@@ -598,23 +604,31 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (pack.status === 404 && pack.body !== 'asset not found') return `The engine server at ${engine} runs without its workbench. Start it with \`npm run dev\` (serve.mjs --studio) or serve.mjs --workbench.`
     if (pack.status === 404) return `The engine server at ${engine} reads another workbench folder than the factory's (${config.workbenchDir}). Start it with --workbench-dir ${config.workbenchDir}, or the factory with the engine's folder.`
     if (pack.status !== 200) return `The engine server at ${engine} answered ${pack.status} for the pack: ${pack.body}`
-    const rove = await get('/workbench/asset/rove.json')
-    if (rove?.status !== 200) return `The workbench folder ${config.workbenchDir} has no rove.json, the baked car whose place the pack takes on the podium, so the podium would show no car. Bake the Rove in the workbench once.`
+    const ownCore = await get(`/workbench/asset/${name}.json`)
+    if (ownCore?.status !== 200) {
+      const rove = await get('/workbench/asset/rove.json')
+      if (rove?.status !== 200) return `The workbench folder ${config.workbenchDir} has no rove.json (and no ${name}.json coarse core) for the pack on the podium, so the podium would show no car. Bake the Rove in the workbench once, or rerun assemble to emit car-core.json.`
+    }
     return null
   }
 
   async function podium(id) {
     const job = held(id)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
+    const asm = job.snapshot.nodes.find((n) => n.assembler)
     if (!pack || job.nodes[pack.id].status !== 'done') throw Object.assign(new Error(`job ${id} has no game pack yet`), { status: 409 })
     if (!config.workbenchDir) throw Object.assign(new Error('no workbench folder configured'), { status: 400 })
     const name = `review-${slug(job.title, 24) || 'car'}-${job.id.slice(-4)}`
     mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(config.workbenchDir, 'husk', `${name}.bin`))
+    const coreSrc = asm?.out?.core ? join(nodeDir(job, asm.id), asm.out.core) : null
+    const hasCore = Boolean(coreSrc && existsSync(coreSrc))
+    if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
     const engine = String(config.engine ?? 'http://127.0.0.1:5740').replace(/\/$/, '')
     const problem = await podiumProblem(engine, name)
     if (problem) throw Object.assign(new Error(problem), { status: 409 })
-    return { name, url: `${engine}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}`, workbenchDir: config.workbenchDir }
+    const assetParam = hasCore ? `&asset=${encodeURIComponent(`/workbench/asset/${name}.json`)}` : ''
+    return { name, url: `${engine}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}${assetParam}`, workbenchDir: config.workbenchDir }
   }
 
   /** Loads every job, puts interrupted steps right, and starts the queue. */

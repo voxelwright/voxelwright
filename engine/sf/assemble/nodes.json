@@ -198,6 +198,20 @@
       "outputs": ["{out}/car.json"]
     },
     {
+      "name": "core", "tool": "node", "program": "core.mjs",
+      "uses": ["../coarse-core.mjs", "../husk-read.mjs", "../../page/fine-core.ts", "../../page/core.wasm"],
+      "args": ["{out}/car.glb", "{out}/car.json", "{out}/car-core.json"],
+      "inputs": ["{out}/car.glb", "{out}/car.json"],
+      "outputs": ["{out}/car-core.json"]
+    },
+    {
+      "name": "coregate", "tool": "node", "program": "coregate.mjs",
+      "uses": ["../core-gate.mjs", "../coarse-core.mjs", "../husk-read.mjs"],
+      "args": ["{out}/car-core.json", "{out}/car.glb", "{out}/car.json", "{gates}/coregate.json"],
+      "inputs": ["{out}/car-core.json", "{out}/car.glb", "{out}/car.json"],
+      "outputs": ["{gates}/coregate.json"]
+    },
+    {
       "name": "wheelgate", "routes": ["twomesh"], "tool": "python", "program": "wheelgate.py", "uses": ["wheelview.py", "meshside.py", "glbio.py", "report.py"],
       "args": ["{out}/car.json", "{work}/views", "{body}", "{work}/wells/car.json", "{out}/wheelgate.json"],
       "inputs": ["{out}/car.json", "{work}/views/left.png", "{body}", "{work}/wells/car.json"],
@@ -255,8 +269,8 @@
     },
     {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
-      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json"],
-      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json"],
+      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json"],
+      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json"],
       "outputs": ["{out}/gate.json"],
       "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] }]
     }
