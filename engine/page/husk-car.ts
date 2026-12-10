@@ -52,6 +52,9 @@ export interface HuskCarCoarseLive {
   readonly size: readonly [number, number, number]
   readonly origin: readonly [number, number, number]
   readonly revision: number
+  /** Optional intact coarse baseline grid (`orig.kinds`, same `[w, h, d]` layout) for exact non-planar crater rim tagging. */
+  readonly pristine?: ArrayLike<number>
+  readonly pristineSize?: readonly [number, number, number]
 }
 
 /** One contiguous HSK1 v3 (part, pane) index range inside a draw (#1150, #1141). */

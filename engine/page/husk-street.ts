@@ -74,7 +74,7 @@ interface SpecialDraw {
   readonly instance: number
   readonly partMask: number
   readonly shatteredGlass: number
-  readonly occView: GPUTextureView | null
+  readonly occEntry: OccEntry | null
 }
 
 interface OccEntry {
@@ -82,6 +82,7 @@ interface OccEntry {
   readonly view: GPUTextureView
   readonly size: readonly [number, number, number]
   revision: number
+  planesKey: string
   seen: number
   readonly groups: Map<HuskTextureSet, { group: GPUBindGroup; version: number }>
 }
@@ -244,43 +245,76 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
 
   /** Uploads or reuses a per-car coarse 10 cm `r8uint` occupancy texture ONLY when non-planar carving is active (#1141). */
-  const occEntryFor = (m: ModelSlot, carKey: number, live: HuskCarCoarseLive): OccEntry => {
+  const occEntryFor = (
+    m: ModelSlot,
+    carKey: number,
+    live: HuskCarCoarseLive,
+    planes?: readonly (readonly [number, number, number, number])[],
+  ): OccEntry => {
     const [w, h, d] = live.size
     let entry = m.occ.get(carKey)
     const sameDims = entry && entry.size[0] === w && entry.size[1] === h && entry.size[2] === d
     if (!entry || !sameDims) {
       if (entry) entry.texture.destroy()
+      // Store y-z-x voxel array as WebGPU 3D texture [w, d, h] (x, z, y) so rowsPerImage = d and height = h match exact byte layout.
       const texture = device.createTexture({
         label: `husk-occ-${m.name}-${carKey}`,
-        size: [w, h, d],
+        size: [w, d, h],
         dimension: '3d',
         format: 'r8uint',
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       })
-      entry = { texture, view: texture.createView({ dimension: '3d' }), size: [w, h, d], revision: -1, seen: frameNo, groups: new Map() }
+      entry = { texture, view: texture.createView({ dimension: '3d' }), size: [w, h, d], revision: -1, planesKey: '', seen: frameNo, groups: new Map() }
       m.occ.set(carKey, entry)
     }
     entry.seen = frameNo
-    if (entry.revision !== live.revision) {
+    const planesKey = planes && planes.length ? planes.map((p) => `${p[0]},${p[1]},${p[2]},${p[3]}`).join(';') : ''
+    if (entry.revision !== live.revision || entry.planesKey !== planesKey) {
       const bytes = new Uint8Array(w * h * d)
       const kinds = live.kinds
-      for (let i = 0; i < bytes.length; i++) bytes[i] = (kinds[i] & 15) !== 0 ? 1 : 0
-      // Tag live boundary cells bordering an interior empty hole as 2u for torn-metal crater rims.
-      const wh = w * d
-      for (let y = 0; y < h; y++) {
-        for (let z = 0; z < d; z++) {
-          for (let x = 0; x < w; x++) {
-            const idx = y * wh + z * w + x
-            if (bytes[idx] !== 1) continue
-            const hole = (x > 0 && bytes[idx - 1] === 0) || (x + 1 < w && bytes[idx + 1] === 0)
-              || (z > 0 && bytes[idx - w] === 0) || (z + 1 < d && bytes[idx + w] === 0)
-              || (y > 0 && bytes[idx - wh] === 0) || (y + 1 < h && bytes[idx + wh] === 0)
-            if (hole) bytes[idx] = 2
+      for (let i = 0; i < bytes.length; i++) bytes[i] = kinds[i] !== 0 ? 1 : 0
+      // Tag live boundary cells bordering a REMOVED non-glass pristine solid cell as 2u for charred torn-metal rims
+      // (skipping planar Cleave cuts and ordinary outside/cabin air).
+      const pristine = live.pristine
+      const pSize = live.pristineSize
+      if (pristine && pSize) {
+        const [pw, ph, pd] = pSize
+        const [ox, oy, oz] = live.origin
+        const wh = w * d
+        const isRemovedSolid = (lx: number, ly: number, lz: number): boolean => {
+          const px = Math.floor(lx + ox + 0.5)
+          const py = Math.floor(ly + oy + 0.5)
+          const pz = Math.floor(lz + oz + 0.5)
+          if (px < 0 || px >= pw || py < 0 || py >= ph || pz < 0 || pz >= pd) return false
+          const pk = pristine[(py * pd + pz) * pw + px]
+          if (!pk || (pk & 15) === 11) return false
+          if (lx >= 0 && lx < w && ly >= 0 && ly < h && lz >= 0 && lz < d && bytes[ly * wh + lz * w + lx] !== 0) return false
+          if (planes && planes.length) {
+            const rx = (lx + ox + 0.5) * 4, ry = (ly + oy + 0.5) * 4, rz = (lz + oz + 0.5) * 4
+            for (let k = 0; k < planes.length; k++) {
+              const pl = planes[k]
+              if (pl[0] * rx + pl[1] * ry + pl[2] * rz + pl[3] < 4) return false
+            }
+          }
+          return true
+        }
+        for (let y = 0; y < h; y++) {
+          for (let z = 0; z < d; z++) {
+            for (let x = 0; x < w; x++) {
+              const idx = y * wh + z * w + x
+              if (bytes[idx] !== 1) continue
+              if (isRemovedSolid(x - 1, y, z) || isRemovedSolid(x + 1, y, z)
+                  || isRemovedSolid(x, y - 1, z) || isRemovedSolid(x, y + 1, z)
+                  || isRemovedSolid(x, y, z - 1) || isRemovedSolid(x, y, z + 1)) {
+                bytes[idx] = 2
+              }
+            }
           }
         }
       }
-      device.queue.writeTexture({ texture: entry.texture }, bytes, { bytesPerRow: w, rowsPerImage: d }, [w, h, d])
+      device.queue.writeTexture({ texture: entry.texture }, bytes, { bytesPerRow: w, rowsPerImage: d }, [w, d, h])
       entry.revision = live.revision
+      entry.planesKey = planesKey
     }
     return entry
   }
@@ -419,7 +453,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         m.groups.clear()
         for (const e of m.occ.values()) e.groups.clear()
       }
-      if (!m.loaded || !m.shown.length) continue
+      if (!m.loaded || !m.shown.length) {
+        for (const [k, e] of m.occ) if (e.seen < frameNo - 2) { e.texture.destroy(); m.occ.delete(k) }
+        continue
+      }
       if (m.shown.length > m.carCap || !m.cars) {
         m.cars?.destroy()
         m.carCap = Math.max(64, 1 << Math.ceil(Math.log2(m.shown.length)))
@@ -475,6 +512,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         }
         const planes = car.planes
         const planeCount = planes ? Math.min(4, planes.length) : 0
+        const planeStart = planes ? planes.length - planeCount : 0
         recs[o + CAR_REC_DAMAGE_OFFSET] = charred
         recs[o + CAR_REC_DAMAGE_OFFSET + 1] = scuff
         recs[o + CAR_REC_DAMAGE_OFFSET + 2] = glassCrack
@@ -486,7 +524,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         for (let k = 0; k < 4; k++) {
           const po = o + CAR_REC_PLANES_OFFSET + k * 4
           if (planes && k < planeCount) {
-            const pl = planes[k]
+            const pl = planes[planeStart + k]
             const len = Math.hypot(pl[0], pl[1], pl[2]) || 1
             recs[po] = pl[0] / len; recs[po + 1] = pl[1] / len; recs[po + 2] = pl[2] / len; recs[po + 3] = pl[3] / len
           } else {
@@ -509,14 +547,14 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           writeRec(slotIdx, car, false)
         } else {
           const slotIdx = specialCursor++
-          const occEntry = needsCarved && car.coarseLive ? occEntryFor(m, car.key, car.coarseLive) : null
+          const occEntry = needsCarved && car.coarseLive ? occEntryFor(m, car.key, car.coarseLive, car.planes) : null
           writeRec(slotIdx, car, occEntry !== null)
           const item: SpecialDraw = {
             level: p.level,
             instance: slotIdx,
             partMask: (car.partMask ?? 0xffffffff) >>> 0,
             shatteredGlass: (car.shatteredGlass ?? 0) >>> 0,
-            occView: occEntry?.view ?? null,
+            occEntry,
           }
           if (needsCarved) m.carvedDrawsList.push(item)
           else m.solidRangeDraws.push(item)
@@ -574,8 +612,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
   /** Draws one special (range-skipped or carved) car using v3 `(part, pane)` ranges when present. */
   function drawSpecial(pass: GPURenderPassEncoder, m: ModelSlot, item: SpecialDraw, d: HuskDraw) {
-    const occEntry = item.occView ? [...m.occ.values()].find((e) => e.view === item.occView) : undefined
-    pass.setBindGroup(0, groupFor(m, d.set, drawInput!, item.occView, occEntry))
+    pass.setBindGroup(0, groupFor(m, d.set, drawInput!, item.occEntry?.view ?? null, item.occEntry ?? undefined))
     if (d.ranges && d.ranges.length > 0 && (item.partMask !== 0xffffffff || item.shatteredGlass !== 0)) {
       const spans = huskVisibleRanges(d.ranges, item.partMask, item.shatteredGlass, rangeScratch)
       for (let s = 0; s < spans.length; s++) {
@@ -742,7 +779,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         ['glass-solid', format, true],
         ['glass-solid', format, false],
         ['lit', format, true],
+        ['lit', format, false],
         ['glass', format, true],
+        ['glass', format, false],
         ['aux-carved', VIS_NORMAL_FORMAT, false],
       ]
       for (let i = 0; i < steps.length; i++) {

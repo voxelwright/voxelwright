@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
-import { GLASS_WGSL, HUSK_WORLD_WGSL } from '../page/husk-view.ts'
+import { GLASS_WGSL, HUSK_WORLD_WGSL, huskDrawPlan } from '../page/husk-view.ts'
 import { LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL, LIT_WORDS } from '../page/oracle-glb.ts'
 import { manifestFloorMm, manifestWheelCells, readWheelManifest } from '../sf/wheel-manifest.mjs'
 
@@ -312,6 +312,21 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     { firstIndex: 24, indexCount: 6 },
   ], 'detached hood (part 1) + shattered windshield (zone 0) skip cleanly with zero discard')
 
+  // Verify numeric pane.zone (0..3) emitted by sf/husk-bindings.mjs flows through huskDrawPlan -> huskVisibleRanges.
+  const planHeader = {
+    parts: [{ name: 'outside', kind: 'paint', vertexCount: 6, indexCount: 12, triangles: 4, colour: 'c', normal: null, frame: false, tint: null,
+      ranges: [[0, -1, 0, 6], [8, 0, 6, 3], [8, 1, 9, 3]] }],
+    wheels: [],
+    lengthMm: 4400,
+    bindings: { panes: [{ id: 0, zone: 0, zoneName: 'front' }, { id: 1, zone: 1, zoneName: 'rear' }] },
+  }
+  const planned = huskDrawPlan(planHeader, 0)
+  assert.deepEqual(planned.draws[0].ranges.map((r) => r.zone), [-1, 0, 1], 'huskDrawPlan resolves numeric pane.zone from husk-bindings.mjs')
+  assert.deepEqual(huskVisibleRanges(planned.draws[0].ranges, 0xffffffff, 1 << 0), [
+    { firstIndex: 0, indexCount: 6 },
+    { firstIndex: 9, indexCount: 3 },
+  ], 'shattering front zone hides numeric-zone pane 0 while keeping body and rear pane 1')
+
   // Verify Early-Z solid entry points in WGSL contain ZERO discard statements and ZERO occTex fetches.
   const solidLitMatch = LIT_INSTANCED_SHADER_WGSL.match(/@fragment fn fs_lit_solid[\s\S]*?\n\}/)
   const solidVelMatch = LIT_INSTANCED_SHADER_WGSL.match(/@fragment fn fs_lit_vel_solid[\s\S]*?\n\}/)
@@ -371,6 +386,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   }
   const makeFakeDevice = () => {
     const destroyed = []
+    const texWrites = []
     let uploadCallsThisFrame = 0
     const device = {
       createSampler: () => ({}),
@@ -380,17 +396,18 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
       createRenderPipeline: (d) => ({ label: d.label }),
       createBindGroup: (d) => ({ label: d.label }),
       createBuffer: (d) => ({ label: d.label, size: d.size, destroyed: false, destroy() { this.destroyed = true; destroyed.push(d.label) } }),
-      createTexture: (d) => ({ label: d.label, width: d.size[0], height: d.size[1], destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
+      createTexture: (d) => ({ label: d.label, size: d.size, width: d.size[0], height: d.size[1], destroyed: false, createView: () => ({ label: d.label }), destroy() { this.destroyed = true; destroyed.push(d.label) } }),
       pushErrorScope: () => {},
       popErrorScope: async () => null,
       queue: {
         writeBuffer: (buf) => { if (/^husk-(vertex|frame|index)$/.test(buf.label)) uploadCallsThisFrame++ },
-        writeTexture: () => {},
+        writeTexture: (dst, data, layout, size) => { texWrites.push({ label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data), layout, size }) },
         copyExternalImageToTexture: () => { uploadCallsThisFrame++ },
         onSubmittedWorkDone: async () => {},
       },
       resetFrameUploads: () => { const n = uploadCallsThisFrame; uploadCallsThisFrame = 0; return n },
       destroyed,
+      texWrites,
     }
     return device
   }
@@ -461,12 +478,30 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(drawnCalls.length, 2, 'intact + crumpled cars batch into one instanced draw per active model/level')
     assert.ok(usedPipes.every((l) => l.startsWith('husk-lit-solid:')), `crumpled cars bind lit-solid Early-Z pipeline (got ${usedPipes.join(', ')})`)
 
-    // Adding a cleaved car routes ONLY that car to the carved pipeline while keeping its voxel piece hidden.
-    carList.rove.push({ key: 4, pos: [160, 0, -5], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pRoveCleaved], planes: [[1, 0, 0, -80]] })
+    // Adding a carved car with non-square coarseLive (h=4 != d=6) verifies [w, d, h] 3D upload layout & baseline-diff rim tagging.
+    const [cw, ch, cd] = [8, 4, 6]
+    const pristineCoarse = new Uint16Array(cw * ch * cd)
+    for (let y = 1; y < 3; y++) for (let z = 1; z < 5; z++) for (let x = 1; x < 7; x++) pristineCoarse[(y * cd + z) * cw + x] = 12
+    const carvedCoarse = pristineCoarse.slice()
+    carvedCoarse[(1 * cd + 2) * cw + 3] = 0 // single crater cell in interior
+    carList.rove.push({
+      key: 4, pos: [160, 0, -5], rot: [0, 0, 0, 1], off: [22, 0, 10], size: [44, 14, 20], hide: [pRoveCleaved],
+      planes: [[-1, 0, 0, 100]],
+      coarseLive: { kinds: carvedCoarse, size: [cw, ch, cd], origin: [0, 0, 0], revision: 1, pristine: pristineCoarse, pristineSize: [cw, ch, cd] },
+    })
     hs.collectAll((id, out) => { out.length = 0; out.push(...(carList[id] ?? [])); return out }, cam, 1280, 720)
-    assert.equal(pRoveCleaved.meshDrawn, true, 'cleaved car stays on HSK1 mesh with zero voxel pop-back')
+    assert.equal(pRoveCleaved.meshDrawn, true, 'cleaved/carved car stays on HSK1 mesh with zero voxel pop-back')
     assert.equal(hs.prepare(input), true)
-    assert.ok(hs.stats().solidDraws > 0 && hs.stats().carvedDraws > 0, 'cleaved car activates carved pipeline alongside Early-Z solid batch')
+    assert.ok(hs.stats().solidDraws > 0 && hs.stats().carvedDraws > 0, 'carved car activates carved pipeline alongside Early-Z solid batch')
+    const occWrite = dev.texWrites.filter((w) => w.label === 'husk-occ-rove-4').at(-1)
+    assert.ok(occWrite, 'coarse 10 cm occupancy uploaded for non-planar carved HSK1 car')
+    assert.deepEqual(occWrite.texSize, [cw, cd, ch], '3D texture uses [w, d, h] matching y-z-x voxel array layout')
+    assert.deepEqual(occWrite.size, [cw, cd, ch], 'writeTexture copy extent uses [w, d, h]')
+    assert.deepEqual(occWrite.layout, { bytesPerRow: cw, rowsPerImage: cd }, 'writeTexture layout matches y-z-x stride')
+    assert.equal(occWrite.bytes.byteLength, cw * cd * ch, 'uploaded byte count equals w * d * h')
+    // Only cells bordering the removed pristine solid cell (3,1,2) get rim tag 2; outer air-bordering cell (1,1,1) stays 1.
+    assert.equal(occWrite.bytes[(1 * cd + 2) * cw + 2], 2, 'neighbor of carved hole gets crater rim tag 2u')
+    assert.equal(occWrite.bytes[(1 * cd + 1) * cw + 1], 1, 'outer air-bordering intact cell stays 1u (no false rim soot)')
     usedPipes.length = 0
     hs.record({ setPipeline(p) { usedPipes.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {} })
     assert.ok(usedPipes.some((l) => l.startsWith('husk-lit-solid:')) && usedPipes.some((l) => l.startsWith('husk-lit:')), 'record() binds both lit-solid and carved lit pipelines')
@@ -543,7 +578,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal([...boot.matchAll(/import\('\.\.\/husk-street\.ts'\)/g)].length, 1, 'tier2 imports the street pass in one place, lazily')
   assert.match(boot, /const huskModels = huskStreetModels\(query\)\n\s+if \(huskModels\.length\) \{/, 'only when ?huskCar=, ?huskCars= or HUSK_STREET_MODELS asks')
   assert.match(boot, /if \(loadedCount === 1\) \{\n\s+setHuskStreet\(hs\)/, 'the slot is set only once a pack has loaded')
-  assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk && streetLife\) \{\n\s+streetLifeForHusk = streetLife\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null \}/, 'nothing is collected without the pass, and streetLifeForHusk is cleared immediately')
+  assert.match(loop, /const husk = huskStreet\(\)\n\s+if \(husk\) \{\n\s+streetLifeForHusk = streetLife \?\? null\n\s+aliveForHusk = ph\?\.alive \?\? null\n\s+try \{ husk\.collectAll\(collectHuskCars, v, to\.size\[0\], to\.size\[1\]\) \} finally \{ streetLifeForHusk = null; aliveForHusk = null \}/, 'nothing is collected without the pass, and streetLifeForHusk / aliveForHusk are cleared immediately')
   assert.match(streetSrc, /husk\?\.lampAtFor\(c\.model\.id\) \?\? null/, 'street.ts resolves per-model lamp offsets for every loaded husk model')
   assert.match(overlays, /if \(husk && !indoors && !podiumActive && !off\.has\('husk'\)\) \{/, 'nothing is prepared without the pass')
   assert.match(overlays, /if \(drawHusk && husk\) husk\.record\(pass\)/)

@@ -8053,6 +8053,8 @@ export function street(o: {
         if (c.model.id !== id || !t?.alive) continue
         const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
         if (!body) continue
+        // If a legacy coarse-only body was cut without a crop or Cleave planes, let the cut body show rather than an intact mesh.
+        if (carved && !coarseLive && !(planes?.length)) continue
         const b = body.born
         // Hide both worn fine pieces (if any) and the coarse 10 cm body piece while HSK1 mesh draws (#1141).
         const hide = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]

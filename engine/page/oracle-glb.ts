@@ -289,6 +289,9 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   let restP = p + boxOff.xyz;
   var pOut = p;
   var nOut = n;
+  var tOut = t;
+  var bOut = b;
+  var fnOut = fn_;
   var scuff = 0.0;
   var crease = 0.0;
   if (carHasDeform(inst)) {
@@ -297,6 +300,21 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
     nOut = bent.norm;
     scuff = bent.scuff;
     crease = bent.crease;
+    // Transport tangent frame (T, B, N) to follow the deformed surface normal so normal-mapped dents light accurately (#1141).
+    if (dot(fn_, fn_) > 1e-6) {
+      let fnBent = fn_ + (nOut - n);
+      let fnLen = length(fnBent);
+      if (fnLen > 1e-5) {
+        fnOut = fnBent / fnLen;
+        let tProj = t - fnOut * dot(t, fnOut);
+        let tLen = length(tProj);
+        if (tLen > 1e-5) {
+          tOut = tProj / tLen;
+          let bSign = select(-1.0, 1.0, dot(cross(fnOut, tOut), b) >= 0.0);
+          bOut = cross(fnOut, tOut) * bSign;
+        }
+      }
+    }
   }
   let m = carWorld(inst);
   let world = m * vec4f(pOut, 1.0);
@@ -308,7 +326,7 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
   // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
   return LitV(clip, world.xyz, (m * vec4f(nOut, 0.0)).xyz, uv, cur, prev, vec3f(wheel, scuff, crease),
-    (m * vec4f(t, 0.0)).xyz, (m * vec4f(b, 0.0)).xyz, (m * vec4f(fn_, 0.0)).xyz, carLamps(inst),
+    (m * vec4f(tOut, 0.0)).xyz, (m * vec4f(bOut, 0.0)).xyz, (m * vec4f(fnOut, 0.0)).xyz, carLamps(inst),
     pOut, carPaint(inst), carFinish(inst), inst, restP);
 }
 
@@ -545,7 +563,9 @@ fn litCarveStatus(in: LitV) -> u32 {
   for (var k = 0; k < pc; k++) {
     if (dot(carPlane(in.instIdx, k), vec4f(in.restPos, 1.0)) < -0.0001) { return 0u; }
   }
-  return litOccStatus(in.restPos, normalize(in.worldNormal), in.instIdx);
+  // Transform world normal back to pack/rest space (transpose of uniform-scaled rotation matrix) before nudging rest coords.
+  let restN = normalize((vec4f(in.worldNormal, 0.0) * carWorld(in.instIdx)).xyz);
+  return litOccStatus(in.restPos, restN, in.instIdx);
 }
 
 // #1141: Early-Z-preserving entry points for intact & crumpled HSK1 cars (zero discard, zero 3D occupancy fetch).

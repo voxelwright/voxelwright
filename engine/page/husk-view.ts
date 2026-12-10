@@ -41,8 +41,8 @@ interface PartMeta {
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
 /** Each side's head and tail lamp centre (fine cells, left then right), from the mask map; null without one. */
 export interface HuskLamps { head: ([number, number, number] | null)[] | null; tail: ([number, number, number] | null)[] | null }
-/** HSK1 v3 panel/pane bindings (#1150): lists panes and their window zones plus the record's body grid. */
-export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: string }[] }
+/** HSK1 v3 panel/pane bindings (#1150): lists panes and their numeric window zones (`0..3`) plus the record's body grid. */
+export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: number | string; zoneName?: string }[] }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
 export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][] }[] }
 export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
@@ -195,21 +195,22 @@ fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec
   sum += u.sunColour.rgb * (sunRet * 0.35);
   return tint * sum * (reflMask * 4.5);
 }
-// Coarse 10 cm carved occupancy texture (bound per carved car; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141).
+// Coarse 10 cm carved occupancy texture (y-z-x stored as [w, d, h]; 1x1x1 dummy on intact/crumpled cars, never read by solid entry points, #1141).
 @group(0) @binding(9) var occTex: texture_3d<u32>;
 fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
   if (carHasOcc(inst) < 0.5) { return 1u; }
-  let dim = vec3i(textureDimensions(occTex));
+  // Texture dimensions are [w, d, h] (x, z, y) matching y-z-x upload layout.
+  let dim = vec3i(textureDimensions(occTex)).xzy;
   let oo = carOccOrigin(inst);
   let q = restPos * oo.w - oo.xyz;
   let c0 = vec3i(floor(q));
   if (all(c0 >= vec3i(0)) && all(c0 < dim)) {
-    let v0 = textureLoad(occTex, c0, 0).r;
+    let v0 = textureLoad(occTex, c0.xzy, 0).r;
     if (v0 != 0u) { return v0; }
   }
   let c1 = vec3i(floor(q - n * 0.25));
   if (any(c1 != c0) && all(c1 >= vec3i(0)) && all(c1 < dim)) {
-    let v1 = textureLoad(occTex, c1, 0).r;
+    let v1 = textureLoad(occTex, c1.xzy, 0).r;
     if (v1 != 0u) { return v1; }
   }
   return 0u;
@@ -292,8 +293,8 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   const paneZone = new Map<number, number>()
   const zoneIndex: Record<string, number> = { front: 0, rear: 1, left: 2, right: 3 }
   for (const pn of header.bindings?.panes ?? []) {
-    const z = zoneIndex[pn.zone]
-    if (z !== undefined) paneZone.set(pn.id, z)
+    const z = typeof pn.zone === 'number' ? pn.zone : zoneIndex[pn.zone]
+    if (z !== undefined && z >= 0 && z < 4) paneZone.set(pn.id, z)
   }
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
   const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; mask: string | null; material: string | null; tint: number[] | null; ranges: HuskPartRange[] }[] = []

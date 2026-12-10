@@ -491,7 +491,7 @@ export interface Living {
     partMask?: number
     shatteredGlass?: number
     planes?: readonly HeroPlane[]
-    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number]; readonly revision: number }
+    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number]; readonly revision: number; readonly pristine?: ArrayLike<number>; readonly pristineSize?: readonly [number, number, number] }
     carved?: boolean
   }
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
@@ -1721,8 +1721,9 @@ export function living(o: {
       piece.parked = thing === riding ? false : (thing.parked ?? true)
       piece.strobes = thing === riding ? (Boolean(config?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
     }
-    if (config?.wheels && thing.motor.feet.length === config.wheels.feet.length) {
-      thing.wheelProfile = config.wheels
+    const wheels = config?.wheels ?? thing.ownWheels
+    if (wheels && thing.motor.feet.length === wheels.feet.length) {
+      thing.wheelProfile = wheels
     }
     const primaryOrig: OrigSkin = {
       coarseHero: true,
@@ -3110,14 +3111,23 @@ export function living(o: {
     pieces: (thing) => {
       const list = looks.get(thing) ?? []
       const w0 = list[0]
+      const isStructCarved = carvedBodies.has(thing.id)
+      const orig = isStructCarved ? origSkins.get(thing.id) : undefined
       return {
         body: o.piece(thing.id),
         worn: list.map((w) => w.piece),
         ...(w0?.heroPartMask !== undefined ? { partMask: w0.heroPartMask } : {}),
         ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
         ...(w0?.heroPlanes?.length ? { planes: w0.heroPlanes } : {}),
-        ...(w0?.coarseLive ? { coarseLive: { ...w0.coarseLive, revision: w0.coarseLiveRev ?? (w0.piece.hero?.live?.revision ?? 1) } } : {}),
-        ...(carvedBodies.has(thing.id) ? { carved: true } : {}),
+        // Export coarseLive only for structural carves (not window-only shatters, which hide panes via v3 ranges on Early-Z solid).
+        ...(isStructCarved && w0?.coarseLive ? {
+          coarseLive: {
+            ...w0.coarseLive,
+            revision: w0.coarseLiveRev ?? (w0.piece.hero?.live?.revision ?? 1),
+            ...(orig ? { pristine: orig.kinds, pristineSize: orig.coarseSize } : {}),
+          },
+        } : {}),
+        ...(isStructCarved ? { carved: true } : {}),
       }
     },
     look: (thing) => ({ body: o.piece(thing.id)?.cell ?? null, parts: (looks.get(thing) ?? []).map((w) => { const p = w.piece; return { pos: [...p.pos] as [number, number, number], rot: [...p.rot] as [number, number, number, number], cell: p.cell, size: w.size, low: w.low, per: w.per, cracks: p.cracks ? p.cracks.map((c) => (c ? ([...c] as [number, number, number]) : null)) : null } }) }),
