@@ -46,7 +46,7 @@ context.on('response', (res) => {
   // The Worker sends `Vary: Accept-Encoding` with what it answers under releases/ (deploy/worker.mjs); a static asset
   // does not. A copy that carries it ran the Worker: runWorkerFirst's `!` rules did not hold on this host.
   if (storedCopy(to.pathname) && !/accept-encoding/i.test(res.headers().vary ?? '')) copies.push(Date.now())
-  else if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push(Date.now())
+  else if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push({ at: Date.now(), path: to.pathname })
 })
 const sent = (to) => {
   const kinds = {}
@@ -57,7 +57,8 @@ const sent = (to) => {
     const path = new URL(d.url).pathname, kind = path.includes('/tiles/') ? 'tiles' : path.includes('/far/') ? 'far' : path.includes('/releases/') ? 'release' : /\.(js|wasm|css|woff2)$/.test(path) ? 'code' : 'other'
     kinds[kind] = (kinds[kind] ?? 0) + d.wire
   }
-  return { requests: n, workerRequests: ranWorker.filter((at) => at <= to).length, storedCopies: copies.filter((at) => at <= to).length, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
+  const workerPaths = ranWorker.filter((r) => r.at <= to).map((r) => r.path)
+  return { requests: n, workerRequests: workerPaths.length, workerPaths, storedCopies: copies.filter((at) => at <= to).length, wireMB: mb(wire), of: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, mb(v)])) }
 }
 
 const results = { url, at: new Date().toISOString() }
@@ -72,12 +73,13 @@ try {
   const brotli = done.filter((d) => new URL(d.url).pathname.includes('/releases/')), squeezed = brotli.filter((d) => d.encoding === 'br' || new URL(d.url).pathname.endsWith('.br')).length
   console.log(`  place shown at ${results.load.placeShownMs} ms: ${JSON.stringify(results.load.untilPlaceShown)}`)
   console.log(`  first frame: ${JSON.stringify(results.load.untilFirstFrame)}; whole: ${JSON.stringify(results.load.untilWhole)}`)
-  // Not a gate: what one visit costs of the Workers Free plan's day (guide/deploy.md "What traffic costs", #1090).
-  console.log(`  ${results.load.untilWhole.workerRequests} Worker requests until whole (a visit keeps asking after this; the Free plan has 100,000 a day for all visitors)`)
+  // What one visit costs of the Workers Free plan's day (guide/deploy.md "What traffic costs", #1090, #1113).
+  const wPaths = results.load.untilWhole.workerPaths
+  console.log(`  ${results.load.untilWhole.workerRequests} Worker requests until whole${wPaths.length ? ` (${wPaths.slice(0, 5).join(', ')}${wPaths.length > 5 ? ', …' : ''})` : ''} (Free plan: 100,000 a day for all visitors)`)
   // The counter sees the city's files (its workers' asks too): a count of none would be a broken counter, not a free visit.
   check(results.load.untilWhole.workerRequests + results.load.untilWhole.storedCopies > 0, `${results.load.untilWhole.storedCopies} stored copies and ${results.load.untilWhole.workerRequests} Worker requests counted until whole`)
   // #1113: the city's files come as free static copies; the Worker answers the rest (the weather, files without a copy).
-  check(results.load.untilWhole.workerRequests < 20, `${results.load.untilWhole.workerRequests} Worker requests until whole (bound 20, #1113)`)
+  check(results.load.untilWhole.workerRequests < 20, `${results.load.untilWhole.workerRequests} Worker requests until whole (bound 20, #1113)${wPaths.length ? `: ${wPaths.slice(0, 5).join(', ')}` : ''}`)
   // Measured on 2026-12-01 (#427): 8.63 MB live (code 2.08 MB: core.wasm 0.82 + main/chunks 1.26; other 2.14 MB:
   // kerbs.bin 0.54 + places.json 0.43 + bridges.bin 0.03 + loader/assets; release 1.44 MB; tiles 2.97 MB).
   check(results.load.untilPlaceShown.wireMB < 10, `${results.load.untilPlaceShown.wireMB} MB over the wire until the place is shown (bound 10 MB)`)

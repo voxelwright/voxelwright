@@ -437,7 +437,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
-  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin fetchpriority="low">`,
+  `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,
 ].join('')
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')

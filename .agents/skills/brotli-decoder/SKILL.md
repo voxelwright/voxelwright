@@ -52,6 +52,7 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
 | Speed | 330 MB/s of decoded output in Node, 1.4x native zlib, on 71 real release files (58.6 MB decoded, 7.4 MB as Brotli) |
 | Largest file | 7.9 ms; 8 MB of wasm memory |
 | Headless Chromium 158 | All 71 files matched their SHA-256, from the page (through the decode worker) and from a dedicated worker. 142 `.br` asks, 0 plain asks, 2 loads of the decoder. The page's longest frame gap was 19 ms. |
+| Production `voxels.world` (Dec 10, 2026) | `sf-live.mjs`: 1 Worker request (97 static `.br` copies, 81/81 release files Brotli, 4.76 MB to place shown, 27.94 MB to whole; 219 `.br` copies / 0 misses after +15 s). That 1 Worker request was the `<link rel="preload">` for plain `manifest.json` in `engine/sf/build.mjs`, now pointed at `${pointer.manifest}.br` (expected 0 Worker requests on default arrival once deployed, assuming Brotli decoding succeeds; decoder load failures still fall back to plain Worker routes). WebKit also verified decoding live `.br` copies natively via `DecompressionStream('brotli')`. |
 
 ## Limits and traps
 

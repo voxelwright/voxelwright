@@ -164,6 +164,9 @@ console.log('the deploy sends copies as static assets')
   check(rules.length > 0, `found the world rules (${rules.join(' ')})`)
   for (const path of ['/releases/abc/tiles/0/1_2.bin.br', '/releases/abc/manifest.json.br', '/bay/marks.bin.br']) check(!runsWorker(path), `${path} is a static asset`)
   for (const path of ['/releases/abc/tiles/0/1_2.bin', '/releases/abc/manifest.json', '/bay/marks.bin', '/weather', '/api/feedback']) check(runsWorker(path), `${path} runs the Worker`)
+  // sf/build.mjs preloads the `.br` copy of manifest.json so the <head> preload hits static assets and matches fetchStored (#1113).
+  const buildSrc = readFileSync(new URL('../sf/build.mjs', import.meta.url), 'utf8')
+  check(buildSrc.includes('href="${pointer.manifest}.br"') && !buildSrc.includes('href="${pointer.manifest}"'), 'sf/build.mjs preloads the static .br copy of manifest.json, not the plain Worker URL')
 }
 
 if (failures.length) { console.log(`\nstored: ${failures.length} failed`); process.exit(1) }
