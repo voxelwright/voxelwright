@@ -260,6 +260,8 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   transition: opacity 140ms var(--vx-ease-out), transform 180ms var(--vx-ease-out);
 }
 #podium-cams .cam-popover[hidden] { display: none !important; }
+/* The rail's chamfer is a clip-path, which would cut off the menu that opens above it. */
+#podium-cams.vx-machined:has(> .cam-popover:not([hidden])) { clip-path: none; }
 @starting-style {
   #podium-cams .cam-popover { opacity: 0; transform: translateY(6px); }
 }
@@ -1205,7 +1207,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const syncFaderVisual = (wrap: HTMLElement, input: HTMLInputElement) => {
     const min = Number(input.min || 0), max = Number(input.max || 1), val = Number(input.value)
     const frac = max > min ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0
-    wrap.style.setProperty('--vx-fader-fill', frac.toFixed(4))
+    // `.vx-fader` declares its own default fill, so the value goes on it, not on the wrapper.
+    wrap.querySelector<HTMLElement>('.vx-fader')?.style.setProperty('--vx-fader-fill', frac.toFixed(4))
   }
   const fader = (
     box: Element,

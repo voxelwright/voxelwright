@@ -406,7 +406,8 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
   /** The car's paint as it came in, whether the car was made again since the paint last changed, and whether it was made facing out. */
   let wore: Respray | null = null, fresh = false, busy = false, out = false
   const go = (p: Phase) => { phase = p; t = 0; n.step(p, bay, 0) }
-  const stop = () => { if (car && phase === 'paint') n.preview?.(car, wore); n.hold(false); go('leaving') }
+  // Whatever ends the work, the car leaves in the coat it really wears, a failed spray's preview included.
+  const stop = () => { if (car && (phase === 'paint' || phase === 'spraying' || phase === 'finishing')) n.preview?.(car, wore); n.hold(false); go('leaving') }
   const remake = (paint: Respray | null, then: 'paint' | 'leaving') => {
     if (!car || !bay || busy) return
     busy = true

@@ -172,7 +172,7 @@ ${scope} .paint-custom-drawer { display: grid; gap: 9px; padding: 10px; border-r
 ${scope} .paint-custom-drawer[hidden] { display: none !important; }
 ${scope} .paint-hex-row { display: flex; align-items: center; gap: 8px; }
 ${scope} .paint-custom-preview { inline-size: 36px; block-size: 36px; border-radius: 4px; flex: none; background: linear-gradient(155deg, rgb(255 255 255 / 0.45), transparent 48%, rgb(0 0 0 / 0.38)), var(--custom-paint, #ff4f24); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.28) inset, 0 2px 5px rgb(0 0 0 / 0.6); }
-${scope} input.paint-hex { flex: 1 1 auto; min-inline-size: 0; block-size: 36px; padding: 0 10px; border: 1px solid var(--vx-hw-rule, rgb(255 255 255 / 0.16)); border-radius: 4px; background: #090b0f; color: var(--vx-hw-ink, #f0f4f8); font: 600 16px/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; letter-spacing: 0.06em; text-transform: uppercase; box-shadow: 0 1.5px 3px rgb(0 0 0 / 0.85) inset; }
+${scope} input.paint-hex { flex: 1 1 auto; min-inline-size: 0; block-size: 36px; padding: 0 10px; border: 1px solid var(--vx-hw-rule, rgb(255 255 255 / 0.16)); border-radius: 4px; background: var(--vx-hw-well, #090b0f); color: var(--vx-hw-ink, #f0f4f8); font: 600 16px/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; letter-spacing: 0.06em; text-transform: uppercase; box-shadow: 0 1.5px 3px rgb(0 0 0 / 0.85) inset; }
 ${scope} input.paint-hex:focus-visible { outline: 2px solid var(--vx-vermilion, #ff4f24); outline-offset: 1px; border-color: var(--vx-vermilion, #ff4f24); }
 ${scope} input.paint-hex[aria-invalid="true"] { border-color: var(--vx-vermilion, #ff4f24); box-shadow: 0 0 0 1px var(--vx-vermilion, #ff4f24), 0 1.5px 3px rgb(0 0 0 / 0.85) inset; }
 ${scope} .paint-hex-err { margin: 0; font: 500 11px/1.25 var(--vx-font, system-ui, sans-serif); color: var(--vx-hw-accent-ink, #ff6a2e); }
@@ -444,8 +444,12 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
     get finish() { return finish },
     get customOpen() { return customOpen },
     set(r) {
-      colour = r?.colour ? (normalizeHex(r.colour) ?? '') : ''
-      finish = r?.finish ?? null
+      const nextColour = r?.colour ? (normalizeHex(r.colour) ?? '') : ''
+      const nextFinish = r?.finish ?? null
+      // A re-render with the same paint keeps what is being edited: a grey loses its hue, and a half-typed hex its text.
+      if (nextColour === colour && nextFinish === finish) return
+      colour = nextColour
+      finish = nextFinish
       if (colour) hsl = hexToHsl(colour)
       show(true)
     },

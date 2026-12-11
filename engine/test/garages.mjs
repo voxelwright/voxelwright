@@ -290,6 +290,17 @@ if (bay) {
     check(previews.length === 3 && previews[2] === null, 'driving out without spraying rolls back unsprayed live preview to the committed coat')
   }
   {
+    const p = page()
+    const previews = []
+    const w = service({ ...p.n, remake: async () => null, preview: (_car, paint) => previews.push(paint) })
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    await run(w, ARRIVE_S + REPAIR_S + 0.3)
+    w.pick({ colour: '#ff4f24', finish: 0 })
+    w.spray()
+    await run(w, SPRAY_S + 0.2)
+    check(w.phase !== 'spraying' && previews.length === 2 && previews[1] === null, 'a spray that fails takes the unsprayed preview off the car')
+  }
+  {
     const p = page(), w = service(p.n)
     p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
     await run(w, ARRIVE_S + REPAIR_S + 0.3)
