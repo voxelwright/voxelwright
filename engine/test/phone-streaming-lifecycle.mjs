@@ -401,7 +401,7 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
   }
 
   try {
-    check(PHONE_MAX_STREET_MESH_TYPES === 4, `PHONE_MAX_STREET_MESH_TYPES === 4 (got ${PHONE_MAX_STREET_MESH_TYPES})`)
+    check(PHONE_MAX_STREET_MESH_TYPES === 2, `PHONE_MAX_STREET_MESH_TYPES === 2 (got ${PHONE_MAX_STREET_MESH_TYPES})`)
 
     const heroRenderer = await createHeroRenderer(device, heroGet)
     const streetMesh = createStreetMesh({
@@ -744,6 +744,37 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
         const liveMasks = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter((t) => !t.destroyed).length
         check(liveMasks === PHONE_MAX_STREET_MESH_TYPES && maskRenderer.surfaceMaskKeys().size === PHONE_MAX_STREET_MESH_TYPES && maskStreet.typeCount === PHONE_MAX_STREET_MESH_TYPES - 1,
           `combined player (1) + street (${maskStreet.typeCount}) hero-surface-mask textures capped at ${PHONE_MAX_STREET_MESH_TYPES} on phone (liveMasks=${liveMasks}, keys=${maskRenderer.surfaceMaskKeys().size})`)
+        // Verify phone street-mesh skips subMeshes & lod1 (1 hero-vertices + 1 hero-atlas per sleeping model)
+        // AND actively evicts LRU sleeping types when a 2nd external awake car arrives (#544 Wave 7C-2).
+        const richModel = makeMaskedModel(9)
+        richModel.heroMeshLod1 = { ...richModel.heroMesh }
+        richModel.heroSubMeshes = [
+          { slot: 'cockpit', id: 'cockpit-0', descriptor: { ...richModel.heroMesh } },
+          { slot: 'engineBay', id: 'engine-0', descriptor: { ...richModel.heroMesh } },
+        ]
+        maskStreet.clear()
+        let richReady = false
+        for (let t = 0; t < 150 && !richReady; t++) {
+          richReady = Boolean(maskStreet.type(richModel, 0))
+          if (!richReady) await new Promise((r) => setTimeout(r, 10))
+        }
+        const liveHeroVertsAfterRich = (maskStats().buffersByLabel.get('hero-vertices') ?? []).filter((b) => !b.destroyed).length
+        const liveHeroAtlasesAfterRich = (maskStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
+        check(richReady && liveHeroVertsAfterRich === 2 && liveHeroAtlasesAfterRich === 2,
+          `phone street-mesh skips subMeshes & lod1 so player (1) + sleeping model (1) stay at 2 hero-vertices & 2 hero-atlas (verts=${liveHeroVertsAfterRich}, atlases=${liveHeroAtlasesAfterRich})`)
+        maskStreet.pose(5999, richModel, 0, [0, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+        // A 2nd awake external car arrives -> effectiveTypeCap drops to 0 -> active sleeping car evicted back to voxels.
+        const awakeModel2 = makeMaskedModel(10)
+        const awakeSkin2 = await maskRenderer.loadSkin('awake-car-2', 1, {
+          descriptor: { version: 1, url: awakeModel2.heroMesh.url, sha256: awakeModel2.heroMesh.sha256, byteLength: awakeModel2.heroMesh.byteLength },
+          surfaceMask: awakeModel2.heroSurfaceMask,
+          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64).fill(1), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
+        })
+        maskStreet.type(streetModels[0], 0)
+        const liveMasksAfterAwake2 = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter((t) => !t.destroyed).length
+        check(maskStreet.typeCount === 0 && liveMasksAfterAwake2 === PHONE_MAX_STREET_MESH_TYPES,
+          `street-mesh actively evicts sleeping hero type when external awake cars fill cap (streetTypes=${maskStreet.typeCount}, liveMasks=${liveMasksAfterAwake2})`)
+        awakeSkin2.release()
         maskStreet.clear()
         // Verify concurrent hero loadSkin calls serialize on phone (max 1 HMS1 fetch in flight).
         maxInFlight = 0
@@ -1230,8 +1261,8 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
             source: \`
               export const HOLD = { keep: [28, 12, 8], pageKeep: [28, 12, 8], bytes: 128 << 20 };
               export let DEVICE = 'desktop';
-              export const BUDGETS = { phone: { keep: [4, 3, 2], maxBodies: 24, maxFires: 600 }, tablet: { keep: [8, 6, 4], maxBodies: 64, maxFires: 1800 }, desktop: { keep: [28, 12, 8], maxBodies: 128, maxFires: 4000 } };
-              export const setBudgetTier = (t) => { DEVICE = t === 'phone' ? 'phone' : 'desktop'; HOLD.keep = [...BUDGETS[t].keep]; globalThis.__bayTier = { t, DEVICE, keep: HOLD.keep }; return BUDGETS[t] };
+              export const BUDGETS = { phone: { keep: [4, 2, 1], pageKeep: [4, 1, 0], maxBodies: 48, maxFires: 1200 }, tablet: { keep: [8, 6, 4], pageKeep: [8, 4, 4], maxBodies: 64, maxFires: 1800 }, desktop: { keep: [28, 12, 8], pageKeep: [28, 12, 8], maxBodies: 128, maxFires: 4000 } };
+              export const setBudgetTier = (t, keepMode) => { DEVICE = t === 'phone' ? 'phone' : 'desktop'; HOLD.keep = [...BUDGETS[t].keep]; HOLD.pageKeep = [...BUDGETS[t].pageKeep]; globalThis.__bayTier = { t, DEVICE, keep: HOLD.keep, keepMode }; return BUDGETS[t] };
               export const open = async () => globalThis.__fakeCore;
               export const near = async () => true;
               export const need = async () => true;
@@ -1261,8 +1292,8 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
     timeout: 15_000,
   })
   const { budgetCalls: moverBudgets, bayTier } = JSON.parse(moverOut.trim().split('\n').at(-1))
-  check(bayTier?.t === 'phone' && bayTier?.DEVICE === 'phone' && JSON.stringify(bayTier?.keep) === '[4,3,2]',
-    `mover.ts syncs worker-local bay.ts to phone tier & HOLD.keep=[4,3,2] (got ${JSON.stringify(bayTier)})`)
+  check(bayTier?.t === 'phone' && bayTier?.DEVICE === 'phone' && JSON.stringify(bayTier?.keep) === '[4,2,1]' && bayTier?.keepMode === 'page',
+    `mover.ts syncs worker-local bay.ts to phone tier & page keepMode (got ${JSON.stringify(bayTier)})`)
   check(moverBudgets.some((b) => b[0] === 2 && b[1] <= 16),
     `mover.ts invokes core.world_budget(2, ...) on phone budget (got ${JSON.stringify(moverBudgets)})`)
   const pbSrc = readFileSync(new URL('../page/main/physics-bridge.ts', import.meta.url), 'utf8')
@@ -1350,11 +1381,32 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
     && heroSrc.includes("DEVICE === 'phone' && freeSlots.length >= 8"),
     'hero-mesh.ts bounds phone makeCarveCaps recursion, crashGrid retention, and freeSlots pool')
 
-  // 10d. Phone Wasm & Mover tier map + live core.wasm FineBuf/Nav/Mover regression check.
-  check(JSON.stringify(BUDGETS.phone.keep) === '[4,2,1]' && JSON.stringify(BUDGETS.phone.pageKeep) === '[4,2,0]',
+  // 10d. Phone Wasm, Mover, GPU pieces, and render-scale caps + live core.wasm FineBuf/Nav regression check (#544 Wave 7C-2).
+  check(JSON.stringify(BUDGETS.phone.keep) === '[4,2,1]' && JSON.stringify(BUDGETS.phone.pageKeep) === '[4,1,0]',
     `BUDGETS.phone pack LRU caps tightened (keep=${JSON.stringify(BUDGETS.phone.keep)}, pageKeep=${JSON.stringify(BUDGETS.phone.pageKeep)})`)
-  check(BUDGETS.phone.moverKeeps === 10 && WARM_TILES_PHONE === 2,
-    `BUDGETS.phone.moverKeeps=10 and WARM_TILES_PHONE=2 (got moverKeeps=${BUDGETS.phone.moverKeeps}, nav=${WARM_TILES_PHONE})`)
+  check(BUDGETS.phone.mainKeeps === 4 && BUDGETS.phone.moverKeeps === 10 && WARM_TILES_PHONE === 2,
+    `BUDGETS.phone.mainKeeps=4, moverKeeps=10, WARM_TILES_PHONE=2 (got main=${BUDGETS.phone.mainKeeps}, mover=${BUDGETS.phone.moverKeeps}, nav=${WARM_TILES_PHONE})`)
+  check(BUDGETS.phone.maxRenderScale === BUDGETS.phone.qualityRenderScale && BUDGETS.phone.maxRenderScale <= 0.67,
+    `BUDGETS.phone.maxRenderScale capped at qualityRenderScale=${BUDGETS.phone.qualityRenderScale} so settling never scales past baseline (got ${BUDGETS.phone.maxRenderScale})`)
+  check(BUDGETS.phone.maxStreetFaces === 20,
+    `BUDGETS.phone.maxStreetFaces tightened to 20 (got ${BUDGETS.phone.maxStreetFaces})`)
+
+  const bootSrc = readFileSync(new URL('../page/main/boot.ts', import.meta.url), 'utf8')
+  const moverSrc = readFileSync(new URL('../page/mover.ts', import.meta.url), 'utf8')
+  const baySrc2 = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
+  const piecesSrc = readFileSync(new URL('../page/pieces.ts', import.meta.url), 'utf8')
+  const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
+  const livingSrc = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
+  check(bootSrc.includes('need(c, x, z, x + 1, z + 1, 16)') && moverSrc.includes('need(core, target[0], target[1], target[0] + 1, target[1] + 1, 16, 8000)'),
+    'boot.ts & mover.ts load single L1 tile on phone (avoiding 2x2=4 L1 corner spikes)')
+  check(baySrc2.includes('if (took && level === 0) taken(core, entry.x0, entry.z0, size)'),
+    'bay.ts only invokes setTaken/world_regrow on fine L0 pack arrival (never coarse L1/L2)')
+  check(piecesSrc.includes('const PHONE_MAX_BENT = 4') && piecesSrc.includes('const phoneBentIdleMs = 1_500'),
+    'pieces.ts caps phone piece.bent GPU buffers at 4 and sweeps farCut/idle bent buffers after 1.5 s')
+  check(streetSrc.includes("const heavyFaceCap = () => (DEVICE === 'phone' ? 2 : Math.floor(BUDGET.maxStreetFaces / 3))") && streetSrc.includes("DEVICE === 'phone' && heavyCount > heavyCap"),
+    'street.ts caps phone heavy smooth street car face buffers at 2 and actively downgrades oldest excess to coarse lod[0]')
+  check(livingSrc.includes('const subConfigs = phoneTier && thing.ambient && thing !== riding') && livingSrc.includes('const lod1Config = phoneTier ? undefined : config.lod1'),
+    'living.ts skips lod1 and ambient non-ridden subMeshes on phone to bound hero-vertices/hero-atlas')
 
   const coreWasmBytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
   const { instance } = await WebAssembly.instantiate(coreWasmBytes, {})
@@ -1382,8 +1434,8 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   for (let step = 0; step < 20; step++) c.nav_bake_area(step * 384, 0, WARM_TILES_PHONE, 25)
   const navTiles = c.nav_tile_count()
   const navBytes = c.core_mem_stat(20)
-  check(navTiles <= 64 && navBytes > 0 && navBytes <= 4 * 1024 * 1024,
-    `core.wasm phone nav stays <= 64 tiles and reports core_mem_stat(20) (${navTiles} tiles, ${(navBytes / 1048576).toFixed(2)} MB)`)
+  check(navTiles <= 40 && navBytes > 0 && navBytes <= 4 * 1024 * 1024,
+    `core.wasm phone nav stays <= 40 tiles and reports core_mem_stat(20) (${navTiles} tiles, ${(navBytes / 1048576).toFixed(2)} MB)`)
 }
 
 console.log(`\nphone-streaming-lifecycle: ${passed} passed, ${failed} failed`)

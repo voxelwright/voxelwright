@@ -424,13 +424,13 @@ export const TRANSIT_DRAWN = DEVICE === 'phone' ? 2000 : 2400
  * is open to cars and to the city's router, unlike every other tunnel (#352). */
 export const BROADWAY_BORE_WAY = 8921175
 /** Moving traffic spawn/retire/draw bounds (cells): stays inside phone `nearMain`'s ±200 m L1 loaded ground window (#255). */
-export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1900 : DRIVEN
+export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1450 : DRIVEN
 /** `holdLine` leaves a car on a held road that is in sight within this (cells): it would be seen to go. */
 const HOLD_SEEN = 4000
 /** A road on another layer than the one a racer kept to a line is on counts as this much further off the line (cells, `alongLine`). */
 const LINE_LAYER = 120
-export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 2000 : DRAWN
-const TRAFFIC_RETIRE = DEVICE === 'phone' ? 2000 : DRIVEN * 1.25
+export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 1500 : DRAWN
+const TRAFFIC_RETIRE = DEVICE === 'phone' ? 1750 : DRIVEN * 1.25
 /** A junction's lights (seconds): one cycle, each phase's green and amber, and how long a walking sign shows at the start of a green. */
 const CYCLE = 60, GREEN = 26, AMBER = 3, WALK = 16
 /** Cells a second: a car's top speed on a small street, an ordinary one and a wide one; how fast it gathers and stops. */
@@ -4434,7 +4434,7 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   const evictedFaceUntil = new Map<string, number>()
   const activeFaceScratch = new Set<string>()
-  const heavyFaceCap = () => (DEVICE === 'phone' ? 6 : Math.floor(BUDGET.maxStreetFaces / 3))
+  const heavyFaceCap = () => (DEVICE === 'phone' ? 2 : Math.floor(BUDGET.maxStreetFaces / 3))
   const isHeavyFace = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
   const syncActiveFaces = (protectKey?: string) => {
     activeFaceScratch.clear()
@@ -4470,6 +4470,36 @@ export function street(o: {
         faces.delete(k)
         noteFaceEvicted(k, now)
         heavyCount--
+      }
+      // On phones, if active drawn sleeping cars still pin > heavyCap heavy smooth face buffers (e.g. when
+      // hovering over a dense street during settling), downgrade the oldest active heavy key back to coarse lod-0
+      // so its GPU `piece faces` buffer drops to refcount 0 and destroys (#544).
+      if (DEVICE === 'phone' && heavyCount > heavyCap) {
+        for (const [k, v] of faces) {
+          if (heavyCount <= heavyCap) break
+          if (v === 'asked' || !isHeavyFace(v) || k === protectKey) continue
+          let pinnedByPending = false
+          for (const c of pending.keys()) {
+            if (`${c.model.id}/${c.paint}/${c.shown}` === k) { pinnedByPending = true; break }
+          }
+          if (pinnedByPending) continue
+          for (const c of [...drawn]) {
+            if (`${c.model.id}/${c.paint}/${c.shown}` !== k) continue
+            const lod = lods(c.model)
+            const coarse = lod.length ? faces.get(`${c.model.id}/${c.paint}/${lod[0].i}`) : undefined
+            if (coarse && coarse !== 'asked') {
+              c.piece?.destroy()
+              c.piece = o.pieces.add(coarse, true)
+              c.shown = `${lod[0].i}`
+              c.placed = false
+            } else {
+              hide(c)
+            }
+          }
+          faces.delete(k)
+          noteFaceEvicted(k, now)
+          heavyCount--
+        }
       }
     }
     if (faces.size > cap) {
@@ -5018,8 +5048,8 @@ export function street(o: {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2], ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
       if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
-        const fineDist = DEVICE === 'phone' ? 280 : 450
-        const medDist = DEVICE === 'phone' ? 550 : 700
+        const fineDist = DEVICE === 'phone' ? 200 : 450
+        const medDist = DEVICE === 'phone' ? 360 : 700
         const curIdx = c.shown ? lod.findIndex((x) => `${x.i}` === c.shown) : -1
         const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
         const medExit = curIdx >= 1 ? medDist + 100 : medDist

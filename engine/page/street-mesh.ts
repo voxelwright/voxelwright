@@ -25,7 +25,7 @@ export const STREET_MESH_HYSTERESIS = 1.15
 /** Wheel ids for sleeping cars, clear of living things' and chunks' ids (wheels.ts keys its state by id). */
 export const STREET_WHEEL_ID = 1 << 30
 /** Maximum combined phone hero-mesh model types (sleeping street-mesh + awake player/living masks) before evicting idle types (#544). */
-export const PHONE_MAX_STREET_MESH_TYPES = 4
+export const PHONE_MAX_STREET_MESH_TYPES = 2
 /** How long a type counts as in use after a car asked for it: a prewarm never takes the place of one that does (#544). */
 const WARM_HOLD_MS = 1000
 
@@ -160,8 +160,8 @@ export function createStreetMesh(o: {
     for (const k of [...paints.keys()]) if (k.startsWith(prefix)) paints.delete(k)
   }
 
-  /** Evicts least-recently-used idle car model types (0 active sleeping cars) past `limit` so phone VRAM plateaus (#544). */
-  const evictIdleTypes = (protect?: StreetMeshModel, limit = effectiveTypeCap()) => {
+  /** Evicts least-recently-used car model types past `limit` so phone VRAM plateaus (#544). Prefers idle (`activeCars === 0`) types; when an external awake car shrinks `limit` below `readyCount`, falls back to evicting the LRU sleeping type back to voxels. */
+  const evictIdleTypes = (protect?: StreetMeshModel, limit = effectiveTypeCap(), allowActiveEvict = false) => {
     if (!Number.isFinite(limit)) return
     let readyCount = 0
     for (const st of types.values()) if (st.status === 'ready') readyCount++
@@ -171,6 +171,26 @@ export function createStreetMesh(o: {
       for (const [m, st] of types) {
         if (m === protect || st.status !== 'ready' || st.activeCars > 0) continue
         if (!victimSt || st.lastUsed < victimSt.lastUsed) { victimM = m; victimSt = st }
+      }
+      if (!victimM && allowActiveEvict) {
+        for (const [m, st] of types) {
+          if (m === protect || st.status !== 'ready') continue
+          if (!victimSt || st.lastUsed < victimSt.lastUsed) { victimM = m; victimSt = st }
+        }
+        if (victimM) {
+          for (const [key, cm] of [...carModels]) {
+            if (cm !== victimM) continue
+            const car = cars.get(key)
+            cars.delete(key)
+            carModels.delete(key)
+            if (car) {
+              car.hero.skin.release()
+              car.hero.lod1?.release()
+              for (const { skin } of car.hero.subs ?? []) skin.release()
+            }
+          }
+          if (victimSt) victimSt.activeCars = 0
+        }
       }
       if (!victimM || !victimSt) break
       releaseType(victimM, victimSt)
@@ -235,24 +255,28 @@ export function createStreetMesh(o: {
           baseline = { kinds, size: look.size }
           wheels = hero.wheels && hero.wheels.feet.length === motor.feet.length ? hero.wheels : (preProfile ?? carved?.profile)
         }
-        const subConfigs = (hero.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
+        // On phones, sleeping street cars omit sub-meshes (hidden engineBay / interior cockpit) and duplicate lod1
+        // skins so each sleeping car type holds 1 hero-vertices + 1 hero-atlas instead of 3-6 (#544).
+        const phoneTier = DEVICE === 'phone'
+        const subConfigs = phoneTier ? [] : (hero.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
+        const lod1Desc = phoneTier ? undefined : hero.lod1
         const tag = `street-type:${m.id}`, gen = ++generation
         const settled = await Promise.allSettled([
           r.loadSkin(tag, gen, { descriptor: hero.descriptor, charts: hero.charts, baseline, ...(hero.surfaceMask ? { surfaceMask: hero.surfaceMask } : {}) }),
           ...subConfigs.map((sub, k) => r.loadSkin(`${tag}:sub:${k}`, gen, { descriptor: sub.descriptor, baseline })),
-          ...(hero.lod1 ? [r.loadSkin(`${tag}:lod1`, gen, { descriptor: hero.lod1, charts: hero.lod1Charts, baseline })] : []),
+          ...(lod1Desc ? [r.loadSkin(`${tag}:lod1`, gen, { descriptor: lod1Desc, charts: hero.lod1Charts, baseline })] : []),
         ])
         const loaded = settled.flatMap(s => s.status === 'fulfilled' ? [s.value] : [])
         const failed = settled.find(s => s.status === 'rejected')
         if (failed) { for (const skin of loaded) skin.release(); throw failed.reason }
-        const lod1 = hero.lod1 ? loaded.pop() : undefined
+        const lod1 = lod1Desc ? loaded.pop() : undefined
         const [root, ...subRoots] = loaded
         const maskKey = hero.surfaceMask ? `${hero.descriptor.sha256}:${hero.surfaceMask.sha256}` : undefined
         types.set(m, { status: 'ready', root, ...(lod1 ? { lod1 } : {}), subs: subConfigs.map((sub, k) => ({ sub, root: subRoots[k] })),
           look: { size: [...look.size], per: look.per, low: [...look.low] }, kinds, ...(wheels ? { wheels } : {}), front: motor.front & 3,
           ...(maskKey ? { maskKey } : {}), lastUsed: ++useTick, askedAt: performance.now(), activeCars: 0 })
         paints.set(`${m.id}/${paint}`, { status: 'ready', hero })
-        evictIdleTypes(m)
+        evictIdleTypes(m, effectiveTypeCap(), true)
       } catch (error) {
         types.set(m, { status: 'failed', error: String(error) })
         console.warn(`street mesh ${m.id}: ${String(error)}`)
@@ -308,11 +332,11 @@ export function createStreetMesh(o: {
       const state = types.get(m)
       if (!state) {
         const mk = maskKeyOf(m)
-        evictIdleTypes()
+        evictIdleTypes(undefined, effectiveTypeCap(), true)
         if (roomToWarm(mk)) loadType(m, paint)
         return
       }
-      if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); paintOf(m, paint); evictIdleTypes(m) }
+      if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); paintOf(m, paint); const cap = effectiveTypeCap(); evictIdleTypes(cap === 0 ? undefined : m, cap, true) }
     },
     /** The model's skins once loaded (and starts loading them if within the phone type cap); undefined while loading or capped. */
     type(m: StreetMeshModel, paint: number): TypeReady | undefined {
@@ -321,7 +345,9 @@ export function createStreetMesh(o: {
       if (!state) {
         const cap = effectiveTypeCap(maskKeyOf(m))
         if (Number.isFinite(cap)) {
-          // Make room by evicting an idle type first; if all `cap` slots are actively worn or loading, keep this car on voxels (#544).
+          // If external awake cars shrank the live budget below readyCount, actively evict sleeping types back to cap first.
+          evictIdleTypes(undefined, cap, true)
+          // Make room for this incoming type by evicting an idle type; if all `cap` slots are actively worn or loading, keep this car on voxels (#544).
           evictIdleTypes(undefined, Math.max(0, cap - 1))
           let held = 0
           for (const st of types.values()) if (st.status === 'loading' || st.status === 'ready') held++
@@ -330,7 +356,13 @@ export function createStreetMesh(o: {
         loadType(m, paint)
         return undefined
       }
-      if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); evictIdleTypes(m); return state }
+      if (state.status === 'ready') {
+        state.lastUsed = ++useTick
+        state.askedAt = performance.now()
+        const cap = effectiveTypeCap()
+        evictIdleTypes(cap === 0 ? undefined : m, cap, true)
+        return types.get(m) === state ? state : undefined
+      }
       return undefined
     },
     /**

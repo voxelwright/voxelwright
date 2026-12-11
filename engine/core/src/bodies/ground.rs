@@ -249,13 +249,21 @@ impl Ground {
         self.shrink_edit_indices();
     }
 
-    /// Reclaims excess hash-table capacity in `sector_edits` and `col_edits` after phone edit pruning (#541).
+    /// Reclaims excess hash-table and parallel-vec capacity in edit storage after phone edit pruning (#541, #544).
     pub(crate) fn shrink_edit_indices(&mut self) {
-        if self.sector_edits.capacity() > self.sector_edits.len().saturating_mul(4).max(128) {
-            self.sector_edits.shrink_to(self.sector_edits.len().max(64));
+        if self.sector_edits.capacity() > self.sector_edits.len().saturating_mul(2).max(64) {
+            self.sector_edits.shrink_to(self.sector_edits.len().max(32));
         }
-        if self.col_edits.capacity() > self.col_edits.len().saturating_mul(4).max(64) {
-            self.col_edits.shrink_to(self.col_edits.len().max(32));
+        if self.col_edits.capacity() > self.col_edits.len().saturating_mul(2).max(32) {
+            self.col_edits.shrink_to(self.col_edits.len().max(16));
+        }
+        let target = self.edits.len().max(64);
+        if self.edits.capacity() > target.saturating_mul(4) {
+            self.edits.shrink_to(target);
+            self.own_edits.shrink_to(target);
+            self.transient_edits.shrink_to(target);
+            self.boxes.shrink_to(target);
+            self.run_index.shrink_to(target);
         }
     }
 

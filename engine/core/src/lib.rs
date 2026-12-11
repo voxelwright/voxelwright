@@ -596,9 +596,9 @@ const PHONE_GROUND_TRANSIENT_COUNT_CAP: usize = 512;
 const PHONE_GROUND_INDEX_KEYS_CAP: usize = 384;
 const PHONE_GROUND_INDEX_KEYS_TARGET: usize = 192;
 /// Phone-tier cached nav tile bounds (#544): phone warms radius 2 (5×5 = 25 tiles), so capping `NavWorld::cache`
-/// at 64 -> 48 tiles (protecting radius 3 = ~29 tiles) bounds `wasmPage` nav memory under ~2 MB across multi-km drives.
-const PHONE_NAV_TILES_CAP: usize = 64;
-const PHONE_NAV_TILES_TARGET: usize = 48;
+/// at 40 -> 28 tiles (protecting radius 2, dist² <= 5) bounds `wasmPage` nav memory under ~1.2 MB across multi-km drives.
+const PHONE_NAV_TILES_CAP: usize = 40;
+const PHONE_NAV_TILES_TARGET: usize = 28;
 
 #[inline]
 fn reclaim_edits_scratch(edits: &mut Vec<i32>) {
@@ -631,7 +631,7 @@ fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
     }
     let tx = nav::heightfield::world_to_tile(fx.floor() as i32);
     let tz = nav::heightfield::world_to_tile(fz.floor() as i32);
-    i.nav.cache.trim_to(tx, tz, PHONE_NAV_TILES_CAP, PHONE_NAV_TILES_TARGET, 9);
+    i.nav.cache.trim_to(tx, tz, PHONE_NAV_TILES_CAP, PHONE_NAV_TILES_TARGET, 5);
 }
 
 /// Retires transient destruction beyond the active phone window and enforces the existing rubble byte budget.
@@ -7230,8 +7230,20 @@ mod tests {
     }
 
     #[test]
-    fn phone_nav_cap_64_and_sector_bits_limit_tiers() {
+    fn phone_nav_cap_40_and_sector_bits_limit_tiers() {
         world_forget();
+        world_budget(2, 4, 48, 1200);
+        nav_reset();
+        let _ = nav_bake_area(0.0, 0.0, 1, 5);
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
+            assert_eq!(b.ground.sector_bits_limit(), 8, "keep_limit=4 must allocate 8 Sector::Bits slots");
+        });
+        world_budget(2, 8, 48, 1200);
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies initialized");
+            assert_eq!(b.ground.sector_bits_limit(), 16, "keep_limit=8 must allocate 16 Sector::Bits slots");
+        });
         world_budget(2, 10, 48, 1200);
         nav_reset();
         for step in 0..20 {
@@ -7244,8 +7256,35 @@ mod tests {
         });
         let tiles = nav_tile_count();
         let nav_bytes = core_mem_stat(20);
-        assert!(tiles <= 64, "phone nav_tile_count must stay <= 64 (got {tiles})");
+        assert!(tiles <= 40, "phone nav_tile_count must stay <= 40 (got {tiles})");
         assert!(nav_bytes > 0 && nav_bytes <= 4 * 1024 * 1024, "core_mem_stat(20) nav heap bounded (got {nav_bytes} bytes)");
+        world_forget();
+    }
+
+    #[test]
+    fn phone_edit_indices_shrink_after_pruning() {
+        world_forget();
+        world_budget(2, 4, 48, 1200);
+        for k in 0..400 {
+            let x = k * 70;
+            // Edit::Runs with 1 run: [tag=1, count=1, x0, x1, y, z, kind]
+            let words = [1i32, 1, x, x + 2, 10, 0, 1];
+            let ptr = edits_room(words.len());
+            unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len()) };
+            world_edit_transient(-1, 1);
+        }
+        let peak_index = core_mem_stat(8);
+        assert!(peak_index > 8_000, "expected edit index storage to grow with 400 scattered runs (got {peak_index})");
+        let groups = [1i32];
+        let ptr = edits_room(groups.len());
+        unsafe { std::ptr::copy_nonoverlapping(groups.as_ptr(), ptr, groups.len()) };
+        world_retire_edits(1);
+        assert_eq!(core_mem_stat(16), 0, "all retired transient edits must be compacted away");
+        let after_index = core_mem_stat(8);
+        assert!(
+            after_index < peak_index / 2,
+            "shrink_edit_indices must reclaim edit vec & hash table capacity (peak={peak_index}, after={after_index})"
+        );
         world_forget();
     }
 }

@@ -419,7 +419,7 @@ export let DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
 export const BUDGETS = {
   phone: {
     keep: [4, 2, 1],
-    pageKeep: [4, 2, 0],
+    pageKeep: [4, 1, 0],
     bytes: 16 << 20,
     packCache: 8,
     packBytes: 16 << 20,
@@ -429,7 +429,9 @@ export const BUDGETS = {
     faces: 1_500_000,
     // The dynamic resolution governor's range (res-governor.ts, #704), per axis: Performance drives between min and max;
     // Quality rests at qualityRenderScale (the TSR Quality preset) and lowers only while its lock is missed. max sizes the targets.
-    maxRenderScale: 0.75,
+    // On phones, cap maxRenderScale at 0.67 (matching qualityRenderScale) so idle/parked settling never scales above
+    // baseline or inflates render-target VRAM past the jetsam budget (#544).
+    maxRenderScale: 0.67,
     minRenderScale: 0.5,
     driveMinRenderScale: 0.5,
     qualityRenderScale: 0.67,
@@ -459,13 +461,13 @@ export const BUDGETS = {
     mapBldgMinH: 12,
     mapBldgBoxBelow: 48,
     mapRasterDiv: 2,
-    mainKeeps: 8,
+    mainKeeps: 4,
     moverKeeps: 10,
     maxLiving: 6,
     maxBodies: 48,
     maxFires: 1_200,
     maxFineKept: 2,
-    maxStreetFaces: 48,
+    maxStreetFaces: 20,
     streetRadius: 4_500,
     maxStreetSquares: 6,
     namesKept: 8,
@@ -834,18 +836,23 @@ export function budgetTierFor(base: 'phone' | 'tablet' | 'desktop', hints: TierH
   if (isIntegratedGpu(hints)) return 'igpu'
   return 'desktop'
 }
-/** Updates the live `BUDGET` binding, `HOLD` caps, `TIER_CODE`/`DEVICE`, and pack cache budget once `budgetTierFor` resolves (#811). */
-export function setBudgetTier(tier: BudgetTier): Budget {
+/** Updates the live `BUDGET` binding, `HOLD` caps, `TIER_CODE`/`DEVICE`, and pack cache budget once `budgetTierFor` resolves (#811).
+ * Pass `keepMode = 'page'` in `mover.ts` so phone mover clamps its worker-side Bay LRU to `pageKeep` (`[4, 1, 0]`, #544). */
+let workerKeepMode: 'worker' | 'page' = 'worker'
+const clampWorkerKeep = (base: readonly number[]): number[] =>
+  workerKeepMode === 'page' ? base.map((v, i) => Math.min(v, BUDGET.pageKeep[i] ?? v)) : [...base]
+export function setBudgetTier(tier: BudgetTier, keepMode?: 'worker' | 'page'): Budget {
   BUDGET = BUDGETS[tier]
   TIER_CODE = tier === 'phone' ? 2 : tier === 'tablet' ? 1 : 0
   DEVICE = tier === 'phone' ? 'phone' : 'desktop'
+  if (keepMode) workerKeepMode = keepMode
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
   setWheelPackCacheCap(tier === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
   setBrotliIdleMs(tier === 'phone' ? 3000 : 0)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes
-  toldKeep = [...BUDGET.keep]
+  toldKeep = clampWorkerKeep(BUDGET.keep)
   return BUDGET
 }
 /** What a tier's lookahead is asked for: the tier's seconds of travel, capped by its metres. */
@@ -1825,7 +1832,7 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
     if (!told.tiles) return
     e.stopImmediatePropagation()
     if ('wasm' in told) deliverWasm(told.wasm ?? null)
-    port = told.tiles; toldLevels = told.levels ?? LEVELS; toldKeep = told.keep ?? HOLD.keep
+    port = told.tiles; toldLevels = told.levels ?? LEVELS; toldKeep = clampWorkerKeep(told.keep ?? HOLD.keep)
     toldHeroes = told.heroes; toldSquares = told.squares; toldKerbs = told.kerbs; toldBridges = told.bridges
     port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
       // Answered at once, whatever this worker is waiting on: the page knows it is there (`silent`).
@@ -2326,7 +2333,9 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           }
           entry.took = took
           entry.ready = true; resting.delete(key); restFor.delete(key)
-          if (took) taken(core, entry.x0, entry.z0, size)
+          // Only fine L0 packs refine collision/nav ground; coarse L1/L2 loads must not invoke `world_regrow`
+          // (which passes `gstep = None` to `ground_came` and would wipe 1 km of fine sectors, nav tiles, and Far jobs, #544).
+          if (took && level === 0) taken(core, entry.x0, entry.z0, size)
           return took
         } finally {
           // Release refcounted tile buffer (or worker-side cloned buffer) immediately after Wasm ingestion (#544).

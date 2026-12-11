@@ -1128,8 +1128,10 @@ fn recycle_pack(pack: Pack) {
     if !REUSE_PACKS.get() || !pack.cooked {
         return;
     }
+    // Keep up to two recycled packs (6 MiB total) so two ~2.1 MiB downtown SF L0 tiles dropped on a diagonal
+    // crossing both stay pooled and reuse their rasters in place instead of fragmenting dlmalloc (#544).
     const MAX_PACKS: usize = 2;
-    const MAX_BYTES: usize = 4 << 20;
+    const MAX_BYTES: usize = 6 << 20;
     SPARE_PACKS.with_borrow_mut(|pool| {
         // A burst on a diagonal crosses two tile edges. Keep the most recent chunks within a fixed allowance.
         let bytes = pack.heap_bytes();
@@ -11357,6 +11359,39 @@ mod tests {
             b.extend((n as i32).to_le_bytes());
         }
         b
+    }
+
+    #[test]
+    fn recycle_pack_holds_two_downtown_l0_packs() {
+        reuse_packs(false);
+        reuse_packs(true);
+        let make_l0 = || {
+            let mut p = Pack::default();
+            p.cooked = true;
+            p.gstep = 10;
+            p.gw = 251;
+            p.tw = 532;
+            // ~2.15 MiB cooked L0 pack (matching real downtown SF L0 rasters + building verts)
+            p.ground = vec![0i16; 251 * 251];
+            p.top = vec![0i16; 532 * 532];
+            p.class = vec![0u8; 532 * 532];
+            p.tint = vec![0u8; 532 * 532];
+            p.under_leaf_road = vec![0u8; 532 * 532];
+            p.walls = vec![0u16; 532 * 532];
+            p.verts = vec![[0i32; 3]; 12_000];
+            p
+        };
+        let p1 = make_l0();
+        let p2 = make_l0();
+        assert!(p1.heap_bytes() > 2 * 1024 * 1024, "expected >2 MiB L0 pack, got {}", p1.heap_bytes());
+        recycle_pack(p1);
+        recycle_pack(p2);
+        let pooled = SPARE_PACKS.with_borrow(|pool| pool.len());
+        assert_eq!(pooled, 2, "6 MiB recycle pool must keep both ~2.15 MiB downtown L0 packs");
+        let got1 = spare_pack(10, 251, 532);
+        let got2 = spare_pack(10, 251, 532);
+        assert!(got1.top.capacity() >= 532 * 532 && got2.top.capacity() >= 532 * 532);
+        reuse_packs(false);
     }
 
     fn with_pack(f: impl FnOnce()) {
