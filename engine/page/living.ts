@@ -1014,6 +1014,8 @@ export function living(o: {
     horn(on: boolean, powertrain?: Powertrain): void
     siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit', car?: { carId?: number; ambient?: boolean }): void
+    radioKey?(code: string, e?: KeyboardEvent): boolean
+    bindRadioButton?(el: HTMLElement): () => void
   }
 }): Living {
   const M = 10
@@ -1166,6 +1168,7 @@ export function living(o: {
   }
   let seat: HTMLButtonElement | null = null
   let repairBtn: HTMLButtonElement | null = null
+  let disposeRadioBtn: (() => void) | null = null
   const isDamaged = (thing: Thing | null) => {
     if (!thing) return false
     if (pendingDents.has(thing)) return true
@@ -1196,10 +1199,23 @@ export function living(o: {
       hornBtn.setAttribute('aria-label', 'Honk horn')
       util.append(hornBtn)
       if (o.audio?.radio) {
-        const radioBtn = button('radio', 'Radio', () => { o.audio?.radio?.('open') })
-        radioBtn.setAttribute('aria-haspopup', 'dialog')
-        radioBtn.setAttribute('aria-label', 'Open car radio and playlists')
-        util.append(radioBtn)
+        disposeRadioBtn?.()
+        disposeRadioBtn = null
+        if (o.audio.bindRadioButton) {
+          const radioBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button' })
+          radioBtn.dataset.act = 'radio'
+          radioBtn.dataset.radioWaveform = '1'
+          radioBtn.innerHTML = '<span class="rt-wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="rt-oct-lbl">Radio</span>'
+          radioBtn.setAttribute('aria-haspopup', 'region')
+          radioBtn.setAttribute('aria-label', 'Toggle Radio or hold for Quick Tuner')
+          disposeRadioBtn = o.audio.bindRadioButton(radioBtn)
+          util.append(radioBtn)
+        } else {
+          const radioBtn = button('radio', 'Radio', () => { o.audio?.radio?.('open') })
+          radioBtn.setAttribute('aria-haspopup', 'dialog')
+          radioBtn.setAttribute('aria-label', 'Open car radio and playlists')
+          util.append(radioBtn)
+        }
       }
       const camBtn = button('cam', 'Cam', nextView)
       camBtn.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
@@ -3264,7 +3280,7 @@ export function living(o: {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(null)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
