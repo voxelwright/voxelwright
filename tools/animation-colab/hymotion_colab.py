@@ -11,8 +11,10 @@ import argparse
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HYMOTION_REPO_URL = "https://github.com/Tencent-Hunyuan/HY-Motion-1.0.git"
@@ -346,7 +348,8 @@ HYMOTION_STANDING_TRANS_Y_M = 1.175
 def _export_npz_to_target(npz_path: Path, out_path: Path, fmt: str, fps: int) -> Path:
     import numpy as np  # type: ignore
 
-    bvh_path = out_path if fmt == "bvh" else out_path.with_suffix(".bvh")
+    # The FBX route's intermediate BVH stays in scratch, so it can never overwrite a requested BVH.
+    bvh_path = out_path if fmt == "bvh" else npz_path.with_suffix(".bvh")
     data = np.load(npz_path, allow_pickle=True)
     poses = data["poses"] if "poses" in data else data["rot6d"] if "rot6d" in data else data["body_pose"]
     trans = np.array(data["trans"], dtype=np.float32, copy=True) if "trans" in data else np.zeros((len(poses), 3), dtype=np.float32)
@@ -362,18 +365,17 @@ def _export_npz_to_target(npz_path: Path, out_path: Path, fmt: str, fps: int) ->
     write_smpl_to_mixamo_bvh(bvh_path, poses.tolist(), trans.tolist(), fps=fps)
 
     if fmt == "fbx":
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         convert_bvh_to_fbx_via_blender(bvh_path, out_path)
         return out_path
     return bvh_path
 
 
-def run_hymotion(args: argparse.Namespace) -> list[Path]:
-    if args.fps != SOURCE_FPS:
-        raise ValueError(f"HY-Motion 1.0 outputs native {SOURCE_FPS} fps; got --fps={args.fps}")
+def plan_clips(args: argparse.Namespace) -> list[dict]:
+    """Resolve every requested clip and output path, and refuse what would fail or overwrite, before any GPU work.
 
-    vram_gb = detect_gpu_vram_gb()
-    hf_repo, variant = resolve_model_variant(args.model_id, vram_gb)
-
+    Paths are made absolute here, against the launch directory, because generation runs inside the HY-Motion checkout.
+    """
     if args.batch:
         batch_specs = json.loads(args.batch) if isinstance(args.batch, str) else list(args.batch)
     else:
@@ -386,9 +388,52 @@ def run_hymotion(args: argparse.Namespace) -> list[Path]:
             "format": args.format,
         }]
 
+    clips: list[dict] = []
+    targets: set[Path] = set()
+    for spec in batch_specs:
+        name = str(spec["name"])
+        if name in ("", ".", "..") or Path(name).name != name:
+            raise ValueError(f"Clip name {name!r} must be a plain file name")
+        fmt = str(spec.get("format", args.format))
+        if fmt not in ("bvh", "fbx"):
+            raise ValueError(f"Unsupported format {fmt!r} for clip {name}: expected bvh or fbx")
+        if fmt == "fbx" and not shutil.which("blender"):
+            raise RuntimeError(
+                "FBX export requested but `blender` is not installed on this Colab runtime; use --format bvh instead."
+            )
+        seeds = [int(s) for s in spec.get("seeds", [spec.get("seed", args.seed)])]
+        outputs = []
+        for seed in seeds:
+            stem = name if len(seeds) == 1 else f"{name}_s{seed}"
+            if len(seeds) == 1 and spec.get("out"):
+                target = Path(spec["out"]).resolve()
+            else:
+                target = (Path(spec.get("out_dir", DEFAULT_OUT_DIR)) / f"{stem}.{fmt}").resolve()
+            if target in targets:
+                raise ValueError(f"Two clips would write the same file: {target}")
+            targets.add(target)
+            outputs.append((seed, stem, target))
+        clips.append({
+            "name": name,
+            "prompt": str(spec["prompt"]),
+            "duration": float(spec.get("duration", args.duration)),
+            "cfg_scale": float(spec.get("cfg_scale", 5.0)),
+            "format": fmt,
+            "outputs": outputs,
+        })
+    return clips
+
+
+def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
+    if args.fps != SOURCE_FPS:
+        raise ValueError(f"HY-Motion 1.0 outputs native {SOURCE_FPS} fps; got --fps={args.fps}")
+
+    vram_gb = detect_gpu_vram_gb()
+    hf_repo, variant = resolve_model_variant(args.model_id, vram_gb)
+
     print(
         f"[hymotion] VRAM={vram_gb:.1f} GB repo={hf_repo} variant={variant} "
-        f"clips={len(batch_specs)} fps={SOURCE_FPS}",
+        f"clips={len(clips)} fps={SOURCE_FPS}",
         flush=True,
     )
 
@@ -419,49 +464,31 @@ def run_hymotion(args: argparse.Namespace) -> list[Path]:
             disable_prompt_engineering=True,
         )
 
-        work_dir = Path("/content/hymotion_work/outputs")
-        work_dir.mkdir(parents=True, exist_ok=True)
-
-        for spec in batch_specs:
-            name = str(spec["name"])
-            prompt = str(spec["prompt"])
-            duration = float(spec.get("duration", args.duration))
-            seeds = [int(s) for s in spec.get("seeds", [spec.get("seed", args.seed)])]
-            fmt = str(spec.get("format", args.format))
-            cfg_scale = float(spec.get("cfg_scale", 5.0))
-            out_dir = Path(spec.get("out_dir", DEFAULT_OUT_DIR))
-            out_dir.mkdir(parents=True, exist_ok=True)
-
+        for clip in clips:
+            name, prompt, duration = clip["name"], clip["prompt"], clip["duration"]
+            seeds = [seed for seed, _, _ in clip["outputs"]]
             print(f"[hymotion] Generating {name}: duration={duration}s seeds={seeds} prompt={prompt!r}", flush=True)
-            clip_work = work_dir / name
-            clip_work.mkdir(parents=True, exist_ok=True)
 
             # Generate one seed at a time to stay within 24 GB-class L4 VRAM limits.
-            for seed in seeds:
-                for old in clip_work.glob("*"):
-                    if old.is_file():
-                        old.unlink()
-                stem = name if len(seeds) == 1 else f"{name}_s{seed}"
-                runtime.generate_motion(
-                    text=prompt,
-                    seeds_csv=str(seed),
-                    duration=duration,
-                    cfg_scale=cfg_scale,
-                    output_format="dict",
-                    original_text=prompt,
-                    output_dir=str(clip_work),
-                    output_filename=stem,
-                )
+            for seed, stem, target in clip["outputs"]:
+                # A fresh directory the runner owns: no stale .npz to pick up, nothing of the caller's to delete.
+                with tempfile.TemporaryDirectory(prefix="hymotion-") as scratch:
+                    runtime.generate_motion(
+                        text=prompt,
+                        seeds_csv=str(seed),
+                        duration=duration,
+                        cfg_scale=clip["cfg_scale"],
+                        output_format="dict",
+                        original_text=prompt,
+                        output_dir=scratch,
+                        output_filename=stem,
+                    )
 
-                npz_files = sorted(clip_work.glob(f"{stem}_*.npz"))
-                if not npz_files:
-                    raise RuntimeError(f"HY-Motion finished without writing .npz for {stem} in {clip_work}")
+                    npz_files = sorted(Path(scratch).glob(f"{stem}_*.npz"))
+                    if not npz_files:
+                        raise RuntimeError(f"HY-Motion finished without writing .npz for {stem}")
 
-                if len(seeds) == 1 and spec.get("out"):
-                    target = Path(spec["out"])
-                else:
-                    target = out_dir / f"{stem}.{fmt}"
-                saved = _export_npz_to_target(npz_files[0], target, fmt, args.fps)
+                    saved = _export_npz_to_target(npz_files[0], target, clip["format"], args.fps)
                 print(f"[hymotion] Exported {saved} ({saved.stat().st_size} bytes)", flush=True)
                 saved_paths.append(saved)
     finally:
@@ -472,9 +499,10 @@ def run_hymotion(args: argparse.Namespace) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    clips = plan_clips(args)
     if not args.skip_setup:
         ensure_hymotion_installed()
-    saved_list = run_hymotion(args)
+    saved_list = run_hymotion(args, clips)
     if not saved_list:
         raise RuntimeError("HY-Motion produced no output files")
     for saved in saved_list:

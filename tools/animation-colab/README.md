@@ -32,6 +32,7 @@ node tools/animation-colab/generate_motion.test.mjs
 
 - Installs `git-lfs` if missing and runs `git lfs pull` inside the cloned HY-Motion checkout so `WoodenMesh` binary templates and normalization stats are hydrated.
 - Invokes `T2MRuntime` directly (one seed at a time to stay inside 24 GB-class L4 VRAM), supporting both single-clip CLI runs and `--batch` JSON arrays (`[{name, prompt, duration, seeds, out}]`) to reuse one loaded model across multiple clips.
+- Checks every clip before any GPU work: output paths resolve against the launch directory, two clips may not write the same file, clip names must be plain file names, and `--format fbx` is refused when Blender is not on `PATH` (a fresh Colab runtime has none).
 - Subtracts HY-Motion `WoodenMesh`'s standing root offset (`1.175 m`) when converting `trans[:, 1]` into Mixamo BVH Y-channels so feet ground cleanly at `Y = 0` in Just Add Z without floating.
 
 ## Next steps after download
