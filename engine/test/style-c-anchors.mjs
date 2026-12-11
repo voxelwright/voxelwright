@@ -963,6 +963,7 @@ async function runCli() {
 
         const bucket = byCamera.get(cam.name)
         bucket.runs.push(metrics)
+        bucket.live ??= liveState // run 1's, whose frame becomes the canonical PNG
         bucket.buffers.push(pngBuf)
         bucket.files.push(pngPath)
         bucket.carInfo = carInfo
@@ -1042,6 +1043,7 @@ async function runCli() {
           files: bucket.files,
           plates: cam.plates,
           car: bucket.carInfo,
+          live: bucket.live, // what style-c-sky's night judge reads (giActive)
           summary: agg,
           runs: bucket.runs,
         }, null, 2)}\n`)
