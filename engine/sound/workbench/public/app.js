@@ -24,7 +24,9 @@ import {
 } from '/kit/src/index.js'
 
 // Resolve workbench-relative routes from the page, even when this module is bundled in assets/.
-const workbenchPath = (path) => `.${path}`
+// (Leading slashes collapse to one: a base of `//host` would send the API calls, uploads included, to another origin.)
+const workbenchBase = new URL('.', location.href).pathname.replace(/\/$/, '').replace(/^\/+/, '/')
+const workbenchPath = (path) => workbenchBase + path
 
 // ── Audio-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
 const AUDIO03_BRAND = Object.freeze({
@@ -2402,8 +2404,8 @@ $('#btn-mcp-info').addEventListener('click', () => {
   const dlg = $('#mcp-dialog')
   const section = (title, body) => el('div', { class: 'mcp-section' }, el('h3', {}, title), body)
   const httpHint = isAccessMode()
-    ? `POST ${new URL('./mcp', location.href)}\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
-    : `POST ${new URL('./mcp', location.href)}  (MCP 2025-03-26, JSON-RPC 2.0)`
+    ? `POST ${location.origin}${workbenchPath('/mcp')}\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
+    : `POST ${location.origin}${workbenchPath('/mcp')}  (MCP 2025-03-26, JSON-RPC 2.0)`
   mount($('#mcp-body'),
     el('p', {}, 'AI agents (Claude Code, Codex, Antigravity, Cursor) can read prompts, regenerate sounds, import files and links, save drafts and run the FM stations through the ', el('code', {}, 'voxelwright-audio'), ' MCP server.'),
     section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.mjs'] } } }, null, 2))),
