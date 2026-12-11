@@ -40,9 +40,10 @@ function checkOutput(label, out, { posts, site }) {
   const front = mounted && fs.existsSync(path.join(out, "index.html"));
   // mounted below its origin without a personal front page, "/" is another app; with one, "/" is built here
   const home = mounted ? null : HOME;
-  for (const route of [home, front ? HOME : null, front ? LITE : null, blogPath(site.base), sitePath(site.base, "/voxelmorphism/")].filter(Boolean)) {
+  for (const route of [home, front ? HOME : null, front ? LITE : null, blogPath(site.base)].filter(Boolean)) {
     if (!pageRoutes.includes(route)) fail(label, `missing destination ${route}`);
   }
+  for (const file of files) if (removed(rel(file), site.base)) fail(label, `${rel(file)}: /voxelmorphism/ was removed (#1355) and must not be built`);
   let embeds = 0;
   let links = 0;
 
@@ -58,6 +59,7 @@ function checkOutput(label, out, { posts, site }) {
     else if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(url)) return; // external
     else p = new URL(url, "https://site.invalid" + from).pathname;
     p = p.split("#")[0].split("?")[0];
+    if (removed(p, site.base)) fail(label, `${from}: links to the removed /voxelmorphism/ page (${url})`);
     if (mounted && !front && p === HOME) return; // the app that owns "/", not part of this build
     links++;
     if (!exists(p)) fail(label, `${from}: broken internal link ${url}`);
@@ -154,6 +156,15 @@ function checkOutput(label, out, { posts, site }) {
   if (!robots.includes(`Sitemap: ${site.origin}${sitePath(site.base, "/sitemap.xml")}`) || /^Disallow:\s*\/\s*$/m.test(robots)) fail(label, "robots.txt: must allow crawling and name the sitemap");
 
   return { pages: pageRoutes.length, posts: posts.length, embeds, links };
+}
+
+/**
+ * True for an address of the removed /voxelmorphism/ page (#1355): its route, its Markdown twin,
+ * its files and its share card, at the origin's root or under the base. The kit's own files keep
+ * its name (vendor/village/kit/voxelmorphism-<hash>.css) and are not the page's.
+ */
+function removed(p, base) {
+  return [p, p.startsWith(base) ? "/" + p.slice(base.length) : p].some((q) => /^\/(?:og\/)?voxelmorphism(?:$|\/|\.(?:md|png)$)/i.test(q));
 }
 
 /**

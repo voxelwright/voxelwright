@@ -50,7 +50,6 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
 | `/blog/tags/`, `/blog/tags/<tag>/` | Tags. |
-| `/blog/voxelmorphism/` | The Signal Desk, the kit's showcase. |
 | `/blog/llms.txt` | An [llms.txt](https://llmstxt.org) index that links every page's Markdown twin, the front page's `/index.md` first when it is built. |
 | `/blog/feed.xml` | An Atom feed of the newest 30 posts, full content. |
 | `/blog/sitemap.xml` | Every page route, `/` first when the front page is built. |
@@ -104,12 +103,13 @@ A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own,
 
 ## The kit
 
-`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as the Signal Desk's walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
+`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`). Every page is fitted as a walnut instrument (`FITTING` in `generator/pages.mjs`), and at night (the system's setting or the Lights key) the same case has its lights down.
 
 - The kit's stylesheet alone is the plain page, so every page reads without script.
 - `static/site.js` starts the kit. It calls `use()` with the renderer, or `use(null)` for a plain page, before the first `adopt()`, so a page never opens a second WebGPU device.
 - `?view=2d`, the footer's "Plain page" link, reduced motion or no WebGPU keep a page plain.
 - A part the site needs and the kit lacks goes into the kit, not into `static/site.css`.
+- There is no `/voxelmorphism/` page: the kit's showcase desk left the site (hardware customization is the game studio's). `npm --prefix site run check` fails if the build writes the route, its twin, its files or its share card, or links to it.
 
 The design rules are in the [site-craft skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/site-craft/SKILL.md).
 

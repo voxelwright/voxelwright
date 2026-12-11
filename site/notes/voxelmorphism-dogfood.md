@@ -1,6 +1,6 @@
 # Building the site from Voxelmorphism: what it found
 
-The site (blog, posts, tags, Signal Desk, 404) is built from the kit and nothing else, so every
+The site (blog, posts, tags, 404) is built from the kit and nothing else, so every
 gap shows up as a page that needs CSS or script the kit should have had. Fixed means fixed in the
 kit (Village branch `feature/site-dogfood`), not worked around here.
 
@@ -48,8 +48,8 @@ kit (Village branch `feature/site-dogfood`), not worked around here.
   `aria-pressed` is set during the kit's own click would catch it.- **Themes are script-only too.** `theme('rose')` writes inline tokens like the old fittings did,
   so a themed page flashes. The fittings' generated-CSS approach would serve `data-vx-theme`.
 - **The showcase desk's settings panel is not kit parts.** `showcase/desk.css` draws its own
-  segmented controls and select for profile, lighting and keycaps. The site's Signal Desk page
-  rebuilds that panel from `vx-toggle-group`, `vx-select` and `vx-toggle`; the showcase should too.
+  segmented controls and select for profile, lighting and keycaps. It should be built from
+  `vx-toggle-group`, `vx-select` and `vx-toggle`.
 - **The navbar demo needs 30 lines of page CSS** (the brand window, route sockets). If they are
   part of the navbar, they belong in `navbar.css`; if not, the demo should not suggest them.
 - **The showcase parts still use `parts.css`** for their ground and plate instead of `page.css`.
@@ -78,4 +78,3 @@ choices; the ones marked *gap* are things the kit could offer instead.
   plain version is always Vox Block at one size; with voxels it falls back to the narrower Vox
   Sign, but plain it simply overflows.
 - `landing/park.css`: the page column goes full-bleed while the city draws. Site layout.
-- `voxelmorphism/desk.css`: the keycap select fills its column, as `select.css` invites.

@@ -185,7 +185,7 @@ async function prerendering() {
     await tab.setup(`localStorage.setItem("village.graphics", ${JSON.stringify(GRAPHICS)}); localStorage.setItem("support-button-muted", "1")`);
 
     // the rules are on every page, parse, and are understood
-    for (const route of ["/", "/blog/", "/tags/", "/voxelmorphism/", POST]) {
+    for (const route of ["/", "/blog/", "/tags/", POST]) {
       const html = await (await fetch(base + route)).text();
       const rules = [...html.matchAll(/<script type="speculationrules">([\s\S]*?)<\/script>/g)];
       assert.equal(rules.length, 1, `${route} has one set of speculation rules`);
@@ -229,19 +229,8 @@ async function prerendering() {
     assert.ok(log.reveals.at(-1).ran !== true, "Back to the city plays no transition");
     await tab.until("!!document.querySelector('.overlook[data-live]')", 2000, "the city still live");
 
-    // the other sign: the Signal Desk, prerendered, its title from the sign, live once shown
-    await tab.until("!!document.querySelector('.park-sign a[data-sign=voxel][data-hit]')", 5000, "the Voxelmorphism sign");
-    const desk = await tab.hover(".park-sign a[data-sign=voxel][data-hit]", 300);
-    for (let t = 0; t < 100 && !ready(base + "/voxelmorphism/"); t++) await wait(100);
-    assert.ok(ready(base + "/voxelmorphism/"), "the Signal Desk is prerendered from its sign");
-    await tab.click(desk);
-    await tab.until(`location.pathname === '/voxelmorphism/' && ${settled}`, 5000, "the Signal Desk after the flight");
-    log = await tab.moves();
-    assert.ok(log.activationStart > 0, "the Signal Desk shown is the prerendered one");
-    assert.equal(log.gpuWhilePrerendering, 0, "the prerendered Signal Desk opened no GPU adapter before it was shown");
-    reveal = log.reveals.at(-1);
-    assert.ok(reveal.ran && has(reveal, ...TITLE), "a second sign after Back carries its title too (the first sign's name is gone)");
-    await tab.until("document.documentElement.dataset.vx === 'live' && document.querySelector('#desk-fallback').hidden", 15000, "the Signal Desk live, its fallback put away");
+    assert.equal((await fetch(base + "/voxelmorphism/")).status, 404, "the removed page answers 404");
+    assert.equal(await tab.evaluate(await tab.shown(), "document.querySelectorAll('a[href*=\"voxelmorphism/\"]').length"), 0, "no sign leads to it");
 
     // the Blog's list: a rest on a post prerenders it; the Night key is pressed while it waits; the
     // post arrives with the time of day chosen, its row's title grown into its title
@@ -276,7 +265,7 @@ async function prerendering() {
     assert.equal(log.deliveryType, "navigational-prefetch", "the city's page arrives from the prefetch");
     assert.ok(!attempts("prerender").some((a) => isCity(a.url)), "no prerender of the city was ever attempted");
     assert.ok(attempts("prefetch").some((a) => isCity(a.url)), "the city is prefetched instead");
-    console.log(`chrome, prerendering: Blog, Signal Desk and post prerendered and shown with transitions, no GPU before shown, a night chosen meanwhile taken up, the city's quality held (${control}); city prefetched only (${attempts("prerender").length} prerender, ${attempts("prefetch").length} prefetch updates)`);
+    console.log(`chrome, prerendering: Blog and post prerendered and shown with transitions, no GPU before shown, a night chosen meanwhile taken up, the city's quality held (${control}); city prefetched only (${attempts("prerender").length} prerender, ${attempts("prefetch").length} prefetch updates)`);
   } finally {
     await tab.close();
   }
@@ -357,20 +346,12 @@ async function ordinaryLoads() {
     await page.locator(".overlook[data-live]").waitFor({ timeout: 2000 });
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, "city-after-back.png") });
-    // the other sign next: if the BLOG sign still held its name, two names would skip the move
-    const other = page.locator('.park-sign a[data-sign="voxel"][data-hit]');
-    await other.waitFor({ timeout: 5000 });
-    await other.click();
-    await page.waitForURL(base + "/voxelmorphism/");
-    reveal = await lastReveal(page);
-    assert.ok(reveal.ran && reveal.types.includes("from-city") && has(reveal, ...TITLE), "a second departure, by the other sign, carries its title");
-    await page.goBack({ waitUntil: "commit" });
-    await page.waitForFunction(() => window.__moves?.shows.at(-1)?.persisted === true, null, { timeout: 5000 });
+    // a second departure: if the BLOG sign still held its name, two names would skip the move
     await sign.waitFor({ timeout: 5000 });
     await sign.click();
     await page.waitForURL(base + "/blog/");
     reveal = await lastReveal(page);
-    assert.ok(reveal.ran && has(reveal, ...TITLE), "and a third, by the first sign again");
+    assert.ok(reveal.ran && has(reveal, ...TITLE), "and a second, by the same sign");
 
     // blog → post: the row's title grows into the post's, the bar is held
     await page.locator(":root[data-vx]").waitFor({ timeout: 15000 });
