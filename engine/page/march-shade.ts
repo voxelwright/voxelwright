@@ -9,7 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
-import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, warmWindowWgsl } from './style.ts'
+import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
@@ -2080,7 +2080,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
   var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { albedo = looks.palette[ci].rgb; }
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { albedo = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);

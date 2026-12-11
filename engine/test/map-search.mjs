@@ -7,14 +7,31 @@
 //   4. Autocomplete suggests both category searches and location-ranked individual places.
 //   5. Screen-space pin clustering merges nearby pins into numbered clusters with lead labels and preserves isolated pins.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { buildPlaces, latLonToWorldM } from '../sf/places.mjs'
 import {
   SEARCH_CATEGORIES,
   buildSearchIndex,
   clusterSearchPins,
+  getCategory,
   matchCategoryQuery,
   normalizeQuery,
 } from '../page/map-search.ts'
+import {
+  BAYOS_MAP_TOKENS,
+  buildQuickJumpRows,
+  chevronsOnSegment,
+  clampSheetDragOffset,
+  detectShiftActive,
+  formatCompactDistance,
+  formatRouteEta,
+  formatRouteStatus,
+  isVirtualKeyboardOpen,
+  orderQuickJumpPlaces,
+  resolveDestinationDetails,
+  resolveSheetSnap,
+} from '../page/world-map-ui.ts'
 import { computeRoute, snapTargetRoad } from '../page/gps.ts'
 import { parseMap } from '../page/nav-data.ts'
 
@@ -230,6 +247,113 @@ assert.equal(clustered.items[1].lead.poi.id, 'far')
   assert.equal(snapTargetRoad(parsed, 100, 100, 305, 110, 90)?.street, 'Main St', 'hover/target falls back to mainComp when origin is in mainComp')
 }
 
+// ── 8. UI v1 BayOS World Map (#1340): Garages, dynamic DoorSmash chip, Quick-Jump, 2-phase sheet & keyboard helpers ──
+{
+  // Garages category pill is first and backed by real SF body shops & repair garages
+  const pillCats = SEARCH_CATEGORIES.filter((c) => c.pill)
+  assert.deepEqual(
+    pillCats.slice(0, 4).map((c) => c.pillLabel ?? c.label),
+    ['Garages', 'Coffee', 'Restaurants', 'Landmarks'],
+    'leading filter chips follow BayOS Navigation order: Garages · Coffee · Restaurants · Landmarks',
+  )
+  const garagesRes = idx.search({ categoryId: 'garages', anchorX: noeX, anchorZ: noeZ })
+  assert.ok(garagesRes.total >= 50, `expected >= 50 SF garages indexed, got ${garagesRes.total}`)
+  assert.equal(getCategory('garages')?.color, '#FF9F2E')
+  assert.equal(getCategory('garages')?.icon, 'wrench')
+
+  // DoorSmash is dynamic (pill: false) so it never renders off-shift, yet resolves real SF pickup hotspots on shift
+  const dsCat = getCategory('doorsmash')
+  assert.ok(dsCat && dsCat.pill === false, 'DoorSmash category must stay pill:false so it only prepends during active shifts')
+  assert.equal(dsCat.color, '#FF5533')
+  assert.ok(idx.countForCategory('doorsmash') >= 500, 'DoorSmash shift filter matches real SF pickup restaurants/cafes/markets')
+
+  // BayOS visual tokens & compact route status formatting
+  assert.equal(BAYOS_MAP_TOKENS.surface, 'rgba(18, 18, 21, 0.88)')
+  assert.equal(BAYOS_MAP_TOKENS.ink, '#F4F1EA')
+  assert.equal(BAYOS_MAP_TOKENS.inkDim, '#A3A09A')
+  assert.equal(BAYOS_MAP_TOKENS.accent, '#FF5533')
+  assert.equal(BAYOS_MAP_TOKENS.green, '#2EE578')
+  assert.equal(BAYOS_MAP_TOKENS.amber, '#FF9F2E')
+  assert.equal(formatCompactDistance(965), '0.6 mi')
+  assert.equal(formatCompactDistance(90), '300 ft')
+  assert.equal(formatRouteEta(965), '2 min')
+  assert.equal(formatRouteStatus(965), 'Route active · 0.6 mi · 2 min')
+
+  // Quick-Jump flagship ordering & live tabular distance rows
+  const samplePlaces = [
+    { name: 'Coit Tower', x: 52000, z: 66000, kind: 'landmark', featured: true },
+    { name: 'Pier 39', x: 51800, z: 65300, kind: 'landmark', featured: true },
+    { name: 'Salesforce Tower', x: 53100, z: 67300, kind: 'landmark', featured: true },
+    { name: 'Golden Gate Bridge', x: 45900, z: 64100, kind: 'landmark', featured: true },
+    { name: 'Transamerica Pyramid', x: 52580, z: 66740, kind: 'landmark', featured: true },
+  ]
+  assert.deepEqual(
+    orderQuickJumpPlaces(samplePlaces).slice(0, 4).map((p) => p.name),
+    ['Golden Gate Bridge', 'Transamerica Pyramid', 'Salesforce Tower', 'Pier 39'],
+  )
+  const qjRows = buildQuickJumpRows(samplePlaces, 52000, 66000, 4)
+  assert.equal(qjRows.length, 4)
+  assert.equal(qjRows[0].name, 'Golden Gate Bridge')
+  assert.match(qjRows[0].distLabel, /^\d+\.\d mi$/)
+
+  // Semantic destination metadata & service tags
+  const garageDet = resolveDestinationDetails({ name: 'Pacific Auto Repair', address: 'South Van Ness Ave', categoryId: 'garages' })
+  assert.equal(garageDet.icon, 'wrench')
+  assert.equal(garageDet.accent, '#FF9F2E')
+  assert.deepEqual(garageDet.tags.map((t) => t.label), ['Free Respray', 'Clear Wanted Heat'])
+  const parkDet = resolveDestinationDetails({ name: 'Washington Square', kind: 'park', neighborhood: 'North Beach' })
+  assert.equal(parkDet.icon, 'tree')
+  assert.equal(parkDet.accent, '#2EE578')
+
+  // Strict 2-phase swipe snap physics across Dismissed <-> Peek <-> ~52% Half-Sheet
+  assert.equal(clampSheetDragOffset(42, 'peek', true), 42, 'phase-1 downward drag tracks 1:1')
+  assert.equal(clampSheetDragOffset(-80, 'peek', true), -80, 'phase-1 upward drag from peek tracks 1:1')
+  assert.ok(clampSheetDragOffset(-100, 'half', true) > -100 && clampSheetDragOffset(-100, 'half', true) < 0, 'phase-1 over-drag above half applies rubberBand resistance')
+  assert.deepEqual(resolveSheetSnap({ state: 'peek', dy: -60, vy: -0.4, moved: true, hasDestination: true }), { snap: 'half', clearSelection: false })
+  assert.deepEqual(resolveSheetSnap({ state: 'peek', dy: 80, vy: 0.4, moved: true, hasDestination: true }), { snap: 'dismissed', clearSelection: true })
+  assert.deepEqual(resolveSheetSnap({ state: 'half', dy: 65, vy: 0.2, moved: true, hasDestination: true }), { snap: 'peek', clearSelection: false })
+  assert.deepEqual(resolveSheetSnap({ state: 'half', dy: 195, vy: 0.8, moved: true, hasDestination: true }), { snap: 'dismissed', clearSelection: true })
+  assert.deepEqual(resolveSheetSnap({ state: 'dismissed', dy: -45, vy: -0.3, moved: true, hasDestination: false }), { snap: 'half', clearSelection: false })
+  assert.deepEqual(resolveSheetSnap({ state: 'peek', dy: 0, vy: 0, moved: false, hasDestination: true }), { snap: 'half', clearSelection: false })
+
+  // Keyboard-aware visualViewport detection
+  assert.equal(isVirtualKeyboardOpen({ baseHeight: 844, viewportHeight: 420, searchFocused: true, mobileLayout: true }), true)
+  assert.equal(isVirtualKeyboardOpen({ baseHeight: 844, viewportHeight: 844, searchFocused: true, mobileLayout: true }), false)
+  assert.equal(isVirtualKeyboardOpen({ baseHeight: 844, viewportHeight: 420, searchFocused: false, mobileLayout: true }), false)
+  assert.equal(isVirtualKeyboardOpen({ baseHeight: 720, viewportHeight: 400, searchFocused: true, mobileLayout: false }), false)
+
+  // Route chevrons: every 64 px along an on-screen segment, the spacing carried into the next one, and none of the
+  // thousands that would fall off the picture when a point near the camera projects millions of px away.
+  const near = chevronsOnSegment(0, 100, 200, 100, 24, 64, 1280, 720)
+  assert.deepEqual(near.at.map(([x]) => x), [24, 88, 152])
+  assert.equal(near.next, 16)
+  const far = chevronsOnSegment(640, 360, 2_310_000, 360, 24, 64, 1280, 720)
+  assert.ok(far.at.length <= 11 && far.at.every(([x]) => x <= 1288), `${far.at.length} chevrons drawn`)
+  assert.ok(far.next > 0 && far.next <= 64)
+  assert.deepEqual(chevronsOnSegment(-500, -500, -100, -500, 0, 64, 1280, 720).at, [])
+
+  // Dynamic DoorSmash shift detection
+  assert.equal(detectShiftActive({ override: null, waypoints: [], phoneChipText: '$25', engineOnShift: false }), false)
+  assert.equal(detectShiftActive({ override: true, waypoints: [], phoneChipText: null, engineOnShift: false }), true)
+  assert.equal(detectShiftActive({ override: false, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: 'DoorSmash · On shift · $40', engineOnShift: true }), false)
+  assert.equal(detectShiftActive({ override: null, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: null, engineOnShift: false }), false, 'stops kept after signing off are not a shift')
+  assert.equal(detectShiftActive({ override: null, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: null }), true)
+  assert.equal(detectShiftActive({ override: null, waypoints: [], phoneChipText: 'DoorSmash · On shift · $40' }), true)
+  assert.deepEqual(resolveDestinationDetails({ name: 'The Body Shop', categoryId: 'shopping', isGarage: false }).tags, [], 'a known shop is not a garage by its name')
+  assert.deepEqual(resolveDestinationDetails({ name: 'Van Ness Auto Store', categoryLabel: 'Auto Store', isGarage: false }).tags, [], 'a store pin has no respray')
+
+  // BayOS CSS & isolation contracts in engine/page/minimap.ts
+  const mmSrc = readFileSync(join(import.meta.dirname, '..', 'page', 'minimap.ts'), 'utf8')
+  assert.match(mmSrc, /data-vx-surface['",\s]+software/)
+  assert.match(mmSrc, /data-vx-modal-open/)
+  assert.match(mmSrc, /rgba\(18, 18, 21, 0\.88\)/)
+  assert.match(mmSrc, /backdrop-filter:\s*var\(--wm-blur\)/)
+  assert.match(mmSrc, /#FF5533/i)
+  assert.match(mmSrc, /#2EE578/i)
+  assert.match(mmSrc, /#FF9F2E/i)
+  assert.match(mmSrc, /@media\s*\(prefers-reduced-transparency:\s*reduce\)/)
+}
+
 console.log(
-  `PASS map-search: ${idx.pois.length} SF POIs indexed (${barbers.total} barbershops, ${idx.countForCategory('coffee')} coffee, ${idx.countForCategory('hospitals')} hospitals, ${idx.countForCategory('parks')} parks, ${idx.countForCategory('gas')} gas stations)`,
+  `PASS map-search: ${idx.pois.length} SF POIs indexed (${barbers.total} barbershops, ${idx.countForCategory('garages')} garages, ${idx.countForCategory('coffee')} coffee, ${idx.countForCategory('hospitals')} hospitals, ${idx.countForCategory('parks')} parks, ${idx.countForCategory('gas')} gas stations)`,
 )

@@ -164,10 +164,10 @@ try {
   check(!!mapPicked && mapPicked !== customPicked && await page.evaluate(() => globalThis.engine.map.picking), `clicking the map chooses a new starting spot (${mapPicked})`)
 
   await page.waitForFunction(() => globalThis.engine.map.searchState.pois > 10_000)
-  await page.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).click()
+  await page.locator('#world-map .wm-cat-pill[data-cat="coffee"]').click()
   await page.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
   check(await page.evaluate(() => globalThis.engine.map.searchState.categoryId === 'coffee'), 'coffee category shows search pins on the spawn map')
-  await page.locator('#world-map .wm-search-close').click()
+  await page.locator('#world-map .wm-search-clear').click()
   const clearedSearch = await page.evaluate(() => globalThis.engine.map.searchState)
   check(!clearedSearch.categoryId && clearedSearch.clusters === 0, 'closing the search clears the coffee pins')
 
@@ -226,7 +226,7 @@ try {
   await page.locator('#world-map .wm-chip', { hasText: 'Coit Tower' }).click()
   await page.waitForTimeout(300)
   const visitText = await page.evaluate(() => document.querySelector('#world-map .wm-visit')?.textContent ?? '')
-  check(visitText === 'Fast Travel', `in-game map button shows Fast Travel label (${visitText})`)
+  check(visitText.trim() === 'FAST TRAVEL', `in-game map button shows Fast Travel label (${visitText})`)
   await page.locator('#world-map .wm-visit').click()
   await page.waitForTimeout(650)
   await page.screenshot({ path: join(shots, '05-visit-coit-mid-desktop.png') })
@@ -311,9 +311,9 @@ try {
   check(phonePicking.state === 'picking' && phonePicking.startBtn === 'Play here' && phonePicking.name === 'North Beach' && phonePicking.playHeight >= 48 && phonePicking.startLabelVisible, `phone tap 1 opens entry map with North Beach, a large Play here button, and an unobscured spawn label (${JSON.stringify(phonePicking)})`)
 
   await phone.locator('#world-map .wm-search-input').tap()
-  await phone.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).tap()
+  await phone.locator('#world-map .wm-cat-pill[data-cat="coffee"]').tap()
   await phone.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
-  await phone.locator('#world-map .wm-search-close').tap()
+  await phone.locator('#world-map .wm-search-clear').tap()
   check(await phone.evaluate(() => globalThis.engine.map.searchState.clusters === 0 && document.activeElement?.matches('.wm-visit')), 'phone search reveals category filters and returns focus to Play here on close')
 
   await phone.locator('#world-map .wm-visit').tap()

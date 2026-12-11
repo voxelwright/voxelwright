@@ -9,6 +9,7 @@ import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
 import { tagCue } from './sound/ai.ts'
 import { save } from './save.ts'
+import { EVENT_BANNER_SLOT } from './hud-shell.ts'
 
 export type StuntKind = 'drift' | 'air' | 'spin' | 'nearmiss' | 'speed'
 export type StuntPhase = 'idle' | 'active' | 'banked' | 'busted'
@@ -747,6 +748,11 @@ export function stunts(o: {
   panel.setAttribute('aria-live', 'polite')
   panel.setAttribute('aria-atomic', 'true')
   panel.dataset.hudClear = ''
+  // The combo is a banner of the top-centre `slot:event`, in its stunt tone (#1332): on a desk index.html gives it the
+  // same strip as a mission's notice. Its words and timer are written into nodes kept below, not by renderEventBanner,
+  // which replaces text nodes every change (#974).
+  panel.dataset.slot = EVENT_BANNER_SLOT
+  panel.dataset.tone = 'stunt'
 
   // Build crisp minimal DOM once; zero innerHTML churn during driving frames.
   const row = document.createElement('div')

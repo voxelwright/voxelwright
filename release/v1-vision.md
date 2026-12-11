@@ -104,6 +104,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 - **Contextual HUD (owner, December 10, 2026):** peaceful on-foot play shows only the minimap. Health appears on damage, while below full and for 10 s after; wanted stars only while wanted; the weapon pod only while armed, with no `[TAB]` key and no `ACC` label. Mission, dispatch and stunt notices share one slim top-centre banner with a progress or timer fill, hidden under a sniper scope.
 - **Snug edges (owner, December 10, 2026):** HUD margins are about half the old ones, ~12–16 px at 1080p, scaling with the HUD scale and never inside a phone's safe-area inset.
 - **Speed units (owner, December 10, 2026):** the speedometer reads **mph by default**, with km/h and a show/hide speedometer switch in Settings, both remembered.
+- **Driving HUD (owner, December 10, 2026, #1332):** on a desk, driving at rest shows only the minimap and a round smoked-machined tachometer bottom right (0–9 ×1000 r/min, Vermilion redline from 7.5 and needle, ice-cyan N2O arc, recessed gear and speed; electric cars sweep the same dial), leaving more than 95% of the screen open. No car name, controls card, Phone or Settings buttons; health only on damage, stars only when wanted; stunt combos use the shared top-centre banner with a green-teal timer.
 - **Eight-slot radial wheel (owner, December 10, 2026):** eight wedges in four arcs, numbered `1`–`8`; the world blurs and single-player time slows to about 0.15× while it is open, and every way of closing it restores full speed.
 
 ---
