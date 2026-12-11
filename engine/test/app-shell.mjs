@@ -369,7 +369,7 @@ await check('a failed pack goes back to the outgoing mode; a failed way back loa
 await check('a loader that ignores Cancel is waited on for settleMs at most, then the way back goes on', async () => {
   const b = browser('/')
   const l = loader()
-  const shell = createAppShell({ history: b.history, location: b.location, events: b.win, loader: l, settleMs: 30, warn: () => {} })
+  const shell = createAppShell({ history: b.history, location: b.location, events: b.win, loader: l, settleMs: 200, warn: () => {} })
   const journal = []
   const world = { active: 0, maxActive: 0, win: b.win }
   shell.register('game', () => mode('game', world, journal))
@@ -382,7 +382,10 @@ await check('a loader that ignores Cancel is waited on for settleMs at most, the
   shell.cancel()
   const t0 = Date.now()
   assert.equal(await going, 'cancelled')
-  assert.ok(Date.now() - t0 >= 25, 'waited for the abandoned load')
+  const waited = Date.now() - t0
+  assert.ok(waited >= 190, 'waited for the abandoned load')
+  // The way back waits, then reloads both SF packs: one deadline between them, not three.
+  assert.ok(waited < 380, `one settleMs for the whole way back, waited ${waited} ms`)
   assert.equal(shell.current(), 'game')
 })
 

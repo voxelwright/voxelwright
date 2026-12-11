@@ -436,16 +436,23 @@ export function createAppShell(env: ShellEnv): AppShell {
 
   // Loads the shell stopped waiting on (after Cancel or a newer navigation) that have not finished yet. A heavy pack
   // waits for them, so a late SF world cannot land beside a Podium. A loader that ignores its signal is waited on for
-  // `settleMs` at most.
+  // `settleMs` at most, counted once per load: the way back and each heavy pack on it share that one deadline.
   const inflight = new Set<Promise<unknown>>()
   const settleMs = env.settleMs ?? 10_000
-  const waitInflight = async () => {
-    if (inflight.size === 0) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<void>((r) => { timer = setTimeout(r, settleMs) })
-    await Promise.race([Promise.allSettled([...inflight]), late])
-    clearTimeout(timer)
+  const deadlines = new WeakMap<Promise<unknown>, Promise<void>>()
+  const settledOrLate = (load: Promise<unknown>): Promise<void> => {
+    let d = deadlines.get(load)
+    if (!d) {
+      d = new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, settleMs)
+        const done = () => { clearTimeout(timer); resolve() }
+        void load.then(done, done)
+      })
+      deadlines.set(load, d)
+    }
+    return d
   }
+  const waitInflight = async () => { await Promise.all([...inflight].map(settledOrLate)) }
 
   const loadPacks = async (packs: readonly PackId[], signal: AbortSignal, counted: boolean) => {
     for (const p of packs) {
