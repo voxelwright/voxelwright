@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -22,6 +22,7 @@ export const RULES = [
   [/^engine\/(sf\/assemble\/mat(map|gate)\.py|test\/matmap\.mjs)$/, "the uncut car's material map and its gate (#961)", ['matmap', 'car-assembler']],
   [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
   [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
+  [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],

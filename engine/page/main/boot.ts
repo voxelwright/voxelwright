@@ -33,6 +33,7 @@ import type { Input } from '../input.ts'
 import { unseen } from '../landing-view.ts'
 import { loading } from '../loading.ts'
 import { LOCAL, MASTER, MASTER_NAMED, PUBLIC_RELEASE, RULES } from '../local.ts'
+import { nearInTurn } from '../near-in-turn.ts'
 import { bounded, FINE_ASKED, MAX_LEVELS } from '../march.ts'
 import {
   detectQualityTier,
@@ -595,14 +596,20 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
   setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
-  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) so
-  // `wasmPage` never holds 9+ simultaneous downtown packs in linear memory (#255).
-  // A phone keeps to the eye's own tiles (its whole budget is the 4 round it), whatever its speed; a bigger device is
-  // also given the place ahead of a fast eye (`velocity`, cells a second).
-  const nearMain = (c: object, x: number, z: number, velocity?: readonly [number, number]): Promise<boolean> =>
-    TIER_CODE === 2
-      ? Promise.all([need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1), need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16)]).then((w) => w.every(Boolean))
-      : near(c, x, z, undefined, velocity)
+  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) and take
+  // them one place at a time (near-in-turn.ts, matching `mover.ts`'s `pumpBay`) so periodic 500 ms triggers never
+  // overlap a frame-paced `scheduleMainTake` and pin 6-8 L0 tiles at once in linear memory (#255, #544).
+  // A bigger device is also given the place ahead of a fast eye (`velocity`, cells a second).
+  const phoneNear = nearInTurn(async (c, x, z) => {
+    const res = await Promise.all([
+      need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1),
+      need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16),
+    ])
+    return res.every(Boolean)
+  })
+  /** `follow`: the repeated ask for wherever the eye is now (physics-bridge.ts), which a newer one may replace. */
+  const nearMain = (c: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean): Promise<boolean> =>
+    TIER_CODE !== 2 ? near(c, x, z, undefined, velocity) : phoneNear(c, x, z, follow)
   // Start on land, a little above a street — resolve arrival coordinates early so tile & release fetches overlap GPU pipeline creation (#83).
   const upright = innerHeight > innerWidth && !query.has('look') ? LOCAL?.upright : undefined
   const directLL = query.has('ll') && !!BAY_START

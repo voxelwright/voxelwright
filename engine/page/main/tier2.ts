@@ -468,7 +468,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   // 6. Player body, shadow core worker, shared presence & settlement.
   personShadow = createPersonShadow({
-    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, nearMain, world, folk, takenOff,
+    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, world, folk, takenOff,
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => slots.isResetInProgress(), wakeBodies: () => { if (!far) wake() },
     getAlive: () => alive, getTelemetry: () => slots.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
@@ -480,7 +480,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
       playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
     },
-    setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, stream, read, rehireDelay,
+    setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, read, rehireDelay,
   })
   const { others, remoteActors, me, arrival, settle } = personShadow
   inTheWayFn = personShadow.inTheWay
@@ -779,7 +779,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getNeighborhood: () => streetKept?.neighborhood ?? null,
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
-    stream, gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   })
   slots.isResetInProgress = () => localUi?.resetInProgress ?? false
@@ -928,7 +928,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   }
   racingBoot = await initRacingBoot({
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
-    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, nearMain, getInner,
+    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
     getShadow: () => personShadow.shadow, getPillars: () => cs.pillars, getEars: () => pipelines.ears,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,

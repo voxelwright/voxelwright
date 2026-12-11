@@ -1019,6 +1019,22 @@ mod tests {
         }
         // Fast path must never build or evict 64^3 sectors into Ground::kept.
         assert_eq!(fast_bodies.ground.kept_count(), 0, "fast Bay nav extract must not allocate Ground::kept sectors");
+
+        // With a crater at the foot of the house and a raised obstacle, compare the packed slab
+        // path with a full Region. This covers floor samples and edge probes across slab boundaries.
+        for ground in [&mut fast_bodies.ground, &mut ref_bodies.ground] {
+            ground.push(Edit::Ball { centre: [250, 145, 252], radius: 14, kind: 0 }, false, None);
+            ground.push(Edit::Ball { centre: [234, 195, 230], radius: 9, kind: kind(CONCRETE, grey(2)) }, false, None);
+        }
+        let mut sliced = heightfield::TileExtract::new(&mut fast_bodies.ground, 3, 3, None);
+        while !sliced.step(&mut fast_bodies.ground, &mut 16_000) {}
+        let scratch = sliced.take_buffers().heap_bytes();
+        assert!((1..=1 << 20).contains(&scratch), "edited nav tile scratch is bounded ({scratch} bytes)");
+        let packed = sliced.finish();
+        let full = extract_tile(&mut RegionOnly(&mut ref_bodies.ground), 3, 3, None);
+        assert_eq!(packed.col_spans, full.col_spans);
+        assert_eq!(packed.spans, full.spans);
+        assert_eq!(packed.edges, full.edges);
         bay::clear();
     }
 
