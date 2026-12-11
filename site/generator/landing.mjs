@@ -3,17 +3,14 @@ import { markdownTwin, postPath } from "../lib/paths.mjs";
 import { postListHtml } from "./pages.mjs";
 
 const destinations = [
-  { href: "/blog/", label: "Blog" },
-  { href: "/voxelmorphism/", label: "Voxelmorphism" },
+  { href: "/blog/", label: "Blog", sign: "blog", lettering: '<i class="breakable-b">B</i><i class="log-tail">log</i>' },
 ];
 
 // Built only when the site owns its origin (base "/"), so its addresses are the origin's own.
 export function homePage(site, posts, eggMedia) {
   const latest = posts.filter((p) => !p.draft).slice(0, 3);
   const links = (local = false) => destinations
-    .map(({ href, label }) => {
-      const lettering = href === "/blog/" ? '<i class="breakable-b">B</i><i class="log-tail">log</i>' : label;
-      const sign = href === "/blog/" ? "blog" : "voxel";
+    .map(({ href, label, sign, lettering = label }) => {
       return `<a href="${href}" data-sign="${local ? "local-" : ""}${sign}"${local ? ' class="scene-only"' : ""} aria-label="${label}"><span>${lettering}</span></a>`;
     })
     .join("");
@@ -70,7 +67,7 @@ ${latest.length ? `<section class="park-writing" aria-labelledby="recent-title">
 <section class="park-log" id="site-log" tabindex="-1" aria-labelledby="log-title" hidden>
 <h2 id="log-title">Site log</h2>
 <time datetime="2026-11-18">18 November 2026</time>
-<ul><li>Rebuilt the North Beach skyline from the Village city model.</li><li>Mounted the Blog and Voxelmorphism links on the park directory.</li><li>Added the Signal Desk to Voxelmorphism.</li></ul>
+<ul><li>Rebuilt the North Beach skyline from the Village city model.</li><li>Mounted the Blog link on the park directory.</li></ul>
 <p class="park-log-actions"><button class="vx-button" type="button" data-mend>Mend the B</button><a href="/blog/">Read the blog</a></p>
 </section>
 <details class="park-credit" id="about-view"><summary>About this view</summary><p>A Village reconstruction from USGS 3DEP lidar, DataSF buildings and Mapterhorn terrain, with landmark outlines from OpenStreetMap contributors and Overture Maps Foundation. Camera and colour reference from <a href="https://commons.wikimedia.org/wiki/File:View_of_San_Francisco_from_Ina_Coolbrith_Park-01445.jpg">Frank Schulenburg’s view of the park</a> (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>).</p>
