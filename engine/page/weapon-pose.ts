@@ -4,10 +4,7 @@
 // `rocket`, `laser`, `grapple`, `tennis`), while keeping its legs free to walk, run and strafe.
 // Pure data and math: zero GPU or DOM dependencies.
 import type { Doing } from './people.ts'
-import type { Extra } from './wear.ts'
-
-export type FirearmToolName = 'sixSeven' | 'deagle' | 'mac10' | 'ak47' | 'awp'
-export type WeaponToolName = 'saber' | 'rifle' | FirearmToolName | 'rocket' | 'laser' | 'grapple' | 'tennis'
+import { WEAPON_MESHES, type WeaponMesh, type WeaponToolName } from './weapon-mesh.ts'
 type V3 = [number, number, number]
 type Vec3 = readonly [number, number, number]
 
@@ -44,133 +41,8 @@ export interface WeaponAction {
   zoomStage?: 0 | 1 | 2
 }
 
-const box = (
-  at: [number, number, number],
-  size: [number, number, number],
-  colour: string,
-  shiny = false,
-): Extra => ({ on: 'handR', at, size, colour, shiny })
-
-// Iconic wood-and-steel Kalashnikov silhouette: stamped steel receiver, long gas tube & barrel,
-// slanted muzzle brake, warm lacquered wood stock & handguard, and curved 30-round banana magazine.
-const AK47_CARRY: readonly Extra[] = [
-  box([0, -2.4, -0.34], [0.56, 5.2, 0.78], '#23262b', true),   // stamped receiver
-  box([0, -5.6, -0.34], [0.5, 2.2, 0.56], '#7a4a26', false),   // wood handguard
-  box([0, -7.2, -0.45], [0.26, 2.5, 0.26], '#15181c', true),   // barrel + slanted brake
-  box([0, -5.8, -0.68], [0.24, 1.9, 0.22], '#2d3138', true),   // upper gas tube
-  box([0, -7.9, -0.78], [0.16, 0.28, 0.48], '#181a1e', true),  // front sight tower
-  box([0, 2.1, -0.05], [0.56, 3.1, 1.1], '#734422', false),    // wood buttstock
-  box([0, -2.6, 0.52], [0.4, 0.9, 1.1], '#24272c', true),      // upper curved mag
-  box([0, -3.15, 1.38], [0.38, 0.82, 1.05], '#1e2024', true),  // lower forward-swept banana mag
-  box([0, 0.15, 0.42], [0.38, 0.65, 0.88], '#4e2e18', false),  // pistol grip
-]
-
-/**
- * Voxel weapon models attached to `handR` (local `-Y` points forward along the forearm and out past
- * the fist; `-Z` is up out of the thumb when the arm aims forward).
- */
-export const WEAPON_CARRY: Readonly<Record<WeaponToolName, readonly Extra[]>> = {
-  // Metallic lightsaber hilt: pommel at +1.25, grip inside fist at 0, silver emitter shroud at -1.45.
-  saber: [
-    box([0, -0.1, 0], [0.42, 2.7, 0.42], '#3a3d42', true),
-    box([0, 0.35, 0], [0.48, 1.3, 0.48], '#16181c', false),
-    box([0, -1.35, 0], [0.56, 0.35, 0.56], '#c8ced6', true),
-    box([0, 1.22, 0], [0.5, 0.25, 0.5], '#9aa0a8', true),
-  ],
-  // 6.7 Pistol (5.7mm tactical sidearm): slim dark polymer frame, long matte-slate slide, extended 20-rd mag.
-  sixSeven: [
-    box([0, -1.5, -0.48], [0.38, 3.3, 0.48], '#2d333b', true),  // slim matte-slate slide
-    box([0, -1.3, -0.16], [0.34, 2.9, 0.32], '#181b20', false), // polymer lower frame
-    box([0, -3.3, -0.45], [0.2, 0.45, 0.2], '#a8b2bc', true),   // recessed 5.7mm barrel crown
-    box([0, 0.05, 0.42], [0.34, 0.72, 1.25], '#1a1d22', false), // grip + 20-rd basepad
-    box([0, -2.95, -0.78], [0.14, 0.22, 0.16], '#d8e4ec', true),// crisp tritium front sight
-  ],
-  // Deagle .50 (heavy hand cannon): wide brushed-chrome polygonal slide, heavy ventilated barrel, rubber grip.
-  deagle: [
-    box([0, -2.0, -0.54], [0.52, 4.4, 0.68], '#c4ccd4', true),  // heavy brushed-chrome slide/barrel
-    box([0, -0.9, -0.15], [0.46, 2.4, 0.38], '#8d96a0', true),  // alloy frame rail
-    box([0, -4.35, -0.52], [0.36, 0.5, 0.42], '#2c3036', true), // wide .50 muzzle crown
-    box([0, 0.2, 0.5], [0.42, 0.85, 1.38], '#17191c', false),   // wide rubberized grip
-    box([0, -3.9, -0.94], [0.16, 0.3, 0.2], '#202428', true),   // heavy front sight ramp
-  ],
-  // Mac-10 (compact high-ROF SMG): boxy stamped-steel receiver, stubby shrouded barrel, tall vertical stick mag, wire stock.
-  mac10: [
-    box([0, -1.65, -0.36], [0.64, 3.6, 0.82], '#26292e', true), // boxy stamped receiver
-    box([0, -4.05, -0.38], [0.36, 1.5, 0.36], '#181a1e', true), // threaded barrel & shroud
-    box([0, -0.1, 0.82], [0.38, 0.76, 1.95], '#1c1f24', true),  // long vertical 30-rd stick mag
-    box([0, 1.0, -0.25], [0.42, 1.8, 0.16], '#4a5058', true),   // folded wire stock rails
-    box([0, -3.2, -0.86], [0.18, 0.24, 0.24], '#383d44', true), // hooded front sight
-  ],
-  // AK47 and legacy 'rifle' alias share the exact wood-and-steel Kalashnikov silhouette.
-  ak47: AK47_CARRY,
-  rifle: AK47_CARRY,
-  // AWP (.338 bolt sniper): long olive-drab thumbhole chassis, fluted dark barrel with brake, elevated telescopic scope, bipod.
-  awp: [
-    box([0, -1.9, -0.32], [0.58, 6.2, 0.86], '#3c5236', false),  // iconic olive-drab chassis
-    box([0, 2.6, -0.14], [0.54, 3.2, 1.14], '#364a30', false),   // thumbhole rear buttstock
-    box([0, -7.6, -0.48], [0.28, 5.4, 0.28], '#171a1e', true),   // long fluted heavy barrel
-    box([0, -10.55, -0.48], [0.42, 0.65, 0.38], '#24282e', true),// heavy slotted muzzle brake
-    box([0, -2.5, -1.12], [0.42, 3.6, 0.42], '#14171b', true),   // high-magnification telescopic scope
-    box([0, -1.6, -0.82], [0.32, 0.35, 0.32], '#2e333b', true),  // rear scope ring
-    box([0, -3.4, -0.82], [0.32, 0.35, 0.32], '#2e333b', true),  // front scope ring
-    box([0, -2.1, 0.46], [0.4, 1.15, 0.68], '#1b1e22', true),    // 5-rd box magazine
-    box([0, -5.8, 0.08], [0.68, 1.5, 0.2], '#24282e', true),     // folded front bipod
-  ],
-  // Shoulder-mounted rocket launcher tube with flared front ring, rear exhaust cone, grip and sight.
-  rocket: [
-    box([0.15, -1.4, -0.95], [1.05, 11.2, 1.05], '#3f4d36', false),
-    box([0.15, -7.2, -0.95], [1.22, 0.7, 1.22], '#252923', true),
-    box([0.15, 4.3, -0.95], [1.2, 0.8, 1.2], '#252923', true),
-    box([0, -0.2, -0.15], [0.42, 0.7, 1.1], '#1a1c1e', false),
-    box([-0.65, -2.4, -1.0], [0.35, 1.5, 0.45], '#202326', true),
-  ],
-  // Thermal laser cannon: gunmetal housing, heated orange-red emitter nose, rear cell pack, cooling fin.
-  laser: [
-    box([0, -2.4, -0.4], [0.75, 6.2, 0.9], '#2a303a', true),
-    box([0, -6.0, -0.42], [0.58, 1.4, 0.58], '#d8481c', true),
-    box([0, 1.6, -0.2], [0.68, 2.2, 1.0], '#1c2026', true),
-    box([0, -3.6, -0.92], [0.5, 2.8, 0.22], '#e87028', true),
-  ],
-  // Compact grapple launcher with gold winch drum and steel hook prongs.
-  grapple: [
-    box([0, -1.6, -0.35], [0.55, 3.2, 0.72], '#343940', true),
-    box([0.22, -1.3, -0.82], [0.55, 1.1, 0.55], '#c9962c', true),
-    box([0, -3.5, -0.35], [0.72, 0.9, 0.72], '#c8ced4', true),
-    box([0, -0.1, 0.15], [0.42, 0.85, 0.65], '#1a1c20', false),
-  ],
-  // Tennis racket: wrapped handle, throat, framed oval head and stringbed.
-  tennis: [
-    box([0, -1.0, 0], [0.34, 2.4, 0.34], '#1e2024', false),
-    box([0, -2.8, 0], [1.0, 1.3, 0.24], '#1d4f6e', true),
-    box([0, -4.9, 0], [2.2, 2.8, 0.08], '#e4e2d8', false),
-    box([0, -6.35, 0], [2.3, 0.24, 0.24], '#1d4f6e', true),
-    box([0, -3.45, 0], [2.1, 0.24, 0.24], '#1d4f6e', true),
-    box([-1.12, -4.9, 0], [0.24, 2.9, 0.24], '#2a7d8c', true),
-    box([1.12, -4.9, 0], [0.24, 2.9, 0.24], '#2a7d8c', true),
-  ],
-}
-
-/**
- * Weapon muzzle / emitter tip in `handR`-local coordinates (cells).
- * For `saber`, `melee.rs` adds `+0.5` along `+bladeDir` (`-Y` in `handR`) for the emitter, so
- * placing the physics grip at `(0, -0.95, 0)` puts the plasma emitter right at `(0, -1.45, 0)`.
- */
-export const WEAPON_MUZZLE: Readonly<Record<WeaponToolName, readonly [number, number, number]>> = {
-  saber: [0, -1.45, 0],
-  sixSeven: [0, -3.5, -0.45],
-  deagle: [0, -4.6, -0.52],
-  mac10: [0, -4.8, -0.38],
-  ak47: [0, -8.4, -0.45],
-  rifle: [0, -8.4, -0.45],
-  awp: [0, -10.8, -0.48],
-  rocket: [0.15, -7.6, -0.95],
-  laser: [0, -6.7, -0.42],
-  grapple: [0, -3.95, -0.35],
-  tennis: [0, -4.9, 0],
-}
-
-/** Physics hand-grip anchor in `handR`-local coordinates for the lightsaber (`emitter_local = +0.5`). */
-export const SABER_GRIP_LOCAL: readonly [number, number, number] = [0, -0.95, 0]
+/** Physics grip anchor. The arena adds 0.5 cells along the blade to reach the mesh emitter. */
+export const SABER_GRIP_LOCAL: Vec3 = [0, WEAPON_MESHES.saber.muzzle[1] + 0.5, 0]
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x))
 const unit = (v: Vec3, fallback: Vec3 = [0, 0, -1]): V3 => {
@@ -202,10 +74,10 @@ export function weaponPose(
   aimDir: Vec3,
   aimTarget: Vec3,
   heldFor: number,
-): { carry: Extra[]; move: Doing; strafe: boolean } | null {
+): { model: WeaponMesh; move: Doing; strafe: boolean } | null {
   const tool = action.tool
   if (!tool) return null
-  const carry = WEAPON_CARRY[tool] as Extra[]
+  const model = WEAPON_MESHES[tool]
   const t = Math.max(0.001, heldFor)
   const { fwd, right, up } = aimBasis(aimDir)
   // Approximate right-shoulder world origin (cells) for constructing local swing arcs in front of the torso.
@@ -221,7 +93,7 @@ export function weaponPose(
       if (!action.saberIgnited && !action.saberSwinging) {
         // Retracted hilt carried at the ready, elbow gently bent, legs free.
         return {
-          carry,
+          model,
           strafe: true,
           move: {
             t,
@@ -263,7 +135,7 @@ export function weaponPose(
           crouch = 0.08
         }
         return {
-          carry,
+          model,
           strafe: true,
           move: {
             t: Math.max(t, 0.25),
@@ -278,7 +150,7 @@ export function weaponPose(
       // Ignited guard stance: blade angled up and forward in front of the character, ready to slash.
       const guard = readyDir(s)
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -301,7 +173,7 @@ export function weaponPose(
       const reloadDip = action.reloading ? Math.sin(clamp(action.reloadProgress ?? 0.5, 0, 1) * Math.PI) : 0
       const crouch = action.crouching ? 0.36 : 0.04
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -330,7 +202,7 @@ export function weaponPose(
       const reloadDip = action.reloading ? Math.sin(clamp(action.reloadProgress ?? 0.5, 0, 1) * Math.PI) : 0
       const crouch = action.crouching ? 0.36 : 0.06
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -361,7 +233,7 @@ export function weaponPose(
       const reloadDip = action.reloading ? Math.sin(clamp(action.reloadProgress ?? 0.5, 0, 1) * Math.PI) : 0
       const crouch = action.crouching ? 0.38 : 0.04
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -391,7 +263,7 @@ export function weaponPose(
       const reloadDip = action.reloading ? Math.sin(clamp(action.reloadProgress ?? 0.5, 0, 1) * Math.PI) : 0
       const crouch = action.crouching ? 0.4 : (action.zoomStage ?? 0) > 0 ? 0.1 : 0.04
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -418,7 +290,7 @@ export function weaponPose(
         ? Math.sin(clamp(action.lastFireAge / 0.34, 0, 1) * Math.PI) * (1 - action.lastFireAge / 0.34)
         : 0
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -435,7 +307,7 @@ export function weaponPose(
       const fire = action.laserFiring ? 1 : 0
       const jitter = fire ? Math.sin(action.now * 55) * 0.015 : 0
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -453,7 +325,7 @@ export function weaponPose(
         ? Math.sin(clamp(action.lastFireAge / 0.2, 0, 1) * Math.PI) * (1 - action.lastFireAge / 0.2)
         : 0
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,
@@ -480,7 +352,7 @@ export function weaponPose(
           : lerp(to, unit(add(mul(fwd, 0.78), mul(up, 0.28))), clamp((swingAge - 0.24) / 0.18, 0, 1))
         const twist = swingAge < 0.24 ? 0.42 - 0.85 * p : -0.43 * (1 - clamp((swingAge - 0.24) / 0.18, 0, 1))
         return {
-          carry,
+          model,
           strafe: true,
           move: {
             t: Math.max(t, 0.25),
@@ -494,7 +366,7 @@ export function weaponPose(
       }
       // Athletic ready stance holding the racket up in front.
       return {
-        carry,
+        model,
         strafe: true,
         move: {
           t,

@@ -10,6 +10,8 @@
 //      `@builtin(frag_depth)` when `fragment.targets` is non-empty (even with `writeMask: 0`), throwing
 //      GPUPipelineError on `far fsSeed` / `far fsSeedPortal`. Verify every non-empty-target pipeline in
 //      `far.ts` declares matching `@location(0..N-1)` outputs and no shader pairs bare `frag_depth` with targets.
+//   The generated march and sky-egg WGSL is also scanned for two compile errors a mock device cannot see (#1181):
+//   a call to an entry point, and a member a uniform's struct does not declare.
 //
 //   node engine/test/webkit-gpu-lifecycle.mjs
 import { strict as assert } from 'node:assert'
@@ -212,6 +214,9 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
     await new Promise((r) => setTimeout(r, 10))
   }
   const createdSync = []
+  const shaderSources = new Map()
+  const shadeConstants = []
+  const noteShade = (desc) => { if (desc?.fragment?.constants && 'USE_VOL_CLOUDS' in desc.fragment.constants) shadeConstants.push(desc.fragment.constants) }
 
   const makeMockTexture = () => ({
     createView: () => ({ __view: true }),
@@ -227,7 +232,8 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
 
   const mockDevice = {
     features: new Set(['shader-f16']),
-    createShaderModule({ label }) {
+    createShaderModule({ label, code }) {
+      if (code) shaderSources.set(label, code)
       return { label, async getCompilationInfo() { return { messages: [] } } }
     },
     createBuffer(desc) { return makeMockBuffer(desc?.size ?? 64) },
@@ -239,11 +245,13 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
     createComputePipeline(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: true } },
     async createComputePipelineAsync(desc) { return { __id: nextPipeId++, label: desc?.label ?? 'compute', sync: false } },
     createRenderPipeline(desc) {
+      noteShade(desc)
       const p = { __id: nextPipeId++, label: desc?.label ?? 'render', sync: true, targets: desc?.fragment?.targets?.length ?? 1 }
       createdSync.push(p)
       return p
     },
     createRenderPipelineAsync(desc) {
+      noteShade(desc)
       const p = { __id: nextPipeId++, label: desc?.label ?? 'render', sync: false, targets: desc?.fragment?.targets?.length ?? 1 }
       if (holdAllAsyncShade && desc?.fragment?.entryPoint === 'fs') {
         return new Promise((resolve) => asyncShadeResolvers.push(() => resolve(p)))
@@ -377,6 +385,29 @@ console.log('\n3. march.ts cold-pipeline pacing and non-overwrite cache guard')
   const fFogReady = drawFrame(SHADOWS | MIRRORS)
   check(fFogReady[0].pipe.label.includes('in fog') && fFogReady[0].attachments === 4,
     `fog+mirrors pipeline activates cleanly once GPU drain completes ("${fFogReady[0].pipe.label}", attachments=${fFogReady[0].attachments})`)
+
+  // Any cloud, rain or fog by day picks the NIGHT variant, so that variant must composite the clouds too (#1182).
+  const nightAbove = shadeConstants.filter((c) => c.NIGHT === 1 && c.UNDERWATER === 0)
+  check(nightAbove.length > 0 && nightAbove.every((c) => c.USE_VOL_CLOUDS === 1),
+    `all ${nightAbove.length} above-water NIGHT shade pipelines composite volumetric clouds`)
+
+  const { eggSky } = await import('../page/eggs-sky.ts')
+  await eggSky(mockDevice, 'rg11b10ufloat', m)
+  check(shaderSources.has('march-shade') && shaderSources.has('egg-sky'), `captured WGSL of ${shaderSources.size} modules, march-shade and egg-sky among them`)
+  for (const [label, source] of shaderSources) {
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
+    const entries = [...code.matchAll(/@(?:vertex|fragment|compute)\b[^{;]*?\bfn\s+(\w+)/g)].map((x) => x[1])
+    const called = entries.filter((name) => new RegExp(`(?<!\\bfn\\s+)\\b${name}\\s*\\(`).test(code))
+    if (called.length) check(false, `${label}: WGSL forbids calling an entry point (${called.join(', ')})`)
+    for (const [, name, type] of code.matchAll(/var<uniform>\s+(\w+)\s*:\s*(\w+)\s*;/g)) {
+      const body = code.match(new RegExp(`\\bstruct\\s+${type}\\s*\\{([^}]*)\\}`))?.[1]
+      // A name also bound locally may mean something else there.
+      if (!body || new RegExp(`\\b(?:let|var|const)\\s+${name}\\b|[(,]\\s*${name}\\s*:`).test(code)) continue
+      const members = new Set([...body.matchAll(/(\w+)\s*:/g)].map((x) => x[1]))
+      const unknown = [...new Set([...code.matchAll(new RegExp(`(?<![.\\w])${name}\\.(\\w+)`, 'g'))].map((x) => x[1]))].filter((x) => !members.has(x))
+      if (unknown.length) check(false, `${label}: struct ${type} has no member ${unknown.join(', ')} (read through ${name})`)
+    }
+  }
 }
 
 // ── 4. march.ts Phase 2B deferred Frame-1 critical set & USE_GTAO=1 guard (#840) ────────────────────────────────────
@@ -499,8 +530,8 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   await new Promise((r) => setTimeout(r, 20))
   check(syncPipes.length === 0, `warmSecondarySteps() performs zero sync pipeline compiles (sync=${syncPipes.length})`)
   check(
-    createdMods.includes('march-vis-depth') && createdMods.includes('march-refl'),
-    `warmSecondarySteps() warms deferred GTAO depth and daytime reflection modules`,
+    !createdMods.includes('march-vis-depth') && createdMods.includes('gtao-prefilter-vis') && createdMods.includes('march-refl'),
+    `warmSecondarySteps() warms vis-direct GTAO (no march-vis-depth) and daytime reflection modules`,
   )
   check(
     !asyncCompute.some((p) => p.label.includes('podium')),
@@ -640,8 +671,16 @@ console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
     `far() + warmSecondary() pass WebKit fragment-target validation (${farPipelines.length} pipelines checked${farInitErr ? `; err=${farInitErr}` : farErrors.length ? `; ${farErrors.join('; ')}` : ''})`)
   check(farPipelines.some((p) => p.label === 'far fsSeed' && p.targetCount === 1),
     `far() compiled far fsSeed (1 target, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsSeedVel' && p.targetCount === 2),
+    `far() compiled far fsSeedVel (2 targets, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsBoundaryDepth' && p.targetCount === 1),
+    `far() compiled far fsBoundaryDepth (1 target, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsBoundaryDepthVel' && p.targetCount === 2),
+    `far() compiled far fsBoundaryDepthVel (2 targets, writeMask: 0)`)
   check(farPipelines.some((p) => p.label === 'far fsSeedPortal' && p.targetCount === 2),
     `warmSecondary() compiled far fsSeedPortal (2 targets, writeMask: 0)`)
+  check(farPipelines.some((p) => p.label === 'far fsBoundaryDepthPortalVel' && p.targetCount === 3),
+    `warmSecondary() compiled far fsBoundaryDepthPortalVel (3 targets, writeMask: 0)`)
 
   // 4b: Static tree scan: no WGSL shader in engine/page, engine/blocks, or engine/probe may return bare @builtin(frag_depth)
   // outside depth-only (targets: []) shaders (only far.ts MERGE `fs` is allowed).

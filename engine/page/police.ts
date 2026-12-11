@@ -8,7 +8,8 @@ import { PLAYER_MAX_HEALTH, type PlayerHealth } from './player-health.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
-import { CARRIED, type Look } from './wear.ts'
+import type { Look } from './wear.ts'
+import { WEAPON_MESHES } from './weapon-mesh.ts'
 
 // ── Units & Constants ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -129,7 +130,6 @@ const PATROL_PISTOL_LOOK: Look = {
   legs: '#141c2c',
   shoes: '#111216',
   wear: ['uniform #1a2438', 'badge #d4af37', 'cap #1a2438', 'gloves #141416'],
-  carry: 'pistol',
 }
 
 const PATROL_RIFLE_LOOK: Look = {
@@ -137,7 +137,6 @@ const PATROL_RIFLE_LOOK: Look = {
   legs: '#141c2c',
   shoes: '#111216',
   wear: ['uniform #1a2438', 'badge #d4af37', 'cap #1a2438', 'glasses #0b0b0d', 'gloves #141416'],
-  carry: 'rifle',
 }
 
 const SWAT_LOOK: Look = {
@@ -145,15 +144,9 @@ const SWAT_LOOK: Look = {
   legs: '#14161c',
   shoes: '#0f1014',
   wear: ['uniform #161920', 'vest #222733', 'helmet #1a1f28', 'glasses #0b0b0d', 'gloves #121216'],
-  carry: 'rifle',
 }
 
-/** Where an officer's shot leaves: the far end (-Y) of the first box of what `folk()` puts in the hand, in `handR`'s own cells. */
-const muzzleOf = (carried: 'pistol' | 'rifle'): readonly [number, number, number] => {
-  const { at, size } = CARRIED[carried].boxes[0]
-  return [at[0], at[1] - size[1] / 2, at[2]]
-}
-export const OFFICER_MUZZLE = { pistol: muzzleOf('pistol'), rifle: muzzleOf('rifle') }
+const OFFICER_WEAPON = { pistol: 'sixSeven', rifle: 'rifle' } as const
 
 // ── Interfaces ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -811,7 +804,6 @@ export class PoliceSystem {
       const twoHanded = o.role !== 'patrol'
       const weaponTool = o.weaponTool ?? (twoHanded ? 'rifle' : 'pistol')
       const downOrDisabled = o.state === 'down' || o.hp <= 0 || o.armed === false || Boolean(o.incapacitated)
-      const look: Look = downOrDisabled ? { ...baseLook, carry: undefined } : baseLook
       if (downOrDisabled) {
         o.handR?.fill(0)
       } else if (!o.handR) {
@@ -847,7 +839,8 @@ export class PoliceSystem {
         running: downOrDisabled ? 0 : clamp((o.speed - 18) / 18, 0, 1),
         pace: downOrDisabled ? 0 : o.speed,
         time: this.simTime,
-        look,
+        look: baseLook,
+        weaponMesh: downOrDisabled ? undefined : WEAPON_MESHES[OFFICER_WEAPON[weaponTool]],
         move,
         says: !downOrDisabled && o.bark && this.simTime < o.barkUntil ? o.bark : undefined,
       })
@@ -1517,7 +1510,7 @@ export class PoliceSystem {
     // Hard guard: downed, dead, ragdolled/incapacitated, or unarmed NPCs must never fire or spawn bullets (#1178).
     const weaponTool = o.weaponTool ?? (o.role === 'patrol' ? 'pistol' : 'rifle')
     if (o.state === 'down' || o.hp <= 0 || o.incapacitated || o.armed === false || !weaponTool) return
-    const localMuzzle = OFFICER_MUZZLE[weaponTool]
+    const localMuzzle = WEAPON_MESHES[OFFICER_WEAPON[weaponTool]].muzzle
     const h = o.handR
     const hasLiveHand =
       h &&

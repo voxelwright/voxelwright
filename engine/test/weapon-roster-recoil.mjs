@@ -20,7 +20,8 @@ import {
 import { MOUSE_YAW_DEG, mouseDeltaRad } from '../page/input.ts'
 import { BONE } from '../page/ragdoll-bridge.ts'
 import { resolveShotImpact } from '../page/ragdoll-live.ts'
-import { WEAPON_CARRY, WEAPON_MUZZLE, weaponPose } from '../page/weapon-pose.ts'
+import { weaponPose } from '../page/weapon-pose.ts'
+import { WEAPON_MESHES, WEAPON_VERTEX_FLOATS } from '../page/weapon-mesh.ts'
 import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
@@ -61,7 +62,7 @@ function recorder() {
   return { calls, proxy }
 }
 
-console.log('1. Extensible WEAPONS registry & distinct voxel carry silhouettes')
+console.log('1. Extensible WEAPONS registry & distinct firearm meshes')
 {
   const expected = [
     ['sixSeven', '6.7 Pistol', 20, 'semi', 400, 5],
@@ -84,8 +85,8 @@ console.log('1. Extensible WEAPONS registry & distinct voxel carry silhouettes')
         w.sprayPattern[0][1] === 0,
       `WEAPONS.${id} spec (${name}, ${mag}-rd ${mode}, ${w?.rpm.toFixed(1)} RPM, caliber ${cal})`,
     )
-    const carry = WEAPON_CARRY[id]
-    const muzzle = WEAPON_MUZZLE[id]
+    const mesh = WEAPON_MESHES[id]
+    const muzzle = mesh.muzzle
     const pose = weaponPose(
       {
         tool: id,
@@ -107,14 +108,14 @@ console.log('1. Extensible WEAPONS registry & distinct voxel carry silhouettes')
       0.5,
     )
     check(
-      Array.isArray(carry) && carry.length >= 5 && Array.isArray(muzzle) && pose?.carry === carry && pose.strafe === true,
-      `${id}: distinct voxel carry (${carry?.length} boxes), muzzle [${muzzle?.join(', ')}], and aim pose`,
+      mesh.vertices.length > 36 * WEAPON_VERTEX_FLOATS && pose?.model === mesh && pose.strafe === true,
+      `${id}: mesh (${mesh.vertices.length / (3 * WEAPON_VERTEX_FLOATS)} triangles), muzzle [${muzzle?.join(', ')}], and aim pose`,
     )
   }
   check(
-    -WEAPON_MUZZLE.sixSeven[1] < -WEAPON_MUZZLE.deagle[1] &&
-      -WEAPON_MUZZLE.mac10[1] < -WEAPON_MUZZLE.ak47[1] &&
-      -WEAPON_MUZZLE.ak47[1] < -WEAPON_MUZZLE.awp[1],
+    -WEAPON_MESHES.sixSeven.muzzle[1] < -WEAPON_MESHES.deagle.muzzle[1] &&
+      -WEAPON_MESHES.mac10.muzzle[1] < -WEAPON_MESHES.ak47.muzzle[1] &&
+      -WEAPON_MESHES.ak47.muzzle[1] < -WEAPON_MESHES.awp.muzzle[1],
     'muzzle lengths scale monotonically (6.7 < Deagle < AK47 < AWP)',
   )
   // The wheel's picture, the shared wedge, the shooter HUD and the tool table all find a weapon by its shown name, so a
