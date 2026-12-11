@@ -150,7 +150,7 @@ The shared driving tachometer covers 0–9 thousand revs per minute with a sprin
 
 ### Curated paint matrix
 
-Choose a paint family, then a shade and one of six finishes. The workbench uses the same catalogue, shade chips and finish selector as the garage. The **Factory** reset belongs to surfaces with a car’s stock finish, so the workbench omits it.
+Choose a paint family, then a shade and one of six finishes. The workbench uses the same catalogue, shade chips and finish selector as the garage. In WebGPU mode, the hardware pass draws the recessed trays, the catalogue colours and the themed keycaps together. The **Factory** reset belongs to surfaces with a car’s stock finish, so the workbench omits it.
 
 ### Faders and rotaries
 

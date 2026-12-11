@@ -376,14 +376,17 @@ ${s} .finishes > label:has(> input:checked) { box-shadow: ${cap}, 0 0 13px -2px 
  * per family (the active one shown), a scroll track, and the 2×3 bank of the 6 real finishes. `name` keeps each
  * surface's radio groups apart. (`swatches` is accepted for older callers; the chips are always drawn.) `bay` is the
  * garage's variant (`paintBayCss`): its two headings, the chips in a tray, Matte first, and RESET worded FACTORY.
+ * `gpu` marks the enclosing wells and finish labels for the hardware pass on GPU-ready surfaces.
  */
-export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boolean; reset?: boolean }): string {
+export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boolean; reset?: boolean; gpu?: boolean }): string {
   const n = esc(o.name), bay = o.bay === true
+  const cavity = o.gpu && bay ? ' data-vx-hw="cavity"' : ''
+  const finishCap = o.gpu ? ' data-vx-hw="keycap"' : ''
   const finishes = bay ? BAY_FINISH_ORDER.map((id) => FINISHES.find(([f]) => f === id)!) : FINISHES
   const grids = PAINT_FAMILIES.map((f) => {
     const cols = Math.ceil(f.shades.length / 2)
     return `<div class="paint-chips" id="${n}-paint-${f.id}" data-paint-grid="${f.id}" role="radiogroup" aria-label="${esc(f.label)} paints" style="--paint-cols:${cols};--paint-count:${f.shades.length}"${f.id === 'rec' ? '' : ' hidden'}>${f.shades.map(([name, hex], i) =>
-      `<label class="paint-swatch" title="${esc(name)}" style="--paint:${hex}"><input type="radio" name="${n}-colour" value="${hex}" data-family="${f.id}" data-index="${i}" aria-label="${esc(name)}"><i></i></label>`).join('')}</div>`
+      `<label class="paint-swatch" title="${esc(name)}" style="--paint:${hex}" data-vx-color="${hex}"><input type="radio" name="${n}-colour" value="${hex}" data-family="${f.id}" data-index="${i}" aria-label="${esc(name)}"><i></i></label>`).join('')}</div>`
   }).join('')
   const track = '<div class="paint-track" aria-hidden="true"><i></i></div>'
   const reset = bay
@@ -391,7 +394,7 @@ export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boo
     : `<button class="paint-key paint-reset" type="button" title="Put back the car's stock paint and finish" aria-label="Reset to stock paint and finish">RESET<i class="led" aria-hidden="true"></i></button>`
   return /* html */ `<div class="paint-picker paint-section${bay ? ' paint-bay' : ''}" data-finish="stock">
   <div class="paint-head"><span class="paint-lbl">${bay ? 'Curated Paint Selector' : 'Paint &amp; Finish'}</span></div>
-  <div class="paint-family-row">
+  <div class="paint-family-row"${cavity}>
     <div class="paint-families" role="group" aria-label="Paint family">${PAINT_FAMILIES.map((f) =>
       `<button class="paint-key paint-family" type="button" data-paint-family="${f.id}" aria-controls="${n}-paint-${f.id}" aria-pressed="${String(f.id === 'rec')}">${esc(f.label.toUpperCase())}<i class="led" aria-hidden="true"></i></button>`).join('')}</div>
     <button class="paint-key paint-family-more" type="button" aria-label="More paint families" title="More paint families">›</button>
@@ -400,11 +403,11 @@ export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boo
     <output class="paint-readout" aria-live="polite"><span class="paint-idx">--</span><span class="paint-of">/</span><span class="paint-count">${pad2(PAINT_FAMILIES[0].shades.length)}</span><span class="paint-name">Stock paint</span></output>
     ${o.reset === false ? '' : reset}
   </div>
-  ${bay ? `<div class="paint-tray">${grids}${track}</div>
+  ${bay ? `<div class="paint-tray"${cavity}>${grids}${track}</div>
   <span class="paint-lbl paint-finish-lbl">Finish Matrix</span>` : `${grids}
   ${track}`}
-  <div class="finishes" role="radiogroup" aria-label="Finish">${finishes.map(([id, name]) =>
-    `<label><input type="radio" name="${n}-finish" value="${id}">${esc(name)}<i class="led" aria-hidden="true"></i></label>`).join('')}</div>
+  <div class="finishes"${cavity} role="radiogroup" aria-label="Finish">${finishes.map(([id, name]) =>
+    `<label${finishCap}><input type="radio" name="${n}-finish" value="${id}">${esc(name)}<i class="led" aria-hidden="true"></i></label>`).join('')}</div>
 </div>`
 }
 

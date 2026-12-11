@@ -17,7 +17,9 @@ import { studioStyle } from './finish-style.mjs'
 import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
 import * as hardwareTheme from '../engine/kit/src/core/hardware-theme.js'
 import { latLon, place } from '../engine/page/bay.ts'
+import { cssColorToLinear } from '../engine/page/hw-ui/dom.ts'
 import { parseMap } from '../engine/page/nav-data.ts'
+import { hexToPaint, PAINT_FAMILIES } from '../engine/page/paint.ts'
 import { parseSave, SAVE_KEY } from '../engine/page/save.ts'
 import { checkBuild, hubStyle, isStudioTag, landingHtml, mountHubControls, mountHubMap, studioCsp, studioHeaders, studioMapLocation, tagOf, writeSite } from './studio.mjs'
 
@@ -664,6 +666,58 @@ test('the workbench publishes seven real themes, all grouped specimens and direc
   assert.match(finishHtml('/kit.css'), /href="\/studio\/ui-kit">UI Kit/)
 })
 
+test('every workbench swatch supplies its catalogue color even after CSS chrome is stripped', () => {
+  const html = uiKitHtml('/kit.css')
+  for (const family of PAINT_FAMILIES) {
+    const grid = html.split(`data-paint-grid="${family.id}"`)[1].split('</div>')[0]
+    const chips = [...grid.matchAll(/<label class="paint-swatch"([^>]+)><input[^>]+value="([^"]+)"/g)]
+    assert.equal(chips.length, family.shades.length, family.id)
+    for (const [i, [, attrs, value]] of chips.entries()) {
+      const [name, hex] = family.shades[i]
+      assert.equal(value, hex, name)
+      assert.deepEqual(cssColorToLinear(/data-vx-color="([^"]+)"/.exec(attrs)?.[1]), hexToPaint(hex), name)
+      assert.ok(attrs.includes(`style="--paint:${hex}"`), `${name} has its CSS fill`)
+    }
+  }
+})
+
+test('the workbench paint wells let WebGPU draw the chips and themed keycaps above them', () => {
+  const html = uiKitHtml('/kit.css')
+  for (const well of ['paint-family-row', 'paint-tray', 'finishes']) {
+    assert.match(html, new RegExp(`<div class="${well}" data-vx-hw="cavity"`), well)
+  }
+  assert.equal([...html.matchAll(/<label data-vx-hw="keycap"><input type="radio" name="workbench-finish"/g)].length, 6)
+})
+
+test('WebGPU keeps the round CSS lenses and the opaque mobile navigation rail', () => {
+  const html = uiKitHtml('/kit.css')
+  const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
+  assert.deepEqual([...html.matchAll(/<i class="ui-lens" data-vx-hw="none" aria-hidden="true"><\/i>([^<]+)<\/button>/g)]
+    .map(([, label]) => label), ['WebGPU', 'Audio', 'Monitor'])
+  assert.match(css, /\.ui-lens \{[^}]+border-radius: 50%/)
+  const [, navAttrs, nav] = /<nav class="ui-bottom vx-craft-plate"([^>]+)>([\s\S]+?)<\/nav>/.exec(html)
+  assert.match(navAttrs, /data-vx-surface="hardware"/)
+  assert.doesNotMatch(navAttrs, /data-vx-gpu-ready/)
+  assert.deepEqual([...nav.matchAll(/class="ui-groove [^"]+"[^>]*><\/i>([^<]+)<\/button>/g)].map(([, label]) => label),
+    ['Components', 'Tokens', 'Themes', 'Lab'])
+  assert.match(css, /\.ui-kit \.ui-bottom\.vx-craft-plate \{[^}]*background-color: var\(--ui-board\)/)
+  assert.match(css, /\.ui-kit \.ui-bottom \{[^}]*position: fixed;[^}]*z-index: 3/)
+  for (const [, color] of css.matchAll(/--ui-board: (#[^;]+);/g)) assert.ok(cssColorToLinear(color))
+})
+
+test('mobile workbench headings clear the top-left screw even when they wrap', () => {
+  const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
+  const screw = /\.ui-screws \{[^}]*inset: (\d+)px;[^}]*0 0 \/ (\d+)px (\d+)px/.exec(css)
+  assert.ok(screw, 'top-left screw geometry')
+  const [, inset, width] = screw.map(Number)
+  const mobile = css.slice(css.indexOf('@media (max-width: 720px)'))
+  const padding = /\.ui-kit \.ui-card header \{ padding: (\d+)px \d+px \d+px (\d+)px;/.exec(mobile)
+  assert.ok(padding, 'mobile header padding')
+  const [, top, left] = padding.map(Number)
+  assert.ok(left >= inset + width + 2, 'heading starts past the screw')
+  assert.ok(top >= inset + 2, 'heading has room at the top')
+})
+
 function workbenchFixture() {
   const singles = [
     'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
@@ -687,7 +741,7 @@ function workbenchFixture() {
   const views = nodes('[data-view]', ['components', 'tokens', 'themes', 'lab'], 'view')
   const panels = nodes('[data-panel]', ['components', 'tokens', 'themes', 'lab'], 'panel')
   const themes = nodes('[data-ui-theme]', ['', ''])
-  const roots = nodes('[data-vx-gpu-ready]', [1, 2, 3])
+  const roots = nodes('[data-vx-surface="hardware"]', [1, 2, 3])
   const [desktop, mobile] = nodes('[data-mode-lamp]', ['desktop', 'mobile'], 'modeLamp')
   const [animate, labAnimate] = nodes('[data-animate]', ['', ''])
   const [gas, brake, boost, , , drift] = nodes('[data-touch]', ['gas', 'brake', 'boost', 'left', 'right', 'drift'], 'touch')

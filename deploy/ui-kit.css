@@ -52,6 +52,8 @@
 .ui-kit [data-vx-enclosure="glazed-ceramic"]:is(.ui-header, .ui-card, .ui-sidebar, .ui-bottom, .ui-toolbar) {
   background: linear-gradient(132deg, #fbf9f5, #F2EFEA 58%, #e7e2d7);
 }
+/* The fixed rail covers both the scrolled DOM and the shared WebGPU canvas. */
+.ui-kit .ui-bottom.vx-craft-plate { background-color: var(--ui-board); }
 .ui-header {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: max(10px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 9px max(20px, env(safe-area-inset-left));
@@ -312,7 +314,7 @@
   .ui-cards { gap: 8px; }
   .ui-kit .ui-card[data-card] { grid-column: 1 / -1; }
   .ui-kit[data-preview="mobile"] .ui-card:is([data-card="tachometer"], [data-card="telemetry"]) { grid-column: auto; }
-  .ui-kit .ui-card header { padding-inline: 9px; }
+  .ui-kit .ui-card header { padding: 8px 9px 5px 15px; }
   .ui-kit .ui-specimen { padding: 8px; }
   .ui-kit .ui-card h2 { font-size: 12px; overflow-wrap: anywhere; }
   .ui-kit .ui-docs { font-size: 11px; }

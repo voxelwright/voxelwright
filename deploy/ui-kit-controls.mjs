@@ -23,7 +23,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   const save = (key, on) => { try { win.localStorage.setItem(key, on ? '1' : '0') } catch { /* use this visit */ } }
   const preview = win.matchMedia('(max-width: 720px)')
   const motion = win.matchMedia('(prefers-reduced-motion: reduce)')
-  const buildRoots = [body, ...all('[data-vx-gpu-ready]')]
+  const buildRoots = [body, ...all('[data-vx-surface="hardware"]')]
   const selectors = all('[data-ui-theme]')
   const light = find('[data-light]')
   const ranges = all('.vx-craft-range > input').map(bindRange)
@@ -261,7 +261,6 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   }
   const paintCard = find('[data-card="paint"]')
   const chips = [...paintCard.querySelectorAll('.paint-swatch')]
-  for (const key of paintCard.querySelectorAll('.finishes > label')) key.dataset.vxHw = 'keycap'
   function paintFinish(finish) {
     for (const chip of chips) chip.dataset.vxPaintFinish = FINISH_SLUGS[finish] ?? 'gloss'
   }

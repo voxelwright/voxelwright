@@ -126,7 +126,7 @@ Each quick build highlights its case light and desk mat. Atomic Jade uses Tanger
 
 Open **UI Kit** from Studio Bay 3 or Finish & Fittings. **Studio** takes you back to the Hub, and the browser’s back and forward buttons move between all three pages in the same document. Leaving a page releases its drawing surfaces and map buffers. [UI Kit](https://voxels.world/studio/ui-kit)
 
-Choose **Desktop UI** or **Mobile UI** to rearrange the same live fittings. Each card links directly to its kit guide. **⌘K** or **Ctrl+K** focuses search, and the desktop rail filters by component family. On a phone, **Components**, **Tokens**, **Themes** and **Lab** sit on the bottom rail. Each rail keeps an unlit groove cut into every inactive position.
+Choose **Desktop UI** or **Mobile UI** to rearrange the same live fittings. Each card links directly to its kit guide. **⌘K** or **Ctrl+K** focuses search, and the desktop rail filters by component family. On a phone, **Components**, **Tokens**, **Themes** and **Lab** sit on a solid bottom rail that stays readable as cards scroll underneath. Each rail keeps an unlit groove cut into every inactive position.
 
 The seven hardware finishes preview on every fitting without writing to the saved workspace. Use **Finish & Fittings** to save a custom build. **WebGPU** switches the shared renderer on and off, with CSS Lite available from first paint and after a device failure. **Audio** switches mechanical sounds and **Light** adjusts the preview's lamps.
 

@@ -7,10 +7,11 @@ export const UI_KIT_PATH = STUDIO_PREFIX + '/ui-kit'
 const docs = 'https://voxelwright.mintlify.app/kit'
 const guide = (anchor = '', label = '') => `<a class="ui-docs" href="${docs}${anchor ? '#' + anchor : ''}"${label ? ` aria-label="Docs for ${label}"` : ''}>Docs <span aria-hidden="true">↗</span></a>`
 const escape = text => String(text).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
-const root = 'data-vx-surface="hardware" data-vx-gpu-ready'
+const hardware = 'data-vx-surface="hardware"'
+const root = `${hardware} data-vx-gpu-ready`
 const groove = '<i class="ui-groove vx-craft-led" data-vx-hw="groove-led" aria-hidden="true"></i>'
 const screws = '<i class="ui-screws" aria-hidden="true"></i>'
-const control = (label, id, on = false, disabled = false) => `<button class="ui-round" data-${id} type="button" aria-pressed="${on}"${disabled ? ' disabled' : ''}><i class="ui-lens" data-vx-hw="touch-glass" data-vx-color="#84bdab" aria-hidden="true"></i>${label}</button>`
+const control = (label, id, on = false, disabled = false) => `<button class="ui-round" data-${id} type="button" aria-pressed="${on}"${disabled ? ' disabled' : ''}><i class="ui-lens" data-vx-hw="none" aria-hidden="true"></i>${label}</button>`
 const modes = [
   ['all', 'All Components'], ['keys', 'Keycaps & Switches'], ['faders', 'Faders & Dials'],
   ['gauges', 'Telemetry & Gauges'], ['paint', 'Paint & Selectors'], ['overlays', 'Overlays & Menus'], ['touch', 'Mobile Touch Glass'],
@@ -50,7 +51,7 @@ function tach() {
   <label class="ui-throttle">Revs <input data-throttle type="range" min="0" max="100" value="36" aria-label="Engine revs"></label>`
 }
 function paint() {
-  return paintPickerHtml({ name: 'workbench', bay: true, reset: false })
+  return paintPickerHtml({ name: 'workbench', bay: true, reset: false, gpu: true })
 }
 function faders() {
   return `<div class="ui-mixer">${range('time', 'Time of day', 810, 'fader', 0, 1435, 5)}
@@ -122,6 +123,6 @@ export function uiKitHtml(kitCss) {
       <button class="ui-demo vx-craft-key" type="button" data-sweep><span class="vx-craft-cap"><span class="vx-craft-legend">Test gauge sweep</span></span></button></section>
   </main>
 </div>
-<nav class="ui-bottom vx-craft-plate" ${root} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
+<nav class="ui-bottom vx-craft-plate" ${hardware} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
 </body></html>`
 }
