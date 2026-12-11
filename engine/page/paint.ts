@@ -487,6 +487,11 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
   }
 
   show()
+  // A picker bound while hidden (Auto Stores binds it in a closed dialog) has no size yet: measure once it is laid out.
+  if (typeof ResizeObserver !== 'undefined') {
+    const sized = new ResizeObserver(() => { syncTrack(); revealTab() })
+    for (const g of grids) sized.observe(g as Element)
+  }
 
   return {
     get colour() { return colour },

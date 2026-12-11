@@ -366,5 +366,25 @@ check('the 264px rail: chips, family keys, readout, finishes and toggles all fit
   }
 })
 
+check('the scroll track measures again once a picker bound while hidden is laid out (Auto Stores)', () => {
+  const was = globalThis.ResizeObserver
+  const watched = []
+  let resized = null
+  globalThis.ResizeObserver = class { constructor(fn) { resized = fn } observe(el) { watched.push(el) } }
+  try {
+    const dom = domFrom(paintPickerHtml({ name: 'auto-store' }))
+    paintPicker(dom, 'auto-store', () => {})
+    const grid = dom.querySelectorAll('[data-paint-grid]').find((g) => !g.hidden)
+    assert.ok(watched.includes(grid), 'the visible grid is watched for its size')
+    Object.assign(grid, { scrollWidth: 600, clientWidth: 200, scrollLeft: 0 })
+    resized()
+    const track = dom.querySelector('.paint-track')
+    assert.equal(track.getAttribute('data-full'), 'false')
+    assert.equal(track.style.getPropertyValue('--track-size'), '0.3333')
+  } finally {
+    globalThis.ResizeObserver = was
+  }
+})
+
 if (failures.length) { console.error(`podium-craft: ${failures.length} failed`); process.exit(1) }
 console.log('podium-craft: all passed')

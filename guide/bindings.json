@@ -686,6 +686,9 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/save.ts": "lines:^const (SATIN_FINISH|keepRespray)",
+    "engine/page/workbench.ts": "lines:HUSK_PAINT_FINISHES\\.matteWrap",
+    "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|matte: r\\.finish",
     "engine/page/near-in-turn.ts": "file",
     "engine/test/car-entry-clips.mjs": "file",
     "engine/test/car-entry.mjs": "file",
@@ -905,6 +908,7 @@
     ]
   },
   "guide/kit.md": {
+    "engine/page/podium-ui.ts": "lines:addEventListener\\('storage'|applyHardwareBuild\\(|data-vx-surface|^export const PODIUM_BUILDS",
     "engine/kit/package.json": [
       "name",
       "license",
@@ -1105,7 +1109,7 @@
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
     "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
-    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)",
+    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'",
     "deploy/studio.mjs": "lines:@media \\(max-width: 44rem\\)|\\.studio-modules \\{|class=\"studio-label\"|<img src=\"/\\$\\{podiumPreview\\}\"|export const AUDIO_STUDIO|class=\"studio-cta\" href=\"\\$\\{AUDIO_STUDIO\\}|class=\"channel-[ab]\"|engine/page/valet/suv-Red\\.webp",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
