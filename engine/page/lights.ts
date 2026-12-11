@@ -21,7 +21,7 @@
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
 import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
-import { STYLE_C, STREET_LAMP_GAIN } from './style.ts'
+import { STYLE_C, STREET_LAMP_GAIN, STREET_LAMP_TINT } from './style.ts'
 import {
   CLUSTER_COUNT,
   CLUSTER_LIGHTS_WGSL,
@@ -961,9 +961,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const maxReach = hasCluster ? Math.max(uniformReach, CLUSTER_REACH) : uniformReach
       const maxReach2 = maxReach * maxReach
       // Style C (#1117): at full night the lamp pools carry the contrast, so they outshine the unlit walls; dusk keeps today's.
-      const style = STYLE_C ? 1 + (STREET_LAMP_GAIN - 1) * Math.min(1, Math.max(0, (frameDark - 0.7) / 0.3)) : 1
+      // The colour warms to sodium amber on the same gate, so the pool reads warm under the indigo lift.
+      const night = STYLE_C ? Math.min(1, Math.max(0, (frameDark - 0.7) / 0.3)) : 0
+      const style = 1 + (STREET_LAMP_GAIN - 1) * night
       const power = 2.6 * Math.min(1, frameDark * 1.25) * style
-      const cr = 1.0 * power, cg = 0.78 * power, cb = 0.48 * power
+      const cr = (1.0 + (STREET_LAMP_TINT[0] - 1.0) * night) * power, cg = (0.78 + (STREET_LAMP_TINT[1] - 0.78) * night) * power, cb = (0.48 + (STREET_LAMP_TINT[2] - 0.48) * night) * power
       for (let i = 0; i < count; i += 3) {
         const lx = lamps[i], ly = lamps[i + 1], lz = lamps[i + 2]
         const dx = lx - frameEyeX, dy = ly - frameEyeY, dz = lz - frameEyeZ

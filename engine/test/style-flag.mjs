@@ -74,6 +74,25 @@ check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero with t
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 1), 1, 'dawn bank')
 })
 
+check('a Style C insert that is empty without the switch leaves no blank line in the default shader text (#1117)', () => {
+  // A line that holds only `${STYLE_C ? ... : ''}` and a newline adds an empty line to the WGSL main draws, so the default
+  // shader is no longer byte-identical to main's. Put the newline inside the insert instead. far.ts:368 predates this and is
+  // not this check's to change.
+  for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts']) {
+    const src = readFileSync(join(here, 'page', file), 'utf8'), lines = src.split('\n')
+    let at = 0
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i], start = at
+      at += line.length + 1
+      if (!/^\s*\$\{STYLE_C \?/.test(line)) continue
+      // The insert's own closing brace (braces in the WGSL it carries balance), then: is it empty when off, and alone on its line?
+      let depth = 0, end = src.indexOf('${STYLE_C', start) + 1
+      for (; end < src.length; end++) { if (src[end] === '{') depth++; else if (src[end] === '}' && --depth === 0) break }
+      assert.ok(!(src.slice(end - 4, end + 1) === ": ''}" && src[end + 1] === '\n'), `${file}:${i + 1}: this Style C insert sits on its own line, so the default shader gets an empty line`)
+    }
+  }
+})
+
 check('march-shade water fallback matches cs_refl_trace skyWaterBasePhys under Style C (#1159, #1160)', () => {
   const shadeSrc = readFileSync(join(here, 'page/march-shade.ts'), 'utf8')
   assert.match(shadeSrc, /skyWaterBasePhys\(safe\)/, 'march-shade must evaluate skyWaterBasePhys past water reflection trace cutoff so no seam crosses the bay')

@@ -330,6 +330,60 @@ export function judgeNightPatches({ road, facade, flank, pool }, needsPool = poo
 }
 
 /**
+ * Night look (#1117 round 3), from the cold review of round 2 (both frames 6/10 against the plates, two new obvious faults):
+ * the even night lift flattened the red corner building, washed the rain night's pale block in lavender, and cooled the lamp
+ * pool. Read on the anchor's `nightLook` boxes (`paint`: a painted red facade; `block`: the pale block beside the street)
+ * and its `night.pool` patch:
+ *
+ *   red paint luma p90 / p10 (saturation >= 0.35, hue 340..18), plates' red facades:
+ *     W-02 3.40 (left) 3.30 (right), NR-01 2.81 / 3.36, NR-02 2.24 / 2.95        round 2: clear 1.61, rain 1.13
+ *     (red paint share of each box: 0.17 / 0.40, 0.41 / 0.30, 0.09 / 0.20)
+ *     >= 0.85 x the flattest plate's (2.24 -> 1.9): light and shade across the bays, not one even value. Fails too when
+ *     under 0.08 of the box is readable red paint, below every plate box (main's crushed clear night: 0.02)
+ *   pale lavender share (luma >= 60, saturation 0.08..0.35, hue 200..300) of the block box, plates' upper 60%, left and
+ *     right 40%: W-02 0.026 / 0.042, NR-01 0.068 / 0.050, NR-02 0.129 / 0.102, NR-04 0.065 / 0.076, CB-03 0.066 / 0.106
+ *     <= 1.2 x the most lavender plate's (0.129 -> 0.155)                     round 2: clear 0.203, rain 0.385
+ *   lamp pool mean R/B: NR-01 1.21, NR-02 1.37 (W-02's pool box lies in the white car's tyre smoke, 0.99, left out)
+ *     >= 0.85 x the coolest (1.21 -> 1.03): a lamp pool is warm                round 2: clear 0.98; main 1.34
+ *
+ * Only proven to fail round 2's frames (and pass the plates); whether round 3 passes needs new frames from a GPU host.
+ */
+export const NIGHT_LOOK = Object.freeze({ paintSpreadMin: 1.9, paintShareMin: 0.08, lavenderShareMax: 0.155, poolRedOverBlueMin: 1.03 })
+/** Reads the night look on one frame: `cam` is its anchor (its `nightLook` boxes and `night.pool`). */
+export function nightLookStats(pngBuf, cam) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), out = {}
+  const each = (box, fn) => { for (let y = Math.floor(box[1] * h); y < box[3] * h; y++) for (let x = Math.floor(box[0] * w); x < box[2] * w; x++) { const i = (y * w + x) * ch; fn(data[i], data[i + 1], data[i + 2]) } }
+  const look = cam.nightLook ?? {}
+  if (look.paint) {
+    const lum = []; let n = 0
+    each(look.paint, (r, g, b) => { n++; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), hu = hueOf(r, g, b); if (mx && (mx - mn) / mx >= 0.35 && (hu >= 340 || (hu >= 0 && hu <= 18))) lum.push(0.2126 * r + 0.7152 * g + 0.0722 * b) })
+    lum.sort((p, q) => p - q)
+    out.paintShare = +(lum.length / Math.max(1, n)).toFixed(3)
+    out.paintSpread = lum.length ? +(lum[Math.floor(0.9 * (lum.length - 1))] / Math.max(1, lum[Math.floor(0.1 * (lum.length - 1))])).toFixed(2) : 0
+  }
+  if (look.block) {
+    let n = 0, lav = 0
+    each(look.block, (r, g, b) => { n++; const l = 0.2126 * r + 0.7152 * g + 0.0722 * b, mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx ? (mx - mn) / mx : 0, hu = hueOf(r, g, b); if (l >= 60 && sat >= 0.08 && sat < 0.35 && hu >= 200 && hu <= 300) lav++ })
+    out.lavenderShare = +(lav / Math.max(1, n)).toFixed(3)
+  }
+  if (cam.night?.pool) {
+    let rs = 0, bs = 0
+    each(cam.night.pool, (r, g, b) => { rs += r; bs += b })
+    out.poolRedOverBlue = +(rs / Math.max(1, bs)).toFixed(3)
+  }
+  return out
+}
+/** Judges what `nightLookStats` read; a missing measure is not judged (the anchor has no such box). */
+export function judgeNightLook({ paintShare, paintSpread, lavenderShare, poolRedOverBlue }) {
+  const fails = [], N = NIGHT_LOOK
+  if (paintShare !== undefined && !(paintShare >= N.paintShareMin)) fails.push(`facade paint unreadable: ${paintShare} of the facade box is red paint (< ${N.paintShareMin})`)
+  else if (paintSpread !== undefined && !(paintSpread >= N.paintSpreadMin)) fails.push(`flat facade: red paint luma p90/p10 ${paintSpread} < ${N.paintSpreadMin}; the bays need light and shade, not one even lift`)
+  if (lavenderShare !== undefined && !(lavenderShare <= N.lavenderShareMax)) fails.push(`lavender wash: ${lavenderShare} of the pale block is pale lavender (> ${N.lavenderShareMax}); it reads as daylight`)
+  if (poolRedOverBlue !== undefined && !(poolRedOverBlue >= N.poolRedOverBlueMin)) fails.push(`cool lamp pool: R/B ${poolRedOverBlue} < ${N.poolRedOverBlueMin}; a lamp pool is warm`)
+  return fails
+}
+
+/**
  * A night frame is only comparable with global illumination on (#1117): with it off the same code reads much brighter
  * (clear-night road 31.6 against 19.4), so a GI-off frame can pass the street floors on light the player never sees.
  * `meta` is the capture's JSON beside the frame (style-c-anchors writes `live.giActive`). `null` or no field: the state is
@@ -409,6 +463,16 @@ if (has('self-check')) {
   if (judgeNightContrast({ neutralShare: 0.613, patches: { pool: 69.1, wall: 85.2 } }).length < 2) bad.push('the grey-lifted clear night should fail both contrast checks')
   if (!judgeNightContrast({ neutralShare: 0.409 }).length) bad.push('the grey-lifted rain night should fail the contrast check')
   if (!judgeNightContrast({ neutralShare: 0.2, patches: { pool: 69 } }, true).length) bad.push('a missing wall patch should fail where one is needed')
+  for (const [label, m] of [
+    ['W-02', { paintShare: 0.17, paintSpread: 3.4, lavenderShare: 0.042 }],
+    ['NR-01', { paintShare: 0.41, paintSpread: 2.81, lavenderShare: 0.068, poolRedOverBlue: 1.21 }],
+    ['NR-02', { paintShare: 0.09, paintSpread: 2.24, lavenderShare: 0.129, poolRedOverBlue: 1.37 }],
+    ['CB-03', { lavenderShare: 0.106 }],
+  ]) if (judgeNightLook(m).length) bad.push(`night plate ${label} look should pass: ${judgeNightLook(m).join('; ')}`)
+  // Round 2's frames (~/.cache/vw-style-c/shots/p2br2: night-clear-b, night-rain), which the cold review scored 6/10 with the faults above
+  if (judgeNightLook({ paintShare: 0.42, paintSpread: 1.61, lavenderShare: 0.203, poolRedOverBlue: 0.98 }).length < 3) bad.push('round 2\'s clear night should fail the flat facade, lavender and cool pool checks')
+  if (judgeNightLook({ paintShare: 0.73, paintSpread: 1.13, lavenderShare: 0.385 }).length < 2) bad.push('round 2\'s rain night should fail the flat facade and lavender checks')
+  if (!judgeNightLook({ paintShare: 0.02, paintSpread: 6.1 }).length) bad.push('main\'s crushed facade (0.02 red paint) should fail')
   if (!judgeNightCapture({ live: { giActive: false } }).length) bad.push('a frame captured with GI off should be rejected')
   if (judgeNightCapture({ live: { giActive: true } }).length) bad.push('a frame captured with GI on should be accepted')
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
@@ -434,8 +498,9 @@ if (png && has('night')) {
   if (!cam) { console.error(`nothing was judged: ${png} is not named for a night anchor (${ANCHORS.filter((a) => a.night).map((a) => a.name).join(', ')})`); process.exit(1) }
   const sidecar = png.replace(/\.png$/, '.json'), meta = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : null
   if (meta?.live?.giActive === undefined) console.log(`  warn: ${sidecar} does not record giActive; GI state unknown`)
-  const m = nightStats(readFileSync(png), cam), fails = [...judgeNightCapture(meta), ...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night), ...judgeNightContrast(m, 'wall' in cam.night)]
-  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, warm ${m.warmShare}, neutral ${m.neutralShare}, ${Object.entries(m.patches).map(([k, v]) => `${k} ${v}`).join(', ')}`)
+  const buf = readFileSync(png), m = nightStats(buf, cam), look = nightLookStats(buf, cam)
+  const fails = [...judgeNightCapture(meta), ...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night), ...judgeNightContrast(m, 'wall' in cam.night), ...judgeNightLook(look)]
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, warm ${m.warmShare}, neutral ${m.neutralShare}, ${Object.entries(m.patches).map(([k, v]) => `${k} ${v}`).join(', ')}, ${Object.entries(look).map(([k, v]) => `${k} ${v}`).join(', ')}`)
   for (const f of fails) console.log(`         ${f}`)
   process.exit(fails.length ? 1 : 0)
 }

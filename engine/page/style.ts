@@ -114,9 +114,11 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   goldenHorizonWarm: 1,
   dawnHorizonWhiten: 1,
   // Night (#1117): cobalt-indigo, never black (W-02, NR-01, NR-02, NR-04); the fill lifts shadowed streets out of crushed black.
+  // The fill is the voxel GI's sky, so it lights pale walls as much as the road: at 3.5 the rain night's pale block and canopy
+  // read as a lavender daylight wash (round 3). The road and dark paint keep their floor from the night lift instead.
   nightZenith: Object.freeze([0.008, 0.018, 0.120]) as readonly [number, number, number],
   nightHorizon: Object.freeze([0.060, 0.050, 0.160]) as readonly [number, number, number],
-  nightFill: 3.5,
+  nightFill: 2.4,
   // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey.
   nightOvercast: Object.freeze([0.16, 0.26, 0.62]) as readonly [number, number, number],
   fogBankBreakup: 1,
@@ -306,6 +308,11 @@ export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
 export const WINDOW_GAIN = 1.4
 /** Style C street lamps at full night, against today's power. */
 export const STREET_LAMP_GAIN = 1.85
+/**
+ * Style C street lamp colour at full night (sodium amber), in place of today's (1, 0.78, 0.48). Under the indigo night lift
+ * today's colour left the lamp pool on the crossing a cool grey (R/B 0.98); the plates' lamp pools are warm (NR-01 1.21, NR-02 1.37).
+ */
+export const STREET_LAMP_TINT = [1.0, 0.68, 0.34] as const
 /** The share of its own surface shading (reflected sky, night fill, street lamps) a lit pane keeps at full night. */
 export const LIT_PANE_SURFACE = 0.12
 /**
