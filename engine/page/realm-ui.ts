@@ -16,8 +16,8 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, finishTilesMarkup, limitFieldCh, pctText, SETTINGS_TABS, SLIDE_TOGGLE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
-import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { bindApertureScrollbar, bindBankCues, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, onSettingsNavigator, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, studioReachable, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
+import { applyUiAccess, hudZoom, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
@@ -500,7 +500,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   #realm-sky .esc-tab:not([aria-selected="true"]):hover { color: var(--vx-hw-ink); }
 }
 #realm-sky .esc-tab .tab-short { display: none; }
-#realm-sky .esc-led { flex: none; }
 
 #realm-sky .esc-panes {
   min-inline-size: 0;
@@ -1238,10 +1237,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
 }
 #realm-sky .capture-row > .vx-button { flex: 1 1 auto; justify-content: center; }
 
-/* ── "Back to the view" slot in AUDIO & SYS: shown only when entry.ts / explore.ts put the key in it ── */
-#realm-sky .esc-view:not(:has(.esc-view-keys > *)) { display: none; }
-#realm-sky .esc-view-keys { display: flex; flex-wrap: wrap; gap: 6px; }
-
 /* ── Footer: three quiet utility keys left, the action pair right (hold to reset, the Vermilion Resume key) ── */
 #realm-sky .esc-foot {
   flex: none;
@@ -1298,13 +1293,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
 #realm-sky .esc-hold-bar > .vx-hold-fill { inset: 1px; background: var(--vx-vermilion-track); box-shadow: 0 0 5px var(--vx-vermilion-glow); }
 #realm-sky .esc-hold[data-holding="true"] { color: var(--vx-hw-ink); }
 #realm-sky .esc-resume { min-inline-size: 104px; padding-inline: 12px; gap: 7px; font-size: 11px; }
-#realm-sky .esc-resume kbd {
-  font: 700 8.5px/1 var(--vx-mono);
-  padding: 2px 4px;
-  border-radius: 2px;
-  background: rgb(28 10 5 / 0.16);
-  box-shadow: 0 0 0 1px rgb(28 10 5 / 0.35) inset;
-}
 /* The first view keeps Credits alone (first.ts hides the rest by the same rule). */
 html.first #realm-sky .part.acts .foot > :not(.sky-credits-link) { display: none; }
 /* Controls… (touch driving, #140) is for touch pointers. */
@@ -1335,13 +1323,6 @@ html.first #realm-sky .part.acts .foot > :not(.sky-credits-link) { display: none
     font-size: 9.5px;
     gap: 0;
   }
-  #realm-sky .esc-tab .esc-led {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    inline-size: 4px;
-    block-size: 4px;
-  }
   #realm-sky .esc-tab .tab-long { display: none; }
   #realm-sky .esc-tab .tab-short { display: inline; }
   #realm-sky .weather { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1370,13 +1351,6 @@ html.first #realm-sky .esc-tab {
   text-align: center;
   font-size: 9.5px;
   gap: 0;
-}
-html.first #realm-sky .esc-tab .esc-led {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  inline-size: 4px;
-  block-size: 4px;
 }
 html.first #realm-sky .esc-tab .tab-long { display: none; }
 html.first #realm-sky .esc-tab .tab-short { display: inline; }
@@ -1541,10 +1515,12 @@ const FOCUSABLE_SEL = 'a[href], button:not(:disabled), input:not(:disabled), sel
 
 type KitApi = {
   adopt(root?: Element): void
+  release?(root?: Element): void
   refresh?(el: Element): void
   applySlimFinish?(name: string, rootEl?: HTMLElement | null): string
   sound?(on: boolean): void
   soundVolume?(scale: number): void
+  cue?(name: string, opts?: { target: Element }): void
 }
 
 /** Puts the realm's controls and Settings console on the page. Returns what the checks reach through `engine.realmControls`. */
@@ -1552,7 +1528,7 @@ export function realmControls(page: RealmPage) {
   const sky = skies(page.march, page.hour, page.setHour, page.east)
   const mode = page.modes ? modes({ ...page.modes, sky, hour: page.hour, setHour: page.setHour }) : null
   const style = document.createElement('style')
-  style.textContent = STYLE
+  style.textContent = STYLE + SETTINGS_CRAFT_CSS
   const sheet = document.createElement('link')
   sheet.rel = 'stylesheet'
   sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
@@ -1604,13 +1580,7 @@ export function realmControls(page: RealmPage) {
       <i class="vx-screw bl" aria-hidden="true"></i>
       <i class="vx-screw br" aria-hidden="true"></i>
       <div class="vx-plate esc-plate">
-        <div class="esc-hdr">
-          <div class="esc-title">
-            <span>Voxelwright / <strong>Settings</strong></span>
-          </div>
-          <span class="esc-leds" aria-hidden="true"><i class="vx-led-pip power" data-on></i><i class="vx-led-pip busy"></i><i class="vx-vents"></i></span>
-          <button class="vx-hw-key esc-close vx-hit-44" type="button" aria-label="Close settings" title="Close settings (Esc)">&times;</button>
-        </div>
+        ${craftHeaderMarkup(savedEnclosure())}
 
         <div class="esc-applying" role="status" aria-live="polite" hidden>
           <i class="esc-applying-led" aria-hidden="true"></i>
@@ -1622,6 +1592,7 @@ export function realmControls(page: RealmPage) {
             ${TABS.map((t, idx) => tabKeyMarkup(t, idx === 0)).join('')}
           </div>
 
+          <div class="vx-craft-aperture esc-aperture">
           <div class="esc-panes vx-fade-y">
             <!-- 1. WORLD & SKY -->
             <div class="esc-pane part world" id="esc-pane-world" role="tabpanel" aria-labelledby="esc-tab-world">
@@ -1632,13 +1603,13 @@ export function realmControls(page: RealmPage) {
                 </div>
               </div>` : ''}
 
-              <div class="esc-field">
+              <div class="esc-field esc-tod">
                 <div class="esc-field-hdr"><h2>Time of day</h2></div>
                 <div class="esc-fader-row">
                   <div class="esc-fader-col">
                     ${faderMarkup('<input type="range" min="0" max="24" step="0.25" aria-label="Time of day">', faderMarks(0, 24, [0, 6, 12, 18, 24], clock))}
                   </div>
-                  <output class="vx-oled vermilion" aria-live="off">12:00</output>
+                  <output class="vx-oled esc-tod-oled" aria-live="off">12:00</output>
                 </div>
               </div>
 
@@ -1649,7 +1620,7 @@ export function realmControls(page: RealmPage) {
                 </div>
               </div>
 
-              <div class="esc-field">
+              <div class="esc-field esc-look">
                 <div class="esc-field-hdr"><h2>Look theme</h2></div>
                 <div class="vx-toggle-group themes" role="radiogroup" aria-label="Look theme">
                   ${lookOpts.map((opt) => `<label><input type="radio" name="realm-look" value="${opt.id}"${opt.checked ? ' checked' : ''}>${opt.label}</label>`).join('')}
@@ -1783,6 +1754,7 @@ export function realmControls(page: RealmPage) {
               <div class="esc-field">
                 <div class="esc-field-hdr"><h2>Hardware finish</h2></div>
                 ${finishTilesMarkup(currentFinish, FINISH_LABELS)}
+                <p class="esc-sub-note">The play HUD's finish. This console wears your Finish &amp; Fittings build: its badge, top left, opens it.</p>
               </div>
 
               <div class="esc-field">
@@ -1887,25 +1859,22 @@ export function realmControls(page: RealmPage) {
 
               <div class="sys-loader-slot"></div>
 
-              <!-- "Back to the view" (entry.ts, explore.ts) is put in the first ".sky .foot": this one, ahead of the footer, so the
-                   footer keeps its three utility keys and its action pair. -->
-              <div class="esc-field esc-view">
-                <div class="esc-field-hdr"><h2>View</h2></div>
-                <div class="foot esc-view-keys"></div>
-              </div>
-
             </div>
+          </div>
+          <div class="esc-scrollbar" aria-hidden="true"><span class="esc-scroll-thumb"></span></div>
           </div>
         </div>
 
         <div class="esc-foot">
+          ${KBD_HINTS_MARKUP}
           <div class="part acts" role="group" aria-label="Actions">
+            <!-- The first ".sky .foot": entry.ts and explore.ts prepend "Back to the view" here, ahead of Report a bug. -->
             <div class="foot">
-              ${page.recovery ? '<button class="vx-hw-key esc-util esc-unstuck" type="button" hidden title="Free yourself when stuck">Unstuck</button>' : ''}
-              ${page.report ? '<button class="vx-hw-key esc-util report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report bug</button>' : ''}
+              ${page.report ? '<button class="vx-hw-key esc-util report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report a bug</button>' : ''}
               <button class="vx-hw-key esc-util sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
+              ${page.recovery ? '<button class="vx-hw-key esc-util esc-unstuck" type="button" hidden title="Free yourself when stuck">Unstuck</button>' : ''}
               <button class="vx-hw-key vx-hold esc-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="reset-lbl">Hold to reset world</span><span class="esc-hold-bar" aria-hidden="true"><span class="vx-hold-fill"></span></span></button>
-              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" title="Resume play (Esc)">Resume <kbd aria-hidden="true">Esc</kbd></button>
+              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" aria-keyshortcuts="Escape" title="Resume play (Esc)">Resume</button>
             </div>
           </div>
         </div>
@@ -1980,6 +1949,27 @@ export function realmControls(page: RealmPage) {
   const panesScroll = $<HTMLElement>('.esc-panes')
   const tabBtns = [...root.querySelectorAll<HTMLButtonElement>('.esc-tab')]
   const tabPanes = new Map<TabId, HTMLElement>(TABS.map((t) => [t.id, $<HTMLElement>(`#esc-pane-${t.id}`)]))
+  // ── Hardware craft (#1372, settings-console.ts): the player's Finish & Fittings build, the Studio and badge keys, the phone aperture ──
+  const craft = bindHardwareBuild({ root: panel, win: window, doc: document })
+  const aperture = bindApertureScrollbar({ scroller: panesScroll, track: $<HTMLElement>('.esc-scrollbar'), thumb: $<HTMLElement>('.esc-scroll-thumb'), zoom: () => hudZoom(panel) })
+  if (typeof ResizeObserver === 'function') {
+    const watchSize = new ResizeObserver(() => aperture.sync())
+    watchSize.observe(panesScroll)
+    for (const pane of tabPanes.values()) watchSize.observe(pane)
+  }
+  const studioKey = $<HTMLButtonElement>('.esc-studio'), badgeKey = $<HTMLButtonElement>('.esc-badge')
+  studioKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(STUDIO_ROUTE) })
+  badgeKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(FINISH_ROUTE) })
+  // No page serves /studio yet: the Studio key, S and the badge's link wait for #1367's hook (or ?studio), as ref 47's console.
+  const syncStudio = () => {
+    const on = studioReachable()
+    panel.dataset.escStudio = on ? 'on' : 'off'
+    studioKey.hidden = !on
+    badgeKey.disabled = !on
+    craft.sync()
+  }
+  syncStudio()
+  onSettingsNavigator(syncStudio)
   const hourIn = $<HTMLInputElement>('#esc-pane-world input[type=range]')
   const hourOut = $<HTMLOutputElement>('#esc-pane-world output')
   const weathers = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-weather]')]
@@ -2038,6 +2028,7 @@ export function realmControls(page: RealmPage) {
       cancelListening()
       panel.dataset.activeTab = id
       panesScroll.scrollTop = 0
+      aperture.sync()
       if (panel.hidden || !kit) return
       for (const el of tabPanes.get(id)?.querySelectorAll('.vx-toggle-group, .vx-button') ?? []) {
         if (!el.closest('[hidden]')) kit.refresh?.(el)
@@ -2840,6 +2831,10 @@ export function realmControls(page: RealmPage) {
       backdrop.classList.remove('esc-entering')
     }
     if (wasOpen !== isOpen) page.onSettings?.(isOpen)
+    if (!wasOpen && isOpen) {
+      craft.sync()
+      aperture.sync()
+    }
     if (!on && kit) {
       for (const el of panel.querySelectorAll('.vx-toggle-group')) if (!el.closest('[hidden]')) kit.refresh?.(el)
       kit.refresh?.(panel)
@@ -2893,6 +2888,13 @@ export function realmControls(page: RealmPage) {
       return
     }
     if (listeningId !== null) return
+    // S opens the Studio while Settings is open, unless the key is going into a text field (#1372).
+    if (isStudioShortcut(e, document.activeElement as HTMLElement | null) && studioReachable() && !document.querySelector('dialog[open], [popover]:popover-open')) {
+      e.preventDefault()
+      e.stopPropagation()
+      navigateSettings(STUDIO_ROUTE)
+      return
+    }
     if (e.key === 'Escape' || e.code === 'Escape') {
       if (performance.now() - openedByUnlockAt < 50) {
         e.preventDefault()
@@ -3054,6 +3056,15 @@ export function realmControls(page: RealmPage) {
       kit = k
       k.applySlimFinish?.(currentFinish, html)
       k.adopt(root)
+      // The console stays machined CSS (#1372): its grooves, cavities and the build's materials are drawn by the sheet,
+      // and voxels would cover them.
+      k.release?.(panel)
+      // The released radio banks lose the kit's click cues with their voxels.
+      bindBankCues(panel, (name, opts) => k.cue?.(name, opts))
+      // entry.ts and explore.ts adopt the "Back to the view" key they put in the footer: give it back to the sheet too.
+      new MutationObserver((records) => {
+        for (const r of records) if (r.target instanceof Element && r.target.hasAttribute('data-vx-live')) k.release?.(r.target)
+      }).observe(panel, { subtree: true, attributes: true, attributeFilter: ['data-vx-live'] })
       syncKitSound()
     }).catch(() => {})
   }
