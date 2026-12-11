@@ -3469,9 +3469,13 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     // Style C night fill (#1117 round 4, style.ts HERO_NIGHT_LIFT): a share of the march's cobalt night lift and the street glow.
     let nightA = dot(max(baseCol, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
     let nightK = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
-    let nightAmb = vec3f(${NIGHT_LIFT.map((v) => (v * HERO_NIGHT_LIFT).toFixed(4)).join(', ')}) + vec3f(${NIGHT_GLOW.map((v) => (v * HERO_NIGHT_GLOW).toFixed(4)).join(', ')}) * ((1.0 - clamp(n.y, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightA)));
-    // Round 5: HERO_NIGHT_NO_GI times it where the frame draws no voxel GI (view.night.x 0, the Medium preset and below).
-    amb += nightAmb * (nightK * nightK * studio * select(${HERO_NIGHT_NO_PROBE.toFixed(2)}, 1.0, view.envProbe.x > 0.01) * select(${HERO_NIGHT_NO_GI.toFixed(2)}, 1.0, view.night.x > 0.5) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightA * nightA));
+    let nightSide = 1.0 - clamp(n.y, 0.0, 1.0);
+    let nightAmb = vec3f(${NIGHT_LIFT.map((v) => (v * HERO_NIGHT_LIFT).toFixed(4)).join(', ')}) + vec3f(${NIGHT_GLOW.map((v) => (v * HERO_NIGHT_GLOW).toFixed(4)).join(', ')}) * (nightSide * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightA)));
+    // Round 5: HERO_NIGHT_NO_GI lifts warm/neutral flank fill where the frame draws no voxel GI (view.night.x 0, Medium and below),
+    // while keeping blue gain subdued (especially on upward hood/roof faces) so blue paint stays natural cobalt instead of electric blue.
+    let nightNoGi = select(${HERO_NIGHT_NO_GI.toFixed(2)}, 1.0, view.night.x > 0.5);
+    let nightGain = vec3f(nightNoGi, nightNoGi, mix(1.0, nightNoGi, 0.25 + 0.20 * nightSide));
+    amb += nightAmb * nightGain * (nightK * nightK * studio * select(${HERO_NIGHT_NO_PROBE.toFixed(2)}, 1.0, view.envProbe.x > 0.01) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightA * nightA));
   }` : ''}
   if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
     // Indoor fill for textured cockpit / bay assemblies: neutral, a little dimmer than the open sky.

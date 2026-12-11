@@ -132,8 +132,8 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   // put on the fill is what turned pale paint pale lavender and the rain night's mid-tones neutral). The road keeps its
   // floor from the up-facing night lift (march.ts NIGHT_LIFT_UP) and the facades their light from the street glow.
   nightFill: 1.7,
-  // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey.
-  nightOvercast: Object.freeze([0.16, 0.26, 0.62]) as readonly [number, number, number],
+  // A rain night is slate-indigo (CB-03 sky 25, 52, 89), not neutral grey. Lower R keeps B/R >= 2.5 across Ultra, High and Medium.
+  nightOvercast: Object.freeze([0.11, 0.26, 0.68]) as readonly [number, number, number],
   nightFillTint: Object.freeze([0.8, 0.9, 1.1]) as readonly [number, number, number],
   nightFillChroma: 1,
   // The night fog is indigo, not neutral grey (the rain night's mid-tones read grey: 0.428 neutral against the plates' <= 0.21).
@@ -374,9 +374,9 @@ export const NIGHT_GLOW_FADE_M = [240, 360] as const
  * concrete, stone or steel): amber on a grey wall under the cobalt lift sums to near-white, which the rain night's neutral
  * and lavender checks fail. The clear night (rain 0) and every daytime frame take none of it.
  */
-export const NIGHT_RAIN_GLOW = 5.0
-export const NIGHT_RAIN_FLOOR = 1.1
-export const NIGHT_RAIN_SPILL = 1.6
+export const NIGHT_RAIN_GLOW = 1.2
+export const NIGHT_RAIN_FLOOR = 0.42
+export const NIGHT_RAIN_SPILL = 2.8
 /**
  * WGSL expression: the street glow's weights (`nightGlowW`) at point `p` of the march, whose cells are `cellsPerM` to the
  * metre: x, the clear night's band (full on the lower storeys, gone up high), y, the rain night's floor and lit-room spill at
@@ -409,7 +409,7 @@ export const HERO_NIGHT_NO_PROBE = 1.6
  * it stacks with HERO_NIGHT_NO_PROBE. The flag reaches the shader as `view.night.x` (1 GI on, 0 off; on by default, so the
  * workbench and podium keep today's car).
  */
-export const HERO_NIGHT_NO_GI = 2.6
+export const HERO_NIGHT_NO_GI = 2.15
 /** The share of its own surface shading (reflected sky, night fill, street lamps) a lit pane keeps at full night. */
 export const LIT_PANE_SURFACE = 0.12
 /**

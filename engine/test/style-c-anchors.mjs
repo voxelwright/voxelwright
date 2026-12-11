@@ -171,8 +171,8 @@ export const ANCHORS = [
     car: { model: 'patrol', x: 52825.1, z: 67275.1, yawDeg: -160.0 },
     // Named night patches (#1117), judged by `style-c-sky.mjs --night`: wet road between the lamps, a shadowed red wall (windows sit above its median), the car's dark side. No clean lamp pool on wet road, so no `pool`.
     night: { road: [0.360, 0.690, 0.420, 0.730], facade: [0.562, 0.100, 0.572, 0.220], flank: [0.515, 0.600, 0.545, 0.640] },
-    // Night look (#1117 round 3): the red wall on the right (its windows' spill onto the brick) and the pale block and canopy on the left.
-    nightLook: { paint: [0.635, 0.004, 0.94, 0.345], block: [0.012, 0.0, 0.4, 0.524] },
+    // Night look (#1117 round 3): the red wall on the right (its windows' spill onto the brick), its lower storeys (R-clip guard), and the pale block and canopy on the left.
+    nightLook: { paint: [0.635, 0.004, 0.94, 0.345], lowerPaint: [0.635, 0.345, 0.94, 0.51], block: [0.012, 0.0, 0.4, 0.524] },
     patches: {
       skyZenith: [0.47, 0.02, 0.52, 0.16],
       horizonBand: [0.47, 0.22, 0.52, 0.34],

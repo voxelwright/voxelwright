@@ -348,7 +348,7 @@ export function judgeNightPatches({ road, facade, flank, pool }, needsPool = poo
  *
  * Only proven to fail round 2's frames (and pass the plates); whether round 3 passes needs new frames from a GPU host.
  */
-export const NIGHT_LOOK = Object.freeze({ paintSpreadMin: 1.9, paintShareMin: 0.08, lavenderShareMax: 0.155, poolRedOverBlueMin: 1.03 })
+export const NIGHT_LOOK = Object.freeze({ paintSpreadMin: 1.9, paintShareMin: 0.08, paintClipShareMax: 0.02, lavenderShareMax: 0.155, poolRedOverBlueMin: 1.03 })
 /** Reads the night look on one frame: `cam` is its anchor (its `nightLook` boxes and `night.pool`). */
 export function nightLookStats(pngBuf, cam) {
   const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), out = {}
@@ -360,6 +360,13 @@ export function nightLookStats(pngBuf, cam) {
     lum.sort((p, q) => p - q)
     out.paintShare = +(lum.length / Math.max(1, n)).toFixed(3)
     out.paintSpread = lum.length ? +(lum[Math.floor(0.9 * (lum.length - 1))] / Math.max(1, lum[Math.floor(0.1 * (lum.length - 1))])).toFixed(2) : 0
+  }
+  const clipBox = look.lowerPaint ?? look.paint
+  if (clipBox) {
+    let red = 0, clip = 0
+    // Saturated red/orange brick (hue <= 25 catches R-clipped lava shifting orange): share hitting R >= 245.
+    each(clipBox, (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), hu = hueOf(r, g, b); if (mx && (mx - mn) / mx >= 0.35 && (hu >= 340 || (hu >= 0 && hu <= 25))) { red++; if (r >= 245) clip++ } })
+    out.paintClipShare = +(clip / Math.max(1, red)).toFixed(3)
   }
   if (look.block) {
     let n = 0, lav = 0
@@ -374,10 +381,11 @@ export function nightLookStats(pngBuf, cam) {
   return out
 }
 /** Judges what `nightLookStats` read; a missing measure is not judged (the anchor has no such box). */
-export function judgeNightLook({ paintShare, paintSpread, lavenderShare, poolRedOverBlue }) {
+export function judgeNightLook({ paintShare, paintSpread, paintClipShare, lavenderShare, poolRedOverBlue }) {
   const fails = [], N = NIGHT_LOOK
   if (paintShare !== undefined && !(paintShare >= N.paintShareMin)) fails.push(`facade paint unreadable: ${paintShare} of the facade box is red paint (< ${N.paintShareMin})`)
   else if (paintSpread !== undefined && !(paintSpread >= N.paintSpreadMin)) fails.push(`flat facade: red paint luma p90/p10 ${paintSpread} < ${N.paintSpreadMin}; the bays need light and shade, not one even lift`)
+  if (paintClipShare !== undefined && !(paintClipShare <= N.paintClipShareMax)) fails.push(`blown lower brick: ${paintClipShare} of red paint hits R>=245 (> ${N.paintClipShareMax}); lower storeys clip like lava`)
   if (lavenderShare !== undefined && !(lavenderShare <= N.lavenderShareMax)) fails.push(`lavender wash: ${lavenderShare} of the pale block is pale lavender (> ${N.lavenderShareMax}); it reads as daylight`)
   if (poolRedOverBlue !== undefined && !(poolRedOverBlue >= N.poolRedOverBlueMin)) fails.push(`cool lamp pool: R/B ${poolRedOverBlue} < ${N.poolRedOverBlueMin}; a lamp pool is warm`)
   return fails
@@ -511,6 +519,10 @@ if (has('self-check')) {
     if (rain.length !== 1 || !rain[0].includes('facade')) bad.push('round 4\'s rain night at Ultra should fail its crushed upper facade (25) and nothing else')
     for (const spread of [1.49, 1.55]) if (!judgeNightLook({ paintSpread: spread, lavenderShare: 0.006 }).some((f) => f.includes('flat facade'))) bad.push(`round 4's flat rain facade (${spread}) should fail`)
     for (const flank of [20.4, 26]) if (!judgeNightGiOff({ neutralShare: 0.034, patches: { flank } }, {}).some((f) => f.includes('flank'))) bad.push(`round 4's Medium (GI off) flank (${flank}) should fail`)
+    // Round 5 on the ROG Ally (ff217aaa8, Wave 6C-1): NIGHT_RAIN_GLOW 5.0 clipped 33.9% (Ultra) / 24.6% (Med) of lower red brick at R>=245.
+    if (!judgeNightLook({ paintShare: 0.72, paintSpread: 2.0, paintClipShare: 0.339, lavenderShare: 0.007 }).some((f) => f.includes('blown lower brick'))) bad.push('round 5\'s R-clipped rain lower brick (0.339) should fail')
+    if (!judgeNightGiOff({ neutralShare: 0.04, patches: { flank: 30.5 } }, { paintShare: 0.72, paintSpread: 1.9, paintClipShare: 0.246, lavenderShare: 0.007 }).some((f) => f.includes('blown lower brick'))) bad.push('round 5\'s Medium R-clipped rain lower brick (0.246) should fail')
+    if (judgeNightLook({ paintShare: 0.72, paintSpread: 2.1, paintClipShare: 0, lavenderShare: 0.007 }).length) bad.push('unclipped rain brick (paintClipShare 0) should pass')
   }
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
