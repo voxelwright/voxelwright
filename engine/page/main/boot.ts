@@ -596,14 +596,13 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
   setTaken((c, x0, z0, size) => (c as Core).world_regrow?.(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96))
-  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±200 m, no L2) and take
-  // them one place at a time (near-in-turn.ts, matching `mover.ts`'s `pumpBay`) so periodic 500 ms triggers never
-  // overlap a frame-paced `scheduleMainTake` and pin 6-8 L0 tiles at once in linear memory (#255, #544).
+  // On phones, keep main-thread Bay tiles within `pageKeep` (L0 ±100 m = at most 4 tiles, L1 ±100 m matching mover.ts so
+  // L1 corners never spike to 4 packs against `pageKeep[1] = 3`, no L2) and take them one place at a time (#255, #544).
   // A bigger device is also given the place ahead of a fast eye (`velocity`, cells a second).
   const phoneNear = nearInTurn(async (c, x, z) => {
     const res = await Promise.all([
       need(c, x - 1000, z - 1000, x + 1000, z + 1000, 1),
-      need(c, x - 2000, z - 2000, x + 2000, z + 2000, 16),
+      need(c, x - 1000, z - 1000, x + 1000, z + 1000, 16),
     ])
     return res.every(Boolean)
   })

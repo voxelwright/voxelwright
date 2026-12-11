@@ -33,6 +33,7 @@ globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 
 globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
 globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
+globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
 
 const {
   PHONE_MAX_CHAR_MODELS,
@@ -41,9 +42,17 @@ const {
 } = await import('../page/characters.ts')
 const {
   createHeroRenderer,
+  decodeMesh,
   heroCacheStats,
+  heroDoorFLHinge,
+  heroWindscreenFrit,
   setHeroSurfaceMaskTier,
 } = await import('../page/hero-mesh.ts')
+const {
+  HERO_PART_ID,
+  HERO_SUBROLES,
+} = await import('../page/hero-limits.mjs')
+const HERO_LAYER_ID = { PAINT: 0, GLASS: 1, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4 }
 const {
   PHONE_MAX_STREET_MESH_TYPES,
   createStreetMesh,
@@ -95,6 +104,8 @@ function createTrackingDevice() {
   let destroyedBuffers = 0
   let destroyedTextures = 0
   const texturesByLabel = new Map()
+  const buffersByLabel = new Map()
+  const writesByLabel = new Map()
 
   const mipBytes = (w, h, mips, bpp = 4) => {
     let sum = 0
@@ -107,7 +118,7 @@ function createTrackingDevice() {
   }
 
   const device = {
-    limits: { maxBufferSize: 256 << 20, maxStorageBufferBindingSize: 128 << 20, maxTextureDimension2D: 8192 },
+    limits: { maxBufferSize: 256 << 20, maxStorageBufferBindingSize: 128 << 20, maxTextureDimension2D: 8192, maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
     features: new Set(),
     lost: new Promise(() => {}),
     pushErrorScope() {},
@@ -138,6 +149,8 @@ function createTrackingDevice() {
       }
       liveBuffers.add(buf)
       liveBufferBytes += size
+      if (!buffersByLabel.has(buf.label)) buffersByLabel.set(buf.label, [])
+      buffersByLabel.get(buf.label).push(buf)
       bumpPeak()
       return buf
     },
@@ -175,7 +188,13 @@ function createTrackingDevice() {
       return tex
     },
     queue: {
-      writeBuffer() {},
+      writeBuffer(buf, _offset, data) {
+        const bytes = data?.byteLength ?? 0
+        if (buf?.label) {
+          if (!writesByLabel.has(buf.label)) writesByLabel.set(buf.label, [])
+          writesByLabel.get(buf.label).push(bytes)
+        }
+      },
       writeTexture() {},
       copyExternalImageToTexture() {},
       async onSubmittedWorkDone() {},
@@ -194,6 +213,8 @@ function createTrackingDevice() {
       destroyedBuffers,
       destroyedTextures,
       texturesByLabel,
+      buffersByLabel,
+      writesByLabel,
     }),
   }
 }
@@ -376,7 +397,7 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
   }
 
   try {
-    check(PHONE_MAX_STREET_MESH_TYPES === 5, `PHONE_MAX_STREET_MESH_TYPES === 5 (got ${PHONE_MAX_STREET_MESH_TYPES})`)
+    check(PHONE_MAX_STREET_MESH_TYPES === 4, `PHONE_MAX_STREET_MESH_TYPES === 4 (got ${PHONE_MAX_STREET_MESH_TYPES})`)
 
     const heroRenderer = await createHeroRenderer(device, heroGet)
     const streetMesh = createStreetMesh({
@@ -457,30 +478,285 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       assert.ok(ready, `active model ${m.id} loaded`)
       assert.ok(activeStreet.pose(2000 + i, m, 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0]), `active model ${m.id} posed`)
     }
-    // Now demand 2 more distinct models while all 5 slots are actively worn: must refuse rather than exceed cap!
+    // Now demand 2 more distinct models while all cap slots are actively worn: must refuse rather than exceed cap!
     for (let t = 0; t < 20; t++) {
-      activeStreet.type(activeModels[5], 0)
-      activeStreet.type(activeModels[6], 0)
+      activeStreet.type(activeModels[PHONE_MAX_STREET_MESH_TYPES], 0)
+      activeStreet.type(activeModels[PHONE_MAX_STREET_MESH_TYPES + 1], 0)
       await new Promise((r) => setTimeout(r, 5))
     }
     const liveAtlasesAtFull = (activeStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
     check(activeStreet.typeCount === PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAtFull === PHONE_MAX_STREET_MESH_TYPES,
-      `active 5-type cap refuses 6th/7th simultaneous hero types (typeCount=${activeStreet.typeCount}, liveAtlases=${liveAtlasesAtFull})`)
+      `active ${PHONE_MAX_STREET_MESH_TYPES}-type cap refuses extra simultaneous hero types (typeCount=${activeStreet.typeCount}, liveAtlases=${liveAtlasesAtFull})`)
     const detachedHms = fetchedHmsPayloads.filter((b) => b.byteLength === 0).length
     check(detachedHms === fetchedHmsPayloads.length && fetchedHmsPayloads.length === PHONE_MAX_STREET_MESH_TYPES,
       `raw HMS1 payload ArrayBuffers detached immediately after GPU upload (${detachedHms}/${fetchedHmsPayloads.length})`)
-    // Releasing one active car immediately frees a slot for model #6 and destroys the evicted GPU assets.
+    // Releasing one active car immediately frees a slot for the next model and destroys the evicted GPU assets.
     activeStreet.release(2000)
-    let sixthReady = false
-    for (let t = 0; t < 200 && !sixthReady; t++) {
-      sixthReady = Boolean(activeStreet.type(activeModels[5], 0))
-      if (!sixthReady) await new Promise((r) => setTimeout(r, 10))
+    let nextReady = false
+    for (let t = 0; t < 200 && !nextReady; t++) {
+      nextReady = Boolean(activeStreet.type(activeModels[PHONE_MAX_STREET_MESH_TYPES], 0))
+      if (!nextReady) await new Promise((r) => setTimeout(r, 10))
     }
     const liveAtlasesAfterSwap = (activeStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
-    check(sixthReady && activeStreet.typeCount <= PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAfterSwap <= PHONE_MAX_STREET_MESH_TYPES,
-      `releasing an active car admits model #6 while keeping live GPU types <= ${PHONE_MAX_STREET_MESH_TYPES} (liveAtlases=${liveAtlasesAfterSwap})`)
+    check(nextReady && activeStreet.typeCount <= PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAfterSwap <= PHONE_MAX_STREET_MESH_TYPES,
+      `releasing an active car admits next model while keeping live GPU types <= ${PHONE_MAX_STREET_MESH_TYPES} (liveAtlases=${liveAtlasesAfterSwap})`)
     activeStreet.clear()
     activeHero.destroy()
+
+    // 2c. P0 HMS1 upload + render + post-upload query regression gate (#544):
+    // Proves `prepareAssetPaced` / `uploadPreparedAsset` uploads full non-zero `hero-vertices` and `hero-indices`
+    // (failing with 0-byte hero-vertices on commit 7e6e6c313 where `encodeBackingDepth` aliased `occluded`),
+    // records non-zero `pass.drawIndexed(n)` in both range and opaque-glass merged draw paths, AND keeps
+    // `skin.lampSources`, `skin.pick`, `heroWindscreenFrit`, and `heroDoorFLHinge` working after payload detach.
+    {
+      const toF16 = (val) => {
+        const f32 = new Float32Array([val])
+        const bits = new Uint32Array(f32.buffer)[0]
+        const sign = (bits >>> 16) & 0x8000
+        const exp = ((bits >>> 23) & 0xff) - 127 + 15
+        const mant = (bits >>> 13) & 0x03ff
+        if (exp <= 0) return sign
+        if (exp >= 31) return sign | 0x7c00
+        return sign | (exp << 10) | mant
+      }
+      // Multi-part HMS1 car: body paint, >=36 raked windscreen glass verts (>=16 center), >=9 DOOR_FL verts, and headlamp lens.
+      const verts = [
+        // Range 0: body paint (layer=0, sub=0, part=BODY)
+        { p: [60, 20, 40], n: [0, 0, 1], uv: [0.1, 0.1], layer: HERO_LAYER_ID.PAINT, sub: 0, part: HERO_PART_ID.BODY },
+        { p: [120, 20, 40], n: [0, 0, 1], uv: [0.5, 0.1], layer: HERO_LAYER_ID.PAINT, sub: 0, part: HERO_PART_ID.BODY },
+        { p: [90, 42, 40], n: [0, 0, 1], uv: [0.3, 0.5], layer: HERO_LAYER_ID.PAINT, sub: 0, part: HERO_PART_ID.BODY },
+      ]
+      const glassStart = verts.length
+      // 12 windscreen triangles (36 verts): spans z=20..60 (center band z=28..52 has >=18 verts) and y=30..52, x=96..126.
+      for (let t = 0; t < 12; t++) {
+        const zBase = 24 + (t % 4) * 10
+        const yBase = 32 + Math.floor(t / 4) * 6
+        const xBase = 122 - Math.floor(t / 4) * 8
+        verts.push(
+          { p: [xBase, yBase, zBase], n: [0.6, 0.8, 0], uv: [0.1, 0.1], layer: HERO_LAYER_ID.GLASS, sub: 0, part: HERO_PART_ID.BODY },
+          { p: [xBase, yBase, zBase + 6], n: [0.6, 0.8, 0], uv: [0.5, 0.1], layer: HERO_LAYER_ID.GLASS, sub: 0, part: HERO_PART_ID.BODY },
+          { p: [xBase - 6, yBase + 6, zBase + 3], n: [0.6, 0.8, 0], uv: [0.3, 0.5], layer: HERO_LAYER_ID.GLASS, sub: 0, part: HERO_PART_ID.BODY },
+        )
+      }
+      const glassCount = verts.length - glassStart
+      const doorStart = verts.length
+      // 3 DOOR_FL triangles (9 verts >= 8 threshold).
+      for (let t = 0; t < 3; t++) {
+        const x0 = 80 + t * 12
+        verts.push(
+          { p: [x0, 14, 2], n: [0, 0, -1], uv: [0.1, 0.1], layer: HERO_LAYER_ID.PAINT, sub: 0, part: HERO_PART_ID.DOOR_FL },
+          { p: [x0 + 14, 14, 2], n: [0, 0, -1], uv: [0.6, 0.1], layer: HERO_LAYER_ID.PAINT, sub: 0, part: HERO_PART_ID.DOOR_FL },
+          { p: [x0 + 12, 34, 4], n: [0, 0, -1], uv: [0.6, 0.6], layer: HERO_LAYER_ID.PAINT, sub: 0, part: HERO_PART_ID.DOOR_FL },
+        )
+      }
+      const doorCount = verts.length - doorStart
+      const lampStart = verts.length
+      verts.push(
+        { p: [180, 22, 14], n: [1, 0, 0], uv: [0.1, 0.1], layer: HERO_LAYER_ID.LAMP, sub: HERO_SUBROLES.LAMP.FL, part: HERO_PART_ID.LAMPS_FRONT },
+        { p: [180, 22, 26], n: [1, 0, 0], uv: [0.8, 0.1], layer: HERO_LAYER_ID.LAMP, sub: HERO_SUBROLES.LAMP.FL, part: HERO_PART_ID.LAMPS_FRONT },
+        { p: [180, 30, 20], n: [1, 0, 0], uv: [0.4, 0.8], layer: HERO_LAYER_ID.LAMP, sub: HERO_SUBROLES.LAMP.FL, part: HERO_PART_ID.LAMPS_FRONT },
+      )
+      const vCount = verts.length, iCount = verts.length, rCount = 4, atlasSide = 128
+      const vOff = 32 + rCount * 16, iOff = vOff + vCount * 20, iEnd = iOff + iCount * 2, aOff = (iEnd + 3) & ~3
+      const hms = new ArrayBuffer(aOff + atlasSide * atlasSide * 4)
+      const dv = new DataView(hms), u8 = new Uint8Array(hms)
+      dv.setUint32(0, 0x31534d48, true); dv.setUint32(4, hms.byteLength, true)
+      dv.setUint32(8, vCount, true); dv.setUint32(12, iCount, true); dv.setUint32(16, rCount, true)
+      dv.setUint32(20, atlasSide, true); dv.setUint32(24, atlasSide, true); dv.setUint32(28, 0, true)
+      const rangeDefs = [
+        [0, 3, HERO_LAYER_ID.PAINT, 0],
+        [glassStart, glassCount, HERO_LAYER_ID.GLASS, 0],
+        [doorStart, doorCount, HERO_LAYER_ID.PAINT, 0],
+        [lampStart, 3, HERO_LAYER_ID.LAMP, HERO_SUBROLES.LAMP.FL],
+      ]
+      for (let r = 0; r < rCount; r++) {
+        const o = 32 + r * 16
+        dv.setUint32(o, rangeDefs[r][0], true); dv.setUint32(o + 4, rangeDefs[r][1], true)
+        dv.setUint32(o + 8, rangeDefs[r][2], true); dv.setUint32(o + 12, rangeDefs[r][3], true)
+      }
+      for (let i = 0; i < vCount; i++) {
+        const vt = verts[i], o = vOff + i * 20
+        const [nx0, ny0, nz0] = vt.n
+        const l1 = Math.abs(nx0) + Math.abs(ny0) + Math.abs(nz0) || 1
+        let ox = nx0 / l1, oy = ny0 / l1
+        if (nz0 < 0) [ox, oy] = [(1 - Math.abs(oy)) * Math.sign(ox || 1), (1 - Math.abs(ox)) * Math.sign(oy || 1)]
+        dv.setUint16(o, toF16(vt.p[0]), true); dv.setUint16(o + 2, toF16(vt.p[1]), true); dv.setUint16(o + 4, toF16(vt.p[2]), true)
+        dv.setUint16(o + 6, 0x3c00, true)
+        dv.setInt16(o + 8, Math.round(ox * 32767), true); dv.setInt16(o + 10, Math.round(oy * 32767), true)
+        dv.setUint16(o + 12, Math.round(vt.uv[0] * 65535), true); dv.setUint16(o + 14, Math.round(vt.uv[1] * 65535), true)
+        u8[o + 16] = vt.layer; u8[o + 17] = 1; u8[o + 18] = vt.sub; u8[o + 19] = vt.part
+        dv.setUint16(iOff + i * 2, i, true)
+      }
+      const hmsSha = createHash('sha256').update(new Uint8Array(hms)).digest('hex')
+      let fetchedPayload = null
+      const { device: regDev, stats: regStats } = createTrackingDevice()
+      const regRenderer = await createHeroRenderer(regDev, async () => {
+        fetchedPayload = hms.slice(0)
+        return { ok: true, status: 200, arrayBuffer: async () => fetchedPayload }
+      }, 'rgba16float')
+      const regSize = [184, 60, 80]
+      const regSkin = await regRenderer.loadSkin('reg-car', 1, {
+        descriptor: { version: 1, url: 'reg-car.hms', sha256: hmsSha, byteLength: hms.byteLength },
+        baseline: { size: [46, 15, 20], kinds: new Uint16Array(46 * 15 * 20).fill(10 | (32 << 8)), restSize: regSize, per: 4, origin: [0, 0, 0] },
+      })
+      const expVertBytes = vCount * 20
+      const expIdxBytes = aOff - iOff
+      const vBufs = regStats().buffersByLabel.get('hero-vertices') ?? []
+      const vWrites = regStats().writesByLabel.get('hero-vertices') ?? []
+      check(fetchedPayload && fetchedPayload.byteLength === 0,
+        `HMS1 raw payload detached after upload (byteLength=${fetchedPayload?.byteLength})`)
+      check(regSkin.bytes.vertices === expVertBytes && vBufs[0]?.size === expVertBytes && vWrites[0] === expVertBytes,
+        `HMS1 hero-vertices GPU buffer uploaded intact (${regSkin.bytes.vertices}/${expVertBytes} B, writeBuffer=${vWrites[0]} B)`)
+      check(regSkin.bytes.indices === expIdxBytes && expIdxBytes > 0,
+        `HMS1 hero-indices GPU buffer uploaded intact (${regSkin.bytes.indices}/${expIdxBytes} B)`)
+      // Exercise drawIndexed via both per-range and opaque-glass merged draw paths.
+      const dummyBuf = regDev.createBuffer({ label: 'reg-dummy', size: 64, usage: GPUBufferUsage.UNIFORM })
+      const dummyTex = regDev.createTexture({ label: 'reg-tex', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const dummyView = dummyTex.createView()
+      const dummySampler = regDev.createSampler({})
+      const idMat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+      const heroView = {
+        vp: idMat, eye: [90, 30, 120], sun: [0.3, 0.9, 0.2, 1], sunColour: [1, 1, 1, 1],
+        ambient: [0.2, 0.2, 0.2, 1], tubeAnchor: [0, 0, 0], tubeLights: dummyBuf, knobs: dummyBuf,
+        lighting: { globals: dummyBuf, sunMap: dummyView, localLights: dummyBuf, skyView: dummyView, skySampler: dummySampler, skySh: dummyBuf },
+      }
+      const heroTarget = { format: 'rgba16float', width: 390, height: 844 }
+      const heroTemporal = { ndcJitter: [0, 0], prevVP: idMat, writeVelocity: false, main: true }
+      const drawCounts = []
+      const fakePass = {
+        setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+        drawIndexed(n) { drawCounts.push(n) }, draw() {},
+      }
+      const inst = { skin: regSkin, worldMat: idMat, tint: [0.8, 0.1, 0.1], opaqueGlass: false }
+      const frameRange = regRenderer.prepare(heroView, heroTarget, heroTemporal, [inst])
+      frameRange.recordOpaque(fakePass)
+      frameRange.recordGlass(fakePass)
+      frameRange.discard()
+      // Allow background prewarm of merged whole-mesh pipeline to settle, then verify merged drawIndexed(iCount).
+      await new Promise((r) => setTimeout(r, 10))
+      const frameWhole = regRenderer.prepare(heroView, heroTarget, heroTemporal, [{ ...inst, opaqueGlass: true }])
+      frameWhole.recordOpaque(fakePass)
+      frameWhole.discard()
+      dummyTex.destroy()
+      dummyBuf.destroy()
+      check(drawCounts.length >= 2 && drawCounts.every((n) => n > 0) && drawCounts.includes(iCount),
+        `HMS1 drawIndexed emits non-zero index counts in range & merged paths (counts=${JSON.stringify(drawCounts)})`)
+      // Exercise post-upload CPU queries (`lampSources`, `pick`, `heroWindscreenFrit`, `heroDoorFLHinge`).
+      const lamps = regSkin.lampSources
+      const hit = regSkin.pick(inst, [90, 28, 100], [0, 0, -1], 200)
+      const decodedCopy = decodeMesh(hms.slice(0))
+      const frit = heroWindscreenFrit(decodedCopy, regSize, false, false)
+      const hinge = heroDoorFLHinge(decodedCopy, regSize, false, false)
+      check(lamps.length >= 1, `post-upload skin.lampSources resolves headlamp (${lamps.length})`)
+      check(Boolean(hit && hit.distanceCells > 0 && hit.triangle === 0),
+        `post-upload skin.pick hits HMS1 body triangle (dist=${hit?.distanceCells?.toFixed(1)}, tri=${hit?.triangle})`)
+      check(Boolean(frit && Number.isFinite(frit.yFoot) && frit.yHeader > frit.yFoot),
+        `heroWindscreenFrit resolves windscreen bounds cleanly (${JSON.stringify(frit)})`)
+      check(Boolean(hinge && hinge[0] > 100),
+        `heroDoorFLHinge resolves DOOR_FL pivot cleanly (${JSON.stringify(hinge)})`)
+      regSkin.release()
+      regRenderer.destroy()
+    }
+
+    // 2d. Combined phone hero-surface-mask cap (player hero car + street-mesh <= 4 total) & serialized phone loads (#544):
+    {
+      const prevCreateBitmap = globalThis.createImageBitmap
+      const prevOffscreen = globalThis.OffscreenCanvas
+      globalThis.createImageBitmap = async () => ({ width: 256, height: 256, close() {} })
+      globalThis.OffscreenCanvas = class MockOffscreen {
+        constructor(w, h) { this.w = w; this.h = h }
+        getContext() {
+          return {
+            drawImage() {},
+            getImageData: () => ({ data: new Uint8ClampedArray(this.w * this.h * 4) }),
+          }
+        }
+      }
+      try {
+        const { device: maskDev, stats: maskStats } = createTrackingDevice()
+        const maskBytesByUrl = new Map()
+        const hmsBytesByUrl = new Map()
+        let inFlight = 0, maxInFlight = 0
+        const makeMaskedModel = (idx) => {
+          const buf = sampleHms.slice(0)
+          new Uint8Array(buf)[buf.byteLength - 4] = 100 + idx
+          const sha256 = createHash('sha256').update(new Uint8Array(buf)).digest('hex')
+          const maskBuf = new ArrayBuffer(64)
+          new Uint8Array(maskBuf)[0] = idx + 1
+          const maskSha = createHash('sha256').update(new Uint8Array(maskBuf)).digest('hex')
+          hmsBytesByUrl.set(`${sha256}.hms`, buf)
+          maskBytesByUrl.set(`${maskSha}.png`, maskBuf)
+          return {
+            id: `masked_car_${idx}`,
+            size: [4, 4, 4],
+            looks: [{ size: [16, 16, 16], per: 4, low: [0, 0, 0] }],
+            variants: [{ name: 'oem', paints: {} }],
+            motor: { front: 0, feet: [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]] },
+            heroMesh: {
+              version: 1,
+              url: `${sha256}.hms`,
+              sha256,
+              byteLength: buf.byteLength,
+            },
+            heroSurfaceMask: { url: `${maskSha}.png`, sha256: maskSha, byteLength: maskBuf.byteLength, side: 256 },
+            heroRestBox: { size: [16, 16, 16], per: 4, low: [0, 0, 0] },
+          }
+        }
+        const maskHeroGet = async (url) => {
+          const name = String(url).split('/').pop()
+          const isHms = name.endsWith('.hms')
+          if (isHms) { inFlight++; if (inFlight > maxInFlight) maxInFlight = inFlight }
+          await new Promise((r) => setTimeout(r, 8))
+          const payload = isHms ? hmsBytesByUrl.get(name) : maskBytesByUrl.get(name)
+          if (isHms) inFlight--
+          if (payload) return { ok: true, status: 200, arrayBuffer: async () => payload.slice(0) }
+          return new Response(null, { status: 404 })
+        }
+        const maskRenderer = await createHeroRenderer(maskDev, maskHeroGet)
+        // Player's own awake hero car holds 1 external `hero-surface-mask` texture.
+        const playerModel = makeMaskedModel(0)
+        const playerSkin = await maskRenderer.loadSkin('player-car', 1, {
+          descriptor: { version: 1, url: playerModel.heroMesh.url, sha256: playerModel.heroMesh.sha256, byteLength: playerModel.heroMesh.byteLength },
+          surfaceMask: playerModel.heroSurfaceMask,
+          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64).fill(1), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
+        })
+        const maskStreet = createStreetMesh({
+          renderer: async () => maskRenderer,
+          cars: new URL('http://localhost/cars/index.json'),
+          primary: () => 0,
+          cells: async () => new Uint16Array(64),
+          body: () => new Uint16Array(64).fill(10 | (32 << 8)),
+          maxTypes: PHONE_MAX_STREET_MESH_TYPES,
+        })
+        const streetModels = Array.from({ length: 5 }, (_, i) => makeMaskedModel(i + 1))
+        for (let i = 0; i < 5; i++) {
+          let ready = false
+          for (let t = 0; t < 150 && !ready; t++) {
+            ready = Boolean(maskStreet.type(streetModels[i], 0))
+            if (!ready) await new Promise((r) => setTimeout(r, 10))
+          }
+          if (ready) maskStreet.pose(5000 + i, streetModels[i], 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+        }
+        const liveMasks = (maskStats().texturesByLabel.get('hero-surface-mask') ?? []).filter((t) => !t.destroyed).length
+        check(liveMasks === PHONE_MAX_STREET_MESH_TYPES && maskRenderer.surfaceMaskKeys().size === PHONE_MAX_STREET_MESH_TYPES && maskStreet.typeCount === PHONE_MAX_STREET_MESH_TYPES - 1,
+          `combined player (1) + street (${maskStreet.typeCount}) hero-surface-mask textures capped at ${PHONE_MAX_STREET_MESH_TYPES} on phone (liveMasks=${liveMasks}, keys=${maskRenderer.surfaceMaskKeys().size})`)
+        maskStreet.clear()
+        // Verify concurrent hero loadSkin calls serialize on phone (max 1 HMS1 fetch in flight).
+        maxInFlight = 0
+        const concModels = Array.from({ length: 3 }, (_, i) => makeMaskedModel(20 + i))
+        const concSkins = await Promise.all(concModels.map((cm, i) => maskRenderer.loadSkin(`conc-${i}`, 1, {
+          descriptor: { version: 1, url: cm.heroMesh.url, sha256: cm.heroMesh.sha256, byteLength: cm.heroMesh.byteLength },
+          baseline: { size: [4, 4, 4], kinds: new Uint16Array(64).fill(1), restSize: [16, 16, 16], per: 4, origin: [0, 0, 0] },
+        })))
+        check(maxInFlight === 1, `phone hero-mesh acquire serializes concurrent HMS1 fetches (maxInFlight=${maxInFlight})`)
+        for (const s of concSkins) s.release()
+        playerSkin.release()
+        maskRenderer.destroy()
+      } finally {
+        globalThis.createImageBitmap = prevCreateBitmap
+        globalThis.OffscreenCanvas = prevOffscreen
+      }
+    }
 
     // A camera standing still with more types in range than the cap: prewarms must settle, not reload one another.
     let loads = 0
@@ -634,8 +910,8 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
     const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
     check(spawnedUrls.length === 1 && spawnedUrls[0].includes('tier=phone'),
       `World.hire() forwards &tier=phone to sector worker URL (${spawnedUrls[0]})`)
-    check(world.maxWorkerWasmBytes === (32 << 20),
-      `World phone maxWorkerWasmBytes tightened to 32 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
+    check(world.maxWorkerWasmBytes === (24 << 20),
+      `World phone maxWorkerWasmBytes tightened to 24 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
     world.close?.()
     // The worker is told the tier the page resolved, not the one the hardware suggests (`?tier=tablet`, a saved choice).
     const { setBudgetTier } = await import('../page/bay.ts')
@@ -798,7 +1074,7 @@ console.log('\n7. World transient edit compaction (w_edits bounded), retired buf
     const desktopWorld = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
     setBudgetTier('phone')
     const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
-    check(desktopWorld.maxWorkerWasmBytes === Infinity && world.maxWorkerWasmBytes === (32 << 20),
+    check(desktopWorld.maxWorkerWasmBytes === Infinity && world.maxWorkerWasmBytes === (24 << 20),
       `World uses resolved DEVICE tier for maxWorkerWasmBytes (desktop=${desktopWorld.maxWorkerWasmBytes / MB} MiB, phone=${world.maxWorkerWasmBytes / MB} MiB)`)
     desktopWorld.close?.()
 
@@ -867,31 +1143,31 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
   }
   const { device } = createTrackingDevice()
   try {
-    // 1-worker phone setup with askOnAnswer enabled: continuous streaming where worker reports 38 MiB (> 32 MiB).
+    // 1-worker phone setup with askOnAnswer enabled: continuous streaming where worker reports 29 MiB (> 24 MiB * 1.15 hard-over).
     const world = new World(device, {
       grid: [4, 4, 4],
       levels: 1,
       poolWords: 65_536,
       workers: 1,
       askOnAnswer: true,
-      maxWorkerWasmBytes: 32 << 20,
-      recycleCooldownMs: 20_000,
+      maxWorkerWasmBytes: 24 << 20,
+      recycleCooldownMs: 10_000,
     })
     world.update([0, 0, 0])
     const w0 = spawned[0]
     assert.ok(w0.sent.length >= 1, 'initial worker received column asks')
     const initialSent = w0.sent.length
-    // Answer the first ask reporting 38 MiB (> 32 MiB ceiling): maybeRecycle MUST fire BEFORE askOnAnswer refills w0!
+    // Answer the first ask reporting 29 MiB (> 24 MiB * 1.15 ceiling): maybeRecycle MUST fire BEFORE askOnAnswer refills w0!
     const first = w0.sent.shift()
     w0.onmessage({
       data: {
         id: first.id, level: first.level, sx: first.sx, sz: first.sz, y0: first.y0,
         sizes: new Uint32Array(first.y1 - first.y0 + 1), words: new Uint32Array(0),
-        ms: 1, refused: 0, wasmBytes: 38 << 20,
+        ms: 1, refused: 0, wasmBytes: 29 << 20,
       },
     })
     check(w0.sent.length === initialSent - 1,
-      `over-32-MiB worker does NOT receive new askOnAnswer refill once retiring (remaining=${w0.sent.length})`)
+      `over-24-MiB worker does NOT receive new askOnAnswer refill once retiring (remaining=${w0.sent.length})`)
     // Drain any remaining in-flight ask on w0 -> w0 terminates cleanly and a fresh worker takes over!
     while (w0.sent.length) {
       const m = w0.sent.shift()
@@ -899,12 +1175,27 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
         data: {
           id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
           sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
-          ms: 1, refused: 0, wasmBytes: 38 << 20,
+          ms: 1, refused: 0, wasmBytes: 29 << 20,
         },
       })
     }
     check(w0.terminated === true && spawned.length === 2 && world.stats.crashed === 0,
-      `1-worker phone recycles cleanly at 38 MiB with 0 crashes (terminated=${w0.terminated}, workers=${spawned.length}, crashed=${world.stats.crashed})`)
+      `1-worker phone recycles cleanly at 29 MiB with 0 crashes (terminated=${w0.terminated}, workers=${spawned.length}, crashed=${world.stats.crashed})`)
+    // Immediately crossing hard-over (> 24 * 1.15 MiB) on the replacement worker recycles with zero cooldown wait!
+    world.update([0, 0, 0])
+    const w1 = spawned[1]
+    while (w1.sent.length) {
+      const m = w1.sent.shift()
+      w1.onmessage({
+        data: {
+          id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
+          sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
+          ms: 1, refused: 0, wasmBytes: 29 << 20,
+        },
+      })
+    }
+    check(w1.terminated === true && spawned.length === 3 && world.stats.crashed === 0,
+      `hard-over (> 27.6 MiB) phone worker recycles immediately with zero cooldown wait (workers=${spawned.length})`)
     world.close?.()
   } finally {
     globalThis.Worker = prevWorker

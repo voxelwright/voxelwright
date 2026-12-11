@@ -417,7 +417,9 @@ impl Ground {
 
     #[inline]
     pub(crate) fn sector_bits_limit(&self) -> usize {
-        if self.keep_limit <= 8 {
+        if self.keep_limit <= 4 {
+            8
+        } else if self.keep_limit <= 8 {
             16
         } else if self.keep_limit <= 16 {
             32

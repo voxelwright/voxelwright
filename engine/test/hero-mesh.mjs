@@ -1881,7 +1881,7 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     const mockFetch = async (url) => {
       const buf = payloads.get(url)
       if (!buf) return new Response(null, { status: 404 })
-      return { ok: true, status: 200, arrayBuffer: async () => buf }
+      return { ok: true, status: 200, arrayBuffer: async () => buf.slice(0) }
     }
 
     const size = [4, 4, 4]
@@ -2054,7 +2054,7 @@ test('far cars on their coarse skin cost one draw a pass each and keep every ran
     const charts = [...new Set(layers)].map((layer) => [layer, 0, layer * .1, .05, .08, .9])
     const sha = createHash('sha256').update(coarse).digest('hex')
     const payload = coarse.buffer.slice(coarse.byteOffset, coarse.byteOffset + coarse.byteLength)
-    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload.slice(0) }), 'rgba16float')
     const baseline = { size: [4, 4, 4], kinds: new Uint16Array(64).fill(0x010c) }
     const parent = await renderer.loadSkin('model:lod1', 1, { descriptor: { version: 1, url: '/lod1.hms', sha256: sha, byteLength: coarse.byteLength }, baseline, charts })
     const CARS = 10
@@ -2137,7 +2137,7 @@ test('see-through glass blends in the pass that drew the scene: no copy, a multi
     const charts = [...new Set(layers)].map((layer) => [layer, 0, layer * .1, .05, .08, .9])
     const sha = createHash('sha256').update(packed).digest('hex')
     const payload = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength)
-    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload.slice(0) }), 'rgba16float')
     const baseline = { size: [4, 4, 4], kinds: new Uint16Array(64).fill(0x010c) }
     const parent = await renderer.loadSkin('model:near', 1, { descriptor: { version: 1, url: '/near.hms', sha256: sha, byteLength: packed.byteLength }, baseline, charts })
     const instances = [0, 1].map((i) => ({ skin: renderer.forkSkin(parent, `near:${i}`, 1), worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 6 * i, 0, 20, 1] }))
@@ -2481,7 +2481,7 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
         onSubmittedWorkDone: async () => {},
       },
     }
-    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => buf }), 'rgba16float')
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => buf.slice(0) }), 'rgba16float')
     // Coarse 10 cm body (49x15x20 = 14,700 cells) backing a 196x60x80 HMS1 rest grid (per = 4).
     const coarseSize = [49, 15, 20]
     const restSize = [196, 60, 80]
@@ -2575,7 +2575,7 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     })
     const glassBuf = glassPacked.buffer.slice(glassPacked.byteOffset, glassPacked.byteOffset + glassPacked.byteLength)
     const glassSha = createHash('sha256').update(new Uint8Array(glassBuf)).digest('hex')
-    const glassRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => glassBuf }), 'rgba16float')
+    const glassRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => glassBuf.slice(0) }), 'rgba16float')
     const glassBaseline = coarseKinds.slice()
     glassBaseline[(10 * 20 + 10) * 49 + 24] = 11 // MAT_GLASS
     const glassSkin = await glassRenderer.loadSkin('coarse-glass-car', 1, {
@@ -2655,7 +2655,7 @@ test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, co
     })
     const clipBuf = clipPacked.buffer.slice(clipPacked.byteOffset, clipPacked.byteOffset + clipPacked.byteLength)
     const clipSha = createHash('sha256').update(new Uint8Array(clipBuf)).digest('hex')
-    const clipRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => clipBuf }), 'rgba16float')
+    const clipRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => clipBuf.slice(0) }), 'rgba16float')
     const clipSize = [2, 2, 2]
     const clipBase = new Uint16Array(8).fill(12)
     const clipSkin = await clipRenderer.loadSkin('corner-clip', 1, {

@@ -5777,7 +5777,7 @@ export function street(o: {
     }
     // Keep simultaneously awake thrown/crashed traffic cars bounded so multi-car pileups don't stall the mover worker (#155).
     const thrown = [...living].filter((l) => l.thrown && l.thing && l.thing !== o.alive.riding)
-    const maxThrown = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 ? 4 : 6
+    const maxThrown = DEVICE === 'phone' ? 3 : (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 ? 4 : 6)
     if (thrown.length > maxThrown && lastEye) {
       thrown.sort((a, b) => {
         const wa = o.alive.where(a.thing!), wb = o.alive.where(b.thing!)

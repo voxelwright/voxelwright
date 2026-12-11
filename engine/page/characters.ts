@@ -1366,6 +1366,7 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(aoBuf)
       device.queue.writeBuffer(aoBuf, 0, aoBytes)
+      releaseBuffer(aoBytes.buffer)
 
       indexBuf = device.createBuffer({
         label: `char-idx-${id}`,
@@ -1477,6 +1478,18 @@ export function createCharacterRenderer(
     }
   }
 
+  /** Serializes phone `.chr` fetches/decodes/uploads so concurrent resident loads never stack 20-40 MB in `jsPageBacking` (#544). */
+  let phoneCharLoadChain: Promise<void> = Promise.resolve()
+  function withPhoneCharLoadSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (DEVICE !== 'phone') return fn()
+    const prev = phoneCharLoadChain
+    let release!: () => void
+    phoneCharLoadChain = new Promise<void>((r) => { release = r })
+    return prev.then(async () => {
+      try { return await fn() } finally { release() }
+    })
+  }
+
   async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
     const { id, url } = resolveCharacterUrl(nameOrUrl)
     const force = Boolean(opts?.force) || /[?&]v=/.test(url)
@@ -1488,8 +1501,12 @@ export function createCharacterRenderer(
     }
     const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
     let job!: Promise<CharacterModelInfo>
-    job = (async () => {
+    job = withPhoneCharLoadSlot(async () => {
       try {
+        if (!force) {
+          const cached = models.get(id)
+          if (cached) return modelInfo(cached)
+        }
         const res = await fetch(fetchUrl, force ? { cache: 'no-store' } : undefined)
         if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
         const buf = await res.arrayBuffer()
@@ -1503,7 +1520,7 @@ export function createCharacterRenderer(
       } finally {
         if (loading.get(id) === job) loading.delete(id)
       }
-    })()
+    })
     loading.set(id, job)
     return job
   }

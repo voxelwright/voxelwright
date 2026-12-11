@@ -418,8 +418,8 @@ export let DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
  */
 export const BUDGETS = {
   phone: {
-    keep: [4, 3, 2],
-    pageKeep: [4, 3, 2],
+    keep: [4, 3, 1],
+    pageKeep: [4, 3, 1],
     bytes: 16 << 20,
     packCache: 8,
     packBytes: 16 << 20,
@@ -460,7 +460,7 @@ export const BUDGETS = {
     mapBldgBoxBelow: 48,
     mapRasterDiv: 2,
     mainKeeps: 8,
-    moverKeeps: 16,
+    moverKeeps: 8,
     maxLiving: 6,
     maxBodies: 48,
     maxFires: 1_200,
@@ -845,6 +845,7 @@ export function setBudgetTier(tier: BudgetTier): Budget {
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes
+  toldKeep = [...BUDGET.keep]
   return BUDGET
 }
 /** What a tier's lookahead is asked for: the tier's seconds of travel, capped by its metres. */

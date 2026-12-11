@@ -322,13 +322,13 @@ workerCore.fine_cells(1)
 
 const moverCore = makeCore()
 moverCore.bay_begin()
-moverCore.world_budget(2, 16, 48, 1200)
+moverCore.world_budget(2, 8, 48, 1200)
 
 const mainCore = makeCore()
 mainCore.bay_begin()
 mainCore.world_budget(2, 8, 48, 1200)
 
-const loadMain = streamCore(mainCore, 1000, 2000)
+const loadMain = streamCore(mainCore, 1000, 1000)
 const loadMover = streamCore(moverCore, 1100, 1000)
 const loadWorker = streamCore(workerCore, 1000, 1000)
 

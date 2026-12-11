@@ -698,6 +698,8 @@ interface Asset {
   readonly gridOrigin: V3
   readonly vertex: GPUBuffer
   readonly index: GPUBuffer
+  /** Exact 16-bit index count stored at upload time so merged/shadow `drawIndexed` never depends on CPU buffer state. */
+  readonly indexCount: number
   readonly chart: GPUBuffer
   /** Each draw range's chart rectangle (u, v, w, h), as `chart` holds them. */
   readonly rects: Float32Array<ArrayBuffer>
@@ -1361,49 +1363,62 @@ async function prepareAssetPaced(
     }
     return { mesh, rawAtlas: rawMesh.atlas, draws, rects, backing, solidMask }
   })
-  // The crash rig and windscreen frit bounds are found here, a slice of their own, not in the first frame (#958, #1137).
-  await scheduleHeroSlice(() => {
-    checkLive()
-    crashRigOf(step1.mesh)
-    windscreenFritOf(step1.mesh, restSize, false, false)
-  })
-  const occluded = await scheduleHeroSlice(() => {
-    checkLive()
-    return vertexOcclusion(step1.mesh.vertices, step1.backing, gridSize, gridPer, gridOrigin)
-  })
-  const vertices = await scheduleHeroSlice(() => {
-    checkLive()
-    try {
-      return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
-    } finally {
-      releaseBuffer(occluded.buffer)
-    }
-  })
-  const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
-  const maskData = mask && input.surfaceMask && maskSide > 0
-    ? await scheduleHeroSlice(() => {
+  let vertices: Uint8Array<ArrayBuffer> | null = null
+  let maskData: { side: number; levels: Uint8Array<ArrayBuffer>[] } | null = null
+  let atlasMips: Uint8Array<ArrayBuffer>[] | null = null
+  try {
+    // The crash rig and windscreen frit bounds are found here, a slice of their own, not in the first frame (#958, #1137).
+    await scheduleHeroSlice(() => {
       checkLive()
-      const res = surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
-      if (!res.levels.includes(mask)) releaseBuffer(mask.buffer)
-      return res
+      crashRigOf(step1.mesh)
+      windscreenFritOf(step1.mesh, restSize, false, false)
     })
-    : null
-  if (mask && !maskData) releaseBuffer(mask.buffer)
-  const atlasMips = await scheduleHeroSlice(() => {
-    checkLive()
-    const totalMips = Math.log2(step1.mesh.atlasSide) + 1
-    const levels: Uint8Array<ArrayBuffer>[] = []
-    let mip = step1.rawAtlas
-    for (let level = 0; level < totalMips; level++) {
-      const side = step1.mesh.atlasSide >> level
-      levels.push(mip)
-      if (side > 1) mip = atlasMip(mip, side, step1.mesh.hasAlbedoAtlas)
+    const occluded = await scheduleHeroSlice(() => {
+      checkLive()
+      return vertexOcclusion(step1.mesh.vertices, step1.backing, gridSize, gridPer, gridOrigin)
+    })
+    vertices = occluded
+    // `encodeBackingDepth` mutates `occluded` in place and returns the same `Uint8Array`; keep its buffer intact
+    // until `releasePreparedStaging` runs right after `uploadPreparedAsset` (#544).
+    vertices = await scheduleHeroSlice(() => {
+      checkLive()
+      return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
+    })
+    const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
+    maskData = mask && input.surfaceMask && maskSide > 0
+      ? await scheduleHeroSlice(() => {
+        checkLive()
+        const res = surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
+        if (!res.levels.includes(mask)) releaseBuffer(mask.buffer)
+        return res
+      })
+      : null
+    if (mask && !maskData) releaseBuffer(mask.buffer)
+    atlasMips = await scheduleHeroSlice(() => {
+      checkLive()
+      const totalMips = Math.log2(step1.mesh.atlasSide) + 1
+      const levels: Uint8Array<ArrayBuffer>[] = []
+      let mip = step1.rawAtlas
+      for (let level = 0; level < totalMips; level++) {
+        const side = step1.mesh.atlasSide >> level
+        levels.push(mip)
+        if (side > 1) mip = atlasMip(mip, side, step1.mesh.hasAlbedoAtlas)
+      }
+      return levels
+    })
+    return {
+      mesh: step1.mesh, draws: step1.draws, rects: step1.rects, vertices,
+      atlasMips, maskData, backing: step1.backing, solidMask: step1.solidMask, size: restSize, gridSize, gridPer, gridOrigin,
     }
-    return levels
-  })
-  return {
-    mesh: step1.mesh, draws: step1.draws, rects: step1.rects, vertices,
-    atlasMips, maskData, backing: step1.backing, solidMask: step1.solidMask, size: restSize, gridSize, gridPer, gridOrigin,
+  } catch (err) {
+    if (vertices) releaseBuffer(vertices.buffer)
+    if (atlasMips) for (const level of atlasMips) releaseBuffer(level.buffer)
+    if (maskData) for (const level of maskData.levels) releaseBuffer(level.buffer)
+    releaseBuffer(step1.mesh.vertices.buffer)
+    releaseBuffer(step1.mesh.indices.buffer)
+    releaseBuffer(step1.rects.buffer)
+    releaseBuffer(step1.solidMask.buffer)
+    throw err
   }
 }
 
@@ -1417,6 +1432,16 @@ function releasePreparedStaging(prep: PreparedAsset) {
 
 function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
   const { mesh, draws, rects, vertices, atlasMips, maskData, backing, solidMask, size, gridSize, gridPer, gridOrigin } = prep
+  if (vertices.byteLength === 0 || vertices.byteLength !== mesh.vertices.byteLength) {
+    throw new Error(`HMS1 vertex staging buffer invalid (${vertices.byteLength} vs ${mesh.vertices.byteLength} B)`)
+  }
+  if (mesh.indices.byteLength === 0 || (mesh.indices.byteLength & 1) !== 0) {
+    throw new Error(`HMS1 index buffer invalid (${mesh.indices.byteLength} B)`)
+  }
+  const indexCount = draws.reduce((sum, r) => sum + r.count, 0)
+  if (indexCount === 0 || indexCount * 2 > mesh.indices.byteLength) {
+    throw new Error(`HMS1 index range count invalid (${indexCount} vs ${mesh.indices.byteLength} B)`)
+  }
   const vertex = uploadBuffer(device, 'hero-vertices', vertices, GPUBufferUsage.VERTEX)
   const index = uploadBuffer(device, 'hero-indices', mesh.indices, GPUBufferUsage.INDEX)
   const chart = uploadBuffer(device, 'hero-charts', rects, GPUBufferUsage.VERTEX)
@@ -1441,7 +1466,7 @@ function uploadPreparedAsset(device: GPUDevice, prep: PreparedAsset): Asset {
     }
   }
   const bytes = { vertices: vertex.size, indices: index.size, atlas: mipBytes, charts: chart.size, baseline: 0, surfaceMask: maskBytes }
-  return { mesh, draws, vertex, index, chart, rects, atlas, surfaceMask, backing, solidMask, size, gridSize, gridPer, gridOrigin,
+  return { mesh, draws, vertex, index, indexCount, chart, rects, atlas, surfaceMask, backing, solidMask, size, gridSize, gridPer, gridOrigin,
     bytes: { ...bytes, total: bytes.vertices + bytes.indices + bytes.atlas + bytes.charts + bytes.baseline + bytes.surfaceMask } }
 }
 
@@ -1462,10 +1487,28 @@ function destroyAsset(asset: Asset) {
 interface CacheEntry {
   readonly abort: AbortController
   readonly loaded: Promise<Asset>
+  readonly hasSurfaceMask: boolean
   refs: number
   asset?: Asset
 }
 const deviceAssets = new WeakMap<GPUDevice, Map<string, CacheEntry>>()
+
+/** Serializes phone HMS1 fetch + mask decode + GPU upload so concurrent car loads never stack 30-50 MB in `jsPageBacking` (#544). */
+let phoneHeroLoadChain: Promise<void> = Promise.resolve()
+function withPhoneHeroLoadSlot<T>(signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+  if (DEVICE !== 'phone') return fn()
+  const prev = phoneHeroLoadChain
+  let release!: () => void
+  phoneHeroLoadChain = new Promise<void>((r) => { release = r })
+  return prev.then(async () => {
+    try {
+      if (signal.aborted) throw new Error('HMS1 load superseded')
+      return await fn()
+    } finally {
+      release()
+    }
+  })
+}
 
 function cacheFor(device: GPUDevice) {
   let cache = deviceAssets.get(device)
@@ -1500,15 +1543,16 @@ function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) {
   let entry = cache.get(key)
   if (!entry) {
     const abort = new AbortController()
-    const created: CacheEntry = { abort, refs: 0, loaded: Promise.resolve().then(async () => {
-      const [payload, mask] = await Promise.all([
-        fetchVerified(get, descriptor.url, descriptor.byteLength, descriptor.sha256, abort.signal, 'HMS1'),
-        maskInput ? loadSurfaceMask(get, maskInput, abort.signal) : null,
-      ])
+    const created: CacheEntry = { abort, hasSurfaceMask: Boolean(maskInput), refs: 0, loaded: Promise.resolve().then(() => withPhoneHeroLoadSlot(abort.signal, async () => {
       // Entry identity is the generation tag. An abandoned fetch can never publish to a replacement.
       const checkLive = () => {
         if (cache.get(key) !== created || abort.signal.aborted) throw new Error('HMS1 load superseded')
       }
+      checkLive()
+      const [payload, mask] = await Promise.all([
+        fetchVerified(get, descriptor.url, descriptor.byteLength, descriptor.sha256, abort.signal, 'HMS1'),
+        maskInput ? loadSurfaceMask(get, maskInput, abort.signal) : null,
+      ])
       checkLive()
       // Pace decode/prep/upload across frame-budgeted slices so newly encountered mesh cars never stall one frame.
       let prep: PreparedAsset | null = null
@@ -1547,7 +1591,7 @@ function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) {
         if (mask) releaseBuffer(mask.buffer)
         throw err
       }
-    }) }
+    })) }
     cache.set(key, created)
     entry = created
   }
@@ -5268,6 +5312,8 @@ export interface HeroRenderer {
   castShadows(shadows: DynamicShadows, casters: readonly HeroShadowCaster[]): boolean
   /** Records depth-only mesh shadow draws into the active cascade pass. */
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
+  /** Active cache keys of live or loading hero assets carrying a `hero-surface-mask` texture on this device (#544). */
+  surfaceMaskKeys(): ReadonlySet<string>
   /** Last frame's dynamic mesh shadow telemetry (casters and solid vs carved draws). */
   shadowStats(): HeroShadowStats
   destroy(): void
@@ -6582,7 +6628,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             pass.setVertexBuffer(0,draw.asset.vertex)
             pass.setVertexBuffer(1,charts)
             pass.setIndexBuffer(draw.asset.index,'uint16')
-            const n = draw.asset.mesh.indices.byteLength / 2
+            const n = draw.asset.indexCount
             pass.drawIndexed(n)
             drawn.calls++; drawn.triangles += n / 3
             if (draw.carved) drawn.carvedCalls++; else drawn.solidCalls++
@@ -6926,7 +6972,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         pass.setBindGroup(1, d.objGroup, [d.offset])
         pass.setVertexBuffer(0, d.asset.vertex)
         pass.setIndexBuffer(d.asset.index, 'uint16')
-        pass.drawIndexed(d.asset.mesh.indices.byteLength / 2)
+        pass.drawIndexed(d.asset.indexCount)
         shadowDrawCount++
         if (d.carved) shadowCarvedDrawCount++; else shadowSolidDrawCount++
         if (d.cap) {
@@ -6939,6 +6985,16 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           shadowCarvedDrawCount++
         }
       }
+    },
+    surfaceMaskKeys() {
+      const keys = new Set<string>()
+      const cache = deviceAssets.get(device)
+      if (cache) {
+        for (const [k, entry] of cache) {
+          if (entry.refs > 0 && entry.hasSurfaceMask) keys.add(k)
+        }
+      }
+      return keys
     },
     shadowStats() {
       return {

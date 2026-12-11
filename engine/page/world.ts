@@ -499,8 +499,8 @@ export class World {
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (DEVICE === 'phone' ? 4 << 20 : 64 << 20)
-    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 32 << 20 : Infinity)
-    this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
+    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
+    this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
     this.levels = Array.from({ length: levels }, (_, i) => new Level(i, grid))
@@ -677,8 +677,9 @@ export class World {
     if (!Number.isFinite(this.maxWorkerWasmBytes)) return
     const recycleNow = performance.now()
     if (!slot.retiring && slot.wasmBytes > this.maxWorkerWasmBytes) {
-      const hardOver = slot.wasmBytes > this.maxWorkerWasmBytes * 1.15
-      const cooldown = hardOver ? Math.min(this.recycleCooldownMs, 5_000) : this.recycleCooldownMs
+      const anyRetiring = this.workers.some((w) => w.retiring)
+      const hardOver = !anyRetiring && slot.wasmBytes > this.maxWorkerWasmBytes * 1.15
+      const cooldown = hardOver ? 0 : this.recycleCooldownMs
       if (recycleNow - this.lastRecycleAt >= cooldown) {
         slot.retiring = true
         this.lastRecycleAt = recycleNow

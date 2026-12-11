@@ -4,6 +4,7 @@
 // and a glowing animated neon-pink GPS route ribbon + 3D destination beacon.
 import { palette } from './march.ts'
 import { BUDGET } from './bay.ts'
+import { releaseBuffer } from './wasm.ts'
 import type { MapData } from './nav-data.ts'
 import type { GpsRoute } from './gps.ts'
 
@@ -849,6 +850,7 @@ export class MapGpu {
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     })
     this.device.queue.writeTexture({ texture: this.rasterTex }, rgba, { bytesPerRow: tw * 4 }, [tw, th])
+    releaseBuffer(rgba.buffer)
     this.terrainBind = this.device.createBindGroup({
       layout: this.terrainLayout,
       entries: [
@@ -906,12 +908,19 @@ export class MapGpu {
       idx[ic++] = baseV; idx[ic++] = baseV + 2; idx[ic++] = baseV + 3
     }
     this.roadCount = ic
-    if (ic === 0) return
+    releaseBuffer(order.buffer)
+    if (ic === 0) {
+      releaseBuffer(verts.buffer)
+      releaseBuffer(idx.buffer)
+      return
+    }
     const vSlice = verts.subarray(0, vc * 8), iSlice = idx.subarray(0, ic)
     this.roadVBuf = this.device.createBuffer({ label: 'map-roads-v', size: vSlice.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     this.roadIBuf = this.device.createBuffer({ label: 'map-roads-i', size: iSlice.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
     this.device.queue.writeBuffer(this.roadVBuf, 0, vSlice)
     this.device.queue.writeBuffer(this.roadIBuf, 0, iSlice)
+    releaseBuffer(verts.buffer)
+    releaseBuffer(idx.buffer)
   }
 
   private uploadBuildings(map: MapData) {
@@ -1117,15 +1126,25 @@ export class MapGpu {
       }
     }
 
+    const releaseStaging = () => {
+      releaseBuffer(vBuf)
+      releaseBuffer(iData.buffer)
+      releaseBuffer(canBox.buffer)
+      if (boxBounds) releaseBuffer(boxBounds.buffer)
+    }
     const commit = () => {
-      if (this.bldgGen !== gen || ic === 0) return
-      const vByteLen = vc * 20
-      const iSlice = iData.subarray(0, (ic + 1) & ~1)
-      this.bldgVBuf = this.device.createBuffer({ label: 'map-bldgs-v', size: vByteLen, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      this.bldgIBuf = this.device.createBuffer({ label: 'map-bldgs-i', size: iSlice.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
-      this.device.queue.writeBuffer(this.bldgVBuf, 0, vBuf, 0, vByteLen)
-      this.device.queue.writeBuffer(this.bldgIBuf, 0, iSlice)
-      this.bldgChunks = chunks
+      try {
+        if (this.bldgGen !== gen || ic === 0) return
+        const vByteLen = vc * 20
+        const iSlice = iData.subarray(0, (ic + 1) & ~1)
+        this.bldgVBuf = this.device.createBuffer({ label: 'map-bldgs-v', size: vByteLen, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+        this.bldgIBuf = this.device.createBuffer({ label: 'map-bldgs-i', size: iSlice.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+        this.device.queue.writeBuffer(this.bldgVBuf, 0, vBuf, 0, vByteLen)
+        this.device.queue.writeBuffer(this.bldgIBuf, 0, iSlice)
+        this.bldgChunks = chunks
+      } finally {
+        releaseStaging()
+      }
     }
 
     // Time-slice 45K-building extrusion across animation frames (6 ms budget) so loading map.bin never stalls the main thread (#255).
@@ -1137,7 +1156,7 @@ export class MapGpu {
 
     const pump = () => {
       this.bldgRaf = 0
-      if (this.bldgGen !== gen) return
+      if (this.bldgGen !== gen) { releaseStaging(); return }
       const deadline = performance.now() + 6
       while (bIdx < bucketArr.length) {
         processBucket(bucketArr[bIdx++])
