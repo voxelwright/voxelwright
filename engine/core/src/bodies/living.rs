@@ -226,6 +226,9 @@ pub struct Foot {
     pub surf: f32,
     /// Per-foot cached dry base grip for `(surf_cell, surf_gen)` so stationary or same-cell wheels pay O(1) (#307).
     surf_cell: [i32; 3],
+    asphalt: bool,
+    sheltered: Option<bool>,
+    relief: f32,
     surf_gen: u64,
     surf_base: f32,
 }
@@ -328,6 +331,8 @@ pub struct Live {
     pub boost_ask: bool,
     pub boost_fuel: f32,
     pub boost_on: bool,
+    /// Peak road texture since the last LIVE report, in thirds.
+    road_pulse: u32,
     boost_cd: f32,
     air_time: f32,
     overturned: f32,
@@ -381,7 +386,7 @@ impl Live {
             #[cfg(test)]
             last_max_ellipse: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
-            boost_ask: false, boost_fuel: 1.0, boost_on: false, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
+            boost_ask: false, boost_fuel: 1.0, boost_on: false, road_pulse: 0, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
             wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
             detached_panels: 0, carved_panels: 0, panel_health: [1.0; 6],
@@ -415,7 +420,7 @@ impl Live {
         self.turns = n[8].clamp(0.0, 12.0);
         self.jump = n[9].clamp(0.0, 300.0);
         self.tough = n[10].clamp(10.0, 2000.0);
-        self.feet = n[11..foot_end].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], surf_gen: u64::MAX, surf_base: 1.0 }).collect();
+        self.feet = n[11..foot_end].chunks_exact(6).take(16).map(|f| Foot { at: [f[0], f[1], f[2]], reach: f[3].clamp(1.0, 24.0), steers: f[4] != 0.0, drives: f[5] != 0.0, pressed: 0.0, spun: 0.0, road: f32::NAN, rise: 0.0, surf: 1.0, surf_cell: [i32::MIN; 3], asphalt: false, sheltered: None, relief: 0.0, surf_gen: u64::MAX, surf_base: 1.0 }).collect();
         if rem == 2 {
             self.sport = n[foot_end].clamp(0.0, 1.0);
             self.heavy = n[foot_end + 1].clamp(0.0, 1.0);
@@ -1159,6 +1164,11 @@ impl Live {
         let mut n_pushes = 0usize;
         let mut held = [0.0; 3];
         let detached_wheels = self.detached_wheels;
+        let bay_on = crate::bay::on();
+        let surveyed = bay_on && (rolling || legs) && frame.is_none();
+        let surf_gen = ((ground.edit_gen & 0x7FFF_FFFF) << 33)
+            | (u64::from(if bay_on { crate::bay::pack_gen() } else { 0 }) << 1)
+            | u64::from(bay_on);
         for (idx, foot) in self.feet.iter_mut().enumerate() {
             if rolling && idx < 8 && (detached_wheels & (1u8 << idx)) != 0 {
                 // Detached wheel: disable suspension ray so the corner drops and drags realistically.
@@ -1179,7 +1189,30 @@ impl Live {
             }
             let local_r = sub(foot.at, b.com);
             let r = turn(b.rot, local_r);
-            let hit = ray_hit(ground, o, add(b.pos, w(r)), w(down), foot.reach);
+            let start = add(b.pos, w(r));
+            // Search one extra cell for support rounded down by the voxel grid.
+            // The final contact must still be within the original spring travel.
+            let refine = surveyed && down[1] < -0.7;
+            let cast = ray_hit(ground, o, start, w(down), foot.reach + if refine { 1.0 } else { 0.0 });
+            let (mut fx, mut fz) = (0.0, 0.0);
+            let mut surface = None;
+            let hit = cast.and_then(|(mut far, cell)| {
+                if (rolling || refine) && (cell != foot.surf_cell || surf_gen != foot.surf_gen) {
+                    let mat = material(surface_kind_at(ground, cell));
+                    foot.surf_cell = cell;
+                    foot.surf_gen = surf_gen;
+                    foot.surf_base = material_base_grip(mat);
+                    foot.asphalt = mat == ASPHALT;
+                    foot.sheltered = None;
+                }
+                if refine && foot.asphalt && far > 0.0 {
+                    let q = sub(add(start, scale(down, far)), o.corner(cell));
+                    (fx, fz) = (q[0], q[2]);
+                    surface = crate::bay::road::height(cell, fx, fz);
+                    if let Some(y) = surface { far = ((start[1] - y) / -down[1]).max(0.0); }
+                }
+                (far <= foot.reach).then_some((far, cell))
+            });
             let Some((far, hit_cell)) = hit else {
                 foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
                 foot.road = f32::NAN;
@@ -1187,16 +1220,40 @@ impl Live {
                 continue;
             };
             self.on += 1;
+            let contact = if surface.is_some() {
+                let v = b.speed_at(r);
+                crate::bay::road::contact(hit_cell, fx, fz, [v[0] * h, v[2] * h])
+            } else { crate::bay::road::Contact::default() };
+            // Ask once per live column in rain. A roof, a deck or a cover
+            // built by a player blocks rainfall. Explicit wetness still wins.
+            let wet = if surface.is_some() && env_rain > 0.0 && self.surface_grip <= 0.0 {
+                let covered = foot.sheltered.get_or_insert_with(|| {
+                    let [x, y, z] = hit_cell;
+                    ground.under(x, y + 320, z, 317) != i32::MIN
+                });
+                if *covered { self.wetness.clamp(0.0, 1.0) } else { wet }
+            } else { wet };
+            let relief = contact.lift();
+            let mut relief_speed = 0.0;
             if rolling {
                 // What rolls follows the road under each foot as a wheel does: smoothly over each riser of a road
                 // that climbs a cell at a time, and with no lag at all up a steady hill, by keeping how high the road
                 // is and how fast it rises. (A foot that took each riser over a thirtieth of a second, damped against
                 // all the speed up, rode lower the faster it climbed: up the main street the engine's car struck the
                 // road and broke at 58 km/h.) A step of a cell and a half or more is a kerb, taken at once.
-                let start = add(b.pos, r);
                 let met = start[1] + down[1] * far;
                 let guess = foot.road + foot.rise * h;
-                if (guess - met).abs() < 1.5 {
+                if surface.is_some() && (guess - met).abs() < 1.5 {
+                    // Surveyed pavement is continuous. Track it directly, with
+                    // a separate short deflection for the tread over paint/steel.
+                    let rate = ((met - foot.road) / h).clamp(-0.5 * rolls.abs() - 5.0, 0.5 * rolls.abs() + 5.0);
+                    foot.rise += (rate - foot.rise) * (h * 45.0).min(1.0);
+                    foot.road = met;
+                    relief_speed = ((relief - foot.relief) / h).clamp(-5.0, 5.0);
+                    if rolls.abs().max(lat_vel.abs()) > 8.0 {
+                        self.road_pulse = self.road_pulse.max((relief_speed.abs() * 0.6).round() as u32);
+                    }
+                } else if (guess - met).abs() < 1.5 {
                     let e = met - guess;
                     foot.road = guess + e * (2.0 * ROAD * h).min(1.0);
                     // No road it rides rises more than one in two.
@@ -1205,17 +1262,18 @@ impl Live {
                 } else {
                     (foot.road, foot.rise) = (met, 0.0);
                 }
-                foot.pressed = (foot.reach - (start[1] - foot.road) / -down[1].min(-0.2)).clamp(0.0, foot.reach);
+                foot.relief = relief;
+                foot.pressed = (foot.reach - (start[1] - foot.road - relief) / -down[1].min(-0.2)).clamp(0.0, foot.reach);
             } else {
                 // What goes on legs takes a step up over a thirtieth of a second, not at once.
-                foot.pressed += (foot.reach - far - foot.pressed) * (h * 30.0).min(1.0);
+                foot.pressed += (foot.reach - far + relief - foot.pressed) * (h * 30.0).min(1.0);
             }
             // By the pull it feels: one who falls slowly stands as low on its legs as anyone.
             let weight = mass * G * self.fall.max(0.05);
             let spring = weight / (n * SAG * foot.reach);
             let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
             // Damped against how fast it closes on the road: climbing a hill is not the spring opening.
-            let rising = if rolling { foot.rise } else { 0.0 };
+            let rising = if rolling { foot.rise + relief_speed } else { 0.0 };
             let v_up = dot(b.speed_at(r), up) - rising;
             // Pressed in further than it stands, what rolls stiffens, as a car's spring meets its stop.
             let more = if rolling { (foot.pressed - SAG * foot.reach).max(0.0) } else { 0.0 };
@@ -1267,7 +1325,8 @@ impl Live {
                 } else {
                     1.0
                 };
-                let most = (self.power * accel_scale * mass / n * h).min(self.grip * press * h * 4.0);
+                let shoe = 1.0 - (1.0 - contact.grip(wet)) * 0.5;
+                let most = (self.power * accel_scale * mass / n * h).min(self.grip * shoe * press * h * 4.0);
                 if long > 1e-4 && n_pushes < pushes.len() {
                     pushes[n_pushes] = (at, scale(more, (long * mass / n).min(most) / long));
                     n_pushes += 1;
@@ -1276,27 +1335,23 @@ impl Live {
             }
             let (wheel, across) = if foot.steers { (add(scale(flat, cos), scale(right, sin)), sub(scale(right, cos), scale(flat, sin))) } else { (flat, right) };
             let v_at = b.speed_at(at_lat);
-            let bay_on = crate::bay::on();
-            let surf_gen = ((ground.edit_gen & 0x7FFF_FFFF) << 33)
-                | (u64::from(if bay_on { crate::bay::pack_gen() } else { 0 }) << 1)
-                | u64::from(bay_on);
-            let w_base = if rolling {
-                if self.surface_grip > 0.0 {
-                    self.surface_grip.clamp(0.3, 1.5)
-                } else if hit_cell == foot.surf_cell && surf_gen == foot.surf_gen {
-                    foot.surf_base
-                } else {
-                    let base = material_base_grip(material(surface_kind_at(ground, hit_cell)));
-                    foot.surf_cell = hit_cell;
-                    foot.surf_gen = surf_gen;
-                    foot.surf_base = base;
-                    base
-                }
-            } else {
-                1.0
-            };
+            let w_base = if self.surface_grip > 0.0 {
+                self.surface_grip.clamp(0.3, 1.5)
+            } else { foot.surf_base };
             let w_speed = (v_at[0] * v_at[0] + v_at[2] * v_at[2]).sqrt();
-            let w_surf = if rolling { wet_surface_factor(w_base, wet, w_speed) } else { 1.0 };
+            // Keep material drag independent of the wet-film and paint losses.
+            // A deeper pool costs more grip as speed rises. Explicit test/track
+            // overrides still own the whole dry surface.
+            let mut w_surf = if rolling { wet_surface_factor(w_base, wet, w_speed) } else { 1.0 };
+            if rolling && surface.is_some() && self.surface_grip <= 0.0 {
+                let pool = crate::bay::road::puddle(hit_cell, fx, fz, wet);
+                let speed = (w_speed / 278.0).min(1.25);
+                // Use the existing per-corner damage, so a damaged tyre on
+                // wet paint can let go while its opposite number still holds.
+                let damage = 1.0 - self.wheel_health.get(idx).copied().unwrap_or(1.0);
+                let film = 1.0 - pool * wet * (0.05 + 0.29 * speed * speed);
+                w_surf *= contact.grip(wet) * film * (1.0 - damage * (0.18 + 0.24 * wet));
+            }
             foot.surf = w_surf;
             surf_base_sum += w_base;
             surf_sum += w_surf;
@@ -2125,7 +2180,8 @@ impl Bodies {
                     live.heard += h;
                     if live.heard >= HOLD {
                         live.wetness = 0.0;
-        live.elec_stall = 0.0;
+                        live.road_pulse = 0;
+                        live.elec_stall = 0.0;
                     }
                 }
             }
@@ -2930,6 +2986,7 @@ impl Bodies {
         (live.burnout_charge, live.launch_timer, live.launch_power) = (0.0, 0.0, 0.0);
         (live.boost_ask, live.boost_on, live.boost_cd, live.air_time, live.overturned) = (false, false, 0.0, 0.0, 0.0);
         live.wetness = 0.0;
+        live.road_pulse = 0;
         live.elec_stall = 0.0;
         live.surf_base = 1.0;
         (live.road_grade, live.road_cross) = (0.0, 0.0);
@@ -3248,8 +3305,8 @@ impl Bodies {
     /// Tells how each living thing that is awake is doing: for a readout, for drawing its wheels, and for finding what holds one that will not move.
     pub(super) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
-        for b in &self.list {
-            let Some(live) = &b.live else { continue };
+        for b in &mut self.list {
+            let Some(live) = &mut b.live else { continue };
             if b.asleep {
                 continue;
             }
@@ -3264,6 +3321,7 @@ impl Bodies {
                 if live.detached_wheels & !live.carved_wheels != 0 || live.detached_panels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
                 if live.is_stalled() { flags |= 16; }
                 if live.wrecked { flags |= 32; }
+                flags |= std::mem::take(&mut live.road_pulse) << 6;
                 flags |= ((live.boost_fuel.clamp(0.0, 1.0) * 255.0).round() as u32) << 8;
                 flags |= ((live.burnout_charge.clamp(0.0, 1.0) * 255.0).round() as u32) << 16;
                 flags |= ((live.detached_wheels & 0x0f) as u32) << 24;
@@ -8914,3 +8972,7 @@ mod handling_307_tests {
     }
 }
 
+
+#[cfg(test)]
+#[path = "road_tests.rs"]
+mod road_tests;

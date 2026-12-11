@@ -14,10 +14,10 @@
 // roads keep their caller's roughness and an unbent normal, so puddle reflections stay clean.
 //
 // Style C (`?style=c`, #1082, the artbook's clean arcade asphalt): every road cell is the bake's one measured grey
-// (bay.rs `MEASURED_ASPHALT`, palette grey 9, linear 0.135), and `paint()` in march.ts lays about +-25% of per-cell
-// speckle, 1.6 m blotches and 2.5 cm white flecks over it, which read as a grey 10 cm checkerboard at street level.
-// Under Style C the bare asphalt's mean is settled to `styleValue` of that grey (0.119 linear, inside worn asphalt's
-// 0.12) and, where a cell spans a few pixels, its deviation from it is compressed to the power `styleSpeckle`, so the
+// (bay.rs `MEASURED_ASPHALT`, palette grey 9, linear 0.135). On surveyed roads the march uses the base tint
+// and this continuous wear field, since discrete paint noise outlined every block (#1406).
+// Under Style C the bare asphalt's mean is settled to `styleValue` of that grey (0.089 linear)
+// and, where a cell spans a few pixels, its deviation from it is compressed to the power `styleSpeckle`, so the
 // road reads as one clean surface a step darker than its pavement. Lane paint at full strength is far outside the band
 // `styleBandIn`..`styleBandOut` and keeps its value. A pixel only partly painted (a line's antialiased edge, under
 // about 13% white or 25% yellow) falls inside the band: near the eye its excess over the road is compressed like
@@ -50,8 +50,8 @@ export const ASPHALT = {
   crackFadeSpan: 4.0,
   /** Style C: the bake's measured road grey (bay.rs MEASURED_ASPHALT = palette grey 9), linear luminance. */
   stylePivot: 0.1351,
-  /** Style C: the bare road's mean, as a share of the measured grey (0.88 x 0.135 = 0.119, worn asphalt is 0.12). */
-  styleValue: 0.88,
+  /** Style C: the bare road's mean between fresh binder and worn aggregate (0.66 × 0.135 = 0.089). */
+  styleValue: 0.66,
   /** Style C: bare asphalt's deviation from the measured grey is raised to this power (+-25% speckle becomes +-10%). */
   styleSpeckle: 0.4,
   /**
@@ -289,7 +289,29 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     let worn = mix(${f(ASPHALT.unpolishedRough)}, ${f(ASPHALT.polishedRough)}, wear) + grain * 0.025;
     var rough = mix(baseRough, min(baseRough, worn), dry);
     var albedo = base * (1.0 + grain * 0.07 * up) * (1.0 + 0.02 * wear * dry);
+    // Fine stone and binder, independent of the block grid and height.
+    // Sub-pixel aggregate settles to the same mean at grazing angles.
+    let binderTone = (w0 - 0.5) * 0.17 + (w1 - 0.5) * 0.13;
+    let asphaltOnly = 1.0 - smoothstep(0.2, 0.42, lumBase);
+    let gravelOn = smoothstep(3.0, 12.0, sharp) * up;
+    albedo *= (1.0 + binderTone * up * asphaltOnly) * mix(vec3f(1.0), vec3f(0.90, 0.965, 1.045), asphaltOnly);
     var tilt = vec2f(0.0);
+    if (gravelOn > 0.0) {
+      // Rotate two different grain sizes away from the world grid. Rounded
+      // chips have a worn centre, a darker rim and a small sloping shoulder.
+      let plane = vec2f(c) + fr;
+      let uv = vec2f(dot(plane, vec2f(4.0, 3.0)), dot(plane, vec2f(-3.0, 4.0)));
+      let pebble = vec2i(floor(uv));
+      let tone = asphHash(pebble, 57u);
+      let jitter = asphHash(pebble, 58u);
+      let r = fract(uv) - 0.5 + (vec2f(tone, jitter) - 0.5) * 0.36;
+      let chip = 1.0 - smoothstep(0.025, 0.185, dot(r, r));
+      let fleckUV = vec2f(dot(plane, vec2f(7.0, -11.0)), dot(plane, vec2f(11.0, 7.0)));
+      let fleck = (asphHash(vec2i(floor(fleckUV)), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
+      let stone = (chip - 0.33) * 0.17 + (tone - 0.5) * chip * 0.38 + fleck * 0.28;
+      albedo *= 1.0 + stone * gravelOn * (0.35 + 0.65 * asphaltOnly);
+      tilt = (r * chip + vec2f(fleck, -fleck) * 0.25) * (0.10 * gravelOn * dry);
+    }
     if (crackOn > 0.0) {
       let sA = asphSeam(c.y, fr.y, c.x, fr.x, 0.62, 31u);
       let sB = asphSeam(c.x, fr.x, c.y, fr.y, 0.72, 41u);
@@ -298,7 +320,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
       let dark = mix(${f(ASPHALT.crackDarkMin)}, ${f(ASPHALT.crackDarkMax)}, w1);
       albedo = albedo * mix(1.0, dark, m);
       rough = mix(rough, max(rough, ${f(ASPHALT.crackRough)}), m * dry);
-      tilt = vec2f(sA.y, sB.y) * (${f(ASPHALT.crackTilt)} * crackOn * dry * paintSoft);
+      tilt += vec2f(sA.y, sB.y) * (${f(ASPHALT.crackTilt)} * crackOn * dry * paintSoft);
     }
     res.albedo = albedo;
     res.rough = clamp(rough, 0.02, 1.0);

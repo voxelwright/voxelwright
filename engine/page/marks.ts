@@ -98,9 +98,11 @@ fn markWear(at: vec2i, fr: vec2f, across: f32) -> f32 {
   let l = (vec2f(c & vec2i(3)) + fr) * 0.25;
   let u = l * l * (3.0 - 2.0 * l);
   let patches = mix(mix(markHash(i), markHash(vec2i(j.x, i.y)), u.x), mix(markHash(vec2i(i.x, j.y)), markHash(j), u.x), u.y);
+  let chips = markHash(c * 5 + vec2i(floor(fr * 5.0)));
   let flecks = markHash(c + vec2i(4096, 0));
   let worn = 0.07 + 0.03 * (patches - 0.5) * clamp((3.0 - across) / 2.0, 0.0, 1.0)
-    + 0.03 * (flecks - 0.5) * clamp((0.8 - across) / 0.5, 0.0, 1.0);
+    + 0.09 * (flecks - 0.5) * clamp((0.8 - across) / 0.5, 0.0, 1.0)
+    + 0.40 * smoothstep(0.79, 1.0, chips) * (1.0 - smoothstep(0.05, 0.18, across));
   return 1.0 - worn;
 }
 // How much of the run to x falls on the first \`on\` of each \`period\`, and the share of [x - w, x + w] that does.
@@ -161,6 +163,9 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
   // Paint is worn the same at this spot whichever line it belongs to (rails are steel and are not).
   let wear = markWear(at, p - floor(p), across);
   var c = col;
+  var reflector = 0.0;
+  var rim = 0.0;
+  var track = 0.0;
   // Lines whose bands are drawn round the nearest of their segments (so that a track's rails bend with it): white,
   // yellow, a cable car's, a streetcar's; how far, and the footprint's half-width across that segment.
   var near = array<f32, 4>(1e9, 1e9, 1e9, 1e9);
@@ -196,6 +201,21 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
     let wu = max(0.5 * length(vec2f(along * dot(u, v), across * (u.x * v.y - u.y * v.x))), 0.01);
     let kind = style & 15u;
     if (railsOnly && kind != 6u && kind != 7u) { continue; }
+    // Raised buttons sit in the dash gap or between the two yellows.
+    // Filter both axes on the same footprint as the paint. The dark edge
+    // and inset return stay attached to the segment through camera motion.
+    if ((kind == 2u || kind == 3u) && tt >= 0.0 && tt <= l) {
+      let period = select(60.0, 90.0, kind == 2u);
+      let offset = select(30.0, 60.0, kind == 2u);
+      let run = tt - floor(tt / period) * period - offset;
+      let button = markBand(side, -0.55, 0.55, wq) * markBand(run, -0.56, 0.56, wu);
+      reflector = max(reflector, button);
+      rim = max(rim, markBand(side, -0.72, 0.72, wq) * markBand(run, -0.78, 0.78, wu));
+      // A broad, slightly darker polish along the paths of passing tyres.
+      let taper = smoothstep(0.0, 12.0, min(tt, l - tt));
+      let rut = min(abs(abs(side) - 8.0), abs(abs(side) - 21.0));
+      track = max(track, taper * (1.0 - smoothstep(0.4, 3.0, rut)));
+    }
     let colour = (style >> 4u) & 3u;
     var paint = select(white, yellow, colour == 1u);
     var cover = 0.0;
@@ -255,7 +275,9 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
     c = markLines(c, k, near[k], wide[k], wear);
     if (cross[k] < 12.0) { c = markLines(c, k, cross[k], crossWide[k], wear); }
   }
-  return c;
+  let binder = c * (1.0 - 0.19 * track * (1.0 - smoothstep(1.0, 5.0, across)));
+  let edge = mix(binder, vec3f(0.028, 0.023, 0.021), rim);
+  return mix(edge, vec3f(0.94, 0.68, 0.21), reflector);
 }
 `
 

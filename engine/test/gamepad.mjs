@@ -457,6 +457,17 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   const resetsBeforeNull = m.resets
   gp.rumble(null)
   check(m.resets > resetsBeforeNull, 'rumble(null) silences active motors')
+  const onLine = { rpm: 0, slip: 0, rough: 0, speed: 110, grounded: true, drifting: false, roadPulse: 1 }
+  const beforeLine = m.effects.length
+  nowMs += 100
+  gp.rumble({ ...onLine, grounded: false })
+  nowMs += 100
+  gp.rumble({ ...onLine, speed: 0 })
+  check(m.effects.length === beforeLine, 'no road pulse in the air or parked')
+  nowMs += 100
+  gp.rumble(onLine)
+  check(m.effects.length === beforeLine + 1 && m.effects.at(-1).weakMagnitude > 0.3 && m.effects.at(-1).strongMagnitude > 0.1,
+    'rolling over a reflector reaches both motors even at zero slip')
   gp.dispose()
 }
 

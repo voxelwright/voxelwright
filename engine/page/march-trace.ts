@@ -7,6 +7,7 @@
 import type { World } from './world.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
+import { ROAD_SURFACE } from './road-surface.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 
@@ -42,6 +43,16 @@ fn unpackFace(idx: u32) -> vec3f {
     case 6u: { return vec3f(0.0, 0.0, -1.0); }
     default: { return vec3f(0.0); }
   }
+}
+// Shared by shading, the normal prepass and wet reflections. Panes retain
+// exclusive use of the third floating-point channel when present.
+fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+  if ((packed & 0x010f000fu) == 6u && metaValue > 0.0) {
+    let code = u32(metaValue) - 1u;
+    let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
+    return normalize(vec3f(-grade.x, 1.0, -grade.y));
+  }
+  return unpackFace((packed >> 20u) & 7u);
 }
 fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool, paneLevel: u32) -> u32 {
   return (kind & 0xffffu)
@@ -1069,6 +1080,17 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
 }
 
+${world.options.surveyedWalls ? ROAD_SURFACE : ''}
+fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32) {
+  var hit = vec2f(t, 0.0);
+  ${world.options.surveyedWalls ? `if (level == 0u && (kind & 15u) == 6u && t < 480.0) {
+    hit = roadHit(rd, t, cell, face, kind);
+  }` : ''}
+  let side = select(face, 3u, hit.y > 0.0);
+  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u)));
+  textureStore(vis1Out, dest, vec4f(hit.x, -1.0, hit.y, visWVal(hit.x, rd)));
+}
+
 fn visRay(px: vec2u) -> vec3f {
   let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
   let uv = (at / g.res) * 2.0 - 1.0;
@@ -1166,8 +1188,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     }
   }
   let face = packFace(hit.n);
-  textureStore(vis0Out, storeCoord, vec4u(bitcast<vec3u>(hit.cell), packVis0W(hit.kind, hit.level, face, true, false, 0u)));
-  textureStore(vis1Out, storeCoord, vec4f(hit.t, -1.0, 0.0, visWVal(hit.t, rd)));
+  storeOpaque(storeCoord, rd, hit.cell, hit.level, hit.kind, face, hit.t);
 }
 
 @compute @workgroup_size(8, 8)
@@ -1317,8 +1338,7 @@ fn cs_vis_flat(
                       let hitKind = kindExactAt(localCell, l00);
                       if (hitKind != 0u && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
                         work = 1u;
-                        textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(localCell + lv.cells), packVis0W(hitKind, l00, f00, true, false, 0u)));
-                        textureStore(vis1Out, vec2i(px), vec4f(tPlane, -1.0, 0.0, visWVal(tPlane, rd)));
+                        storeOpaque(vec2i(px), rd, localCell + lv.cells, l00, hitKind, f00, tPlane);
                         resolved = true;
                       }
                     }
@@ -1531,7 +1551,7 @@ struct HalfGbufOut {
   let kind = v0.w & 0xffffu;
   let stuff = kind & 15u;
   let ci = (kind >> 8u) & 255u;
-  var n = unpackFace((v0.w >> 20u) & 7u);
+  var n = surfaceNormal(v0.w, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
   if (abs(n.y) < 0.5) {
     if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
@@ -2814,7 +2834,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let stuff = select(rawStuff, 7u, seawallWater);
   let scale = g.level[level].scale;
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
-  var n = unpackFace(faceIdx);
+  var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
   let polished = (packed & 128u) != 0u;
   let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);

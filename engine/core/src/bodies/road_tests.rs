@@ -1,0 +1,221 @@
+//! Run the real springs and tyre solver over a surveyed road (#1406).
+use super::tests::{car, person, records, run, spot, the};
+use super::*;
+use crate::kinds::{OWN, kind};
+
+struct Street;
+impl Drop for Street {
+    fn drop(&mut self) {
+        crate::bay::clear();
+    }
+}
+
+fn street(hill: bool, lines: &[[i32; 5]]) -> Street {
+    crate::bay::clear();
+    let street = Street;
+    let mut bytes = Vec::new();
+    for w in [
+        0x3159_4142i32,
+        0,
+        0,
+        1000,
+        10,
+        101,
+        0,
+        0,
+        5,
+        201,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        bytes.extend(w.to_le_bytes());
+    }
+    for (size, stride) in [(101, 1), (201, 2)] {
+        for i in 0..size * size {
+            let h = 20i16
+                + if hill {
+                    ((i % size) / stride) as i16
+                } else {
+                    0
+                };
+            bytes.extend(h.to_le_bytes());
+        }
+    }
+    bytes.resize(bytes.len() + 2 * 201 * 201, 0); // ROAD, no tint
+    let put = |bytes: &[u8]| {
+        let ptr = crate::bay::room(bytes.len());
+        // SAFETY: room reserves this many writable bytes in the thread-local input.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        }
+    };
+    put(&bytes);
+    assert!(crate::bay::load() > 0);
+    bytes.clear();
+    for w in [0x4b52_414d, 0, lines.len() as i32]
+        .iter()
+        .chain(lines.iter().flatten())
+    {
+        bytes.extend(w.to_le_bytes());
+    }
+    put(&bytes);
+    assert_eq!(crate::bay::marks(), lines.len() as i32);
+    street
+}
+
+#[test]
+fn running_follows_the_grade() {
+    let _street = street(true, &[]);
+    let mut bodies = Bodies::new();
+    let id = person(&mut bodies, [100, 35, 100], 45.0);
+    let mut peak = 0.0f32;
+    for step in 0..360 {
+        bodies.walk(id, 0.0, 1.0, 0.0, 0.0, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        if step >= 180 {
+            let v = the(&bodies, id).vel;
+            peak = peak.max((v[1] - 0.1 * v[0]).abs());
+        }
+    }
+    eprintln!("10% grade, peak vertical speed error {peak:.4} cells/s");
+    assert!(spot(&bodies, id)[0] > 200.0);
+    assert!(peak < 0.5, "a runner should not hop at cell boundaries");
+}
+
+#[test]
+fn braking_on_wet_paint_takes_longer() {
+    let stop = |rain, lines: &[[i32; 5]]| {
+        let _street = street(false, lines);
+        let mut bodies = Bodies::new();
+        bodies.set_env(Some(0.0), rain);
+        let id = car(&mut bodies, [100, 22, 100]);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let start = spot(&bodies, id)[0];
+        assert!(bodies.kick(id, [180.0, 0.0, 0.0]));
+        for _ in 0..720 {
+            bodies.drive(id, -1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if the(&bodies, id).vel[0] < 1.0 {
+                return (spot(&bodies, id)[0] - start) * 0.1;
+            }
+        }
+        panic!("failed to stop");
+    };
+    let dry = stop(0.0, &[]);
+    let wet = stop(1.0, &[]);
+    let paint = stop(1.0, &[[0, 101, 999, 101, 1], [0, 117, 999, 117, 1]]);
+    eprintln!("18 m/s braking, dry {dry:.2} m, wet {wet:.2} m, wet lines {paint:.2} m");
+    assert!(dry < wet && paint > 1.1 * wet);
+}
+
+#[test]
+fn reflectors_load_one_side_then_a_cut_removes_support() {
+    let _street = street(false, &[[100, 101, 900, 101, 2]]);
+    let mut bodies = Bodies::new();
+    let id = car(&mut bodies, [100, 22, 100]);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    assert!(bodies.kick(id, [150.0, 0.0, 0.0]));
+    let mut pulses = 0;
+    let mut split = 0.0f32;
+    for _ in 0..60 {
+        bodies.drive(id, 0.2, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        let b = the(&bodies, id);
+        let feet = &b.live.as_ref().unwrap().feet;
+        split = split.max(feet[1].surf - feet[0].surf);
+        if records(&bodies.out, LIVE)
+            .iter()
+            .any(|r| (r[7] >> 6) & 3 == 3)
+        {
+            pulses += 1;
+        }
+    }
+    eprintln!("split grip {split:.3}, strong pulse ticks {pulses}");
+    assert!(split > 0.05 && (2..15).contains(&pulses));
+    bodies.change_boxes(vec![crate::scratch::BoxRun {
+        x0: 150,
+        x1: 250,
+        y0: 10,
+        y1: 21,
+        z0: 85,
+        z1: 135,
+        kind: 0,
+    }]);
+    bodies.advance(STEP);
+    assert_eq!(the(&bodies, id).live.as_ref().unwrap().on, 0);
+}
+
+#[test]
+fn suspension_follows_a_surveyed_hill_at_speed() {
+    let _street = street(true, &[]);
+    let mut bodies = Bodies::new();
+    let id = car(&mut bodies, [100, 36, 100]);
+    run(&mut bodies, 1.5, id, [0.0; 3]);
+    assert!(bodies.kick(id, [150.0, 15.0, 0.0]));
+    let mut peak = 0.0f32;
+    for step in 0..240 {
+        bodies.drive(id, 0.3, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        if step >= 120 {
+            let b = the(&bodies, id);
+            peak = peak.max((b.vel[1] - 0.1 * b.vel[0]).abs());
+            assert_eq!(b.live.as_ref().unwrap().on, 4);
+        }
+    }
+    eprintln!("driving uphill, 10% grade, peak vertical speed error {peak:.4} cells/s");
+    assert!(spot(&bodies, id)[0] > 350.0 && peak < 0.5);
+}
+
+#[test]
+fn damage_reduces_grip_at_just_that_tyre() {
+    let _street = street(false, &[]);
+    let grip = |wet: f32, health: f32| {
+        let mut bodies = Bodies::new();
+        bodies.set_env(Some(0.0), wet);
+        let id = car(&mut bodies, [100, 22, 100]);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        bodies.list[0].live.as_mut().unwrap().wheel_health[0] = health;
+        assert!(bodies.kick(id, [100.0, 0.0, 0.0]));
+        bodies.advance(STEP);
+        let feet = &the(&bodies, id).live.as_ref().unwrap().feet;
+        [feet[0].surf, feet[1].surf]
+    };
+    let dry = grip(0.0, 0.4);
+    let wet = grip(1.0, 0.4);
+    let intact = grip(1.0, 1.0);
+    assert!(dry[0] < dry[1] && wet[0] / intact[0] < dry[0] / dry[1]);
+    assert_eq!(wet[1], intact[1]);
+}
+
+#[test]
+fn a_roof_shelters_pavement_until_removed() {
+    let _street = street(false, &[]);
+    let mut bodies = Bodies::new();
+    bodies.set_env(Some(0.0), 1.0);
+    let id = car(&mut bodies, [100, 22, 100]);
+    let mut roof = crate::scratch::BoxRun {
+        x0: 80,
+        x1: 170,
+        y0: 72,
+        y1: 74,
+        z0: 80,
+        z1: 145,
+        kind: kind(CONCRETE, OWN),
+    };
+    bodies.change_boxes(vec![roof]);
+    run(&mut bodies, 0.5, id, [0.0; 3]);
+    let grip = |b: &Bodies| the(b, id).live.as_ref().unwrap().feet[0].surf;
+    assert_eq!(grip(&bodies), 1.0);
+    roof.kind = 0;
+    bodies.change_boxes(vec![roof]);
+    run(&mut bodies, 0.1, id, [0.1, 0.0, 0.0]);
+    assert!(grip(&bodies) < 0.9);
+}

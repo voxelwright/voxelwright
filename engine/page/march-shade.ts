@@ -1536,6 +1536,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  // The old colour varied by whole block and re-seeded whenever the road
+  // climbed a cell. Keep the material tint and get wear from continuous XZ.
+  ${world.options.surveyedWalls ? `if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
+    let tint = (paintKind >> 8u) & 255u;
+    albedo = select(m.colour, looks.palette[tint].rgb, tint != 0u);
+  }` : ''}
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
@@ -1619,7 +1625,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if ((stuff == 6u || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
+  if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let bare = albedo;
     let railsOnly = stuff == 7u;
     albedo = marked(albedo, ro, rd, hit.t, railsOnly);
@@ -1641,7 +1647,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var asphRough = -1.0;
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
-    let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
+    let surfaceQ = (p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale;
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
     albedo = asph.albedo;
     n = asph.n;
     asphRough = asph.rough;
@@ -2216,10 +2223,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   hit.t = select(-1.0, v1.x, hitValid);
   hit.kind = packed & 0xffffu;
   hit.level = (packed >> 16u) & 15u;
-  hit.n = unpackFace((packed >> 20u) & 7u);
+  hit.n = surfaceNormal(packed, v1.z);
   hit.cell = bitcast<vec3i>(v0.xyz);
   hit.left = !hitValid;
   hit.out = 0.0;
+  ${world.options.surveyedWalls ? `if (!hasPane && (hit.kind & 15u) == 6u && hit.level == 0u) {
+    if (v1.z < 0.0) { hit.out = -1.0; }
+  }` : ''}
 
   if ((g.flags & 16u) != 0u) {
     var v = 0u;

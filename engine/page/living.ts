@@ -1027,6 +1027,7 @@ export function living(o: {
   const stands = standsBy(o.kind)
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   // Cinematic driving camera suite (drive-cam.ts), 6-speed gearbox, drift & audio/FX telemetry state.
+  let roadPulse = 0
   let seatRoll = 0, boostFovPunch = 0, boostEnergyPunch = 0
   const tune: DriveTune = { ...DEFAULT_DRIVE_TUNE }
   const race: { hold: boolean; boost: boolean | null; keep: boolean } = { hold: false, boost: null, keep: false }
@@ -3206,6 +3207,7 @@ export function living(o: {
     }
     view(false, undefined, true)
     riding = thing?.alive ? thing : null
+    if (was !== riding) roadPulse = 0
     if (was !== riding) { clearEntryNotice?.(); clearEntryNotice = undefined }
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
@@ -4046,6 +4048,7 @@ export function living(o: {
         if (thing) {
           const repairChanged = thing.state?.needsRepair !== state.needsRepair
           thing.state = state
+          if (thing === riding) roadPulse = Math.max(roadPulse, state.roadPulse ?? 0)
           if (thing === riding && repairChanged) syncRepairBtn()
           // A rolling vehicle's LIVE frame is [steer_rad, 0, 0, 1] (#333); anything else is a real turn (a body
           // given its own down), whose x is not a steering angle.
@@ -4524,7 +4527,9 @@ export function living(o: {
         const offroad = on.surface === 'offroad'
         const paved = !offroad
         const wet = on.surface === 'wet'
-        rough = grounded ? on.rough : 0
+        // A short peak survives a 120 Hz crossing between two pad refreshes.
+        if (!grounded || horizSpeed < 8 || worldRate <= 0) roadPulse = 0
+        rough = grounded ? Math.max(on.rough, roadPulse * 0.46) : 0
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
         const regenLoad = !isCombustion && braking ? 0.42 : 0
         const loadRaw = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
@@ -4534,7 +4539,8 @@ export function living(o: {
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
         o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: riding.name })
-        o.input.rumble?.({ rpm, slip: slipAmt, rough, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
+        o.input.rumble?.({ rpm, slip: slipAmt, rough, roadPulse, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
+        roadPulse = Math.max(0, roadPulse - dt * 10)
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)
         boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - boostEnergyPunch) * Math.min(1, dt * 5.5)

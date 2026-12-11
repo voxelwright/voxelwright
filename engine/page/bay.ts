@@ -1915,7 +1915,11 @@ export function shareCore(worker: Worker): Worker {
  * streams the Bay), answers it, and asks it every second whether it is there: a worker ended without a word (a tab
  * out of memory) is known by its silence.
  */
-export function share(worker: Worker): Worker {
+export function share(worker: Worker, roadContacts = false): Worker {
+  if (roadContacts) {
+    movers.add(worker)
+    if (contactMarks) worker.postMessage({ roadMarks: contactMarks })
+  }
   const { port1, port2 } = new MessageChannel()
   const entry = { port: port1, memory: { bytes: 0 }, owed: false, missed: 0 }
   let ping: ReturnType<typeof setInterval> | null = null
@@ -1962,7 +1966,7 @@ export function share(worker: Worker): Worker {
   // Let go of with the worker.
   const end = worker.terminate.bind(worker)
   ending.set(worker, end)
-  worker.terminate = () => { terminated = true; if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); port1.close(); end() }
+  worker.terminate = () => { terminated = true; if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); movers.delete(worker); port1.close(); end() }
   return worker
 }
 const ending = new WeakMap<Worker, () => void>()
@@ -2074,7 +2078,7 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   const [hList, lines] = await Promise.all([heroes(), markedSquares()])
   for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
   // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
-  // themselves come later, for the march alone (`marks`).
+  // themselves come later, for the march and live movers (`marks`).
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
   if (opts?.deferSurvey && owns) {
     const bDone = bridgesP
@@ -2168,7 +2172,18 @@ const surveyedBridges = () => (bridging ??= (
  * shown round the eye (main.ts), not before, so they cost the first picture nothing. The cores have stopped drawing
  * the bake's paint by then, so until they come the roads are bare; one that failed is asked for again on the next call.
  */
-export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
+const movers = new Set<Worker>()
+let contactMarks: Uint8Array | null = null
+export const marks = async () => {
+  const bytes = await markFile('marks.bin', 'the roads are bare asphalt until they come')
+  if (bytes) {
+    // The renderer releases its buffer. Keep one independent copy for a
+    // replacement physics worker, without making sector workers index it.
+    contactMarks = new Uint8Array(bytes).slice()
+    for (const mover of movers) mover.postMessage({ roadMarks: contactMarks })
+  }
+  return bytes
+}
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
 // Use a fresh cache key so an older map without featured markers or police stations cannot shadow the updated map:
 // the service worker answers from the cache first, and recovery sends an arrest to a station the map must hold.

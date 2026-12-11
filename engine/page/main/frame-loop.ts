@@ -6,6 +6,7 @@ import { readMappedTimestampBuffer, type Gpu, type Offscreen } from '../../probe
 import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
+import { ROAD_WORDS } from '../road-surface.ts'
 import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
 import { releaseBuffer } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -184,7 +185,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind'>
+  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -533,6 +534,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const seen: SeenTimestamps = deps.seen ?? { first: 0, near: 0, whole: 0 }
   let lastCoveredDraw = 0
   let marksAsked = false
+  let roadEpoch = -1, roadX = 0, roadZ = 0, roadMemory: WebAssembly.Memory | undefined
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
   const eyeTrack = trackEye()
@@ -995,6 +997,16 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (!off.has('wheels') && carWheelsRef && ph) carWheelsRef.step(dt * worldRate, ph.wheelVehicles(), ph.groundUnder)
       }
       lap('step')
+      // A 128 m survey follows the camera in 10 m strides. Refill on
+      // streaming changes too, even if the camera has stayed still.
+      if (bayOn && !indoors && !podiumActive && core.bay_road_field && core.bay_road_epoch) {
+        const epoch = core.bay_road_epoch()
+        if (epoch !== roadEpoch || core.memory !== roadMemory || Math.abs(v.eye[0] - roadX) > 100 || Math.abs(v.eye[2] - roadZ) > 100) {
+          roadX = Math.floor(v.eye[0]); roadZ = Math.floor(v.eye[2]); roadEpoch = epoch; roadMemory = core.memory
+          const ptr = core.bay_road_field(roadX, roadZ)
+          march.roadField(new Float32Array(core.memory.buffer, ptr, ROAD_WORDS))
+        }
+      }
       for (const level of world.moved) march.sun.age(level)
       // (Moving: more than a metre a second.)
       const moving = eyeSpeed > 1

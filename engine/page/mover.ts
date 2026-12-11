@@ -57,6 +57,8 @@ export interface CleaveAsks {
 export interface Answer { /** The id of a vehicle whose repair the core accepted. */ repaired?: number; /** The asking world's age, as the ask said it. */ age?: number; words: Uint32Array<ArrayBuffer>; ms: number; bodies: number; tried: number; released: boolean; /** True only for real simulation step replies (`fallOn` ticks / hang steps, #330). */ step?: true; /** Simulation seconds the core actually advanced after its busy-world cap. */ steppedSeconds?: number; /** 120 Hz fixed physics substeps run during this step. */ steps?: number; /** How many cells are alight. */ burning: number; /** Whether water is flowing, or may. */ flowing: boolean; failed?: string; /** Truncated error stack (up to 2 KB) when `failed` was thrown as an Error (#392). */ stack?: string; /** Mover core `WebAssembly.Memory.buffer.byteLength` at answer time (#255). */ wasmBytes?: number; /** The id of the living thing a `spawn` made, 0 if it could not be. */ spawned?: number; /** The id of the person figure a `figure` ask made (#330), 0 if it could not be. */ figure?: number; /** The id of the ragdoll a `ragdoll` ask made (#166), 0 if it could not be: such an answer says nothing else. */ ragdoll?: number; /** The answer to a `cleave`. */ cleft?: true; /** How many cells the cut freed (#254), though most come loose in later answers. */ cleftCells?: number; /** What the Cleave still holds in the air or has yet to lift (#254): the page keeps sending `hang` while it is not 0. */ hanging?: number; /** Bodies asleep with nothing under them (#370): how many, and the first one's id and place. Asked when nothing is left awake, and twice a second while anything is; absent in between. None is the only right answer. */ asleepUnsupported?: { count: number; id: number; at: [number, number, number]; unjudged?: number } }
 
 interface Core {
+  bay_room(bytes: number): number
+  bay_marks(): number
   memory: WebAssembly.Memory
   edits_room(words: number): number
   bodies_blast(x: number, y: number, z: number, radius: number, after: number, spark: number): number
@@ -181,6 +183,15 @@ let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta
 type CoreBudget = { tier: number; keeps: number; maxBodies: number; maxFires: number; pageRetiresEdits?: boolean }
 let coreBudget: CoreBudget | null = null
 let podiumOn = false
+let roadMarks: Uint8Array | null = null
+function loadRoadMarks(core: Core): Core {
+  if (roadMarks) {
+    const at = core.bay_room(roadMarks.byteLength)
+    wasmView(Uint8Array, core.memory, at, roadMarks.byteLength).set(roadMarks)
+    if (core.bay_marks() < 0) console.error('Mover could not read road marks')
+  }
+  return core
+}
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   if (coreBudget !== null) {
@@ -336,7 +347,7 @@ async function handle(data: Ask): Promise<void> {
     const next = recoreMsg.module
       ? open<Core>(recoreMsg.core ?? '', { module: recoreMsg.module })
       : open<Core>(recoreMsg.core!, { fresh: true })
-    ready = watched(applyBudget(next))
+    ready = watched(applyBudget(next).then(loadRoadMarks))
     void prev.then((c) => dropped(c), () => {})
     bayAt = null; if (pendingBay) { pendingBay.onStart?.(); pendingBay.onDone?.(); pendingBay = null } here = Promise.resolve(); joints.clear()
     return
@@ -471,14 +482,17 @@ const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
   return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0], unjudged: core.bodies_asleep_unjudged?.() ?? 0 } }
 }
 
-self.onmessage = (e: MessageEvent<Ask | { prepareLanding: LandingGroundAsk } | { finishLanding: number }>) => {
+self.onmessage = (e: MessageEvent<Ask | { roadMarks: Uint8Array } | { prepareLanding: LandingGroundAsk } | { finishLanding: number }>) => {
   const data = e.data
   if ('prepareLanding' in data) {
     void prepareLanding(data.prepareLanding)
     return
   }
   queue = queue.then(() => {
-    if ('finishLanding' in data) finishLanding(data.finishLanding)
+    if ('roadMarks' in data) {
+      roadMarks = data.roadMarks
+      ready = watched(ready.then(loadRoadMarks))
+    } else if ('finishLanding' in data) finishLanding(data.finishLanding)
     else return handle(data)
   }).catch(() => {})
 }

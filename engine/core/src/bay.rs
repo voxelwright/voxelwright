@@ -8,6 +8,9 @@
 //! The frame: a cell is 10 cm; x is east and z is south from 500,000 m east, 4,250,000 m north of UTM zone 10N;
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
+#[path = "road.rs"]
+pub mod road;
+
 use crate::arch;
 use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
@@ -97,11 +100,12 @@ struct SectorColCache {
 }
 
 /// Paint and rails on the road, from the street graph (#450, the page's `marks`): lane lines, centre lines, crossings
-/// and tracks. The march draws them as lines over the asphalt (page/marks.ts); the core needs only where they are
+/// and tracks. The march draws them as lines over the asphalt (page/marks.ts); sector workers only need where they are
 /// drawn, for there the bake's own paint and rails (class bits 32 and 64, settled per 50 cm sample from the aerial)
 /// are not: they were blocks and bands. Drawn as 10 cm cells here, a line at an angle to the cells was a staircase.
 #[derive(Default)]
 struct Marks {
+    lines: road::Lines,
     covers: Vec<[i32; 4]>,
 }
 
@@ -116,7 +120,8 @@ pub fn marks() -> i32 {
     let Some(end) = nc.checked_mul(4).and_then(|n| n.checked_add(3)) else { return -1; };
     if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return -1; }
     let covers = w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
-    MARKS.with_borrow_mut(|held| *held = Marks { covers });
+    let Some(lines) = road::Lines::read(&w[end..]) else { return -1; };
+    MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
     bump_gen();
     ns as i32
 }
@@ -1158,7 +1163,7 @@ pub fn extra_mem_bytes() -> usize {
     let room = ROOM.with_borrow(|r| r.capacity());
     let cooked = COOKED.with_borrow(|c| c.capacity());
     let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
-    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16);
+    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes();
     let kerbs = KERBS.with_borrow(|k| {
         k.verts.capacity() * 8
             + k.polys.capacity() * 8
@@ -1213,6 +1218,7 @@ pub fn least_step(size: i32) -> i32 {
 
 /// Lets every pack go: the world is the town's again.
 pub fn clear() {
+    MARKS.with_borrow_mut(|m| *m = Marks::default());
     PACKS.with_borrow_mut(|p| p.clear());
     SPARE_PACKS.with_borrow_mut(Vec::clear);
     KERBS.with_borrow_mut(|k| *k = Kerbs::default());
