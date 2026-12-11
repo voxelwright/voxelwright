@@ -64,6 +64,38 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   with a `linear` `clip-path` while held and snap back quickly (`200 ms`) on cancel.
   <!-- 2026-12-06: Adopted from emilkowalski/skills (`/animate`, `/choreograph`, `/gestures`, `/mobile-native`, `/animation-performance`, `/break-ui`, `/fix-layout-shift`). -->
 
+- **UI v1 hardware language: machined smoked glass (owner, December 10, 2026).** Small HUD and console
+  chrome moves from chunky 3–4 px stair-stepped voxel borders to thin anodized-graphite housings: a 1 px
+  rim, fine 45° chamfers (`clip-path`, so the "no `border-radius`" rule is relaxed for machined housings
+  only), recessed corner bolts, micro-vents, milled horizontal grooves between sections instead of nested
+  cards, physical press travel, and crisp voxel or pixel icons inside the controls. All four finishes
+  (`alloy`, `opal`, `walnut` with brass trim, `smoke`) carry it. The primitives and tokens live in
+  `engine/kit/css/hardware-v2.css` ([kit spec](engine/kit/SPEC.md#machined-smoked-glass-look-ui-v1)).
+  <!-- 2026-12-10: #1328 foundation for #1329–#1335. -->
+
+- **One accent: Golden Gate Vermilion `#FF4F24`.** Primary keys (Resume, Spray), active LEDs and tabs,
+  fader fills, the redline, wanted stars and mission headlines use `--vx-vermilion`. Mint-teal and ice-cyan
+  (`--vx-nav-teal`) are kept for navigation only (GPS turn tiles) and N2O boost, so an action never looks
+  like a direction. Focus rings are the finish's own ink (`--vx-hw-focus`), never an accent.
+
+- **Contextual HUD: show a thing only while it matters.** Peaceful on-foot play shows the minimap and
+  nothing else. Health appears on a hit, stays while below full, and hides 10 s after the last of those
+  (`createHealthVisibility` in `engine/page/hud-shell.ts`). Wanted stars show only while wanted. The weapon
+  pod hides when holstered and carries no `ACC` label (the crosshair shows spread). Mission, dispatch and
+  stunt notices share one slim top-centre `slot:event` banner (`eventBannerView`, `.vx-event-banner`),
+  amber-Vermilion for missions and dispatch, green-teal for stunts, with a progress or timer fill along
+  its bottom. The speedometer reads `vw.speedUnit` (`mph` by default, or `kmh`) and hides with
+  `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes while Settings is open.
+
+- **Snug edges.** HUD pieces sit `--vx-hud-edge` (9 px of HUD layout, `HUD_EDGE_PX`) from the screen's
+  edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a
+  phone's `env(safe-area-inset-*)` (`--vx-hud-edge-top`, `-right`, `-bottom` and `-left`).
+
+- **The radial wheel has eight slots** in four arcs (heavy primaries on top, sidearms right, close quarters
+  at the bottom, utility and toys left), numbered `1`–`8` for direct equip. While it is open the world
+  behind it blurs and a single-player simulation slows to about 0.15×; every exit path (close, `Esc`,
+  window blur, pause, death) restores 1×, and a shared session never slows.
+
 - **Unanchored design briefs.** When exploring a new UI direction with a design tool or reviewer, give
   the problem, constraints, and real current-head screenshots — never prescribe the layout upfront.
   <!-- 2026-12-06: “restart, re-roll now” on over-constrained brief; “these are also incredibly old screenshots”. -->

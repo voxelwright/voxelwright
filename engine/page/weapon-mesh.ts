@@ -1,15 +1,75 @@
-// Original low-poly props in 10 cm cells. Local -Y is forward, -Z is up, and the hand closes at the origin.
-// Broad satin planes carry the silhouette, with darker grips and small brighter fittings.
+// Real 3D `.glb` weapon assets (`engine/sf/weapons/*.glb`) and zero-dependency glTF 2.0 parser (#1084).
+//
+// Each shipped `.glb` is normalized by `engine/sf/sketchfab-fetch.mjs` into canonical glTF 2.0 weapon space:
+//   - Origin (0, 0, 0) = right-hand grip center
+//   - +X = right, +Y = up (sights), -Z = forward (barrel / emitter), units in meters
+// `parseWeaponGlb()` evaluates the rest-pose scene graph and converts positions & normals directly into
+// Voxelwright's `handR` 10 cm cell frame (+X right, -Y forward, -Z up; determinant +1, winding preserved).
 import type { FirearmId } from './sound/combat.ts'
 
 type V3 = readonly [number, number, number]
-type Profile = readonly (readonly [number, number])[]
-export type WeaponToolName = 'saber' | 'rifle' | FirearmId | 'rocket' | 'laser' | 'grapple' | 'tennis'
+export type ActiveWeaponToolName = 'saber' | 'rifle' | FirearmId | 'rocket' | 'laser'
+export type WeaponToolName = ActiveWeaponToolName | 'grapple' | 'tennis'
 
-export const WEAPON_VERTEX_FLOATS = 10 // position, flat normal, linear colour and roughness
-export interface WeaponMesh {
+/** Legacy flat-shaded vertex stride (10 floats: pos3, norm3, rgba/rough4), retained for custom meshes. */
+export const WEAPON_VERTEX_FLOATS = 10
+/** Textured PBR GLB vertex stride (8 floats: pos3, norm3, uv2) in `handR` 10 cm cell coordinates. */
+export const WEAPON_GLB_VERTEX_FLOATS = 8
+
+export interface WeaponGlbImage {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly mimeType: string
+}
+
+export interface WeaponGlbMaterial {
+  readonly baseColorFactor: readonly [number, number, number, number]
+  readonly metallicFactor: number
+  readonly roughnessFactor: number
+  readonly emissiveFactor: readonly [number, number, number]
+  readonly alphaMode: 'OPAQUE' | 'MASK' | 'BLEND'
+  readonly alphaCutoff: number
+  readonly baseColorImage: number
+  readonly metallicRoughnessImage: number
+  readonly doubleSided: boolean
+}
+
+export interface WeaponGlbPrimitive {
+  /** Interleaved `[px, py, pz, nx, ny, nz, u, v]` vertices in `handR` 10 cm cells. */
   readonly vertices: Float32Array<ArrayBuffer>
-  readonly muzzle: V3
+  /** Triangle list indices. */
+  readonly indices: Uint32Array<ArrayBuffer>
+  readonly material: WeaponGlbMaterial
+}
+
+export interface WeaponGlbAsset {
+  readonly primitives: readonly WeaponGlbPrimitive[]
+  readonly images: readonly WeaponGlbImage[]
+  /** Muzzle / emitter anchor in `handR` 10 cm cells (from the `.glb`'s `Muzzle` node when present). */
+  readonly muzzle: V3 | null
+  readonly triangles: number
+}
+
+export interface WeaponMesh {
+  readonly id: WeaponToolName
+  /** URL of the normalized `.glb` served at `/weapons/<id>.glb`, or `null` for retired/procedural entries. */
+  readonly glbUrl: string | null
+  /** Muzzle / emitter anchor in `handR`-local 10 cm cells (updated in place if a local `.glb` override supplies a different `Muzzle` node). */
+  readonly muzzle: [number, number, number]
+  /** Optional legacy vertex-colored fallback buffer (empty for `.glb`-backed weapons). */
+  readonly vertices: Float32Array<ArrayBuffer>
+}
+
+/** Synchronizes a descriptor's live `muzzle` anchor with the loaded `.glb`'s `Muzzle` node so local overrides stay aligned with combat. */
+export function syncWeaponMuzzle(mesh: WeaponMesh, parsedMuzzle: V3 | null): void {
+  if (!parsedMuzzle) return
+  if (
+    !Number.isFinite(parsedMuzzle[0]) ||
+    !Number.isFinite(parsedMuzzle[1]) ||
+    !Number.isFinite(parsedMuzzle[2])
+  ) return
+  mesh.muzzle[0] = parsedMuzzle[0]
+  mesh.muzzle[1] = parsedMuzzle[1]
+  mesh.muzzle[2] = parsedMuzzle[2]
 }
 
 export interface WeaponMount {
@@ -17,237 +77,468 @@ export interface WeaponMount {
   handR: Float64Array
 }
 
-type Material = readonly [number, number, number, number]
-const finish = (rgb: number, rough: number): Material => {
-  const linear = (s: number) => (s / 255) ** 2.2
-  return [linear(rgb >> 16), linear((rgb >> 8) & 255), linear(rgb & 255), rough]
-}
-const dark = finish(0x252b3a, 0.50)
-const steel = finish(0x465368, 0.38)
-const alloy = finish(0xa7b8cb, 0.31)
-const grip = finish(0x282638, 0.85)
-const bore = finish(0x0c1018, 0.87)
-const copper = finish(0xb86442, 0.48)
-const ochre = finish(0xf1aa45, 0.58)
-const petrol = finish(0x276e79, 0.62)
-const ice = finish(0x74e9e5, 0.31)
-const plum = finish(0x704c83, 0.62)
-const violet = finish(0xc195f4, 0.36)
-const lacquer = finish(0xb0643f, 0.57)
-const jade = finish(0x486c5b, 0.59)
-const coral = finish(0xf46747, 0.47)
-const string = finish(0xd8cfbb, 0.76)
+/** Active 8-weapon roster with normalized `.glb` assets (`rifle` aliases `ak47`). */
+export const ACTIVE_WEAPONS: readonly ActiveWeaponToolName[] = [
+  'sixSeven',
+  'deagle',
+  'mac10',
+  'ak47',
+  'awp',
+  'rocket',
+  'laser',
+  'saber',
+]
 
-function buildWeapon(muzzle: V3, build: (parts: Parts) => void): WeaponMesh {
-  const data: number[] = []
-  const tri = (a: V3, b: V3, c: V3, material: Material) => {
-    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2]
-    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx
-    const length = Math.hypot(nx, ny, nz)
-    for (const p of [a, b, c]) data.push(...p, nx / length, ny / length, nz / length, ...material)
-  }
-  // Rings are counterclockwise looking down the extrusion axis. Outer walls face away from it.
-  const join = (lo: readonly V3[], hi: readonly V3[], material: Material) => {
-    for (let i = 0; i < lo.length; i++) {
-      const j = (i + 1) % lo.length
-      tri(lo[i], lo[j], hi[j], material)
-      tri(lo[i], hi[j], hi[i], material)
-    }
-  }
-  const cap = (ring: readonly V3[], material: Material, reverse: boolean) => {
-    for (let i = 1; i < ring.length - 1; i++) {
-      tri(ring[0], ring[reverse ? i + 1 : i], ring[reverse ? i : i + 1], material)
-    }
-  }
-  const prism = (profile: Profile, width: number, material: Material, x = 0) => {
-    const half = width * 0.5
-    const bevel = Math.min(0.11, half * 0.4)
-    const cy = profile.reduce((sum, p) => sum + p[0], 0) / profile.length
-    const cz = profile.reduce((sum, p) => sum + p[1], 0) / profile.length
-    const ring = (at: number, inset: number): V3[] => profile.map(([y, z]) => [x + at, y + (cy - y) * inset, z + (cz - z) * inset])
-    const a = ring(-half, 0.13), b = ring(-half + bevel, 0), c = ring(half - bevel, 0), d = ring(half, 0.13)
-    cap(a, material, true)
-    join(a, b, material)
-    join(b, c, material)
-    join(c, d, material)
-    cap(d, material, false)
-  }
-  const tube = (x: number, z: number, rings: readonly TubeRing[], material: Material, sides = 8, opening = 0) => {
-    const circle = (y: number, radius: number): V3[] => Array.from({ length: sides }, (_, i) => {
-      const angle = (i + 0.5) * 2 * Math.PI / sides
-      return [x + radius * Math.cos(angle), y, z - radius * Math.sin(angle)]
-    })
-    const outer = rings.map(([y, radius]) => circle(y, radius))
-    for (let i = 1; i < outer.length; i++) join(outer[i - 1], outer[i], material)
-    cap(outer[outer.length - 1], material, false)
-    if (opening > 0) {
-      const mouth = circle(rings[0][0], opening)
-      const back = circle(rings[0][0] + 0.22, opening * 0.90)
-      join(mouth, outer[0], material)
-      join(back, mouth, bore)
-      cap(back, bore, true)
-    } else {
-      cap(outer[0], material, true)
-    }
-  }
-  const racketHead = () => {
-    const oval = (rx: number, ry: number, z: number): V3[] => Array.from({ length: 18 }, (_, i) => {
-      const angle = i * 2 * Math.PI / 18
-      return [rx * Math.cos(angle), muzzle[1] + ry * Math.sin(angle), z]
-    })
-    const lo = oval(1.23, 1.52, -0.08), hi = oval(1.23, 1.52, 0.08)
-    const inLo = oval(1.04, 1.34, -0.065), inHi = oval(1.04, 1.34, 0.065)
-    join(lo, hi, petrol)
-    join(inHi, inLo, petrol)
-    join(inLo, lo, ice)
-    join(hi, inHi, petrol)
-    const thread = 0.019
-    for (const x of [-0.76, -0.51, -0.25, 0, 0.25, 0.51, 0.76]) {
-      const span = 1.36 * Math.sqrt(1 - (x / 1.04) ** 2)
-      tube(x, 0, [[muzzle[1] - span, thread], [muzzle[1] + span, thread]], string, 5)
-    }
-    for (const y of [-1.02, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1.02]) {
-      const width = 2.12 * Math.sqrt(1 - (y / 1.34) ** 2)
-      const at = muzzle[1] + y
-      prism([[at - thread, 0], [at, -thread], [at + thread, 0], [at, thread]], width, string)
-    }
-  }
-  build({ prism, tube, racketHead })
-  return { vertices: new Float32Array(data), muzzle }
-}
+const EMPTY_VERTS = new Float32Array(0)
 
-function weapon(muzzle: V3, build: (parts: Parts) => void): () => WeaponMesh {
-  let mesh: WeaponMesh | undefined
-  return () => mesh ??= buildWeapon(muzzle, build)
-}
-
-type TubeRing = readonly [y: number, radius: number]
-interface Parts {
-  prism(profile: Profile, width: number, material: Material, x?: number): void
-  tube(x: number, z: number, rings: readonly TubeRing[], material: Material, sides?: number, opening?: number): void
-  racketHead(): void
-}
-
-const pistolGrip: Profile = [[-0.63, -0.04], [0.41, -0.04], [0.69, 0.81], [0.43, 1.08], [-0.19, 1], [-0.4, 0.76]]
-const guardFront: Profile = [[-1.34, 0.03], [-1.18, 0.02], [-1.05, 0.51], [-1.25, 0.58], [-1.43, 0.39]]
-const guardBase: Profile = [[-1.25, 0.53], [-0.39, 0.62], [-0.37, 0.81], [-1.18, 0.70]]
-
-const sixSeven = weapon([0, -3.5, -0.45], ({ prism, tube }) => {
-  prism([[-3.38, -0.53], [-3.1, -0.79], [-0.16, -0.82], [0.26, -0.66], [0.20, -0.25], [-2.97, -0.27]], 0.46, petrol)
-  prism([[-3.17, -0.3], [0.19, -0.31], [0.27, -0.02], [-0.5, 0.19], [-2.89, 0.04]], 0.38, dark)
-  prism(pistolGrip, 0.39, grip)
-  prism(guardFront, 0.18, dark)
-  prism(guardBase, 0.17, dark)
-  tube(0, -0.45, [[-3.5, 0.145], [-3.38, 0.18], [-3.09, 0.17]], steel, 8, 0.082)
-  prism([[-3.1, -0.76], [-2.98, -0.91], [-2.83, -0.88], [-2.82, -0.76]], 0.11, ice)
+const glbWeapon = (id: ActiveWeaponToolName, file: string, muzzle: V3): WeaponMesh => ({
+  id,
+  glbUrl: `/weapons/${file}`,
+  muzzle: [muzzle[0], muzzle[1], muzzle[2]],
+  vertices: EMPTY_VERTS,
 })
 
-const deagle = weapon([0, -4.6, -0.52], ({ prism, tube }) => {
-  prism([[-4.49, -0.41], [-4.25, -0.86], [-2.68, -1.03], [0.34, -0.89], [0.49, -0.44], [-0.12, -0.21], [-3.97, -0.25]], 0.73, alloy)
-  prism([[-4.0, -0.31], [0.31, -0.37], [0.42, 0.04], [-0.21, 0.25], [-3.38, 0.10]], 0.58, plum)
-  prism(pistolGrip, 0.52, grip)
-  prism(guardFront, 0.25, steel)
-  prism(guardBase, 0.24, steel)
-  tube(0, -0.52, [[-4.6, 0.245], [-4.48, 0.30], [-4.21, 0.31]], dark, 8, 0.15)
-  prism([[-3.85, -0.92], [-3.58, -1.10], [-3.31, -1.07], [-3.31, -0.95]], 0.16, violet)
+const retiredWeapon = (id: 'grapple' | 'tennis', muzzle: V3): WeaponMesh => ({
+  id,
+  glbUrl: null,
+  muzzle: [muzzle[0], muzzle[1], muzzle[2]],
+  vertices: EMPTY_VERTS,
 })
 
-const mac10 = weapon([0, -4.8, -0.38], ({ prism, tube }) => {
-  prism([[-3.65, -0.65], [-3.26, -0.91], [0.21, -0.87], [0.53, -0.55], [0.22, 0.12], [-3.13, 0.18], [-3.59, -0.04]], 0.87, plum)
-  prism([[-0.54, 0.02], [0.31, 0.05], [0.57, 1.87], [0.46, 2.02], [-0.13, 1.97], [-0.27, 1.72]], 0.47, dark)
-  prism(guardFront, 0.21, dark)
-  prism(guardBase, 0.18, dark)
-  for (const x of [-0.40, 0.40]) {
-    prism([[0.08, -0.72], [1.59, -0.70], [1.70, -0.54], [0.06, -0.54]], 0.13, steel, x)
-    prism([[-3.08, -0.55], [-2.78, -0.62], [-2.5, -0.48], [-2.64, -0.33], [-3.04, -0.35]], 0.08, copper, x * 1.09)
-  }
-  tube(0, -0.38, [[-4.8, 0.21], [-4.69, 0.29], [-3.64, 0.31], [-3.48, 0.37]], steel, 8, 0.13)
-})
-
-const ak47 = weapon([0, -8.4, -0.45], ({ prism, tube }) => {
-  prism([[-5.1, -0.63], [-4.72, -0.88], [-0.36, -0.84], [0.65, -0.53], [0.62, -0.10], [-4.77, 0.15], [-5.05, 0]], 0.68, dark)
-  prism([[0.49, -0.57], [3.72, -0.34], [4.01, -0.01], [3.71, 0.70], [3.34, 0.81], [0.57, 0.07]], 0.61, lacquer)
-  prism([[-7.05, -0.50], [-6.75, -0.71], [-4.87, -0.65], [-4.62, -0.22], [-4.81, 0.14], [-6.69, 0.11], [-7.02, -0.14]], 0.66, copper)
-  prism([[-2.89, -0.03], [-1.76, -0.04], [-1.91, 0.79], [-2.26, 1.48], [-3.13, 2.18], [-3.72, 1.81]], 0.50, steel)
-  prism(pistolGrip, 0.43, grip)
-  prism(guardFront, 0.18, dark)
-  prism(guardBase, 0.17, dark)
-  tube(0, -0.45, [[-8.4, 0.15], [-8.22, 0.21], [-7.72, 0.18], [-6.64, 0.16]], steel, 8, 0.086)
-  prism([[-7.96, -0.51], [-7.77, -1.04], [-7.63, -1.04], [-7.33, -0.53]], 0.17, steel)
-})
-
-const awp = weapon([0, -10.8, -0.48], ({ prism, tube }) => {
-  prism([[-6.85, -0.47], [-6.52, -0.69], [0.81, -0.69], [1.75, -0.55], [1.64, -0.22], [-1.08, 0.29], [-6.46, 0.24]], 0.72, jade)
-  prism([[1.31, -0.57], [4.17, -0.54], [4.42, -0.35], [4.35, 0.82], [3.85, 0.72], [1.56, -0.14]], 0.67, jade)
-  prism([[0.51, 0.74], [3.99, 0.46], [4.27, 0.76], [3.86, 0.99], [0.57, 1.02]], 0.53, jade)
-  prism(pistolGrip, 0.51, grip)
-  prism([[-2.83, 0.02], [-1.46, 0.03], [-1.51, 0.75], [-2.6, 0.77]], 0.45, dark)
-  tube(0, -0.48, [[-10.8, 0.21], [-10.66, 0.28], [-10.16, 0.27], [-10.04, 0.16], [-6.25, 0.18]], steel, 10, 0.115)
-  for (const y of [-3.78, -1.56]) {
-    prism([[y - 0.25, -0.69], [y - 0.19, -1.22], [y + 0.16, -1.23], [y + 0.22, -0.68]], 0.33, steel)
-  }
-  tube(0, -1.25, [[-4.88, 0.27], [-4.74, 0.34], [-4.15, 0.33], [-3.75, 0.22], [-0.93, 0.22], [-0.71, 0.28], [-0.39, 0.28]], dark, 10, 0.22)
-  tube(0, -1.25, [[-0.40, 0.23], [-0.37, 0.23]], ice, 10)
-})
-
-const saber = weapon([0, -1.45, 0], ({ tube }) => {
-  tube(0, 0, [[-1.45, 0.28], [-1.33, 0.37], [-0.92, 0.31], [-0.74, 0.25]], alloy, 10, 0.19)
-  tube(0, 0, [[-0.81, 0.22], [-0.68, 0.29], [0.96, 0.27], [1.11, 0.22]], grip, 10)
-  for (const y of [-0.66, 0.40, 0.62]) tube(0, 0, [[y, 0.285], [y + 0.08, 0.285]], steel, 10)
-  tube(0, 0, [[0.88, 0.26], [1.03, 0.34], [1.28, 0.33], [1.42, 0.25]], alloy, 10)
-  tube(0.275, -0.044, [[-0.71, 0.068], [-0.57, 0.068]], ice, 6)
-})
-
-const rocket = weapon([0.15, -7.6, -0.95], ({ prism, tube }) => {
-  tube(0.15, -0.95, [[-7.6, 0.60], [-7.38, 0.76], [-6.92, 0.76], [-6.77, 0.58], [2.77, 0.50], [3.78, 0.74], [4.44, 0.70]], jade, 10, 0.47)
-  tube(0.15, -0.95, [[-6.46, 0.58], [-6.07, 0.57]], ochre, 10)
-  tube(0.15, -0.95, [[3.76, 0.75], [4.38, 0.73], [4.58, 0.63]], dark, 10)
-  prism([[-1.27, -0.6], [0.4, -0.56], [0.44, 0.42], [-0.3, 0.4]], 0.48, grip)
-  prism([[-3.19, -1.07], [-3.0, -1.65], [-2.14, -1.62], [-2.1, -0.93]], 0.33, steel, -0.46)
-  tube(-0.46, -1.54, [[-2.86, 0.20], [-2.71, 0.24], [-1.74, 0.24]], dark, 8, 0.13)
-})
-
-const laser = weapon([0, -6.7, -0.42], ({ prism, tube }) => {
-  prism([[-6.43, -0.56], [-5.95, -0.9], [-1.23, -1.03], [1.73, -0.52], [1.92, 0.15], [0.39, 0.61], [-4.94, 0.48], [-6.23, 0.18]], 0.91, petrol)
-  prism(pistolGrip, 0.51, grip)
-  prism([[-0.94, -0.86], [1.36, -0.74], [2.35, -0.28], [2.01, 0.46], [0.5, 0.75]], 0.71, dark)
-  for (const x of [-0.49, 0.49]) {
-    for (const y of [-5.0, -4.56, -4.12, -3.68, -3.24]) {
-      prism([[y - 0.17, 0.05], [y + 0.03, -0.63], [y + 0.26, -0.61], [y + 0.11, 0.12]], 0.17, y === -5.0 ? coral : steel, x)
-    }
-  }
-  tube(0, -0.42, [[-6.70, 0.34], [-6.55, 0.48], [-6.20, 0.46], [-5.98, 0.39]], coral, 8, 0.25)
-  tube(0, -0.42, [[-6.61, 0.21], [-6.58, 0.23]], ochre, 8)
-})
-
-const grapple = weapon([0, -3.95, -0.35], ({ prism, tube }) => {
-  prism([[-3.68, -0.47], [-3.07, -0.83], [-0.21, -0.69], [0.53, -0.28], [0.30, 0.33], [-2.82, 0.31], [-3.6, -0.08]], 0.85, ochre)
-  prism(pistolGrip, 0.46, grip)
-  tube(0, -0.35, [[-3.95, 0.30], [-3.82, 0.43], [-3.44, 0.45], [-3.29, 0.31]], alloy, 10, 0.19)
-  tube(0.44, -0.64, [[-2.66, 0.28], [-2.49, 0.36], [-1.1, 0.36], [-0.96, 0.26]], dark, 10)
-  for (const y of [-2.34, -2.08, -1.82, -1.56, -1.30]) tube(0.44, -0.64, [[y, 0.376], [y + 0.11, 0.376]], copper, 10)
-})
-
-const tennis = weapon([0, -4.9, 0], ({ prism, tube, racketHead }) => {
-  tube(0, 0, [[-2.46, 0.19], [-2.23, 0.24], [0.16, 0.22], [0.26, 0.27], [0.43, 0.24]], grip, 8)
-  for (const y of [-1.94, -1.63, -1.32, -1.01, -0.7, -0.39, -0.08]) tube(0, 0, [[y, 0.24], [y + 0.07, 0.24]], plum, 8)
-  prism([[-3.54, -0.065], [-2.31, -0.1], [-2.18, 0.06], [-3.53, 0.075]], 0.19, petrol, -0.44)
-  prism([[-3.54, -0.065], [-2.31, -0.1], [-2.18, 0.06], [-3.53, 0.075]], 0.19, petrol, 0.44)
-  prism([[-2.56, -0.12], [-2.27, -0.18], [-2.12, 0.14], [-2.47, 0.15]], 0.92, petrol)
-  racketHead()
-})
+const ak47Mesh = glbWeapon('ak47', 'ak47.glb', [0, -6.624, -0.9677])
 
 export const WEAPON_MESHES: Readonly<Record<WeaponToolName, WeaponMesh>> = {
-  get saber() { return saber() },
-  get sixSeven() { return sixSeven() },
-  get deagle() { return deagle() },
-  get mac10() { return mac10() },
-  get ak47() { return ak47() },
-  get rifle() { return ak47() },
-  get awp() { return awp() },
-  get rocket() { return rocket() },
-  get laser() { return laser() },
-  get grapple() { return grapple() },
-  get tennis() { return tennis() },
+  saber: glbWeapon('saber', 'saber.glb', [0, -1.45, -0.0039]),
+  sixSeven: glbWeapon('sixSeven', 'sixSeven.glb', [0, -2.184, -1.0511]),
+  deagle: glbWeapon('deagle', 'deagle.glb', [0, -2.73, -1.1148]),
+  mac10: glbWeapon('mac10', 'mac10.glb', [0, -2.538, -0.8528]),
+  ak47: ak47Mesh,
+  rifle: ak47Mesh,
+  awp: glbWeapon('awp', 'awp.glb', [0, -8.804, -0.8416]),
+  rocket: glbWeapon('rocket', 'rocket.glb', [0, -4.944, -1.0263]),
+  laser: glbWeapon('laser', 'laser.glb', [0, -4.2, -0.925]),
+  // Retired from the player-facing roster for now; kept as empty descriptors for low-level combat tests.
+  grapple: retiredWeapon('grapple', [0, -3.95, -0.35]),
+  tennis: retiredWeapon('tennis', [0, -4.9, 0]),
+}
+
+// ── Zero-dependency glTF 2.0 `.glb` parser (runs in browser and Node) ────────
+
+interface GltfNode {
+  name?: string
+  mesh?: number
+  skin?: number
+  children?: number[]
+  matrix?: number[]
+  translation?: number[]
+  rotation?: number[]
+  scale?: number[]
+}
+
+interface GltfAccessor {
+  bufferView?: number
+  byteOffset?: number
+  componentType: number
+  count: number
+  type: string
+  normalized?: boolean
+}
+
+interface GltfBufferView {
+  buffer: number
+  byteOffset?: number
+  byteLength: number
+  byteStride?: number
+}
+
+interface GltfMaterial {
+  doubleSided?: boolean
+  alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND'
+  alphaCutoff?: number
+  emissiveFactor?: number[]
+  extensions?: {
+    KHR_materials_emissive_strength?: { emissiveStrength?: number }
+  }
+  pbrMetallicRoughness?: {
+    baseColorFactor?: number[]
+    baseColorTexture?: { index: number }
+    metallicFactor?: number
+    roughnessFactor?: number
+    metallicRoughnessTexture?: { index: number }
+  }
+}
+
+interface GltfJson {
+  scenes?: { nodes?: number[] }[]
+  scene?: number
+  nodes?: GltfNode[]
+  meshes?: {
+    name?: string
+    primitives: {
+      attributes: Record<string, number>
+      indices?: number
+      material?: number
+      mode?: number
+    }[]
+  }[]
+  accessors?: GltfAccessor[]
+  bufferViews?: GltfBufferView[]
+  materials?: GltfMaterial[]
+  textures?: { source?: number }[]
+  images?: { bufferView?: number; mimeType?: string }[]
+}
+
+const ACCESSOR_COMPS: Readonly<Record<string, number>> = {
+  SCALAR: 1,
+  VEC2: 2,
+  VEC3: 3,
+  VEC4: 4,
+}
+
+const COMP_BYTES: Readonly<Record<number, number>> = {
+  5120: 1, // BYTE
+  5121: 1, // UNSIGNED_BYTE
+  5122: 2, // SHORT
+  5123: 2, // UNSIGNED_SHORT
+  5125: 4, // UNSIGNED_INT
+  5126: 4, // FLOAT
+}
+
+function identity4(): Float64Array {
+  const m = new Float64Array(16)
+  m[0] = m[5] = m[10] = m[15] = 1
+  return m
+}
+
+function mul4(a: Float64Array, b: Float64Array): Float64Array {
+  const out = new Float64Array(16)
+  for (let c = 0; c < 4; c++) {
+    const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3]
+    out[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3
+    out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3
+    out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
+    out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
+  }
+  return out
+}
+
+function nodeLocalMatrix(n: GltfNode): Float64Array {
+  if (n.matrix && n.matrix.length === 16) return Float64Array.from(n.matrix)
+  const m = identity4()
+  const [tx, ty, tz] = n.translation ?? [0, 0, 0]
+  const [qx, qy, qz, qw] = n.rotation ?? [0, 0, 0, 1]
+  const [sx, sy, sz] = n.scale ?? [1, 1, 1]
+  const x2 = qx + qx, y2 = qy + qy, z2 = qz + qz
+  const xx = qx * x2, xy = qx * y2, xz = qx * z2
+  const yy = qy * y2, yz = qy * z2, zz = qz * z2
+  const wx = qw * x2, wy = qw * y2, wz = qw * z2
+  m[0] = (1 - (yy + zz)) * sx
+  m[1] = (xy + wz) * sx
+  m[2] = (xz - wy) * sx
+  m[4] = (xy - wz) * sy
+  m[5] = (1 - (xx + zz)) * sy
+  m[6] = (yz + wx) * sy
+  m[8] = (xz + wy) * sz
+  m[9] = (yz - wx) * sz
+  m[10] = (1 - (xx + yy)) * sz
+  m[12] = tx
+  m[13] = ty
+  m[14] = tz
+  return m
+}
+
+function det3(m: Float64Array): number {
+  return (
+    m[0] * (m[5] * m[10] - m[6] * m[9]) -
+    m[4] * (m[1] * m[10] - m[2] * m[9]) +
+    m[8] * (m[1] * m[6] - m[2] * m[5])
+  )
+}
+
+/** Upper-3x3 cofactor matrix (proportional to inverse-transpose; safe for non-uniform scale). */
+function normalMat3(m: Float64Array): Float64Array {
+  const c = new Float64Array(9)
+  c[0] = m[5] * m[10] - m[6] * m[9]
+  c[1] = -(m[4] * m[10] - m[6] * m[8])
+  c[2] = m[4] * m[9] - m[5] * m[8]
+  c[3] = -(m[1] * m[10] - m[2] * m[9])
+  c[4] = m[0] * m[10] - m[2] * m[8]
+  c[5] = -(m[0] * m[9] - m[1] * m[8])
+  c[6] = m[1] * m[6] - m[2] * m[5]
+  c[7] = -(m[0] * m[6] - m[2] * m[4])
+  c[8] = m[0] * m[5] - m[1] * m[4]
+  if (det3(m) < 0) for (let i = 0; i < 9; i++) c[i] = -c[i]
+  return c
+}
+
+function readScalar(dv: DataView, byteOffset: number, componentType: number, normalized: boolean): number {
+  switch (componentType) {
+    case 5126: return dv.getFloat32(byteOffset, true)
+    case 5125: return dv.getUint32(byteOffset, true)
+    case 5123: {
+      const v = dv.getUint16(byteOffset, true)
+      return normalized ? v / 65535 : v
+    }
+    case 5122: {
+      const v = dv.getInt16(byteOffset, true)
+      return normalized ? Math.max(-1, v / 32767) : v
+    }
+    case 5121: {
+      const v = dv.getUint8(byteOffset)
+      return normalized ? v / 255 : v
+    }
+    case 5120: {
+      const v = dv.getInt8(byteOffset)
+      return normalized ? Math.max(-1, v / 127) : v
+    }
+    default:
+      throw new Error(`Unsupported glTF accessor componentType ${componentType}`)
+  }
+}
+
+function readAccessorFloats(gltf: GltfJson, bin: DataView, accIdx: number): Float32Array {
+  const acc = gltf.accessors?.[accIdx]
+  if (!acc || acc.bufferView === undefined) throw new Error(`Missing glTF accessor ${accIdx}`)
+  const bv = gltf.bufferViews?.[acc.bufferView]
+  if (!bv) throw new Error(`Missing glTF bufferView ${acc.bufferView}`)
+  const comps = ACCESSOR_COMPS[acc.type]
+  const compBytes = COMP_BYTES[acc.componentType]
+  if (!comps || !compBytes) throw new Error(`Unsupported glTF accessor ${acc.type}/${acc.componentType}`)
+  const stride = bv.byteStride ?? comps * compBytes
+  const base = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0)
+  const norm = Boolean(acc.normalized)
+  const out = new Float32Array(acc.count * comps)
+  for (let i = 0; i < acc.count; i++) {
+    const row = base + i * stride
+    for (let k = 0; k < comps; k++) {
+      out[i * comps + k] = readScalar(bin, row + k * compBytes, acc.componentType, norm)
+    }
+  }
+  return out
+}
+
+function readIndices(gltf: GltfJson, bin: DataView, accIdx: number): Uint32Array<ArrayBuffer> {
+  const acc = gltf.accessors?.[accIdx]
+  if (!acc || acc.bufferView === undefined) throw new Error(`Missing glTF index accessor ${accIdx}`)
+  const bv = gltf.bufferViews?.[acc.bufferView]
+  if (!bv) throw new Error(`Missing glTF index bufferView ${acc.bufferView}`)
+  const compBytes = COMP_BYTES[acc.componentType]
+  if (!compBytes) throw new Error(`Unsupported glTF index componentType ${acc.componentType}`)
+  const stride = bv.byteStride ?? compBytes
+  const base = (bv.byteOffset ?? 0) + (acc.byteOffset ?? 0)
+  const out = new Uint32Array(acc.count)
+  for (let i = 0; i < acc.count; i++) {
+    out[i] = readScalar(bin, base + i * stride, acc.componentType, false) >>> 0
+  }
+  return out
+}
+
+/** Parses a normalized `.glb` weapon asset into `handR`-local 10 cm cell primitives + embedded PBR images. */
+export function parseWeaponGlb(buffer: ArrayBuffer | Uint8Array): WeaponGlbAsset {
+  const u8 = buffer instanceof Uint8Array
+    ? buffer
+    : new Uint8Array(buffer)
+  if (u8.byteLength < 20) throw new Error('Weapon GLB too short')
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
+  if (dv.getUint32(0, true) !== 0x46546c67) throw new Error('Weapon GLB invalid magic')
+  if (dv.getUint32(4, true) !== 2) throw new Error('Weapon GLB unsupported version')
+
+  let gltf: GltfJson | null = null
+  let binSlice: Uint8Array | null = null
+  let offset = 12
+  while (offset + 8 <= u8.byteLength) {
+    const chunkLen = dv.getUint32(offset, true)
+    const chunkType = dv.getUint32(offset + 4, true)
+    const start = offset + 8
+    const end = start + chunkLen
+    if (end > u8.byteLength) throw new Error('Weapon GLB truncated chunk')
+    if (chunkType === 0x4e4f534a) {
+      gltf = JSON.parse(new TextDecoder().decode(u8.subarray(start, end))) as GltfJson
+    } else if (chunkType === 0x004e4942) {
+      binSlice = u8.subarray(start, end)
+    }
+    offset = end
+  }
+  if (!gltf || !binSlice) throw new Error('Weapon GLB missing JSON or BIN chunk')
+
+  const binDv = new DataView(binSlice.buffer, binSlice.byteOffset, binSlice.byteLength)
+  const nodes = gltf.nodes ?? []
+  const worldMats: Float64Array[] = new Array(nodes.length)
+  const visit = (idx: number, parentMat: Float64Array) => {
+    const n = nodes[idx]
+    if (!n) return
+    const w = mul4(parentMat, nodeLocalMatrix(n))
+    worldMats[idx] = w
+    if (n.children) {
+      for (const c of n.children) visit(c, w)
+    }
+  }
+  const scene = gltf.scenes?.[gltf.scene ?? 0] ?? gltf.scenes?.[0]
+  const roots = scene?.nodes ?? nodes.map((_, i) => i)
+  const idMat = identity4()
+  for (const r of roots) visit(r, idMat)
+
+  // Extract embedded images into standalone ArrayBuffer-backed slices for Blob/createImageBitmap.
+  const images: WeaponGlbImage[] = (gltf.images ?? []).map((img) => {
+    if (img.bufferView === undefined) {
+      return { bytes: new Uint8Array(new ArrayBuffer(0)), mimeType: img.mimeType || 'image/png' }
+    }
+    const bv = gltf.bufferViews?.[img.bufferView]
+    if (!bv) throw new Error(`Weapon GLB missing image bufferView ${img.bufferView}`)
+    const start = bv.byteOffset ?? 0
+    const copy = new Uint8Array(new ArrayBuffer(bv.byteLength))
+    copy.set(binSlice!.subarray(start, start + bv.byteLength))
+    return { bytes: copy, mimeType: img.mimeType || 'image/png' }
+  })
+
+  let muzzle: V3 | null = null
+  const primitives: WeaponGlbPrimitive[] = []
+  let triangles = 0
+
+  for (let ni = 0; ni < nodes.length; ni++) {
+    const node = nodes[ni]
+    const wm = worldMats[ni]
+    if (!node || !wm) continue
+    if (node.name === 'Muzzle') {
+      // glTF meters (+X right, +Y up, -Z fwd) -> handR 10 cm cells (+X right, -Y fwd, -Z up)
+      muzzle = [wm[12] * 10, wm[14] * 10, -wm[13] * 10]
+    }
+    if (node.mesh === undefined) continue
+    const mesh = gltf.meshes?.[node.mesh]
+    if (!mesh) continue
+    // Per glTF 2.0 §3.7.3.1, a skinned mesh ignores its own node transform; in rest bind pose
+    // `world(joint) * inverseBindMatrix == I`, so vertex positions are already in scene-root space.
+    const meshMat = node.skin !== undefined ? idMat : wm
+    const nm = normalMat3(meshMat)
+    const mirrored = det3(meshMat) < 0
+
+    for (const prim of mesh.primitives) {
+      if (prim.mode !== undefined && prim.mode !== 4) continue // triangle list only
+      const posIdx = prim.attributes.POSITION
+      if (posIdx === undefined) continue
+      const pos = readAccessorFloats(gltf, binDv, posIdx)
+      const vCount = pos.length / 3
+      const norm = prim.attributes.NORMAL !== undefined ? readAccessorFloats(gltf, binDv, prim.attributes.NORMAL) : null
+      const uv = prim.attributes.TEXCOORD_0 !== undefined ? readAccessorFloats(gltf, binDv, prim.attributes.TEXCOORD_0) : null
+
+      let indices: Uint32Array<ArrayBuffer>
+      if (prim.indices !== undefined) {
+        indices = readIndices(gltf, binDv, prim.indices)
+      } else {
+        indices = new Uint32Array(vCount)
+        for (let i = 0; i < vCount; i++) indices[i] = i
+      }
+      if (indices.length < 3) continue
+      for (let i = 0; i < indices.length; i++) {
+        if (indices[i] >= vCount) {
+          throw new Error(`Weapon GLB primitive index[${i}]=${indices[i]} out of bounds (vertexCount=${vCount})`)
+        }
+      }
+      if (mirrored) {
+        for (let i = 0; i + 2 < indices.length; i += 3) {
+          const tmp = indices[i + 1]
+          indices[i + 1] = indices[i + 2]
+          indices[i + 2] = tmp
+        }
+      }
+
+      const verts = new Float32Array(vCount * WEAPON_GLB_VERTEX_FLOATS)
+      for (let i = 0; i < vCount; i++) {
+        const px = pos[i * 3], py = pos[i * 3 + 1], pz = pos[i * 3 + 2]
+        const gx = meshMat[0] * px + meshMat[4] * py + meshMat[8] * pz + meshMat[12]
+        const gy = meshMat[1] * px + meshMat[5] * py + meshMat[9] * pz + meshMat[13]
+        const gz = meshMat[2] * px + meshMat[6] * py + meshMat[10] * pz + meshMat[14]
+
+        const dst = i * WEAPON_GLB_VERTEX_FLOATS
+        // Convert glTF meters -> handR 10 cm cells: [gx*10, gz*10, -gy*10]
+        verts[dst] = gx * 10
+        verts[dst + 1] = gz * 10
+        verts[dst + 2] = -gy * 10
+
+        if (norm) {
+          const nx = norm[i * 3], ny = norm[i * 3 + 1], nz = norm[i * 3 + 2]
+          const gnx = nm[0] * nx + nm[3] * ny + nm[6] * nz
+          const gny = nm[1] * nx + nm[4] * ny + nm[7] * nz
+          const gnz = nm[2] * nx + nm[5] * ny + nm[8] * nz
+          const inv = 1 / Math.max(1e-8, Math.hypot(gnx, gny, gnz))
+          verts[dst + 3] = gnx * inv
+          verts[dst + 4] = gnz * inv
+          verts[dst + 5] = -gny * inv
+        } else {
+          verts[dst + 3] = 0
+          verts[dst + 4] = 0
+          verts[dst + 5] = -1
+        }
+        verts[dst + 6] = uv ? uv[i * 2] : 0
+        verts[dst + 7] = uv ? uv[i * 2 + 1] : 0
+      }
+
+      // If source omitted normals, accumulate area-weighted triangle normals cleanly in handR space.
+      if (!norm) {
+        for (let i = 0; i < vCount; i++) {
+          const d = i * WEAPON_GLB_VERTEX_FLOATS
+          verts[d + 3] = 0; verts[d + 4] = 0; verts[d + 5] = 0
+        }
+        for (let i = 0; i + 2 < indices.length; i += 3) {
+          const ia = indices[i] * WEAPON_GLB_VERTEX_FLOATS
+          const ib = indices[i + 1] * WEAPON_GLB_VERTEX_FLOATS
+          const ic = indices[i + 2] * WEAPON_GLB_VERTEX_FLOATS
+          const ux = verts[ib] - verts[ia], uy = verts[ib + 1] - verts[ia + 1], uz = verts[ib + 2] - verts[ia + 2]
+          const vx = verts[ic] - verts[ia], vy = verts[ic + 1] - verts[ia + 1], vz = verts[ic + 2] - verts[ia + 2]
+          const fnx = uy * vz - uz * vy, fny = uz * vx - ux * vz, fnz = ux * vy - uy * vx
+          for (const k of [ia, ib, ic]) {
+            verts[k + 3] += fnx; verts[k + 4] += fny; verts[k + 5] += fnz
+          }
+        }
+        for (let i = 0; i < vCount; i++) {
+          const d = i * WEAPON_GLB_VERTEX_FLOATS
+          const l = Math.hypot(verts[d + 3], verts[d + 4], verts[d + 5])
+          if (l > 1e-8) {
+            verts[d + 3] /= l; verts[d + 4] /= l; verts[d + 5] /= l
+          } else {
+            verts[d + 5] = -1
+          }
+        }
+      }
+
+      const mat = prim.material !== undefined ? gltf.materials?.[prim.material] : undefined
+      const pbr = mat?.pbrMetallicRoughness
+      const bcf = pbr?.baseColorFactor ?? [1, 1, 1, 1]
+      const ef = mat?.emissiveFactor ?? [0, 0, 0]
+      const emissiveStrengthRaw = mat?.extensions?.KHR_materials_emissive_strength?.emissiveStrength
+      const emissiveStrength =
+        typeof emissiveStrengthRaw === 'number' && Number.isFinite(emissiveStrengthRaw) && emissiveStrengthRaw >= 0
+          ? emissiveStrengthRaw
+          : 1
+      const rawAlphaMode = mat?.alphaMode
+      const alphaMode: 'OPAQUE' | 'MASK' | 'BLEND' =
+        rawAlphaMode === 'BLEND' || rawAlphaMode === 'MASK' ? rawAlphaMode : 'OPAQUE'
+      const alphaCutoff = alphaMode === 'MASK' ? (mat?.alphaCutoff ?? 0.5) : 0
+      const texSrc = (texIdx?: number) => {
+        if (texIdx === undefined) return -1
+        const src = gltf!.textures?.[texIdx]?.source
+        return src !== undefined && src >= 0 && src < images.length ? src : -1
+      }
+      const material: WeaponGlbMaterial = {
+        baseColorFactor: [bcf[0] ?? 1, bcf[1] ?? 1, bcf[2] ?? 1, bcf[3] ?? 1],
+        metallicFactor: pbr?.metallicFactor ?? 1,
+        roughnessFactor: pbr?.roughnessFactor ?? 1,
+        emissiveFactor: [
+          (ef[0] ?? 0) * emissiveStrength,
+          (ef[1] ?? 0) * emissiveStrength,
+          (ef[2] ?? 0) * emissiveStrength,
+        ],
+        alphaMode,
+        alphaCutoff,
+        baseColorImage: texSrc(pbr?.baseColorTexture?.index),
+        metallicRoughnessImage: texSrc(pbr?.metallicRoughnessTexture?.index),
+        doubleSided: Boolean(mat?.doubleSided),
+      }
+      primitives.push({ vertices: verts, indices, material })
+      triangles += Math.floor(indices.length / 3)
+    }
+  }
+
+  if (primitives.length === 0) throw new Error('Weapon GLB contains no triangle meshes')
+  return { primitives, images, muzzle, triangles }
 }

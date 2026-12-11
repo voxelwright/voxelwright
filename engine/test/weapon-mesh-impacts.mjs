@@ -1,12 +1,15 @@
 // Draw data and live firearm paths in Node, including the camera-to-muzzle cover disagreement.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createCombatTools, PRIM_FLOATS, TOOLS } from '../page/combat-tools.ts'
 import { packWeaponFrame, people as peoplePass } from '../page/people.ts'
 import { BONE } from '../page/ragdoll-bridge.ts'
 import { resolveShotImpact } from '../page/ragdoll-live.ts'
 import { intersectRayObb, MAT, traceFirearmImpact } from '../page/ray-hit.ts'
-import { WEAPON_MESHES, WEAPON_VERTEX_FLOATS } from '../page/weapon-mesh.ts'
+import { ACTIVE_WEAPONS, parseWeaponGlb, syncWeaponMuzzle, WEAPON_GLB_VERTEX_FLOATS, WEAPON_MESHES } from '../page/weapon-mesh.ts'
 
 let passed = 0
 function check(message) {
@@ -15,74 +18,66 @@ function check(message) {
 }
 
 const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-const near = (a, b) => Math.abs(a - b) < 1e-5
+const near = (a, b, eps = 1e-5) => Math.abs(a - b) < eps
 const plus = (a, b) => a.map((n, i) => n + b[i])
 const delta = (a, b) => a.map((n, i) => n - b[i])
 const scale = (v, k) => v.map((n) => n * k)
 const dot = (a, b) => a.reduce((sum, n, i) => sum + n * b[i], 0)
-const cross = ([x, y, z], [u, v, w]) => [y * w - z * v, z * u - x * w, x * v - y * u]
 
-// The first depth along local +Y. The authored muzzle ring begins at its anchor and has an open centre.
-function entryAlongY(vertices, x, z) {
-  let entry = Infinity
-  for (let i = 0; i < vertices.length; i += 3 * WEAPON_VERTEX_FLOATS) {
-    if (vertices[i + 4] >= -1e-5) continue // The mesh pass culls back faces.
-    const a = vertices.subarray(i, i + 3)
-    const b = vertices.subarray(i + WEAPON_VERTEX_FLOATS, i + WEAPON_VERTEX_FLOATS + 3)
-    const c = vertices.subarray(i + 2 * WEAPON_VERTEX_FLOATS, i + 2 * WEAPON_VERTEX_FLOATS + 3)
-    const ab = delta([...b], a), ac = delta([...c], a)
-    const det = ab[0] * ac[2] - ac[0] * ab[2]
-    if (Math.abs(det) < 1e-9) continue
-    const s = ((x - a[0]) * ac[2] - (z - a[2]) * ac[0]) / det
-    const t = (ab[0] * (z - a[2]) - ab[2] * (x - a[0])) / det
-    if (s >= -1e-6 && t >= -1e-6 && s + t <= 1 + 1e-6) entry = Math.min(entry, a[1] + s * ab[1] + t * ac[1])
-  }
-  return entry
-}
-
+const weaponsDir = fileURLToPath(new URL('../sf/weapons/', import.meta.url))
 const seen = new Set()
-const facesAtMuzzle = { saber: 0.24, sixSeven: 0.11, deagle: 0.19, mac10: 0.17, ak47: 0.12, awp: 0.16, rocket: 0.52, laser: 0.29, grapple: 0.24 }
-for (const id of TOOLS) {
+assert.equal(WEAPON_MESHES.rifle, WEAPON_MESHES.ak47)
+check('legacy rifle shares the AK47 GLB descriptor and muzzle')
+
+for (const id of ACTIVE_WEAPONS) {
   const mesh = WEAPON_MESHES[id]
-  if (id === 'rifle') {
-    assert.equal(mesh, WEAPON_MESHES.ak47)
-    check('legacy rifle shares the automatic rifle model and its muzzle')
-    continue
+  assert.ok(mesh.glbUrl && mesh.glbUrl.endsWith(`${id}.glb`), `${id} has glbUrl`)
+  const glbPath = join(weaponsDir, `${id}.glb`)
+  const parsed = parseWeaponGlb(readFileSync(glbPath))
+  assert.ok(parsed.triangles >= 1000 && parsed.primitives.length >= 1, `${id} has real GLB triangles (${parsed.triangles})`)
+  assert.ok(parsed.muzzle, `${id} GLB contains Muzzle anchor node`)
+  for (let axis = 0; axis < 3; axis++) {
+    assert.ok(near(parsed.muzzle[axis], mesh.muzzle[axis], 0.02), `${id} muzzle axis ${axis} matches descriptor (${parsed.muzzle[axis]} vs ${mesh.muzzle[axis]})`)
   }
-  const { vertices, muzzle } = mesh
-  const stride = WEAPON_VERTEX_FLOATS
-  assert.ok(vertices.length % (3 * stride) === 0 && vertices.every(Number.isFinite), id)
-  const positions = []
-  const finishes = new Set()
-  let angled = 0
-  for (let i = 0; i < vertices.length; i += 3 * stride) {
-    const a = [...vertices.slice(i, i + 3)]
-    const b = [...vertices.slice(i + stride, i + stride + 3)]
-    const c = [...vertices.slice(i + 2 * stride, i + 2 * stride + 3)]
-    const n = [...vertices.slice(i + 3, i + 6)]
-    const face = cross(delta(b, a), delta(c, a))
-    assert.ok(Math.hypot(...face) > 1e-7 && dot(face, n) / Math.hypot(...face) > 0.99999, `${id} face ${i}`)
-    if (n.filter((axis) => Math.abs(axis) > 0.05).length > 1) angled++
-    positions.push(...a, ...b, ...c)
-    finishes.add(vertices.slice(i + 6, i + 10).join(','))
-  }
-  const shape = createHash('sha256').update(new Float32Array(positions)).digest('hex')
-  assert.ok(!seen.has(shape) && angled > 48 && finishes.size >= 3, `${id} silhouette and finish`)
-  seen.add(shape)
-  if (id in facesAtMuzzle) {
-    const ring = entryAlongY(vertices, muzzle[0] + facesAtMuzzle[id], muzzle[2])
-    const recess = entryAlongY(vertices, muzzle[0], muzzle[2])
-    assert.ok(near(ring, muzzle[1]) && recess - ring > 0.06 && recess - ring < 0.4, `${id} muzzle crown and recess (${ring}, ${recess})`)
-  } else if (id === 'tennis') {
-    for (const side of [-1, 1]) {
-      let visibleRim = false
-      for (let i = 0; i < vertices.length; i += stride) {
-        if (near(vertices[i], 1.23) && near(vertices[i + 2], side * 0.08) && vertices[i + 5] * side > 0.9) visibleRim = true
-      }
-      assert.ok(visibleRim, 'racket rim winds outward on both sides')
+  assert.ok(mesh.muzzle[1] < -1.0, `${id} muzzle points forward along handR -Y`)
+  const hash = createHash('sha256')
+  let minY = Infinity, maxY = -Infinity
+  for (const prim of parsed.primitives) {
+    assert.ok(prim.vertices.length % WEAPON_GLB_VERTEX_FLOATS === 0 && prim.vertices.every(Number.isFinite), `${id} finite GLB vertices`)
+    const vCount = prim.vertices.length / WEAPON_GLB_VERTEX_FLOATS
+    assert.ok(prim.indices.length >= 3 && prim.indices.length % 3 === 0, `${id} valid triangle indices`)
+    for (let k = 0; k < prim.indices.length; k++) {
+      assert.ok(prim.indices[k] < vCount, `${id} index[${k}]=${prim.indices[k]} < vertexCount(${vCount})`)
     }
+    for (let i = 0; i < prim.vertices.length; i += WEAPON_GLB_VERTEX_FLOATS) {
+      const y = prim.vertices[i + 1]
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      const nLen = Math.hypot(prim.vertices[i + 3], prim.vertices[i + 4], prim.vertices[i + 5])
+      assert.ok(nLen > 0.9 && nLen < 1.1, `${id} unit vertex normal`)
+    }
+    hash.update(Buffer.from(prim.vertices.buffer, prim.vertices.byteOffset, prim.vertices.byteLength))
   }
-  check(`${id} has a distinct faceted mesh, valid triangle normals and intentional surface finishes`)
+  if (id === 'saber') {
+    assert.ok(parsed.primitives.some((p) => p.material.emissiveFactor.some((v) => v > 1.5)), 'saber preserves KHR_materials_emissive_strength')
+  }
+  if (id === 'laser') {
+    assert.ok(parsed.primitives.some((p) => p.material.alphaMode === 'BLEND'), 'laser preserves BLEND alphaMode for transparent shell')
+  }
+  const digest = hash.digest('hex')
+  assert.ok(!seen.has(digest), `${id} has distinct GLB geometry`)
+  seen.add(digest)
+  assert.ok(minY <= mesh.muzzle[1] + 0.15 && maxY > minY + 2.0, `${id} GLB spans grip-to-muzzle cleanly (${minY.toFixed(2)}..${maxY.toFixed(2)} cells)`)
+  check(`${id} loads normalized GLB (${parsed.triangles} tris, ${parsed.primitives.length} prims, ${parsed.images.length} images, muzzle [${mesh.muzzle.join(', ')}])`)
+}
+for (const retired of ['grapple', 'tennis']) {
+  assert.ok(TOOLS.includes(retired) && WEAPON_MESHES[retired].glbUrl === null, `${retired} retired from GLB roster`)
+}
+{
+  const dummy = { id: 'sixSeven', glbUrl: '/weapons/sixSeven.glb', muzzle: [0, -2.184, -1.0511], vertices: new Float32Array(0) }
+  syncWeaponMuzzle(dummy, [0, -3.0, -1.05])
+  assert.deepEqual(dummy.muzzle, [0, -3.0, -1.05])
+  check('syncWeaponMuzzle updates descriptor muzzle in place for local GLB overrides')
 }
 
 const eye = [0, 16, 8]

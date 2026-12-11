@@ -138,6 +138,47 @@ test('hymotion_colab.py writes the hips height once: a zero root offset, the ful
   assert.equal(height, 96)
 })
 
+test('hymotion_colab.py plans outputs before GPU work: absolute paths, no overwrites, no escaping names, no FBX without Blender', () => {
+  const py = `
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("h", sys.argv[1]); h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+h.shutil.which = lambda _: None
+
+def plan(*specs):
+    return h.plan_clips(h.parse_args(["--batch", json.dumps(list(specs))]))
+
+def refused(match, *specs):
+    try:
+        plan(*specs)
+    except (ValueError, RuntimeError) as e:
+        assert match in str(e), str(e)
+    else:
+        raise AssertionError("accepted: " + json.dumps(specs))
+
+a = {"name": "entry", "prompt": "walk"}
+single = h.plan_clips(h.parse_args(["--prompt", "walk", "--out", "clip.bvh"]))
+assert str(single[0]["outputs"][0][2]) == os.path.join(os.getcwd(), "clip.bvh")
+two = plan({**a, "seeds": [1, 2], "out_dir": "rel"})
+assert [o[2].name for o in two[0]["outputs"]] == ["entry_s1.bvh", "entry_s2.bvh"]
+assert all(o[2].is_absolute() for o in two[0]["outputs"])
+refused("same file", {**a, "seeds": [1]}, {**a, "seeds": [2]})
+refused("same file", {**a, "seeds": [1, 1]})
+refused("empty seed list", {**a, "seeds": []})
+refused("several seeds", {**a, "seeds": [1, 2], "out": "entry.bvh"})
+refused("plain file name", {**a, "name": "../entry"})
+refused("plain file name", {**a, "name": "/tmp"})
+refused("blender", {**a, "format": "fbx"})
+`
+  const res = spawnSync('python3', ['-c', py, PY_SCRIPT], { encoding: 'utf8' })
+  assert.equal(res.status, 0, res.stderr || res.stdout)
+})
+
+test('hymotion_colab.py setup installs openai, which HY-Motion imports on load, and Blender failures are not swallowed', () => {
+  const source = readFileSync(PY_SCRIPT, 'utf8')
+  assert.match(source, /^\s+"openai",$/m)
+  assert.match(source, /"--python-exit-code", "1", "--python-expr"/)
+})
+
 test('CLI --dry-run runs cleanly without invoking colab', () => {
   const res = spawnSync(process.execPath, [
     SCRIPT,

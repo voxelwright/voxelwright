@@ -681,6 +681,9 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/test/car-entry-clips.mjs": "file",
+    "engine/page/character-borrow.ts": "file",
+    "engine/page/characters.ts": "lines:return decline\\('clip-phone'\\)",
     "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_|^const FOOT_GROUND_IGNORE|^function sampleFootGround|^const hasFootSample =|sampleFootGround\\(wm,|^probe\\(|^const raw(L|R|Hip) =",
     "engine/page/foot-ground.ts": "file",
     "engine/page/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(|ankleLY =|toeLY =",
@@ -703,8 +706,8 @@
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
     "engine/page/police.ts": "lines:outcomeOrigin|^private enterBusted",
-    "engine/page/people.ts": "lines:^fn weaponLight|^@(vertex|fragment) fn weapon|^var col = shade\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|^pass\\.draw\\(mesh\\.vertices",
-    "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
+    "engine/page/people.ts": "lines:^fn weapon(Glb)?Light|^@(vertex|fragment) fn weapon|^var col = shade(Pbr)?\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|syncWeaponMuzzle\\(|^pass\\.draw(Indexed)?\\(",
+    "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type|function)|^const \\w+Mesh = glbWeapon\\(|verts\\[dst",
     "engine/page/combat-tools.ts": "lines:^const (barrel|obstruction|blocked|origin|shotDir|muzzleHit) =|cb\\.ballisticsFire\\?\\.\\(|bulletImpact",
     "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
     "engine/page/main/street-kept.ts": "lines:folk\\.footGround|me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car",
