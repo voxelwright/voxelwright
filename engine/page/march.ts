@@ -40,7 +40,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, STYLE_C, getSkyControls, nightWeight } from './style.ts'
+import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, NIGHT_GLOW, NIGHT_GLOW_PALE, STYLE_C, getSkyControls, nightWeight } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -574,13 +574,27 @@ fn air(col: vec3f, rd: vec3f, dist: f32) -> vec3f { return mix(col, hazeColour(r
 // Round 3: the lift also follows how open the face is to the sky and the street (`giOpenness`, 1 where GI is off), down to
 // NIGHT_LIFT_SHELTERED of it under an awning, in a bay or a sealed room. An even lift lit the red corner building as
 // brightly under its awning as on its upper floors, so its bays read flat.
+// Round 4 (Ally, Wave 6A): the lift is cobalt (less red: on pale paint the red in it read lavender) and follows the face:
+// NIGHT_LIFT_UP on faces that look up (the road between the lamps keeps its floor while the fill is dimmed), NIGHT_LIFT_WALL
+// on walls, so the facades' light comes from the street glow (style.ts NIGHT_GLOW, `nightGlowW` set by the march for its
+// own cells; 0, none, for every other surface) rather than one even wash.
+// Without the GI (gi=0, the Medium preset) the open sky's fill reached every wall unoccluded: walls 79 and lavender 0.36 on
+// the Ally. At full night the no-GI ambient keeps NIGHT_NO_GI_SKY of the sky fill, about what the GI gathers on a street; the
+// cut is in the ambient the GI fades back to, so there is no step where the GI's range ends.
 // Without ?style=c the shader text is unchanged.
-const NIGHT_LIFT = [0.45, 0.66, 1.4] as const
-const NIGHT_LIFT_FALLOFF = 40
+export const NIGHT_LIFT = [0.42, 0.66, 1.25] as const
+export const NIGHT_LIFT_FALLOFF = 40
 const NIGHT_LIFT_SHELTERED = 0.3
+const NIGHT_LIFT_UP = 1.4
+const NIGHT_LIFT_WALL = 0.9
+const NIGHT_NO_GI_SKY = 0.8
 const lightWgsl = (useF16: boolean) => /* wgsl */ `
 ${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
-fn nightLift(open: f32) -> vec3f { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (t * t * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+var<private> nightGlowW: f32 = 0.0;
+fn nightT2() -> f32 { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return t * t; }
+fn nightLift(open: f32, ny: f32) -> vec3f { return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightGlow(ny: f32) -> vec3f { return vec3f(${NIGHT_GLOW.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * nightGlowW * (1.0 - clamp(ny, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightAlbedo)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightNoGiSky() -> f32 { return 1.0 - ${(1 - NIGHT_NO_GI_SKY).toFixed(2)} * nightT2(); }
 ` : ''}const ROOM_LIGHT = 1.6;
 // The light of the night sky and the town's glow on a face (#255), the one rule for both precisions. The bodies, the
 // people and the far model are shaded in f32 and the world in f16 where the GPU has it: when the f32 copy was 13 times
@@ -622,9 +636,9 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let bounce = goldenBounce * bounceW;
   let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
   let outAmb = (skylight + bounce) * skyLit;
-  let baseAmb = outAmb + room + nightFill(ndv);
+  let baseAmb = outAmb${STYLE_C ? ' * nightNoGiSky()' : ''} + room + nightFill(ndv);
   let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
-  return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' + nightLift(giOpenness(outAmb, ndv))' : ''});
+  return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
 }
 fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));' : ''}
   let r = clamp(rough, 0.045, 1.0);
@@ -675,10 +689,10 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let bounce = goldenBounce * f16(bounceW);
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
   let outAmb = (skylight + bounce) * f16(skyLit);
-  let baseAmb = outAmb + room + vec3<f16>(nightFill(ndv));
+  let baseAmb = outAmb${STYLE_C ? ' * f16(nightNoGiSky())' : ''} + room + vec3<f16>(nightFill(ndv));
   let giRgbH = vec3<f16>(min(max(giOverride.rgb, vec3f(0.0)), vec3f(60000.0)));
   let giFloor = vec3<f16>(max(nightFill(ndv), vec3f(GI_FLOOR)));
-  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' + vec3<f16>(nightLift(giOpenness(vec3f(outAmb), ndv)))' : ''};
+  let ambIrrad = select(baseAmb, mix(baseAmb, max(giRgbH, giFloor), f16(giOverride.a)), giOverride.a > 0.001)${STYLE_C ? ' + vec3<f16>(nightLift(giOpenness(vec3f(outAmb), ndv), n.y) + nightGlow(n.y))' : ''};
   let giOpen = giOpenness(vec3f(outAmb), ndv);
   let fEnv = f0 + (max(vec3<f16>(f16(1.0 - r)), f0) - f0) * f16(omNdv5);
   let kDEnv = (vec3<f16>(1.0h) - fEnv * f16(mix(1.0 - r, 1.0, metallic))) * (1.0h - met);
@@ -3252,7 +3266,8 @@ fn clayNormal(p: vec3f) -> vec3f {
     const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
     const overcast = Math.max(rain, cloud, 0.2 * fog)
     const some = 0.42 + 0.58 * day, grey = times(mix([0.4, 0.43, 0.48], sc.nightOvercast, nightW), some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
-    const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
+    const fillGrey = 0.55 * (1 - sc.nightFillChroma * nightW), fillTint = mix(white, sc.nightFillTint, nightW)
+    const fill = (c: Colour): Colour => { const k = world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), fillGrey) : c; return [k[0] * fillTint[0], k[1] * fillTint[1], k[2] * fillTint[2]] }
     f.set([
       ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...times(fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), nightFill), some,
@@ -3265,7 +3280,7 @@ fn clayNormal(p: vec3f) -> vec3f {
     ], GLOBALS_LIGHT_SUN_F32)
     const s = (144 + MAX_LEVELS * 128 + 128) / 4
     const lit = mix(mix([0.8, 0.82, 0.85], [0.95, 0.72, 0.6], low), [0.6, 0.62, 0.66], Math.max(rain, cloud) * 0.8)
-    f.set(mix([0.07, 0.065, 0.075], times(lit, 0.9), Math.min(1, day * 1.15)), s + 12)
+    f.set(mix(mix(DEFAULT_SKY_CONTROLS.nightFogTint, sc.nightFogTint, nightW), times(lit, 0.9), Math.min(1, day * 1.15)), s + 12)
     if (air.sky && day > 0.5 && !rain) {
       const own = Math.min(1, (day - 0.5) / 0.4)
       for (const [at, colour] of [[44, air.sky.zenith], [48, air.sky.horizon], [52, air.sky.horizon]] as const) { const i = at + MAX_LEVELS * 32; for (let k = 0; k < 3; k++) f[i + k] += (colour[k] - f[i + k]) * own }

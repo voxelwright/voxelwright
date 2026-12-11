@@ -44,7 +44,7 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE } from '../world.ts'
-import { fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls } from '../style.ts'
+import { FROXEL_NIGHT_GROUND, FROXEL_NIGHT_SKY, STYLE_C, fogBank, fogBankDayAmount, fogBankWarmAmount, getSkyControls, nightWeight } from '../style.ts'
 import { nearestPosed, type PlayHooks } from './types.ts'
 
 import type {
@@ -1488,12 +1488,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         const coolSkyR = (0.66 * (1.0 - fogLvl) + 0.84 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.16 * clearGolden)
         const coolSkyG = (0.72 * (1.0 - fogLvl) + 0.88 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.24 * clearGolden)
         const coolSkyB = (0.80 * (1.0 - fogLvl) + 0.95 * fogLvl) * dayLit * rainDim * FOUR_PI * (1 - 0.34 * clearGolden)
-        fAmbSkyScratch[0] = froxelGeoLerp(0.09, coolSkyR, fogDayT)
-        fAmbSkyScratch[1] = froxelGeoLerp(0.12, coolSkyG, fogDayT)
-        fAmbSkyScratch[2] = froxelGeoLerp(0.21, coolSkyB, fogDayT)
-        fAmbGndScratch[0] = froxelGeoLerp(0.08, coolSkyR * (0.78 + 0.35 * clearGolden), fogDayT)
-        fAmbGndScratch[1] = froxelGeoLerp(0.09, coolSkyG * (0.79 + 0.18 * clearGolden), fogDayT)
-        fAmbGndScratch[2] = froxelGeoLerp(0.13, coolSkyB * (0.81 - 0.14 * clearGolden), fogDayT)
+        // Style C (#1117 round 4): the night ends of these blends turn cobalt at full night (style.ts FROXEL_NIGHT_SKY / _GROUND),
+        // by the night weight, so dusk and the switch off keep exactly today's.
+        const froxelNight = STYLE_C ? nightWeight(march.day) : 0
+        fAmbSkyScratch[0] = froxelGeoLerp(0.09 + (FROXEL_NIGHT_SKY[0] - 0.09) * froxelNight, coolSkyR, fogDayT)
+        fAmbSkyScratch[1] = froxelGeoLerp(0.12 + (FROXEL_NIGHT_SKY[1] - 0.12) * froxelNight, coolSkyG, fogDayT)
+        fAmbSkyScratch[2] = froxelGeoLerp(0.21 + (FROXEL_NIGHT_SKY[2] - 0.21) * froxelNight, coolSkyB, fogDayT)
+        fAmbGndScratch[0] = froxelGeoLerp(0.08 + (FROXEL_NIGHT_GROUND[0] - 0.08) * froxelNight, coolSkyR * (0.78 + 0.35 * clearGolden), fogDayT)
+        fAmbGndScratch[1] = froxelGeoLerp(0.09 + (FROXEL_NIGHT_GROUND[1] - 0.09) * froxelNight, coolSkyG * (0.79 + 0.18 * clearGolden), fogDayT)
+        fAmbGndScratch[2] = froxelGeoLerp(0.13 + (FROXEL_NIGHT_GROUND[2] - 0.13) * froxelNight, coolSkyB * (0.81 - 0.14 * clearGolden), fogDayT)
         fAlbedoScratch[0] = 0.92 + 0.08 * clearGolden
         fAlbedoScratch[1] = 0.94 - 0.02 * clearGolden
         fAlbedoScratch[2] = 0.97 - 0.18 * clearGolden

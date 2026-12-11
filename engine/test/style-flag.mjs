@@ -51,6 +51,9 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     nightHorizon: [0.03, 0.045, 0.085],
     nightFill: 1,
     nightOvercast: [0.4, 0.43, 0.48],
+    nightFillTint: [1, 1, 1],
+    nightFillChroma: 0,
+    nightFogTint: [0.07, 0.065, 0.075],
     fogBankBreakup: 0,
     fogBankReach: 0,
     fogBankWarm: 0,
@@ -78,7 +81,7 @@ check('a Style C insert that is empty without the switch leaves no blank line in
   // A line that holds only `${STYLE_C ? ... : ''}` and a newline adds an empty line to the WGSL main draws, so the default
   // shader is no longer byte-identical to main's. Put the newline inside the insert instead. far.ts:368 predates this and is
   // not this check's to change.
-  for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts']) {
+  for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts', 'hero-mesh.ts']) {
     const src = readFileSync(join(here, 'page', file), 'utf8'), lines = src.split('\n')
     let at = 0
     for (let i = 0; i < lines.length; i++) {
@@ -103,13 +106,18 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
   assert.doesNotMatch(march, /hour\(sc\.night|= sc\.nightHorizon/, 'the style\'s night sky must be blended in by nightW, not by day alone')
   assert.match(readFileSync(join(here, 'page/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
+  // Round 4: the night fill's tint, grey-out and fog colour are blended in by nightW, and the default controls leave the
+  // fill and fog numbers exactly as they were (tint 1, grey 0.55, fog [0.07, 0.065, 0.075]).
+  assert.match(march, /fillGrey = 0\.55 \* \(1 - sc\.nightFillChroma \* nightW\), fillTint = mix\(white, sc\.nightFillTint, nightW\)/, 'night fill tint and chroma follow nightW')
+  assert.match(march, /mix\(DEFAULT_SKY_CONTROLS\.nightFogTint, sc\.nightFogTint, nightW\)/, 'night fog tint follows nightW')
+  assert.match(readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
 })
 
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
   const out = styleMod.makeSkyControlsScratch()
   const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
-  for (const k of [-1, 0, 0.25, 0.5, 1, 7]) assert.deepEqual({ ...styleMod.fadeSkyControls(off, k, out) }, { ...off, rayleighScale: [1, 1, 1], nightZenith: [...off.nightZenith], nightHorizon: [...off.nightHorizon], nightOvercast: [...off.nightOvercast] }, `defaults stay at k=${k}`)
-  assert.deepEqual({ ...styleMod.fadeSkyControls(c, 1, out) }, { ...c, rayleighScale: [...c.rayleighScale], nightZenith: [...c.nightZenith], nightHorizon: [...c.nightHorizon], nightOvercast: [...c.nightOvercast] }, 'k=1 is the style as set')
+  for (const k of [-1, 0, 0.25, 0.5, 1, 7]) assert.deepEqual({ ...styleMod.fadeSkyControls(off, k, out) }, { ...off, rayleighScale: [1, 1, 1], nightZenith: [...off.nightZenith], nightHorizon: [...off.nightHorizon], nightOvercast: [...off.nightOvercast], nightFillTint: [...off.nightFillTint], nightFogTint: [...off.nightFogTint] }, `defaults stay at k=${k}`)
+  assert.deepEqual({ ...styleMod.fadeSkyControls(c, 1, out) }, { ...c, rayleighScale: [...c.rayleighScale], nightZenith: [...c.nightZenith], nightHorizon: [...c.nightHorizon], nightOvercast: [...c.nightOvercast], nightFillTint: [...c.nightFillTint], nightFogTint: [...c.nightFogTint] }, 'k=1 is the style as set')
   const low = styleMod.fadeSkyControls(c, 0, out)
   assert.deepEqual([...low.rayleighScale], [1, 1, 1])
   assert.equal(low.horizonWhiten, 0); assert.equal(low.clearCloudCover, 0); assert.equal(low.atmoHazeFloor, 0.65); assert.equal(low.visibleSkyGain, 1); assert.equal(low.reflectedSkyWhiten, 0)
@@ -410,6 +418,13 @@ async function captureMarcher(search) {
 
 const offRun = await captureMarcher('?gtao=0&sun_compute=0&gi=0')
 const styleCRun = await captureMarcher('?gtao=0&sun_compute=0&gi=0&style=c')
+const { HERO_SHADER } = await import('../page/hero-mesh.ts')
+
+check('Style C night shading is absent from the default shaders: world, mesh car (#1117 round 4)', () => {
+  for (const [label, code] of [['LIGHT', offRun.constants.LIGHT], ['march-shade', offRun.shadeCode], ['hero', HERO_SHADER]]) {
+    assert.doesNotMatch(code, /nightLift|nightGlow|nightNoGiSky|nightAmb/, `${label}: a Style C night term leaked into the default shader`)
+  }
+})
 
 check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants across march-shade and march-trace', () => {
   const { constants, shadeCode, reflCode } = offRun

@@ -1,7 +1,8 @@
 // HMS1 exterior skins. Drawn over the coarse 10 cm structural core (with optional legacy 1:1 grid in tests).
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLE_WGSL, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
-import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { GLOBALS, GLOBALS_BYTES, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
+import { HERO_NIGHT_GLOW, HERO_NIGHT_LIFT, HERO_NIGHT_NO_PROBE, NIGHT_GLOW, NIGHT_GLOW_PALE, STYLE_C } from './style.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
@@ -3462,7 +3463,14 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       reflectedCoat = mix(horizonBounce,mix(radiance,hemispherical,clamp(coatR*1.35,0.0,1.0)),skyVisibility);
     }
   }
-  var amb = fill * knobs.lighting0.z * studio;
+  var amb = fill * knobs.lighting0.z * studio;${STYLE_C ? `
+  if (SCENE_LIGHTING) {
+    // Style C night fill (#1117 round 4, style.ts HERO_NIGHT_LIFT): a share of the march's cobalt night lift and the street glow.
+    let nightA = dot(max(baseCol, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+    let nightK = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+    let nightAmb = vec3f(${NIGHT_LIFT.map((v) => (v * HERO_NIGHT_LIFT).toFixed(4)).join(', ')}) + vec3f(${NIGHT_GLOW.map((v) => (v * HERO_NIGHT_GLOW).toFixed(4)).join(', ')}) * ((1.0 - clamp(n.y, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightA)));
+    amb += nightAmb * (nightK * nightK * studio * select(${HERO_NIGHT_NO_PROBE.toFixed(2)}, 1.0, view.envProbe.x > 0.01) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightA * nightA));
+  }` : ''}
   if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
     // Indoor fill for textured cockpit / bay assemblies: neutral, a little dimmer than the open sky.
     amb = mix(vec3f(dot(amb, vec3f(0.2126, 0.7152, 0.0722))), amb, 0.35) * 0.9;

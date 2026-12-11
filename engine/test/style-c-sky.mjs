@@ -13,7 +13,7 @@
 // The frame is the hill-day-car anchor (engine/test/style-c-anchors.mjs) with its own sky patches, drawn with this
 // checkout's page code over a built SF folder, in Chrome with WebGPU, at a small window (preset as the host picks).
 //
-//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog | --night] [--plate]] [--self-check] [--headed]
+//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog | --night [--gi-off]] [--plate]] [--self-check] [--headed]
 //
 // `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
 // own numbers (must pass) and main's measured day sky (must fail) with no GPU.
@@ -393,6 +393,19 @@ export function judgeNightCapture(meta) {
   return meta?.live?.giActive === false ? ['captured with global illumination off (giActive: false): not comparable, capture again'] : []
 }
 
+/**
+ * A GI-off night frame (the Medium preset and below draw no voxel GI, #1117 round 4), judged with `--night --gi-off`. The
+ * street floors are not judged (GI-off light reads brighter than what a GI-on player sees), but everything a player on
+ * Medium would point at is: the car flank floor, the lamp pool over the pale wall, the night tint, and the look (lavender
+ * wash, flat facade, cool pool). The Ally's Medium frame of round 3 (ee366287d) had walls 79.4 lit icy lavender (0.359)
+ * and a car flank of 8.2, and passed nothing before because GI-off frames were only rejected.
+ */
+export function judgeNightGiOff(m, look, needsWall = m.patches?.wall !== undefined) {
+  const fails = [], N = NIGHT, { flank } = m.patches ?? {}
+  if (!(flank >= N.flankMin)) fails.push(`car flank unreadable: luma ${flank} < ${N.flankMin}`)
+  return [...fails, ...judgeNightContrast(m, needsWall), ...judgeNightLook(look)]
+}
+
 const report = (label, m) => {
   const fails = judgeDaySky(m)
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${label}: zenith ${m.skyZenithRgb.join(',')}, horizon near-white ${m.horizonNearWhiteShare} (haze ${m.horizonHazeShare})`)
@@ -475,6 +488,21 @@ if (has('self-check')) {
   if (!judgeNightLook({ paintShare: 0.02, paintSpread: 6.1 }).length) bad.push('main\'s crushed facade (0.02 red paint) should fail')
   if (!judgeNightCapture({ live: { giActive: false } }).length) bad.push('a frame captured with GI off should be rejected')
   if (judgeNightCapture({ live: { giActive: true } }).length) bad.push('a frame captured with GI on should be accepted')
+  // Round 3 on the ROG Ally (ee366287d, Wave 6A): every number below was measured there and each frame was visibly wrong.
+  {
+    const clear = { neutralShare: 0.2, patches: { road: 36.2, facade: 60.4, flank: 26.3, pool: 65.8, wall: 70.2 } }
+    const clearLook = { paintShare: 0.4, paintSpread: 1.52, lavenderShare: 0.265, poolRedOverBlue: 0.951 }
+    if (!judgeNightPatches(clear.patches).some((f) => f.includes('flank'))) bad.push('round 3\'s clear-night flank (26.3) should fail')
+    if (!judgeNightContrast(clear).length) bad.push('round 3\'s clear night, its pale wall over its lamp pool (65.8 / 70.2), should fail')
+    if (judgeNightLook(clearLook).length < 3) bad.push('round 3\'s clear night should fail the flat facade, lavender and cool pool checks')
+    const rain = { neutralShare: 0.428, patches: { road: 43.3, facade: 41.3, flank: 23.6 } }
+    if (!judgeNightPatches(rain.patches).some((f) => f.includes('flank'))) bad.push('round 3\'s rain-night flank (23.6) should fail')
+    if (!judgeNightContrast(rain).length) bad.push('round 3\'s grey rain night (0.428 neutral) should fail')
+    if (!judgeNightLook({ paintShare: 0.7, paintSpread: 1.15, lavenderShare: 0.069 }).length) bad.push('round 3\'s flat rain facade (1.15) should fail')
+    const giOff = judgeNightGiOff({ neutralShare: 0.2, patches: { flank: 8.2, wall: 79.4, pool: 65 } }, { lavenderShare: 0.359 })
+    if (!giOff.some((f) => f.includes('flank')) || !giOff.some((f) => f.includes('lavender'))) bad.push('round 3\'s Medium (GI off) frame should fail its flank (8.2) and lavender walls (0.359)')
+    if (judgeNightGiOff({ neutralShare: 0.137, patches: { flank: 85.1, pool: 121.7, wall: 92.4 } }, { paintShare: 0.41, paintSpread: 2.81, lavenderShare: 0.068, poolRedOverBlue: 1.21 }).length) bad.push('NR-01 should pass the GI-off judge')
+  }
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }
@@ -501,7 +529,10 @@ if (png && has('night')) {
   const sidecar = png.replace(/\.png$/, '.json'), meta = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : null
   if (meta?.live?.giActive === undefined) console.log(`  warn: ${sidecar} does not record giActive; GI state unknown`)
   const buf = readFileSync(png), m = nightStats(buf, cam), look = nightLookStats(buf, cam)
-  const fails = [...judgeNightCapture(meta), ...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night), ...judgeNightContrast(m, 'wall' in cam.night), ...judgeNightLook(look)]
+  // `--gi-off`: a Medium (no GI) frame, judged without the street floors (judgeNightGiOff).
+  const fails = has('gi-off')
+    ? [...judgeNightSky(m), ...judgeNightGiOff(m, look, 'wall' in cam.night)]
+    : [...judgeNightCapture(meta), ...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night), ...judgeNightContrast(m, 'wall' in cam.night), ...judgeNightLook(look)]
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, warm ${m.warmShare}, neutral ${m.neutralShare}, ${Object.entries(m.patches).map(([k, v]) => `${k} ${v}`).join(', ')}, ${Object.entries(look).map(([k, v]) => `${k} ${v}`).join(', ')}`)
   for (const f of fails) console.log(`         ${f}`)
   process.exit(fails.length ? 1 : 0)
