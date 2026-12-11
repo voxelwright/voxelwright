@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en" data-vx-plain>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hardware Craft · Voxelmorphism</title>
+<link rel="stylesheet" href="../voxelmorphism.css">
+<style>
+  body { margin: 0 auto; padding: 20px; max-width: 820px; background: #141519; color: #eeebe5; font: 15px/1.45 system-ui, sans-serif; }
+  a { color: #afc8e1; }
+  h1 { margin: 12px 0; font-size: 1.7rem; }
+  header, .controls, .transport { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+  header { margin-bottom: 12px; }
+  select, .audition { background: #25272d; color: inherit; border: 1px solid #74747b; border-radius: 3px; font: inherit; padding: 6px; }
+  button, select { color-scheme: dark; }
+  .vx-craft-plate { padding: 8px; }
+  .vx-craft-tabs { margin-bottom: 10px; }
+  .panel:not([hidden]) { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 12px; }
+  .controls { justify-content: space-around; }
+  .dial, .roller { text-align: center; font-size: .82rem; }
+  .meter-caption { padding-inline: 8px; display: flex; justify-content: space-between; font: .72rem/1.5 monospace; }
+  .screen { padding: 8px; }
+  .transport { margin-block: 10px 3px; }
+  .transport > .vx-craft-range { flex: 1 1 120px; }
+  .vx-craft-row { display: block; width: 100%; margin-bottom: 2px; text-align: left; }
+  .shortcut { margin: 5px 0 0; font-size: .82rem; }
+  @media (max-width: 560px) {
+    body { padding: 12px; }
+    .panel:not([hidden]) { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<a href="./">Showcase</a>
+<h1>Hardware Craft</h1>
+<header>
+  <label>Build <select id="build" aria-label="Hardware build"></select></label>
+  <label>Switch <select id="switch"></select></label>
+  <button type="button" class="audition">Audition switch</button>
+  <label><input type="checkbox" id="switches-on"> Control sounds</label>
+</header>
+<main id="hardware" data-vx-surface="hardware">
+  <div class="vx-craft-mat">
+    <div class="vx-craft-deck">
+      <div class="vx-craft-plate">
+        <div class="vx-craft-tabs" role="tablist" aria-label="Instrument" data-caps="field" style="--vx-craft-tab-count: 3">
+          <button type="button" role="tab" class="vx-craft-key" id="cues-tab" aria-controls="cues" aria-selected="true">
+            <span class="vx-craft-cap"><span class="vx-craft-legend">Cue bank</span></span><span class="vx-craft-led" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="tab" class="vx-craft-key" id="mixer-tab" aria-controls="mixer" aria-selected="false" data-vx-emitter="south" style="--vx-craft-tab-position: 50%">
+            <span class="vx-craft-cap"><span class="vx-craft-legend">Mixer</span></span><span class="vx-craft-led" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="tab" class="vx-craft-key" id="keys-tab" aria-controls="keys" aria-selected="false" data-vx-kind="alt" style="--vx-craft-tab-position: 100%">
+            <span class="vx-craft-cap"><span class="vx-craft-legend">Keys</span></span><span class="vx-craft-led" aria-hidden="true"></span>
+          </button>
+        </div>
+        <section class="panel" role="tabpanel" id="cues" aria-labelledby="cues-tab">
+          <div class="vx-scroll vx-craft-aperture" style="--vx-scroll-h: 69">
+            <div class="vx-scroll-well">
+              <div class="vx-scroll-view" tabindex="0" role="region" aria-label="Cue bank">
+                <button class="vx-craft-row" aria-current="true"><span class="vx-craft-led" aria-hidden="true"></span>Door latch</button>
+                <button class="vx-craft-row"><span class="vx-craft-led" aria-hidden="true"></span>Rain on slate</button>
+                <button class="vx-craft-row"><span class="vx-craft-led" aria-hidden="true"></span>Shore wind</button>
+                <button class="vx-craft-row"><span class="vx-craft-led" aria-hidden="true"></span>Pier footsteps</button>
+                <button class="vx-craft-row"><span class="vx-craft-led" aria-hidden="true"></span>Key release</button>
+                <button class="vx-craft-row"><span class="vx-craft-led" aria-hidden="true"></span>Relay tick</button>
+              </div>
+            </div>
+            <span class="vx-scroll-bar" data-vx-fader aria-hidden="true"></span>
+          </div>
+          <div>
+            <div class="vx-craft-display screen">
+              <div class="meter-caption"><span>−24</span><span>Stereo dBFS</span><span>0</span></div>
+              <div class="vx-craft-vu"></div>
+            </div>
+            <div class="controls">
+              <label class="dial">
+                <span class="vx-craft-range vx-craft-dial">
+                  <input type="range" min="0" max="10" value="7" id="gain">
+                  <span class="vx-craft-dial-face" aria-hidden="true"></span>
+                  <span class="vx-craft-dial-well" aria-hidden="true"><span class="vx-craft-knob"></span></span>
+                </span>
+                Gain
+              </label>
+              <label class="vx-craft-toggle">
+                <input type="checkbox" role="switch" id="monitor" checked>
+                <span class="vx-craft-toggle-slot" aria-hidden="true"><span class="vx-craft-paddle"><span class="vx-craft-led"></span></span></span>
+                Monitor
+              </label>
+            </div>
+          </div>
+        </section>
+        <section role="tabpanel" id="mixer" aria-labelledby="mixer-tab" tabindex="0" hidden>
+          <p>Drag the fader to scrub or use the arrow keys to adjust it.</p>
+        </section>
+        <section role="tabpanel" id="keys" aria-labelledby="keys-tab" tabindex="0" hidden>
+          <p class="shortcut">Move with <kbd class="vx-craft-kbd">←</kbd> <kbd class="vx-craft-kbd">→</kbd> <kbd class="vx-craft-kbd">↑</kbd> <kbd class="vx-craft-kbd">↓</kbd>.
+          Play with <kbd class="vx-craft-kbd">Space</kbd>, reset with <kbd class="vx-craft-kbd">R</kbd>, save with <kbd class="vx-craft-kbd">⌘S</kbd>.</p>
+        </section>
+        <div class="transport">
+          <button type="button" class="vx-craft-key" data-vx-kind="main" data-vx-emitter="south" id="play" aria-pressed="false">
+            <span class="vx-craft-cap"><span class="vx-craft-legend">Play</span></span><span class="vx-craft-led" aria-hidden="true"></span>
+          </button>
+          <div class="vx-craft-range">
+            <input type="range" aria-label="Scrub" value="49">
+            <div class="vx-craft-track" aria-hidden="true">
+              <div class="vx-craft-segments"></div>
+              <div class="vx-craft-fader-thumb"></div>
+            </div>
+          </div>
+          <label class="roller">
+            <span class="vx-craft-range vx-craft-roller">
+              <input type="range" id="volume" value="70">
+              <span class="vx-craft-track" aria-hidden="true"><span class="vx-craft-cylinder"></span></span>
+            </span>
+            Volume
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+<script type="module">
+  import { adopt, applyHardwareBuild, saveHardwareBuild, loadHardwareBuild, HARDWARE_PRESETS, SWITCH_SOUNDS,
+    mountStereoVu, bindHardwareRange, auditionSwitchSound, sound, soundVolume } from '../src/index.js';
+
+  const root = document.querySelector('#hardware');
+  const presets = document.querySelector('#build');
+  const switches = document.querySelector('#switch');
+  let build = applyHardwareBuild(root, loadHardwareBuild());
+  for (const [id, preset] of Object.entries(HARDWARE_PRESETS)) presets.add(new Option(preset.name, id));
+  for (const [id, name] of Object.entries(SWITCH_SOUNDS)) switches.add(new Option(name, id));
+  const currentPreset = Object.entries(HARDWARE_PRESETS).find(([, preset]) =>
+    Object.keys(preset.build).every((key) => key === 'switchSound' || build[key] === preset.build[key]));
+  if (!currentPreset) presets.add(new Option('Custom build', '', true, true));
+  else presets.value = currentPreset[0];
+  switches.value = build.switchSound;
+  function fit(next) { build = applyHardwareBuild(root, saveHardwareBuild(next)); }
+  presets.addEventListener('change', () => {
+    if (HARDWARE_PRESETS[presets.value]) fit({ ...HARDWARE_PRESETS[presets.value].build, switchSound: switches.value });
+  });
+  switches.addEventListener('change', () => fit({ ...build, switchSound: switches.value }));
+  document.querySelector('.audition').addEventListener('click', () => void auditionSwitchSound(switches.value));
+  const sounds = document.querySelector('#switches-on');
+  sounds.addEventListener('change', () => sound(sounds.checked));
+
+  const segments = root.querySelector('.vx-craft-segments');
+  for (let i = 0; i < 12; i++) {
+    const lens = document.createElement('span');
+    lens.className = 'vx-craft-led';
+    segments.append(lens);
+  }
+  for (const input of root.querySelectorAll('.vx-craft-range > input')) bindHardwareRange(input);
+  adopt(root);
+
+  const gain = root.querySelector('#gain');
+  const monitor = root.querySelector('#monitor');
+  const volume = root.querySelector('#volume');
+  const play = root.querySelector('#play');
+  const meter = mountStereoVu(root.querySelector('.vx-craft-vu'));
+  const showLevel = () => {
+    const active = monitor.checked && play.getAttribute('aria-pressed') === 'true';
+    const peak = active ? (gain.valueAsNumber - 10) * 2 : -Infinity;
+    meter(peak, peak - 3);
+  };
+  play.addEventListener('click', () => {
+    const playing = play.getAttribute('aria-pressed') === 'true';
+    play.setAttribute('aria-pressed', String(!playing));
+    play.querySelector('.vx-craft-legend').textContent = playing ? 'Play' : 'Stop';
+    showLevel();
+  });
+  gain.addEventListener('input', showLevel);
+  monitor.addEventListener('change', showLevel);
+  const setVolume = () => soundVolume(volume.valueAsNumber / 100);
+  volume.addEventListener('input', setVolume);
+  setVolume();
+
+  const cues = root.querySelector('.vx-scroll-view');
+  cues.addEventListener('click', (event) => {
+    const row = event.target.closest('.vx-craft-row');
+    if (!row) return;
+    cues.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    row.setAttribute('aria-current', 'true');
+  });
+</script>
+</body>
+</html>
