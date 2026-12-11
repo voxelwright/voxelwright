@@ -1037,4 +1037,53 @@ if (existsSync(shippedManifest)) {
   ok('play clock: stands still while held and resumes without a jump')
 }
 
+// ── #1319: every shipped pack's wrist joints sit inside its hand skin (bodega clerk had joints across the chest) ──
+{
+  const MAX_WRIST_TO_HAND_RATIO = 0.25
+  const norm = (name) => name.toLowerCase().replace(/^.*mixamorig:?/, '').replace(/[^a-z0-9]/g, '')
+  const jointInMesh = (asset, joint) => {
+    const m = asset.inverseBindMatrices.subarray(joint * 16, joint * 16 + 16)
+    const det3 = (a, b, c) =>
+      m[a] * (m[b + 1] * m[c + 2] - m[b + 2] * m[c + 1])
+      - m[a + 1] * (m[b] * m[c + 2] - m[b + 2] * m[c])
+      + m[a + 2] * (m[b] * m[c + 1] - m[b + 1] * m[c])
+    const det = det3(0, 4, 8) || 1
+    return [-det3(12, 4, 8) / det, -det3(0, 12, 8) / det, -det3(0, 4, 12) / det]
+  }
+  const packs = readdirSync(SHIPPED_CHARACTERS_DIR).filter((f) => f.endsWith('.chr')).sort()
+  let worstRatio = 0, worstAt = '', clerkSides = 0
+  for (const f of packs) {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f))
+    const asset = parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+    const isClerk = f === `${SF_SPECIALIST_SKINS.clerk}.chr`
+    for (const side of ['left', 'right']) {
+      const joint = (part) => asset.jointNodes.findIndex((n) => norm(asset.nodes[n].name) === side + part)
+      const hand = joint('hand'), elbow = joint('forearm')
+      if (hand < 0 || elbow < 0) continue
+      let x = 0, y = 0, z = 0, n = 0
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let weight = 0
+        for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === hand) weight += asset.skinWeights[v * 4 + i]
+        if (weight < 0x8000) continue
+        const o = v * CHR_STATIC_FLOATS
+        x += asset.staticVertices[o]; y += asset.staticVertices[o + 1]; z += asset.staticVertices[o + 2]
+        n++
+      }
+      if (!n) continue
+      const wPos = jointInMesh(asset, hand), ePos = jointInMesh(asset, elbow)
+      const forearmLen = Math.hypot(wPos[0] - ePos[0], wPos[1] - ePos[1], wPos[2] - ePos[2])
+      assert.ok(forearmLen > 1e-4, `${f} ${side}: non-degenerate forearm length`)
+      const ratio = Math.hypot(x / n - wPos[0], y / n - wPos[1], z / n - wPos[2]) / forearmLen
+      assert.ok(
+        ratio <= MAX_WRIST_TO_HAND_RATIO,
+        `${f} ${side}: wrist joint is ${ratio.toFixed(3)} forearm lengths from hand skin (max ${MAX_WRIST_TO_HAND_RATIO})`,
+      )
+      if (ratio > worstRatio) { worstRatio = ratio; worstAt = `${f} ${side}` }
+      if (isClerk) clerkSides++
+    }
+  }
+  assert.equal(clerkSides, 2, `${SF_SPECIALIST_SKINS.clerk}: both left and right hands checked inside wrist skin`)
+  ok(`#1319 all ${packs.length} shipped packs keep wrist joints inside their hand skin (worst ${worstRatio.toFixed(3)} forearm lengths on ${worstAt}, max ${MAX_WRIST_TO_HAND_RATIO})`)
+}
+
 console.log(`character-skin: ${passed} checks passed`)

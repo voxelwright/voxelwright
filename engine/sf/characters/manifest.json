@@ -150,20 +150,22 @@
       "file": "npc-s06-bodega-clerk.chr",
       "url": "/characters/npc-s06-bodega-clerk.chr",
       "source": "npc-s06-bodega-clerk.glb",
-      "vertices": 5812,
+      "vertices": 5793,
       "triangles": 7997,
-      "sourceTriangles": 119998,
-      "joints": 41,
+      "sourceTriangles": 119996,
+      "joints": 34,
       "clips": [
-        "Idle"
+        "Idle",
+        "Waving"
       ],
       "clipAliases": {
-        "idle": 0
+        "idle": 0,
+        "wave": 1
       },
       "heightM": 1.76,
-      "bytes": 1179752,
-      "sourceBytes": 11997428,
-      "updatedAt": "2026-12-09T12:21:02.071Z"
+      "bytes": 1352492,
+      "sourceBytes": 12196340,
+      "updatedAt": "2026-12-11T00:59:26.082Z"
     },
     {
       "name": "resident-01-tech-founder",
