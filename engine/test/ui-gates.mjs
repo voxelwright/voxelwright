@@ -11,6 +11,9 @@ import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBIND
 import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
+import { FINISHES, SWATCHES, colourHex, hexToHsl, hslToHex, normalizeHex, paintPicker, paintPickerCss, paintPickerHtml } from '../page/paint.ts'
+import { GARAGE_STYLE } from '../page/garage-ui.ts'
+import { PODIUM_STYLE } from '../page/podium-ui.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -119,6 +122,8 @@ const ALL_SURFACES = [
   'page/radial.ts',
   'page/pillars-ui.ts',
   'page/garage-ui.ts',
+  'page/paint.ts',
+  'page/auto-store-ui.ts',
   'page/realm-ui.ts',
   'page/podium-ui.ts',
   'page/phone.ts',
@@ -817,6 +822,228 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
   assert.match(css, /\.vx-event-banner\[data-tone="stunt"\]/)
   assert.match(css, /\.vx-event-banner\[data-fill\]::after\s*\{[^}]*scaleX\(var\(--vx-banner-fill\)\)/)
   assert.match(rootBlock(hwCss), /--vx-banner-h:\s*30px/)
+})
+
+// ── 7. UI v1 Garage Respray Panel (#1334) & Car Podium Alignment (#1335) ──
+/** Minimal interactive DOM harness for headless `paintPicker()` parity testing (no browser required). */
+function mockPaintDom(name) {
+  const mkNode = (tag) => {
+    const attrs = new Map()
+    const props = new Map()
+    return {
+      tagName: tag.toUpperCase(),
+      value: '',
+      checked: false,
+      hidden: false,
+      textContent: '',
+      dataset: {},
+      style: {
+        setProperty: (k, v) => props.set(k, String(v)),
+        getPropertyValue: (k) => props.get(k) ?? '',
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      removeAttribute: (k) => attrs.delete(k),
+      focus() {},
+      onclick: null,
+      oninput: null,
+      onchange: null,
+    }
+  }
+  const label = mkNode('span')
+  const customBtn = mkNode('button')
+  const customChip = mkNode('span')
+  const customHexBadge = mkNode('span')
+  const drawer = mkNode('div')
+  drawer.hidden = true
+  const preview = mkNode('span')
+  const hexInput = mkNode('input')
+  hexInput.value = '#ff4f24'
+  const hexErr = mkNode('p')
+  hexErr.hidden = true
+  const sliderH = mkNode('input'); sliderH.value = '12'
+  const sliderS = mkNode('input'); sliderS.value = '100'
+  const sliderL = mkNode('input'); sliderL.value = '57'
+  const outH = mkNode('output')
+  const outS = mkNode('output')
+  const outL = mkNode('output')
+  const swatches = SWATCHES.map(([sName, c]) => {
+    const el = mkNode('input')
+    el.value = colourHex(c)
+    el.setAttribute('aria-label', sName)
+    return el
+  })
+  const finishes = FINISHES.map(([id, fName]) => {
+    const el = mkNode('input')
+    el.value = String(id)
+    el.setAttribute('aria-label', fName)
+    return el
+  })
+  const bySel = {
+    '.paint-name': label,
+    '.paint-custom-btn': customBtn,
+    '.paint-custom-chip': customChip,
+    '.paint-custom-hex': customHexBadge,
+    '.paint-custom-drawer': drawer,
+    '.paint-custom-preview': preview,
+    'input.paint-hex': hexInput,
+    '.paint-hex-err': hexErr,
+    '.hsl-h': sliderH,
+    '.hsl-s': sliderS,
+    '.hsl-l': sliderL,
+    '.hsl-h-val': outH,
+    '.hsl-s-val': outS,
+    '.hsl-l-val': outL,
+  }
+  const root = {
+    querySelector: (sel) => bySel[sel] ?? null,
+    querySelectorAll: (sel) => {
+      if (sel === `input[name="${name}-colour"]`) return swatches
+      if (sel === `input[name="${name}-finish"]`) return finishes
+      return []
+    },
+  }
+  return { root, label, customBtn, customChip, customHexBadge, drawer, preview, hexInput, hexErr, sliderH, sliderS, sliderL, outH, outS, outL, swatches, finishes }
+}
+
+check('paint.ts exposes only 5 real physical finishes (zero Factory) and Custom Colour hex/HSL picker >= 16px (#1334, #1335)', () => {
+  assert.deepEqual(FINISHES.map(([, n]) => n), ['Gloss', 'Metallic', 'Pearl', 'Satin', 'Brushed'])
+  assert.equal(FINISHES.some(([id, n]) => id === null || /factory/i.test(n)), false, 'Factory finish must be removed')
+  assert.equal(SWATCHES.length, 14, '2 rows of 7 vertical domed paint-sample pills')
+
+  for (const name of ['garage', 'podium', 'auto-store']) {
+    const html = paintPickerHtml({ name, swatches: true })
+    assert.doesNotMatch(html, /factory/i, `${name} paintPickerHtml still mentions Factory`)
+    assert.doesNotMatch(html, /paint-reset/i, `${name} paintPickerHtml still has legacy paint-reset button`)
+    assert.match(html, /Custom Colour/)
+    assert.match(html, /class="vx-hw-key paint-custom-btn"/)
+    assert.match(html, /class="paint-hex"/)
+    assert.match(html, /class="paint-hsl-slider hsl-h"/)
+    assert.match(html, /class="paint-hsl-slider hsl-s"/)
+    assert.match(html, /class="paint-hsl-slider hsl-l"/)
+    for (const [, fin] of FINISHES) assert.ok(html.includes(fin), `${name} missing finish ${fin}`)
+  }
+
+  // Custom hex input must be >= 16px unconditionally to prevent iOS Safari zoom.
+  const paintCss = paintPickerCss('#garage-card')
+  const hexPx = ruleFontPx(paintCss, /#garage-card\s+input\.paint-hex\s*\{([^}]+)\}/)
+  assert.ok(hexPx >= 16, `input.paint-hex font is ${hexPx}px (< 16px triggers iOS zoom)`)
+  assert.doesNotMatch(stripCssComments(paintCss), /cyan|#6ef7e6|110 247 230|92 242 224/i, 'shared paint picker CSS must use Vermilion, never cyan')
+  assert.match(paintCss, /--vx-vermilion/)
+
+  // Hex normalization & HSL round-trips.
+  assert.equal(normalizeHex('#FF4F24'), '#ff4f24')
+  assert.equal(normalizeHex('  22aaee '), '#22aaee')
+  assert.equal(normalizeHex('#f42'), '#ff4422')
+  assert.equal(normalizeHex('abc'), '#aabbcc')
+  for (const bad of ['', '   ', '#12345', 'blue', '#zzzzzz', 'javascript:alert(1)']) {
+    assert.equal(normalizeHex(bad), null, `expected invalid hex for ${JSON.stringify(bad)}`)
+  }
+  assert.equal(hslToHex(0, 100, 50), '#ff0000')
+  assert.equal(hslToHex(240, 100, 50), '#0000ff')
+  const [h, s, l] = hexToHsl('#ff4f24')
+  assert.ok(h >= 10 && h <= 14 && s >= 95 && l >= 55 && l <= 59)
+})
+
+check('shared paintPicker maintains exact DOM & state parity across Garage and Car Podium (swatches, Custom Colour hex & HSL, finishes)', () => {
+  for (const surface of ['garage', 'podium']) {
+    const dom = mockPaintDom(surface)
+    const events = []
+    const handle = paintPicker(dom.root, surface, (c) => events.push(c))
+
+    assert.equal(handle.colour, '')
+    assert.equal(handle.finish, null)
+    assert.equal(handle.customOpen, false)
+    assert.equal(dom.drawer.hidden, true)
+    assert.equal(dom.label.textContent, 'Current coat')
+
+    // 1. Clicking a curated swatch live-previews immediately and clears custom-active state.
+    dom.swatches[10].checked = true
+    dom.swatches[10].onchange()
+    assert.equal(handle.colour, dom.swatches[10].value)
+    assert.equal(dom.customBtn.getAttribute('data-active'), 'false')
+    assert.equal(events.at(-1)?.colour, dom.swatches[10].value)
+
+    // 2. Opening Custom Colour drawer and typing an invalid hex sets aria-invalid without firing a change.
+    dom.customBtn.onclick()
+    assert.equal(handle.customOpen, true)
+    assert.equal(dom.drawer.hidden, false)
+    assert.equal(dom.customBtn.getAttribute('aria-expanded'), 'true')
+    const countBeforeBad = events.length
+    assert.equal(handle.applyHex('not-a-hex'), null)
+    assert.equal(dom.hexInput.getAttribute('aria-invalid'), 'true')
+    assert.equal(dom.hexErr.hidden, false)
+    assert.equal(events.length, countBeforeBad, 'invalid hex must not emit a paint change')
+
+    // 3. Valid custom hex normalizes, clears error, unchecks swatches, marks Custom active, and emits live preview.
+    assert.equal(handle.applyHex('  #12AB89 '), '#12ab89')
+    assert.equal(handle.colour, '#12ab89')
+    assert.equal(dom.hexInput.getAttribute('aria-invalid'), null)
+    assert.equal(dom.hexErr.hidden, true)
+    assert.equal(dom.customBtn.getAttribute('data-active'), 'true')
+    assert.equal(dom.customHexBadge.textContent, '#12AB89')
+    assert.equal(dom.label.textContent, 'Custom · #12AB89')
+    assert.equal(dom.swatches.some((s) => s.checked), false)
+    assert.equal(events.at(-1)?.colour, '#12ab89')
+
+    // 4. Dragging HSL sliders live-previews immediately in real time.
+    dom.sliderH.value = '210'
+    dom.sliderS.value = '80'
+    dom.sliderL.value = '50'
+    dom.sliderH.oninput()
+    assert.equal(handle.colour, hslToHex(210, 80, 50))
+    assert.equal(dom.outH.textContent, '210°')
+    assert.equal(events.at(-1)?.colour, hslToHex(210, 80, 50))
+
+    // 5. Picking a real finish emits its OEM material id (0..4) while keeping the picked colour.
+    dom.finishes[1].checked = true
+    dom.finishes[1].onchange()
+    assert.equal(handle.finish, FINISHES[1][0])
+    assert.equal(events.at(-1)?.finish, FINISHES[1][0])
+  }
+})
+
+check('Garage Respray Panel (#1334) uses v1 machined Vermilion chassis, Spray right / Drive out left, and safe mobile portrait & landscape layout', () => {
+  const garageTs = read('page/garage-ui.ts')
+  const css = stripCssComments(GARAGE_STYLE)
+  assert.doesNotMatch(garageTs, /factory/i, 'garage-ui.ts must not mention Factory')
+  assert.doesNotMatch(css, /cyan|#6ef7e6|110 247 230|92 242 224/i, 'garage-ui.ts must use Vermilion, never cyan')
+  assert.match(garageTs, /card\.className\s*=\s*'vx-machined'/)
+  assert.match(garageTs, /vx-bolt tl[\s\S]*vx-bolt tr[\s\S]*vx-bolt bl[\s\S]*vx-bolt br/)
+  assert.match(garageTs, /class="garage-led-bar"/)
+  // Footer action order: Drive out [Esc] left, Spray [Enter] Vermilion primary right.
+  const outIdx = garageTs.indexOf('class="vx-hw-key out"')
+  const sprayIdx = garageTs.indexOf('class="vx-hw-key spray"')
+  assert.ok(outIdx > 0 && sprayIdx > outIdx, 'Drive out [Esc] must sit left of Spray [Enter]')
+  assert.match(garageTs, /class="vx-hw-key spray"[^>]*data-vx-kind="main"/)
+  // Safe-area & zero horizontal overflow/clipping rules on desktop, mobile portrait, and landscape.
+  assert.match(css, /#garage-card\s*\{[^}]*overflow-x:\s*clip/)
+  assert.match(css, /@media\s*\(max-width:\s*640px\)[\s\S]*#garage-card\s*\{[^}]*env\(safe-area-inset-left[^}]*env\(safe-area-inset-right[^}]*env\(safe-area-inset-bottom/)
+  assert.match(css, /@media\s*\(max-height:\s*480px\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*#garage-card\s*\{/)
+})
+
+check('Car Podium (#1335) aligns with v1 machined Vermilion hardware, physical ON/OFF slide toggles, and non-overlapping mobile portrait & landscape header', () => {
+  const podiumTs = read('page/podium-ui.ts')
+  const css = stripCssComments(PODIUM_STYLE)
+  assert.doesNotMatch(podiumTs, /paint-reset|Restore factory paint|Factory colour/i, 'podium-ui.ts must not expose Factory colour/reset')
+  assert.doesNotMatch(css, /--vx-hw-cyan|#6ef7e6|110 247 230|92 242 224|#25b3a4|#74f9ea|#2bc2b2|#7efcf0/i, 'podium-ui.ts must replace legacy cyan with Vermilion')
+  assert.doesNotMatch(podiumTs, /#6ef7e6|vx-oled cyan/i, 'podium rotary encoders and OLEDs must use Vermilion, never cyan')
+  assert.match(podiumTs, /root\.className\s*=\s*'vx-machined'/)
+  assert.match(podiumTs, /camRail\.className\s*=\s*'vx-machined sm'/)
+  assert.match(podiumTs, /vx-bolt tl[\s\S]*vx-bolt tr[\s\S]*vx-bolt bl[\s\S]*vx-bolt br/)
+  // Physical ON/OFF slide toggles & backlit Vermilion faders.
+  assert.match(podiumTs, /class="vx-slide-toggle vx-hit-44/)
+  assert.match(podiumTs, /class="vx-slide-toggle-paddle"><span class="vx-led-pip"><\/span><\/span>/)
+  assert.match(podiumTs, /vx-slide-toggle-label"\s+data-off>OFF</)
+  assert.match(podiumTs, /vx-slide-toggle-label"\s+data-on>ON</)
+  assert.match(podiumTs, /class="vx-fader"><span class="vx-fader-thumb"/)
+  // Mobile header non-overlap: Radio trigger and #podium-name share #podium-header flex row on <= 960px (portrait 390x844 & landscape 844x390).
+  assert.match(css, /#podium-header\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:\s*8px/)
+  assert.match(css, /#podium-header\s*>\s*\[data-panel="radio-trigger"\]\.podium-radio\s*\{[^}]*position:\s*static\s*!important;[^}]*flex:\s*none/)
+  assert.match(css, /@media\s*\(max-width:\s*960px\)\s*\{[\s\S]*#podium-name\s*\{[^}]*position:\s*static/)
+  assert.match(css, /@media\s*\(max-width:\s*960px\)\s*and\s*\(min-width:\s*641px\)[\s\S]*body:has\(#podium-panel:not\(\[hidden\]\)\)\s+#podium-header\s*\{[^}]*right:\s*calc\(var\(--podium-rail/)
+  assert.match(css, /@media\s*\(max-width:\s*640px\)[\s\S]*body:has\(#podium-panel:not\(\[hidden\]\)\)\s+#podium-header\s*\{[^}]*right:\s*max\(12px/)
+  assert.match(podiumTs, /header\.prepend\(radio\)/, 'podium-ui must adopt .podium-radio into #podium-header so Radio and 01/03 badge sit in one flex row')
 })
 
 if (failures.length) {

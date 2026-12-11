@@ -5,7 +5,7 @@
 // The page check (test/sf-garage.mjs) drives the K3 through Avenue Body Shop's door in San Francisco.
 //
 //   node test/garages.mjs
-import { FINISHES, SWATCHES, coatOf, colourHex, hexToPaint, isRespray, nearestColour, paintName } from '../page/paint.ts'
+import { FINISHES, SWATCHES, coatOf, colourHex, hexToHsl, hexToPaint, hslToHex, isRespray, nearestColour, normalizeHex, paintName, paintPicker, paintPickerHtml } from '../page/paint.ts'
 import { parseSave } from '../page/save.ts'
 import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_OUT, bayEdit, bayEye, beforeDoor, fitBay, garageSites, inBay, isMechanic, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld, wayIn } from '../page/garages.ts'
 
@@ -22,7 +22,18 @@ console.log('paint')
   check(isRespray({ colour: '#b82929', finish: 2 }) && isRespray({ colour: '#b82929', finish: null }) && isRespray({ colour: '', finish: 4 }), 'a colour and a finish, a colour alone, or a finish alone is a respray')
   const bad = [{ colour: '', finish: null }, { colour: 'red', finish: null }, { colour: '#B82929', finish: 2 }, { colour: '#b82929', finish: 7 }, { colour: '#b82929' }, ['#b82929', 2], null, '#b82929']
   check(bad.every((v) => !isRespray(v)), 'nothing else is: no paint at all, a name, upper case, a finish not in the list, a missing finish, an array, null, a string')
-  check(FINISHES.length === 6 && FINISHES[0][0] === null && FINISHES.map(([, n]) => n).join() === 'Factory,Gloss,Metallic,Pearl,Satin,Brushed', "the finishes are the Car Podium's")
+  check(FINISHES.length === 5 && FINISHES.every(([id, name]) => typeof id === 'number' && !/factory/i.test(name)) && FINISHES.map(([, n]) => n).join() === 'Gloss,Metallic,Pearl,Satin,Brushed', 'the 5 real physical finishes have zero Factory option (#1334, #1335)')
+  check(normalizeHex('#FF4F24') === '#ff4f24' && normalizeHex('  ff4f24 ') === '#ff4f24' && normalizeHex('#f42') === '#ff4422' && normalizeHex('abc') === '#aabbcc', 'normalizeHex accepts 6-digit and 3-digit hex with or without #')
+  check([null, '', 'red', '#12345', '#gggggg', 'javascript:alert(1)', '#1234567'].every((badHex) => normalizeHex(badHex) === null), 'normalizeHex rejects invalid or unsafe strings')
+  check(hslToHex(0, 100, 50) === '#ff0000' && hslToHex(120, 100, 50) === '#00ff00' && hslToHex(240, 100, 50) === '#0000ff' && hslToHex(0, 0, 100) === '#ffffff' && hslToHex(0, 0, 0) === '#000000', 'hslToHex converts primary and extreme HSL values accurately')
+  {
+    const [h, s, l] = hexToHsl('#ff4f24')
+    check(h >= 10 && h <= 14 && s >= 95 && l >= 55 && l <= 59, `hexToHsl decodes Golden Gate Vermilion (${h}, ${s}%, ${l}%)`)
+  }
+  {
+    const html = paintPickerHtml({ name: 'garage', swatches: true })
+    check(!/factory/i.test(html) && html.includes('Custom Colour') && html.includes('paint-hex') && html.includes('paint-hsl-slider'), 'paintPickerHtml drops Factory and includes Custom Colour hex + HSL drawer')
+  }
   const off = SWATCHES.filter(([, c]) => nearestColour(colourHex(c)) !== c)
   check(off.length === 0, `each swatch is a colour the palette has exactly, so a car in cells comes out as its chip shows (${off.map(([n]) => n).join(', ') || 'all'})`)
   check(new Set(SWATCHES.map(([, c]) => c)).size === SWATCHES.length, 'no two swatches are the same colour')
@@ -34,7 +45,7 @@ console.log('paint')
   check(w.every((v) => near(v, 1)) && k.every((v) => v === 0) && near(g[0], 0.2158605, 1e-5), 'a hex is linear light, as the podium takes it')
   const pinkBrushed = coatOf({ colour: '#ff69b4', finish: 3 })
   check(pinkBrushed.hex === '#ff69b4' && pinkBrushed.finish === 3 && pinkBrushed.matte === true && pinkBrushed.colour !== null, 'pink brushed preserves exact hex colour and finish id 3 (#930)')
-  check(FINISHES.filter(([id]) => id !== null).every(([id]) => coatOf({ colour: '', finish: id }).finish === id), 'each OEM paint finish preserves its material id through coatOf (#930)')
+  check(FINISHES.every(([id]) => coatOf({ colour: '', finish: id }).finish === id), 'each OEM paint finish preserves its material id through coatOf (#930)')
 }
 
 console.log('the save keeps it')
@@ -264,6 +275,19 @@ if (bay) {
     check(w.phase === 'idle', 'out of the door, the work is over')
     // (The two 'repair's are the step beginning and the mending halfway through it.)
     check(p.log.join() === 'hold true,arriving,repair,repair,paint,spraying,remake #b82929,paint,spraying,remake ,paint,finishing,remake  out,hold false,done 4 ,leaving,idle', `in that order (${p.log.join()})`)
+  }
+  {
+    const p = page()
+    const previews = []
+    const w = service({ ...p.n, preview: (_car, paint) => previews.push(paint) })
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    await run(w, ARRIVE_S + REPAIR_S + 0.3)
+    w.pick({ colour: '#ff4f24', finish: 0 })
+    w.pick({ colour: '#22aaee', finish: 4 })
+    check(previews.length === 2 && previews[0]?.colour === '#ff4f24' && previews[1]?.colour === '#22aaee' && previews[1]?.finish === 4, 'picking swatches or custom colour live-previews on the car in the bay immediately')
+    w.finish()
+    await run(w, 0.1)
+    check(previews.length === 3 && previews[2] === null, 'driving out without spraying rolls back unsprayed live preview to the committed coat')
   }
   {
     const p = page(), w = service(p.n)
