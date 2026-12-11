@@ -167,6 +167,7 @@ Checks that draw share the machine's one GPU through a renewable lease (`turn` a
 | Living things, bodies and people who answer | [living](../guide/living.md) |
 | One scene from static files, for an iframe | [player/](player/README.md) |
 | Rules, realms and engine plugins | [engine plugins](../guide/engine-plugins.md), [workshop/](workshop/README.md) |
+| Moving between the game and the Studio without a page load | [the app shell](../guide/engine-page.md#the-app-shell) |
 | Native in-game T3 Studio & Game-Use MCP | [Studio & Game-Use IDE](../guide/studio.md), [studio/](studio/README.md) |
 | Sound and music | [sound](../guide/sound.md), [page/sound/](page/sound/README.md) |
 | Shared worlds, dedicated servers and lobbies | [multiplayer](../guide/multiplayer.md), [hosting](../guide/hosting.md) |

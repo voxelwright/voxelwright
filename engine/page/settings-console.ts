@@ -370,8 +370,9 @@ export type SettingsRoute = typeof STUDIO_ROUTE | typeof FINISH_ROUTE
 let navHook: ((route: SettingsRoute) => void) | null = null
 const navWatchers = new Set<() => void>()
 /**
- * The one hook for where the Studio key and the build badge go. Unset, they load the same-origin page; #1367's
- * zero-reload transition sets it (and `null` puts the page load back). Setting it also shows the Studio key.
+ * The one hook for where the Studio key and the build badge go. Unset, they load the same-origin page; the app shell
+ * (app-shell.ts `connectSettings`, #1367) sets it to switch modes without a page load (and `null` puts the page load
+ * back). Setting it also shows the Studio key.
  */
 export function setSettingsNavigator(fn: ((route: SettingsRoute) => void) | null): void {
   navHook = fn
@@ -384,9 +385,9 @@ export function onSettingsNavigator(fn: () => void): () => void {
 }
 /**
  * Whether the Studio can be reached from here. Nothing on this build serves `/studio` or `/studio/finish` yet, so the
- * Studio key, `S` and the badge's link stay off (the console without a Studio key) until #1367 sets the hook, or the
- * page is opened with `?studio` (a check or a QA pass looking at them). A key that drops a player out of a live game
- * onto a missing page is worse than no key.
+ * Studio key, `S` and the badge's link stay off (the console without a Studio key) until the app shell sets the hook
+ * (`?appshell=1`, #1367), or the page is opened with `?studio` (a check or a QA pass looking at them). A key that
+ * drops a player out of a live game onto a missing page is worse than no key.
  */
 export function studioReachable(search: string = globalThis.location?.search ?? ''): boolean {
   return navHook !== null || new URLSearchParams(search).has('studio')

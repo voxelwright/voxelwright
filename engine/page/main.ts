@@ -438,6 +438,25 @@ async function main() {
   })
   frameLoop.start()
 
+  // The app shell (#1367, app-shell.ts): Game ↔ Studio without a page load, behind `?appshell=1` or `vw.appShell` until
+  // the Studio's own modes are built into this page (#1371) and `/studio` is served beside it (#1354). Off, nothing
+  // of it loads and the settings console keeps no Studio key. The game's mode only pauses it (a paused frame loop also
+  // pauses the world's sound; `silenceAudio` is not used, as it ends sound for the session): the SF world stays in
+  // memory, because this page boots it once and cannot boot it again.
+  if (!stageWorkbench && (location.search.includes('appshell') || hwUiStore?.getItem('vw.appShell') != null)) {
+    void Promise.all([import('./app-shell.ts'), import('./settings-console.ts')]).then(([shellMod, { setSettingsNavigator }]) => {
+      if (!shellMod.appShellAsked(location.search, hwUiStore)) return
+      shellMod.installAppShell({
+        win: window, doc: document, telemetry: shellMod.shellTelemetryOn(query), setNavigator: setSettingsNavigator,
+        game: {
+          mount() { frameLoop.paused = false; canvas.style.removeProperty('visibility') },
+          unmount() { frameLoop.paused = true; canvas.style.visibility = 'hidden' },
+          disposeGpuResources() {},
+        },
+      })
+    }, (e) => console.warn('app shell did not start', e))
+  }
+
   if (LOCAL) {
     Object.assign(globalThis, {
       engine: {
