@@ -277,14 +277,15 @@ fn compositeVolumetricCloudsSky(sky: vec3f, uv: vec2f, camAltKm: f32, rdY: f32) 
 }
 `
 
-// Stratified Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16 frames
-// while hitting every X column {0,1,2,3} and every Y row {0,1,2,3} once in every 4 consecutive frames,
-// preventing vertical/horizontal 4- and 8-pixel comb stripes when clouds drift rapidly along an axis.
+// Parity-balanced Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16
+// frames while alternating checkerboard parity ((x + y) & 1) every 2 frames and hitting every X
+// column {0..3} and Y row {0..3} once every 4 frames, eliminating 4- and 8-pixel temporal comb/lattice
+// energy (#1096). Combined per 4x4 block with an aperiodic phase shift & 2-bit XOR in WGSL.
 const BAYER_OFFSETS: readonly (readonly [number, number])[] = [
-  [0, 0], [2, 2], [1, 3], [3, 1],
-  [2, 0], [0, 2], [3, 3], [1, 1],
-  [1, 0], [3, 2], [0, 3], [2, 1],
-  [3, 0], [1, 2], [2, 3], [0, 1],
+  [0, 0], [2, 3], [1, 2], [3, 1],
+  [2, 1], [0, 2], [3, 3], [1, 0],
+  [1, 1], [3, 2], [0, 3], [2, 0],
+  [3, 0], [1, 3], [2, 2], [0, 1],
 ]
 
 // Uniform layout sizes (16-byte aligned).
@@ -701,6 +702,29 @@ fn rayDirForUv(uv: vec2f) -> vec3f {
     + u.camUpTime.xyz * (ndcY * u.camPosTan.w);
   return normalize(raw);
 }
+
+// Parity-balanced Latin-square 4x4 sub-pixel schedule matching TypeScript BAYER_OFFSETS (#1096).
+const CLOUD_BAYER_OFFSETS = array<vec2u, 16>(
+  vec2u(0u, 0u), vec2u(2u, 3u), vec2u(1u, 2u), vec2u(3u, 1u),
+  vec2u(2u, 1u), vec2u(0u, 2u), vec2u(3u, 3u), vec2u(1u, 0u),
+  vec2u(1u, 1u), vec2u(3u, 2u), vec2u(0u, 3u), vec2u(2u, 0u),
+  vec2u(3u, 0u), vec2u(1u, 3u), vec2u(2u, 2u), vec2u(0u, 1u),
+);
+
+fn cloudBlockHash(block: vec2u) -> u32 {
+  var h = block.x * 1664525u + block.y * 1013904223u + 279470273u;
+  h = (h ^ (h >> 15u)) * 2246822519u;
+  return h ^ (h >> 13u);
+}
+
+// Per-block aperiodic 4x4 sub-pixel offset: strict 16-frame bijection per block via phase shift
+// and 2-bit coordinate XOR, breaking global 4- and 8-px temporal-age lattice coherence (#1096).
+fn blockBayerOffset(block: vec2u, frameIdx: u32) -> vec2u {
+  let h = cloudBlockHash(block);
+  var tbl = CLOUD_BAYER_OFFSETS;
+  let off = tbl[(frameIdx + (h & 15u)) & 15u];
+  return vec2u(off.x ^ ((h >> 4u) & 3u), off.y ^ ((h >> 6u) & 3u));
+}
 `
 
 // One word per 8x8 weather texels, one bit per radial altitude band.
@@ -946,8 +970,9 @@ fn evalSunEnergy(tau: f32, cosTheta: f32) -> f32 {
     phaseAtten *= 0.54;
   }
 
-  // Crisp sunlit outer-lobe rim highlight strictly at low optical depth (golden-hour & midday crests)
-  let rim = exp(-tauEff * 1.2) * 0.32;
+  // Crisp sunlit outer-lobe rim highlight at low optical depth (golden-hour & midday crests),
+  // kept smooth across single-step optical-depth jitter to prevent bright rim speckle (#1096).
+  let rim = exp(-tauEff * 0.85) * 0.24;
   // Gentle Beer-Powder contrast strictly on anti-solar angles so sunlit rims never darken
   let powder = 1.0 - exp(-tau * 2.4);
   let powderBlend = mix(0.70 + 0.30 * powder, 1.0, smoothstep(-0.40, 0.20, cosTheta));
@@ -976,9 +1001,10 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
 
   let maxSteps = i32(u.ambGroundSteps.w);
   let baseDt = span / f32(maxSteps);
-  // Aperiodic per-pixel hash + golden-ratio temporal sequence per 16-frame visit (avoids IGN's
+  // Aperiodic per-pixel hash + golden-ratio temporal sequence per 16-frame block visit (avoids IGN's
   // 0.556/texel period-2 wave that manifests as 4-px stripes at half-res).
-  let jitter = fract(cloudJitterHash(coord) + f32((u.counts.x >> 4u) & 255u) * 0.61803399);
+  let bPhase = cloudBlockHash(coord >> vec2u(2u)) & 15u;
+  let jitter = fract(cloudJitterHash(coord) + f32(((u.counts.x + bPhase) >> 4u) & 255u) * 0.61803399);
 
   var t = tStart + jitter * baseDt;
   var transmittance = 1.0;
@@ -986,6 +1012,7 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
   var weightedDist = 0.0;
   var distWeight = 0.0;
   var zeroStreak = 0;
+  var firstHitDone = false;
 
   // Preserve the baseline three fine empty steps and subsequent two-step stride.
   // Entry refinement and distance fading still use the original shell origin.
@@ -1020,7 +1047,14 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
         zeroStreak = 0;
         continue;
       }
+      if (!firstHitDone && transmittance > 0.99 && sigmaT * baseDt > 0.6) {
+        // Refine dense cloud-wall entry by half a fine step once per ray to cut low-sun rim jitter (#1096)
+        t = max(tStart, t - baseDt * 0.5);
+        firstHitDone = true;
+        continue;
+      }
       zeroStreak = 0;
+      firstHitDone = true;
 
       // Smooth horizon distance attenuation so distant cloud edges dissolve cleanly into sky
       let distFade = 1.0 - smoothstep(maxRayDist * 0.60, maxRayDist, t - tStart);
@@ -1088,7 +1122,7 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= u.counts.y || gid.y >= u.counts.z) {
       return;
     }
-    coord = min(gid.xy * 4u + u.sched.xy, vec2u(cloudW - 1u, cloudH - 1u));
+    coord = min(gid.xy * 4u + blockBayerOffset(gid.xy, u.counts.x), vec2u(cloudW - 1u, cloudH - 1u));
   }
 
   let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
@@ -1200,9 +1234,9 @@ fn sampleHistoryCatmullRom(uv: vec2f, prevDims: vec2f, halfTexel: vec2f, maxTexU
   return sanitizeCloud(res);
 }
 
-fn bayerCoord(b: vec2i, bayerOff: vec2u, maxBlock: vec2i, maxCoord: vec2u) -> vec2i {
-  let cb = clamp(b, vec2i(0), maxBlock);
-  return vec2i(min(vec2u(cb) * 4u + bayerOff, maxCoord));
+fn bayerCoord(b: vec2i, frameIdx: u32, maxBlock: vec2i, maxCoord: vec2u) -> vec2i {
+  let cb = vec2u(clamp(b, vec2i(0), maxBlock));
+  return vec2i(min(cb * 4u + blockBayerOffset(cb, frameIdx), maxCoord));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -1229,22 +1263,22 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  let bayerOff = u.sched.xy;
+  let frameIdx = u.counts.x;
   let maxCoord = vec2u(cloudW - 1u, cloudH - 1u);
   let block = coord >> vec2u(2u);
   let maxBlock = vec2i(i32(u.counts.y) - 1, i32(u.counts.z) - 1);
-  let ownTraced = min(block * 4u + bayerOff, maxCoord);
+  let ownTraced = min(block * 4u + blockBayerOffset(block, frameIdx), maxCoord);
   let isTraced = all(coord == ownTraced);
 
-  // Smooth C0-continuous 2x2 bilinear lattice over the current frame's traced Bayer samples
+  // Smooth C0-continuous 2x2 bilinear lattice over neighboring blocks' traced samples
   // for out-of-frustum spatial fill and first-frame distance fallback.
-  let gPos = (vec2f(coord) - vec2f(bayerOff)) * 0.25;
+  let gPos = (vec2f(coord) - vec2f(1.5)) * 0.25;
   let b0 = vec2i(floor(gPos));
   let bf = clamp(gPos - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let c00 = bayerCoord(b0, bayerOff, maxBlock, maxCoord);
-  let c10 = bayerCoord(b0 + vec2i(1, 0), bayerOff, maxBlock, maxCoord);
-  let c01 = bayerCoord(b0 + vec2i(0, 1), bayerOff, maxBlock, maxCoord);
-  let c11 = bayerCoord(b0 + vec2i(1, 1), bayerOff, maxBlock, maxCoord);
+  let c00 = bayerCoord(b0, frameIdx, maxBlock, maxCoord);
+  let c10 = bayerCoord(b0 + vec2i(1, 0), frameIdx, maxBlock, maxCoord);
+  let c01 = bayerCoord(b0 + vec2i(0, 1), frameIdx, maxBlock, maxCoord);
+  let c11 = bayerCoord(b0 + vec2i(1, 1), frameIdx, maxBlock, maxCoord);
 
   // Reproject current pixel's cloud-shell point (camera + rigid wind drift) into previous frame via prevViewProj.
   let historyValid = u.sched.w != 0u;
@@ -1320,13 +1354,13 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
     let fresh = sanitizeCloud(textureLoad(traceTex, vec2i(coord), 0));
     if (hasPrev) {
       // Rate-independent base refresh: averages ~3-4 jitter phases at 60 fps while converging
-      // in 1 visit on slow frames so multi-second parallax lag never accumulates.
+      // fast on slow frames without letting high-contrast golden-hour rim jitter shut off blending (#1096).
       let diffA = abs(fresh.a - histVal.a);
       let peakRgb = max(max(fresh.r, max(fresh.g, fresh.b)), max(histVal.r, max(histVal.g, histVal.b)));
       let diffRgb = max(abs(fresh.r - histVal.r), max(abs(fresh.g - histVal.g), abs(fresh.b - histVal.b))) / (1.0 + peakRgb);
-      let diff = max(diffA, diffRgb);
+      let diff = max(diffA, diffRgb * 0.45);
       let baseW = clamp(u.camDeltaScaleX.w, 0.35, 0.96);
-      let freshW = mix(baseW, 0.96, smoothstep(0.10, 0.35, diff));
+      let freshW = mix(baseW, 0.96, smoothstep(0.14, 0.42, diff));
       outVal = mix(histVal, fresh, freshW);
     } else {
       outVal = fresh;
@@ -2108,7 +2142,7 @@ export async function createVolumetricClouds(
       uf[54] = 1 / DEFAULT_CLOUD_SHELL.detailTileKm
       uf[55] = detailErosion
       // 14: camDeltaScaleX (xyz = camDelta + wind * dt, w = rate-independent base fresh weight)
-      const baseFreshW = useHistory ? clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.95) : 1.0
+      const baseFreshW = useHistory ? clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.85) : 1.0
       uf[56] = deltaX; uf[57] = deltaY; uf[58] = deltaZ; uf[59] = baseFreshW
       // 15: sched (vec4u)
       uu[60] = bayer[0]; uu[61] = bayer[1]; uu[62] = fullFrame ? 1 : 0; uu[63] = useHistory ? 1 : 0

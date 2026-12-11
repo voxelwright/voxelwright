@@ -12,6 +12,9 @@
 //        - Defect 2: golden-hour inner billow structure & warm-rim vs cool-shadow separation.
 //        - Defect 3: sculpted midday & golden-hour shaded lobe dynamic range (p90/p15).
 //        - Defect 4: grounded base envelope with < 2% detached sub-puff columns (legacy main fails > 5%).
+//        - Defect 5: golden-hour 4-/8-px lattice sensitivity — parity-balanced Latin-square 4x4 schedule,
+//          per-block aperiodic bijection & spatial age decorrelation, bounded low-tau sunlit rim slope,
+//          half-step dense-wall entry refinement, and jitter-tolerant golden-hour rim reprojection.
 //        - MACRO_WGSL conservative occupancy: 0 false-negative skipped cloud samples across all regimes.
 //
 //   node --test engine/test/volumetric-clouds-look.mjs
@@ -751,4 +754,309 @@ test('Defects 2 & 3: pier-day and golden-hour raymarches show sculpted shaded lo
   })
   assert.ok(goldC.count > 100 && goldC.ratio >= 3.2, `golden-hour Style C lobe contrast ${goldC.ratio.toFixed(2)}x must be >= 3.2x (p15=${goldC.p15.toFixed(2)}, p90=${goldC.p90.toFixed(2)})`)
   assert.ok(goldC.rb90 / Math.max(goldC.rb15, 1e-4) >= 1.8, `golden-hour Style C gold-rim/lavender-shadow R/B span ${goldC.rb15.toFixed(2)}..${goldC.rb90.toFixed(2)}`)
+})
+
+test('Defect 5: golden-hour 4-/8-px lattice guard — parity-balanced aperiodic 4x4 schedule, rim derivative, and jitter-tolerant reprojection', () => {
+  const traceWgsl = capturedShaders.get('vol-clouds-trace')
+  const reprojWgsl = capturedShaders.get('vol-clouds-reproject')
+
+  // 1. Parse CLOUD_BAYER_OFFSETS directly from shipped WGSL and verify Latin-square + checkerboard parity balance.
+  const tblMatch = /const\s+CLOUD_BAYER_OFFSETS\s*=\s*array<vec2u,\s*16>\s*\(([^;]+)\);/.exec(stripComments(traceWgsl))
+  assert.ok(tblMatch, 'CLOUD_BAYER_OFFSETS constant array must exist in vol-clouds-trace WGSL')
+  const schedule = [...tblMatch[1].matchAll(/vec2u\(\s*(\d+)u\s*,\s*(\d+)u\s*\)/g)].map((m) => [Number(m[1]), Number(m[2])])
+  assert.equal(schedule.length, 16, 'CLOUD_BAYER_OFFSETS must contain 16 offsets')
+
+  const analyzeSchedule = (sched) => {
+    const seen = new Set()
+    const age = Array.from({ length: 4 }, () => new Array(4).fill(-1))
+    for (let i = 0; i < 16; i++) {
+      const [x, y] = sched[i]
+      assert.ok(x >= 0 && x < 4 && y >= 0 && y < 4, `offset [${x},${y}] in [0..3]^2`)
+      seen.add(y * 4 + x)
+      age[y][x] = i
+    }
+    assert.equal(seen.size, 16, 'all 16 sub-pixels visited once per 16 frames')
+    for (let q = 0; q < 4; q++) {
+      const xs = new Set(sched.slice(q * 4, q * 4 + 4).map((p) => p[0]))
+      const ys = new Set(sched.slice(q * 4, q * 4 + 4).map((p) => p[1]))
+      assert.equal(xs.size, 4, `quarter ${q} hits all 4 X columns`)
+      assert.equal(ys.size, 4, `quarter ${q} hits all 4 Y rows`)
+    }
+    let evenSum = 0, oddSum = 0, checkerDft = 0
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+      const parity = (x + y) & 1
+      if (parity === 0) evenSum += age[y][x]
+      else oddSum += age[y][x]
+      checkerDft += ((x + y) & 1 ? -1 : 1) * age[y][x]
+    }
+    return { parityBias: Math.abs(evenSum / 8 - oddSum / 8), checkerDft: Math.abs(checkerDft) }
+  }
+
+  const shippedStats = analyzeSchedule(schedule)
+  assert.ok(shippedStats.parityBias <= 1.0, `checkerboard age bias ${shippedStats.parityBias.toFixed(2)} must be <= 1.0`)
+  assert.ok(shippedStats.checkerDft <= 8.0, `checkerboard DFT |F(2,2)| ${shippedStats.checkerDft.toFixed(2)} must be <= 8.0`)
+
+  // Positive control: legacy schedule put all even-parity cells in frames 0..7 and all odd-parity cells in frames 8..15.
+  const legacySchedule = [
+    [0, 0], [2, 2], [1, 3], [3, 1],
+    [2, 0], [0, 2], [3, 3], [1, 1],
+    [1, 0], [3, 2], [0, 3], [2, 1],
+    [3, 0], [1, 2], [2, 3], [0, 1],
+  ]
+  const legacyStats = analyzeSchedule(legacySchedule)
+  assert.equal(legacyStats.parityBias, 8.0, 'positive control: legacy schedule has maximum 8-frame checkerboard bias')
+  assert.equal(legacyStats.checkerDft, 64, 'positive control: legacy schedule has maximum checkerboard DFT=64')
+
+  // 2. Verify per-block aperiodic bijection and 4-/8-px spatial lattice decorrelation from shipped WGSL.
+  const hashWgsl = extractFn(traceWgsl, 'cloudBlockHash').body
+  assert.match(hashWgsl, /1664525u/, 'cloudBlockHash uses LCG/murmur spatial mix')
+  const offsetWgsl = extractFn(traceWgsl, 'blockBayerOffset').body
+  assert.match(offsetWgsl, /\(frameIdx\s*\+\s*\(h\s*&\s*15u\)\)\s*&\s*15u/, 'per-block phase shift modulo 16')
+  assert.match(offsetWgsl, /off\.x\s*\^\s*\(\(h\s*>>\s*4u\)\s*&\s*3u\)/, 'per-block 2-bit X coordinate XOR')
+  assert.match(offsetWgsl, /off\.y\s*\^\s*\(\(h\s*>>\s*6u\)\s*&\s*3u\)/, 'per-block 2-bit Y coordinate XOR')
+
+  const cloudBlockHash = (bx, by) => {
+    let h = (imul(bx, 1664525) + imul(by, 1013904223) + 279470273) >>> 0
+    h = imul((h ^ (h >>> 15)) >>> 0, 2246822519)
+    return (h ^ (h >>> 13)) >>> 0
+  }
+  const blockBayerOffset = (bx, by, frameIdx) => {
+    const h = cloudBlockHash(bx, by)
+    const off = schedule[(frameIdx + (h & 15)) & 15]
+    return [off[0] ^ ((h >>> 4) & 3), off[1] ^ ((h >>> 6) & 3)]
+  }
+
+  // Strict 16-frame bijection on every block in a 16x16 block grid (64x64 half-res pixels).
+  const blocksN = 16
+  for (let by = 0; by < blocksN; by++) for (let bx = 0; bx < blocksN; bx++) {
+    const visited = new Set()
+    for (let f = 0; f < 16; f++) {
+      const [ox, oy] = blockBayerOffset(bx, by, f)
+      visited.add(oy * 4 + ox)
+    }
+    assert.equal(visited.size, 16, `block (${bx},${by}) visits all 16 sub-pixels once per 16 frames`)
+  }
+
+  // Measure coherent 4-px & 8-px full-res (= 2-px & 4-px half-res: k=16, k=8 on 32-texel rows/cols)
+  // periodic spatial age energy across the 64x64 half-res map (exact frequencies probed by latticeP95).
+  const measureAgeLatticeEnergy = (usePerBlock) => {
+    const W = 64, H = 64
+    const age = new Float32Array(W * H)
+    for (let f = 0; f < 16; f++) {
+      const curAge = 15 - f
+      for (let by = 0; by < H / 4; by++) for (let bx = 0; bx < W / 4; bx++) {
+        const [ox, oy] = usePerBlock ? blockBayerOffset(bx, by, f) : legacySchedule[f]
+        age[(by * 4 + oy) * W + (bx * 4 + ox)] = curAge
+      }
+    }
+    let sumMag = 0, n = 0
+    for (const k of [8, 16]) {
+      for (let y = 0; y < H; y++) {
+        let re = 0, im = 0
+        for (let x = 0; x < 32; x++) {
+          const ang = (2 * Math.PI * k * x) / 32
+          re += age[y * W + x] * Math.cos(ang)
+          im -= age[y * W + x] * Math.sin(ang)
+        }
+        sumMag += Math.hypot(re, im) / 32
+        n++
+      }
+      for (let x = 0; x < W; x++) {
+        let re = 0, im = 0
+        for (let y = 0; y < 32; y++) {
+          const ang = (2 * Math.PI * k * y) / 32
+          re += age[y * W + x] * Math.cos(ang)
+          im -= age[y * W + x] * Math.sin(ang)
+        }
+        sumMag += Math.hypot(re, im) / 32
+        n++
+      }
+    }
+    return sumMag / n
+  }
+  const shippedLattice = measureAgeLatticeEnergy(true)
+  const legacyLattice = measureAgeLatticeEnergy(false)
+  assert.ok(
+    shippedLattice < legacyLattice * 0.45,
+    `per-block aperiodic schedule 4-/8-px full-res age DFT mean (${shippedLattice.toFixed(3)}) must be < 45% of synchronized global schedule (${legacyLattice.toFixed(3)})`,
+  )
+
+  // 3. Golden-hour rim derivative, half-step wall-entry refinement, and jitter-tolerant reprojection.
+  const marchWgsl = extractFn(traceWgsl, 'marchCloudRay').body
+  assert.match(marchWgsl, /!firstHitDone\s*&&\s*transmittance\s*>\s*0\.99\s*&&\s*sigmaT\s*\*\s*baseDt\s*>\s*0\.6/, 'half-step dense cloud-wall entry refinement present in marchCloudRay')
+
+  const hgPhaseFn = compileScalarWgslFn(traceWgsl, 'hgPhase')
+  const evalSun = compileScalarWgslFn(
+    traceWgsl,
+    'evalSunEnergy',
+    `const u = { sunColG1: { w: 0.54 }, ambSkyG2: { w: -0.30 } };
+     const hgPhase = ${hgPhaseFn.toString()};`,
+  )
+  const rimSlope = Math.abs(evalSun(0.0, 0.6) - evalSun(0.15, 0.6)) / 0.15
+  assert.ok(rimSlope <= 3.15, `golden-hour low-tau rim slope ${rimSlope.toFixed(3)} must stay <= 3.15 to prevent single-step speckle`)
+  const rimContrast = evalSun(0.05, 0.6) / Math.max(evalSun(1.5, 0.6), 1e-6)
+  assert.ok(rimContrast >= 2.8, `golden-hour rim-to-body ratio ${rimContrast.toFixed(2)}x must remain >= 2.8x`)
+
+  // Parse cs_reproject_clouds temporal diff weighting & smoothstep thresholds directly from WGSL.
+  const reprojBody = extractFn(reprojWgsl, 'cs_reproject_clouds').body
+  const diffMatch = /let\s+diff\s*=\s*max\(diffA,\s*diffRgb\s*\*\s*([0-9.]+)\);/.exec(reprojBody)
+  assert.ok(diffMatch, 'cs_reproject_clouds must weight diffRgb in temporal diff guard')
+  const diffRgbWeight = Number(diffMatch[1])
+  const smoothMatch = /let\s+freshW\s*=\s*mix\(baseW,\s*([0-9.]+),\s*smoothstep\(([0-9.]+),\s*([0-9.]+),\s*diff\)\);/.exec(reprojBody)
+  assert.ok(smoothMatch, 'cs_reproject_clouds must compute freshW via smoothstep(lo, hi, diff)')
+  const [, freshHiStr, diffLoStr, diffHiStr] = smoothMatch
+  const freshHi = Number(freshHiStr), diffLo = Number(diffLoStr), diffHi = Number(diffHiStr)
+
+  // Multi-phase golden-hour Style C raymarch jitter check (shipped half-step entry vs legacy unrefined).
+  const LIGHT_STEP_FRACS = [0.06, 0.15, 0.31, 0.54, 0.90, 1.55]
+  const LIGHT_CONE_XY = [[0, 0], [0.32, 0.14], [-0.22, 0.38], [0.10, -0.48], [-0.52, -0.18], [0.28, 0.44]]
+  const sunAngle = ((((17.55 % 24) + 24) % 24 - 6) / 12) * Math.PI
+  const sunDir = unit3(Math.cos(sunAngle) * 0.8 - Math.sin(sunAngle) * 0.27, Math.sin(sunAngle) * 0.9, Math.cos(sunAngle) * 0.6 + Math.sin(sunAngle) * 0.36)
+  const elevDeg = Math.asin(clamp(sunDir[1], -1, 1)) * (180 / Math.PI)
+  const airMass = Math.min(1 / (Math.max(sunDir[1], 0.002) + 0.15 * Math.pow(Math.max(elevDeg + 3.885, 0.2), -1.253)), 26)
+  const hf = clamp((sunDir[1] + 0.06) / 0.075, 0, 1), sf = hf * hf * (3 - 2 * hf)
+  const sunCol = [
+    3.55 * 0.66 * 2.05 * Math.exp(-0.074 * airMass) * sf,
+    3.40 * 0.66 * 1.65 * Math.exp(-0.156 * airMass) * sf,
+    3.22 * 0.66 * 1.04 * Math.exp(-0.293 * airMass) * sf,
+  ]
+  const cfg = {
+    camPos: [51.9216, 0.0284, 66.1757], ambSky: [0.52, 0.23, 0.51], ambGround: [0.31, 0.12, 0.27],
+    coverage: 0.56, densityScale: 10.6, cloudType: 0.78, detailErosion: 0.45, wind: [0.018, 0, 0.006], time: 30,
+  }
+  const yaw = 138 * Math.PI / 180, pitch = 12 * Math.PI / 180
+  const fwd = unit3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch))
+  const right = unit3(...cross3(fwd, [0, 1, 0])), up = cross3(right, fwd)
+  const tanHalf = Math.tan(24 * Math.PI / 180), aspect = 2.6
+  const refAxis = Math.abs(sunDir[1]) > 0.92 ? [1, 0, 0] : [0, 1, 0]
+  const t1 = unit3(...cross3(refAxis, sunDir)), t2 = cross3(sunDir, t1)
+  const intersect = (r0, rdY, radius) => {
+    const b = r0 * rdY, c = (r0 - radius) * (r0 + radius), disc = b * b - c
+    if (disc < 0) return [-1, -1]
+    const s = Math.sqrt(disc)
+    if (b >= 0) { const t0 = -b - s; return [t0, Math.abs(t0) > 1e-5 ? c / t0 : -b + s] }
+    const t1v = -b + s; return [Math.abs(t1v) > 1e-5 ? c / t1v : -b - s, t1v]
+  }
+  const legacyEvalSun = (tau, cosTheta) => {
+    const tauEff = tau * 2.30
+    let scatter = 0, atten = 1, contrib = 1, phaseAtten = 1
+    for (let oct = 0; oct < 3; oct++) {
+      const beer = Math.exp(-tauEff * atten)
+      const rawFwd = hgPhaseFn(cosTheta, 0.54 * phaseAtten)
+      const fwdP = rawFwd / (1 + rawFwd * 0.24)
+      const ph = mix(hgPhaseFn(cosTheta, -0.30 * phaseAtten), fwdP, 0.72)
+      scatter += contrib * beer * ph
+      atten *= 0.44; contrib *= 0.48; phaseAtten *= 0.54
+    }
+    const rim = Math.exp(-tauEff * 1.2) * 0.32
+    const powder = 1 - Math.exp(-tau * 2.4)
+    const pb = mix(0.70 + 0.30 * powder, 1, smoothstep(-0.40, 0.20, cosTheta))
+    return (scatter + rim / (4 * Math.PI)) * pb * (4 * Math.PI)
+  }
+  const marchRay = (rd, jitter, shippedMode) => {
+    const rEarth = 6360, minAlt = 1.2, maxAlt = 3.8, invThick = 1 / 2.6, stepScale = 2.6 * 0.48
+    const r0 = rEarth + cfg.camPos[1]
+    const tStart = Math.max(intersect(r0, rd[1], rEarth + minAlt)[1], 0)
+    const tEnd = Math.min(intersect(r0, rd[1], rEarth + maxAlt)[1], tStart + 110)
+    if (tEnd <= tStart + 0.001) return [0, 0, 0, 1]
+    const baseDt = (tEnd - tStart) / 48
+    const cosTheta = rd[0] * sunDir[0] + rd[1] * sunDir[1] + rd[2] * sunDir[2]
+    let t = tStart + jitter * baseDt, trans = 1, rr = 0, rg = 0, rb = 0, zeroStreak = 0, firstHitDone = false
+    for (let step = 0; step < 48 && t < tEnd && trans >= 0.01; step++) {
+      const stride = zeroStreak >= 3 ? 2 : 1
+      const dt = Math.min(baseDt * stride, tEnd - t)
+      const pxP = rd[0] * t, pyP = r0 + rd[1] * t, pzP = rd[2] * t
+      const altKm = Math.hypot(pxP, pyP, pzP) - rEarth, h = (altKm - minAlt) * invThick
+      const wx = cfg.camPos[0] + rd[0] * t, wz = cfg.camPos[2] + rd[2] * t
+      const sigmaT = sampleDensityShipped(wx, altKm, wz, h, zeroStreak < 3, cfg)
+      if (sigmaT > 0.0005) {
+        if (zeroStreak >= 3) { t = Math.max(tStart, t - baseDt); zeroStreak = 0; continue }
+        if (shippedMode && !firstHitDone && trans > 0.99 && sigmaT * baseDt > 0.6) {
+          t = Math.max(tStart, t - baseDt * 0.5); firstHitDone = true; continue
+        }
+        zeroStreak = 0; firstHitDone = true
+        const effSigma = sigmaT * (1 - smoothstep(66, 110, t - tStart))
+        if (effSigma > 0.0002) {
+          let lightTau = 0, prevFrac = 0
+          for (let i = 0; i < 6; i++) {
+            const frac = LIGHT_STEP_FRACS[i], dist = frac * stepScale, ds = (frac - prevFrac) * stepScale
+            prevFrac = frac
+            const cs = dist * 0.28
+            const cx = (t1[0] * LIGHT_CONE_XY[i][0] + t2[0] * LIGHT_CONE_XY[i][1]) * cs
+            const cy = (t1[1] * LIGHT_CONE_XY[i][0] + t2[1] * LIGHT_CONE_XY[i][1]) * cs
+            const cz = (t1[2] * LIGHT_CONE_XY[i][0] + t2[2] * LIGHT_CONE_XY[i][1]) * cs
+            const lAlt = Math.hypot(pxP + sunDir[0] * dist + cx, pyP + sunDir[1] * dist + cy, pzP + sunDir[2] * dist + cz) - rEarth
+            const lh = (lAlt - minAlt) * invThick
+            if (lh > 0.001 && lh < 0.999) lightTau += sampleDensityShipped(wx + sunDir[0] * dist + cx, lAlt, wz + sunDir[2] * dist + cz, lh, i < 2, cfg) * ds
+          }
+          const energy = shippedMode ? evalSun(lightTau, cosTheta) : legacyEvalSun(lightTau, cosTheta)
+          const normDens = clamp(sigmaT / cfg.densityScale, 0, 1)
+          const at = smoothstep(0.04, 0.68, h)
+          const occ = mix(0.68, 1.24, smoothstep(0.03, 0.62, h)) * mix(0.66, 1.0, Math.exp(-lightTau * 0.32)) * mix(1.0, 0.72, normDens * (1 - smoothstep(0.45, 0.85, h)))
+          const stT = Math.exp(-effSigma * dt), wgt = trans * (1 - stT)
+          rr += wgt * (sunCol[0] * energy + mix(cfg.ambGround[0] * 0.90, cfg.ambSky[0] * 1.15, at) * occ)
+          rg += wgt * (sunCol[1] * energy + mix(cfg.ambGround[1] * 0.90, cfg.ambSky[1] * 1.15, at) * occ)
+          rb += wgt * (sunCol[2] * energy + mix(cfg.ambGround[2] * 0.90, cfg.ambSky[2] * 1.15, at) * occ)
+          trans *= stT
+        }
+      } else zeroStreak++
+      t += dt
+    }
+    return [rr, rg, rb, trans < 0.01 ? 0 : trans]
+  }
+
+  const W = 64, H = 24, phases = [0.125, 0.375, 0.625, 0.875]
+  const diffRgbs = [], legacyDiffRgbs = []
+  let cloudSamples = 0, shippedHighReset = 0, legacyHighReset = 0
+  const baseW60 = 0.42
+  for (let y = 0; y < H; y++) {
+    const ndcY = 1 - ((y + 0.5) / H) * 2
+    for (let x = 0; x < W; x++) {
+      const ndcX = ((x + 0.5) / W) * 2 - 1
+      const rd = unit3(
+        fwd[0] + right[0] * ndcX * tanHalf * aspect + up[0] * ndcY * tanHalf,
+        fwd[1] + right[1] * ndcX * tanHalf * aspect + up[1] * ndcY * tanHalf,
+        fwd[2] + right[2] * ndcX * tanHalf * aspect + up[2] * ndcY * tanHalf,
+      )
+      if (rd[1] < 0.03) continue
+      const samples = phases.map((j) => marchRay(rd, j, true))
+      const legSamples = phases.map((j) => marchRay(rd, j, false))
+      const mean = [0, 0, 0, 0], legMean = [0, 0, 0, 0]
+      for (let i = 0; i < 4; i++) for (let c = 0; c < 4; c++) { mean[c] += samples[i][c] * 0.25; legMean[c] += legSamples[i][c] * 0.25 }
+      if (1 - mean[3] < 0.15) continue
+      for (let i = 0; i < 4; i++) {
+        cloudSamples++
+        const s = samples[i], ls = legSamples[i]
+        const pk = Math.max(s[0], s[1], s[2], mean[0], mean[1], mean[2])
+        const dr = Math.max(Math.abs(s[0] - mean[0]), Math.abs(s[1] - mean[1]), Math.abs(s[2] - mean[2])) / (1 + pk)
+        const da = Math.abs(s[3] - mean[3])
+        diffRgbs.push(dr)
+        const shippedDiff = Math.max(da, dr * diffRgbWeight)
+        if (mix(baseW60, freshHi, smoothstep(diffLo, diffHi, shippedDiff)) > 0.75) shippedHighReset++
+
+        const lpk = Math.max(ls[0], ls[1], ls[2], legMean[0], legMean[1], legMean[2])
+        const ldr = Math.max(Math.abs(ls[0] - legMean[0]), Math.abs(ls[1] - legMean[1]), Math.abs(ls[2] - legMean[2])) / (1 + lpk)
+        const lda = Math.abs(ls[3] - legMean[3])
+        legacyDiffRgbs.push(ldr)
+        const legacyDiff = Math.max(lda, ldr)
+        if (mix(baseW60, 0.96, smoothstep(0.10, 0.35, legacyDiff)) > 0.75) legacyHighReset++
+      }
+    }
+  }
+  diffRgbs.sort((a, b) => a - b)
+  legacyDiffRgbs.sort((a, b) => a - b)
+  const p95 = diffRgbs[Math.floor(diffRgbs.length * 0.95)] || 0
+  const legP95 = legacyDiffRgbs[Math.floor(legacyDiffRgbs.length * 0.95)] || 0
+  const shippedResetFrac = shippedHighReset / Math.max(1, cloudSamples)
+  const legacyResetFrac = legacyHighReset / Math.max(1, cloudSamples)
+  assert.ok(cloudSamples > 400, `enough golden-hour Style C cloud samples (${cloudSamples})`)
+  assert.ok(p95 < 0.25 && p95 < legP95, `shipped golden-hour diffRgb p95 (${p95.toFixed(3)}) must be < 0.25 and below legacy (${legP95.toFixed(3)})`)
+  assert.ok(
+    shippedResetFrac < 0.04,
+    `stationary golden-hour Style C temporal reset rate (${(shippedResetFrac * 100).toFixed(1)}%) must be < 4%`,
+  )
+  assert.ok(
+    legacyResetFrac > 0.06 && legacyResetFrac > shippedResetFrac * 2.5,
+    `positive control: legacy rim + unweighted diffRgb triggers ${(legacyResetFrac * 100).toFixed(1)}% high resets vs shipped ${(shippedResetFrac * 100).toFixed(1)}%`,
+  )
 })
