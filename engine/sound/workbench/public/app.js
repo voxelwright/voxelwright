@@ -8,7 +8,129 @@
 
 import { adopt, defineLook, getStage, release, refresh, SLIM_FINISHES, toast as vxToast } from '/kit/src/index.js'
 
-const ACCENT_SWATCHES = ['#ff4fa0', '#ffae34', '#35d0ba', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
+// ── AW-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
+const AW03_BRAND = Object.freeze({
+  title: 'Audio Studio · AW-03',
+  vendor: 'VOXELWRIGHT',
+  lookPrefix: 'aw03',
+})
+
+const VU_FLOOR = -30
+const VU_CEIL = 8
+const VU_SEGMENTS = 16
+const VU_SCALE_TICKS = Object.freeze([8, 0, -8, -20, -30])
+
+const AW03_HEADER_BUDGET = Object.freeze({
+  mobileWidth: 390,
+  cheekWidth: 8,
+  deckHorizontalPadding: 20,
+  maxBrandWidth: 196,
+  maxStatusWidth: 136,
+  minGap: 8,
+})
+
+function clamp01(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 0
+  return Math.max(0, Math.min(1, n))
+}
+
+function encoderFraction(value, min = 0, max = 100) {
+  const lo = Number(min)
+  const hi = Number(max)
+  const v = Number(value)
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || !Number.isFinite(v) || hi <= lo) return 0
+  return clamp01((v - lo) / (hi - lo))
+}
+
+function encoderLitPips(value, min = 0, max = 100, pipCount = 11) {
+  const count = Math.max(1, Math.round(Number(pipCount) || 11))
+  return Math.round(encoderFraction(value, min, max) * count)
+}
+
+function encoderPipGeometry(pipCount = 11, radius = 21, cx = 24, cy = 24) {
+  const count = Math.max(1, Math.round(Number(pipCount) || 11))
+  const sweep = Math.PI * 1.5
+  const pts = []
+  for (let i = 0; i < count; i++) {
+    const frac = count === 1 ? 0.5 : i / (count - 1)
+    const angleRad = (frac - 0.5) * sweep
+    pts.push({
+      x: Number((cx + Math.sin(angleRad) * radius).toFixed(2)),
+      y: Number((cy - Math.cos(angleRad) * radius).toFixed(2)),
+      angleRad,
+    })
+  }
+  return pts
+}
+
+function vuLitCount(db, segments = VU_SEGMENTS) {
+  const count = Math.max(1, Math.round(Number(segments) || VU_SEGMENTS))
+  const n = Number(db)
+  if (!Number.isFinite(n) || n <= VU_FLOOR) return 0
+  const frac = clamp01((n - VU_FLOOR) / (VU_CEIL - VU_FLOOR))
+  return Math.max(0, Math.min(count, Math.round(frac * count)))
+}
+
+function vuBandClass(index, segments = VU_SEGMENTS) {
+  const count = Math.max(1, Math.round(Number(segments) || VU_SEGMENTS))
+  const midpoint = (index + 0.5) / count
+  if (midpoint > 0.78) return 'on-high'
+  if (midpoint > 0.58) return 'on-mid'
+  return 'on-go'
+}
+
+function miniWaveBars(id, kind = 'sfx', duration = 1, peaks = null, barCount = 24) {
+  const count = Math.max(4, Math.round(Number(barCount) || 24))
+  if (Array.isArray(peaks) && peaks.length > 0) {
+    const out = []
+    for (let i = 0; i < count; i++) {
+      const start = Math.floor((i * peaks.length) / count)
+      const end = Math.max(start + 1, Math.floor(((i + 1) * peaks.length) / count))
+      let max = 0
+      for (let j = start; j < end; j++) max = Math.max(max, Number(peaks[j]) || 0)
+      out.push(Number(Math.max(0.14, Math.min(1, Math.sqrt(max))).toFixed(3)))
+    }
+    return out
+  }
+  let h = 2166136261
+  const text = String(id || 'cue')
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 16777619) >>> 0
+  }
+  const durFactor = Math.min(1, Math.max(0.35, Number(duration) || 0.5))
+  const out = []
+  for (let i = 0; i < count; i++) {
+    h = (Math.imul(h ^ (i + 17), 1664525) + 1013904223) >>> 0
+    const jitter = ((h >>> 16) & 0xff) / 255
+    const t = i / Math.max(1, count - 1)
+    let env
+    if (kind === 'bed' || kind === 'music' || kind === 'radio') {
+      env = 0.42 + 0.38 * Math.sin(t * Math.PI * 2.5 + (h & 7)) * 0.5 + 0.35 * jitter
+    } else {
+      const attack = Math.min(1, (t * 6) + 0.15)
+      const decay = Math.exp(-t * (3.6 - 1.2 * durFactor))
+      env = attack * decay * (0.45 + 0.55 * jitter)
+    }
+    out.push(Number(Math.max(0.14, Math.min(1, env)).toFixed(3)))
+  }
+  return out
+}
+
+function checkMobileHeaderBudget(budget = AW03_HEADER_BUDGET) {
+  const innerWidth = budget.mobileWidth - 2 * budget.cheekWidth - budget.deckHorizontalPadding
+  const used = budget.maxBrandWidth + budget.maxStatusWidth + budget.minGap
+  return {
+    innerWidth,
+    used,
+    remaining: innerWidth - used,
+    fits: used <= innerWidth,
+  }
+}
+// ── End AW-03 pure helpers ──
+
+const ACCENT_SWATCHES = ['#ff4f24', '#ffae34', '#2dd47a', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
 
 const MODEL_OPTIONS = [
   { value: 'fal-ai/elevenlabs/sound-effects/v3', label: 'fal.ai · ElevenLabs SFX v3 ($0.002/s)', provider: 'fal' },
@@ -74,18 +196,38 @@ let uid = 0
 const nextId = (p) => `${p}-${++uid}`
 
 const finishKeys = [...document.querySelectorAll('.finish-bank [data-finish]')]
-// Each native finish keeps its own material table, including when revisited.
-for (const [finish, materials] of Object.entries(SLIM_FINISHES)) {
-  defineLook(`aw02-${finish}`, { from: 'slim', materials })
+const AW03_MATERIALS = {
+  enamel: { day: '#ff4f24', night: '#ff5d34', jitter: 0.005 },
+  light: { day: '#ff4f24', night: '#ff6a3d', glow: 0.96 },
+  signal: { day: '#ff4f24', night: '#ff6a3d', glow: 1 },
+  'light-warm': { day: '#ffaa44', night: '#ffbe66', glow: 0.72 },
+  'light-go': { day: '#2dd47a', night: '#3ee88a', glow: 1 },
+  'light-stop': { day: '#ff4f24', night: '#ff6138', glow: 1 },
 }
-// The slim look inherits the continuous lit meter. Use the segmented component
-// with the same dark rail and emitter palette as the rest of the console.
-defineLook('aw02-meter', { from: 'slim', parts: { meter: undefined } })
+const AW03_CHASSIS_OVERRIDES = {
+  alloy: {
+    chalk: { day: '#26282d', night: '#1f2125', jitter: 0.004 },
+    floor: { day: '#101215', night: '#0c0e10', jitter: 0.003 },
+    slate: { day: '#1c1e22', night: '#16181c', jitter: 0.004 },
+    gasket: { day: '#0e1012', night: '#0a0b0d', jitter: 0.003 },
+    steel: { day: '#4b4f56', night: '#3e4248', jitter: 0.006 },
+    key: { day: '#282b30', night: '#212328', jitter: 0.005 },
+  },
+}
+// Each native finish keeps its own material table with AW-03 obsidian & Vermilion tokens.
+for (const [finish, materials] of Object.entries(SLIM_FINISHES)) {
+  defineLook(`${AW03_BRAND.lookPrefix}-${finish}`, {
+    from: 'slim',
+    materials: { ...materials, ...AW03_CHASSIS_OVERRIDES[finish], ...AW03_MATERIALS },
+  })
+}
+// The slim look inherits the horizontal meter; AW-03 renders its own vertical stereo LED VU.
+defineLook(`${AW03_BRAND.lookPrefix}-meter`, { from: 'slim', parts: { meter: undefined } })
 
 function setFinish(finish) {
   const root = document.documentElement
   root.dataset.vxFinish = finish
-  root.style.setProperty('--vx-look', `aw02-${finish}`)
+  root.style.setProperty('--vx-look', `${AW03_BRAND.lookPrefix}-${finish}`)
   $('#app').dataset.vxFinish = finish
   for (const button of finishKeys) button.setAttribute('aria-pressed', String(button.dataset.finish === finish))
   for (const part of getStage()?.lives.values() ?? []) part.retint()
@@ -154,7 +296,7 @@ function mount(container, ...nodes) {
 // Kit parts, as small builders. Every one is real HTML underneath.
 const key = (label, { kind, icon, onClick, disabled, title, id, busyOff, cls, ...rest } = {}) =>
   el('button', {
-    class: `vx-button${cls ? ` ${cls}` : ''}`,
+    class: `vx-button vx-hw-key${cls ? ` ${cls}` : ''}`,
     type: 'button',
     'data-vx-kind': kind,
     disabled,
@@ -164,6 +306,40 @@ const key = (label, { kind, icon, onClick, disabled, title, id, busyOff, cls, ..
     onClick,
     ...rest,
   }, label)
+
+const SVG_NS = 'http://www.w3.org/2000/svg'
+function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== undefined && v !== null) node.setAttribute(k, String(v))
+  }
+  for (const ch of children) if (ch) node.append(ch)
+  return node
+}
+
+function attachEncoderPips(rotaryWrap, input, pipCount = Number(rotaryWrap.dataset.vxPips || 11)) {
+  const count = Math.max(1, Math.round(pipCount || 11))
+  const pts = encoderPipGeometry(count, 20.5, 24, 24)
+  const circles = pts.map(({ x, y }) => svgEl('circle', { class: 'pip', cx: x, cy: y, r: 1.45 }))
+  const svg = svgEl('svg', { class: 'encoder-pips', viewBox: '0 0 48 48', 'aria-hidden': 'true' }, ...circles)
+  const shell = el('span', { class: 'dial-shell' })
+  if (rotaryWrap.parentNode) rotaryWrap.replaceWith(shell)
+  shell.append(rotaryWrap, svg)
+
+  const sync = () => {
+    const frac = encoderFraction(input.value, input.min, input.max)
+    rotaryWrap.style.setProperty('--angle', `${(frac - 0.5) * Math.PI * 1.5}rad`)
+    const lit = encoderLitPips(input.value, input.min, input.max, count)
+    for (let i = 0; i < circles.length; i++) {
+      if (i < lit) circles[i].setAttribute('data-lit', 'true')
+      else circles[i].removeAttribute('data-lit')
+    }
+  }
+  input.addEventListener('input', sync)
+  input.addEventListener('change', sync)
+  sync()
+  return shell
+}
 
 function well(input, { label, hint, cls } = {}) {
   input.id ||= nextId('f')
@@ -197,13 +373,15 @@ function fader(input, label, fmt = (v) => v) {
   )
 }
 
-/** A stopped encoder on a native range: a dial for fine adjustments. */
+/** A stopped encoder on a native range: a spun-brass pipped dial for fine adjustments. */
 function dial(input, label, fmt = (v) => v) {
   input.id ||= nextId('d')
   const out = el('output', { for: input.id }, fmt(input.value))
   input.addEventListener('input', () => { out.textContent = fmt(input.value) })
+  const rotaryWrap = el('span', { class: 'vx-rotary', 'data-vx-pips': '11' }, input)
+  const shell = attachEncoderPips(rotaryWrap, input, 11)
   return el('div', { class: 'ctl ctl-dial' },
-    el('span', { class: 'vx-rotary', 'data-vx-pips': '11' }, input),
+    shell,
     el('label', { class: 'dial-label', for: input.id }, label, ' ', out),
   )
 }
@@ -296,15 +474,19 @@ function setMobileView(view) {
 const pb = {
   toggle: $('#pb-toggle'),
   glyph: $('#pb-toggle .transport-glyph'),
+  word: $('#pb-toggle .transport-word'),
   title: $('#pb-title'),
   sub: $('#pb-sub'),
   time: $('#pb-time'),
   dur: $('#pb-dur'),
   seek: $('#pb-seek'),
+  seekWrap: $('#pb-seek-wrap'),
   loop: $('#pb-loop'),
   vol: $('#pb-vol'),
   volOut: $('#pb-vol-out'),
 }
+const volDialWrap = $('.vol-dial')
+if (volDialWrap && pb.vol) attachEncoderPips(volDialWrap, pb.vol, 9)
 const loopOn = () => pb.loop.getAttribute('aria-pressed') === 'true'
 const setLoop = (on) => { if (loopOn() !== on) pb.loop.setAttribute('aria-pressed', String(on)) }
 
@@ -319,9 +501,8 @@ let monitor = null
 let playRequest = 0
 let vuFrame = 0
 let lastMeterAt = 0
-const VU_SEGMENTS = 16
-const VU_FLOOR = -36
 let vuMeters = []
+const miniPeakCache = new Map()
 
 function connectMonitor() {
   if (!monitor && typeof AudioContext === 'function') {
@@ -366,7 +547,7 @@ function applyMonitorGain() {
 function showVu(index, db) {
   const meter = vuMeters[index]
   if (!meter) return
-  const level = Math.max(0, Math.min(VU_SEGMENTS, Math.round((db - VU_FLOOR) / -VU_FLOOR * VU_SEGMENTS)))
+  const level = vuLitCount(db, VU_SEGMENTS)
   if (meter.level === level) return
   meter.level = level
   meter.progress.setAttribute('value', String(level))
@@ -454,7 +635,12 @@ const isAccessMode = () => state.status?.auth?.mode === 'access'
 const activeKeyHint = () => (canEdit() ? KEY_HINT : LISTEN_HINT)
 
 function updatePlayerBar() {
-  pb.glyph.textContent = state.isPlaying ? '■' : '▶'
+  const wantGlyph = state.isPlaying ? '■' : '▶'
+  const wantWord = state.isPlaying ? 'Stop' : 'Play'
+  const changed = pb.glyph.textContent !== wantGlyph
+  pb.glyph.textContent = wantGlyph
+  if (pb.word) pb.word.textContent = wantWord
+  if (changed) refresh(pb.toggle)
   pb.toggle.classList.toggle('is-playing', state.isPlaying)
   pb.title.textContent = state.playingLabel || 'Ready to audition'
   pb.title.title = pb.title.textContent
@@ -472,8 +658,10 @@ function updateClock() {
   if (pb.time.textContent !== time) pb.time.textContent = time
   if (pb.dur.textContent !== duration) pb.dur.textContent = duration
   if (!state.seeking) {
-    const v = dur > 0 ? String(Math.round((cur / dur) * 1000)) : '0'
+    const frac = dur > 0 ? clamp01(cur / dur) : 0
+    const v = String(Math.round(frac * 1000))
     if (pb.seek.value !== v) pb.seek.value = v
+    pb.seekWrap?.style.setProperty('--vx-fader-fill', frac.toFixed(4))
   }
 }
 
@@ -515,15 +703,31 @@ for (const event of ['pointerup', 'pointercancel', 'blur']) {
 }
 pb.seek.addEventListener('input', () => {
   const dur = Number.isFinite(state.audio.duration) ? state.audio.duration : 0
-  if (dur > 0) state.audio.currentTime = (Number(pb.seek.value) / 1000) * dur
+  const frac = clamp01(Number(pb.seek.value) / 1000)
+  pb.seekWrap?.style.setProperty('--vx-fader-fill', frac.toFixed(4))
+  if (dur > 0) state.audio.currentTime = frac * dur
 })
 
 // ── Waveforms ───────────────────────────────────────────────────────────────
 
 const waveformRegistry = new Map()
 const WAVE = {
-  saved: { lit: '#6ef7e6', idle: '#4ee6d4', glow: '#4ee6d43d' },
-  draft: { lit: '#ffcf86', idle: '#f2b155', glow: '#f2b1553d' },
+  saved: {
+    primary: '#ff4f24',
+    primaryLit: '#ff7b52',
+    primaryGlow: 'rgb(255 79 36 / 0.42)',
+    secondary: '#2dd47a',
+    secondaryLit: '#54f09d',
+    secondaryGlow: 'rgb(45 212 122 / 0.34)',
+  },
+  draft: {
+    primary: '#f2b155',
+    primaryLit: '#ffd480',
+    primaryGlow: 'rgb(242 177 85 / 0.42)',
+    secondary: '#ff4f24',
+    secondaryLit: '#ff7b52',
+    secondaryGlow: 'rgb(255 79 36 / 0.34)',
+  },
 }
 
 function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
@@ -531,52 +735,68 @@ function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
   const rect = canvas.getBoundingClientRect()
   if (!rect.width) return
   const w = Math.round(rect.width * dpr)
-  const h = Math.round((rect.height || 72) * dpr)
+  const h = Math.round((rect.height || 74) * dpr)
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w
     canvas.height = h
   }
   const ctx = canvas.getContext('2d')
   ctx.clearRect(0, 0, w, h)
-  const bars = peaks
+  const bars = peaks.length ? peaks : [0.05]
   const progress = state.playingUrl === url && state.audio.duration > 0
-    ? Math.min(1, Math.max(0, state.audio.currentTime / state.audio.duration))
+    ? clamp01(state.audio.currentTime / state.audio.duration)
     : -1
   const colors = WAVE[tone] || WAVE.saved
-  // Voxel bars: each bar is a stack of square cells, so the readout matches the kit's grid.
-  const cell = Math.round(3 * dpr)
-  const gap = Math.round(dpr)
-  const step = w / bars.length
-  const barW = Math.max(1, Math.floor(step) - gap)
-  const rows = Math.max(2, Math.floor(h / cell))
-  const mid = Math.floor(rows / 2)
-  // Full division lines and small center ticks on the scope graticule.
-  ctx.fillStyle = '#6ef7e618'
-  for (let i = 1; i < 12; i++) {
-    const x = Math.round(w * i / 12)
-    ctx.fillRect(x, 0, gap, h)
-    ctx.fillRect(x + Math.round(w / 24), (mid - 1) * cell, gap, 2 * cell)
+  const gap = Math.max(1, Math.round(dpr))
+  const midY = Math.round(h / 2)
+
+  // Subtle recessed oscilloscope graticule + Vermilion center zero-axis.
+  ctx.fillStyle = 'rgb(255 255 255 / 0.045)'
+  for (let i = 1; i < 12; i++) ctx.fillRect(Math.round((w * i) / 12), 0, gap, h)
+  for (const y of [0.25, 0.75]) ctx.fillRect(0, Math.floor(h * y), w, gap)
+  ctx.fillStyle = 'rgb(255 79 36 / 0.42)'
+  ctx.fillRect(0, midY, w, gap)
+
+  // Dual emerald (harmonic envelope) + Vermilion (core transient) oscilloscope traces.
+  const samples = Math.max(120, Math.min(320, Math.floor(w / (2 * dpr))))
+  const sampleAt = (t) => {
+    const pos = t * (bars.length - 1)
+    const i0 = Math.floor(pos)
+    const i1 = Math.min(bars.length - 1, i0 + 1)
+    const frac = pos - i0
+    const raw = (Number(bars[i0]) || 0) * (1 - frac) + (Number(bars[i1]) || 0) * frac
+    return Math.sqrt(clamp01(raw))
   }
-  for (const y of [0.25, 0.5, 0.75]) ctx.fillRect(0, Math.floor(h * y), w, gap)
-  ctx.shadowBlur = 4 * dpr
-  ctx.shadowColor = colors.glow
-  for (let i = 0; i < bars.length; i++) {
-    const amp = Math.sqrt(Math.max(0, Math.min(1, bars[i])))
-    const half = Math.max(1, Math.round(amp * (mid - 1)))
-    const x = Math.round(i * step)
-    const on = progress >= 0 && i / bars.length <= progress
-    ctx.fillStyle = on ? colors.lit : colors.idle
-    ctx.globalAlpha = on || progress < 0 ? 0.87 : 0.52
-    for (let r = mid - half; r < mid + half; r++) ctx.fillRect(x, r * cell, barW, cell - gap)
+
+  const drawTrace = (strokeStyle, glow, ampScale, freq, phase, lineW) => {
+    ctx.save()
+    ctx.lineWidth = lineW * dpr
+    ctx.strokeStyle = strokeStyle
+    ctx.shadowBlur = 5 * dpr
+    ctx.shadowColor = glow
+    ctx.beginPath()
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples
+      const x = t * w
+      const env = sampleAt(t)
+      const osc = Math.sin(t * Math.PI * freq + phase) * 0.65 + Math.cos(t * Math.PI * (freq * 1.47) + phase * 1.7) * 0.35
+      const y = midY + env * ampScale * (h * 0.44) * osc
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.stroke()
+    ctx.restore()
   }
-  ctx.globalAlpha = 1
-  ctx.shadowBlur = 0
+
+  drawTrace(progress >= 0 ? colors.secondaryLit : colors.secondary, colors.secondaryGlow, 0.96, 46, 0.4, 1.35)
+  drawTrace(progress >= 0 ? colors.primaryLit : colors.primary, colors.primaryGlow, 0.74, 34, 1.9, 1.6)
+
   if (progress >= 0) {
     const px = Math.round(progress * w)
-    ctx.fillStyle = colors.glow
+    ctx.fillStyle = colors.primaryGlow
     ctx.fillRect(px - 3 * dpr, 0, 6 * dpr, h)
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(px - dpr, 0, Math.max(2, dpr * 2), h)
+    ctx.fillStyle = '#fff6f0'
+    ctx.fillRect(px - gap, 0, Math.max(2, gap * 2), h)
   }
 }
 
@@ -646,27 +866,26 @@ function stereoMeter() {
       'aria-valuetext': `${VU_FLOOR} dBFS or lower`,
     })
     const cells = Array.from({ length: VU_SEGMENTS }, () => el('i'))
-    const bands = cells.map((_, i) => {
-      const midpoint = (i + 0.5) / VU_SEGMENTS
-      return midpoint > 0.8 ? 'on-high' : midpoint > 0.56 ? 'on-mid' : 'on-go'
-    })
+    const bands = cells.map((_, i) => vuBandClass(i, VU_SEGMENTS))
     return {
       level: 0, progress, cells, bands,
-      row: el('div', { class: 'vu-row' },
-        el('span', { class: 'vu-channel', 'aria-hidden': 'true' }, channel),
+      col: el('div', { class: 'vu-col' },
         el('div', { class: 'vx-meter', 'data-vx-kind': 'segmented', 'data-vx-segments': VU_SEGMENTS, 'data-vx-band': 'vu' },
           progress,
-          el('span', { class: 'vx-led-meter', 'aria-hidden': 'true' }, cells),
+          el('span', { class: 'vu-led-vertical', 'aria-hidden': 'true' }, cells),
         ),
+        el('span', { class: 'vu-channel', 'aria-hidden': 'true' }, channel),
       ),
     }
   })
   vuMeters = meters
   return el('section', { class: 'vu-well', 'aria-label': 'Stereo VU meter' },
     el('div', { class: 'vu-heading' }, 'Stereo VU', el('span', {}, 'dBFS')),
-    ...meters.map(({ row }) => row),
-    el('div', { class: 'vu-scale', 'aria-hidden': 'true' },
-      ...[-24, -12, -6, -3, 0].map((db) => el('span', { style: { '--tick': `${(db - VU_FLOOR) / -VU_FLOOR * 100}%` } }, db)),
+    el('div', { class: 'vu-body' },
+      ...meters.map(({ col }) => col),
+      el('div', { class: 'vu-scale-v', 'aria-hidden': 'true' },
+        ...VU_SCALE_TICKS.map((db) => el('span', {}, db > 0 ? `+${db}` : String(db))),
+      ),
     ),
   )
 }
@@ -734,6 +953,9 @@ async function loadItemDetail(id, { auditionSource } = {}) {
     if (state.selectedId !== id) return // a newer pick won
     if (state.selectedDetail?.id !== id) state.auditionSource = 'live'
     state.selectedDetail = detail
+    if (detail.fileDetails?.[0]?.peaks?.length) {
+      miniPeakCache.set(detail.id, miniWaveBars(detail.id, detail.kind, detail.duration, detail.fileDetails[0].peaks, 24))
+    }
     state.selectedVarIndex = Math.min(state.selectedVarIndex, Math.max(0, detail.fileDetails.length - 1))
     if (!detail.drafts.some((d) => d.draftId === state.selectedDraftId)) {
       state.selectedDraftId = detail.drafts[0]?.draftId ?? null
@@ -781,6 +1003,7 @@ function updateTopBar() {
   $('#tip-drafts').textContent = hasDrafts ? 'Open the first unsaved draft' : 'No unsaved drafts'
   saveAll.hidden = !editable
   saveAll.disabled = !hasDrafts || state.busy || state.saveAllState !== 'idle'
+  if (state.saveAllState === 'idle') setActionLabel(saveAll, saveAllIdleText())
   refresh(pill)
   refresh(saveAll)
 
@@ -958,6 +1181,11 @@ function renderListOnly() {
       el('div', { class: 'row-main' },
         el('div', { class: 'row-title', title }, middleLabel(title, 24)),
         el('div', { class: 'row-id', title: file ? `${item.id} · ${file}` : item.id }, middleLabel(item.id, 23)),
+        el('div', { class: 'row-mini-wave', 'aria-hidden': 'true' },
+          ...(miniPeakCache.get(item.id) || miniWaveBars(item.id, item.kind, item.duration, null, 24)).map((h) =>
+            el('i', { style: { '--h': `${Math.round(h * 100)}%` } }),
+          ),
+        ),
       ),
       el('div', { class: 'row-right' },
         el('div', { class: 'row-tags' }, item.files.length > 1 ? el('span', { class: 'tag' }, `${item.files.length}×`) : null, providerTag(item)),
@@ -1534,7 +1762,7 @@ function renderRadioDetail() {
   const freqIn = el('input', { type: 'text', inputmode: 'decimal', value: st.freq })
   const subIn = el('input', { type: 'text', value: st.subtitle || '' })
   const bpmIn = el('input', { type: 'number', inputmode: 'numeric', min: '40', max: '220', value: String(st.bpm || 110) })
-  const accentIn = el('input', { type: 'color', value: st.accent || '#ff4fa0', class: 'color-in', 'aria-label': 'Accent colour' })
+  const accentIn = el('input', { type: 'color', value: st.accent || '#ff4f24', class: 'color-in', 'aria-label': 'Accent colour' })
 
   const head = el('div', { class: 'inspector-head station-detail-head', style: { '--st-accent': st.accent }, dataset: { stationId: st.id } },
     el('div', { class: 'inspector-title-wrap' },
@@ -1987,6 +2215,12 @@ $('#btn-drafts-pill').addEventListener('click', () => {
   void loadItemDetail(target.id, { auditionSource: 'draft' })
 })
 
+const mobileMq = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 560px)') : null
+const saveAllIdleText = () => (mobileMq?.matches ? 'Save' : 'Save all')
+mobileMq?.addEventListener?.('change', () => {
+  if (state.saveAllState === 'idle') setActionLabel($('#btn-save-all'), saveAllIdleText())
+})
+
 $('#btn-save-all').addEventListener('click', async () => {
   if (state.busy || state.saveAllState !== 'idle') return
   const button = $('#btn-save-all')
@@ -1999,7 +2233,7 @@ $('#btn-save-all').addEventListener('click', async () => {
     setActionLabel(button, 'Saved')
     setTimeout(() => {
       state.saveAllState = 'idle'
-      setActionLabel(button, 'Save all')
+      setActionLabel(button, saveAllIdleText())
       updateTopBar()
     }, 1450)
     toast(`Saved ${res.savedCount} draft(s) to the game audio pack`, 'ok')
@@ -2007,7 +2241,7 @@ $('#btn-save-all').addEventListener('click', async () => {
   } catch (err) {
     if (state.saveAllState === 'saving') {
       state.saveAllState = 'idle'
-      setActionLabel(button, 'Save all')
+      setActionLabel(button, saveAllIdleText())
     }
     toast(err.message, 'err')
   } finally {

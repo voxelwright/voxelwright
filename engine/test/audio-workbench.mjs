@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { AudioLibraryService } from '../sound/workbench/library.mjs'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
 import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
@@ -354,6 +355,127 @@ try {
     check(r2.result?.structuredContent?.counts?.sfx === FAL_SFX_ITEMS.length, 'stdio MCP audio_status reports library counts')
     check(r3.result?.structuredContent?.items?.some((i) => i.id === 'sfx/world_car_horn'), 'stdio MCP audio_list filters SFX cues by query')
     check(Boolean(draftId) && r5.result?.structuredContent?.saved === true && existsSync(join(outDir, 'sfx/radio_click_0.mp3')), 'stdio MCP audio_import_file + audio_save_draft commits audio end-to-end')
+  }
+
+  console.log('3b. AW-03 Headless UI, CSS, DOM & Pure Helper Verification')
+  {
+    const publicDir = join(engineRoot, 'sound', 'workbench', 'public')
+    const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
+    const css = readFileSync(join(publicDir, 'styles.css'), 'utf8')
+    const js = readFileSync(join(publicDir, 'app.js'), 'utf8')
+    const guideSound = readFileSync(join(dirname(engineRoot), 'guide', 'sound.md'), 'utf8')
+    const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
+    const cleanCss = stripComments(css)
+
+    // 1) AW-03 branding & zero stale AW-02
+    const stalePattern = /AW[-–]02|aw02/i
+    check(
+      html.includes('Audio Studio · AW-03') &&
+        guideSound.includes('AW-03') &&
+        js.includes("'aw03'") &&
+        css.includes('aw03-meter') &&
+        !stalePattern.test(html) &&
+        !stalePattern.test(css) &&
+        !stalePattern.test(js) &&
+        !stalePattern.test(guideSound),
+      'AW-03 branding present across HTML, CSS, JS, and guide/sound.md with zero stale AW-02 references',
+    )
+
+    // 2) Walnut side cheeks, warm matte obsidian chassis, Golden Gate Vermilion (#FF4F24), zero legacy cyan/pink/transition:all
+    check(
+      html.includes('class="app vx-deck aw03-chassis"') &&
+        html.includes('vx-bolt tl') &&
+        html.includes('cheek-screw left') &&
+        html.includes('brand-led') &&
+        html.includes('aw-mode-rail') &&
+        html.includes('provider-pill'),
+      'index.html wires AW-03 obsidian chassis, corner fasteners, cheek screws, Vermilion brand LED, mode rail, and provider pill',
+    )
+    check(
+      /#ff4f24/i.test(css) &&
+        /#ff4f24/i.test(js) &&
+        css.includes('--cheek:') &&
+        /\.app::before,\s*\.app::after\s*\{[^}]*background:\s*var\(--cheek\)/.test(cleanCss) &&
+        !/\btransition\s*:\s*all\b/i.test(cleanCss) &&
+        !/#ff4fa0/i.test(css + js) &&
+        !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
+      'styles.css and app.js enforce walnut cheeks, warm obsidian, Golden Gate Vermilion #FF4F24, zero transition:all, zero legacy pink/cyan',
+    )
+
+    // 3) Dual Vermilion + emerald scope, vertical -30..+8 dB stereo VU, pipped spun-brass encoders, backlit seek fader
+    check(
+      js.includes('#2dd47a') &&
+        js.includes('#ff4f24') &&
+        js.includes('vu-led-vertical') &&
+        js.includes('vu-scale-v') &&
+        js.includes('encoder-pips') &&
+        js.includes('dial-shell') &&
+        js.includes('row-mini-wave') &&
+        html.includes('pb-seek-wrap') &&
+        html.includes('vx-fader-thumb') &&
+        html.includes('vx-led-pip'),
+      'AW-03 scope (Vermilion + emerald), vertical -30..+8 dB VU, pipped brass encoders, backlit seek fader, and mini row waveforms present',
+    )
+
+    // 4) Desktop bottom transport clearance & >=16px mobile inputs
+    const workspaceRule = /\.workspace\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
+    const detailRule = /\.detail\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
+    const detailPadBottom = /padding\s*:[^;]*?\b(\d+)px\s+[\d.a-z()-]+;/i.exec(detailRule)
+    const detailScrollPad = /scroll-padding-bottom\s*:\s*(\d+)px/i.exec(detailRule)
+    const inputRule = /input:not\([^)]+\),\s*textarea\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
+    check(
+      /min-height:\s*0/.test(workspaceRule) &&
+        /overflow:\s*hidden/.test(workspaceRule) &&
+        Number(detailPadBottom?.[1] ?? 0) >= 24 &&
+        Number(detailScrollPad?.[1] ?? 0) >= 24 &&
+        /font-size:\s*16px\s*!important/.test(inputRule),
+      'desktop .workspace/.detail enforce bottom clearance above docked transport and unconditional 16px text/search inputs',
+    )
+
+    // 5) 390px mobile portrait header & walnut cheek layout rules
+    const mobileBlock = /@media\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    const mobileCheekWidth = /\.app::before,\s*\.app::after\s*\{[^}]*width:\s*(\d+)px/i.exec(mobileBlock)
+    const mobileStatusRule = /\.status-strip\s*\{([^}]*)\}/.exec(mobileBlock)?.[1] ?? ''
+    const mobileTransportRule = /\.transport\s*\{([^}]*)\}/.exec(mobileBlock)?.[1] ?? ''
+    check(
+      Number(mobileCheekWidth?.[1] ?? 0) >= 6 &&
+        /flex-wrap:\s*nowrap/.test(mobileStatusRule) &&
+        /\.brand-copy\s*\{\s*flex-direction:\s*column-reverse/.test(mobileBlock) &&
+        /#btn-drafts-pill[\s\S]*?\.finish-bank\s*\{\s*display:\s*none/.test(mobileBlock) &&
+        /grid-template-areas:\s*"play readout loop vol"\s*"play seek loop vol"/.test(mobileTransportRule),
+      '390px mobile portrait rules preserve walnut side cheeks, collapse header without collision, and keep compact docked transport',
+    )
+
+    // 6) Pure helper unit tests (extracted directly from app.js)
+    const startMarker = '// ── AW-03 pure helpers'
+    const endMarker = '// ── End AW-03 pure helpers ──'
+    const helperSrc = js.slice(js.indexOf(startMarker), js.indexOf(endMarker))
+    const helpers = runInNewContext(
+      `${helperSrc}\n;({ AW03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, encoderFraction, encoderLitPips, encoderPipGeometry, vuLitCount, vuBandClass, miniWaveBars, checkMobileHeaderBudget })`,
+    )
+    const budget = helpers.checkMobileHeaderBudget()
+    const pips11 = helpers.encoderPipGeometry(11)
+    const barsFromPeaks = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, [0.1, 0.8, 0.4, 0.2], 8)
+    const barsFallback = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, null, 24)
+    check(
+      helpers.AW03_BRAND.title === 'Audio Studio · AW-03' &&
+        helpers.VU_FLOOR === -30 &&
+        helpers.VU_CEIL === 8 &&
+        helpers.VU_SCALE_TICKS.join(',') === '8,0,-8,-20,-30' &&
+        helpers.vuLitCount(-30) === 0 &&
+        helpers.vuLitCount(0) >= 12 &&
+        helpers.vuLitCount(8) === 16 &&
+        helpers.vuBandClass(0) === 'on-go' &&
+        helpers.vuBandClass(10) === 'on-mid' &&
+        helpers.vuBandClass(15) === 'on-high' &&
+        helpers.encoderLitPips(50, 0, 100, 11) === 6 &&
+        pips11.length === 11 &&
+        barsFromPeaks.length === 8 &&
+        barsFallback.length === 24 &&
+        budget.fits &&
+        budget.remaining >= 10,
+      `AW-03 pure helpers verify VU -30..+8 dB mapping, 11-pip encoder geometry, mini waveforms, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
+    )
   }
 
   if (!nodeOnly) {
