@@ -1,4 +1,4 @@
-// Headless 3-core phone-tier Wasm memory streaming soak & regression gate (#544).
+// Headless 3-core phone-tier destructive driving memory gate (#544).
 //
 // Exercises all three phone `core.wasm` instances side-by-side over 5.0 km of sloped SF-style Bay streaming
 // (zero GPU, deterministic in CI):
@@ -9,16 +9,16 @@
 //      sliced `nav_upkeep` with street edits, `world_solid_box`, and Bay L0/L1 LRU): guards against 23+ MB
 //      dead `FineBuf` scratch retention, per-tile nav `Region` + 512 KB slab `dlmalloc` churn, and unbounded
 //      `Ground` sector allocation fragmentation.
-//   3. `mover` (`world_budget(2, 16, ...)`, Bay L0/L1 LRU, `world_regrow`, periodic `bodies_blast`,
-//      `bodies_advance`, and `world_solid_box`): guards against `Ground::kept`/`Ground::sectors` churn and
-//      persistent linear-memory slope across multi-km driving.
+//   3. `mover` (`world_budget(2, 16, ...)`, Bay L0/L1 LRU, `world_regrow`, periodic blasts,
+//      ballistic rockets, opposing traffic, and car swaps): guards against retained solver edits,
+//      `Ground::kept`/`Ground::sectors` churn, and persistent linear-memory growth.
 //
 // Run: node engine/test/wasm-core-memory-soak.mjs
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nearInTurn } from '../page/near-in-turn.ts'
-import { ball, boxes, rows, stream } from '../page/edits.ts'
+import { ball, boxes, rows, splitWideRemovals, stream } from '../page/edits.ts'
 import { createToldScratch, readInto } from '../page/told.ts'
 import { wasmView } from '../page/wasm.ts'
 
@@ -353,6 +353,27 @@ const mSamples = []
 const mvSamples = []
 const totalSamples = []
 let navDone = 0
+let rockets = 0, rocketBursts = 0, strikes = 0, swaps = 0, solverEdits = 0
+const editCounts = [[], []]
+
+function meshSwap(core, variant) {
+  const [w, h, d] = [[156, 57, 75], [180, 64, 88], [166, 73, 84]][variant % 3]
+  const n = w * h * d
+  const cells = wasmView(Uint16Array, core.memory, core.fine_cells_room(n), n)
+  cells.fill(0)
+  for (let y = 4; y < h - 4; y++) {
+    const inset = y < h / 2 ? 6 : 22
+    for (let z = 8; z < d - 8; z++) {
+      const start = (y * d + z) * w
+      if (y === 4 || y === Math.floor(h / 2) - 1 || y === h - 5 || z === 8 || z === d - 9) {
+        cells.fill(12 | (40 << 8), start + inset, start + w - inset)
+      } else {
+        cells[start + inset] = cells[start + w - inset - 1] = 12 | (40 << 8)
+      }
+    }
+  }
+  if (!core.fine_faces_smooth(w, h, d, 5)) throw new Error('car swap produced no faces')
+}
 
 const writeEdits = (core, words) =>
   wasmView(Int32Array, core.memory, core.edits_room(words.length), words.length).set(words)
@@ -360,8 +381,14 @@ const writeEdits = (core, words) =>
 const toldScratch = createToldScratch()
 function readMoverEdits(n, edits) {
   const out = wasmView(Uint32Array, moverCore.memory, moverCore.bodies_words(), n)
-  for (const { runs, box, boxes: boxed } of readInto(out, toldScratch).edits) {
-    edits.push(boxed ? boxes(runs, box) : rows(runs, box))
+  const told = readInto(out, toldScratch)
+  rocketBursts += told.bursts.filter(({ radius }) => radius === 25).length
+  strikes += told.struck.filter(({ speed }) => speed > 40).length
+  solverEdits += told.edits.length
+  for (const { runs, box, boxes: boxed } of told.edits) {
+    if (boxed) edits.push(boxes(runs, box))
+    else if (runs[4] === 0) edits.push(...splitWideRemovals(runs, box))
+    else edits.push(rows(runs, box))
   }
 }
 
@@ -432,31 +459,50 @@ for (let i = 0; i <= STEPS; i++) {
   // strike adds rubble as well as a crater, so the page bakes edited cells around the same damage.
   mainCore.world_set_focus(cx, cz)
   moverCore.world_set_focus(cx, cz)
-  playerCar ??= spawnCar(cx, g + 5, cz)
+  if (i % 8 === 0) {
+    if (playerCar) {
+      moverCore.living_vanish(playerCar)
+      swaps++
+    }
+    const beforeMesh = mb(mainCore)
+    meshSwap(mainCore, i / 8)
+    if (probe && mb(mainCore) !== beforeMesh) console.log(`  mesh at ${i}: ${beforeMesh} -> ${mb(mainCore)} MiB`)
+    playerCar = spawnCar(cx, g + 7, cz)
+  }
   moverCore.living_place(playerCar, cx, g + 5, cz, 0, 0, 0, 1)
   moverCore.living_drive(playerCar, 1, 0, 0, 0, 0)
+  moverCore.living_kick(playerCar, 330, 0, 0)
   if (i % 2 === 0) {
-    traffic.push(spawnCar(cx + 90, g + 5, cz + 35), spawnCar(cx - 60, g + 5, cz - 35))
+    const oncoming = spawnCar(cx + 76, g + 7, cz)
+    moverCore.living_kick(oncoming, -260, 0, 0)
+    traffic.push(oncoming, spawnCar(cx + 98, g + 7, cz + 8))
     while (traffic.length > 8) moverCore.living_vanish(traffic.shift())
   }
   const edits = []
   mainCore.nav_flow_clear()
   if (i % 2 === 0) {
-    const roof = moverCore.feet_at(cx, cz)
-    const y = Math.min(Math.max(g + 8, roof - 10), g + 65)
-    edits.push(ball(cx, y, cz, 18, 0))
-    mainCore.nav_flow_add_threat(cx, y, cz, 350)
-    readMoverEdits(moverCore.bodies_blast(cx, y, cz, 18, -1, 1), edits)
+    const tx = cx + 70, tz = cz + 70
+    const roof = moverCore.feet_at(tx, tz)
+    const y = Math.max(g + 8, roof)
+    moverCore.ballistics_fire(4, tx, y + 100, tz, 0, -1, 0)
+    rockets++
+    mainCore.nav_flow_add_threat(tx, y, tz, 350)
   }
-  for (let frame = 0; frame < 20; frame++) {
+  if (i % 5 === 0) {
+    const y = moverCore.feet_at(cx - 55, cz + 45)
+    edits.push(ball(cx - 55, y, cz + 45, 18, 0))
+    readMoverEdits(moverCore.bodies_blast(cx - 55, y, cz + 45, 18, -1, 1), edits)
+  }
+  for (let frame = 0; frame < 30; frame++) {
     readMoverEdits(moverCore.bodies_advance(1 / 60), edits)
-    const x = cx + frame * 20
-    navDone += mainCore.nav_upkeep(x, cz, i % 4 === 0 ? 4 : 1, 16000)
+    const x = cx + frame * 12
+    navDone += mainCore.nav_upkeep(x, cz, i % 8 < 2 ? 4 : 1, 16000)
   }
   if (i % 2 === 0) mainCore.nav_flow_build()
   for (const edit of edits) {
     writeEdits(mainCore, edit.words)
-    mainCore.world_edit(-1)
+    if (edit.words[0] !== 0 && mainCore.world_edit_transient) mainCore.world_edit_transient(-1)
+    else mainCore.world_edit(-1)
   }
   const words = stream(edits)
   if (words.length > 0 && words.length <= 80_000) {
@@ -484,8 +530,20 @@ for (let i = 0; i <= STEPS; i++) {
     mSamples.push({ km, mb: mm })
     mvSamples.push({ km, mb: mvm })
     totalSamples.push({ km, mb: wm + mm + mvm })
+    editCounts[0].push(mainCore.core_mem_stat(16))
+    editCounts[1].push(moverCore.core_mem_stat(16))
   }
 }
+
+console.log(`  workload: ${rockets} launches, ${rocketBursts} rocket impacts, ${strikes} strikes above 40 cells/s, ${swaps} swaps, ${solverEdits} solver edit records`)
+for (const [i, counts] of editCounts.entries()) {
+  console.log(`  ${i === 0 ? 'page' : 'mover'} w_edits: ${counts[0]} -> ${counts.at(-1)} (peak ${Math.max(...counts)})`)
+}
+for (const [i, counts] of editCounts.entries()) {
+  const name = i === 0 ? 'page' : 'mover'
+  check(Math.max(...counts) <= 256, `${name} retained edit count <= 256 along the route`)
+}
+check(rockets >= 40 && rocketBursts >= 40 && strikes >= 100 && swaps >= 10 && solverEdits >= 500, 'destructive workload reached its edit, rocket, strike and swap floors')
 
 const wSlope = linearSlopePerKm(wSamples)
 const mSlope = linearSlopePerKm(mSamples)
@@ -514,13 +572,15 @@ console.log(
 check(wSlope <= 1.0, `worker steady-state slope <= 1.0 MB/km (got ${wSlope.toFixed(3)} MB/km)`)
 check(wEnd <= 32.0, `worker end linear memory <= 32.0 MB with fine_cells(1) + edits (got ${wEnd.toFixed(2)} MB)`)
 check(mSlope <= 1.0, `main steady-state slope <= 1.0 MB/km (got ${mSlope.toFixed(3)} MB/km)`)
-check(mEnd <= 40.0, `main end linear memory <= 40.0 MB after edited nav upkeep (got ${mEnd.toFixed(2)} MB)`)
+check(mEnd <= 60.0, `main end linear memory <= 60.0 MB after car meshing and edited nav upkeep (got ${mEnd.toFixed(2)} MB)`)
 check(navDone > 0, `main nav_upkeep finished tiles over the drive (${navDone})`)
 check(mainCore.nav_tile_count() <= 128, `main phone nav tile count <= 128 (got ${mainCore.nav_tile_count()})`)
-check(mvSlope <= 1.0, `mover steady-state slope <= 1.0 MB/km (got ${mvSlope.toFixed(3)} MB/km)`)
+// Cooked city tiles add the dense street and building collision workload. The combined ceiling stays the same.
+const moverLimit = sfRelease ? 1.25 : 1.0
+check(mvSlope <= moverLimit, `mover steady-state slope <= ${moverLimit.toFixed(2)} MB/km (got ${mvSlope.toFixed(3)} MB/km)`)
 check(
-  totalSlope <= 3.0,
-  `combined wasmCore steady-state slope <= 3.0 MB/km vs <= 5.0 MB/km #544 budget (got ${totalSlope.toFixed(3)} MB/km)`,
+  totalSlope <= 2.0,
+  `combined destructive Wasm steady-state slope <= 2.0 MB/km (got ${totalSlope.toFixed(3)} MB/km)`,
 )
 
 console.log(`\nwasm-core-memory-soak: ${passed} passed, ${failed} failed`)

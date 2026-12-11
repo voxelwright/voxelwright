@@ -6,7 +6,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { BUDGETS } from '../page/bay.ts'
-import { ball, boxes, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { ball, boxes, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, wasmView } from '../page/wasm.ts'
 
@@ -62,6 +62,7 @@ async function withMockWorld(opts, fn) {
     levels: opts.levels ?? 2,
     poolWords: opts.poolWords ?? 65_536,
     workers: opts.workers ?? 1,
+    maxEditsBytes: opts.maxEditsBytes,
     merge: opts.merge ?? (() => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] })),
   })
   try {
@@ -732,6 +733,24 @@ await check('#544e: World enforces maxEditsBytes, swap([]) tombstone boxes, and 
     } finally {
       for (const w of bounded.workers) w.worker.terminate()
     }
+  })
+})
+
+await check('#544: out-of-range solver edits retire from rendered columns and replay as transient while active', async () => {
+  await withMockWorld({ maxEditsBytes: 3 << 20, levels: 1 }, ({ world }) => {
+    world.update([32, 32, 32])
+    world.setEditFocus(32, 32)
+    const authored = ball(34, 34, 32, 2, 8)
+    const rubble = { ...rows([32, 33, 32, 32, 8], [32, 32, 32, 33, 33, 33]), transient: true }
+    world.edit(authored)
+    world.edit(rubble)
+    assert.deepEqual(world.reaching(0, 0), [authored, rubble])
+    const replay = [...replayEdits(world.done())]
+    assert.deepEqual(replay.map(({ editTransient }) => editTransient), [undefined, true])
+    world.setEditFocus(3200, 32)
+    assert.deepEqual(world.reaching(0, 0), [authored])
+    assert.equal(world.done().length, 2, 'stable edit positions survive retirement')
+    assert.deepEqual([...replayEdits(world.done())].map(({ edit }) => edit), [authored.words])
   })
 })
 

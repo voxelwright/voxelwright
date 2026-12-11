@@ -365,6 +365,7 @@ interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map
 
 /** Shared zero-run words buffer replacing pruned distant `Runs`/`Rows` edits on phone while preserving each tombstone's `box` so `world.swap([])` and `sun.spoil()` still invalidate every resident GPU sector and shadow tile (#544). */
 const PRUNED_WORDS = Int32Array.of(2, 0)
+const RETIRED_EDIT: Edit = { words: PRUNED_WORDS, box: [0, 0, 0, 0, 0, 0] }
 
 /** Synthesized `Edit`s created by `tidy()`/`merge()` (not shared by reference with `this.edits`): only these own extra `ArrayBuffer` memory in `World.reach` (#544). */
 const mergedEdits = new WeakSet<Edit>()
@@ -403,6 +404,10 @@ export class World {
   onPillarEvents: ((events: DrainedPillarEvents) => void) | null = null
   private edits: Edit[] = []
   private editsBytes = 0
+  /** Live transient records by their stable position in the edit list. */
+  private transientEdits = new Set<number>()
+  private editFocus: [number, number] | null = null
+  private prunedEditFocus: [number, number] | null = null
   /**
    * For each box, the edits that reach each column of its sectors, in order: a column made again is told only of those.
    * Out-of-box or LRU-evicted columns drop their cached/merged `Edit[]` arrays to a `null` sentinel and reconstruct
@@ -758,11 +763,20 @@ export class World {
 
   /** Something was done to the world. Every sector it reaches is made again; the old one is shown until then. */
   edit(e: Edit) {
+    if (e === RETIRED_EDIT) {
+      this.edits.push(e)
+      return
+    }
     // The first edit of finer cells (tags 3 and 4) turns the switch on, before the sectors it reaches are made again with it.
     if (holdsFiner(e.words)) this.finer()
+    if (e.transient && Number.isFinite(this.maxEditsBytes)) {
+      if (this.editFocus && this.editIsFar(e, this.editFocus)) return
+      this.transientEdits.add(this.edits.length)
+    }
     this.edits.push(e)
     this.editsBytes += e.words.byteLength
     this.touch(e, true)
+    if (this.transientEdits.size > 512) this.pruneTransientEdits()
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits(e)
   }
   /** Told when this world first holds finer cells and has turned `bricks` on for itself: whoever draws it makes its shader again. */
@@ -786,6 +800,8 @@ export class World {
     for (const columns of this.reach) if (columns) for (const list of columns.values()) releaseMerged(list)
     this.edits = []
     this.editsBytes = 0
+    this.transientEdits.clear()
+    this.prunedEditFocus = null
     this.reach = []
     this.reachSizes = []
     this.reachBytes = 0
@@ -794,7 +810,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    for (const e of old) this.touch(e, false)
+    for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
   }
@@ -809,7 +825,7 @@ export class World {
     other.dropPendingTakes()
     this.flush()
     other.flush()
-    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'transientEdits', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -948,6 +964,35 @@ export class World {
     }
   }
 
+  /** The active player position governs transient destruction on the phone. */
+  setEditFocus(x: number, z: number) {
+    if (!Number.isFinite(this.maxEditsBytes)) return
+    this.editFocus = [x, z]
+    const prior = this.prunedEditFocus
+    if (prior && (x - prior[0]) ** 2 + (z - prior[1]) ** 2 < 640 ** 2) return
+    this.prunedEditFocus = this.editFocus
+    this.pruneTransientEdits()
+  }
+
+  private editIsFar(e: Edit, [x, z]: readonly [number, number]): boolean {
+    const b = e.box
+    const dx = Math.max(b[0] - x, x - b[3], 0)
+    const dz = Math.max(b[2] - z, z - b[5], 0)
+    return dx * dx + dz * dz > 1600 ** 2
+  }
+
+  private pruneTransientEdits() {
+    for (const at of this.transientEdits) {
+      const edit = this.edits[at]
+      if (this.transientEdits.size <= 512 && (!this.editFocus || !this.editIsFar(edit, this.editFocus))) continue
+      this.transientEdits.delete(at)
+      this.editsBytes -= edit.words.byteLength
+      this.edits[at] = RETIRED_EDIT
+      // Cached merged rows can contain the retired cells too. Rebuild affected columns from the remaining history.
+      this.touch(edit, false, true)
+    }
+  }
+
   /**
    * Enforces `maxEditsBytes` on phone tier by retiring oldest distant `Runs`/`Rows` edits (> 160 m from the eye),
    * while preserving all `Ball` craters, `Boxes` clearings, `Fine` edits, nearby rubble, and exact tombstone boxes (#544).
@@ -1001,6 +1046,7 @@ export class World {
     // monotonic (`boards.ts`) and `world.swap([])` / `sun.spoil()` still invalidate every affected GPU sector (#544).
     for (let i = 0; i < prunedIndices.length; i++) {
       const idx = prunedIndices[i]
+      this.transientEdits.delete(idx)
       this.edits[idx] = { words: PRUNED_WORDS, box: this.edits[idx].box }
     }
     // Splice retired raw edit references out of overlapping `reach` columns in place (zero re-merge storms):
@@ -1076,7 +1122,7 @@ export class World {
   }
 
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
-  private touch(e: Edit, keep: boolean) {
+  private touch(e: Edit, keep: boolean, retired = false) {
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
     for (const level of this.levels) {
@@ -1084,9 +1130,11 @@ export class World {
       const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor((e.box[1] * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
       const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor((e.box[4] * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
       const columns = this.reach[level.index] ??= new Map()
-      if (keep) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
+      if (keep || retired) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         const key = column(sx, sz), list = columns.get(key)
-        if (list) {
+        if (retired) {
+          if (list) this.setReach(level.index, key, null)
+        } else if (list) {
           list.push(e)
           columns.delete(key)
           columns.set(key, list)

@@ -2374,7 +2374,11 @@ export async function withGroundAt<T>(
   } finally {
     unpin(pins)
     const mine = held.get(core)
-    if (mine) trimCoreTiles(core, mine, 0, (owns ? HOLD.pageKeep : toldKeep)[0])
+    if (mine && pins.length) {
+      // Keep the placements' tiles through the caller's next ground queries. The next ordinary load may evict them.
+      const oldestPin = Math.min(...(pins as Held[]).map((tile) => tile.used))
+      trimCoreTiles(core, mine, 0, (owns ? HOLD.pageKeep : toldKeep)[0], oldestPin)
+    }
   }
 }
 

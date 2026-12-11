@@ -36,7 +36,7 @@ import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Connect } from '../connect.ts'
 import type { Crumbs } from '../crumbs.ts'
-import type { Edit, stream as streamFn } from '../edits.ts'
+import { replayEdits, type Edit } from '../edits.ts'
 import type { WindowEffect } from '../eggs-pictures.ts'
 import type { EntryController } from '../entry.ts'
 import type { Explore } from '../explore.ts'
@@ -327,7 +327,6 @@ export interface LocalRealmUiDeps {
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly onEntryCtrl?: (ctrl: EntryController) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
-  readonly stream: typeof streamFn
   readonly gtCoupe: typeof GT_COUPE
   readonly createCarSummon: typeof createCarSummonFn
   readonly carModels: typeof carModelsVal
@@ -567,7 +566,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     lookFaces,
     carKinds,
     onEntryCtrl,
-    stream,
     gtCoupe,
     createCarSummon,
     carModels,
@@ -788,8 +786,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     setFlames(new Float32Array(0))
     const ahead = getAhead()
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
-    if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
+    for (const batch of replayEdits(world.done())) mover.postMessage(batch satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)
       void setDown(getSetDownGen())

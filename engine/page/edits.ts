@@ -6,6 +6,8 @@
 /** One thing done: the numbers that tell it, and the box of the finest cells it can change (high corner exclusive). */
 export interface Edit {
   words: Int32Array
+  /** Settled rubble or cuts produced by the local solver. */
+  transient?: true
   box: readonly [number, number, number, number, number, number]
 }
 
@@ -38,6 +40,19 @@ export function stream(edits: readonly Edit[]): Int32Array {
   let at = 0
   for (const e of edits) { out.set(e.words, at); at += e.words.length }
   return out
+}
+
+/** Replays packed edits in order while keeping the solver's transient ground policy. */
+export function* replayEdits(edits: readonly Edit[]) {
+  let start = 0
+  while (start < edits.length) {
+    const editTransient = edits[start].transient
+    let end = start + 1
+    while (end < edits.length && edits[end].transient === editTransient) end++
+    const batch = edits.slice(start, end).filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
+    if (batch.length) yield { edit: stream(batch), editTransient, after: -1 }
+    start = end
+  }
 }
 
 /**

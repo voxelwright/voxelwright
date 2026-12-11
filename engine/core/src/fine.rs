@@ -16,6 +16,8 @@ const LAMP: u16 = 15;
 const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
+const PHONE_MESH_CORNERS: usize = 98_304;
+const PHONE_MESH_CELLS: usize = 1_700_000;
 const MOST_MOVE: f64 = 1.5;
 const REACH: f64 = 5.0;
 /// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
@@ -136,6 +138,7 @@ const fn grey(step: u16) -> u16 {
 /// Reusable scratch storage for fine-voxel operations on one core instance.
 #[derive(Default)]
 pub struct FineBuf {
+    pub(crate) phone: bool,
     pub cells: Vec<Kind>,
     pub out_cells: Vec<Kind>,
     pub out_size: [usize; 3],
@@ -150,7 +153,7 @@ pub struct FineBuf {
     wall: Vec<u8>,
     pub out_air: Vec<u8>,
     queue: Vec<u32>,
-    sum: Vec<i32>,
+    sum: Vec<u16>,
     shut: Vec<i32>,
     known: Vec<[f32; 5]>,
     moves: Vec<f64>,
@@ -174,9 +177,31 @@ fn resize_exact_zero<T: Copy + Default>(v: &mut Vec<T>, len: usize) {
     v.resize(len, T::default());
 }
 
+fn resize_smooth_grid<T: Copy + Default>(v: &mut Vec<T>, len: usize, phone: bool) {
+    if phone && (65_537..=PHONE_MESH_CELLS).contains(&len) && v.capacity() < len {
+        *v = Vec::with_capacity(PHONE_MESH_CELLS);
+    }
+    resize_exact_zero(v, len);
+}
+
 impl FineBuf {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn prepare_cells(&mut self, len: usize) -> *mut Kind {
+        if self.cells.capacity() < len {
+            // Keep the same input allocation across ordinary vehicle sizes.
+            const PHONE_FINE_CELLS: usize = 1 << 20;
+            let target = if self.phone && (65_537..=PHONE_FINE_CELLS).contains(&len) {
+                PHONE_FINE_CELLS
+            } else {
+                len
+            };
+            self.cells.reserve_exact(target - self.cells.len());
+        }
+        self.cells.resize(len, 0);
+        self.cells.as_mut_ptr()
     }
 
     /// Total heap capacity (bytes) held across all output and internal working buffers in `FineBuf` (#544).
@@ -192,7 +217,7 @@ impl FineBuf {
             + self.wall.capacity()
             + self.out_air.capacity()
             + self.queue.capacity() * std::mem::size_of::<u32>()
-            + self.sum.capacity() * std::mem::size_of::<i32>()
+            + self.sum.capacity() * std::mem::size_of::<u16>()
             + self.shut.capacity() * std::mem::size_of::<i32>()
             + self.known.capacity() * std::mem::size_of::<[f32; 5]>()
             + self.moves.capacity() * std::mem::size_of::<f64>()
@@ -206,20 +231,21 @@ impl FineBuf {
             + self.raw_bytes.capacity()
     }
 
-    /// Releases large dead internal working arrays (`wall`, `queue`, `sum`, `shut`, corner smoothing arrays,
-    /// `baked_words`, `holes`) after `faces_with_smooth_impl` finishes while keeping the caller-readable outputs
-    /// (`cells`, `faces`, `smooth`, `surface`, `out_air`) intact (#544). A single `180×64×88` car mesh otherwise
-    /// permanently pins 23–30 MB of dead scratch inside the main thread's `core.wasm`.
+    /// Drops dense temporary grids and keeps a bounded queue and corner workspace for repeat phone car meshes.
     fn release_smooth_scratch(&mut self) {
         self.wall = Vec::new();
-        self.queue = Vec::new();
         self.sum = Vec::new();
         self.shut = Vec::new();
-        self.known = Vec::new();
-        self.moves = Vec::new();
-        self.even = Vec::new();
-        self.eased = Vec::new();
-        self.places = Vec::new();
+        if !self.phone || self.queue.capacity() > PHONE_MESH_CELLS {
+            self.queue = Vec::new();
+        }
+        if !self.phone || self.known.capacity() > PHONE_MESH_CORNERS {
+            self.known = Vec::new();
+            self.moves = Vec::new();
+            self.even = Vec::new();
+            self.eased = Vec::new();
+            self.places = Vec::new();
+        }
         self.baked_words = Vec::new();
         self.baked_set = Vec::new();
         self.baked_flag = Vec::new();
@@ -522,6 +548,34 @@ fn add_i32_slice(dst: &mut [i32], src: &[i32]) {
     {
         for (d, &s) in dst.iter_mut().zip(src.iter()) {
             *d += s;
+        }
+    }
+}
+
+/// Fuses the X and Z prefixes before folding each small Y plane into the preceding plane.
+fn prefix_3d<T: Copy>(
+    cells: &mut [T], w: usize, h: usize, d: usize,
+    add: impl Fn(T, T) -> T, add_slice: impl Fn(&mut [T], &[T]),
+) {
+    let plane = w * d;
+    for y in 0..h {
+        let base = y * plane;
+        for z in 0..d {
+            let at = base + z * w;
+            let row = &mut cells[at..at + w];
+            let mut acc = row[0];
+            for value in &mut row[1..] {
+                acc = add(acc, *value);
+                *value = acc;
+            }
+            if z > 0 {
+                let (prev, curr) = cells[at - w..at + w].split_at_mut(w);
+                add_slice(curr, prev);
+            }
+        }
+        if y > 0 {
+            let (prev, curr) = cells[base - plane..base + plane].split_at_mut(plane);
+            add_slice(curr, prev);
         }
     }
 }
@@ -926,7 +980,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
     }
 
     // 3. Outside-air BFS packed directly into `wall` (value 4 = outside air), halving memory bandwidth.
-    resize_exact_zero(&mut buf.queue, pn);
+    resize_smooth_grid(&mut buf.queue, pn, buf.phone);
     let queue = &mut buf.queue;
     let mut head = 0usize;
     let mut tail = 0usize;
@@ -968,7 +1022,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
         // wall values: 0 interior air, 1 solid, 2 frame, 3 small hole, 4 outside air.
         let wv = wall[i];
         let v = (wv != 2 && wv != 4) as i32;
-        sum[i] = v;
+        sum[i] = v as u16;
         shut[i] = v;
     }
     let z2 = 2 * sz;
@@ -996,29 +1050,15 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
             }
         }
     }
-    // Plane-fused X + Z + Y 3D prefix sum: keeps each 80 KB Y-plane hot in L1/L2 cache.
-    for s in [sum.as_mut_slice(), shut.as_mut_slice()] {
-        for y in 0..ph {
-            let y_base = y * sy;
-            // X prefix for every row in this Y plane, fused with Z accumulation.
-            for z in 0..pd {
-                let row = &mut s[y_base + z * sz..y_base + (z + 1) * sz];
-                let mut acc = row[0];
-                for v in &mut row[1..] {
-                    acc += *v;
-                    *v = acc;
-                }
-                if z > 0 {
-                    let (prev, curr) = s[y_base + (z - 1) * sz..y_base + (z + 1) * sz].split_at_mut(sz);
-                    add_i32_slice(curr, prev);
-                }
-            }
-            if y > 0 {
-                let (prev, curr) = s[(y - 1) * sy..(y + 1) * sy].split_at_mut(sy);
-                add_i32_slice(curr, prev);
-            }
+    // Integer box counts fit in u16 ((2 * MAX_REACH)^3). The eight-corner difference
+    // reconstructs them exactly modulo 2^16 even where the full-volume prefix wraps.
+    prefix_3d(sum, pw, ph, pd, u16::wrapping_add, |dst, src| {
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = d.wrapping_add(s);
         }
-    }
+    });
+    // Weighted normal stencils still need unwrapped prefixes to preserve their float summation order.
+    prefix_3d(shut, pw, ph, pd, i32::wrapping_add, add_i32_slice);
 
     // 5. Corner lookup stencils + lazy corner normal/openness cache.
     // Reuse `buf.queue` (dead after BFS step 3) as `slot` to save a full `pn * 4` byte scratch buffer (#255).
@@ -1087,6 +1127,15 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
     let even = &mut buf.even;
     let eased = &mut buf.eased;
     let places = &mut buf.places;
+    if buf.phone && pn > PHONE_MESH_CORNERS {
+        known.reserve_exact(PHONE_MESH_CORNERS);
+        moves.reserve_exact(PHONE_MESH_CORNERS);
+        even.clear();
+        even.reserve_exact(PHONE_MESH_CORNERS);
+        eased.clear();
+        eased.reserve_exact(PHONE_MESH_CORNERS);
+        places.reserve_exact(PHONE_MESH_CORNERS);
+    }
     let mut here = [0u32; 4];
     let mut first = [0u32; 4];
     let mut last = [0u32; 4];
@@ -1314,10 +1363,10 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
                                         unsafe {
                                             let op_p = sum_ptr.add(qi);
                                             for &(at, sign) in open_l {
-                                                shut_cnt += *op_p.offset(at) * sign;
+                                                shut_cnt += i32::from(*op_p.offset(at)) * sign;
                                             }
                                         }
-                                        let op = (clamp(1.0 - 2.0 * (shut_cnt as f64 / open_size - 0.5), 0.0, 1.0) * 31.0) as f32;
+                                        let op = (clamp(1.0 - 2.0 * (f64::from(shut_cnt as u16) / open_size - 0.5), 0.0, 1.0) * 31.0) as f32;
                                         // How far off the surface the corner is, drawn in only as far as the shape behind
                                         // it is thick (fine.ts `facesWithSmooth`).
                                         let mut mv = 0.0f64;
@@ -1326,11 +1375,11 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
                                             unsafe {
                                                 let sh_p = sum_ptr.add(qi);
                                                 for &(at, sign) in shape_l {
-                                                    full += *sh_p.offset(at) * sign;
+                                                    full += i32::from(*sh_p.offset(at)) * sign;
                                                 }
                                             }
                                             let lean = nx.abs().max(ny.abs()).max(nz.abs());
-                                            mv = (full as f64 / shape_size - 0.5) * 2.0 * reach as f64 * lean;
+                                            mv = (f64::from(full as u16) / shape_size - 0.5) * 2.0 * reach as f64 * lean;
                                             let ns = [nx, ny, nz];
                                             let an = [nx.abs(), ny.abs(), nz.abs()];
                                             let most0 = if an[0] >= an[1] && an[0] >= an[2] { 0usize } else if an[1] >= an[2] { 1 } else { 2 };
@@ -1381,10 +1430,10 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
                                                 unsafe {
                                                     let sh_p = sum_ptr.add(qi);
                                                     for &(at, sign) in small_l {
-                                                        part += *sh_p.offset(at) * sign;
+                                                        part += i32::from(*sh_p.offset(at)) * sign;
                                                     }
                                                 }
-                                                mv = (part as f64 / small_size - 0.5) * 2.0 * few as f64 * lean;
+                                                mv = (f64::from(part as u16) / small_size - 0.5) * 2.0 * few as f64 * lean;
                                             }
                                             mv = if mv < 0.0 { mv.max(-within) } else { mv.min(within).min(room_in(false)) };
                                         }

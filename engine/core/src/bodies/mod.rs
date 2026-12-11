@@ -473,8 +473,10 @@ pub struct Ground {
     /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
-    /// Which edits this solver made itself (pieces taken out, bodies put down), and the box each edit reaches.
-    ours: Vec<bool>,
+    /// Nonzero, one-based serials for this solver's own edits. Compaction never renumbers them.
+    own_edits: Vec<usize>,
+    own_count: usize,
+    transient_edits: Vec<bool>,
     boxes: Vec<([i32; 3], [i32; 3])>,
     /// Parallel `(y, z)` run-lookup index for each entry in `self.edits`.
     run_index: Vec<RunIndex>,
@@ -1407,7 +1409,7 @@ struct Lifting {
     /// Once all is gathered, the parts still to be let go (the last first); and how many edits the world had when
     /// they were gathered (a part an edit has reached since is asked of the world again).
     ready: Vec<Vec<([i32; 3], Kind)>>,
-    edits_at: usize,
+    edit_gen: u64,
     /// The middle of what of it lies on the cut: all its parts turn about it as one when let go.
     pivot: Option<V>,
 }

@@ -165,6 +165,7 @@ check(
   const read = await bay.withGroundAt(core, [host, own], radius, 500, ([hostReady, ownReady]) =>
     hostReady && ownReady && heldAt(host) && heldAt(own))
   check(read, 'join reads both distant four-tile destinations while follow is stalled')
+  check(heldAt(host) && heldAt(own), 'placement cleanup preserves both newly loaded destinations for immediate queries')
   releaseFollow(new Response(packBytes))
   check(await follow, 'follow finishes after the placement read')
   await pause(5)
