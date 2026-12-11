@@ -24,20 +24,20 @@ const latched = el => el.getAttribute('aria-expanded') === 'true' || el.getAttri
 
 // A stroke belongs to the finger or key that began it. CSS supplies the plain
 // pressed pose; a rendered key also moves its spring at contact and release.
-function wireStroke(el, on, { push, lift, momentary } = {}) {
+function wireStroke(el, on, { push, lift, momentary, play = cue, keys = [' ', 'Enter'] } = {}) {
   let held = null;
   const down = source => {
     if (held !== null || el.matches(':disabled, [aria-disabled="true"]')) return;
     held = source;
     push?.();
-    cue('press');
+    play('press');
   };
   const up = (source, returned) => {
     if (held === null || held !== source) return;
     held = null;
     if (!momentary && latched(el)) return;
     lift?.();
-    if (returned && !el.matches(':disabled, [aria-disabled="true"]')) cue('release');
+    if (returned && !el.matches(':disabled, [aria-disabled="true"]')) play('release');
   };
   on(el, 'pointerdown', e => { if (e.button === 0) down(e.pointerId); });
   on(el, 'pointermove', e => { if (e.pointerType === 'mouse' && !(e.buttons & 1)) up(e.pointerId, true); });
@@ -46,7 +46,7 @@ function wireStroke(el, on, { push, lift, momentary } = {}) {
   on(el, 'pointerleave', e => up(e.pointerId, false));
   on(el, 'keydown', e => {
     if (momentary && e.repeat && e.key === 'Enter') e.preventDefault();
-    if (!e.repeat && (e.key === ' ' || e.key === 'Enter')) down(e.key);
+    if (!e.repeat && keys.includes(e.key)) down(e.key);
   });
   on(el, 'keyup', e => up(e.key, true));
   on(el, 'blur', () => up(held, false));

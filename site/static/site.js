@@ -36,7 +36,7 @@ dark.addEventListener("change", () => document.dispatchEvent(new CustomEvent("vx
 /** Whether the visitor has turned sound on, anywhere on the site. */
 export const soundOn = () => store.get("vx-sound") === "1";
 /** Turn sound on or off for the whole site; call from a press, so a browser lets it start.
- *  Only the places with a sound control play anything (the Signal Desk, the city): the reading
+ *  Only the places with a sound control play anything (the city): the reading
  *  pages stay silent whatever this says. */
 export function setSound(on) {
   store.set("vx-sound", on ? "1" : "0");

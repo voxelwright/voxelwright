@@ -334,19 +334,7 @@ impl Bodies {
         let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
         let s = SIDE as i32;
 
-        let mut insert_at = self.ground.edits.len();
-        if let Some(k) = after {
-            let mut seen = 0;
-            for (i, &o) in self.ground.ours.iter().enumerate() {
-                if o {
-                    if seen == k {
-                        insert_at = i;
-                        break;
-                    }
-                    seen += 1;
-                }
-            }
-        }
+        let insert_at = self.ground.edit_insert_at(after);
         let commutes = insert_at == self.ground.edits.len()
             || !self.ground.boxes[insert_at..].iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]));
 

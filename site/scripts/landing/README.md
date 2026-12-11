@@ -1,8 +1,7 @@
 # Ina Coolbrith Park: the 3D landing
 
 The landing is a full-screen WebGPU view of San Francisco from Ina Coolbrith Park, with the site's menu standing on
-real roofs: the BLOG marquee on building 3174 and the Voxelmorphism lightbox on building 1374, and a park directory
-in front of the camera. Its files are in `static/landing/`. This folder holds the script that refreshes them from the
+real roofs: the BLOG marquee on building 3174 and a park directory in front of the camera. Its files are in `static/landing/`. This folder holds the script that refreshes them from the
 engine and the browser checks.
 
 **The landing is built only when the site owns its origin** (`base: "/"`, `generator/landing.mjs`). The shipped site

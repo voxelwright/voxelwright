@@ -16,6 +16,18 @@
   in wood, metal or translucent plastic.
   <!-- 2026-11-18: “changing light scheme on LED keyboards and changing keycaps (materials and shape)” -->
 
+- **UI v1 hardware builds (#1351).** Studio and hardware menus use the kit's composable build.
+  A fixed top plate and its lip hide the lower skirt as a cap descends. A latched key rises back
+  to rest while its own fitting stays lit. Show the dark fitting on every inactive tab, list
+  row, switch and VU pinhole. Light stays in the fitting and on its immediate walls.
+- Match the optics to the material. Opaque caps keep light at the socket or shine-through legend.
+  Frosted caps diffuse internal light across a faint stem silhouette. Clear caps show the switch
+  inside with the emitter at the north or south edge, clear of the white legend. Glazed plates
+  catch a brighter reflection and matte plates absorb it at the lip. VU lamps always use
+  emerald, amber and Vermilion for signal level.
+- Keep scroll content behind fixed aperture lips. Seat the scrollbar thumb and roller in their
+  own slots and keep the mixer scrub strip dark underneath its segments, including on ceramic.
+  Shortcut labels sit on raised caps.
 - Prove one working specimen for every new physical control family. Verify its shape on the
   shared voxel renderer, then operate it beside its siblings at normal size. The close-up reveals
   how it is built. The bank reveals whether it belongs on the device.
@@ -51,7 +63,8 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   3D WebGPU with local emissive groove bounce and a zero-shift CSS fallback — never flat generic boxes
   or rounded glass pills. The **in-game smartphone OS, phone apps, and full-screen SF Map** are the
   intentional exception: clean, refined in-world software (warm charcoal/cream and dark slate) rather
-  than chunky voxel hardware.
+  than chunky voxel hardware. BayOS and the full-screen World Map stay outside the hardware build
+  scope, including when mounted inside a hardware wrapper.
   <!-- 2026-12-06: Phone apps & full-screen map are clean software inside the world; hardware UI uses 3D voxel craft with local groove lighting. -->
 
 - **Frequency-gated motion & direct manipulation.** Keyboard-initiated and high-frequency actions
@@ -63,6 +76,38 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   and velocity-seeded spring / momentum projection on release. Destructive hold-to-confirm actions fill
   with a `linear` `clip-path` while held and snap back quickly (`200 ms`) on cancel.
   <!-- 2026-12-06: Adopted from emilkowalski/skills (`/animate`, `/choreograph`, `/gestures`, `/mobile-native`, `/animation-performance`, `/break-ui`, `/fix-layout-shift`). -->
+
+- **UI v1 hardware language: machined smoked glass (owner, December 10, 2026).** Small HUD and console
+  chrome moves from chunky 3–4 px stair-stepped voxel borders to thin anodized-graphite housings: a 1 px
+  rim, fine 45° chamfers (`clip-path`, so the "no `border-radius`" rule is relaxed for machined housings
+  only), recessed corner bolts, micro-vents, milled horizontal grooves between sections instead of nested
+  cards, physical press travel, and crisp voxel or pixel icons inside the controls. All four finishes
+  (`alloy`, `opal`, `walnut` with brass trim, `smoke`) carry it. The primitives and tokens live in
+  `engine/kit/css/hardware-v2.css` ([kit spec](engine/kit/SPEC.md#machined-smoked-glass-look-ui-v1)).
+  <!-- 2026-12-10: #1328 foundation for #1329–#1335. -->
+
+- **One accent: Golden Gate Vermilion `#FF4F24`.** Primary keys (Resume, Spray), active LEDs and tabs,
+  fader fills, the redline, wanted stars and mission headlines use `--vx-vermilion`. Mint-teal and ice-cyan
+  (`--vx-nav-teal`) are kept for navigation only (GPS turn tiles) and N2O boost, so an action never looks
+  like a direction. Focus rings are the finish's own ink (`--vx-hw-focus`), never an accent.
+
+- **Contextual HUD: show a thing only while it matters.** Peaceful on-foot play shows the minimap and
+  nothing else. Health appears on a hit, stays while below full, and hides 10 s after the last of those
+  (`createHealthVisibility` in `engine/page/hud-shell.ts`). Wanted stars show only while wanted. The weapon
+  pod hides when holstered and carries no `ACC` label (the crosshair shows spread). Mission, dispatch and
+  stunt notices share one slim top-centre `slot:event` banner (`eventBannerView`, `.vx-event-banner`),
+  amber-Vermilion for missions and dispatch, green-teal for stunts, with a progress or timer fill along
+  its bottom. The speedometer reads `vw.speedUnit` (`mph` by default, or `kmh`) and hides with
+  `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes while Settings is open.
+
+- **Snug edges.** HUD pieces sit `--vx-hud-edge` (9 px of HUD layout, `HUD_EDGE_PX`) from the screen's
+  edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a
+  phone's `env(safe-area-inset-*)` (`--vx-hud-edge-top`, `-right`, `-bottom` and `-left`).
+
+- **The radial wheel has eight slots** in four arcs (heavy primaries on top, sidearms right, close quarters
+  at the bottom, utility and toys left), numbered `1`–`8` for direct equip. While it is open the world
+  behind it blurs and a single-player simulation slows to about 0.15×; every exit path (close, `Esc`,
+  window blur, pause, death) restores 1×, and a shared session never slows.
 
 - **Unanchored design briefs.** When exploring a new UI direction with a design tool or reviewer, give
   the problem, constraints, and real current-head screenshots — never prescribe the layout upfront.

@@ -28,6 +28,13 @@ const packBytes = (() => {
 })()
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const packSha = sha(packBytes)
+const placementTiles = {}
+for (const boundary of [10, 20, 30, 40]) {
+  for (const tz of [0, 1]) for (const tx of [boundary - 1, boundary]) {
+    const key = `${tx}_${tz}`
+    placementTiles[key] = { path: `tiles/0/${key}.bay`, bytes: packBytes.byteLength, sha256: packSha }
+  }
+}
 const manifestObj = {
   version: 1,
   frame: '10n4250',
@@ -39,6 +46,7 @@ const manifestObj = {
       tiles: {
         '0_0': { path: 'tiles/0/0_0.bay', bytes: packBytes.byteLength, sha256: packSha },
         '1_0': { path: 'tiles/0/1_0.bay', bytes: packBytes.byteLength, sha256: packSha },
+        ...placementTiles,
       },
       sea: [],
     },
@@ -56,6 +64,7 @@ let release00 = null
 let release10 = null
 let req00 = 0
 let req10 = 0
+let releaseFollow
 
 const mockRead = async (url) => {
   const path = new URL(String(url)).pathname
@@ -71,6 +80,8 @@ const mockRead = async (url) => {
     if (req10 === 1) return new Promise((resolve) => { release10 = resolve })
     return new Response(packBytes, { status: 200 })
   }
+  if (/\/tiles\/0\/(29|39)_0\.bay$/.test(path)) return new Promise((r) => { releaseFollow = r })
+  if (placementTiles[path.split('/').at(-1)?.replace('.bay', '')]) return new Response(packBytes)
   return new Response('', { status: 404 })
 }
 
@@ -79,6 +90,7 @@ const fakeCore = {
   memory: new WebAssembly.Memory({ initial: 2 }),
   bay_room: () => 0,
   bay_load: () => 1,
+  bay_load_staged: () => 1,
   bay_marks: () => 0,
   bay_kerbs: () => 0,
   bay_bridges: () => 0,
@@ -140,6 +152,36 @@ check(
   takenCalls.some((t) => t.c === fakeCore && t.x0 === 2500 && t.z0 === 0 && t.size === 2500),
   'setTaken invoked for 0/1_0',
 )
+
+// Phone join: four fine tiles per destination and a concurrent, stalled camera load.
+{
+  const core = { ...fakeCore, memory: new WebAssembly.Memory({ initial: 2 }) }
+  bay.HOLD.pageKeep[0] = 4
+  const z = 2500, followX = 75_000, host = { x: 25_000, z }, own = { x: 50_000, z }
+  const radius = 400
+  const heldAt = ({ x, z }) => bay.holds(core, x - radius, z - radius, x + radius + 1, z + radius + 1, 1)
+  const follow = bay.need(core, followX - radius, z - radius, followX + radius, z + radius, 1)
+  while (!releaseFollow) await pause(1)
+  const read = await bay.withGroundAt(core, [host, own], radius, 500, ([hostReady, ownReady]) =>
+    hostReady && ownReady && heldAt(host) && heldAt(own))
+  check(read, 'join reads both distant four-tile destinations while follow is stalled')
+  check(heldAt(host) && heldAt(own), 'placement cleanup preserves both newly loaded destinations for immediate queries')
+  releaseFollow(new Response(packBytes))
+  check(await follow, 'follow finishes after the placement read')
+  await pause(5)
+  bay.forget(core, 0)
+  check(bay.holding(core).every((n) => n === 0), 'placement releases all tile pins')
+
+  releaseFollow = undefined
+  const stalled = { x: 100_000, z }
+  const missing = await bay.withGroundAt(core, [host, stalled], radius, 200, ([hostReady, otherReady]) => hostReady && !otherReady && heldAt(host))
+  check(missing, 'timed-out place is excluded and the ready place stays pinned through the read')
+  await pause(5)
+  bay.forget(core, 0)
+  const finishLate = releaseFollow
+  finishLate?.(new Response(packBytes))
+  check(bay.holding(core).every((n) => n === 0), 'timed-out placement releases its pins')
+}
 
 // ── 2. Wasm >>> 0 pointer & view helper (#398 box 9) ───────────────────────────────────────
 console.log('2. Wasm >>> 0 pointer & view helper')

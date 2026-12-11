@@ -114,6 +114,7 @@ function buildFader(live, model) {
 export const scrollArea = {
   name: 'scroll-area',
   selector: '.vx-scroll-bar',
+  draws: (bar) => !bar.closest('.vx-craft-aperture'),
   pad: 6,
   glowRadius: 2.6,
   glowStrength: halo(0.05),

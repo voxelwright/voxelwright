@@ -30,7 +30,8 @@ export function readHud(page) {
       drive: box(drive),
       where: where ? (where.textContent ?? '').trim() : null,
       gear: drive?.querySelector('.dh-gear')?.textContent?.trim() ?? null,
-      kmh: Number(drive?.querySelector('.dh-spd')?.textContent ?? NaN),
+      // (The panel reads in the player's unit, MPH unless Settings says otherwise.)
+      kmh: Number(drive?.querySelector('.dh-spd')?.textContent ?? NaN) * (drive?.querySelector('.dh-unit')?.textContent?.trim() === 'MPH' ? 1.609344 : 1),
       viewport: [innerWidth, innerHeight],
     }
   })

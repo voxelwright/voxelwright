@@ -11,7 +11,7 @@ import { join } from 'node:path'
 const here = new URL('..', import.meta.url).pathname
 export const EVERY = '*'
 /** The SF realm as `npm run sf` checks it, and the scripts that check one part of it more closely. */
-const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
+const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery', 'sf-look', 'sf-memory', 'sf-webkit', 'sf-drive', 'sf-chaos', 'sf-scenarios', 'sf-play', 'sf-loader', 'sf-storefronts', 'sf-terraces']
 /** [what a path matches, what it is, the checks that cover it: names, EVERY, or from the match]. In order. */
 export const RULES = [
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
@@ -22,6 +22,8 @@ export const RULES = [
   [/^engine\/(sf\/assemble\/mat(map|gate)\.py|test\/matmap\.mjs)$/, "the uncut car's material map and its gate (#961)", ['matmap', 'car-assembler']],
   [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
   [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
+  [/^engine\/test\/style-c-city\.mjs$/, "Style C's far-tower shader checks (its frame checks read a capture: --png)", ['style-c-city']],
+  [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
@@ -40,7 +42,8 @@ export const RULES = [
   [/^engine\/sf\/ship-cars\.mjs$/, "restocking and pinning mesh cars into an SF release (#584, #1214, #1260)", ['ship-cars', 'valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', 'asset-workbench', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(sf\/husk-pack\.mjs|page\/(husk-car|husk-materials|husk-street|husk-view)\.ts)$/, "the mesh car pack and its street and workbench views, PBR materials, envProbe reflections, and lamps (#961)", ['types', 'husk-pack', 'husk-car', 'husk-lamps', 'husk-materials']],
-  [/^engine\/(sf\/character-(pack|facets|render|ao)\.mjs|page\/(character-format|character-anim|character-ik|characters|avatar-ctrl)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-motion', 'character-gpu', 'character-shadow', 'people', 'person', 'wgsl-dawn-check']],
+  [/^engine\/(sf\/character-(pack|facets|render|ao)\.mjs|page\/(character-format|character-anim|character-borrow|character-ik|characters|avatar-ctrl|car-entry)\.ts|page\/studio\/characters-ext\.ts)$/, 'skinned animated character importer, format, animation runtime, car-entry state machine, WebGPU renderer and Studio panel', ['types', 'character-skin', 'character-motion', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'person', 'wgsl-dawn-check']],
+  [/^engine\/sf\/characters\//, 'shipped skinned character packs and manifest', ['character-skin', 'character-motion', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people']],
   [/^engine\/(page\/normal-oct\.ts|test\/normal-oct\.mjs)$/, "a car's octahedral normal map: its pack section, GPU upload and the lit shader's decode (#976)", ['types', 'normal-oct', 'husk-pack', 'husk-car', 'husk-materials', 'oracle-diff', 'wgsl-dawn-check']],
   [/^engine\/(sf\/oracle-diff\.mjs|page\/oracle-glb\.ts)$/, 'the workbench diff oracle (bake against its source GLB)', ['types', 'oracle-diff', 'gates-oracle', 'workbench-tooling']],
   [/^engine\/sf\/(ref-identity\.mjs|ref_identity\.py)$/, "the reference-identity check (do a car's photos show that car, #584)", ['ref-identity']],
@@ -198,7 +201,6 @@ export const OUTSIDE_RUNNERS = {
   'replay-session.mjs': { kind: 'tool', reason: 'session report replayer and memory profiler' },
   'shot.mjs': { kind: 'tool', reason: 'screenshot tool against a running shared world' },
   'sitting.mjs': { kind: 'tool', reason: 'long interactive playtest frame-time recorder' },
-  'style-c-city.mjs': { kind: 'tool', reason: 'Style C skyline roof paleness, roof variety, white parapet rim and tower band luma on a captured frame (#1101)' },
   'style-c-surface.mjs': { kind: 'tool', reason: 'Style C pier roof, Bay water and foliage plate-bounded checks on captured frames (#1159)' },
   'style-c-anchors.mjs': { kind: 'tool', reason: 'Style C 9-camera SF anchor capture, patch measurement, and plate comparison tool (#1041, #1159)' },
   'versus.mjs': { kind: 'tool', reason: 'manual visual reference comparison tool' },

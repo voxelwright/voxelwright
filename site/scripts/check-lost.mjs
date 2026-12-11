@@ -115,7 +115,8 @@ try {
   {
     const { context, page } = await open({ colorScheme: "light" });
     const ways = await page.locator(".lost-ways a").evaluateAll((as) => as.map((a) => [a.textContent, a.getAttribute("href")]));
-    assert.deepEqual(ways, [["Home", "/"], ["Blog", "/blog/"], ["Voxelmorphism", "/blog/voxelmorphism/"]]);
+    assert.deepEqual(ways, [["Home", "/"], ["Blog", "/blog/"]]);
+    assert.equal((await fetch(url("/blog/voxelmorphism/"))).status, 404, "the removed page answers 404");
     // "/" is the realm's, which dist/ does not hold; the deploy serves it
     for (const [name, href] of ways.filter(([, href]) => href !== "/")) {
       const res = await fetch(url(href));
@@ -132,7 +133,7 @@ try {
     const outline = await home.evaluate((a) => getComputedStyle(a).outlineStyle);
     assert.equal(outline, "solid", "a focused plate shows its outline");
     await context.close();
-    ok("links: Home, Blog and Voxelmorphism all reach 200 pages, focus visible");
+    ok("links: Home and Blog reach 200 pages, /voxelmorphism/ is gone, focus visible");
   }
 
   // ---- no script: static fog, real links, the sentence still reads ----
@@ -143,7 +144,7 @@ try {
     assert.equal(await page.locator(".lost-fog").isHidden(), true, "no canvas without a script");
     assert.notEqual(await page.locator(".lost-banks").evaluate((e) => getComputedStyle(e).display), "none", "the CSS fog stands");
     assert.equal(await fogVar(page), scheme === "dark" ? NIGHT_FOG : DAY_FOG, "night follows the system without a script");
-    assert.equal(await page.locator(".lost-ways a").count(), 3);
+    assert.equal(await page.locator(".lost-ways a").count(), 2);
     const [nav] = await Promise.all([page.waitForNavigation(), page.locator(".lost-home").click()]);
     assert.equal(nav.status(), 200);
     await page.goto(url(DEEP));

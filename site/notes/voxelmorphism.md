@@ -3,8 +3,8 @@
 From `site/`, run `npm ci` and `npm run build`. npm links the adjacent
 `engine/kit` package. Each build reads its current modules, stylesheet, fonts and
 notices into the site's public `vendor/village/` directory. The renderer there
-is the one included with Voxelmorphism. The Signal Desk imports its controls
-before site startup and scopes the showcase's stylesheet to the desk.
+is the one included with Voxelmorphism. The kit's showcase desk is not part of
+the build.
 
 ## Runtime contract
 
@@ -18,8 +18,7 @@ before site startup and scopes the showcase's stylesheet to the desk.
   `script` on its page object; that script imports `boot` from `/site.js` and passes `before`.
 - Plain or voxels: `?view=2d`/`?view=3d`, then the saved choice (`vx-plain` in localStorage, the
   footer's link), then reduced motion. The head's early script sets `data-vx-plain` before paint.
-- The Night key saves `vx-theme`; the Signal Desk's build (`vx-instrument-build` in sessionStorage)
-  refits every page for the visit.
+- The Night key saves `vx-theme`.
 
 ## Asset provenance
 

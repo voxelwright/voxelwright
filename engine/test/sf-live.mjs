@@ -171,7 +171,7 @@ try {
     }
   }
   if (publicHost) {
-    for (const route of ['blog/', 'blog/tags/', 'blog/voxelmorphism/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js']) {
+    for (const route of ['blog/', 'blog/tags/', 'blog/feed.xml', 'blog/sitemap.xml', 'blog/llms.txt', 'blog/index.md', 'blog/site.js']) {
       const response = await fetch(new URL(route, page.url()))
       check(response.ok, `${route} reaches the blog`)
     }

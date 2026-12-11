@@ -34,8 +34,8 @@ export function cardJobs(pages, site) {
     jobs.set(card, {
       file: card.replace(/^\/og\//, ""),
       title: home ? site.title : page.title,
-      // the plates under the title: the home card keeps the sign's own two places
-      plates: home ? ["Blog", "Voxelmorphism"] : [site.author, host],
+      // the plates under the title: the home card keeps the sign's own place
+      plates: home ? ["Blog"] : [site.author, host],
     });
   }
   return [...jobs.values()];
@@ -399,8 +399,8 @@ export function encodeCard(rgba, width, height) {
 
 // ---------------------------------------------------------------------------
 
-// The framing: the poster at 1.1× its own pixels, which keeps the skyline, the BLOG marquee and
-// the Voxelmorphism board in view while the park sign is large enough to read in a feed; the
+// The framing: the poster at 1.1× its own pixels, which keeps the skyline and the BLOG marquee
+// in view while the park sign is large enough to read in a feed; the
 // sign's centre at 36% across and 66% down. Try others with --scale, --x and --y.
 export const FRAME = { scale: 1.1, x: 0.36, y: 0.66 };
 

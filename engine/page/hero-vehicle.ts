@@ -346,7 +346,7 @@ export function releaseWornHero(hero: WornHero | undefined) {
  * What a hero is posed from: an awake car's worn piece, or a sleeping street car's pose (street-mesh.ts). The same
  * fields either way, so one path draws a car whatever level it is simulated at (#584).
  */
-export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'parked' | 'strobes' | 'charred' | 'deform' | 'cracks'>
+export type HeroPosed = Pick<Piece, 'hero' | 'pos' | 'rot' | 'cell' | 'texOffset' | 'lamps' | 'lampMask' | 'parked' | 'strobes' | 'charred' | 'deform' | 'cracks' | 'doorFL'>
   & { readonly born: Pick<Piece['born'], 'com' | 'size'> }
 
 /** Eye distance (world cells, 26 m) from which an intact hero car draws its coarse far exterior. */
@@ -676,15 +676,16 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const crack = piece.deform?.glassCrack
   if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
   const center = piece.cracks?.[zone]
-  const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
+  const doorOpen = (piece.doorFL ?? 0) > 0.005
+  const skin = lod && !doorOpen ? selectHeroSkin(hero, lod) : hero.skin
   const coarse = skin === hero.lod1
   const hasCockpit = hasHeroCockpit(hero)
-  const openCabin = Boolean(lod?.insideCabin || hero.hulk || hero.ejected || piece.charred || hero.planes.length > 0
+  const openCabin = Boolean(lod?.insideCabin || doorOpen || hero.hulk || hero.ejected || piece.charred || hero.planes.length > 0
     || ((hero.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS)
   return {
     // A coarse far skin or a closed intact hero with no cockpit sub-mesh has nothing behind its panes:
     // draw dark smoked privacy glass instead of a see-through void onto the road (#584, #1137).
-    skin, coarse, opaqueGlass: coarse || (!hasCockpit && !openCabin), wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    skin, coarse, opaqueGlass: coarse || (!hasCockpit && !openCabin), wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), ...(doorOpen ? { doorFLOpen: piece.doorFL } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
@@ -800,14 +801,16 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   if (hero.ejected && (mask !== HERO_ALL_PARTS >>> 0 || hero.planes.length === 0)) return []
   const eye = lodState.eye
   const cameraDistCells = lodState.cameraDistCells ?? (eye ? heroEyeDist(piece, eye) : 0)
-  if (hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
+  // An open door keeps the full exterior (`heroInstance`), so it keeps the cabin behind it too.
+  const doorOpen = (piece.doorFL ?? 0) > 0.005
+  if (!doorOpen && hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
   const parent = heroInstance(piece, origin)
   if (!parent) return []
   const lod: HeroSubMeshLod = {
     cameraDistCells,
     insideCabin: lodState.insideCabin ?? false,
     hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
-    doorsOpen: lodState.doorsOpen ?? (mask & DOOR_BITS) !== DOOR_BITS,
+    doorsOpen: lodState.doorsOpen ?? (doorOpen || (mask & DOOR_BITS) !== DOOR_BITS),
     slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || heroHasStructuralCarve(hero) || (piece.charred ?? 0) > 0),
   }
   const out: HeroInstance[] = []

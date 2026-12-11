@@ -525,6 +525,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     deform: HeroShadowCaster['deform']
     deformOrigin: HeroShadowCaster['deformOrigin']
     frontZ: boolean
+    frontNegative: boolean
+    doorFLOpen: number
     partMask: number
     ejected: boolean
     planes: HeroShadowCaster['planes']
@@ -545,6 +547,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         deform: undefined,
         deformOrigin: undefined,
         frontZ: false,
+        frontNegative: false,
+        doorFLOpen: 0,
         partMask: HERO_ALL_PARTS >>> 0,
         ejected: false,
         planes: undefined,
@@ -570,13 +574,16 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     m[13] = p.pos[1] - (ay * tx + by * ty + cy * tz)
     m[14] = p.pos[2] - (az * tx + bz * ty + cz * tz)
     m[15] = 1
-    const intact = !hero.hulk && !hero.ejected && hero.planes.length === 0 && !hero.live
+    const doorOpen = (p.doorFL ?? 0) > 0.005
+    const intact = !doorOpen && !hero.hulk && !hero.ejected && hero.planes.length === 0 && !hero.live
       && !(p.deform?.impactCount)
       && (hero.partMask === undefined || (hero.partMask >>> 0) === (HERO_ALL_PARTS >>> 0))
     slot.skin = intact && hero.lod1 ? hero.lod1 : hero.skin
     slot.deform = p.deform
     slot.deformOrigin = crop
     slot.frontZ = hero.front >= 2
+    slot.frontNegative = (hero.front & 1) !== 0
+    slot.doorFLOpen = doorOpen ? (p.doorFL ?? 0) : 0
     let partMask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
     if (hero.livery && !hero.liveryOn) partMask = (partMask & ~hero.livery.equipmentParts) >>> 0
     slot.partMask = partMask

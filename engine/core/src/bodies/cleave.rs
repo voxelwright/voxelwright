@@ -913,7 +913,7 @@ impl Bodies {
                 }
                 job.pivot = (n > 0).then(|| sum.map(|v| (v / n as f64) as f32));
                 job.ready = parts;
-                job.edits_at = self.ground.edits.len();
+                job.edit_gen = self.ground.edit_gen;
             }
             if job.ready.is_empty() {
                 self.lifting.remove(0);
@@ -936,8 +936,7 @@ impl Bodies {
                     }
                 }
                 // A cell that has left the world since it was gathered (another piece, a blast) is not taken twice.
-                let at = job.edits_at;
-                if self.ground.boxes[at..].iter().any(|(a, b)| (0..3).all(|i| a[i] < high[i] && b[i] > low[i])) {
+                if self.ground.changed_since(job.edit_gen, low, high) {
                     part.retain(|(c, _)| self.ground.solid(c[0], c[1], c[2]));
                 }
                 let mut runs: Vec<Run> = Vec::new();
@@ -1128,7 +1127,7 @@ pub(super) fn lifting(piece: Flooded, marks: &Map<[i32; 3], u32>, planes: Vec<Cl
         low: [i32::MAX; 3],
         high: [i32::MIN; 3],
         ready: Vec::new(),
-        edits_at: 0,
+        edit_gen: 0,
         pivot: None,
     }
 }

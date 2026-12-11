@@ -56,6 +56,7 @@ import type { OverlayRenderer } from './frame-overlays.ts'
 import type { SceneRenderer } from './frame-scene.ts'
 import type { GraphicsSettingsController } from './graphics-settings.ts'
 import { createLivingWiring } from './living-wiring.ts'
+import { createCarEntryRuntime, type CarEntryRuntime } from './car-entry-runtime.ts'
 import type { LocalLightsController } from './local-lights.ts'
 import { createLocalRealmUi, type LocalRealmUiController, type PwaController } from './local-ui.ts'
 import { createMapNav } from './map-nav.ts'
@@ -197,7 +198,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const policeOutcome = () => playFeat?.police?.phase === 'busted'
   const recoveryBusy = () => Boolean(recovery?.busy || recovery?.facilityPending)
   const racingNow = () => alive.race.keep || (racingBoot?.racing?.state ?? 'idle') !== 'idle'
+  let carEntry: CarEntryRuntime | null = null
   const playerHealth = new PlayerHealth((death) => {
+    carEntry?.cancel('player_down')
     recovery?.onDeath(death)
     playFeat?.interiors?.exit()
   }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||
@@ -463,12 +466,14 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
     living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
+    onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
+    suppressEnter: () => Boolean(carEntry?.active),
   })
   const { alive, stuntHud, shades, wheelVehicles, groundUnder, loose } = livingWiring
 
   // 6. Player body, shadow core worker, shared presence & settlement.
   personShadow = createPersonShadow({
-    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, nearMain, world, folk, takenOff,
+    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, world, folk, takenOff,
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => slots.isResetInProgress(), wakeBodies: () => { if (!far) wake() },
     getAlive: () => alive, getTelemetry: () => slots.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
@@ -480,10 +485,24 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
       if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
       playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
     },
-    setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, stream, read, rehireDelay,
+    setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, read, rehireDelay,
   })
   const { others, remoteActors, me, arrival, settle } = personShadow
   inTheWayFn = personShadow.inTheWay
+  carEntry = createCarEntryRuntime({
+    getMe: () => me,
+    getAlive: () => alive,
+    getStreetLife: () => streetKept?.streetLife ?? null,
+    input: controls,
+    pose,
+    playerHealth,
+    kind: (x, y, z) => core.world_kind(x, y, z),
+    groundUnder,
+    onDoorOpenSound: (pt) => {
+      const p = pt === 'electric' || pt === 'scooter' ? pt : 'combustion'
+      pipelines.ears?.carEvent('door', 0.55, p)
+    },
+  })
 
   // 7. World map, minimap, Places API & CarPlay startup.
   mapNav = createMapNav({
@@ -661,7 +680,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   })
-  slots.playHooks = toolsApi.playHooks
+  slots.playHooks = { ...toolsApi.playHooks, carEntry }
   Object.assign((globalThis as { engine?: Record<string, unknown> }).engine ?? {}, {
     shaders: pipelines.shaders,
     pace: {
@@ -699,6 +718,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     getHeroVehicleMod: () => pipelines.heroVehicleMod, setHeroVehicleMod: (mod) => { pipelines.heroVehicleMod = mod },
     markGrassNeedsRefresh: () => { tier1.scene.grassNeedsRefresh = true }, put, change, mover,
+    onEnterStreet: (target) => carEntry?.startForStreet(target) ?? false,
+    suppressEnter: () => Boolean(carEntry?.active),
   })
   slots.getStreetLife = () => streetKept?.streetLife ?? null
   slots.getNeighborhood = () => streetKept?.neighborhood ?? null
@@ -779,7 +800,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getNeighborhood: () => streetKept?.neighborhood ?? null,
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
-    stream, gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   })
   slots.isResetInProgress = () => localUi?.resetInProgress ?? false
@@ -858,6 +879,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => slots.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
     getPlayerSiren: () => playerSiren, getResetInProgress: () => slots.isResetInProgress(),
+    isCarEntryActive: () => Boolean(carEntry?.active),
     recoveryBusy, playerHealth,
     onPoliceRelease: (from) => {
       playFeat?.interiors?.exit()
@@ -872,6 +894,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   slots.getSocial = () => playFeat?.social ?? null
 
   localUi.resetting.add(() => {
+    carEntry?.reset()
     stuntHud.reset()
     localUi?.carSummon.clear()
     cs.pillarsResetHook?.()
@@ -928,7 +951,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   }
   racingBoot = await initRacingBoot({
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
-    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, nearMain, getInner,
+    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
     getShadow: () => personShadow.shadow, getPillars: () => cs.pillars, getEars: () => pipelines.ears,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,

@@ -150,20 +150,22 @@
       "file": "npc-s06-bodega-clerk.chr",
       "url": "/characters/npc-s06-bodega-clerk.chr",
       "source": "npc-s06-bodega-clerk.glb",
-      "vertices": 5812,
+      "vertices": 5793,
       "triangles": 7997,
-      "sourceTriangles": 119998,
-      "joints": 41,
+      "sourceTriangles": 119996,
+      "joints": 34,
       "clips": [
-        "Idle"
+        "Idle",
+        "Waving"
       ],
       "clipAliases": {
-        "idle": 0
+        "idle": 0,
+        "wave": 1
       },
       "heightM": 1.76,
-      "bytes": 1179752,
-      "sourceBytes": 11997428,
-      "updatedAt": "2026-12-09T12:21:02.071Z"
+      "bytes": 1352492,
+      "sourceBytes": 12196340,
+      "updatedAt": "2026-12-11T00:59:26.082Z"
     },
     {
       "name": "resident-01-tech-founder",
@@ -583,7 +585,7 @@
       "name": "style-c",
       "file": "style-c.chr",
       "url": "/characters/style-c.chr",
-      "source": "Voxelwright Style C - Combat Animation Master.glb",
+      "source": "Voxelwright Style C - Combat Animation Master (2).glb",
       "vertices": 10477,
       "triangles": 15997,
       "sourceTriangles": 1178960,
@@ -616,7 +618,10 @@
         "Rifle Fire",
         "AWP Fire",
         "Rifle To Pistol",
-        "Pistol To Rifle"
+        "Pistol To Rifle",
+        "car_open",
+        "car_pull",
+        "car_enter"
       ],
       "clipAliases": {
         "sprint": 6,
@@ -651,9 +656,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 3692360,
-      "sourceBytes": 208462948,
-      "updatedAt": "2026-12-09T08:45:15.983Z"
+      "bytes": 3773280,
+      "sourceBytes": 208511836,
+      "updatedAt": "2026-12-11T00:45:24.201Z"
     }
   ]
 }

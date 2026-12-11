@@ -40,6 +40,7 @@ import type { Me } from './person.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { fitCabin, isWornLook } from './living.ts'
+import type { CarEntryTarget } from './car-entry.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { KIT_REACH, KITS_KEPT, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
@@ -260,6 +261,14 @@ interface Car {
   settledAt?: number
   /** Its city route, when the game routes it (`macro.route`): the junction graph picks its road at each junction. */
   macro?: MacroCar
+  /** Front-left (driver) door swing angle in radians (`0` closed, #1279). */
+  doorFL?: number
+  /** Held stationary while the player is opening the door / pulling the occupant out (#1279). */
+  entryHold?: boolean
+  /** True once the seated NPC driver has been physically pulled out onto the street (#1279). */
+  driverEjected?: boolean
+  /** The NPC still sits in a car that nothing drives: an entry was aborted before pulling them out (#1279). */
+  seated?: boolean
 }
 /** A piece of a bus route in these squares: its roads in order, and its stops as [road index, cells along that road]. */
 interface BusPiece { keys: string[]; stops: [number, number][]; seed: number; apart: number; kind: 'bus' | 'trolley'; hours: [number, number]; ref: string }
@@ -1117,6 +1126,8 @@ export interface Street {
   hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean
   /** Returns the street vehicle id, kind, and emergency class for a living `Thing.id`, or null if not owned by street life. */
   carOfThing(thingId: number): { id: number; kind: Car['kind']; emergency?: EmergencyKind } | null
+  /** Builds a `CarEntryTarget` for an already-awake street `Thing` (preserving occupant/ejection state for AI-driven cruisers), or null. */
+  entryTargetForThing?(thing: Thing): CarEntryTarget | null
   /** Callback fired on a high-speed clean close pass (> 65 km/h within ~2.0 m lateral clearance, 3 s per-car cooldown). */
   onNearMiss?: (info: NearMiss) => void
   /** What is in sight: people and vehicles within `r` cells of a point (both counted on the ground plan) and in the eye's view. */
@@ -1748,6 +1759,10 @@ export function street(o: {
   onEmergencySiren?: (info: { at: [number, number, number]; intensity: number; yelp: boolean } | null) => void
   /** Optional shared `streetfaces.ts` lent worker pool (used on phones so two Wasm face workers never coexist, #255). */
   facePool?: SharedLent | null
+  /** Optional physical car-entry hook (#1279): returns true when the animated entry sequence owns boarding `target`. */
+  onEnter?: (target: CarEntryTarget) => boolean
+  /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
+  suppressEnter?: () => boolean
   /** The eye's velocity in cells a second (x, z; bay.ts `trackEye`): street-life squares ahead of a fast eye load early and
    * are kept (#651). Without it streaming centres on the eye alone. */
   velocity?: () => readonly [number, number]
@@ -4222,6 +4237,7 @@ export function street(o: {
       const panicFlinch = panicRole === 'shelter' ? 0.75 * panicEnv : panicRole === 'glance' ? 0.65 * panicEnv : panicRole === 'flee' ? 0.35 * panicEnv : 0
       p.flinch = Math.max(flinch, hornFlinch, panicFlinch)
       p.down = Math.max(down, pr.shockDown)
+      p.struck = undefined
       p.glance = glance
       const q = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       q.waiting = ev.waiting; q.crossing = ev.crossing || undefined; q.sig = ev.sig; q.cdx = ev.cdx; q.cdz = ev.cdz
@@ -4234,7 +4250,7 @@ export function street(o: {
       n++
     }
     const emitCarDriver = (c: Car) => {
-      if (c.model.kind === 'robotaxi' || c.hasGround === false) return
+      if (c.driverEjected || c.model.kind === 'robotaxi' || c.hasGround === false) return
       if (c.thing && c.thing === o.alive.riding) return
       const cab = driverCabinOf(c.model)
       if (!cab) return
@@ -4281,6 +4297,7 @@ export function street(o: {
       p.flinch = 0
       p.down = 0
       p.glance = 0
+      p.struck = undefined
       const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
       qp.lod = undefined; qp.archetype = 'driver'; qp.activity = 'driving'; qp.phase = undefined
@@ -4289,8 +4306,45 @@ export function street(o: {
     }
     for (let ti = 0; ti < traffic.length; ti++) emitCarDriver(traffic[ti])
     for (const c of living) {
-      if (!c.driven || c.thrown || !c.thing?.alive) continue
+      if (!(c.driven || c.seated) || c.thrown || !c.thing?.alive) continue
       emitCarDriver(c)
+    }
+    for (let ei = 0; ei < ejectedDrivers.length; ei++) {
+      const ed = ejectedDrivers[ei]
+      if (Math.hypot(ed.x - eye[0], ed.z - eye[2]) > REACH) continue
+      const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0, sfResident: true }) as { -readonly [K in keyof Person]: Person[K] }
+      const at = p.at as [number, number, number]
+      at[0] = ed.x; at[1] = ed.y; at[2] = ed.z
+      p.yaw = ed.yaw
+      p.frame = undefined
+      p.seed = ed.seed
+      p.sfResident = true
+      p.sfSpecialist = ed.sfSpecialist
+      p.inCar = undefined
+      p.cabinHeight = undefined
+      p.cabinHalfW = undefined
+      p.move = undefined
+      p.time = seconds
+      const reeling = ed.age < 0.72
+      p.stride = ed.stride
+      p.walking = reeling ? 0 : 1
+      p.running = reeling ? 0 : 1
+      p.pace = reeling ? 0 : 30
+      p.reading = 0
+      p.filming = 0
+      p.robotaxiId = undefined
+      p.name = undefined
+      p.says = undefined
+      p.umbrella = false
+      p.flinch = reeling ? 0.75 : 0.35
+      p.down = 0
+      p.glance = 0
+      p.struck = reeling ? { t: ed.age, way: ed.struckWay } : undefined
+      const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
+      qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
+      qp.lod = 1; qp.archetype = 'driver'; qp.activity = reeling ? 'startled' : 'fleeing'; qp.phase = undefined
+      qp.panicRole = 'flee'; qp.sheltered = undefined
+      n++
     }
     shown.length = n
     rtFilmersStat = filmersNow
@@ -6498,6 +6552,7 @@ export function street(o: {
         const c = depotCars[i], d = c.depot!
         if (d.serviceId !== sid) continue
         c.lidarAngle = (c.lidarAngle ?? 0) + dt * (d.phase === 'charging' ? 1.2 : 4.6)
+        if (c.entryHold) { c.v = 0; continue }
         if (d.phase === 'charging') {
           c.v = 0
           if (now >= d.until && !hasExiting && !depotCars.some((o2) => o2 !== c && o2.depot?.serviceId === sid && o2.depot.phase === 'exiting')) {
@@ -7008,6 +7063,8 @@ export function street(o: {
       // A race's car held on its grid (`pace` 0 before GO) stands in its slot: it neither drives nor goes round the car
       // ahead, and the one behind queues for it rather than taking it for a stall (#704).
       if (c.racer === 0) { c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'queue'; c.laneShift = 0; c.laneShiftVel = 0; c.overtake = undefined; c.overtakeShift = 0; c.overtakeShiftVel = 0; c.sirenYieldVel = 0; c.steerYaw = 0; continue }
+      // Held while the player is opening the driver's door / pulling the occupant out (#1279).
+      if (c.entryHold) { c.v = 0; c.stuck = 0; c.queued = true; c.wait = 'entry'; continue }
       if (c.uturn) {
         const u = c.uturn
         u.t += dt
@@ -8323,6 +8380,190 @@ export function street(o: {
     void view
   }
 
+  // ── Ejected NPC drivers pulled out of occupied traffic cars (#1279) ──
+  interface EjectedDriver {
+    seed: number
+    sfSpecialist?: Person['sfSpecialist']
+    x: number; y: number; z: number
+    yaw: number
+    age: number
+    maxAge: number
+    fleeDirX: number; fleeDirZ: number
+    struckWay: [number, number, number]
+    stride: number
+  }
+  const ejectedDrivers: EjectedDriver[] = []
+  const ejectDriver = (car: Car, worldAt: readonly [number, number, number], outDir: readonly [number, number, number]): boolean => {
+    if (car.driverEjected || car.model.kind === 'robotaxi' || car.model.kind === 'cable' || car.model.kind === 'tram') return false
+    car.driverEjected = true
+    car.driven = false
+    car.seated = false
+    // The wheel left with them: a pilot the game gave this car (the intro's police) must not go on steering it.
+    if (car.thing) o.alive.unpilot?.(car.thing)
+    const seed = trafficDriverSeed(car.id)
+    for (let i = ejectedDrivers.length - 1; i >= 0; i--) if (ejectedDrivers[i].seed === seed) ejectedDrivers.splice(i, 1)
+    const ol = Math.hypot(outDir[0], outDir[2]) || 1
+    const ox = outDir[0] / ol, oz = outDir[2] / ol
+    const g = feetAt(worldAt[0], worldAt[2])
+    const y = Number.isFinite(g) && Math.abs(g - worldAt[1]) <= 25 ? g : worldAt[1]
+    ejectedDrivers.push({
+      seed,
+      sfSpecialist: car.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined,
+      x: worldAt[0], y, z: worldAt[2],
+      yaw: Math.atan2(ox, -oz),
+      age: 0,
+      maxAge: 24,
+      fleeDirX: ox, fleeDirZ: oz,
+      struckWay: [ox, 0, oz],
+      stride: 0,
+    })
+    return true
+  }
+  const stepEjectedDrivers = (dt: number) => {
+    if (!(dt > 0) || !ejectedDrivers.length) return
+    for (let i = ejectedDrivers.length - 1; i >= 0; i--) {
+      const ed = ejectedDrivers[i]
+      ed.age += dt
+      if (ed.age >= ed.maxAge) { ejectedDrivers.splice(i, 1); continue }
+      const reeling = ed.age < 0.72
+      const speed = reeling ? 10 * Math.max(0, 1 - ed.age / 0.72) : 30
+      let dx = reeling ? ed.struckWay[0] : ed.fleeDirX
+      let dz = reeling ? ed.struckWay[2] : ed.fleeDirZ
+      const probeDist = reeling ? 3.5 : 6.0
+      if (o.land.world_kind(Math.round(ed.x + dx * probeDist), Math.round(ed.y + 8), Math.round(ed.z + dz * probeDist))) {
+        // Steer cleanly around buildings/walls along the street instead of running into a facade.
+        const c = Math.cos(Math.PI / 3), s = Math.sin(Math.PI / 3)
+        const r1x = dx * c - dz * s, r1z = dx * s + dz * c
+        const r2x = dx * c + dz * s, r2z = -dx * s + dz * c
+        if (!o.land.world_kind(Math.round(ed.x + r1x * probeDist), Math.round(ed.y + 8), Math.round(ed.z + r1z * probeDist))) {
+          dx = r1x; dz = r1z
+        } else if (!o.land.world_kind(Math.round(ed.x + r2x * probeDist), Math.round(ed.y + 8), Math.round(ed.z + r2z * probeDist))) {
+          dx = r2x; dz = r2z
+        } else {
+          dx = -dx; dz = -dz
+        }
+        if (!reeling) { ed.fleeDirX = dx; ed.fleeDirZ = dz }
+      }
+      const step = speed * dt
+      const nx = ed.x + dx * step
+      const nz = ed.z + dz * step
+      if (!o.land.world_kind(Math.round(nx), Math.round(ed.y + 8), Math.round(nz))) {
+        ed.x = nx
+        ed.z = nz
+        const g = feetAt(nx, nz)
+        if (Number.isFinite(g) && Math.abs(g - ed.y) <= 18) ed.y = g
+        if (!reeling) ed.stride += step / 20
+      }
+      if (!reeling) ed.yaw = Math.atan2(dx, -dz)
+    }
+  }
+
+  /** Builds a `CarEntryTarget` for a street car (sleeping, waking, or already living) for `car-entry.ts` (#1279). */
+  const makeEntryTarget = (car: Car, source: 'parked' | 'depot' | 'traffic'): CarEntryTarget => {
+    const cab = driverCabinOf(car.model)
+    const m = car.model
+    const front = m.motor?.front ?? m.front
+    const hadOccupant = !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || Boolean(car.driven || car.seated))
+    /** This entry set `driven` on a car that traffic drove, so an abort must give it up. */
+    let tookWheel = false
+    const ensureAwake = () => {
+      if (car.evicted || car.thing?.alive || car.waking || pending.has(car)) return
+      const ti = traffic.indexOf(car), di = depotCars.indexOf(car)
+      if (ti >= 0) traffic.splice(ti, 1)
+      if (di >= 0) depotCars.splice(di, 1)
+      letGo(car)
+      car.depot = undefined
+      car.rtStuck = undefined
+      car.kind = 'parked'
+      if (hadOccupant && !car.driverEjected && !car.driven) { car.driven = true; tookWheel = true }
+      pending.set(car, { inside: true })
+    }
+    return {
+      id: `street:${car.id}`,
+      spec: {
+        size: m.size,
+        front,
+        seats: m.seats,
+        kind: m.kind,
+        ...(cab ? { cabin: { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } } : {}),
+      },
+      powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
+      sample() {
+        if (car.evicted) return null
+        if (!car.landing && car.thing?.alive) {
+          const w = o.alive.where(car.thing)
+          if (!w) return null
+          const center = o.alive.placeLocal?.(car.thing, [m.size[0] * 0.5, m.size[1] * 0.5, m.size[2] * 0.5]) ?? w.at
+          const speed = Math.abs(car.thing.state?.speed ?? 0)
+          return {
+            alive: true,
+            center,
+            rot: w.rot,
+            speed,
+            placeLocal(local) {
+              const p = o.alive.placeLocal?.(car.thing!, local)
+              if (p) return p
+              const com = w.com ?? [m.size[0] * 0.5, m.size[1] / 3, m.size[2] * 0.5]
+              const off = rotate(w.rot, [local[0] - com[0], local[1] - com[1], local[2] - com[2]])
+              return [w.at[0] + off[0], w.at[1] + off[1], w.at[2] + off[2]]
+            },
+          }
+        }
+        const active = traffic.includes(car) || depotCars.includes(car) || pending.has(car) || living.has(car)
+          || (car.slot !== undefined && parked.get(car.slot) === car)
+        if (!active) return null
+        const q = turnOf(m, car.heading, car.pitch, car.roll ?? 0)
+        const midOff = rotate(q, [0, m.size[1] * 0.5, 0])
+        return {
+          alive: true,
+          center: [car.x + midOff[0], car.y + midOff[1], car.z + midOff[2]],
+          rot: q,
+          speed: Math.abs(car.v),
+          placeLocal(local) {
+            const off = rotate(q, [local[0] - m.size[0] * 0.5, local[1], local[2] - m.size[2] * 0.5])
+            return [car.x + off[0], car.y + off[1], car.z + off[2]]
+          },
+        }
+      },
+      hasOccupant() {
+        return !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (hadOccupant || Boolean(car.driven || car.seated))
+      },
+      setHold(hold) {
+        car.entryHold = hold
+        // Released with nobody pulled out: with no driver controller the car must be free to sleep again,
+        // and the driver is still in it.
+        if (!hold && tookWheel) {
+          tookWheel = false
+          if (car.driven) { car.driven = false; car.seated = !car.driverEjected }
+        }
+      },
+      setDoorAngle(rad) {
+        car.doorFL = rad > 0.001 ? rad : 0
+        if (car.thing) car.thing.doorFL = car.doorFL
+      },
+      ejectOccupant(worldAt, outDir) {
+        return ejectDriver(car, worldAt, outDir)
+      },
+      ensureAwake,
+      completeMount() {
+        if (car.evicted) return 'failed'
+        if (car.thing?.alive && !car.landing) {
+          car.entryHold = false
+          car.doorFL = 0
+          car.thing.doorFL = 0
+          car.driven = false
+          car.seated = false
+          o.alive.unpilot?.(car.thing)
+          o.alive.mount(car.thing, { byPlayer: true })
+          return 'mounted'
+        }
+        if (car.waking || pending.has(car) || car.landing) return 'waiting'
+        ensureAwake()
+        return 'waiting'
+      },
+    }
+  }
+
   // ── Taking a parked car, charging robotaxi, or stopped traffic car ──
   let cue: Car | null = null, beside: (() => void) | null = null
   const dropCue = () => { if (!cue) return; cue = null; beside?.(); beside = null; offerEnter('take', null) }
@@ -8335,6 +8576,7 @@ export function street(o: {
   }
   const offer = (feet: readonly number[] | null, look: readonly number[]) => {
     const wheelOpen = document.documentElement.classList.contains('choosing')
+    if (o.suppressEnter?.()) { dropCue(); return }
     // The nearest car within two metres of the player that is looked at (hud-enter.ts, #1277).
     let best: Car | null = null, bestSource: 'none' | 'parked' | 'depot' | 'traffic' = 'none', far = Infinity
     if (on && feet && !o.alive.riding && !o.alive.near && !wheelOpen) {
@@ -8359,6 +8601,10 @@ export function street(o: {
     const car = best, source = bestSource
     const sit = (thing: Thing) => o.alive.mount(thing, { byPlayer: true })
     const takeIt = () => {
+      if (o.onEnter && source !== 'none' && o.onEnter(makeEntryTarget(car, source))) {
+        dropCue()
+        return
+      }
       if (source === 'parked') {
         if (car.thing?.alive) sit(car.thing)
         else if (car.waking) car.then = sit
@@ -8853,7 +9099,7 @@ export function street(o: {
           const type = mesh.type(m, c.paint)
           const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
           const pose = type && streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
-            ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive) })
+            ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive), doorFL: c.doorFL })
             : undefined
           p.meshDrawn = !!pose
           if (pose && type) {
@@ -8945,6 +9191,7 @@ export function street(o: {
       lap('trams')
       cableCars(simDt, o.clock(), view)
       lap('cables')
+      stepEjectedDrivers(simDt)
       const feet = o.feet()
       if (o.onPass) {
         const listener = feet ?? eye
@@ -9018,7 +9265,7 @@ export function street(o: {
       for (const c of parked.values()) c.evicted = true
       for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
-      traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); heard = o.shocks.length
+      traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); ejectedDrivers.length = 0; heard = o.shocks.length
       dropCue()
       o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
@@ -9731,6 +9978,11 @@ export function street(o: {
     carOfThing(thingId) {
       for (const c of living) if (c.thing?.id === thingId) return { id: c.id, kind: c.kind, ...(c.emergency ? { emergency: c.emergency } : {}) }
       return null
+    },
+    entryTargetForThing(thing) {
+      const c = carByThing.get(thing)
+      if (!c || c.thing !== thing) return null
+      return makeEntryTarget(c, c.driven || c.seated ? 'traffic' : 'parked')
     },
     raycast(from, dir, maxDist) {
       if (!on || !Number.isFinite(maxDist) || maxDist <= 0) return null
