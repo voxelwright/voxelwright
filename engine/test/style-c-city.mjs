@@ -168,7 +168,7 @@ export function scalarFn(wgsl, name, helpers) {
 /** The fails of the shader checks, with the measures they read. */
 export function judgeShader(off, on) {
   const fails = [], seen = {}
-  const styleOnly = ['farPane', 'farRows', 'farWay', 'farBlankGlass', 'farPx', 'farWall']
+  const styleOnly = ['farPane', 'farRows', 'farWay', 'farSliver', 'farBlankGlass', 'farWall']
   for (const name of styleOnly) if (new RegExp(`\\b${name}\\b`).test(off)) fails.push(`style off: the far shader holds Style C's ${name}`)
   const outOff = off.slice(off.indexOf('struct Out {'), off.indexOf('}', off.indexOf('struct Out {')))
   if (/@location\(9\)|\bspan\b/.test(outOff)) fails.push("style off: the far faces' Out carries a Style C varying (span, @location(9))")
@@ -200,7 +200,7 @@ export function judgeShader(off, on) {
   if (!(Math.abs(now.mean - wide * tall) <= 0.02)) fails.push(`Style C: the tower's glass share changed (${now.mean.toFixed(3)}, was ${(wide * tall).toFixed(3)})`)
   const shade = on.slice(on.indexOf('fn shadeFar('), on.indexOf('fn neonFar('))
   if (!/pane = mix\(mix\(pane, st\.size\.z \* st\.size\.w, blur\), farPane\(fx, fy, ax, ay, st\.size\.z, st\.size\.w\), farDay\(\)\)/.test(shade)) fails.push('Style C: shadeFar does not take its panes by day from farPane')
-  if (!/if \(any\(n != in\.n\)[^\n]*pane = farRows\(fy, ay, st\.size\.w\) \* st\.size\.z/.test(shade)) fails.push("Style C: a sliver's panes are not the storeys' rows (farRows)")
+  if (!/pane = mix\(pane, farRows\(fy, ay, st\.size\.w\) \* st\.size\.z, k\)/.test(shade)) fails.push("Style C: a sliver's panes are not the storeys' rows (farRows)")
   if (!/return farRows\(fy, ay, [\d.]+\) \*/.test(on.slice(on.indexOf('fn farBlankGlass('), on.indexOf('fn farRows(')))) fails.push("Style C: a blank strip's glass is not in the storeys' rows")
   // A dark tower's wall and glass by day (the skyline-day tower: wall #2f3532, glass 44 54 68), with the floor and the
   // glass's step as the shader has them: the bands must differ by a tenth or more on the screen.

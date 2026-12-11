@@ -238,32 +238,34 @@ fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
   let hillFill = mix(skyLit, vec3f(skyLum * 0.84, skyLum * 1.10, skyLum * 0.50), 0.72) * (0.28 * farDay());
   return mix(builtFill, hillFill, leafW);
 }
-// How many pixels across a wall face is on the screen. \`broad\` is its breadth and \`seen\` the point from the eye, both
-// in the world's units.
-fn farPx(n: vec3f, seen: vec3f, broad: f32) -> f32 {
-  return broad * abs(dot(n.xz, normalize(seen.xz))) / max(dot(seen, v.forward) * v.pixel, 1e-3);
+// How much of a face is a sliver, 0 to 1: under FAR_SLIVER_PX across (fading in over a pixel, so a strip does not jump
+// as the eye moves), and seen more edge on than the wall square to it (fading in over a few degrees). \`px\` is how many
+// pixels across the face is on the screen.
+fn farSliver(n: vec3f, seen: vec3f, px: f32) -> f32 {
+  let look = normalize(seen.xz);
+  let thin = 1.0 - smoothstep(${(FAR_SLIVER_PX - 0.5).toFixed(1)}, ${(FAR_SLIVER_PX + 0.5).toFixed(1)}, px);
+  return thin * smoothstep(0.0, 0.1, abs(dot(vec2f(-n.z, n.x), look)) - abs(dot(n.xz, look)));
 }
 // Whether a face is a building's wall by day: not a flat top, a landmark or a tree.
 fn farWall(n: vec3f, wall: vec3f, style: u32) -> bool {
   return farDay() > 0.5 && abs(n.y) < 0.5 && b.whole == 0u && !farLeaf(wall, style) && style < 14u;
 }
-// The way a face is lit: its own, or for a sliver the way of the wall square to it.
-fn farWay(n: vec3f, seen: vec3f, broad: f32, wall: vec3f, style: u32) -> vec3f {
-  if (!farWall(n, wall, style)) { return n; }
+// The way a face is lit: its own, turned toward the wall square to it (the one toward the eye) as far as it is a
+// sliver (\`k\`).
+fn farWay(n: vec3f, seen: vec3f, k: f32) -> vec3f {
   var t = vec3f(-n.z, 0.0, n.x);
   if (dot(t, seen) > 0.0) { t = -t; }
-  let look = normalize(seen.xz);
-  if (farPx(n, seen, broad) < ${FAR_SLIVER_PX} && abs(dot(n.xz, look)) < abs(dot(t.xz, look))) { return t; }
-  return n;
+  return normalize(mix(n, t, k));
 }
 // The glass a thin shaded strip with no windows takes: bare, it drew a pale line down the glass beside it on a tower. It
 // takes rows of glass on a tower's storey (FAR_STOREY_M; \`fy\` is in those storeys and \`ay\` the storeys a pixel spans),
-// so the rows of the faces beside it run on across it. \`span\` is the face's breadth and height in the world's units; the
-// glass comes in with that height (15 to 40 m), not with the height above the sea, so the walls of low buildings on a
-// hill are as they were. A strip the sun is on keeps its own: a tower's lit side is made of them.
-fn farBlankGlass(n: vec3f, seen: vec3f, span: vec2f, fy: f32, ay: f32, wall: vec3f, style: u32) -> f32 {
-  if (style != 0u || !farWall(n, wall, style) || dot(n, v.sun) > 0.0 || farPx(n, seen, span.x) >= ${FAR_SLIVER_PX}) { return 0.0; }
-  return farRows(fy, ay, ${FAR_STOREY_TALL}) * smoothstep(150.0, 400.0, span.y);
+// so the rows of the faces beside it run on across it. \`px\` is how many pixels across it is and \`tall\` its height in the
+// world's units; the glass comes in with that height (15 to 40 m), not with the height above the sea, so the walls of
+// low buildings on a hill are as they were. A strip the sun is on keeps its own: a tower's lit side is made of them.
+fn farBlankGlass(n: vec3f, px: f32, tall: f32, fy: f32, ay: f32, wall: vec3f, style: u32) -> f32 {
+  if (style != 0u || !farWall(n, wall, style) || dot(n, v.sun) > 0.0) { return 0.0; }
+  let thin = 1.0 - smoothstep(${(FAR_SLIVER_PX - 0.5).toFixed(1)}, ${(FAR_SLIVER_PX + 0.5).toFixed(1)}, px);
+  return farRows(fy, ay, ${FAR_STOREY_TALL}) * smoothstep(150.0, 400.0, tall) * thin;
 }
 // A storey's row of glass (\`tall\` of the storey, from 0.26 up), filtered: under a few pixels a storey it blends to its
 // share. \`fy\` is in storeys and \`ay\` the storeys a pixel spans.
@@ -513,10 +515,13 @@ fn shadeFar(in: Out) -> vec4f {
   ${STYLE_C ? `var n = in.n;
   // The Pyramid's surveyed skin is all steps, and is left white as it is.
   if (in.surveySkin == 0u) {
-    n = farWay(in.n, in.seen, in.span.x, rgb, style);
+    // How many pixels across the face is on the screen: its breadth over the metres along it a pixel spans.
+    let px = in.span.x * 0.1 / max(along1, 0.0001);
+    let k = select(0.0, farSliver(in.n, in.seen, px), farWall(in.n, rgb, style));
+    n = farWay(in.n, in.seen, k);
     // A sliver is too thin to hold a bay: the storeys' rows of glass run on across it.
-    if (any(n != in.n) && style != 0u && style < 14u) { pane = farRows(fy, ay, st.size.w) * st.size.z; }
-    pane = max(pane, farBlankGlass(in.n, in.seen, in.span, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
+    if (style != 0u && style < 14u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
+    pane = max(pane, farBlankGlass(in.n, px, in.span.y, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
   }
   ` : ''}let direct = max(dot(${FAR_N}, v.sun), 0.0) * lit;
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
