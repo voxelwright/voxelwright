@@ -797,7 +797,6 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
   #realm-sky kbd.esc-studio-legend { display: none; }
   #realm-sky .esc-studio { padding-inline-start: 12px; }
   #realm-sky[data-vx-surface="hardware"] .esc-close { inline-size: 36px; block-size: 36px; }
-  #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-block-size: 44px; }
 }
 
 /* ── Tabs: each key seated in a cavity, a milled LED groove dark at rest, lit only on the selected tab ── */
@@ -998,6 +997,9 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
   text-transform: none;
   white-space: nowrap;
   box-shadow: inset 0 1px #ffffff26, inset 0 -2px #0007, 0 0 0 2px #000a, 0 3px 0 var(--vx-craft-skirt, #101014);
+}
+@media (pointer: coarse) {
+  #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-block-size: 44px; }
 }
 #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.esc-util, .home) {
   background: var(--vx-craft-cap);

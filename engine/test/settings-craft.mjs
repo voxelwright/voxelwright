@@ -280,6 +280,9 @@ check('header: brand, build badge to Finish & Fittings, Studio key with a carved
   assert.match(touch, /kbd\.esc-studio-legend\s*\{\s*display:\s*none/, 'no S on touch')
   assert.match(touch, /\.esc-close\s*\{\s*inline-size:\s*36px;\s*block-size:\s*36px/, 'the touch close key keeps 36px')
   assert.match(touch, /\.foot > :is\(\.vx-hw-key, \.vx-button\)\s*\{\s*min-block-size:\s*44px/, 'touch footer keys keep 44px')
+  // Equal specificity: the later rule wins, so the touch height has to follow the 32px base or landscape phones get 32px keys.
+  const footKey = String.raw`\.foot > :is\(\.vx-hw-key, \.vx-button\)\s*\{\s*min-block-size:\s*`
+  assert.ok(SETTINGS_CRAFT_CSS.search(new RegExp(`${footKey}32px`)) < SETTINGS_CRAFT_CSS.search(new RegExp(`${footKey}44px`)), 'the touch height overrides the 32px base')
 })
 
 check('S opens the Studio unless typing: text, number, search, textarea, select and editable fields keep the key', () => {
