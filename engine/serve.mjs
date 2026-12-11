@@ -1875,6 +1875,24 @@ const server = createServer((req, res) => {
       send(res, 404, 'character not found')
     })())
   }
+  if (req.method === 'GET' && url.pathname.startsWith('/weapons/')) {
+    if (foreign(req)) { send(res, 403, 'not from another site'); return }
+    return void done((async () => {
+      const { DEFAULT_WEAPONS_DIR, LOCAL_WEAPONS_DIR } = await import('./sf/sketchfab-fetch.mjs')
+      const rel = decodeURIComponent(url.pathname.slice('/weapons/'.length))
+      if (!/^(manifest\.json|[a-z0-9._-]{1,64}\.glb)$/i.test(rel)) { send(res, 403, 'invalid weapon file'); return }
+      const dirs = [LOCAL_WEAPONS_DIR, DEFAULT_WEAPONS_DIR]
+      for (const dir of dirs) {
+        const cand = resolve(dir, rel)
+        if (isInsideDir(dir, cand) && existsSync(cand)) {
+          const mime = rel.toLowerCase().endsWith('.json') ? TYPES['.json'] : TYPES['.glb']
+          send(res, 200, await readFile(cand), mime)
+          return
+        }
+      }
+      send(res, 404, 'weapon not found')
+    })())
+  }
   if (url.pathname === '/workbench/characters' || url.pathname === '/workbench/characters/import') {
     if (!isLoopbackReq(req)) { send(res, 403, 'loopback only'); return }
     return void done((async () => {

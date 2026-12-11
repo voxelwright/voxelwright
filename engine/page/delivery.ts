@@ -2382,7 +2382,13 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
     // 5b. Seamless walk-in street-level interiors: carve & hydrate nearby storefronts as you approach (zero teleport!)
     if (opts.walkIn && !opts.interiors.active) {
-      const priorityOrd = activeOrders.find((o) => o.status !== 'in_transit' && Math.hypot(o.store.x - p.x, o.store.z - p.z) <= 42)
+      // The nearest waiting pickup: an earlier order out of the streamer's reach must not hide a closer one.
+      let priorityOrd: (typeof activeOrders)[number] | undefined
+      let priorityM = 56
+      for (const o of activeOrders) {
+        const d = Math.hypot(o.store.x - p.x, o.store.z - p.z)
+        if (o.status !== 'in_transit' && d <= priorityM) { priorityOrd = o; priorityM = d }
+      }
       opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
       let pickupMoved = false
       for (const stop of routeStops) {

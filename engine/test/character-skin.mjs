@@ -34,7 +34,7 @@ import {
 } from '../page/character-anim.ts'
 import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../page/characters.ts'
 import { ragdollRigFor } from '../page/character-ragdoll.ts'
-import { borrowClips } from '../page/character-borrow.ts'
+import { borrowClips, handsInSkin } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
 import { NAMED } from '../page/moves.ts'
 import { createPlayClock } from '../page/play-clock.ts'
@@ -851,13 +851,28 @@ if (existsSync(shippedManifest)) {
     assert.ok(lh[2] > lp[2] + 4, `${slug}: lying on its back puts the head behind the hips`)
   }
 
+  // A wrist is found through the whole inverse bind matrix: with the mesh squashed on one axis it is still in its hand (#1293).
+  const squashed = (y) => [1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1, 0, 0, -0.5 * y, 0, 1]
+  const staticVertices = new Float32Array(CHR_STATIC_FLOATS)
+  staticVertices[1] = 10
+  assert.equal(handsInSkin({
+    nodes: [{ name: 'LeftHand' }, { name: 'LeftForeArm' }], jointNodes: [0, 1], vertexCount: 1, staticVertices,
+    inverseBindMatrices: new Float32Array([...squashed(10), ...squashed(8)]),
+    skinJoints: new Uint16Array([0, 0, 0, 0]), skinWeights: new Uint16Array([0xffff, 0, 0, 0]),
+  }), true, 'a wrist under a non-uniform bind scale is inside its hand')
+
   // 2. Packs lend what a pack lacks: every street pack ends with a lying get-up, a phone clip and a drive. A lent
   // Get Up Prone starts lying (hips low) and ends standing.
   const donors = ['style-c', SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map(slug => assets.get(slug))
   for (const [slug, asset] of assets) {
     if (slug === SF_PLAYER_SKIN) continue
     const lent = borrowClips(asset, donors)
-    for (const key of ['getUpProne', 'phoneRead', 'drive', 'sit', 'hitArmed']) assert.notEqual(lent.clipAliases[key], undefined, `${slug} has ${key} (own or lent)`)
+    for (const key of ['getUpProne', 'drive', 'sit', 'hitArmed']) assert.notEqual(lent.clipAliases[key], undefined, `${slug} has ${key} (own or lent)`)
+    // The clerk's wrists are not in its hands, so it is the one pack not lent the phone (#1293; re-rigging it is #1319). A new pack that joins
+    // it is rigged wrong.
+    const rigged = slug !== SF_SPECIALIST_SKINS.clerk
+    assert.equal(handsInSkin(asset), rigged, `${slug}: wrist joints inside the hands`)
+    assert.equal(lent.clipAliases.phoneRead !== undefined, rigged, `${slug}: has a phone clip (own or lent) only if its hands can hold it`)
     // The page lends one slot a frame; a donor clip that fills two slots (hit, hitArmed) is baked once, not twice.
     let oneByOne = asset
     for (const key of ['hitArmed', 'hit']) oneByOne = borrowClips(oneByOne, donors, [key])
@@ -925,7 +940,7 @@ if (existsSync(shippedManifest)) {
     assert.ok(worst <= MOST, `${slug}: worst joint step ${worst.toFixed(2)} cells in one frame (${where}), at most ${MOST}`)
     assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
   }
-  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
+  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack (the phone all but the mis-rigged clerk), and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
 
   // 4. #1136: an unarmed body swings its arms. Every shipped Sprint clip is an armed sprint (hands held at the chest,
   // 15-25 cm of travel), so the player sprinting with nothing in hand looked like it still carried a rifle. A person
