@@ -270,6 +270,8 @@ code { font-family: var(--mono); font-size: 0.85em; }
 }
 .provider-pill .pilot { color: var(--cavity-ink); }
 .pilot:focus-visible { outline: 2px solid var(--vx-focus); outline-offset: 2px; }
+/* The pill is a dark cavity on every enclosure, glazed ceramic included: its ring takes the cavity's light ink. */
+.provider-pill .pilot:focus-visible { outline-color: var(--cavity-ink); }
 .pilot-lens {
   --pilot: #3e4248;
   flex: none;
@@ -1019,7 +1021,8 @@ a.vx-craft-key { color: inherit; }
   .sidebar-head { padding-inline: var(--pad-l) var(--pad-r); }
   .sidebar-body { padding-inline: var(--pad-l) var(--pad-r); }
   .item-row.vx-craft-row, .station-card.vx-craft-row { min-height: 50px; }
-  .row-play { min-width: 30px; min-height: 30px; }
+  .row-play { position: relative; min-width: 30px; min-height: 30px; }
+  .row-play::after { content: ''; position: absolute; inset: -7px; }
   .row-mini-wave { display: flex; }
 
   .detail { padding: 12px var(--pad-r) 28px var(--pad-l); scroll-padding-bottom: 28px; gap: 11px; }
@@ -1040,7 +1043,8 @@ a.vx-craft-key { color: inherit; }
   .status-strip { flex: 0 1 auto; flex-wrap: nowrap; gap: 5px; }
   .mode-well { order: 2; flex: 1 0 100%; max-width: none; }
   .mode-bank .vx-craft-key { min-block-size: 34px; height: 34px; }
-  .transport { gap: 8px; }
+  /* The readout and the fader give way first: their desktop minimums push VOL off the plate from about 600px down. */
+  .transport { gap: 8px; grid-template-columns: auto minmax(0, 1.15fr) minmax(0, 1.35fr) auto auto; }
 }
 
 /* Mobile 390px layout: safe-area-constrained cheeks, one-line header, compact docked transport */
@@ -1159,7 +1163,7 @@ a.vx-craft-key { color: inherit; }
   .readout-clock { min-width: auto; font-size: 0.625rem; }
   .seek { grid-area: seek; }
   .seek-fader { min-block-size: 24px; }
-  .loop-key { grid-area: loop; min-block-size: 36px; height: 36px; }
+  .loop-key { grid-area: loop; min-block-size: 44px; height: 44px; }
   .loop-key .vx-craft-cap { padding: 2px 6px; }
   .vol { grid-area: vol; justify-content: center; }
   .vol .roller { min-width: 56px; }

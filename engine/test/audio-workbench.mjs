@@ -805,10 +805,26 @@ const apertureOk = doc.getElementById('cue-aperture')?.hasAttribute('data-vx-on'
 const subTabsOk = doc.querySelectorAll('#detail .sub-tab').length === 3 && doc.querySelectorAll('#detail .sub-tab .vx-craft-led').length === 3
 const transportOk = doc.querySelector('#pb-loop .vx-craft-led') !== null && doc.querySelector('#pb-vol-wrap .vx-craft-cylinder') !== null && doc.querySelectorAll('#pb-seek-segments .vx-craft-led').length === 12
 const monitorDialsOk = doc.querySelectorAll('#detail .monitor-rack .vx-craft-dial').length === 4
-console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk, modeLedsOk, rowLedsOk, vuZonesOk, apertureOk, subTabsOk, transportOk, monitorDialsOk }))
+// A mounted dial must still be bound: turning its range has to move the knob.
+const dialHousing = doc.querySelector('#detail .monitor-rack .vx-craft-dial')
+const dialInput = dialHousing.querySelector('input')
+const knobBefore = dialHousing.style.getPropertyValue('--vx-craft-position')
+dialInput.value = dialInput.value === dialInput.max ? dialInput.min : dialInput.max
+dialInput.dispatchEvent({ type: 'input', bubbles: true, target: dialInput })
+const dialBound = dialHousing.style.getPropertyValue('--vx-craft-position') !== knobBefore
+// Right Arrow on the first saved variation picks the second.
+doc.querySelectorAll('.item-row')[0].click(); await new Promise((r) => setTimeout(r, 30))
+const bank = () => doc.querySelector('#detail [aria-label="Saved variation"]')
+const first = bank().querySelectorAll('[role="radio"]')[0]
+first.dispatchEvent({ type: 'keydown', key: 'ArrowRight', bubbles: true, target: first, preventDefault() {}, stopPropagation() {} })
+await new Promise((r) => setTimeout(r, 10))
+const arrowPicks = bank().querySelectorAll('[role="radio"]').map((r) => r.getAttribute('aria-checked') + '/' + r.getAttribute('tabindex')).join() === 'false/-1,true/0'
+console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk, modeLedsOk, rowLedsOk, vuZonesOk, apertureOk, subTabsOk, transportOk, monitorDialsOk, dialBound, arrowPicks }))
 `,
     )
     const probeOut = JSON.parse(execFileSync(process.execPath, [probeScript], { encoding: 'utf8' }).trim())
+    check(probeOut.dialBound, 'a mounted monitor dial stays bound: turning its range moves the knob')
+    check(probeOut.arrowPicks, 'arrow keys pick through a radio bank, with one tab stop')
     check(
       probeOut.cv0 > 0 &&
         probeOut.cv1 === probeOut.cv0 &&

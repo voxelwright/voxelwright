@@ -299,14 +299,17 @@ function middleLabel(text, limit) {
   ]
 }
 
-const detailRangeBindings = []
-function disposeDetailRanges() {
-  while (detailRangeBindings.length) detailRangeBindings.pop().dispose()
+// A pane's controls are built (and bound) before they are mounted, so the new bindings wait apart from the shown ones.
+const builtRangeBindings = []
+let shownRangeBindings = []
+function swapDetailRanges() {
+  for (const binding of shownRangeBindings) binding.dispose()
+  shownRangeBindings = builtRangeBindings.splice(0)
 }
 
 /** Replace a region's content: give its parts back, fill it, and draw what is new. */
 function mount(container, ...nodes) {
-  if (container?.id === 'detail') disposeDetailRanges()
+  if (container?.id === 'detail') swapDetailRanges()
   release(container)
   container.replaceChildren(...nodes.flat().filter(Boolean))
   adopt(container)
@@ -389,7 +392,7 @@ function fader(input, label, fmt = (v) => v) {
       el('div', { class: 'vx-craft-fader-thumb' }),
     ),
   )
-  detailRangeBindings.push(bindHardwareRange(input))
+  builtRangeBindings.push(bindHardwareRange(input))
   return el('div', { class: 'ctl ctl-fader' },
     el('label', { class: 'ctl-label', for: input.id }, label, out),
     housing,
@@ -408,7 +411,7 @@ function dial(input, label, fmt = (v) => v) {
       el('span', { class: 'vx-craft-knob' }),
     ),
   )
-  detailRangeBindings.push(bindHardwareRange(input))
+  builtRangeBindings.push(bindHardwareRange(input))
   return el('div', { class: 'ctl ctl-dial' },
     housing,
     el('label', { class: 'dial-label', for: input.id },
@@ -417,6 +420,29 @@ function dial(input, label, fmt = (v) => v) {
       out,
     ),
   )
+}
+
+/** Arrow keys move through a bank of radio keys and pick, with one tab stop, as native radios do. */
+function radioKeys(group) {
+  const radios = [...group.querySelectorAll('[role="radio"]')]
+  const oneStop = () => { for (const r of radios) r.setAttribute('tabindex', r.getAttribute('aria-checked') === 'true' ? '0' : '-1') }
+  group.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
+    const at = radios.indexOf(e.target.closest('[role="radio"]'))
+    if (!step || at < 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const to = (at + step + radios.length) % radios.length
+    radios[to].click()
+    // A pick may rebuild the pane: focus the same key in the bank that is there now.
+    const now = radios[to].isConnected
+      ? radios[to]
+      : document.querySelectorAll(`[role="radiogroup"][aria-label="${group.getAttribute('aria-label')}"] [role="radio"]`)[to]
+    now?.focus()
+  })
+  group.addEventListener('click', oneStop)
+  oneStop()
+  return group
 }
 
 /** A bank of latching mechanical keys (one of many) with always-present LED grooves. */
@@ -456,6 +482,7 @@ function latchBank(name, label, options, value, onChange) {
     }),
   )
   group.read = () => current
+  radioKeys(group)
   return el('div', { class: 'ctl ctl-bank' }, el('span', { class: 'ctl-label' }, label), group)
 }
 const bankValue = (wrap) => wrap.querySelector('.craft-bank').read()
@@ -487,7 +514,11 @@ function tabs(label, items, current, onPick, { cls = 'workshop-tabs' } = {}) {
   )
   list.addEventListener('vx-change', (e) => {
     const picked = items[e.detail?.index]?.[0]
-    if (picked !== undefined && picked !== current) onPick(picked)
+    if (picked === undefined || picked === current) return
+    const held = list.contains(document.activeElement)
+    onPick(picked)
+    // The pick rebuilds the pane, this bank included, so focus follows to the new bank's key.
+    if (held) queueMicrotask(() => document.querySelector(`[role="tablist"][aria-label="${label}"] [data-value="${picked}"]`)?.focus())
   })
   return el('div', { class: 'workshop-tabs-well' }, list)
 }
@@ -1353,7 +1384,7 @@ function renderItemDetail() {
   )
 
   const makeVarBank = (name, label, details, currentIndex, onPick) => details.length > 1
-    ? el('div', { class: 'vx-craft-tabs craft-bank var-bank', role: 'radiogroup', 'aria-label': label, dataset: { bankName: name } },
+    ? radioKeys(el('div', { class: 'vx-craft-tabs craft-bank var-bank', role: 'radiogroup', 'aria-label': label, dataset: { bankName: name } },
         ...details.map((_, i) => el('button', {
           type: 'button',
           role: 'radio',
@@ -1365,7 +1396,7 @@ function renderItemDetail() {
           el('span', { class: 'vx-craft-cap' }, el('span', { class: 'vx-craft-legend' }, `V${i + 1}`)),
           el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
         )),
-      )
+      ))
     : null
 
   const varBank = makeVarBank(`saved-var-${item.id}`, 'Saved variation', item.fileDetails, state.selectedVarIndex, (i) => {
@@ -1392,7 +1423,7 @@ function renderItemDetail() {
   if (activeDraft) {
     const draftFile = activeDraft.fileDetails[state.selectedDraftVarIndex] || activeDraft.fileDetails[0]
     const takeBank = item.drafts.length > 1
-      ? el('div', { class: 'vx-craft-tabs craft-bank', role: 'radiogroup', 'aria-label': 'Draft take' },
+      ? radioKeys(el('div', { class: 'vx-craft-tabs craft-bank', role: 'radiogroup', 'aria-label': 'Draft take' },
           ...item.drafts.map((d, idx) => el('button', {
             type: 'button',
             role: 'radio',
@@ -1404,7 +1435,7 @@ function renderItemDetail() {
             el('span', { class: 'vx-craft-cap' }, el('span', { class: 'vx-craft-legend' }, `T${item.drafts.length - idx}`)),
             el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
           )),
-        )
+        ))
       : null
     const draftVarBank = makeVarBank(`draft-var-${activeDraft.draftId}`, 'Draft variation', activeDraft.fileDetails, state.selectedDraftVarIndex, (i) => {
       state.selectedDraftVarIndex = i

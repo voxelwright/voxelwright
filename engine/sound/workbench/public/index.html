@@ -33,7 +33,7 @@
       const theme = params.get('theme')
       if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
       const preset = params.get('preset')
-      let build = PRESETS[preset] || null
+      let build = Object.hasOwn(PRESETS, preset) ? PRESETS[preset] : null
       if (!build) {
         try {
           const saved = JSON.parse(localStorage.getItem('vw.hwBuild') || 'null')

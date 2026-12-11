@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { audioSecurityHeaders } from './audio-worker.mjs'
 import { AudioLibraryService } from '../engine/sound/workbench/library.mjs'
 import { copyAudioBank } from '../engine/sound/bank-write.mjs'
+import { rewriteAudioIndex } from './audio-index.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
@@ -104,10 +105,7 @@ writeFileSync(join(out, 'assets', stylesAsset), stylesCss)
 
 // 3. Rewrite index.html to point at the immutable bundled assets and compute inline script CSP hashes.
 const rawHtml = readFileSync(join(workbenchPublic, 'index.html'), 'utf8')
-const html = rawHtml
-  .replace('href="/kit/voxelmorphism.css"', `href="/kit/${kitCssAsset}"`)
-  .replace('href="/styles.css"', `href="/assets/${stylesAsset}"`)
-  .replace('src="/app.js"', `src="/assets/${appAsset}"`)
+const html = rewriteAudioIndex(rawHtml, { kitCss: kitCssAsset, styles: stylesAsset, app: appAsset })
 writeFileSync(join(out, 'index.html'), html)
 writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\nDisallow: /auth/\nDisallow: /staging/\nDisallow: /mcp\n')
 
