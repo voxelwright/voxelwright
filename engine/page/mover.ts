@@ -2,7 +2,7 @@
 // bodies and the world as they meet it. The page tells it of each blast, which answers with
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
-import { dropped, ground, holds, near, need, open, setTaken, unpin } from './bay.ts'
+import { dropped, ground, holds, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import { retireCoreEdits, wasmView, writeCoreEdits } from './wasm.ts'
 
@@ -184,6 +184,14 @@ let podiumOn = false
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   if (coreBudget !== null) {
+    // Sync worker-side `bay.ts` tier caps (`HOLD.keep`, `DEVICE`) in case the mover started without `&tier=` (#544).
+    // Phone mover only loads L0 ±110 m (<= 4 tiles) + 1 L1 tile under target, so clamp its worker LRU to `pageKeep` (`[4, 1, 0]`).
+    if (typeof setBudgetTier === 'function') {
+      setBudgetTier(
+        coreBudget.tier === 2 ? 'phone' : coreBudget.tier === 1 ? 'tablet' : 'desktop',
+        coreBudget.tier === 2 ? 'page' : 'worker',
+      )
+    }
     if (coreBudget.pageRetiresEdits) core.world_page_retires_edits?.()
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
@@ -200,11 +208,11 @@ let bayLoading = false
 let pendingBay: { target: [number, number]; onStart?: () => void; onDone?: () => void } | null = null
 const loadBayFor = (core: Core, target: [number, number]) => {
   // On phones (`tier === 2`), L0 ±110 m (+9.6 m reach = 239.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 packs
-  // (never 3x3 = 9), and L1 ±100 m avoids thrashing against `keep[1] = 3` while keeping `wasmMover` flat (#255, #544).
+  // (never 3x3 = 9), and a single L1 tile under `target` prevents 2x2 = 4 L1 corner spikes so `wasmMover` stays flat (#255, #544).
   const load = coreBudget?.tier === 2
     ? Promise.all([
         need(core, target[0] - 1100, target[1] - 1100, target[0] + 1100, target[1] + 1100, 1, 8000),
-        need(core, target[0] - 1000, target[1] - 1000, target[0] + 1000, target[1] + 1000, 16, 8000),
+        need(core, target[0], target[1], target[0] + 1, target[1] + 1, 16, 8000),
       ])
     : near(core, target[0], target[1], 8000, bayVel ?? undefined)
   return load.then(() => { reportMem(core) }).then(() => {}, () => {})

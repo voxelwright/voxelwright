@@ -128,6 +128,7 @@ interface Core extends PillarWasmCore, MergeCore {
   tree_words(): number
   sector_span(sx: number, sz: number, lod: number): number
   world_podium?(on: number): void
+  world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
 }
 
 /** What a sector far under the ground is: earth in its own colour (kinds.rs: EARTH, OWN). */
@@ -139,12 +140,18 @@ const SIDE = 64
  * the rejection is seen here as well only so that a boot that fails before any ask is not an unhandled rejection.
  */
 const watched = (p: Promise<Core>): Promise<Core> => { p.catch(() => {}); return p }
+const initialTier = (): number | null => {
+  const t = new URLSearchParams(globalThis.location?.search ?? '').get('tier')
+  return t === 'phone' || t === 'constrained' ? 2 : t === 'tablet' ? 1 : t === 'desktop' ? 0 : null
+}
 let podiumOn = false
-const applyPodium = (p: Promise<Core>): Promise<Core> => p.then((core) => {
+let workerTier: number | null = initialTier()
+const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
+  if (workerTier !== null) core.world_budget?.(workerTier, 4, 0, 0)
   if (podiumOn) core.world_podium?.(1)
   return core
 })
-let ready: Promise<Core> = watched(open<Core>(new URL('./core.wasm', import.meta.url).href))
+let ready: Promise<Core> = watched(applyInit(open<Core>(new URL('./core.wasm', import.meta.url).href)))
 
 /** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
 let queue: Promise<void> = Promise.resolve()
@@ -232,6 +239,14 @@ async function handleTidy(ask: TidyAsk): Promise<void> {
 }
 
 async function handle(data: WorkerAsk): Promise<void> {
+  // Device tier budget (#544): enables `bay::reuse_packs(true)` and phone `FineBuf` trimming in sector makers.
+  const tierMsg = (data as unknown as { tier?: number }).tier
+  if (typeof tierMsg === 'number') {
+    workerTier = tierMsg
+    const core = await ready
+    core.world_budget?.(workerTier, 4, 0, 0)
+    return
+  }
   // Pure Studio Podium world mode (#630): flat studio floor + turntable, zero buildings/roads.
   const podium = (data as unknown as { podium?: boolean }).podium
   if (typeof podium === 'boolean') {
@@ -247,7 +262,7 @@ async function handle(data: WorkerAsk): Promise<void> {
     const next = recoreMsg.module
       ? open<Core>(recoreMsg.core ?? '', { module: recoreMsg.module })
       : open<Core>(recoreMsg.core!, { fresh: true })
-    ready = watched(applyPodium(next))
+    ready = watched(applyInit(next))
     void prev.then((c) => dropped(c), () => {})
     return
   }

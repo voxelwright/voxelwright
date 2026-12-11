@@ -5,6 +5,7 @@
 //   - Instanced 3D voxel street furniture & plaza kits (`neighborhood-props.ts` -> `pieces.ts`)
 //   - Living gathering crowds sitting on benches/patios, chatting in squares, and browsing shops (`folk.from`)
 import type { Target } from '../probe/gpu.ts'
+import { DEVICE } from './bay.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit, type PropSolid } from './neighborhood-props.ts'
@@ -271,7 +272,7 @@ interface BuiltShop {
 }
 
 export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighborhood> {
-  const signsPass: StorefrontSigns = await createStorefrontSigns(o.device, o.format)
+  const signsPass: StorefrontSigns = await createStorefrontSigns(o.device, o.format, DEVICE === 'phone' ? { rows: 8 } : undefined)
   let kit: PropKit | null = null
   const getKit = () => (kit ??= neighborhoodPropKit())
 

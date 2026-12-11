@@ -262,11 +262,40 @@ export function wheelPackUrls(wheelId: string, baseHref?: string): string[] {
   return urls
 }
 
+import { releaseBuffer } from './wasm.ts'
+
 /** Shared in-memory cache of decoded reusable wheel packs (pre-registered or fetched on demand by wheel ID). */
 const packCache = new Map<string, DecodedWheelPack>()
 const pendingLoads = new Map<string, Promise<DecodedWheelPack | null>>()
 const failedIds = new Set<string>()
 const packListeners = new Set<(id: string, pack: DecodedWheelPack) => void>()
+const PHONE_MAX_WHEEL_PACKS = 8
+
+function releaseWheelPackBuffers(pack: DecodedWheelPack): void {
+  for (const lod of pack.lods) {
+    releaseBuffer(lod.vertices.buffer)
+    releaseBuffer(lod.indices.buffer)
+  }
+}
+
+function evictWheelPacks(maxPacks = Infinity): void {
+  if (!Number.isFinite(maxPacks)) return
+  while (packCache.size > maxPacks) {
+    const oldest = packCache.keys().next().value
+    if (oldest === undefined) break
+    const pack = packCache.get(oldest)
+    packCache.delete(oldest)
+    if (pack) releaseWheelPackBuffers(pack)
+  }
+}
+
+let wheelPackCacheCap = Infinity
+/** Bounds the in-memory decoded WHL1 CPU pack cache (phones evict LRU packs after GPU upload, #544). */
+export function setWheelPackCacheCap(maxPacks: number): void {
+  wheelPackCacheCap = Number.isFinite(maxPacks) ? Math.max(1, maxPacks | 0) : Infinity
+  evictWheelPacks(wheelPackCacheCap)
+}
+export { PHONE_MAX_WHEEL_PACKS }
 
 /** Registers a decoded or raw `WHL1` wheel pack in memory (usable in tests, tools, and preloaded bundles). */
 export function registerWheelPack(packOrBytes: DecodedWheelPack | ArrayBuffer | Uint8Array): DecodedWheelPack {
@@ -274,8 +303,10 @@ export function registerWheelPack(packOrBytes: DecodedWheelPack | ArrayBuffer | 
     ? decodeWheelPack(packOrBytes)
     : packOrBytes
   assertValidWheelId(pack.header.id)
+  packCache.delete(pack.header.id)
   packCache.set(pack.header.id, pack)
   failedIds.delete(pack.header.id)
+  evictWheelPacks(wheelPackCacheCap)
   for (const fn of packListeners) fn(pack.header.id, pack)
   return pack
 }
@@ -283,7 +314,12 @@ export function registerWheelPack(packOrBytes: DecodedWheelPack | ArrayBuffer | 
 /** Returns a cached decoded wheel pack synchronously if already loaded, or `null`. */
 export function getCachedWheelPack(wheelId: string): DecodedWheelPack | null {
   if (!isValidWheelId(wheelId)) return null
-  return packCache.get(wheelId) ?? null
+  const hit = packCache.get(wheelId) ?? null
+  if (hit) {
+    packCache.delete(wheelId)
+    packCache.set(wheelId, hit)
+  }
+  return hit
 }
 
 /** Clears cached wheel packs and failure state (primarily for tests or hot reload). */
@@ -327,10 +363,20 @@ export function loadWheelPack(
           continue
         }
         const buf = await res.arrayBuffer()
-        const pack = decodeWheelPack(buf)
-        if (pack.header.id !== wheelId) continue
+        let pack: DecodedWheelPack
+        try {
+          pack = decodeWheelPack(buf)
+        } finally {
+          releaseBuffer(buf)
+        }
+        if (pack.header.id !== wheelId) {
+          releaseWheelPackBuffers(pack)
+          continue
+        }
+        packCache.delete(wheelId)
         packCache.set(wheelId, pack)
         failedIds.delete(wheelId)
+        evictWheelPacks(wheelPackCacheCap)
         for (const fn of packListeners) fn(wheelId, pack)
         return pack
       } catch {

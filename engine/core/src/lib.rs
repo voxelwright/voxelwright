@@ -595,10 +595,10 @@ const PHONE_GROUND_TRANSIENT_COUNT_CAP: usize = 512;
 /// stay under `PHONE_GROUND_EDITS_CAP` so `sector_edits`/`col_edits` cannot grow linearly over multi-km drives.
 const PHONE_GROUND_INDEX_KEYS_CAP: usize = 384;
 const PHONE_GROUND_INDEX_KEYS_TARGET: usize = 192;
-/// Phone-tier cached nav tile bounds (#544): `street.ts` bakes radius 4 (9×9 = 81 tiles), so capping `NavWorld::cache`
-/// at 112 -> 88 tiles avoids accumulating 512 fragmented `NavTile`s (~15-30 MB) across multi-km drives on `wasmPage`.
-const PHONE_NAV_TILES_CAP: usize = 112;
-const PHONE_NAV_TILES_TARGET: usize = 88;
+/// Phone-tier cached nav tile bounds (#544): phone warms radius 2 (5×5 = 25 tiles), so capping `NavWorld::cache`
+/// at 40 -> 28 tiles (protecting radius 2, dist² <= 5) bounds `wasmPage` nav memory under ~1.2 MB across multi-km drives.
+const PHONE_NAV_TILES_CAP: usize = 40;
+const PHONE_NAV_TILES_TARGET: usize = 28;
 
 #[inline]
 fn reclaim_edits_scratch(edits: &mut Vec<i32>) {
@@ -631,7 +631,7 @@ fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
     }
     let tx = nav::heightfield::world_to_tile(fx.floor() as i32);
     let tz = nav::heightfield::world_to_tile(fz.floor() as i32);
-    i.nav.cache.trim_to(tx, tz, PHONE_NAV_TILES_CAP, PHONE_NAV_TILES_TARGET, 25);
+    i.nav.cache.trim_to(tx, tz, PHONE_NAV_TILES_CAP, PHONE_NAV_TILES_TARGET, 5);
 }
 
 /// Retires transient destruction beyond the active phone window and enforces the existing rubble byte budget.
@@ -809,6 +809,7 @@ pub extern "C" fn core_mem_stat(which: u32) -> usize {
         17 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.edit_index_keys())),
         18 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.kept_entries_count())),
         19 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.rested.len())),
+        20 => INSTANCE.with_borrow(|i| i.nav.heap_bytes()),
         _ => 0,
     }
 }
@@ -1329,6 +1330,11 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);
         i.budget = Some((tier, clamped, max_bodies, max_fires));
+        if tier == bodies::Tier::Phone {
+            let (fx, fz) = i.last_focus_xz.map_or((0.0, 0.0), |[x, z]| (x as f32, z as f32));
+            trim_phone_nav_tiles(i, fx, fz);
+            i.fine_buf.trim_phone();
+        }
         if let Some(b) = i.bodies.as_mut() {
             b.set_budget(tier, clamped, max_bodies, max_fires);
             i.last_pruned_edit_gen = 0;
@@ -2828,6 +2834,12 @@ pub extern "C" fn fine_surface_len() -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn fine_faces_smooth_baked(w: usize, h: usize, d: usize, reach: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| fine::faces_with_smooth_baked(&mut i.fine_buf, w, h, d, reach))
+}
+
+/// Releases phone-tier `FineBuf` input/output capacity after JS copies results out (#544).
+#[unsafe(no_mangle)]
+pub extern "C" fn fine_trim() {
+    INSTANCE.with_borrow_mut(|i| i.fine_buf.trim_phone());
 }
 
 #[unsafe(no_mangle)]
@@ -7122,6 +7134,157 @@ mod tests {
         world_edit(-1);
         assert_eq!(world_los(60.5, sky_y + 10.0, 1820.5, 100.5, sky_y + 10.0, 1820.5), 0);
 
+        world_forget();
+    }
+
+    #[test]
+    fn phone_far_reconcile_sector_by_sector_avoids_kept_thrash() {
+        // Wave 7B-1 Failure 4 regression (#544): with keep_limit=8, reconciling a 3×3 XZ sector Found box
+        // (9 sectors > keep_limit) cell-by-cell via `ground.kind` thrashed `Ground::kept` on every Z-row
+        // (thousands of 64³ sector rebuilds -> >10 s mover stall). Sector-by-sector `region_sector`
+        // reconciliation must touch each mutated sector at most once.
+        world_forget();
+        world_budget(2, 8, 48, 1200);
+        let gy = ground_at(160, 160);
+        // Build a 3×3 XZ sector floating brick canopy (x=[40..220], z=[40..220], spans sx=0..=2, sz=0..=2 = 9 sectors)
+        // supported by a narrow central pillar, then blast the pillar so `Far` queues a 9-sector collapse.
+        let mut runs = Vec::new();
+        let y_base = gy + 20;
+        for z in 48..208 {
+            runs.extend_from_slice(&[48, 208, y_base, z, kinds::kind(kinds::BRICK, kinds::OWN) as i32]);
+        }
+        let mut words = vec![1i32, (runs.len() / 5) as i32];
+        words.extend_from_slice(&runs);
+        let room = edits_room(words.len());
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), room, words.len()) };
+        world_edit(-1);
+
+        // Blast near the center to schedule a wide Far check (`FAR_AFTER = 0.25 s`).
+        bodies_blast(128, y_base, 128, 14, -1, 0);
+        let mut mid_injected = false;
+        let mut fills_at_found_reconcile_start = 0u64;
+        for step in 0..80 {
+            bodies_advance(1.0 / 30.0);
+            let has_found = INSTANCE.with_borrow(|i| {
+                i.bodies.as_ref().is_some_and(|b| b.has_found_far())
+            });
+            if has_found && !mid_injected {
+                // Inject a wide mutation spanning all 9 sectors (sx=0..=2, sz=0..=2) while Found is gathering,
+                // forcing Found reconciliation (`self.ground.edit_gen != found.edits_gen_at`) across > keep_limit sectors.
+                let mut m_runs = Vec::new();
+                for z in [56, 128, 196] {
+                    m_runs.extend_from_slice(&[56, 200, y_base + 1, z, kinds::kind(kinds::BRICK, kinds::OWN) as i32]);
+                }
+                let mut m_words = vec![1i32, (m_runs.len() / 5) as i32];
+                m_words.extend_from_slice(&m_runs);
+                let r2 = edits_room(m_words.len());
+                unsafe { std::ptr::copy_nonoverlapping(m_words.as_ptr(), r2, m_words.len()) };
+                world_edit(-1);
+                fills_at_found_reconcile_start = INSTANCE.with_borrow(|i| i.bodies.as_ref().unwrap().ground.fills);
+                mid_injected = true;
+            }
+            if mid_injected && !has_found && step > 10 {
+                break;
+            }
+        }
+        let fills_after = INSTANCE.with_borrow(|i| i.bodies.as_ref().unwrap().ground.fills);
+        let delta_fills = fills_after.saturating_sub(fills_at_found_reconcile_start);
+        assert!(mid_injected, "test must trigger Found reconciliation across 9 sectors");
+        assert!(
+            delta_fills <= 80,
+            "sector-by-sector Found reconciliation must stay O(sectors) with keep_limit=8 (got {delta_fills} fills)"
+        );
+        world_forget();
+    }
+
+    #[test]
+    fn phone_fine_buf_drops_scratch_and_trims_to_zero() {
+        // Wave 7B-1 Failure 2 regression (#544): phone FineBuf previously pre-allocated PHONE_MESH_CELLS (6.8 MB)
+        // + PHONE_MESH_CORNERS (5.5 MB) + PHONE_FINE_CELLS (2 MB) and retained them forever on mainCore.
+        world_forget();
+        world_budget(2, 8, 48, 1200);
+        let (w, h, d) = (96usize, 40usize, 48usize);
+        let n = w * h * d;
+        let ptr = fine_cells_room(n);
+        let slice = unsafe { std::slice::from_raw_parts_mut(ptr, n) };
+        for y in 6..34 {
+            for z in 6..42 {
+                for x in 8..88 {
+                    if y == 6 || y == 33 || z == 6 || z == 41 || x == 8 || x == 87 {
+                        slice[(y * d + z) * w + x] = kinds::kind(kinds::STEEL, 40);
+                    }
+                }
+            }
+        }
+        let faces = fine_faces_smooth(w, h, d, 5);
+        assert!(faces > 500, "expected smooth faces > 500, got {faces}");
+        let retained = core_mem_stat(7);
+        assert!(
+            retained <= 2 * 1024 * 1024,
+            "phone FineBuf must drop smooth scratch immediately (got {} bytes)",
+            retained
+        );
+        fine_trim();
+        assert_eq!(core_mem_stat(7), 0, "fine_trim() must release phone FineBuf buffers to 0 bytes");
+        world_forget();
+    }
+
+    #[test]
+    fn phone_nav_cap_40_and_sector_bits_limit_tiers() {
+        world_forget();
+        world_budget(2, 4, 48, 1200);
+        nav_reset();
+        let _ = nav_bake_area(0.0, 0.0, 1, 5);
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
+            assert_eq!(b.ground.sector_bits_limit(), 8, "keep_limit=4 must allocate 8 Sector::Bits slots");
+        });
+        world_budget(2, 8, 48, 1200);
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies initialized");
+            assert_eq!(b.ground.sector_bits_limit(), 16, "keep_limit=8 must allocate 16 Sector::Bits slots");
+        });
+        world_budget(2, 10, 48, 1200);
+        nav_reset();
+        for step in 0..20 {
+            let fx = (step * 384) as f32;
+            let _ = nav_bake_area(fx, 0.0, 2, 25);
+        }
+        INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
+            assert_eq!(b.ground.sector_bits_limit(), 24, "keep_limit=10 must allocate 24 Sector::Bits slots");
+        });
+        let tiles = nav_tile_count();
+        let nav_bytes = core_mem_stat(20);
+        assert!(tiles <= 40, "phone nav_tile_count must stay <= 40 (got {tiles})");
+        assert!(nav_bytes > 0 && nav_bytes <= 4 * 1024 * 1024, "core_mem_stat(20) nav heap bounded (got {nav_bytes} bytes)");
+        world_forget();
+    }
+
+    #[test]
+    fn phone_edit_indices_shrink_after_pruning() {
+        world_forget();
+        world_budget(2, 4, 48, 1200);
+        for k in 0..400 {
+            let x = k * 70;
+            // Edit::Runs with 1 run: [tag=1, count=1, x0, x1, y, z, kind]
+            let words = [1i32, 1, x, x + 2, 10, 0, 1];
+            let ptr = edits_room(words.len());
+            unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len()) };
+            world_edit_transient(-1, 1);
+        }
+        let peak_index = core_mem_stat(8);
+        assert!(peak_index > 8_000, "expected edit index storage to grow with 400 scattered runs (got {peak_index})");
+        let groups = [1i32];
+        let ptr = edits_room(groups.len());
+        unsafe { std::ptr::copy_nonoverlapping(groups.as_ptr(), ptr, groups.len()) };
+        world_retire_edits(1);
+        assert_eq!(core_mem_stat(16), 0, "all retired transient edits must be compacted away");
+        let after_index = core_mem_stat(8);
+        assert!(
+            after_index < peak_index / 2,
+            "shrink_edit_indices must reclaim edit vec & hash table capacity (peak={peak_index}, after={after_index})"
+        );
         world_forget();
     }
 }

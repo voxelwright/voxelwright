@@ -1,6 +1,11 @@
 use super::*;
 
 impl Bodies {
+    #[cfg(test)]
+    pub(crate) fn has_found_far(&self) -> bool {
+        self.far.iter().any(|f| f.found.is_some())
+    }
+
     /// Has a wide box round a place asked about in a moment (`far`). Boxes are whole sectors, so charges set near
     /// one another ask about the same box, and one that is waiting waits again from now.
     pub(super) fn ask_far(&mut self, at: [i32; 3], radius: i32) {
@@ -216,25 +221,56 @@ impl Bodies {
             self.prune_ground_mutations();
         }
         let found = self.far[k].found.as_mut().unwrap();
-        while found.next < found.keys.len() {
-            if most == 0 {
-                return 0;
+        if found.next < found.keys.len() {
+            let s = SIDE as i32;
+            let plo = found.part.low;
+            let [pnx, pny, pnz] = found.part.size;
+            let phi = [plo[0] + pnx as i32, plo[1] + pny as i32, plo[2] + pnz as i32];
+            let sbox = (
+                [plo[0].div_euclid(s), plo[1].div_euclid(s), plo[2].div_euclid(s)],
+                [(phi[0] - 1).div_euclid(s), (phi[1] - 1).div_euclid(s), (phi[2] - 1).div_euclid(s)],
+            );
+            let mut last_col = None;
+            while found.next < found.keys.len() {
+                if most == 0 {
+                    return 0;
+                }
+                let key = found.keys[found.next];
+                let cold = self.ground.region_sector(key[0], key[1], key[2], &mut last_col, sbox, true, false, &mut found.part);
+                found.next += 1;
+                if cold {
+                    most -= 1;
+                }
             }
-            let key = found.keys[found.next];
-            self.ground.fill(key);
-            found.part.take(&self.ground.scratch, key[0], key[1], key[2]);
-            found.next += 1;
-            most -= 1;
         }
         let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
         // Reconcile any fills/regrows/edits applied while `Found` was gathering sectors over multiple steps so
         // air-to-leaf fills or WOOD-to-LEAVES bridge edits inside `found.part` are reflected before `release_far`.
+        // Reconcile sector-by-sector (`region_sector` with `avoid_evict: true, regather: true`) rather than
+        // cell-by-cell via `ground.kind`, which thrashed `Ground::kept` when a wide box spanned > `keep_limit`
+        // sectors (#544).
         if self.ground.edit_gen != found.edits_gen_at {
             let plo = found.part.low;
             let [pnx, pny, pnz] = found.part.size;
             let phi = [plo[0] + pnx as i32, plo[1] + pny as i32, plo[2] + pnz as i32];
             let all_fills = found.edits_gen_at < self.ground.dropped_mutation_gen;
-            let mut boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+            let s = SIDE as i32;
+            let mut sectors: Vec<[i32; 3]> = Vec::new();
+            let push_box_sectors = |lo: [i32; 3], hi: [i32; 3], out: &mut Vec<[i32; 3]>| {
+                let sx0 = lo[0].div_euclid(s);
+                let sx1 = (hi[0] - 1).div_euclid(s);
+                let sy0 = lo[1].div_euclid(s);
+                let sy1 = (hi[1] - 1).div_euclid(s);
+                let sz0 = lo[2].div_euclid(s);
+                let sz1 = (hi[2] - 1).div_euclid(s);
+                for sz in sz0..=sz1 {
+                    for sx in sx0..=sx1 {
+                        for sy in sy0..=sy1 {
+                            out.push([sx, sy, sz]);
+                        }
+                    }
+                }
+            };
             if !all_fills {
                 for &(mgen, _, mlo, mhi) in &self.ground.recent_mutations {
                     if mgen <= found.edits_gen_at {
@@ -243,37 +279,35 @@ impl Bodies {
                     let lo = [mlo[0].max(plo[0]), mlo[1].max(plo[1]), mlo[2].max(plo[2])];
                     let hi = [mhi[0].min(phi[0]), mhi[1].min(phi[1]), mhi[2].min(phi[2])];
                     if lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] {
-                        boxes.push((lo, hi));
+                        push_box_sectors(lo, hi, &mut sectors);
                     }
                 }
             } else {
-                boxes.push((plo, phi));
+                push_box_sectors(plo, phi, &mut sectors);
             }
-            for (bx0, bx1) in boxes {
-                for wy in bx0[1]..bx1[1] {
-                    for wz in bx0[2]..bx1[2] {
-                        for wx in bx0[0]..bx1[0] {
-                            let i = found.part.at((wx - plo[0]) as usize, (wy - plo[1]) as usize, (wz - plo[2]) as usize);
-                            found.part.cells[i] = self.ground.kind(wx, wy, wz);
-                        }
-                    }
+            if !sectors.is_empty() {
+                // Sort by (sz, sx, sy) so `last_col` reuses `city::span` across vertical slices and dedup visits each sector once.
+                sectors.sort_unstable_by_key(|&[sx, sy, sz]| (sz, sx, sy));
+                sectors.dedup();
+                let sbox = (
+                    [plo[0].div_euclid(s), plo[1].div_euclid(s), plo[2].div_euclid(s)],
+                    [(phi[0] - 1).div_euclid(s), (phi[1] - 1).div_euclid(s), (phi[2] - 1).div_euclid(s)],
+                );
+                let mut last_col = None;
+                for [sx, sy, sz] in sectors {
+                    self.ground.region_sector(sx, sy, sz, &mut last_col, sbox, true, true, &mut found.part);
                 }
             }
         }
-        // The gathering took several calls: a cell that has left the world since (another charge, a landing) is not taken twice.
-        let ground = &mut self.ground;
+        // `found.part` is now fully reconciled against `self.ground` at the current `edit_gen`, so
+        // `release_far_waves_with_kind` needs zero per-cell `ground.solid`/`ground.kind` probes (#544).
         let (pieces, dust, waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
             &found.loose,
             true,
             found.clamped_top,
-            |c, want_kind| {
-                if !ground.solid(c[0], c[1], c[2]) {
-                    return (false, None);
-                }
-                (true, want_kind.then(|| ground.kind(c[0], c[1], c[2])))
-            },
+            |_c, _want_kind| (true, None),
         );
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();

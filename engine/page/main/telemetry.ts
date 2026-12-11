@@ -324,6 +324,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
             groundKeptCells: inner.core_mem_stat(5),
             groundTotalSectors: inner.core_mem_stat(6),
             fineBufBytes: inner.core_mem_stat(7),
+            navBytes: inner.core_mem_stat(20),
             wasmBytes: inner.memory.buffer.byteLength,
           }
         : null

@@ -1514,7 +1514,12 @@ export function living(o: {
     const generation = ++heroGeneration
     orig.heroGeneration = generation
     // Rims draw through the wheel mesh (`WheelLook.rimMesh`), not as HMS1 sub-skins.
-    const subConfigs = (config.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
+    // On phones, omit sub-meshes on ambient non-ridden traffic/crash cars and omit duplicate lod1 skins so
+    // awake pile-ups stay within the phone hero-vertices + hero-atlas GPU budget (#544).
+    const phoneTier = DEVICE === 'phone'
+    const subConfigs = phoneTier && thing.ambient && thing !== riding
+      ? []
+      : (config.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
     orig.heroSubIds = subConfigs.map((_, i) => subRootId(thing.id, i))
     heroStatus.set(thing, { status: 'loading' })
     const current = () => origSkins.get(thing.id) === orig && orig.heroGeneration === generation
@@ -1531,7 +1536,7 @@ export function living(o: {
         const baseline = orig.coarseHero
           ? { kinds: orig.kinds, size: orig.coarseSize, restSize: orig.size, per: orig.per, origin: orig.low }
           : orig
-        const lod1Config = config.lod1
+        const lod1Config = phoneTier ? undefined : config.lod1
         const settled = await Promise.allSettled([
           renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline,
             ...(config.surfaceMask ? { surfaceMask: config.surfaceMask } : {}) }),
@@ -2223,6 +2228,7 @@ export function living(o: {
         }
         glassCache.set(g.kinds, w.glass)
         remeshWorn(w, g.kinds, w.size, surface)
+        releaseBuffer(g.mask.buffer)
       }
     }
 
@@ -2672,6 +2678,7 @@ export function living(o: {
         const offset = turned(t.rot, [fx / w.per, fy / w.per, fz / w.per])
         o.fx?.shatterGlass?.([t.at[0] + offset[0], t.at[1] + offset[1], t.at[2] + offset[2]], Math.min(1, t.speed / 95))
       }
+      releaseBuffer(g.mask.buffer)
     }
     return windows
   }

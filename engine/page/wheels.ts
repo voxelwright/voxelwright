@@ -2,6 +2,7 @@
 // Draws smooth tyres (rounded shoulders, lettered sidewalls, treaded crowns), alloy rims with shaped spokes in each
 // vehicle's own style, fixed brake calipers, and rotating brake rotors that glow orange-red under sustained hard braking.
 // Zero GPU work when no drivable wheeled vehicle is visible.
+import { DEVICE } from './bay.ts'
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { crashGridShown, crashPointCpu, type CrashGridShown, type DeformState } from './crash-field.ts'
 import { HUSK_ENV_STRUCT_WGSL, HUSK_ENV_WORDS, HUSK_PBR_WGSL, type HuskEnvProbe, type HuskSkySh } from './husk-materials.ts'
@@ -19,6 +20,8 @@ export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, rollsOnCarWh
 
 /** Wheels drawn at once: 64 cars, so sleeping street cars drawn as their mesh (street-mesh.ts, within 80 m) keep theirs. */
 const MAX_WHEELS = 256
+/** Maximum cached 3-LOD wheel GPU mesh sets on phones before evicting least-recently-used idle sets (#544). */
+export const PHONE_MAX_WHEEL_MESHES = 8
 const VERT_FLOATS = 15 // pos(3), normal(3), color(3), meta(4: spins, glowWeight, metallic, rough), finish(2: kind, along)
 const INST_FLOATS = 32 // centerR(4), axisXW(4), axisYRoll(4), axisZHeat(4), prevCenterValid(4), prevAxPad(4), prevAyPad(4), prevAzPad(4)
 const UNIFORM_BYTES = 192 // 48 floats (160 base + sunColour vec4f + ambient vec4f)
@@ -1443,6 +1446,7 @@ interface WheelGpuMesh {
 
 interface WheelLodSet {
   readonly lods: readonly [WheelGpuMesh, WheelGpuMesh, WheelGpuMesh]
+  lastSeen: number
 }
 
 interface ActiveWheel {
@@ -1469,10 +1473,23 @@ export interface WheelsWorld {
   skySh?: HuskSkySh | null
 }
 
-export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean; world?: () => WheelsWorld }): Promise<Wheels> {
+export async function wheels(device: GPUDevice, format: GPUTextureFormat, localLightsBuffer: GPUBuffer, tubeLightsBuffer?: GPUBuffer, options?: { defer?: boolean; world?: () => WheelsWorld; maxMeshes?: number }): Promise<Wheels> {
   // One 3-tier indexed LOD set per look or reusable WHL1 wheelId, built/uploaded on first sight.
   const meshes = new Map<string, WheelLodSet>()
   const whlPacksPending = new Set<string>()
+  let tick = 0
+  const maxMeshesCap = () => options?.maxMeshes ?? (DEVICE === 'phone' ? PHONE_MAX_WHEEL_MESHES : Infinity)
+  const destroyLodSet = (set: WheelLodSet) => {
+    const drop = () => {
+      for (const lod of set.lods) {
+        lod.vbuf.destroy()
+        lod.ibuf.destroy()
+      }
+    }
+    const done = device.queue.onSubmittedWorkDone?.()
+    if (done) void done.then(drop, drop)
+    else drop()
+  }
   // A baked rim centre is keyed by identity, so its base64 payload is never stringified per frame.
   const rimKeys = new WeakMap<object, number>()
   let rimCount = 0
@@ -1486,7 +1503,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
     if (rim === undefined) rimKeys.set(rimMesh, rim = ++rimCount)
     return `${JSON.stringify(rest)}#rim${rim}`
   }
-  const uploadLod = (mesh: WheelIndexedMesh, order: number): WheelGpuMesh => {
+  const uploadLod = (mesh: WheelIndexedMesh, order: number, releaseSource = false): WheelGpuMesh => {
     const vbuf = device.createBuffer({ label: `wheels-vbuf-l${mesh.lod}`, size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     device.queue.writeBuffer(vbuf, 0, mesh.vertices)
     const idxBytes = (mesh.indices.byteLength + 3) & ~3
@@ -1497,12 +1514,17 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const padded = new Uint16Array(new ArrayBuffer(idxBytes))
       padded.set(mesh.indices as Uint16Array)
       device.queue.writeBuffer(ibuf, 0, padded)
+      releaseBuffer(padded.buffer)
+    }
+    if (releaseSource) {
+      releaseBuffer(mesh.vertices.buffer)
+      releaseBuffer(mesh.indices.buffer)
     }
     return { vbuf, ibuf, indexFormat: mesh.indexFormat, indexCount: mesh.indexCount, vertexCount: mesh.vertexCount, order, lod: mesh.lod }
   }
   /** Rescales a pack's radial wheel coordinates from its authored `rimShare` to a car axle's target `size` (enables staggered axles & wheel swapping). */
-  const rescalePackLod = (lod: WheelPackLodData, srcRim: number, dstRim: number): WheelPackLodData => {
-    if (Math.abs(dstRim - srcRim) <= 0.015 || srcRim <= 0.25 || srcRim >= 0.92) return lod
+  const rescalePackLod = (lod: WheelPackLodData, srcRim: number, dstRim: number): { mesh: WheelPackLodData; ownedVerts: boolean } => {
+    if (Math.abs(dstRim - srcRim) <= 0.015 || srcRim <= 0.25 || srcRim >= 0.92) return { mesh: lod, ownedVerts: false }
     const out = new Float32Array(lod.vertices)
     const n = lod.vertexCount
     const invSrc = 1 / srcRim
@@ -1519,33 +1541,65 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       out[o] = x * s
       out[o + 1] = y * s
     }
-    return { ...lod, vertices: out }
+    return { mesh: { ...lod, vertices: out }, ownedVerts: true }
   }
   const uploadWheelPack = (pack: DecodedWheelPack, targetRim?: number): WheelLodSet => {
     const baseOrder = (meshOrderCounter++) * 3
     const srcRim = pack.header.rimShare
     const dstRim = targetRim !== undefined ? Math.max(0.50, Math.min(0.84, targetRim)) : srcRim
+    const uploadScaled = (lod: WheelPackLodData, order: number) => {
+      const { mesh, ownedVerts } = rescalePackLod(lod, srcRim, dstRim)
+      try {
+        return uploadLod(mesh, order, false)
+      } finally {
+        if (ownedVerts) releaseBuffer(mesh.vertices.buffer)
+      }
+    }
     return {
       lods: [
-        uploadLod(rescalePackLod(pack.lods[0], srcRim, dstRim), baseOrder + 0),
-        uploadLod(rescalePackLod(pack.lods[1], srcRim, dstRim), baseOrder + 1),
-        uploadLod(rescalePackLod(pack.lods[2], srcRim, dstRim), baseOrder + 2),
+        uploadScaled(pack.lods[0], baseOrder + 0),
+        uploadScaled(pack.lods[1], baseOrder + 1),
+        uploadScaled(pack.lods[2], baseOrder + 2),
       ],
+      lastSeen: tick,
     }
   }
   const wantedPackIds = new Set<string>()
   let packVersion = 0
   const lookMeshCache = new WeakMap<WheelLook, { ver: number; set: WheelLodSet }>()
-  const unsubWheelPack = onWheelPackLoaded((id, pack) => {
+  const unsubWheelPack = onWheelPackLoaded((id) => {
     if (!wantedPackIds.has(id)) return
+    // Invalidate look bindings lazily so only the exact `whl1:<id>` or `whl1:<id>@<rim>` key actually drawn is uploaded (#544).
     packVersion++
-    const packKey = `whl1:${id}`
-    if (!meshes.has(packKey)) meshes.set(packKey, uploadWheelPack(pack))
   })
+  const evictIdleMeshes = () => {
+    const cap = maxMeshesCap()
+    if (!Number.isFinite(cap) || meshes.size <= cap) return
+    let evicted = false
+    while (meshes.size > cap) {
+      let victimKey: string | null = null
+      let victimSet: WheelLodSet | null = null
+      for (const [k, set] of meshes) {
+        if (set.lastSeen >= tick) continue
+        if (!victimSet || set.lastSeen < victimSet.lastSeen) {
+          victimKey = k
+          victimSet = set
+        }
+      }
+      if (victimKey === null || !victimSet) break
+      meshes.delete(victimKey)
+      destroyLodSet(victimSet)
+      evicted = true
+    }
+    if (evicted) packVersion++
+  }
   const meshSetOf = (look?: WheelLook): WheelLodSet => {
     if (look) {
       const fast = lookMeshCache.get(look)
-      if (fast && fast.ver === packVersion) return fast.set
+      if (fast && fast.ver === packVersion) {
+        fast.set.lastSeen = tick
+        return fast.set
+      }
     }
     const wid = look?.wheelId
     if (wid && isValidWheelId(wid)) {
@@ -1560,6 +1614,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
         if (!set) {
           set = uploadWheelPack(cached, wantRim)
           meshes.set(packKey, set)
+        } else {
+          set.lastSeen = tick
         }
         if (look) lookMeshCache.set(look, { ver: packVersion, set })
         return set
@@ -1575,12 +1631,15 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const baseOrder = (meshOrderCounter++) * 3
       set = {
         lods: [
-          uploadLod(buildWheelMeshIndexed(look, 0), baseOrder + 0),
-          uploadLod(buildWheelMeshIndexed(look, 1), baseOrder + 1),
-          uploadLod(buildWheelMeshIndexed(look, 2), baseOrder + 2),
+          uploadLod(buildWheelMeshIndexed(look, 0), baseOrder + 0, true),
+          uploadLod(buildWheelMeshIndexed(look, 1), baseOrder + 1, true),
+          uploadLod(buildWheelMeshIndexed(look, 2), baseOrder + 2, true),
         ],
+        lastSeen: tick,
       }
       meshes.set(key, set)
+    } else {
+      set.lastSeen = tick
     }
     if (look) lookMeshCache.set(look, { ver: packVersion, set })
     return set
@@ -1787,7 +1846,6 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
   let sunDay = 1
   let calSunCol: [number, number, number, number] = [0, 0, 0, 0]
   let calAmbient: [number, number, number, number] = [0, 0, 0, 1]
-  let tick = 0
   let lastCount = 0
   let preparedWriteVel = false
   let preparedAlpha = false
@@ -2118,6 +2176,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           debugView.delete(id)
         }
       }
+      evictIdleMeshes()
     },
     warm,
     prepare(to, view, temporal, advanceHistory = true) {
