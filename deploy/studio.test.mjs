@@ -1004,3 +1004,51 @@ test('Studio navigation keeps a shared relative stylesheet after pushState moves
   assert.equal(kit.removed, false, 'the shared kit stylesheet was removed after the URL changed')
   assert.equal(head.length, 0, 'the shared kit stylesheet was fetched again')
 })
+
+test('Studio navigation reports a failed first mount, but not once another page has replaced it', async () => {
+  const make = () => {
+    const shown = [], listeners = {}
+    const body = { dataset: { studioPage: 'hub' }, prepend: note => shown.push(note), replaceWith(next) { doc.body = next } }
+    const doc = {
+      head: { append() {} }, body,
+      documentElement: { toggleAttribute() {}, hasAttribute: () => false, dataset: {} },
+      querySelector: () => ({ getAttribute: () => '/studio/hub.js' }), querySelectorAll: () => [],
+      createElement: () => ({ setAttribute() {}, append() {}, addEventListener() {} }),
+      importNode: node => node, addEventListener() {},
+    }
+    const win = {
+      location: { href: `${WORLD_ORIGIN}/studio/`, pathname: '/studio/', origin: WORLD_ORIGIN, search: '', reload() {}, assign() {} },
+      addEventListener: (type, fn) => { listeners[type] = fn }, scrollTo() {},
+      history: { pushState() {} },
+      DOMParser: class { parseFromString() { return {
+        body: { dataset: { studioPage: 'finish' }, querySelector: () => null, prepend: note => shown.push(note) },
+        title: 'finish', documentElement: { hasAttribute: () => false, dataset: {} },
+        querySelector: () => ({ getAttribute: () => '/studio/finish.js' }), querySelectorAll: () => [],
+      } } },
+      fetch: async () => ({ ok: true, text: async () => '' }),
+    }
+    return { doc, win, shown, listeners }
+  }
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  const quiet = console.error
+  console.error = () => {}
+  try {
+    const failed = make()
+    mountStudioNavigation(failed.doc, failed.win, async () => { throw new Error('import failed') })
+    await settle()
+    assert.equal(failed.shown.length, 1, 'a failed first mount says so')
+
+    const left = make()
+    let rejectHub, finishMounted = false
+    mountStudioNavigation(left.doc, left.win, entry => entry === '/studio/hub.js'
+      ? new Promise((_, reject) => { rejectHub = reject })
+      : Promise.resolve({ mount() { finishMounted = true } }))
+    Object.assign(left.win.location, { href: `${WORLD_ORIGIN}/studio/finish/`, pathname: '/studio/finish/' })
+    left.listeners.popstate()
+    await settle()
+    assert.equal(finishMounted, true)
+    rejectHub(new Error('late import failure'))
+    await settle()
+    assert.equal(left.shown.length, 0, 'the Hub failure was reported on the Finish page')
+  } finally { console.error = quiet }
+})

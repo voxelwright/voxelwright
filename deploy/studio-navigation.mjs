@@ -99,7 +99,7 @@ export function mountStudioNavigation(doc, win, load = url => import(url)) {
   const entry = doc.querySelector(marker)?.getAttribute('content')
   if (entry) load(entry).then(module => {
     if (!signal.aborted) module.mount(doc, win, { signal, navigate })
-  }).catch(error => showMountFailure(doc, win, error))
+  }).catch(error => { if (!signal.aborted) showMountFailure(doc, win, error) })
 }
 
 // The page's controls could not start: say so and offer a reload, rather than leave dead controls on screen.
