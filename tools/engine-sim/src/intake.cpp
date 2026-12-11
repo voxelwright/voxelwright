@@ -15,6 +15,8 @@ Intake::Intake() {
     m_totalFuelInjected = 0;
     m_molecularAfr = 0;
     m_runnerLength = 0;
+    m_throttleNoiseEnergy = 0;
+    m_stepInflowVolume = 0;
 }
 
 Intake::~Intake() {
@@ -85,10 +87,27 @@ void Intake::process(double dt) {
     flowParams.dt = dt;
 
     m_atmosphere.reset(units::pressure(1.0, units::atm), units::celcius(25.0), fuelAirMix);
+    const double p_plenum = m_system.pressure();
+    const double p_atm = units::pressure(1.0, units::atm);
     flowParams.system_0 = &m_atmosphere;
     flowParams.system_1 = &m_system;
     flowParams.k_flow = flowAttenuation * m_inputFlowK;
     m_flow = m_system.flow(flowParams);
+
+    // Voxelwright: intake volume flow and Lighthill jet noise past the throttle plate.
+    // Strongest as steady air hiss when throttle is nearly closed (high vacuum across plate).
+    if (m_flow > 0) {
+        m_stepInflowVolume += m_flow * constants::R * units::celcius(25.0) / p_atm;
+        if (p_plenum > 0 && p_plenum < p_atm) {
+            constexpr double HCR = 1.4, C_AIR = 343.0, M_AIR = 0.029, JET_EFF = 1.0e-4, MACH_LIM = 1.2;
+            const double p_ratio = p_plenum / p_atm;
+            const double mach_2 = std::fmin(MACH_LIM * MACH_LIM, (2.0 / (HCR - 1.0)) * (std::pow(p_ratio, -(HCR - 1.0) / HCR) - 1.0));
+            const double mach = std::sqrt(std::fmax(0.0, mach_2));
+            const double speed_2 = mach_2 * C_AIR * C_AIR / (1.0 + 0.5 * (HCR - 1.0) * mach_2);
+            const double kinetic = 0.5 * m_flow * M_AIR * speed_2;
+            m_throttleNoiseEnergy += JET_EFF * mach_2 * mach_2 * mach * kinetic;
+        }
+    }
 
     m_atmosphere.reset(units::pressure(1.0, units::atm), units::celcius(25.0), fuelMix);
     flowParams.system_0 = &m_atmosphere;

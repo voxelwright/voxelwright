@@ -37,6 +37,9 @@ class ExhaustSystem : public Part {
         // the open air at its own temperature, m3 (negative when air was drawn back in).
         inline double getOutletVolume() const { return m_outletVolume; }
         inline void resetOutletVolume() { m_outletVolume = 0; }
+        // Voxelwright: linear acoustic tailpipe volume flow (m3/s), smooth through P_col = 1 atm
+        // without the sqrt(|dP|) orifice singularity or hot/cold temperature switch discontinuity.
+        inline double getAcousticFlow() const { return m_acousticFlow; }
         inline double getAudioVolume() const { return m_audioVolume; }
         inline double getPrimaryFlowRate() const { return m_primaryFlowRate; }
         inline double getCollectorCrossSectionArea() const { return m_collectorCrossSectionArea; }
@@ -63,6 +66,7 @@ class ExhaustSystem : public Part {
 
         double m_flow;
         double m_outletVolume;
+        double m_acousticFlow;
 };
 
 #endif /* ATG_ENGINE_SIM_EXHAUST_SYSTEM_H */

@@ -55,6 +55,11 @@ class Engine : public Part {
             double tailpipe = 0.0;
             double silencerLoss = 15.0;
             double flowNoise = 0.5;
+            // Voxelwright: additional physical engine sound layers (active when tailpipe > 0).
+            double intakeSound = 1.0;
+            double blockSound = 1.0;
+            double mechanicalSound = 1.0;
+            double cylinderSpread = 0.04;
         };
 
     public:
@@ -120,6 +125,10 @@ class Engine : public Part {
         double getTailpipe() const { return m_tailpipe; }
         double getSilencerLoss() const { return m_silencerLoss; }
         double getFlowNoise() const { return m_flowNoise; }
+        double getIntakeSound() const { return m_intakeSound; }
+        double getBlockSound() const { return m_blockSound; }
+        double getMechanicalSound() const { return m_mechanicalSound; }
+        double getCylinderSpread() const { return m_cylinderSpread; }
 
         virtual Simulator *createSimulator(Vehicle *vehicle, Transmission *transmission);
 
@@ -152,6 +161,10 @@ class Engine : public Part {
         double m_tailpipe;
         double m_silencerLoss;
         double m_flowNoise;
+        double m_intakeSound;
+        double m_blockSound;
+        double m_mechanicalSound;
+        double m_cylinderSpread;
 
         ExhaustSystem *m_exhaustSystems;
         int m_exhaustSystemCount;
