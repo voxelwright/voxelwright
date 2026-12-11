@@ -295,6 +295,8 @@ All four are `301` and keep the query string. The realm's first view at zahynail
 
 studio.voxelwright.world serves a static landing page with Car Podium and Audio Studio · AW-03 showcases. The landing page copies an existing in-game Richter K3 render and counts models from the latest showroom build. Its audio cue count comes from the bundled effects, ambience and place music. The studio serves the latest showroom at `/podium/`, with the engine and car bakes from the same release ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
 
+The game's page does not serve `/studio/*` yet (same-origin routing is #1354). The page already carries the [app shell](/engine-page#the-app-shell) (#1367), off by default, which moves between `/` and the `/studio/*` routes with `history.pushState()` once both are served from one origin. A deploy that serves `/studio/*` must answer those paths with the game's page, so that a reload or a shared link reaches the same route, and must keep `/studio/bootstrap` free for the dev server.
+
 Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
 
 ```sh
