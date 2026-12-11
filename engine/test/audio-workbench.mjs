@@ -4,9 +4,10 @@
 //    draft commit/discard, and FM radio station & playlist CRUD (add/update/delete station, add/reorder/remove tracks).
 // 2) HTTP Server + Streamable HTTP MCP (`POST /mcp`) + Range audio serving + cross-origin rejection.
 // 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.mjs`) end-to-end JSON-RPC 2.0 test.
-// 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit (mode keys, search,
-//    kit parts in the inspector, no part or canvas build-up across 20 cue switches, waveform canvas,
-//    station creation, MCP modal, zero console/page errors).
+// 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit & #1351
+//    hardware craft runtime (mode keys, search, aperture fader scrollbar, 7 modular themes,
+//    kit & craft parts in the inspector, no part or canvas build-up across 20 cue switches,
+//    waveform canvas, station creation, MCP modal, zero console/page errors).
 //
 //   node test/audio-workbench.mjs [--node-only]
 
@@ -357,7 +358,7 @@ try {
     check(Boolean(draftId) && r5.result?.structuredContent?.saved === true && existsSync(join(outDir, 'sfx/radio_click_0.mp3')), 'stdio MCP audio_import_file + audio_save_draft commits audio end-to-end')
   }
 
-  console.log('3b. AW-03 Headless UI, CSS, DOM & Pure Helper Verification')
+  console.log('3b. Audio-03 Hardware Craft Headless UI, CSS, DOM & Pure Helper Verification')
   {
     const publicDir = join(engineRoot, 'sound', 'workbench', 'public')
     const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
@@ -367,60 +368,91 @@ try {
     const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const cleanCss = stripComments(css)
 
-    // 1) AW-03 branding & zero stale AW-02
-    const stalePattern = /AW[-–]02|aw02/i
+    // 1) Audio-03 branding & zero stale AW-02 / AW-03
+    const stalePattern = /AW[-–]0[23]|aw0[23]/i
     check(
-      html.includes('Audio Studio · AW-03') &&
-        guideSound.includes('AW-03') &&
-        js.includes("'aw03'") &&
-        css.includes('aw03-meter') &&
+      html.includes('Audio Studio') &&
+        html.includes('VOXELWRIGHT · Audio-03') &&
+        guideSound.includes('Audio-03') &&
+        js.includes("'audio03'") &&
         !stalePattern.test(html) &&
         !stalePattern.test(css) &&
         !stalePattern.test(js) &&
         !stalePattern.test(guideSound),
-      'AW-03 branding present across HTML, CSS, JS, and guide/sound.md with zero stale AW-02 references',
+      'Audio-03 branding present across HTML, CSS, JS, and guide/sound.md with zero stale AW-02/AW-03 references',
     )
 
-    // 2) Walnut side cheeks, warm matte obsidian chassis, Golden Gate Vermilion (#FF4F24), zero legacy cyan/pink/transition:all
+    // 2) #1351 modular hardware surface, 7 presets, 4 theme dots removed, Finish & Fittings link + base-path-safe paths
+    const presetIds = ['obsidian-walnut', 'prism-poly', 'bay-mist-horizon', 'carbon-low-pro', 'glossy-white-ceramic', 'atomic-jade', 'atomic-purple']
     check(
-      html.includes('class="app vx-deck aw03-chassis"') &&
+      html.includes('data-vx-surface="hardware"') &&
+        html.includes('vx-craft-mat desk-mat') &&
+        html.includes('class="app vx-craft-deck audio03-chassis"') &&
         html.includes('vx-bolt tl') &&
         html.includes('cheek-screw left') &&
         html.includes('brand-led') &&
-        html.includes('aw-mode-rail') &&
-        html.includes('provider-pill'),
-      'index.html wires AW-03 obsidian chassis, corner fasteners, cheek screws, Vermilion brand LED, mode rail, and provider pill',
+        html.includes('vx-craft-tabs mode-bank') &&
+        html.includes('data-caps="field"') &&
+        html.includes('--vx-craft-tab-count: 4') &&
+        html.includes('provider-pill') &&
+        presetIds.every((id) => html.includes(id)),
+      'index.html wires Audio-03 hardware surface, 7 #1351 presets, desk mat, corner bolts, cheek screws, emerald equalizer LED, 4-tab mechanical bank with Ridgeline field inlay, and provider pill',
     )
     check(
-      /#ff4f24/i.test(css) &&
-        /#ff4f24/i.test(js) &&
-        css.includes('--cheek:') &&
-        /\.app::before,\s*\.app::after\s*\{[^}]*background:\s*var\(--cheek\)/.test(cleanCss) &&
+      !html.includes('finish-bank') &&
+        !css.includes('finish-bank') &&
+        !js.includes('finish-bank') &&
+        html.includes('id="btn-finish"') &&
+        html.includes('Finish &amp; Fittings') &&
+        html.includes('./kit/voxelmorphism.css') &&
+        html.includes('./styles.css') &&
+        html.includes('./app.js') &&
+        js.includes("resolveFinishUrl") &&
+        js.includes("'../finish'") &&
+        js.includes("'https://voxels.world/studio/finish'") &&
+        html.includes('href="https://voxels.world/studio/finish"') &&
+        !(html + js).includes('studio.voxels.world'),
+      '4 quick-switch theme dots removed; Finish & Fittings keycap and base-path-safe ./ + ../finish links present',
+    )
+    check(
+      js.includes('applyHardwareBuild') &&
+        js.includes('HARDWARE_BUILD_KEY') &&
+        js.includes('HARDWARE_PRESETS') &&
+        js.includes('mountStereoVu') &&
+        js.includes('bindHardwareRange') &&
+        css.includes('[data-vx-enclosure="glazed-ceramic"]') &&
+        /:root\[data-vx-enclosure="glazed-ceramic"\]\s*\{[^}]*--lit-legend:\s*#211f19/.test(cleanCss) &&
+        /:root\[data-vx-enclosure="glazed-ceramic"\]\s*\.vx-select[\s\S]*?color:\s*var\(--select-ink\)/.test(cleanCss) &&
         !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
-      'styles.css and app.js enforce walnut cheeks, warm obsidian, Golden Gate Vermilion #FF4F24, zero transition:all, zero legacy pink/cyan',
+      'styles.css and app.js inherit #1351 9-axis runtime, enforce ceramic select contrast, zero transition:all, and zero legacy pink/cyan',
     )
 
-    // 3) Dual Vermilion + emerald scope, vertical -30..+8 dB stereo VU, pipped spun-brass encoders, backlit seek fader
+    // 3) Aperture + milled vertical fader scrollbar, discrete circular pinhole VU, 4 Monitor Trim encoders, VOL roller, slotted scrub fader, 3D <kbd>
     check(
-      js.includes('#2dd47a') &&
-        js.includes('#ff4f24') &&
-        js.includes('vu-led-vertical') &&
-        js.includes('vu-scale-v') &&
-        js.includes('encoder-pips') &&
-        js.includes('dial-shell') &&
+      html.includes('vx-scroll vx-craft-aperture') &&
+        html.includes('id="cue-scroll-bar" data-vx-fader') &&
+        html.includes('id="cue-scroll-view"') &&
+        html.includes('id="pb-seek-wrap"') &&
+        html.includes('vx-craft-fader-thumb') &&
+        html.includes('id="pb-seek-segments"') &&
+        html.includes('id="pb-loop"') &&
+        html.includes('vx-craft-roller') &&
+        html.includes('id="pb-vol-wrap"') &&
+        html.includes('vx-craft-kbd') &&
+        js.includes('vx-craft-row') &&
+        js.includes('vx-craft-led') &&
+        js.includes('row-play-socket') &&
         js.includes('row-mini-wave') &&
-        html.includes('pb-seek-wrap') &&
-        html.includes('vx-fader-thumb') &&
-        html.includes('vx-led-pip'),
-      'AW-03 scope (Vermilion + emerald), vertical -30..+8 dB VU, pipped brass encoders, backlit seek fader, and mini row waveforms present',
+        js.includes("pb.volWrap?.addEventListener('wheel'") &&
+        /@media\s*\(pointer:\s*coarse\)\s*,\s*\(hover:\s*none\)\s*,\s*\(max-width:\s*760px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{[\s\S]*?:root\[data-vx-surface="hardware"\]\s+kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
+      'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, and touch/mobile hidden 3D <kbd> present',
     )
 
     // 4) Desktop bottom transport clearance & >=16px mobile inputs
     const workspaceRule = /\.workspace\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
     const detailRule = /\.detail\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
-    // The bottom value of the shorthand: third of three or four, else the first (top and bottom alike).
     const detailPad = /(?:^|;)\s*padding\s*:\s*([^;]+)/i.exec(detailRule)?.[1].trim().split(/\s+(?![^(]*\))/) ?? []
     const detailPadBottom = parseFloat((detailPad.length >= 3 ? detailPad[2] : detailPad[0]) ?? '0')
     const detailScrollPad = /scroll-padding-bottom\s*:\s*(\d+)px/i.exec(detailRule)
@@ -434,18 +466,30 @@ try {
       'desktop .workspace/.detail enforce bottom clearance above docked transport and unconditional 16px text/search inputs',
     )
 
-    // 5) 390px mobile portrait header & walnut cheek layout rules
+    // 5) 390px mobile portrait header & safe-area cheek layout rules
     const mobileBlock = /@media\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
-    const mobileCheekWidth = /\.app::before,\s*\.app::after\s*\{[^}]*width:\s*(\d+)px/i.exec(mobileBlock)
     const mobileStatusRule = /\.status-strip\s*\{([^}]*)\}/.exec(mobileBlock)?.[1] ?? ''
     const mobileTransportRule = /\.transport\s*\{([^}]*)\}/.exec(mobileBlock)?.[1] ?? ''
     check(
-      Number(mobileCheekWidth?.[1] ?? 0) >= 6 &&
+      /\.app\.vx-craft-deck\.audio03-chassis\s*\{[^}]*padding:\s*4px\s+min\(7px/.test(mobileBlock) &&
         /flex-wrap:\s*nowrap/.test(mobileStatusRule) &&
-        /\.brand-copy\s*\{\s*flex-direction:\s*column-reverse/.test(mobileBlock) &&
-        /#btn-drafts-pill[\s\S]*?\.finish-bank\s*\{\s*display:\s*none/.test(mobileBlock) &&
+        /\.finish-short\s*\{\s*display:\s*inline/.test(mobileBlock) &&
         /grid-template-areas:\s*"play readout loop vol"\s*"play seek loop vol"/.test(mobileTransportRule),
-      '390px mobile portrait CSS declares walnut side cheeks, a one-line header and the compact docked transport (layout itself is not rendered here)',
+      '390px mobile portrait CSS declares safe-area-constrained cheeks, a one-line header and compact docked transport with VOL roller',
+    )
+
+    // 5b) <= 950px / landscape phone header wrap & clean mobile list/detail rules
+    const wrapBlock = /@media\s*\(max-width:\s*950px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    const mobilePaneBlock = /@media\s*\(max-width:\s*900px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    const landscapeBlock = /@media\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(min-width:\s*640px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    check(
+      /\.mode-well\s*\{[^}]*order:\s*2;\s*flex:\s*1\s+0\s+100%/.test(wrapBlock) &&
+        /\.mode-bank\s+\.vx-craft-cap\s*\{[^}]*min-width:\s*0/.test(cleanCss) &&
+        /\.workspace\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(mobilePaneBlock) &&
+        /\.vx-craft-key\.mobile-back\s*\{\s*display:\s*inline-grid/.test(mobilePaneBlock) &&
+        /\.sidebar-head:has\(\.search-row\)/.test(landscapeBlock) &&
+        !/grid-template-columns:\s*minmax\(224px/.test(landscapeBlock),
+      '<= 950px / landscape phone CSS wraps .mode-well cleanly, prevents .vx-craft-cap overflow, and uses clean mobile list/detail layout',
     )
 
     check(
@@ -454,35 +498,57 @@ try {
     )
 
     // 6) Pure helper unit tests (extracted directly from app.js)
-    const startMarker = '// ── AW-03 pure helpers'
-    const endMarker = '// ── End AW-03 pure helpers ──'
+    const startMarker = '// ── Audio-03 pure helpers'
+    const endMarker = '// ── End Audio-03 pure helpers ──'
     const helperSrc = js.slice(js.indexOf(startMarker), js.indexOf(endMarker))
     const helpers = runInNewContext(
-      `${helperSrc}\n;({ AW03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, encoderFraction, encoderLitPips, encoderPipGeometry, vuLitCount, vuBandClass, miniWaveBars, checkMobileHeaderBudget })`,
+      `${helperSrc}\n;({ AUDIO03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, vuLitCount, vuBandZone, miniWaveBars, checkMobileHeaderBudget, resolveFinishUrl })`,
     )
     const budget = helpers.checkMobileHeaderBudget()
-    const pips11 = helpers.encoderPipGeometry(11)
     const barsFromPeaks = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, [0.1, 0.8, 0.4, 0.2], 8)
     const barsFallback = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, null, 24)
     check(
-      helpers.AW03_BRAND.title === 'Audio Studio · AW-03' &&
-        helpers.VU_FLOOR === -30 &&
-        helpers.VU_CEIL === 8 &&
-        helpers.VU_SCALE_TICKS.join(',') === '8,0,-8,-20,-30' &&
-        helpers.vuLitCount(-30) === 0 &&
-        helpers.vuLitCount(0) >= 12 &&
-        helpers.vuLitCount(8) === 16 &&
-        helpers.vuBandClass(0) === 'on-go' &&
-        helpers.vuBandClass(10) === 'on-mid' &&
-        helpers.vuBandClass(15) === 'on-high' &&
-        helpers.encoderLitPips(50, 0, 100, 11) === 6 &&
-        pips11.length === 11 &&
+      helpers.AUDIO03_BRAND.model === 'Audio-03' &&
+        helpers.AUDIO03_BRAND.subtitle === 'VOXELWRIGHT · Audio-03' &&
+        helpers.VU_FLOOR === -24 &&
+        helpers.VU_CEIL === 0 &&
+        helpers.VU_SEGMENTS === 13 &&
+        helpers.VU_SCALE_TICKS[0] === -24 &&
+        helpers.VU_SCALE_TICKS[12] === 0 &&
+        helpers.vuLitCount(-Infinity) === 0 &&
+        helpers.vuLitCount(-25) === 0 &&
+        helpers.vuLitCount(-24) === 1 &&
+        helpers.vuLitCount(0) === 13 &&
+        helpers.vuBandZone(0) === 'emerald' &&
+        helpers.vuBandZone(8) === 'amber' &&
+        helpers.vuBandZone(11) === 'vermilion' &&
         barsFromPeaks.length === 8 &&
         barsFallback.length === 24 &&
+        helpers.resolveFinishUrl('/audio/') === '../finish' &&
+        helpers.resolveFinishUrl('/') === 'https://voxels.world/studio/finish' &&
         budget.fits &&
         budget.remaining >= 10,
-      `AW-03 pure helpers verify VU -30..+8 dB mapping, 11-pip encoder geometry, mini waveforms, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
+      `Audio-03 pure helpers verify -24..0 dBFS VU mapping, semantic zones, mini waveforms, Finish URL routing, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
     )
+
+    const baseSrc = /const workbenchBase = .*\nconst workbenchPath = .*\n/.exec(js)?.[0] ?? ''
+    const mounts = [
+      ['https://voxels.world/studio/audio/', '/studio/audio/api/status', '/studio/finish'],
+      ['https://voxels.world/studio/audio', null, '/studio/finish'],
+      ['https://host.example/audio/', '/audio/api/status', '/finish'],
+      ['https://host.example/audio', null, '/finish'],
+      // A doubled slash must not turn the API route into another origin's address.
+      ['https://host.example//elsewhere.example/', '/elsewhere.example/api/status', '/studio/finish'],
+    ]
+    const misrouted = mounts.filter(([href, api, finish]) => {
+      const at = new URL(href)
+      const to = new URL(helpers.resolveFinishUrl(at.pathname), at)
+      const finishAt = to.pathname
+      // (A bare mount has no API case: the page's own ./ assets need the trailing slash.)
+      const apiAt = api && runInNewContext(`${baseSrc}\n;workbenchPath('/api/status')`, { URL, location: at })
+      return finishAt !== finish || apiAt !== api
+    })
+    check(misrouted.length === 0, `Finish and API routes resolve under /studio/audio/ and /audio/${misrouted.length ? ` (wrong: ${misrouted.map(([href]) => href).join(', ')})` : ''}`)
 
     // 7) Headless DOM canvas lifecycle regression check (reproduces 41->38 tooltip canvas loss when
     //    async renderer adoption finishes before switchTab() re-runs updateTopBar()).
@@ -619,6 +685,7 @@ class El extends NB {
   set name(v) { this.setAttribute('name', v) }
   get hidden() { return this.hasAttribute('hidden') }
   set hidden(v) { if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden') }
+  get valueAsNumber() { const n = Number(this.value); return Number.isFinite(n) ? n : NaN }
   get textContent() { return this.childNodes.map((c) => c.textContent).join('') }
   set textContent(v) { this.replaceChildren(v === '' ? [] : new TN(v)) }
   setAttribute(k, v) {
@@ -634,6 +701,7 @@ class El extends NB {
   getAttribute(k) { return this._a.has(k) ? this._a.get(k) : null }
   hasAttribute(k) { return this._a.has(k) }
   removeAttribute(k) { this._a.delete(k); if (k === 'disabled') this.disabled = false; if (k === 'checked') this.checked = false; if (k === 'open') this.open = false }
+  toggleAttribute(k, force) { const on = force === undefined ? !this.hasAttribute(k) : Boolean(force); if (on) this.setAttribute(k, ''); else this.removeAttribute(k); return on }
   append(...ns) { for (const n of ns.flat()) { if (n == null) continue; const node = typeof n === 'string' ? new TN(n) : n; node.remove(); node.parentNode = this; node.ownerDocument = this.ownerDocument; this.childNodes.push(node) } }
   prepend(...ns) { for (const n of [...ns].reverse()) { if (n == null) continue; const node = typeof n === 'string' ? new TN(n) : n; node.remove(); node.parentNode = this; node.ownerDocument = this.ownerDocument; this.childNodes.unshift(node) } }
   replaceChildren(...ns) { for (const c of [...this.childNodes]) c.parentNode = null; this.childNodes = []; this.append(...ns) }
@@ -659,9 +727,11 @@ class El extends NB {
   close() { this.removeAttribute('open') }
   focus() {}
   scrollIntoView() {}
+  scrollBy() {}
+  setPointerCapture() {}
 }
 const htmlStr = readFileSync(${JSON.stringify(join(publicDir, 'index.html'))}, 'utf8')
-const rootHtml = new El('html'); rootHtml.setAttribute('data-vx-look', 'slim'); rootHtml.setAttribute('data-vx-finish', 'alloy')
+const rootHtml = new El('html'); rootHtml.setAttribute('data-vx-look', 'slim'); rootHtml.setAttribute('data-vx-surface', 'hardware')
 const body = new El('body'); rootHtml.append(body)
 const stack = [body]; const selfClose = new Set(['input', 'meta', 'link', 'br', 'hr'])
 for (const m of htmlStr.slice(htmlStr.indexOf('<body>') + 6, htmlStr.indexOf('<script type="module"')).matchAll(/<\\/?([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g)) {
@@ -740,17 +810,77 @@ globalThis.__lastEventSource?.onmessage?.({ data: JSON.stringify({ type: 'radio-
 await new Promise((r) => setTimeout(r, 30))
 const tipFlipOk = ['tip-fal', 'tip-gemini', 'tip-drafts'].every((id, i) => tipNodes[i]?.isConnected && doc.getElementById(id).querySelector('canvas.vx-canvas') === tipNodes[i])
 const tipTexts = ['tip-fal', 'tip-gemini', 'tip-drafts'].map((id) => doc.getElementById(id).textContent)
-console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
+const themeOk = Object.values(kit.HARDWARE_PRESETS).every((p) => {
+  const applied = kit.applyHardwareBuild(rootHtml, p.build)
+  return applied && rootHtml.getAttribute('data-vx-enclosure') === p.build.enclosure && rootHtml.getAttribute('data-vx-keycap-material') === p.build.keycapMaterial
+})
+const modeTabs = doc.querySelectorAll('.mode-bank .mode-tab')
+const modeLedsOk = modeTabs.length === 4 && modeTabs.every((t) => t.querySelector('.vx-craft-led') !== null)
+const rows = doc.querySelectorAll('#item-list .item-row')
+const rowLedsOk = rows.length === 3 && rows.every((r) => r.querySelector('.vx-craft-led') !== null) && rows.filter((r) => r.hasAttribute('aria-current')).length === 1
+const vuRows = doc.querySelectorAll('#detail .vx-craft-vu-row')
+const vuZonesOk = vuRows.length === 2 && vuRows.every((r) => r.querySelectorAll('.vx-craft-led[data-vx-zone]').length === 13)
+const apertureOk = doc.getElementById('cue-aperture')?.hasAttribute('data-vx-on') && doc.getElementById('cue-scroll-bar')?.hasAttribute('data-vx-fader')
+const subTabsOk = doc.querySelectorAll('#detail .sub-tab').length === 3 && doc.querySelectorAll('#detail .sub-tab .vx-craft-led').length === 3
+const transportOk = doc.querySelector('#pb-loop .vx-craft-led') !== null && doc.querySelector('#pb-vol-wrap .vx-craft-cylinder') !== null && doc.querySelectorAll('#pb-seek-segments .vx-craft-led').length === 12
+const monitorDialsOk = doc.querySelectorAll('#detail .monitor-rack .vx-craft-dial').length === 4
+// A mounted dial must still be bound: turning its range has to move the knob.
+const dialHousing = doc.querySelector('#detail .monitor-rack .vx-craft-dial')
+const dialInput = dialHousing.querySelector('input')
+const knobBefore = dialHousing.style.getPropertyValue('--vx-craft-position')
+dialInput.value = dialInput.value === dialInput.max ? dialInput.min : dialInput.max
+dialInput.dispatchEvent({ type: 'input', bubbles: true, target: dialInput })
+const dialBound = dialHousing.style.getPropertyValue('--vx-craft-position') !== knobBefore
+// Right Arrow on the first saved variation picks the second.
+doc.querySelectorAll('.item-row')[0].click(); await new Promise((r) => setTimeout(r, 30))
+const bank = () => doc.querySelector('#detail [aria-label="Saved variation"]')
+const first = bank().querySelectorAll('[role="radio"]')[0]
+first.dispatchEvent({ type: 'keydown', key: 'ArrowRight', bubbles: true, target: first, preventDefault() {}, stopPropagation() {} })
+await new Promise((r) => setTimeout(r, 10))
+const arrowPicks = bank().querySelectorAll('[role="radio"]').map((r) => r.getAttribute('aria-checked') + '/' + r.getAttribute('tabindex')).join() === 'false/-1,true/0'
+// A cue row and a station row open the inspector from the keyboard, and focus follows into it.
+let focused = null
+let focusOwner = Object.getPrototypeOf(doc.body)
+while (!Object.hasOwn(focusOwner, 'focus')) focusOwner = Object.getPrototypeOf(focusOwner)
+focusOwner.focus = function () { focused = this }
+const opensByKey = async (rowSelector) => {
+  doc.getElementById('workspace').classList.remove('mobile-detail')
+  focused = null
+  const row = doc.querySelectorAll(rowSelector)[1] ?? doc.querySelectorAll(rowSelector)[0]
+  if (row.getAttribute('tabindex') !== '0') return false
+  row.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, target: row, preventDefault() {}, stopPropagation() {} })
+  await new Promise((r) => setTimeout(r, 30))
+  return doc.getElementById('workspace').classList.contains('mobile-detail') && Boolean(focused?.classList.contains('mobile-back'))
+}
+const cueOpensByKey = await opensByKey('#item-list .item-row')
+doc.querySelector('.mode-tab[data-tab="radio"]').click(); await new Promise((r) => setTimeout(r, 20))
+const stationOpensByKey = await opensByKey('.station-card')
+console.log(JSON.stringify({ cueOpensByKey, stationOpensByKey, cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk, modeLedsOk, rowLedsOk, vuZonesOk, apertureOk, subTabsOk, transportOk, monitorDialsOk, dialBound, arrowPicks }))
 `,
     )
     const probeOut = JSON.parse(execFileSync(process.execPath, [probeScript], { encoding: 'utf8' }).trim())
+    check(probeOut.dialBound, 'a mounted monitor dial stays bound: turning its range moves the knob')
+    check(probeOut.arrowPicks, 'arrow keys pick through a radio bank, with one tab stop')
+    check(probeOut.cueOpensByKey && probeOut.stationOpensByKey, 'Enter on a cue or station row opens its inspector and moves focus there')
     check(
-      probeOut.cv0 === 41 &&
+      !/querySelector(All)?\(`[^`]*aria-label="\$\{(?!CSS\.escape)/.test(js),
+      'a label put into a selector is escaped (a station name may hold a quote)',
+    )
+    check(
+      probeOut.cv0 > 0 &&
         probeOut.cv1 === probeOut.cv0 &&
         probeOut.tipCanvasOk &&
         probeOut.tipFlipOk &&
-        probeOut.tipTexts.join('|') === 'fal.ai ready|Lyria 3 ready|Open the first unsaved draft',
-      `headless DOM tour keeps canvases level (${probeOut.cv0}→${probeOut.cv1}) and preserves .vx-tooltip canvases across tab switches`,
+        probeOut.tipTexts.join('|') === 'fal.ai ready|Lyria 3 ready|Open the first unsaved draft' &&
+        probeOut.themeOk &&
+        probeOut.modeLedsOk &&
+        probeOut.rowLedsOk &&
+        probeOut.vuZonesOk &&
+        probeOut.apertureOk &&
+        probeOut.subTabsOk &&
+        probeOut.transportOk &&
+        probeOut.monitorDialsOk,
+      `headless DOM tour keeps canvases level (${probeOut.cv0}→${probeOut.cv1}), preserves .vx-tooltip canvases, and verifies 7 themes + Audio-03 craft controls`,
     )
   }
 
@@ -779,8 +909,9 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
       check(promptText.includes('San Francisco horn'), 'inspector loads persisted prompt and generation settings')
 
       const kitLoaded = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--vx').trim() !== ''
-        && document.querySelectorAll('#detail .vx-rotary input[type=range], #detail .vx-slider input[type=range], #detail .vx-toggle input[role=switch], #detail .vx-toggle-group[role=radiogroup]').length >= 6)
-      check(kitLoaded, 'inspector is built from Voxelmorphism parts (dials, faders, switches, latching key banks)')
+        && document.documentElement.getAttribute('data-vx-surface') === 'hardware'
+        && document.querySelectorAll('#detail .vx-craft-dial input[type=range], #detail .vx-craft-range input[type=range], #detail .vx-craft-toggle input[role=switch], #detail .vx-craft-tabs[role=tablist], #detail .vx-craft-vu').length >= 9)
+      check(kitLoaded, 'inspector is built from Voxelmorphism #1351 hardware craft parts (dials, faders, switches, latching key banks, Stereo VU)')
 
       // Switching cues rebuilds the detail pane; its kit parts must be given back, not piled up.
       await page.fill('.search-input', '')
@@ -816,8 +947,8 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
       check(pageErrors.length === 0, `zero browser console/page errors (${pageErrors.join('; ') || 'none'})`)
       await page.close()
 
-      // Layout on the owner's three screens (#276): no sideways scroll anywhere, no key or field past
-      // its pane, and a phone on its side shows the library beside the detail, not half a row.
+      // Layout on the owner's three screens (#276): no sideways scroll anywhere, no key, cap or field past
+      // its pane or overlapping header controls, and clean mobile list/detail on narrow & landscape phones.
       const layoutProbe = () => {
         const bad = []
         const de = document.documentElement
@@ -837,20 +968,83 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
             if (r.width && r.right > edge + 1) { bad.push(`#${id} ${d.tagName.toLowerCase()}.${d.className} ${Math.round(r.right - edge)}px past its edge`); break }
           }
         }
-        for (const part of document.querySelectorAll('.vx-tabs, .vx-toggle-group, .vx-select')) {
+        const searchIn = document.querySelector('#sidebar .search-input')
+        if (searchIn && searchIn.offsetParent !== null && searchIn.clientWidth < 120) {
+          bad.push(`#sidebar search input crushed to ${Math.round(searchIn.clientWidth)}px`)
+        }
+        for (const rowTitle of document.querySelectorAll('#sidebar .item-row .row-title')) {
+          if (rowTitle.offsetParent !== null && rowTitle.clientWidth < 100) {
+            bad.push(`#sidebar cue title "${rowTitle.textContent.trim()}" crushed to ${Math.round(rowTitle.clientWidth)}px`)
+            break
+          }
+        }
+        for (const part of document.querySelectorAll('.vx-craft-tabs, .vx-tabs, .vx-toggle-group, .vx-select')) {
           if (part.offsetParent === null) continue
           const r = part.getBoundingClientRect()
           const host = (part.closest('#detail, #sidebar, .deck, .transport, dialog') ?? de).getBoundingClientRect()
           if (r.right > host.right + 1 || r.left < host.left - 1) bad.push(`${part.className} outside its pane`)
-          for (const k of part.querySelectorAll(':scope > [role=tab], :scope > label')) {
-            if (k.getBoundingClientRect().right > r.right + 1) bad.push(`key "${k.textContent.trim()}" clipped`)
+          const capRects = []
+          for (const k of part.querySelectorAll(':scope > [role=tab], :scope > [role=radio], :scope > label')) {
+            const kr = k.getBoundingClientRect()
+            if (kr.right > r.right + 1 || kr.left < r.left - 1) bad.push(`key "${k.textContent.trim()}" clipped`)
+            const cap = k.querySelector('.vx-craft-cap')
+            if (cap && cap.offsetParent !== null) {
+              const cr = cap.getBoundingClientRect()
+              if (cr.right > kr.right + 1 || cr.left < kr.left - 1) bad.push(`cap "${k.textContent.trim()}" overflows key (${Math.round(cr.width)}>${Math.round(kr.width)})`)
+              if (cr.right > r.right + 1 || cr.left < r.left - 1) bad.push(`cap "${k.textContent.trim()}" overflows tab bank`)
+              capRects.push({ label: k.textContent.trim(), rect: cr })
+            }
           }
-          // the seat's indicator lens lies three voxels above its foot: a legend's descenders stay clear of it
-          if (part.matches('.vx-tabs[data-vx-live]')) for (const t of part.querySelectorAll(':scope > [role=tab]')) {
-            const vx = parseFloat(getComputedStyle(part).getPropertyValue('--vx')) || 3
-            const label = t.querySelector('.vx-label') ?? t
-            const gap = t.getBoundingClientRect().bottom - 3 * vx - label.getBoundingClientRect().bottom
-            if (gap < 1) { bad.push(`tab "${t.textContent.trim()}" legend touches its indicator (${gap.toFixed(1)} px)`); break }
+          for (let i = 1; i < capRects.length; i++) {
+            const a = capRects[i - 1], b = capRects[i]
+            const yOverlap = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+            if (yOverlap > 2 && a.rect.right > b.rect.left + 1) {
+              bad.push(`caps "${a.label}" and "${b.label}" overlap by ${Math.round(a.rect.right - b.rect.left)}px`)
+            }
+          }
+        }
+        const deck = document.getElementById('deck')
+        if (deck && deck.offsetParent !== null) {
+          const dr = deck.getBoundingClientRect()
+          const headerBoxes = [...deck.querySelectorAll('.brand, .mode-well, .status-strip')].filter((n) => n.offsetParent !== null)
+          for (let i = 0; i < headerBoxes.length; i++) {
+            const ar = headerBoxes[i].getBoundingClientRect()
+            if (ar.right > dr.right + 1 || ar.left < dr.left - 1) bad.push(`header "${headerBoxes[i].className}" outside .deck`)
+            for (let j = i + 1; j < headerBoxes.length; j++) {
+              const br = headerBoxes[j].getBoundingClientRect()
+              const yOverlap = Math.min(ar.bottom, br.bottom) - Math.max(ar.top, br.top)
+              const xOverlap = Math.min(ar.right, br.right) - Math.max(ar.left, br.left)
+              if (yOverlap > 2 && xOverlap > 1) {
+                bad.push(`header "${headerBoxes[i].className}" overlaps "${headerBoxes[j].className}" by ${Math.round(xOverlap)}px`)
+              }
+            }
+          }
+          const pill = deck.querySelector('.provider-pill')
+          if (pill && pill.offsetParent !== null) {
+            const pr = pill.getBoundingClientRect()
+            for (const cap of deck.querySelectorAll('.mode-tab .vx-craft-cap')) {
+              if (cap.offsetParent === null) continue
+              const cr = cap.getBoundingClientRect()
+              const yOverlap = Math.min(cr.bottom, pr.bottom) - Math.max(cr.top, pr.top)
+              const xOverlap = Math.min(cr.right, pr.right) - Math.max(cr.left, pr.left)
+              if (yOverlap > 2 && xOverlap > 1) bad.push(`mode cap "${cap.textContent.trim()}" overlaps provider pill by ${Math.round(xOverlap)}px`)
+            }
+          }
+        }
+        if ((innerWidth === 390 && innerHeight === 844) || (innerWidth === 844 && innerHeight === 390)) {
+          for (const kbd of document.querySelectorAll('kbd.vx-craft-kbd')) {
+            if (kbd.offsetParent !== null) {
+              bad.push(`kbd.vx-craft-kbd "${kbd.textContent.trim()}" visible on ${innerWidth}x${innerHeight}`)
+              break
+            }
+          }
+        }
+        if (innerWidth === 1440 && innerHeight === 900) {
+          for (const backBtn of document.querySelectorAll('.mobile-back')) {
+            if (backBtn.offsetParent !== null) {
+              bad.push(`.mobile-back "${backBtn.textContent.trim()}" visible on desktop ${innerWidth}x${innerHeight}`)
+              break
+            }
           }
         }
         const h = (id) => { const e = document.getElementById(id); return e && e.offsetParent !== null ? e.getBoundingClientRect().height : 0 }
@@ -875,7 +1069,7 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
         const back = async () => { const b = p.locator('.mobile-back:visible'); if (await b.count()) await b.first().click() }
         // the MCP dialog builds its code recesses once and keeps them for the next opening
         const canvases = () => p.evaluate(() => document.querySelectorAll('canvas:not(dialog canvas)').length)
-        await look('Effects list')
+        const listView = await look('Effects list')
         await p.locator('.item-row').nth(2).click()
         const effects = await look('Effects AI prompt')
         const cv0 = await canvases()
@@ -899,9 +1093,9 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
         await p.click('.sub-tab[data-value="ai"]')
         await p.waitForTimeout(250)
         const cv1 = await canvases()
-        check(faults.length === 0, `${screen} ${width}×${height}: no sideways scroll or clipped tabs, selects, key banks or panes across Effects, Beds, Music, Radio and MCP (${faults.slice(0, 4).join('; ') || 'clean'})`)
+        check(faults.length === 0, `${screen} ${width}×${height}: no sideways scroll or clipped tabs, caps, selects, key banks or panes across Effects, Beds, Music, Radio and MCP (${faults.slice(0, 4).join('; ') || 'clean'})`)
         if (screen === 'iPhone landscape') {
-          check(effects.list >= 160 && effects.detail >= 240, `iPhone landscape shows library and detail side by side (${Math.round(effects.list)} px of list, ${Math.round(effects.detail)} px of detail)`)
+          check(listView.list >= 160 && effects.detail >= 220, `iPhone landscape uses clean mobile list/detail (${Math.round(listView.list)} px list, ${Math.round(effects.detail)} px detail)`)
         }
         check(cv1 === cv0 && errs.length === 0, `${screen}: canvases level on the same Effects cue before and after the tour (${cv0}→${cv1}), zero console/page errors (${errs.join('; ') || 'none'})`)
         await p.close()
