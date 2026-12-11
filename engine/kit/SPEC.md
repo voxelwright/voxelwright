@@ -116,6 +116,9 @@ Mark the root `data-vx-surface="hardware"` and call `applyHardwareBuild(root)` t
 saved build. Pass a build explicitly for a preview. `saveHardwareBuild(build)` writes
 `vw.hwBuild` and returns the normalized choices for applying to any mounted surfaces.
 Copy the current build when editing one axis. Each choice has its own `data-vx-*` attribute.
+A picker that saves in the page should then dispatch `vw:hw-build` on `window`, because `storage`
+only reaches other tabs: the Esc Settings console re-applies the build on that event, on
+`storage`, `focus` and `visibilitychange`, and each time it opens.
 
 | Axis | Attribute |
 | --- | --- |
