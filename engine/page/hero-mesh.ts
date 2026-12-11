@@ -5462,8 +5462,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     }
     if (!entry) return undefined
     entry.used = crashFrame
-    // A grid the core refused leaves the mesh in its rest pose (legacy 6-dent fallback retired in #1147).
-    return entry.gpu ? entry : undefined
+    // A grid the core refused leaves the mesh in its rest pose (legacy 6-dent fallback retired in #1147). So does one
+    // from before a repair or reframe whose rebuild waits for the budget: it no longer fits (#1296).
+    return entry.gpu && entry.repairEpoch === repEpoch ? entry : undefined
   }
   function forgetCrashGrids(all: boolean) {
     for (const [state, entry] of crashGrids) {

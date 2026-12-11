@@ -28,3 +28,7 @@ On November 25, 2026 the MapServer and both layer records had empty description 
 The pinned 155-square release combines the USGS survey, NAIP imagery, the DataSF layers above, OSM streets and transit, Overture geometry, Mapterhorn terrain and Mapillary street observations. The city shoreline sets the survey extent. The city pack has no Mapzen extract, Meta/WRI canopy raster or separate bay-floor DEM. The vehicles are authored models. The release carries the photographers’ source-image links alongside the derived street colours and sign credits.
 
 The Ina Coolbrith landing geometry and render adapt Frank Schulenburg's photograph under CC BY-SA 4.0. [Photograph, changes and credits](CREDITS.md#ina-coolbrith-park-landing)
+
+<!-- sketchfab-weapons:start -->
+Third-party 3D weapon models in `engine/sf/weapons/` (8 assets: `sixSeven` (CC BY 4.0 — STALKER), `deagle` (CC BY 4.0 — archiezerk), `mac10` (CC BY 4.0 — Shorty_Digitan), `ak47` (CC BY 4.0 — wburton), `awp` (CC BY 4.0 — TastyTony), `rocket` (CC BY 4.0 — Willy Decarpentrie), `laser` (CC BY 4.0 — Delincoter), `saber` (CC BY 4.0 — Bim44)) are imported under CC0 or CC BY terms via `engine/sf/sketchfab-fetch.mjs`. Full per-model links, authors, and modification notes live in [CREDITS.md](CREDITS.md#3d-weapon-models-sketchfab) and `engine/sf/weapons/manifest.json`.
+<!-- sketchfab-weapons:end -->

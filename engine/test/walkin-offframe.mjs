@@ -185,5 +185,187 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
     `a shell let go during furniture staging is laid again before the room opens (staging ${staging}, ${laid.length - lays} laid)`)
 }
 
+// 6. Dense SF commercial block (#1298): approaching storefronts on foot along a busy street must carve and
+// hydrate entrances well before the player gets close (never popping in from blank walls at ~5 m), while
+// preserving #958's per-frame shell, furniture, and sign staging budgets.
+{
+  const denseShops = []
+  // 7 shops spaced 8 m apart on the south sidewalk (facing -z onto the street), plus 2 across the street (facing +z)
+  // and 2 back-of-block shops facing away onto the next street (facing +z behind the south row).
+  for (let i = 0; i < 7; i++) {
+    denseShops.push({
+      id: `dense-s-${i}`, name: `Clement Cafe ${i}`, category: i % 3 === 0 ? 'coffee' : 'restaurant', brandId: 'x',
+      x: 500 + i * 8, z: 300, nx: 0, nz: -1, widthM: 7.4, heightM: 10,
+    })
+  }
+  for (let i = 0; i < 2; i++) {
+    denseShops.push({
+      id: `dense-n-${i}`, name: `North Market ${i}`, category: 'bakery', brandId: 'x',
+      x: 516 + i * 16, z: 284, nx: 0, nz: 1, widthM: 7.4, heightM: 10,
+    })
+  }
+  for (let i = 0; i < 2; i++) {
+    denseShops.push({
+      id: `dense-back-${i}`, name: `Alley Deli ${i}`, category: 'restaurant', brandId: 'x',
+      x: 512 + i * 16, z: 314, nx: 0, nz: 1, widthM: 7.4, heightM: 10,
+    })
+  }
+  const denseLand = {
+    ground_at: () => 400,
+    top_at: () => 7,
+    world_kind: (cx, cy, cz) => {
+      if (cy < 400 || cy > 500) return 0
+      const xM = cx / 10, zM = cz / 10
+      // South block building behind south shops (z in [300..314]), north block building behind north shops (z in [270..284]).
+      if (xM >= 492 && xM <= 560 && ((zM > 300 && zM < 314) || (zM > 270 && zM < 284))) return 8
+      return 0
+    },
+  }
+  let denseLaid = 0, denseAdded = 0, denseBytes = 0, denseWorstCells = 0, denseWorstBytes = 0, denseWorstPieces = 0, denseWorstPaints = 0, denseLayAndFurnish = 0
+  const denseMgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add(born) { denseAdded++; denseBytes += (born.faces.length / 2) * 24; return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land: denseLand,
+    lay: () => denseLaid++,
+    shellRetained: () => true,
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const openDist = new Map()
+  // Walk east along the south sidewalk (z = 296, yaw = +PI/2 -> forward = (+1, 0)) at jogging pace (3.5 m/s) from x = 440 to x = 570.
+  const speed = 3.5
+  const totalFrames = Math.ceil(((570 - 440) / speed) * 60)
+  for (let f = 0; f < totalFrames; f++) {
+    const px = 440 + (f / 60) * speed
+    const pz = 296
+    const l0 = denseLaid, p0 = denseAdded, b0 = denseBytes, pt0 = paints
+    denseMgr.frame(1 / 60, { x: px, y: 40.2, z: pz, yaw: Math.PI / 2, onFoot: true, driving: false }, denseShops, null)
+    denseMgr.prepareSigns({ size: [1280, 720] }, { eye: [px * 10, 418, pz * 10], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.6 }, [0, 1, 0], 1, 0)
+    await new Promise((r) => setImmediate(r))
+    const dLays = denseLaid - l0, dPieces = denseAdded - p0, dBytes = denseBytes - b0, dPaints = paints - pt0
+    const dCells = denseMgr.work().cells
+    denseWorstCells = Math.max(denseWorstCells, dCells)
+    denseWorstBytes = Math.max(denseWorstBytes, dBytes)
+    denseWorstPieces = Math.max(denseWorstPieces, dPieces)
+    denseWorstPaints = Math.max(denseWorstPaints, dPaints)
+    if (dLays && dPieces) denseLayAndFurnish++
+    for (const s of denseShops) {
+      if (!openDist.has(s.id) && denseMgr.isWalkInReady(s.id)) {
+        openDist.set(s.id, Math.hypot(s.x - px, s.z - pz))
+      }
+    }
+  }
+  const streetFacing = denseShops.filter((s) => !s.id.startsWith('dense-back-'))
+  const minOpen = Math.min(...streetFacing.map((s) => openDist.get(s.id) ?? 0))
+  const unopened = streetFacing.filter((s) => !openDist.has(s.id)).map((s) => s.id)
+  check(unopened.length === 0 && minOpen >= 25,
+    `every visible storefront on a dense SF block opens >= 25 m ahead (min ${minOpen.toFixed(1)} m, unopened ${unopened.length})`)
+  check(denseWorstCells <= walkIn.SHELL_CELLS_PER_FRAME && denseWorstBytes <= 96 * 1024 && denseWorstPieces <= 8 && denseLayAndFurnish === 0 && denseWorstPaints <= 1,
+    `dense block streaming keeps #958 per-frame budgets (cells ${denseWorstCells}, bytes ${denseWorstBytes}, pieces ${denseWorstPieces}, lay+furnish ${denseLayAndFurnish}, paints ${denseWorstPaints})`)
+
+  // Isolated storefront approach: opens well beyond the old 28 m stream radius so no blank-wall pop is seen.
+  denseMgr.reset()
+  const lone = [denseShops[0]]
+  let loneOpenDist = 0
+  for (let f = 0; f < 1000; f++) {
+    const px = 440 + (f / 60) * speed
+    const pz = 296
+    denseMgr.frame(1 / 60, { x: px, y: 40.2, z: pz, yaw: Math.PI / 2, onFoot: true, driving: false }, lone, null)
+    if (denseMgr.isWalkInReady(lone[0].id)) { loneOpenDist = Math.hypot(lone[0].x - px, lone[0].z - pz); break }
+  }
+  check(loneOpenDist >= 35, `isolated storefront opens >= 35 m ahead on approach (${loneOpenDist.toFixed(1)} m)`)
+
+  // Dense angled street (35 deg, like Market St / Columbus Ave): every storefront opens >= 25 m ahead
+  // while angled shell slicing stays within SHELL_CELLS_PER_FRAME and never combines lay + furnish.
+  const angShops = [0, 1, 2, 3, 4].map((i) => ({
+    id: `ang-${i}`, name: `Columbus Bistro ${i}`, category: i % 2 === 0 ? 'coffee' : 'pizza', brandId: 'x',
+    x: 200 + along[0] * 12 * i, z: 400 + along[1] * 12 * i, nx, nz, widthM: 8.5, heightM: 10,
+  }))
+  const angLand = {
+    ground_at: () => 400,
+    top_at: () => 7,
+    world_kind: (cx, cy, cz) => {
+      if (cy < 400 || cy > 500) return 0
+      const xM = cx / 10, zM = cz / 10
+      const dx = xM - 200, dz = zM - 400
+      const across = dx * along[0] + dz * along[1]
+      const depth = -(dx * nx + dz * nz)
+      return across > -8 && across < 58 && depth > 0 && depth < 15 ? 8 : 0
+    },
+  }
+  let angLaid = 0, angAdded = 0, angBytes = 0, angWorstCells = 0, angWorstBytes = 0, angWorstPieces = 0, angLayAndFurnish = 0
+  const angMgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add(born) { angAdded++; angBytes += (born.faces.length / 2) * 24; return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land: angLand,
+    lay: () => angLaid++,
+    shellRetained: () => true,
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const angOpenDist = new Map()
+  const walkYaw = Math.atan2(along[0], -along[1])
+  for (let f = 0; f < Math.ceil((130 / speed) * 60); f++) {
+    const s = -60 + (f / 60) * speed
+    const px = 200 + along[0] * s + nx * 4
+    const pz = 400 + along[1] * s + nz * 4
+    const l0 = angLaid, p0 = angAdded, b0 = angBytes
+    angMgr.frame(1 / 60, { x: px, y: 40.2, z: pz, yaw: walkYaw, onFoot: true, driving: false }, angShops, null)
+    const dLays = angLaid - l0, dPieces = angAdded - p0, dBytes = angBytes - b0
+    angWorstCells = Math.max(angWorstCells, angMgr.work().cells)
+    angWorstBytes = Math.max(angWorstBytes, dBytes)
+    angWorstPieces = Math.max(angWorstPieces, dPieces)
+    if (dLays && dPieces) angLayAndFurnish++
+    for (const sh of angShops) {
+      if (!angOpenDist.has(sh.id) && angMgr.isWalkInReady(sh.id)) angOpenDist.set(sh.id, Math.hypot(sh.x - px, sh.z - pz))
+    }
+  }
+  const angMinOpen = Math.min(...angShops.map((s) => angOpenDist.get(s.id) ?? 0))
+  check(angOpenDist.size === angShops.length && angMinOpen >= 25,
+    `angled dense street opens all storefronts >= 25 m ahead (min ${angMinOpen.toFixed(1)} m, ${angOpenDist.size}/${angShops.length})`)
+  check(angWorstCells > 0 && angWorstCells <= walkIn.SHELL_CELLS_PER_FRAME && angWorstBytes <= 96 * 1024 && angWorstPieces <= 8 && angLayAndFurnish === 0,
+    `angled dense street keeps #958 budgets (cells ${angWorstCells}, bytes ${angWorstBytes}, pieces ${angWorstPieces}, lay+furnish ${angLayAndFurnish})`)
+
+  // Stepping out of a car near a storefront begins staging on the very first on-foot frame (no scan idle wait).
+  denseMgr.reset()
+  const curb = { x: denseShops[0].x, y: 40.2, z: denseShops[0].z - 4, yaw: Math.PI }
+  denseMgr.frame(1 / 60, { ...curb, onFoot: false, driving: true }, lone, null)
+  const beforeStep = denseAdded
+  denseMgr.frame(1 / 60, { ...curb, onFoot: true, driving: false }, lone, null)
+  denseMgr.frame(1 / 60, { ...curb, onFoot: true, driving: false }, lone, null)
+  check(denseAdded > beforeStep, `stepping out of a car starts staging immediately without waiting for the scan timer (+${denseAdded - beforeStep} pieces in 2 frames)`)
+}
+
+// A neighbor behind the player outranks every farther storefront, however well that one is placed.
+{
+  const score = (x, z, sticky) => walkIn.shopPriority(x, z, 0, z > 0 ? -1 : 1, 0, 0, 1, 0, sticky, false)
+  const neighbor = score(-10, 4, false)
+  const farther = Math.min(score(12, 4, true), score(12, -4, true), score(18, 4, true), score(30, 4, true))
+  check(neighbor < farther, `a neighbor behind outranks better-placed farther shops (${neighbor.toFixed(1)} < ${farther.toFixed(1)})`)
+}
+
+// Nearer shops whose ground is not in yet do not keep cancelling the one that can be made.
+{
+  const waiting = Array.from({ length: walkIn.MAX_HYDRATED }, (_, i) => ({ ...shops[0], id: `waiting-${i}`, x: shops[0].x + nx * 13, z: shops[0].z + nz * 13 }))
+  const mgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land,
+    lay: () => 0,
+    shellRetained: () => true,
+    terrainReady: (place) => !place.id.startsWith('waiting-'),
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const at = out(shops[0], 20)
+  for (let f = 0; f < 200 && !mgr.isWalkInReady(shops[0].id); f++) {
+    mgr.frame(0.1, { x: at.x, y: 40.2, z: at.z, yaw: 0, onFoot: true, driving: false }, [...waiting, shops[0]], null)
+  }
+  check(mgr.isWalkInReady(shops[0].id), 'a room opens while higher-ranked shops still wait for their ground')
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')

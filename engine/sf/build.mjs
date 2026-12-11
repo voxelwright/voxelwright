@@ -242,6 +242,17 @@ if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.en
     if (hasPack(SF_PLAYER_SKIN)) realm.playerAvatar = SF_PLAYER_SKIN
   }
 }
+// Copy shipped normalized weapon GLBs (`sf/weapons/`) when present so static builds serve them at `/weapons/`.
+const shippedWeaponsDir = join(root, 'sf/weapons')
+if (existsSync(shippedWeaponsDir) && readdirSync(shippedWeaponsDir).some((f) => f.endsWith('.glb') || f === 'manifest.json')) {
+  const weaponsOut = join(out, 'weapons')
+  mkdirSync(weaponsOut, { recursive: true })
+  for (const name of readdirSync(shippedWeaponsDir)) {
+    if (name.endsWith('.glb') || name === 'manifest.json') {
+      cpSync(join(shippedWeaponsDir, name), join(weaponsOut, name))
+    }
+  }
+}
 
 // ── The city: a release, written by its owner, or as a run staged it ──
 if (realm.release !== 'current.json') fail('sf/realm.json must name its release pointer: "release": "current.json"')
