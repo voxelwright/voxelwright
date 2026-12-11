@@ -9,6 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
+import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
@@ -1323,10 +1324,13 @@ struct WindowGlow { power: f32, tint: vec3f }
 fn litWindow(fine: vec3i) -> f32 {
   let w = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
-}
+}${STYLE_C ? `
+// Style C rain night (#1117 round 5, style.ts NIGHT_RAIN_SPILL): how much a lit room behind this brick throws onto it, by
+// litWindow's rooms (1.6 m by one 3 m storey), strongest at the windows' height and none by the floor slabs.
+fn rainSpill(fine: vec3i) -> f32 { let fy = f32(((fine.y % 30) + 30) % 30); return litWindow(fine) * smoothstep(3.0, 9.0, fy) * (1.0 - smoothstep(22.0, 29.0, fy)); }` : ''}
 // Coherent per-window night lighting (#352): bay.rs encodes procedural window states in GLASS colour
 // indices 248..255 so every cell of a window shares one on/off state and warmth without world-grid cuts.
-fn windowGlow(ci: u32, fine: vec3i) -> WindowGlow {
+${STYLE_C ? warmWindowWgsl('windowGlow', 'WindowGlow') : 'fn windowGlow'}(ci: u32, fine: vec3i) -> WindowGlow {
   if (ci >= 248u) {
     if (ci == 248u) { return WindowGlow(0.0, vec3f(0.0)); }
     if (ci == 249u) { return WindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
@@ -1765,8 +1769,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
     skyShIrr = vec4f(shToned, shMix);
   }
-  ${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
-  giOverride = vec4f(0.0);
+  ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
+  nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
+  ` : ''}${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
+  giOverride = vec4f(0.0);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
   skyShIrr = vec4f(0.0);
   ${probe ? 'probeDiffuse = vec3f(col); probeClearcoat = vec3f(0.0); probeCoatFactor = 0.0; probeEnv = vec3f(0.0); probeRoughVal = surfRough;' : ''}
   if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {
@@ -2031,7 +2037,7 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
     let sunny = sunlit(p, n, level);
     if (sunny >= 0.0) { direct *= sunny; }
   }
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, m.rough, 0.0, 0.0);
+  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, m.rough, 0.0, 0.0);${STYLE_C ? '\n  var paneSurface = 1.0;' : ''}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     let fine = cell * i32(1u << level);
@@ -2043,7 +2049,11 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
       let wg = windowGlow(ci, fine);
       let pic = select(screenOf(p), vec4f(0.0, 0.0, 0.0, g.air.z * 0.9), g.portal.z > g.portal.x);
       let paneMod = nightPanePattern(p, n, fine, t, ci);
-      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
+      let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);${STYLE_C ? `
+      // Style C (#1117): a lit pane is a light. Its surface shading (the sky in smooth glass, the night fill, the street
+      // lamps) added a pale blue-white on top of the amber and washed every lit window to cream.
+      let nightT = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+      if (wg.power > 0.0) { paneSurface = 1.0 - ${(1 - LIT_PANE_SURFACE).toFixed(2)} * nightT * nightT; col *= paneSurface; }` : ''}
       col += wg.tint * wg.power * dark * mix(1.5, PANE_LIGHT, smoothstep(1.5, 5.0, wide)) * vGrad * paneMod * (1.0 - pic.a) + pic.rgb * 0.8;
     }
   }
@@ -2051,10 +2061,10 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
     if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && t < 4000.0) {
         let linZ = max(t * dot(rd, g.forward), NEAR);
-        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t, screenUv, linZ);
+        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && t < 1600.0) {
-      col += evalLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t);
+      col += evalLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
     }
   }
   return col;

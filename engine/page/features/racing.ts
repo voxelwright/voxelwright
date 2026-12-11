@@ -55,7 +55,7 @@ import type { GridSlot } from '../street.ts'
 import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
 import { MENU_KEY, menuCourses, raceMenu, type RaceConfig, type RaceMenu } from '../racing/race-menu.ts'
-import { loadSpeedUnit } from '../hud-shell.ts'
+import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit } from '../hud-shell.ts'
 import { drawRaceMapLayer, type RaceMapContext, type RaceMapState, type RaceMapTransform } from '../racing/race-minimap.ts'
 import { P_CHECKPOINT, P_EDGE, P_LANE, P_SPEED, P_T, P_X, P_Z, RIVAL_ARCHETYPES, RivalPack } from '../racing/rivals.ts'
 
@@ -314,6 +314,8 @@ const hudState: RaceHudState = {
   checkpoint: null, unit: 'mph',
 }
 const guide = { bearing: 0, distance: 0 }
+/** The player's speed unit and Show speedometer, as saved (hud-shell.ts). */
+function readHudPrefs() { hudState.unit = loadSpeedUnit(); hudState.showSpeedo = loadShowSpeedo() }
 /** The arrow along the road (race-route.ts), made with the race when the street has its router and the course is ordered; null: the straight line to the gate. */
 let routeArrow: RouteGuide | null = null
 const routeOut = { bearing: 0, distance: 0, onRoute: false }
@@ -842,7 +844,13 @@ export const racingFeature: RacingFeature = {
     await setupBreakers(found, street)
     if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
-    hudState.unit = loadSpeedUnit()
+    readHudPrefs()
+    // Changed in Settings during the race, a Retry's too: shown at once. Let go with the race's other listeners (`end`).
+    if (typeof addEventListener === 'function') {
+      const onPrefs = () => { readHudPrefs(); if (!finishedShown) hud?.update(hudState) }
+      addEventListener(HUD_PREFS_EVENT, onPrefs)
+      offs.push(() => removeEventListener(HUD_PREFS_EVENT, onPrefs))
+    }
     hudState.ability.kind = c.ability
     hudState.splitDelta = null // (the last race's delta is not this race's)
     hudState.laps = found.laps

@@ -18,11 +18,10 @@ test("every vx- class on a page is in the installed kit", async () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), "site-kit-"));
   try {
     await build({ outDir: out, drafts: true });
-    // the kit's sheet, and the showcase desk's (the Signal Desk's own hardware)
     const kitDir = path.join(out, "blog/vendor/village/kit");
     const kitCss = fs.readdirSync(kitDir).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f));
     assert.ok(kitCss, "voxelmorphism-<hash>.css is built");
-    const css = [kitCss, "showcase/desk.css"].map((f) => fs.readFileSync(path.join(kitDir, f), "utf8")).join("\n");
+    const css = fs.readFileSync(path.join(kitDir, kitCss), "utf8");
     const missing = new Map();
     for (const file of files(out)) {
       if (file.includes(`${path.sep}vendor${path.sep}`)) continue;
@@ -51,11 +50,9 @@ test("the built kit loads with its renderer and local assets", async () => {
     assert.equal(typeof renderer, "function");
     const kitCss = fs.readdirSync(kit).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f));
     assert.ok(kitCss, "voxelmorphism-<hash>.css is built");
-    for (const file of [kitCss, "showcase/desk.css"]) {
-      const sheet = fs.readFileSync(path.join(kit, file), "utf8");
-      for (const [, asset] of sheet.matchAll(/url\(["']?((?:fonts|materials)\/[^)"']+)/g)) {
-        assert.ok(fs.existsSync(path.resolve(kit, path.dirname(file), asset)), asset);
-      }
+    const sheet = fs.readFileSync(path.join(kit, kitCss), "utf8");
+    for (const [, asset] of sheet.matchAll(/url\(["']?((?:fonts|materials)\/[^)"']+)/g)) {
+      assert.ok(fs.existsSync(path.resolve(kit, asset)), asset);
     }
     for (const file of ["LICENSE", "NOTICE", "shared/audio/LICENSE", "fonts/vox-text/OFL.txt"]) {
       assert.ok(fs.statSync(path.join(kit, file)).size > 0, file);

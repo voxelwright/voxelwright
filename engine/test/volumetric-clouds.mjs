@@ -64,8 +64,14 @@ export function measurePngCloudEdges(pngBuf) {
   const ym = Array.from(py, (v, k) => v / Math.max(1, cy[k]))
   const xBlock = xm[7] / (xm.slice(0, 7).reduce((a, b) => a + b, 0) / 7 || 1e-9)
   const yBlock = ym[7] / (ym.slice(0, 7).reduce((a, b) => a + b, 0) / 7 || 1e-9)
-  const xOE = (xm[1] + xm[3] + xm[5] + xm[7]) / ((xm[0] + xm[2] + xm[4] + xm[6]) || 1e-9)
-  const yOE = (ym[1] + ym[3] + ym[5] + ym[7]) / ((ym[0] + ym[2] + ym[4] + ym[6]) || 1e-9)
+  const symOE = (m) => {
+    const odd = m[1] + m[3] + m[5] + m[7]
+    const even = m[0] + m[2] + m[4] + m[6]
+    if (odd <= 1e-9 && even <= 1e-9) return 1
+    return Math.max(odd, even) / Math.max(Math.min(odd, even), 1e-9)
+  }
+  const xOE = symOE(xm)
+  const yOE = symOE(ym)
 
   // Spectral peak at 4-px (k=8) and 8-px (k=4) periods in 32x8 cloud-edge patches (excludes hard building edges).
   const clean = new Uint8Array(w * (ySpecMax + 4))
@@ -877,10 +883,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         xm8[7] / (xm8.slice(0, 7).reduce((s, v) => s + v, 0) / 7 || 1e-9),
         ym8[7] / (ym8.slice(0, 7).reduce((s, v) => s + v, 0) / 7 || 1e-9),
       )
-      const oddEven2 = Math.max(
-        (xm8[1] + xm8[3] + xm8[5] + xm8[7]) / ((xm8[0] + xm8[2] + xm8[4] + xm8[6]) || 1e-9),
-        (ym8[1] + ym8[3] + ym8[5] + ym8[7]) / ((ym8[0] + ym8[2] + ym8[4] + ym8[6]) || 1e-9),
-      )
+      const symOE8 = (m) => {
+        const odd = m[1] + m[3] + m[5] + m[7]
+        const even = m[0] + m[2] + m[4] + m[6]
+        if (odd <= 1e-9 && even <= 1e-9) return 1
+        return Math.max(odd, even) / Math.max(Math.min(odd, even), 1e-9)
+      }
+      const oddEven2 = Math.max(symOE8(xm8), symOE8(ym8))
       return { edgePx, blockStep4, blockPeak8, oddEven2 }
     }
 
@@ -1114,6 +1123,20 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
       }
       const refLat = measureAlphaLattice(refAlpha, GT_W, GT_H)
       const prodLat = measureAlphaLattice(prodAlpha, GT_W, GT_H)
+      // Shaded-lobe dynamic range (#1096): intrinsic cloud luma p90 / p15 over opaque cloud pixels
+      // (catches flat unshaded cloud bodies & washed-out golden-hour ovals).
+      const lobeLumas = []
+      for (let i = 0; i < GT_W * GT_H; i++) {
+        const ef = elevFade[i]
+        const a = prodRgba[i * 4 + 3]
+        if (ef > 0.5 && a > 0.35) {
+          lobeLumas.push((0.2126 * prodRgba[i * 4 + 0] + 0.7152 * prodRgba[i * 4 + 1] + 0.0722 * prodRgba[i * 4 + 2]) / a)
+        }
+      }
+      lobeLumas.sort((a, b) => a - b)
+      const lobeP15 = lobeLumas.length ? lobeLumas[Math.floor(lobeLumas.length * 0.15)] : 0
+      const lobeP90 = lobeLumas.length ? lobeLumas[Math.floor(lobeLumas.length * 0.90)] : 0
+      const lobeContrast = lobeP15 > 1e-5 ? lobeP90 / lobeP15 : 0
       return {
         name,
         slow: dtSec >= 0.5,
@@ -1127,6 +1150,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         refLatticeP95: refLat.p95,
         prodLatticeP95: prodLat.p95,
         latticePatches: prodLat.patches,
+        lobeSamples: lobeLumas.length,
+        lobeContrast,
       }
     }
     const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
@@ -1382,8 +1407,10 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         gt.sharpnessRatio <= 1.25 &&
         gt.gradErr < gradLimit &&
         gt.prodLatticeGPeak < 1.12 &&
-        gt.prodLatticeP95 < 2.25,
-      `Test 6 GT ${gt.name}: alphaRmse=${gt.alphaRmse.toFixed(4)} (< 0.050), rgbRmse=${gt.rgbRmse.toFixed(4)} (< 0.130), sharp=${gt.sharpnessRatio.toFixed(2)} (0.78..1.25), gradErr=${gt.gradErr.toFixed(3)} (< ${gradLimit.toFixed(3)}), gPeak=${gt.prodLatticeGPeak.toFixed(3)} (< 1.12, ref=${gt.refLatticeGPeak.toFixed(3)}), latticeP95=${gt.prodLatticeP95.toFixed(2)} (< 2.25, ref=${gt.refLatticeP95.toFixed(2)}) [mask=${gt.maskCount}, patches=${gt.latticePatches}]`,
+        gt.prodLatticeP95 < 2.25 &&
+        gt.lobeSamples >= 200 &&
+        gt.lobeContrast >= 1.90,
+      `Test 6 GT ${gt.name}: alphaRmse=${gt.alphaRmse.toFixed(4)} (< 0.050), rgbRmse=${gt.rgbRmse.toFixed(4)} (< 0.130), sharp=${gt.sharpnessRatio.toFixed(2)} (0.78..1.25), gradErr=${gt.gradErr.toFixed(3)} (< ${gradLimit.toFixed(3)}), gPeak=${gt.prodLatticeGPeak.toFixed(3)} (< 1.12, ref=${gt.refLatticeGPeak.toFixed(3)}), latticeP95=${gt.prodLatticeP95.toFixed(2)} (< 2.25, ref=${gt.refLatticeP95.toFixed(2)}), lobe=${gt.lobeContrast.toFixed(2)}x (>= 1.90) [mask=${gt.maskCount}, patches=${gt.latticePatches}]`,
     )
   }
 } catch (e) {

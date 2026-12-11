@@ -1,0 +1,1154 @@
+// Headless regression suite for #1279 physical car-entry sequence:
+//   1. Clip alias resolution, borrowing (`carOpen`, `carPull`, `carEnter`), real-clip playback, seatBlend matrix
+//      continuity, and 60 fps joint continuity across style-c + resident/specialist avatar packs.
+//   2. Fleet driver-door anchor alignment across hero HMS1 (all 4 front axes), saloons, police cruisers,
+//      autonomous PayMo robotaxis, buses, trolleys, and open scooters + OBB-aware passenger-side approach routing
+//      + hero `DOOR_FL` hinge extraction + sloped/turned 3D orientation alignment.
+//   3. Full state-machine transitions for (a) empty car (`approach -> open -> enter -> driving`),
+//      (b) occupied traffic car (`approach -> open -> pull -> enter -> driving`), and (c) integrated `street()`
+//      takeover verifying seated NPC driver is physically ejected as a startled/fleeing pedestrian with zero
+//      ghost seated driver, while autonomous robotaxis skip `pull`.
+//   4. Every interruption path (player cancel, movement override + grace window, duplicate enter press,
+//      car accelerates away, car out of reach, approach timeout, car destroyed/despawned in every phase,
+//      car flipped, player knocked down/fatal damage in every phase, wake timeout, reset) leaves zero stuck flags
+//      and swings ajar doors smoothly back shut.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { actions } from '../page/actions.ts'
+import {
+  CAR_ENTRY_APPROACH_TIMEOUT_S,
+  CAR_ENTRY_ENTER_DUR_S,
+  CAR_ENTRY_MAX_APPROACH_DIST,
+  CAR_ENTRY_MAX_TARGET_SPEED,
+  CAR_ENTRY_MOVE_GRACE_S,
+  CAR_ENTRY_OPEN_DUR_S,
+  CAR_ENTRY_PULL_DUR_S,
+  CAR_ENTRY_PULL_EJECT_FRAC,
+  CAR_ENTRY_WAKE_WAIT_S,
+  DOOR_OPEN_MAX_RAD,
+  DOOR_STANDOFF_CELLS,
+  computeCarEntryAnchors,
+  createCarEntryController,
+  planApproachWaypoint,
+  rotateQuat,
+} from '../page/car-entry.ts'
+import {
+  chooseClipPlanForPerson,
+  createAnimInstance,
+  stepCharacterAnim,
+  writeCharacterModelMatrix,
+} from '../page/character-anim.ts'
+import { BORROWED_CLIPS, borrowClips } from '../page/character-borrow.ts'
+import { parseCharacterPack } from '../page/character-format.ts'
+import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { heroDoorFLHinge } from '../page/hero-mesh.ts'
+import { NAMED } from '../page/moves.ts'
+import { createCarEntryRuntime, ENTRY_CAM_OVER } from '../page/main/car-entry-runtime.ts'
+import { createSocial } from '../page/social.ts'
+import { street, trafficDriverSeed } from '../page/street.ts'
+
+const CHAR_DIR = new URL('../sf/characters/', import.meta.url).pathname
+let passed = 0
+const ok = (msg) => {
+  passed++
+  console.log(`  ok  ${msg}`)
+}
+
+function loadPack(file) {
+  const raw = readFileSync(join(CHAR_DIR, file))
+  return parseCharacterPack(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength))
+}
+
+function qFromAxisAngle(ax, ay, az, rad) {
+  const l = Math.hypot(ax, ay, az) || 1
+  const s = Math.sin(rad * 0.5) / l
+  return [ax * s, ay * s, az * s, Math.cos(rad * 0.5)]
+}
+
+function qMul(a, b) {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ]
+}
+
+function turnOfFront(front, heading, pitch = 0, roll = 0) {
+  const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][front] ?? 0
+  const y = own - heading
+  const cy = Math.cos(y * 0.5), sy = Math.sin(y * 0.5)
+  const qYaw = [0, sy, 0, cy]
+  if (!pitch && !roll) return qYaw
+  const axisX = front < 2
+  const pSign = front === 0 || front === 2 ? 1 : -1
+  const qPitch = axisX
+    ? qFromAxisAngle(0, 0, 1, pitch * pSign)
+    : qFromAxisAngle(1, 0, 0, -pitch * pSign)
+  const qRoll = axisX
+    ? qFromAxisAngle(1, 0, 0, roll * pSign)
+    : qFromAxisAngle(0, 0, 1, roll * pSign)
+  return qMul(qYaw, qMul(qPitch, qRoll))
+}
+
+function makeMockTarget(opts = {}) {
+  const spec = opts.spec ?? {
+    size: [46, 15, 20],
+    front: 0,
+    seats: [[26, 3.1, 6.2]],
+    cabin: { seat: [26, 3.1, 6.2], enclosed: true, floorY: 3.1, ceilY: 13.5, halfW: 3.4 },
+    kind: 'car',
+  }
+  const state = {
+    alive: true,
+    x: opts.x ?? 100,
+    y: opts.y ?? 40,
+    z: opts.z ?? 200,
+    heading: opts.heading ?? 0,
+    pitch: opts.pitch ?? 0,
+    roll: opts.roll ?? 0,
+    speed: opts.speed ?? 0,
+    occupied: opts.occupied ?? false,
+    held: false,
+    doorAngle: 0,
+    maxDoorAngle: 0,
+    awakeCalls: 0,
+    mountCalls: 0,
+    mountStatus: opts.mountStatus ?? 'mounted',
+    ejections: [],
+  }
+  const target = {
+    id: opts.id ?? 'mock-car',
+    spec,
+    powertrain: opts.powertrain ?? 'combustion',
+    state,
+    sample() {
+      if (!state.alive) return null
+      const q = turnOfFront(spec.front, state.heading, state.pitch, state.roll)
+      const midOff = rotateQuat(q, [0, spec.size[1] * 0.5, 0])
+      return {
+        alive: true,
+        center: [state.x + midOff[0], state.y + midOff[1], state.z + midOff[2]],
+        rot: q,
+        speed: state.speed,
+        placeLocal(local) {
+          const off = rotateQuat(q, [local[0] - spec.size[0] * 0.5, local[1], local[2] - spec.size[2] * 0.5])
+          return [state.x + off[0], state.y + off[1], state.z + off[2]]
+        },
+      }
+    },
+    hasOccupant() { return state.occupied },
+    setHold(on) { state.held = on },
+    setDoorAngle(rad) {
+      state.doorAngle = rad
+      if (rad > state.maxDoorAngle) state.maxDoorAngle = rad
+    },
+    ejectOccupant(worldAt, outDir) {
+      if (!state.occupied) return false
+      state.occupied = false
+      state.ejections.push({ worldAt: [...worldAt], outDir: [...outDir] })
+      return true
+    },
+    ensureAwake() { state.awakeCalls++ },
+    completeMount() {
+      state.mountCalls++
+      return state.mountStatus
+    },
+  }
+  return target
+}
+
+console.log('1. Clip borrowing, alias resolution, playback, and 60 fps continuity')
+{
+  for (const key of ['carOpen', 'carPull', 'carEnter']) {
+    assert.ok(BORROWED_CLIPS.includes(key), `BORROWED_CLIPS must include ${key}`)
+  }
+  for (const name of ['car_open', 'car_pull', 'car_enter']) {
+    assert.ok(NAMED[name], `NAMED must expose ${name}`)
+  }
+
+  const styleC = loadPack('style-c.chr')
+  assert.notEqual(styleC.clipAliases.carOpen, undefined, 'style-c resolves carOpen')
+  assert.notEqual(styleC.clipAliases.carPull, undefined, 'style-c resolves carPull')
+  assert.notEqual(styleC.clipAliases.carEnter, undefined, 'style-c resolves carEnter')
+
+  const packSlugs = ['style-c.chr', 'resident-01-tech-founder.chr', 'resident-03-marina-runner.chr', 'npc-s01-sfpd-patrol.chr']
+  for (const file of packSlugs) {
+    const raw = loadPack(file)
+    const asset = file === 'style-c.chr' ? raw : borrowClips(raw, [styleC])
+    for (const key of ['carOpen', 'carPull', 'carEnter']) {
+      assert.notEqual(asset.clipAliases[key], undefined, `${file}: has ${key} alias (own or borrowed)`)
+    }
+
+    // Verify chooseClipPlanForPerson picks each real clip full-body (via p.carEntry and via NAMED moves).
+    const openPlan = chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, carEntry: { phase: 'open', t: 0.5, duration: 1.37 } })
+    const pullPlan = chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, carEntry: { phase: 'pull', t: 0.7, duration: 1.67 } })
+    const enterPlan = chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, carEntry: { phase: 'enter', t: 1.0, duration: 1.77, seatBlend: 0.6 } })
+    assert.equal(openPlan.base.clip, asset.clipAliases.carOpen, `${file}: open phase picks carOpen`)
+    assert.equal(pullPlan.base.clip, asset.clipAliases.carPull, `${file}: pull phase picks carPull`)
+    assert.equal(enterPlan.base.clip, asset.clipAliases.carEnter, `${file}: enter phase picks carEnter`)
+    assert.equal(openPlan.upper, null)
+    assert.equal(pullPlan.upper, null)
+    assert.equal(enterPlan.upper, null)
+
+    const namedOpen = chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, move: { move: NAMED.car_open, t: 0.4 } })
+    const namedPull = chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, move: { move: NAMED.car_pull, t: 0.6 } })
+    const namedEnter = chooseClipPlanForPerson(asset, { at: [0, 0, 0], yaw: 0, seed: 1, move: { move: NAMED.car_enter, t: 0.8 } })
+    assert.equal(namedOpen.base.clip, asset.clipAliases.carOpen, `${file}: NAMED.car_open picks carOpen`)
+    assert.equal(namedPull.base.clip, asset.clipAliases.carPull, `${file}: NAMED.car_pull picks carPull`)
+    assert.equal(namedEnter.base.clip, asset.clipAliases.carEnter, `${file}: NAMED.car_enter picks carEnter`)
+
+    // Verify writeCharacterModelMatrix seatBlend=1 matches inCar=true bit-for-bit!
+    const matBlend = new Float32Array(16)
+    const matInCar = new Float32Array(16)
+    writeCharacterModelMatrix(matBlend, { at: [10, 20, 30], yaw: 0.5, seed: 1, cabinHeight: 10.4, cabinHalfW: 3.4, carEntry: { phase: 'enter', t: 1.77, duration: 1.77, seatBlend: 1 } }, [0, 0, 0], asset.bounds)
+    writeCharacterModelMatrix(matInCar, { at: [10, 20, 30], yaw: 0.5, seed: 1, cabinHeight: 10.4, cabinHalfW: 3.4, inCar: true }, [0, 0, 0], asset.bounds)
+    for (let i = 0; i < 16; i++) {
+      assert.ok(Math.abs(matBlend[i] - matInCar[i]) < 1e-5, `${file}: seatBlend=1 matrix[${i}] matches inCar`)
+    }
+
+    // Verify 60 fps continuity through run -> car_open -> car_pull -> car_enter -> Driving (zero NaN/bone teleports).
+    const inst = createAnimInstance(asset)
+    const DT = 1 / 60
+    let t = 0
+    let prevPos = null
+    let maxJump = 0
+    const stepCheck = (p, label) => {
+      stepCharacterAnim(inst, p, [0, 0, 0], t)
+      t += DT
+      for (let i = 0; i < inst.currJoints.length; i++) {
+        assert.ok(Number.isFinite(inst.currJoints[i]), `${file}: finite joint at ${label}`)
+      }
+      const curPos = []
+      for (let j = 0; j < asset.jointNodes.length; j++) {
+        const n = asset.jointNodes[j] * 16
+        const pt = [inst.worldMats[n + 12], inst.worldMats[n + 13], inst.worldMats[n + 14]]
+        curPos.push(pt)
+        if (prevPos) {
+          const d = Math.hypot(pt[0] - prevPos[j][0], pt[1] - prevPos[j][1], pt[2] - prevPos[j][2])
+          if (d > maxJump) maxJump = d
+        }
+      }
+      prevPos = curPos
+    }
+    for (let i = 0; i < 20; i++) stepCheck({ at: [0, 0, 0], yaw: 0, seed: 1, walking: 1, running: 1, pace: 32 }, 'approach')
+    for (let i = 0; i < 82; i++) stepCheck({ at: [0, 0, 0], yaw: 0, seed: 1, carEntry: { phase: 'open', t: i * DT, duration: CAR_ENTRY_OPEN_DUR_S } }, 'open')
+    for (let i = 0; i < 100; i++) stepCheck({ at: [0, 0, 0], yaw: 0, seed: 1, carEntry: { phase: 'pull', t: i * DT, duration: CAR_ENTRY_PULL_DUR_S } }, 'pull')
+    for (let i = 0; i < 106; i++) stepCheck({ at: [0, 0, 0], yaw: 0, seed: 1, cabinHeight: 10.4, cabinHalfW: 3.4, carEntry: { phase: 'enter', t: i * DT, duration: CAR_ENTRY_ENTER_DUR_S, seatBlend: i / 106 } }, 'enter')
+    for (let i = 0; i < 30; i++) stepCheck({ at: [0, 0, 0], yaw: 0, seed: 1, cabinHeight: 10.4, cabinHalfW: 3.4, inCar: true }, 'drive')
+    assert.ok(maxJump <= 2.5, `${file}: max 60 fps joint step ${maxJump.toFixed(2)} <= 2.5 cells`)
+  }
+  ok(`carOpen/carPull/carEnter resolve, borrow, blend to inCar, and run cleanly at 60 fps across ${packSlugs.length} avatar packs`)
+}
+
+console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D alignment, and hero DOOR_FL hinge')
+{
+  const fleetSpecs = [
+    { label: 'hero-x (front=0)', size: [48, 14, 21], front: 0, seats: [[26, 3.1, 6.2]], cabin: { seat: [26, 3.1, 6.2], enclosed: true, floorY: 3.1, ceilY: 13.0, halfW: 3.4 }, kind: 'car', expectDoor: true },
+    { label: 'hero-nx (front=1)', size: [46, 15, 20], front: 1, seats: [[20, 3.1, 13.8]], cabin: { seat: [20, 3.1, 13.8], enclosed: true, floorY: 3.1, ceilY: 13.2, halfW: 3.4 }, kind: 'car', expectDoor: true },
+    { label: 'hero-z (front=2)', size: [20, 15, 46], front: 2, seats: [[13.8, 3.1, 25]], cabin: { seat: [13.8, 3.1, 25], enclosed: true, floorY: 3.1, ceilY: 13.4, halfW: 3.4 }, kind: 'car', expectDoor: true },
+    { label: 'hero-nz (front=3)', size: [20, 15, 46], front: 3, seats: [[6.2, 3.1, 21]], cabin: { seat: [6.2, 3.1, 21], enclosed: true, floorY: 3.1, ceilY: 13.4, halfW: 3.4 }, kind: 'car', expectDoor: true },
+    { label: 'patrol cruiser', size: [49, 16, 21], front: 0, seats: [[26, 3.2, 6.4]], cabin: { seat: [26, 3.2, 6.4], enclosed: true, floorY: 3.2, ceilY: 14.0, halfW: 3.6 }, kind: 'car', expectDoor: true },
+    { label: 'PayMo robotaxi', size: [46, 16, 20], front: 0, kind: 'robotaxi', expectDoor: true },
+    { label: 'Muni bus', size: [120, 32, 26], front: 0, kind: 'bus', expectDoor: true },
+    { label: 'open scooter', size: [18, 11, 7], front: 0, seats: [[8, 4, 3.5]], cabin: { seat: [8, 4, 3.5], enclosed: false, floorY: 4, ceilY: 11, halfW: 3.5 }, kind: 'scooter', expectDoor: false },
+  ]
+  for (const s of fleetSpecs) {
+    const a = computeCarEntryAnchors(s)
+    assert.equal(a.hasDoor, s.expectDoor, `${s.label}: hasDoor=${s.expectDoor}`)
+    const cx = s.size[0] * 0.5, cz = s.size[2] * 0.5
+    const doorLat = (a.doorStandLocal[0] - cx) * a.rightLocal[0] + (a.doorStandLocal[2] - cz) * a.rightLocal[2]
+    const ejectLat = (a.ejectLocal[0] - cx) * a.rightLocal[0] + (a.ejectLocal[2] - cz) * a.rightLocal[2]
+    assert.ok(doorLat < -a.halfWide - 3.5, `${s.label}: door anchor is cleanly outside driver's left flank (lat=${doorLat.toFixed(2)}, -halfW=${(-a.halfWide).toFixed(2)})`)
+    assert.ok(ejectLat < doorLat - 5.0, `${s.label}: eject anchor is outboard of door stand`)
+  }
+  ok(`driver-door & eject anchors align cleanly outside left flank across ${fleetSpecs.length} fleet archetypes`)
+
+  // Passenger-side approach must route AROUND the car's OBB without ever penetrating its hull.
+  const car = makeMockTarget({ x: 100, y: 40, z: 200, heading: 0.45 })
+  const ctrl = createCarEntryController()
+  const s0 = car.sample()
+  const anc = computeCarEntryAnchors(car.spec)
+  const fwd = rotateQuat(s0.rot, anc.frontLocal)
+  const fl = Math.hypot(fwd[0], fwd[2]) || 1
+  const fx = fwd[0] / fl, fz = fwd[2] / fl, rx = -fz, rz = fx
+  // Start directly on the passenger side (+r by halfWide + 7 cells)
+  const startAt = [s0.center[0] + rx * (anc.halfWide + 7), 40, s0.center[2] + rz * (anc.halfWide + 7)]
+  assert.equal(ctrl.start(car, startAt, 0), true, 'start from passenger side succeeds')
+  assert.equal(ctrl.phase, 'approach')
+  let minOutsideMargin = Infinity
+  for (let i = 0; i < 300 && ctrl.phase === 'approach'; i++) {
+    ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    const p = ctrl.pose.at
+    const dx = p[0] - s0.center[0], dz = p[2] - s0.center[2]
+    const along = Math.abs(dx * fx + dz * fz) - anc.halfLong
+    const lat = Math.abs(dx * rx + dz * rz) - anc.halfWide
+    const margin = Math.max(along, lat)
+    if (margin < minOutsideMargin) minOutsideMargin = margin
+  }
+  assert.equal(ctrl.phase, 'open', 'passenger-side approach arrives cleanly at driver door and transitions to open')
+  assert.ok(minOutsideMargin > 1.5, `OBB-aware approach stays strictly outside vehicle hull (minMargin=${minOutsideMargin.toFixed(2)} cells)`)
+  ok(`passenger-side approach routes cleanly around car OBB without clipping (minMargin=${minOutsideMargin.toFixed(2)} cells)`)
+
+  // Sloped + turned car 3D alignment across all 4 front axes: enter final frame matches vehicle cabin rotation.
+  for (const front of [0, 1, 2, 3]) {
+    const size = front < 2 ? [46, 15, 20] : [20, 15, 46]
+    const tCar = makeMockTarget({
+      spec: { size, front, kind: 'car' },
+      heading: 1.15,
+      pitch: 0.16,
+      roll: 0.04,
+    })
+    const c = createCarEntryController()
+    const samp = tCar.sample()
+    const a = computeCarEntryAnchors(tCar.spec)
+    const doorW = samp.placeLocal(a.doorStandLocal)
+    assert.equal(c.start(tCar, [doorW[0], 40, doorW[2]], 0), true)
+    let lastEnterPose = null
+    for (let i = 0; i < 400 && c.active; i++) {
+      if (c.phase === 'enter' && c.pose) lastEnterPose = c.pose
+      c.step({ dt: 1 / 60, groundAt: () => 40 })
+    }
+    assert.ok(lastEnterPose?.frame, `front=${front}: enter emits 3D frame quaternion`)
+    // Verify character's up axis aligns with the sloped vehicle's up axis at the end of enter.
+    const charUp = rotateQuat(lastEnterPose.frame, [0, 1, 0])
+    const carUp = rotateQuat(samp.rot, [0, 1, 0])
+    const upDot = charUp[0] * carUp[0] + charUp[1] * carUp[1] + charUp[2] * carUp[2]
+    assert.ok(upDot > 0.995, `front=${front}: seated up matches sloped car up (dot=${upDot.toFixed(4)})`)
+  }
+  ok('enter 3D frame matches turned & sloped San Francisco vehicle cabins across all 4 front axes')
+
+  // Synthetic hero DOOR_FL mesh hinge check (all 4 front axes).
+  const writeHalf = (val) => {
+    const f32 = new Float32Array([val])
+    const u32 = new Uint32Array(f32.buffer)[0]
+    const sign = (u32 >>> 16) & 0x8000
+    let exp = ((u32 >>> 23) & 0xff) - 127 + 15
+    let frac = (u32 >>> 13) & 0x3ff
+    if (exp <= 0) return sign
+    if (exp >= 31) return sign | 0x7c00
+    return sign | (exp << 10) | frac
+  }
+  const VERTEX_BYTES = 20
+  const makeDoorMesh = (pts) => {
+    const buf = new Uint8Array(pts.length * VERTEX_BYTES)
+    const dv = new DataView(buf.buffer)
+    pts.forEach(([x, y, z], i) => {
+      const o = i * VERTEX_BYTES
+      dv.setUint16(o + 0, writeHalf(x), true)
+      dv.setUint16(o + 2, writeHalf(y), true)
+      dv.setUint16(o + 4, writeHalf(z), true)
+      dv.setUint8(o + 19, HERO_PART_ID.DOOR_FL)
+    })
+    return { vertices: buf }
+  }
+  const doorPts = []
+  for (const x of [70, 120]) for (const y of [12, 40]) for (const z of [4, 6]) doorPts.push([x, y, z])
+  const hinge0 = heroDoorFLHinge(makeDoorMesh(doorPts), [184, 60, 80], false, false)
+  assert.ok(hinge0 && hinge0[0] > 115 && hinge0[2] <= 4.1, `DOOR_FL hinge at front-outer corner (${JSON.stringify(hinge0)})`)
+  const hingeNeg = heroDoorFLHinge(makeDoorMesh(doorPts), [184, 60, 80], false, true)
+  assert.ok(hingeNeg && hingeNeg[0] < 75 && hingeNeg[2] <= 4.1, `DOOR_FL hinge mirrors cleanly for frontNegative (${JSON.stringify(hingeNeg)})`)
+  ok('heroDoorFLHinge resolves front-outer A-pillar pivot for DOOR_FL vertices')
+}
+
+console.log('\n3. Full state-machine transitions: empty car, occupied car, duplicate press, and integrated street() ejection')
+{
+  // (a) Empty car: approach -> open -> enter -> mounted (NO pull!)
+  const emptyCar = makeMockTarget({ occupied: false })
+  const ctrl = createCarEntryController()
+  const anc = computeCarEntryAnchors(emptyCar.spec)
+  const doorW = emptyCar.sample().placeLocal(anc.doorStandLocal)
+  const startFeet = [doorW[0] - 24, 40, doorW[2] - 8]
+  assert.equal(ctrl.start(emptyCar, startFeet, 0), true)
+  const seenPhases = [ctrl.phase]
+  let sawDuplicateRejected = false
+  let completed = false
+  for (let i = 0; i < 600; i++) {
+    if (i === 5 || i === 80) {
+      if (ctrl.start(emptyCar, startFeet, 0) === false) sawDuplicateRejected = true
+    }
+    const r = ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    if (seenPhases[seenPhases.length - 1] !== r.phase) seenPhases.push(r.phase)
+    if (r.completed) { completed = true; break }
+  }
+  assert.equal(completed, true, 'empty car entry completes')
+  assert.deepEqual(seenPhases, ['approach', 'open', 'enter', 'idle'], `empty car phases: ${seenPhases.join(' -> ')}`)
+  assert.equal(sawDuplicateRejected, true, 'duplicate Enter press while entering is ignored')
+  assert.equal(emptyCar.state.mountCalls, 1, 'completeMount called exactly once')
+  assert.equal(emptyCar.state.ejections.length, 0, 'empty car ejects 0 occupants')
+  assert.ok(emptyCar.state.maxDoorAngle >= DOOR_OPEN_MAX_RAD * 0.99, 'driver door swung fully open during open phase')
+  assert.equal(emptyCar.state.doorAngle, 0, 'driver door closed cleanly at mount')
+  ok('empty car transitions cleanly: approach -> open -> enter -> driving (skips pull, opens & closes door)')
+
+  // (b) Occupied car: approach -> open -> pull -> enter -> mounted + occupant ejected once!
+  const occCar = makeMockTarget({ occupied: true })
+  const occDoor = occCar.sample().placeLocal(computeCarEntryAnchors(occCar.spec).doorStandLocal)
+  assert.equal(ctrl.start(occCar, [occDoor[0] - 18, 40, occDoor[2]], 0), true)
+  const occPhases = [ctrl.phase]
+  let ejectPhase = null
+  let ejectFrac = 0
+  let occCompleted = false
+  for (let i = 0; i < 700; i++) {
+    const prevPhase = ctrl.phase
+    const prevT = ctrl.phaseTime
+    const r = ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    if (r.occupantEjectedNow) {
+      ejectPhase = prevPhase
+      ejectFrac = (prevT + 1 / 60) / CAR_ENTRY_PULL_DUR_S
+    }
+    if (occPhases[occPhases.length - 1] !== r.phase) occPhases.push(r.phase)
+    if (r.completed) { occCompleted = true; break }
+  }
+  assert.equal(occCompleted, true, 'occupied car entry completes')
+  assert.deepEqual(occPhases, ['approach', 'open', 'pull', 'enter', 'idle'], `occupied car phases: ${occPhases.join(' -> ')}`)
+  assert.equal(ejectPhase, 'pull', 'occupant ejected during pull phase')
+  assert.ok(Math.abs(ejectFrac - CAR_ENTRY_PULL_EJECT_FRAC) < 0.05, `occupant ejected near pull grab peak (frac=${ejectFrac.toFixed(2)})`)
+  assert.equal(occCar.state.ejections.length, 1, 'occupant ejected exactly once')
+  assert.equal(occCar.state.occupied, false, 'car AI driver slot cleared after ejection')
+  assert.equal(occCar.state.mountCalls, 1, 'completeMount called once')
+  assert.equal(occCar.state.doorAngle, 0, 'door shut cleanly after enter')
+  ok('occupied car transitions cleanly: approach -> open -> pull -> enter -> driving + occupant ejected once')
+
+  // (c) Integrated street() test: occupied traffic car ejects real seated NPC onto street as startled/fleeing pedestrian,
+  //     and autonomous PayMo robotaxi skips pull!
+  const origDoc = globalThis.document
+  const origWin = globalThis.window
+  const origMatchMedia = globalThis.matchMedia
+  const origWorker = globalThis.Worker
+  const origFetch = globalThis.fetch
+  try {
+    globalThis.Worker = class {
+      constructor() { this.listeners = [] }
+      addEventListener(type, fn) { if (type === 'message') this.listeners.push(fn) }
+      removeEventListener(type, fn) { this.listeners = this.listeners.filter((f) => f !== fn) }
+      postMessage(msg) {
+        if (msg && typeof msg.key === 'string') {
+          const ev = { data: { key: msg.key, faces: new Uint32Array(0), cells: 100, com: [23.5, 7.5, 10.5], low: [0, 0, 0], size: [46, 15, 20] } }
+          queueMicrotask(() => {
+            this.onmessage?.(ev)
+            for (const fn of this.listeners) fn(ev)
+          })
+        }
+      }
+      terminate() {}
+    }
+    globalThis.matchMedia = () => ({ matches: false })
+    globalThis.document = {
+      documentElement: { classList: { contains: () => false }, dataset: {} },
+      querySelector: () => null,
+      createElement: () => ({ className: '', style: {}, setAttribute() {}, append() {}, remove() {}, addEventListener() {} }),
+      getElementById: () => null,
+    }
+    globalThis.window = { dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }
+
+    const encodeShellRuns = (sx, sy, sz) => {
+      const cells = new Uint8Array(sx * sy * sz)
+      for (let y = 0; y < sy; y++) for (let z = 0; z < sz; z++) for (let x = 0; x < sx; x++) {
+        if (y <= 2 || y >= sy - 1 || z === 0 || z === sz - 1 || x === 0 || x === sx - 1) cells[x + sx * (z + sz * y)] = 1
+      }
+      const bytes = []
+      const leb = (v) => { do { let b = v & 127; v >>>= 7; if (v) b |= 128; bytes.push(b) } while (v) }
+      for (let i = 0; i < cells.length;) {
+        const v = cells[i]
+        let j = i + 1
+        while (j < cells.length && cells[j] === v) j++
+        leb(j - i); leb(v); i = j
+      }
+      return { palette: [0, 8], runs: Buffer.from(bytes).toString('base64') }
+    }
+    const testModel = (id, name, kind, size) => ({
+      id,
+      name,
+      kind,
+      size,
+      front: 0,
+      motor: { front: 0, grip: 1.5, power: 200, top: 180, steer: 0.45, hover: 0, lift: 0, upright: 12, turns: 4, jump: 0, tough: 2000, feet: [] },
+      body: encodeShellRuns(size[0], size[1], size[2]),
+      looks: [],
+      variants: [],
+      seats: [[size[0] * 0.54, 3.1, size[2] * 0.31]],
+      eye: [size[0] * 0.5, 11.5, size[2] * 0.31],
+    })
+    const roads = [
+      [100, 1, 2, 2, 0x30, [101, 3], 0, 100, 100, 900, 100],
+      [101, 2, 3, 2, 0x30, [102, 4], 0, 900, 100, 900, 700],
+      [102, 3, 4, 2, 0x30, [103, 1], 0, 900, 700, 100, 700],
+      [103, 4, 1, 2, 0x30, [100, 2], 0, 100, 700, 100, 100],
+    ]
+    const sq = { walk: [], roads, park: [], rail: [], heads: [] }
+    const saloonDoc = testModel('saloon', 'grey saloon', 'car', [46, 15, 20])
+    const rtDoc = {
+      ...testModel('paymo', 'PayMo robotaxi', 'robotaxi', [46, 16, 20]),
+      long: 46,
+      wide: 20,
+      serviceId: 'paymo',
+    }
+
+    globalThis.fetch = async (url) => {
+      const s = String(url)
+      if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
+      if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
+      if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }] }), { status: 200 })
+      if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloonDoc), { status: 200 })
+      return new Response('{}', { status: 404 })
+    }
+
+    let nextThingId = 500
+    let mountedThing = null
+    const unpiloted = []
+    const spawnedThings = new Map()
+    const mockAlive = {
+      things: [],
+      get riding() { return mountedThing },
+      get near() { return null },
+      async spawn(making) {
+        const id = nextThingId++
+        const t = { ...making, id, alive: true, state: { speed: 0 } }
+        spawnedThings.set(id, { thing: t, pos: [making.low[0] + making.size[0] * 0.5, making.low[1], making.low[2] + making.size[2] * 0.5], rot: [0, 0, 0, 1] })
+        this.things.push(t)
+        return t
+      },
+      where(t) {
+        const e = spawnedThings.get(t.id)
+        if (!e) return null
+        const f = rotateQuat(e.rot, [1, 0, 0])
+        return { at: e.pos, rot: e.rot, front: [f[0], 0, f[2]], com: [t.size[0] * 0.5, t.size[1] / 3, t.size[2] * 0.5], size: t.size }
+      },
+      placeLocal(t, local) {
+        const e = spawnedThings.get(t.id)
+        if (!e) return null
+        const com = [t.size[0] * 0.5, t.size[1] / 3, t.size[2] * 0.5]
+        const off = rotateQuat(e.rot, [local[0] - com[0], local[1] - com[1], local[2] - com[2]])
+        return [e.pos[0] + off[0], e.pos[1] + off[1], e.pos[2] + off[2]]
+      },
+      place(t, at, rot) {
+        const e = spawnedThings.get(t.id)
+        if (e) { e.pos = [...at]; e.rot = [...rot] }
+      },
+      mount(t) { mountedThing = t },
+      unpilot(t) { unpiloted.push(t.id) },
+      vanish(t) { t.alive = false; spawnedThings.delete(t.id) },
+      carved() { return false },
+      kick() {},
+      hit() {},
+    }
+
+    const inputHandlers = []
+    const mockInput = {
+      held() { return false },
+      push(h) { inputHandlers.push(h); return () => { const i = inputHandlers.indexOf(h); if (i >= 0) inputHandlers.splice(i, 1) } },
+    }
+    const mockPieces = {
+      add(born) { return { born: born ?? { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } },
+      refit() {},
+      detail() { return Promise.resolve(0) },
+    }
+    const mockLand = {
+      ground_at: () => 40,
+      feet_at: () => 40,
+      top_at: () => 6,
+      world_kind: () => 0,
+    }
+
+    const streetCtrl = createCarEntryController()
+    let feetPos = [400, 40, 120]
+    let simSec = 0
+    const st = street({
+      life: new URL('http://local/life/index.json'),
+      cars: new URL('http://local/cars/index.json'),
+      land: mockLand,
+      hour: () => 12,
+      rain: () => 0,
+      clock: () => simSec,
+      shocks: [],
+      bodies: () => [],
+      feet: () => feetPos,
+      pieces: mockPieces,
+      alive: mockAlive,
+      hud: { notice() {} },
+      input: mockInput,
+      robotaxis: Promise.resolve([rtDoc]),
+      onEnter: (target) => streetCtrl.start(target, feetPos, 0),
+      suppressEnter: () => streetCtrl.active,
+    })
+
+    const view = { eye: [400, 60, 120], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+    for (let i = 0; i < 12; i++) {
+      simSec += 0.05
+      st.frame(0.05, view)
+      await new Promise((r) => setTimeout(r, 5))
+    }
+
+    // Spawn an occupied traffic saloon and stop it so we can enter it through the real street() take cue.
+    const spawnedCiv = st.spawnRacer({ at: [420, 100], heading: 0, road: '100/1/2', lane: 0, s: 320, model: 'saloon', speed: 0 })
+    assert.ok(spawnedCiv, 'spawned occupied traffic car')
+    st.frame(0.05, view)
+    const civSnap = st.snapshot(420, 100, 600).find((c) => c.id === spawnedCiv.id)
+    assert.ok(civSnap, 'traffic car visible in snapshot')
+    const driverSeed = trafficDriverSeed(civSnap.id)
+    const beforeFolk = st.folk(view, simSec)
+    assert.ok(beforeFolk.some((p) => p.seed === driverSeed && p.inCar === true), 'occupied traffic car emits seated NPC driver before entry')
+
+    // Stand beside the stopped traffic car looking at it and press F (vehicle).
+    feetPos = [civSnap.x, civSnap.y, civSnap.z + 16]
+    const lookView = { eye: [civSnap.x, civSnap.y + 15, civSnap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+    st.frame(0.05, lookView)
+    const takeHandler = inputHandlers.find((h) => h.name === 'take')
+    assert.ok(takeHandler, 'street() offered enter cue beside stopped traffic car')
+    assert.equal(takeHandler.key(actions.codeOf('vehicle')), true, 'pressing F starts physical car-entry sequence')
+    assert.equal(streetCtrl.active, true, 'car-entry controller is now active')
+
+    let sawDriverStillSeatedInOpen = false
+    let sawDriverEjectedOnStreet = false
+    let sawDriverFleeingOnFoot = false
+    let mountedFromStreet = false
+    const stPhases = [streetCtrl.phase]
+    for (let step = 0; step < 360; step++) {
+      const dt = 0.03
+      simSec += dt
+      const r = streetCtrl.step({ dt, groundAt: () => 40 })
+      if (stPhases[stPhases.length - 1] !== r.phase) stPhases.push(r.phase)
+      st.frame(dt, lookView)
+      if (step % 4 === 0) await new Promise((res) => setTimeout(res, 1))
+      const folkNow = st.folk(view, simSec)
+      const npc = folkNow.find((p) => p.seed === driverSeed)
+      if (r.phase === 'open' && npc?.inCar === true) sawDriverStillSeatedInOpen = true
+      if (r.phase === 'pull' && npc && !npc.inCar && npc.activity === 'startled') sawDriverEjectedOnStreet = true
+      if (npc && !npc.inCar && npc.activity === 'fleeing' && npc.walking === 1) sawDriverFleeingOnFoot = true
+      if (r.completed) { mountedFromStreet = true; break }
+    }
+    // Step a little further after mount to observe the ejected driver fleeing on foot with zero ghost inCar driver.
+    for (let step = 0; step < 35; step++) {
+      simSec += 0.04
+      st.frame(0.04, lookView)
+      const folkNow = st.folk(view, simSec)
+      const npc = folkNow.find((p) => p.seed === driverSeed)
+      assert.ok(!npc || !npc.inCar, 'never leaves a ghost inCar seated driver after ejection')
+      if (npc && !npc.inCar && npc.activity === 'fleeing' && npc.walking === 1) sawDriverFleeingOnFoot = true
+    }
+    assert.equal(mountedFromStreet, true, 'integrated street traffic takeover completed')
+    assert.ok(mountedThing !== null, 'player mounted the woken traffic car')
+    assert.ok(unpiloted.includes(mountedThing.id), 'any game pilot on the taken car is released before the player drives it')
+    assert.ok(stPhases.includes('pull'), `integrated occupied car played pull phase (${stPhases.join(' -> ')})`)
+    assert.equal(sawDriverStillSeatedInOpen, true, 'NPC driver remained seated during open before pull')
+    assert.equal(sawDriverEjectedOnStreet, true, 'NPC driver was physically ejected onto street during pull')
+    assert.equal(sawDriverFleeingOnFoot, true, 'ejected NPC driver transitioned into fleeing pedestrian on foot')
+    ok('integrated street(): occupied traffic car plays open->pull->enter, ejects NPC driver onto street fleeing, leaves 0 ghost drivers')
+
+    // Also verify autonomous PayMo robotaxi skips pull and has zero drivers!
+    mountedThing = null
+    const spawnedRt = st.spawnRacer({ at: [620, 100], heading: 0, road: '100/1/2', lane: 0, s: 520, model: 'paymo', speed: 0 })
+    assert.ok(spawnedRt, 'robotaxi fixture spawned')
+    {
+      st.frame(0.05, view)
+      const rtSnap = st.snapshot(620, 100, 600).find((c) => c.id === spawnedRt.id)
+      assert.ok(rtSnap, 'robotaxi visible in snapshot')
+      feetPos = [rtSnap.x, rtSnap.y, rtSnap.z + 16]
+      const rtLook = { eye: [rtSnap.x, rtSnap.y + 15, rtSnap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+      st.frame(0.05, rtLook)
+      const rtTake = inputHandlers.find((h) => h.name === 'take')
+      assert.ok(rtTake, 'street() offered enter cue beside stopped robotaxi')
+      assert.equal(rtTake.key(actions.codeOf('vehicle')), true, 'pressing F starts entry on robotaxi')
+      const rtPhases = [streetCtrl.phase]
+      let rtDone = false
+      for (let step = 0; step < 300; step++) {
+        const dt = 0.03
+        simSec += dt
+        const r = streetCtrl.step({ dt, groundAt: () => 40 })
+        if (rtPhases[rtPhases.length - 1] !== r.phase) rtPhases.push(r.phase)
+        st.frame(dt, rtLook)
+        if (step % 4 === 0) await new Promise((res) => setTimeout(res, 1))
+        if (r.completed) { rtDone = true; break }
+      }
+      assert.equal(rtDone, true, 'robotaxi entry completes')
+      assert.equal(rtPhases.includes('pull'), false, `autonomous robotaxi skips pull (${rtPhases.join(' -> ')})`)
+      ok('integrated street(): autonomous PayMo robotaxi skips pull cleanly')
+    }
+
+    // Knocked down during `pull`, before the driver is out: the driver stays in the seat and is pulled next time.
+    mountedThing = null
+    const again = st.spawnRacer({ at: [820, 100], heading: 0, road: '100/1/2', lane: 0, s: 720, model: 'saloon', speed: 0 })
+    assert.ok(again, 'spawned a second occupied traffic car')
+    st.frame(0.05, view)
+    const snap = st.snapshot(820, 100, 600).find((c) => c.id === again.id)
+    feetPos = [snap.x, snap.y, snap.z + 16]
+    const againLook = { eye: [snap.x, snap.y + 15, snap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+    st.frame(0.05, againLook)
+    const againTake = inputHandlers.findLast((h) => h.name === 'take')
+    assert.equal(againTake.key(actions.codeOf('vehicle')), true)
+    for (let step = 0; step < 200 && !(streetCtrl.phase === 'pull' && streetCtrl.phaseTime > 0.3); step++) {
+      simSec += 0.03
+      streetCtrl.step({ dt: 0.03, groundAt: () => 40 })
+      st.frame(0.03, againLook)
+      await new Promise((res) => setTimeout(res, 1))
+    }
+    assert.equal(streetCtrl.phase, 'pull')
+    assert.equal(streetCtrl.occupantEjected, false)
+    const held = streetCtrl.target
+    assert.equal(streetCtrl.step({ dt: 0.03, playerDown: true }).aborted, 'player_down')
+    st.frame(0.03, againLook)
+    assert.equal(held.hasOccupant(), true, 'the car still reports its driver')
+    assert.ok(st.folk(againLook, simSec).some((p) => p.seed === trafficDriverSeed(again.id) && p.inCar === true), 'the driver is still drawn in the seat')
+    ok('integrated street(): an abort before the ejection leaves the driver seated')
+  } finally {
+    globalThis.document = origDoc
+    globalThis.window = origWin
+    globalThis.matchMedia = origMatchMedia
+    globalThis.Worker = origWorker
+    globalThis.fetch = origFetch
+  }
+}
+
+{
+  // Close beside the driver's flank, mid-car: straight to the door, never round the far side through the body.
+  const wp = planApproachWaypoint(0, -10.5, 0, 0, 1, 0, 23, 10, 3, 4)
+  assert.equal(wp.isFinalDoor, true)
+  ok('a start just outside the driver flank goes straight to the door')
+}
+
+console.log('\n4. Every interruption path leaves zero stuck flags and closes ajar doors')
+{
+  // Waking takes a car out of traffic, so a cancel while the door opens must not have asked for it.
+  const ctrl = createCarEntryController()
+  const t = makeMockTarget({ occupied: true })
+  assert.equal(ctrl.start(t, t.sample().placeLocal(computeCarEntryAnchors(t.spec).doorStandLocal), 0), true)
+  for (let i = 0; i < 20; i++) ctrl.step({ dt: 0.03 })
+  assert.equal(ctrl.phase, 'open')
+  ctrl.step({ dt: 0.03, cancelPressed: true })
+  assert.equal(ctrl.active, false)
+  assert.equal(t.state.awakeCalls, 0, 'cancel during open leaves the car in traffic')
+  assert.equal(ctrl.start(t, t.sample().placeLocal(computeCarEntryAnchors(t.spec).doorStandLocal), 0), true)
+  for (let i = 0; i < 60 && ctrl.phase === 'open'; i++) ctrl.step({ dt: 0.03 })
+  assert.equal(ctrl.phase, 'pull')
+  assert.equal(t.state.awakeCalls, 1, 'the wake is asked for once the door is open')
+  ok('a traffic car is woken only after the last cancellable phase')
+
+  const stuck = makeMockTarget({ occupied: true })
+  stuck.ejectOccupant = () => false
+  const ctrl2 = createCarEntryController()
+  ctrl2.start(stuck, stuck.sample().placeLocal(computeCarEntryAnchors(stuck.spec).doorStandLocal), 0)
+  let res
+  for (let i = 0; i < 200 && ctrl2.active; i++) res = ctrl2.step({ dt: 0.03 })
+  assert.equal(res.aborted, 'eject_failed')
+  assert.equal(stuck.state.mountCalls, 0, 'never mounts over a driver still in the seat')
+  ok('a failed ejection stops the entry')
+}
+
+{
+  const runAbortCase = (label, setup, tickFn, expectedReason) => {
+    const ctrl = createCarEntryController()
+    const car = makeMockTarget(setup)
+    const anc = computeCarEntryAnchors(car.spec)
+    const doorW = car.sample().placeLocal(anc.doorStandLocal)
+    const startFeet = setup.startOffset
+      ? [doorW[0] + setup.startOffset[0], 40, doorW[2] + setup.startOffset[1]]
+      : [doorW[0] - 20, 40, doorW[2]]
+    assert.equal(ctrl.start(car, startFeet, 0), true, `${label}: start succeeded`)
+    let aborted = null
+    for (let i = 0; i < 400; i++) {
+      const r = tickFn(ctrl, car, i)
+      if (r.aborted) { aborted = r.aborted; break }
+      assert.equal(r.completed, false, `${label}: must not complete on abort`)
+    }
+    assert.equal(aborted, expectedReason, `${label}: aborted with '${expectedReason}' (got '${aborted}')`)
+    assert.equal(ctrl.active, false, `${label}: active cleared`)
+    assert.equal(ctrl.phase, 'idle', `${label}: phase idle`)
+    assert.equal(ctrl.pose, null, `${label}: pose cleared`)
+    assert.equal(ctrl.targetId, null, `${label}: targetId cleared`)
+    assert.equal(car.state.held, false, `${label}: vehicle hold released`)
+    assert.equal(car.state.mountCalls, 0, `${label}: completeMount never fired`)
+    // Step idle ticks so any ajar door swings cleanly back to 0.
+    for (let i = 0; i < 40; i++) ctrl.step({ dt: 0.02 })
+    assert.equal(car.state.doorAngle, 0, `${label}: door swung cleanly shut to 0 after abort`)
+    ok(`${label} -> aborted '${expectedReason}', zero stuck flags, door shut`)
+  }
+
+  // Cancel during approach
+  runAbortCase(
+    'player cancel during approach',
+    {},
+    (ctrl, _car, i) => ctrl.step({ dt: 1 / 60, cancelPressed: i === 10, groundAt: () => 40 }),
+    'cancel',
+  )
+
+  // Cancel during open (with door partially open!)
+  runAbortCase(
+    'player cancel during open',
+    { startOffset: [0, 0] },
+    (ctrl, _car, i) => ctrl.step({ dt: 1 / 60, cancelPressed: i === 45, groundAt: () => 40 }),
+    'cancel',
+  )
+
+  // Pre-held movement within grace window does NOT self-cancel; post-grace movement override DOES cancel
+  {
+    const ctrl = createCarEntryController()
+    const car = makeMockTarget()
+    const doorW = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+    assert.equal(ctrl.start(car, [doorW[0] - 25, 40, doorW[2]], 0), true)
+    // First 0.1s with moveMagnitude=0.9 (pre-held W when tapping F): must NOT cancel!
+    for (let i = 0; i < 6; i++) {
+      const r = ctrl.step({ dt: 1 / 60, moveMagnitude: 0.9, groundAt: () => 40 })
+      assert.equal(r.aborted, null, 'pre-held movement within grace does not falsely self-cancel')
+    }
+    // Past CAR_ENTRY_MOVE_GRACE_S: intentional hold cancels cleanly!
+    let aborted = null
+    for (let i = 0; i < 30; i++) {
+      const r = ctrl.step({ dt: 1 / 60, moveMagnitude: 0.9, groundAt: () => 40 })
+      if (r.aborted) { aborted = r.aborted; break }
+    }
+    assert.equal(aborted, 'move_override', 'post-grace movement override cancels cleanly')
+    ok(`movement grace (${CAR_ENTRY_MOVE_GRACE_S}s) prevents accidental self-cancel while intentional move overrides cleanly`)
+  }
+
+  // Fresh movement keydown during open cancels immediately
+  runAbortCase(
+    'fresh movement press during open',
+    { startOffset: [0, 0] },
+    (ctrl, _car, i) => ctrl.step({ dt: 1 / 60, freshMovePress: i === 25, groundAt: () => 40 }),
+    'move_override',
+  )
+
+  // Car accelerates away during approach
+  runAbortCase(
+    'car drives away too fast during approach',
+    {},
+    (ctrl, car, i) => {
+      if (i === 8) car.state.speed = CAR_ENTRY_MAX_TARGET_SPEED + 10
+      return ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    },
+    'too_fast',
+  )
+
+  // Car moves out of approach distance
+  runAbortCase(
+    'car pulls out of reach during approach',
+    {},
+    (ctrl, car, i) => {
+      if (i === 5) car.state.x += CAR_ENTRY_MAX_APPROACH_DIST + 20
+      return ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    },
+    'too_far',
+  )
+
+  // Approach timeout (car keeps creeping away just ahead of player)
+  runAbortCase(
+    'approach timeout',
+    {},
+    (ctrl, car) => {
+      car.state.x += 34 / 60
+      return ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    },
+    'timeout',
+  )
+
+  // Car destroyed/despawned during EVERY phase (approach, open, pull, enter)
+  for (const targetPhase of ['approach', 'open', 'pull', 'enter']) {
+    runAbortCase(
+      `car destroyed during ${targetPhase}`,
+      { occupied: targetPhase === 'pull' || targetPhase === 'enter', startOffset: targetPhase === 'approach' ? [-25, 0] : [0, 0] },
+      (ctrl, car) => {
+        if (ctrl.phase === targetPhase && ctrl.phaseTime > 0.2) car.state.alive = false
+        return ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+      },
+      'target_gone',
+    )
+  }
+
+  // Car flips onto its side/roof during open/enter
+  runAbortCase(
+    'car flips during enter',
+    { startOffset: [0, 0] },
+    (ctrl, car) => {
+      if (ctrl.phase === 'enter' && ctrl.phaseTime > 0.3) car.state.roll = Math.PI * 0.65
+      return ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    },
+    'flipped',
+  )
+
+  // Player knocked down / fatal damage during EVERY phase (approach, open, pull, enter)
+  for (const targetPhase of ['approach', 'open', 'pull', 'enter']) {
+    runAbortCase(
+      `player knocked down during ${targetPhase}`,
+      { occupied: targetPhase === 'pull' || targetPhase === 'enter', startOffset: targetPhase === 'approach' ? [-25, 0] : [0, 0] },
+      (ctrl) => ctrl.step({ dt: 1 / 60, playerDown: ctrl.phase === targetPhase && ctrl.phaseTime > 0.2, groundAt: () => 40 }),
+      'player_down',
+    )
+  }
+
+  // Async wake timeout at the end of enter never soft-locks
+  {
+    const ctrl = createCarEntryController()
+    const car = makeMockTarget({ mountStatus: 'waiting' })
+    const doorW = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+    assert.equal(ctrl.start(car, [doorW[0], 40, doorW[2]], 0), true)
+    let aborted = null
+    for (let i = 0; i < 600; i++) {
+      const r = ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+      if (r.aborted) { aborted = r.aborted; break }
+    }
+    assert.equal(aborted, 'wake_failed', `waiting wake past ${CAR_ENTRY_WAKE_WAIT_S}s aborts cleanly`)
+    assert.equal(ctrl.active, false)
+    assert.ok(ctrl.safeExteriorAt !== null, 'safe exterior standing spot preserved on wake_failed abort')
+    ok('wake timeout aborts cleanly with safe exterior standing spot (zero soft-lock)')
+  }
+
+  // Reset clears everything cleanly
+  {
+    const ctrl = createCarEntryController()
+    const car = makeMockTarget()
+    const doorW = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+    assert.equal(ctrl.start(car, [doorW[0], 40, doorW[2]], 0), true)
+    for (let i = 0; i < 50; i++) ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    assert.ok(car.state.doorAngle > 0.2)
+    ctrl.reset()
+    assert.equal(ctrl.active, false)
+    assert.equal(ctrl.phase, 'idle')
+    assert.equal(car.state.doorAngle, 0)
+    assert.equal(car.state.held, false)
+    ok('ctrl.reset() clears active entry, vehicle hold, and door angle immediately')
+  }
+}
+
+console.log('\n5. Walls: the body never passes through one on its way to the door (#1279)')
+{
+  const car = makeMockTarget()
+  const doorW = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+  const out = computeCarEntryAnchors(car.spec)
+  // Straight out from the driver's door, with a one-cell wall across the way.
+  const away = car.sample().placeLocal([out.doorStandLocal[0], 0, out.doorStandLocal[2] - 30])
+  const len = Math.hypot(away[0] - doorW[0], away[2] - doorW[2])
+  const ux = (away[0] - doorW[0]) / len, uz = (away[2] - doorW[2]) / len
+  const along = (x, z) => (x - doorW[0]) * ux + (z - doorW[2]) * uz
+  const wallAt = (d) => (x, y, z) => y > 41 && along(x, z) >= d && along(x, z) < d + 1
+  const from = (d) => [doorW[0] + ux * d, 40, doorW[2] + uz * d]
+  const run = (ctrl, dt) => {
+    for (let i = 0; i < 400; i++) {
+      const r = ctrl.step({ dt, groundAt: () => 40 })
+      if (r.aborted || r.completed) return r
+    }
+    return null
+  }
+
+  {
+    const ctrl = createCarEntryController({ solidAt: wallAt(10) })
+    assert.equal(ctrl.start(car, from(25), 0), true)
+    const r = run(ctrl, 0.1)
+    assert.equal(r?.aborted, 'blocked', 'a one-cell wall stops the approach even at the longest time step')
+    assert.ok(along(ctrl.safeExteriorAt[0], ctrl.safeExteriorAt[2]) >= 11, 'the player is left on their own side of the wall')
+    assert.equal(car.state.held, false)
+    ok('a thin wall on the way aborts the approach and leaves the player on the near side')
+  }
+  {
+    const ctrl = createCarEntryController({ solidAt: wallAt(0.4) })
+    assert.equal(ctrl.start(car, from(1.6), 0), false, 'within arrive distance a wall between refuses the start')
+    assert.equal(ctrl.active, false)
+    ok('a wall between the player and a door in reach refuses entry')
+  }
+  {
+    // A kerb or step under chest height is not a wall, and a clear way still completes.
+    const ctrl = createCarEntryController({ solidAt: (x, y) => y < 45 })
+    assert.equal(ctrl.start(makeMockTarget(), from(25), 0), true)
+    assert.equal(run(ctrl, 1 / 60)?.completed, true)
+    ok('kerb-high cells do not block the way to the door')
+  }
+}
+
+console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1279)')
+{
+  const M = 10
+  /** Projects a world-cell point through the exact `camera.ts` view-projection math at 16:9 720p (`fov = 58°`). */
+  const projectNdc = (pose, worldAt, fovDeg = 58, aspect = 1280 / 720) => {
+    const cp = Math.cos(pose.pitch)
+    const forward = [Math.sin(pose.yaw) * cp, Math.sin(pose.pitch), -Math.cos(pose.yaw) * cp]
+    const right = [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)]
+    const up = [
+      right[1] * forward[2] - right[2] * forward[1],
+      right[2] * forward[0] - right[0] * forward[2],
+      right[0] * forward[1] - right[1] * forward[0],
+    ]
+    const eye = [pose.x * M, pose.y * M, pose.z * M]
+    const dx = worldAt[0] - eye[0]
+    const dy = worldAt[1] - eye[1]
+    const dz = worldAt[2] - eye[2]
+    const z = forward[0] * dx + forward[1] * dy + forward[2] * dz
+    const rx = right[0] * dx + right[1] * dy + right[2] * dz
+    const ux = up[0] * dx + up[1] * dy + up[2] * dz
+    const tanHalf = Math.tan((fovDeg * Math.PI) / 360)
+    return { z, ndcX: rx / z / (tanHalf * aspect), ndcY: ux / z / tanHalf }
+  }
+
+  assert.ok(ENTRY_CAM_OVER <= 2.5, `ENTRY_CAM_OVER (${ENTRY_CAM_OVER}) stays low instead of 6.5 cells above eyes`)
+
+  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch) => {
+    const pose = { x: startFeet[0] / M, y: (startFeet[1] + 16.5) / M, z: startFeet[2] / M, yaw: initYaw, pitch: initPitch }
+    const me = {
+      on: true,
+      feet: { at: [...startFeet], yaw: initYaw, speed: 0 },
+      isDown: false,
+      carEntryPose: null,
+      walk() {},
+    }
+    const input = {
+      held: () => false,
+      stick: [0, 0],
+      turn: () => [0, 0],
+      push: () => () => {},
+      onPointerEscape: () => () => {},
+    }
+    const runtime = createCarEntryRuntime({
+      getMe: () => me,
+      getAlive: () => ({ riding: null }),
+      getStreetLife: () => null,
+      input,
+      pose,
+      playerHealth: { health: 100 },
+      kind: (_x, y, _z) => (y < 40 ? 1 : 0),
+      groundUnder: () => 40,
+    })
+    return { runtime, pose, me }
+  }
+
+  // Test across multiple realistic arrival angles (facing driver door, rear-left 3/4, front-left 3/4) and pitches.
+  const car0 = makeMockTarget({ occupied: true })
+  const anc0 = computeCarEntryAnchors(car0.spec)
+  const doorW0 = car0.sample().placeLocal(anc0.doorStandLocal)
+  const doorFaceYaw = Math.PI // front=+X -> right=+Z -> facing into door (+Z) has yaw = PI
+  const scenarios = [
+    { label: 'facing driver door, level pitch', yaw: doorFaceYaw, pitch: 0, offset: [0, 0] },
+    { label: 'rear-left 3/4, level pitch', yaw: doorFaceYaw - 0.55, pitch: 0, offset: [-12, -12] },
+    { label: 'front-left 3/4, upward initial pitch', yaw: doorFaceYaw + 0.45, pitch: 0.18, offset: [12, -10] },
+  ]
+  for (const sc of scenarios) {
+    const car = makeMockTarget({ occupied: true })
+    const anc = computeCarEntryAnchors(car.spec)
+    const startFeet = [doorW0[0] + sc.offset[0], 40, doorW0[2] + sc.offset[1]]
+    const { runtime, pose } = makeMockRuntimeEnv(startFeet, sc.yaw, sc.pitch)
+    assert.equal(runtime.startForStreet(car), true, `${sc.label}: entry starts`)
+
+    const seenPhases = new Set()
+    const stats = { open: { minY: Infinity, maxY: -Infinity }, pull: { minY: Infinity, maxY: -Infinity }, enter: { minY: Infinity, maxY: -Infinity } }
+
+    for (let i = 0; i < 600 && runtime.active; i++) {
+      runtime.frame(1 / 60)
+      const phase = runtime.controller.phase
+      const p = runtime.controller.pose
+      const sample = car.sample()
+      if (!p || !sample || (phase !== 'open' && phase !== 'pull' && phase !== 'enter')) continue
+      seenPhases.add(phase)
+
+      const waistY = p.at[1] + (phase === 'enter' ? 9.0 - p.seatBlend * 3.5 : 9.0)
+      const waistPt = [p.at[0], waistY, p.at[2]]
+      // Driver door mid-panel center (halfway along door width from hinge on the driver flank).
+      const doorAngle = runtime.controller.doorAngle
+      const hingeLocal = [car.spec.size[0] * 0.5 + anc.doorAlong + 5.5, car.spec.size[1] * 0.5, car.spec.size[2] * 0.5 - anc.halfWide]
+      const doorCenterLocal = [
+        hingeLocal[0] - Math.cos(doorAngle) * 5.5,
+        hingeLocal[1],
+        hingeLocal[2] - Math.sin(doorAngle) * 5.5,
+      ]
+      const doorPt = sample.placeLocal(doorCenterLocal)
+      const subjects = [
+        ['player waist', waistPt],
+        ['DOOR_FL center', doorPt],
+        ['car center', sample.center],
+      ]
+      if (phase === 'pull' && car.state.ejections.length > 0) {
+        const ej = car.state.ejections[0].worldAt
+        subjects.push(['ejected driver waist', [ej[0], ej[1] + 9.0, ej[2]]])
+      }
+      for (const [name, pt] of subjects) {
+        const proj = projectNdc(pose, pt)
+        assert.ok(proj.z > 1, `${sc.label} [${phase}] ${name} in front of camera (z=${proj.z.toFixed(1)})`)
+        assert.ok(
+          proj.ndcY >= -0.55 && proj.ndcY <= 0.45,
+          `${sc.label} [${phase}] ${name} NDC y=${proj.ndcY.toFixed(3)} must stay within [-0.55, +0.45]`,
+        )
+        assert.ok(
+          Math.abs(proj.ndcX) <= 0.85,
+          `${sc.label} [${phase}] ${name} NDC x=${proj.ndcX.toFixed(3)} must stay inside [-0.85, +0.85]`,
+        )
+        if (proj.ndcY < stats[phase].minY) stats[phase].minY = proj.ndcY
+        if (proj.ndcY > stats[phase].maxY) stats[phase].maxY = proj.ndcY
+      }
+      // During exterior phases, player feet must also remain cleanly inside the 720p viewport (never cropped below -1).
+      if (phase === 'open' || phase === 'pull') {
+        const feetProj = projectNdc(pose, p.at)
+        assert.ok(feetProj.ndcY > -0.85, `${sc.label} [${phase}] player feet NDC y=${feetProj.ndcY.toFixed(3)} stays visible above bottom edge`)
+      }
+    }
+    assert.deepEqual([...seenPhases].sort(), ['enter', 'open', 'pull'], `${sc.label}: visited open, pull, enter`)
+    ok(`${sc.label}: waist/door/car/driver NDC y in [${Math.min(stats.open.minY, stats.pull.minY, stats.enter.minY).toFixed(2)}, ${Math.max(stats.open.maxY, stats.pull.maxY, stats.enter.maxY).toFixed(2)}]`)
+  }
+
+  // Social prompt (`Greet / Antagonize`) must be suppressed throughout every active car-entry phase.
+  {
+    const car = makeMockTarget({ occupied: true })
+    const startFeet = [doorW0[0] - 18, 40, doorW0[2]]
+    const { runtime, me } = makeMockRuntimeEnv(startFeet, 0, 0)
+    const nearbyResident = {
+      id: 'local:resident-driver',
+      seed: 42,
+      name: 'Resident',
+      at: [startFeet[0], startFeet[1], startFeet[2] - 25],
+      remote: false,
+    }
+    let nowMs = 1000
+    const makeSocial = (withDisabled) => createSocial({
+      observer: () => ({ at: me.carEntryPose?.at ?? me.feet.at, forward: [0, 0, -1], yaw: 0 }),
+      candidates: () => [nearbyResident],
+      ...(withDisabled ? { disabled: () => Boolean(me.carEntryPose || runtime.active) } : {}),
+      now: () => nowMs,
+    })
+
+    const socWired = makeSocial(true)
+    const socGlobal = makeSocial(false)
+    const prevEngine = globalThis.engine
+    globalThis.engine = { me }
+    try {
+      socWired.frame(nowMs)
+      socGlobal.frame(nowMs)
+      assert.equal(socWired.promptVisible, true, 'social prompt shows normally on foot before car entry')
+      assert.equal(socGlobal.promptVisible, true, 'global fallback social prompt shows before car entry')
+
+      assert.equal(runtime.startForStreet(car), true)
+      const suppressedPhases = new Set()
+      for (let i = 0; i < 600 && runtime.active; i++) {
+        const phase = runtime.controller.phase
+        nowMs += 16
+        socWired.frame(nowMs)
+        socGlobal.frame(nowMs)
+        assert.equal(socWired.promptVisible, false, `wired social prompt hidden during ${phase}`)
+        assert.equal(socWired.target, null, `wired social target cleared during ${phase}`)
+        assert.equal(socGlobal.promptVisible, false, `global fallback social prompt hidden during ${phase}`)
+        suppressedPhases.add(phase)
+        if (phase === 'pull' && runtime.controller.phaseTime > 0.8) {
+          // Verify aborting entry cleanly restores the social prompt on foot.
+          runtime.cancel('cancel')
+          break
+        }
+        runtime.frame(1 / 60)
+      }
+      assert.ok(suppressedPhases.has('approach') && suppressedPhases.has('open') && suppressedPhases.has('pull'), 'checked suppression across approach, open, and pull')
+      nowMs += 16
+      socWired.frame(nowMs)
+      socGlobal.frame(nowMs)
+      assert.equal(socWired.promptVisible, true, 'social prompt returns once car entry ends on foot')
+      assert.equal(socGlobal.promptVisible, true, 'global fallback social prompt returns once car entry ends')
+    } finally {
+      socWired.destroy()
+      socGlobal.destroy()
+      if (prevEngine === undefined) delete globalThis.engine
+      else globalThis.engine = prevEngine
+    }
+
+    // Also verify live wiring in play-features.ts and tier2.ts passes car-entry state into social.disabled.
+    const playFeatSrc = readFileSync(new URL('../page/main/play-features.ts', import.meta.url), 'utf8')
+    const tier2Src = readFileSync(new URL('../page/main/tier2.ts', import.meta.url), 'utf8')
+    assert.match(playFeatSrc, /me\.carEntryPose\s*\|\|\s*deps\.isCarEntryActive\?\.\(\)/, 'play-features.ts disables social during carEntry')
+    assert.match(tier2Src, /isCarEntryActive:\s*\(\)\s*=>\s*Boolean\(carEntry\?\.active\)/, 'tier2.ts wires carEntry.active into play-features')
+    ok('social Greet/Antagonize prompt is suppressed throughout carEntry and restored on exit')
+  }
+}
+
+console.log(`\ncar-entry: ${passed} checks passed`)

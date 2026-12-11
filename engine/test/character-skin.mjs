@@ -860,6 +860,14 @@ if (existsSync(shippedManifest)) {
     inverseBindMatrices: new Float32Array([...squashed(10), ...squashed(8)]),
     skinJoints: new Uint16Array([0, 0, 0, 0]), skinWeights: new Uint16Array([0xffff, 0, 0, 0]),
   }), true, 'a wrist under a non-uniform bind scale is inside its hand')
+  // And hand skin far from its wrist is told apart, as the clerk's was before #1319.
+  const astray = new Float32Array(CHR_STATIC_FLOATS)
+  astray[1] = 30
+  assert.equal(handsInSkin({
+    nodes: [{ name: 'LeftHand' }, { name: 'LeftForeArm' }], jointNodes: [0, 1], vertexCount: 1, staticVertices: astray,
+    inverseBindMatrices: new Float32Array([...squashed(10), ...squashed(8)]),
+    skinJoints: new Uint16Array([0, 0, 0, 0]), skinWeights: new Uint16Array([0xffff, 0, 0, 0]),
+  }), false, 'hand skin ten forearm lengths from its wrist is outside the hand')
 
   // 2. Packs lend what a pack lacks: every street pack ends with a lying get-up, a phone clip and a drive. A lent
   // Get Up Prone starts lying (hips low) and ends standing.
@@ -868,11 +876,9 @@ if (existsSync(shippedManifest)) {
     if (slug === SF_PLAYER_SKIN) continue
     const lent = borrowClips(asset, donors)
     for (const key of ['getUpProne', 'drive', 'sit', 'hitArmed']) assert.notEqual(lent.clipAliases[key], undefined, `${slug} has ${key} (own or lent)`)
-    // The clerk's wrists are not in its hands, so it is the one pack not lent the phone (#1293; re-rigging it is #1319). A new pack that joins
-    // it is rigged wrong.
-    const rigged = slug !== SF_SPECIALIST_SKINS.clerk
-    assert.equal(handsInSkin(asset), rigged, `${slug}: wrist joints inside the hands`)
-    assert.equal(lent.clipAliases.phoneRead !== undefined, rigged, `${slug}: has a phone clip (own or lent) only if its hands can hold it`)
+    // Every shipped pack's wrists are in its hands, so every one can be lent the phone (#1293, #1319).
+    assert.equal(handsInSkin(asset), true, `${slug}: wrist joints inside the hands`)
+    assert.notEqual(lent.clipAliases.phoneRead, undefined, `${slug}: has a phone clip (own or lent)`)
     // The page lends one slot a frame; a donor clip that fills two slots (hit, hitArmed) is baked once, not twice.
     let oneByOne = asset
     for (const key of ['hitArmed', 'hit']) oneByOne = borrowClips(oneByOne, donors, [key])
@@ -940,7 +946,7 @@ if (existsSync(shippedManifest)) {
     assert.ok(worst <= MOST, `${slug}: worst joint step ${worst.toFixed(2)} cells in one frame (${where}), at most ${MOST}`)
     assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
   }
-  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack (the phone all but the mis-rigged clerk), and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
+  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, the phone included, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
 
   // 4. #1136: an unarmed body swings its arms. Every shipped Sprint clip is an armed sprint (hands held at the chest,
   // 15-25 cm of travel), so the player sprinting with nothing in hand looked like it still carried a rifle. A person
@@ -1050,6 +1056,55 @@ if (existsSync(shippedManifest)) {
   clock.hold(false, 10500)
   assert.equal(clock.at(10500), 3000, 'a second pause adds to the first')
   ok('play clock: stands still while held and resumes without a jump')
+}
+
+// ── #1319: every shipped pack's wrist joints sit inside its hand skin (bodega clerk had joints across the chest) ──
+{
+  const MAX_WRIST_TO_HAND_RATIO = 0.25
+  const norm = (name) => name.toLowerCase().replace(/^.*mixamorig:?/, '').replace(/[^a-z0-9]/g, '')
+  const jointInMesh = (asset, joint) => {
+    const m = asset.inverseBindMatrices.subarray(joint * 16, joint * 16 + 16)
+    const det3 = (a, b, c) =>
+      m[a] * (m[b + 1] * m[c + 2] - m[b + 2] * m[c + 1])
+      - m[a + 1] * (m[b] * m[c + 2] - m[b + 2] * m[c])
+      + m[a + 2] * (m[b] * m[c + 1] - m[b + 1] * m[c])
+    const det = det3(0, 4, 8) || 1
+    return [-det3(12, 4, 8) / det, -det3(0, 12, 8) / det, -det3(0, 4, 12) / det]
+  }
+  const packs = readdirSync(SHIPPED_CHARACTERS_DIR).filter((f) => f.endsWith('.chr')).sort()
+  let worstRatio = 0, worstAt = '', clerkSides = 0
+  for (const f of packs) {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f))
+    const asset = parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+    const isClerk = f === `${SF_SPECIALIST_SKINS.clerk}.chr`
+    for (const side of ['left', 'right']) {
+      const joint = (part) => asset.jointNodes.findIndex((n) => norm(asset.nodes[n].name) === side + part)
+      const hand = joint('hand'), elbow = joint('forearm')
+      if (hand < 0 || elbow < 0) continue
+      let x = 0, y = 0, z = 0, n = 0
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let weight = 0
+        for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === hand) weight += asset.skinWeights[v * 4 + i]
+        if (weight < 0x8000) continue
+        const o = v * CHR_STATIC_FLOATS
+        x += asset.staticVertices[o]; y += asset.staticVertices[o + 1]; z += asset.staticVertices[o + 2]
+        n++
+      }
+      if (!n) continue
+      const wPos = jointInMesh(asset, hand), ePos = jointInMesh(asset, elbow)
+      const forearmLen = Math.hypot(wPos[0] - ePos[0], wPos[1] - ePos[1], wPos[2] - ePos[2])
+      assert.ok(forearmLen > 1e-4, `${f} ${side}: non-degenerate forearm length`)
+      const ratio = Math.hypot(x / n - wPos[0], y / n - wPos[1], z / n - wPos[2]) / forearmLen
+      assert.ok(
+        ratio <= MAX_WRIST_TO_HAND_RATIO,
+        `${f} ${side}: wrist joint is ${ratio.toFixed(3)} forearm lengths from hand skin (max ${MAX_WRIST_TO_HAND_RATIO})`,
+      )
+      if (ratio > worstRatio) { worstRatio = ratio; worstAt = `${f} ${side}` }
+      if (isClerk) clerkSides++
+    }
+  }
+  assert.equal(clerkSides, 2, `${SF_SPECIALIST_SKINS.clerk}: both left and right hands checked inside wrist skin`)
+  ok(`#1319 all ${packs.length} shipped packs keep wrist joints inside their hand skin (worst ${worstRatio.toFixed(3)} forearm lengths on ${worstAt}, max ${MAX_WRIST_TO_HAND_RATIO})`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

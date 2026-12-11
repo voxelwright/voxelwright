@@ -10,13 +10,12 @@ import { markdownTwin, postPath, tagPath, sitePath, blogPath, isMounted, HOME } 
 
 // in the site's own tree; sitePath puts it under the base
 export const KIT = "/vendor/village/kit";
-// The instrument every page is fitted as: the Signal Desk's walnut case and Ridgeline caps.
+// The instrument every page is fitted as: a walnut case and Ridgeline caps.
 // At night (the system's setting or the Lights key) the same case has its lights down.
 const FITTING = { shell: "walnut", caps: "field", profile: "high", rail: "steady" };
 
 const nav = (base) => [
   { href: blogPath(base), label: "Blog", blog: true },
-  { href: sitePath(base, "/voxelmorphism/"), label: "Voxelmorphism" },
 ];
 
 function navbar(page, site) {
@@ -112,8 +111,6 @@ const EARLY = `<script>
   let t = null, p = null;
   try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); p = localStorage.getItem("vx-plain"); } catch {}
   if (t === "dark" || t === "light") r.dataset.theme = t;
-  // the Signal Desk's enclosure and caps, chosen this visit, fit every page
-  try { const b = JSON.parse(sessionStorage.getItem("vx-instrument-build")); for (const k of ["shell", "caps", "profile", "rail"]) if (/^[a-z]+$/.test(b?.[k] ?? "")) r.dataset[k] = b[k]; } catch {}
   // The home page is always the full-screen city; only its plain address (?view=2d) is plain.
   // Reduced motion, forced colours and Save-Data get the city's still (static/landing/home.js).
   if (location.pathname === "/") {
@@ -140,7 +137,7 @@ export const CLEAR_REALM_KEY = `<script>try{localStorage.removeItem("village.ai"
 
 export const CARD = { width: 1200, height: 630 };
 const HOME_CARD = "/og/home.png";
-const OWN_CARDS = { home: HOME_CARD, blog: "/og/blog.png", tags: "/og/tags.png", voxelmorphism: "/og/voxelmorphism.png" };
+const OWN_CARDS = { home: HOME_CARD, blog: "/og/blog.png", tags: "/og/tags.png" };
 
 /**
  * The page's own card, or null when it shows the home card (tags, 404, features, draft posts).
@@ -227,16 +224,15 @@ const between = (base) => {
     settle();
     vt.finished.finally(forget);
   });
-  // a page prepared ahead, or kept in the back/forward cache, catches up with the night and the
-  // instrument chosen on other pages since; a change of night is told as the Night key tells it
+  // a page prepared ahead, or kept in the back/forward cache, catches up with the night chosen on
+  // other pages since; a change of night is told as the Night key tells it
   const dark = matchMedia("(prefers-color-scheme: dark)");
   const night = () => r.dataset.theme === "dark" || (r.dataset.theme !== "light" && dark.matches);
   const catchUp = () => {
     const was = night();
-    let t = null, b = null;
-    try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); b = JSON.parse(sessionStorage.getItem("vx-instrument-build")); } catch {}
+    let t = null;
+    try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); } catch {}
     if (t === "dark" || t === "light") r.dataset.theme = t; else delete r.dataset.theme;
-    for (const k of ["shell", "caps", "profile", "rail"]) if (/^[a-z]+$/.test(b?.[k] ?? "")) r.dataset[k] = b[k];
     if (night() !== was) document.dispatchEvent(new CustomEvent("vx-night", { detail: { night: night() } }));
   };
   addEventListener("pageshow", (e) => { forget(); if (e.persisted) catchUp(); });
@@ -392,7 +388,7 @@ export function notFoundPage(site) {
     path: "/404.html",
     kind: "not-found",
     title: "Not found",
-    description: "Nothing stands at this address. Ways back home, to the blog and to Voxelmorphism.",
+    description: "Nothing stands at this address. Ways back home and to the blog.",
     stylesheets: ["/lost/lost.css"],
     html: `<div class="lost">
 <div class="lost-scene" aria-hidden="true">
@@ -408,7 +404,6 @@ export function notFoundPage(site) {
 <nav class="lost-ways" aria-label="Ways out">
 <a class="lost-home" href="${HOME}">Home</a>
 <a href="${blogPath(site.base)}">Blog</a>
-<a href="${at("/voxelmorphism/")}">Voxelmorphism</a>
 </nav>
 </section>
 </div>

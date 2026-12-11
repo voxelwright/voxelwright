@@ -41,9 +41,7 @@ const ARRIVAL = 2.4;
 const strike = (t, at, stutter = 0.16) =>
   t < at ? 0 : t > at + stutter ? 1 : Math.sin(t * 157) > -0.2 ? 1 : 0.25;
 function mainsAt(t) {
-  // The lightbox's tubes catch twice before they hold.
-  const tube = t < 1.55 ? 0 : t < 1.6 ? 1 : t < 1.74 ? 0.12 : t < 1.79 ? 0.9 : t < 1.86 ? 0.3 : 1;
-  return [ease(0.42, 1.5, t) * strike(t, 0.42, 0.3), tube, strike(t, 0.12)];
+  return [ease(0.42, 1.5, t) * strike(t, 0.42, 0.3), strike(t, 0.12)];
 }
 const entries = (buffers) => buffers.map((buffer, binding) => ({ binding, resource: { buffer } }));
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -374,7 +372,7 @@ export async function place(canvas, device, night, signal, index, signs, arrive 
       moonlit = day < 0.5;
       // Emission only reads after dusk, so a daylight arrival never rebakes for it.
       dusk = day <= 0.999;
-      const power = dusk ? mainsAt(strikeAt) : [1, 1, 1];
+      const power = dusk ? mainsAt(strikeAt) : [1, 1];
       if (power.join() !== mains) {
         mains = power.join();
         drawSigns.power(...power);

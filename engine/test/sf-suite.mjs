@@ -2,7 +2,8 @@
 // (test/sf-look.mjs), its hills in the sun (test/sf-terraces.mjs), the Style C day sky against the artbook (test/style-c-sky.mjs), its memory on a phone (test/stress-memory.mjs --guard), its footprint in WebKit as an iPhone
 // counts it (test/webkit-footprint.mjs --guard, skipped off macOS), downtown driving/pile-up soak
 // (test/drive-soak.mjs --guard), the junction graph races use (test/junction-release.mjs), every course's grid on the
-// carriageway (test/racing-grid.mjs), seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
+// carriageway (test/racing-grid.mjs), the Golden Gate driven end to end and closed at both ends (test/golden-gate.mjs),
+// seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
 // downtown preset scenarios (test/scenarios.mjs --all), the realm played and judged as a player would (test/play-gate.mjs),
 // and its loader (test/sf-loader.mjs).
 // Arguments go to test/sf.mjs. The other steps share the selected build folder.
@@ -27,6 +28,7 @@ const STEPS = [
   ['sf', 'sf'],
   ['sf-junctions', 'junction-release'],
   ['sf-grid', 'racing-grid'],
+  ['sf-golden-gate', 'golden-gate'],
   ['sf-recovery', 'sf-recovery'],
   ['sf-look', 'sf-look'],
   ['sf-terraces', 'sf-terraces'],
@@ -68,6 +70,9 @@ if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
 if (run.includes('sf-junctions') && node('test/junction-release.mjs', distArgs) !== 0) process.exit(1)
 // Every course's grid on the carriageway (#704): the street's grid judged by the city's own kerbs and parking.
 if (run.includes('sf-grid') && node('test/racing-grid.mjs', distArgs) !== 0) process.exit(1)
+// The Golden Gate in the world's cells (#1120): its lanes plaza to Marin and back, its rails, the closed Marin end and
+// Toll Plaza mouths, the ground under its south approach.
+if (run.includes('sf-golden-gate') && node('test/golden-gate.mjs', distArgs) !== 0) process.exit(1)
 let built = run.includes('sf') || has('no-build')
 if (run.includes('sf-recovery')) {
   const dist = resolve(here, distVal ?? 'dist-sf')

@@ -85,7 +85,7 @@ const panelLaid = (page) => page.evaluate(() => {
     const r = el.getBoundingClientRect()
     return r.bottom > sr.top + 0.5 && r.top < sr.bottom - 0.5
   }
-  const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .vx-slider, .res-auto, .esc-foot > .vx-button, .foot > .vx-button')].filter((el) => seen(el) && inPaneClip(el))
+  const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .esc-slider, .res-auto, .foot > :is(.vx-button, .vx-hw-key)')].filter((el) => seen(el) && inPaneClip(el))
   const box = (el) => el.getBoundingClientRect(), p = box(sky), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
   // The console panes scroll vertically inside .esc-panes. Check scrollable range inside .esc-panes and frame bounds for header/footer.
   const top = scrolls ? sr.top - scrollEl.scrollTop : p.top
