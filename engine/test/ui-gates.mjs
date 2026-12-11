@@ -1046,6 +1046,61 @@ check('Car Podium (#1335) aligns with v1 machined Vermilion hardware, physical O
   assert.match(podiumTs, /header\.prepend\(radio\)/, 'podium-ui must adopt .podium-radio into #podium-header so Radio and 01/03 badge sit in one flex row')
 })
 
+// Live on the ROG Ally at 1280×720 (#1335): the car pane stretched to 291px inside a 260px rail, because a grid with no
+// columns named takes its widest child's min-content (the open hex field's built-in 20 characters), and .scroll clips x.
+// No browser runs here: these hold the rules that make that impossible and the arithmetic of what must fit.
+check('Car Podium right rail cannot overflow sideways: every grid names shrinkable columns and the fixed parts fit (#1335)', () => {
+  const css = PODIUM_STYLE.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body }))
+  const columns = new Map(), grids = new Set()
+  for (const { sel, body } of rules) {
+    const group = /^#podium-panel :is\(([^)]*)\)$/.exec(sel)
+    const classes = group ? group[1].split(',').map((c) => c.trim()) : [/^#podium-panel (\.[\w-]+)$/.exec(sel)?.[1]].filter(Boolean)
+    const cols = /grid-template-columns\s*:\s*([^;]+)/.exec(body)?.[1].trim()
+    for (const c of classes) {
+      if (/display\s*:\s*grid/.test(body)) grids.add(c)
+      if (cols) columns.set(c, cols)
+    }
+  }
+  for (const c of ['.pod-pane', '.sec', '.paint-section', '.paint-swatches', '.paint-custom-drawer', '.finishes', '.switch-grid']) assert.ok(grids.has(c), `expected ${c} to be a grid in the rail`)
+  for (const c of grids) {
+    const cols = columns.get(c)
+    assert.ok(cols, `#podium-panel ${c} is a grid with no grid-template-columns: its auto track grows past the rail`)
+    // A bare `1fr` is minmax(auto, 1fr), which grows the same way.
+    assert.doesNotMatch(cols.replace(/minmax\(\s*0\s*,[^)]*\)/g, ''), /\dfr\b/, `#podium-panel ${c} has a track that cannot shrink below its content: ${cols}`)
+  }
+  assert.match(css, /#podium-panel input\.paint-hex\s*\{[^}]*inline-size:\s*0\s*;/, 'the hex field must not bring its built-in width into the rail')
+  assert.match(css, /#podium-panel :is\(\.pod-pane, \.sec, \.paint-section, \.paint-custom-drawer\) > \*\s*\{[^}]*min-inline-size:\s*0;[^}]*max-inline-size:\s*100%/)
+
+  const px = (re) => Number(re.exec(css)?.[1] ?? assert.fail(`no match for ${re}`))
+  const panel = px(/#podium-panel\s*\{[^}]*inline-size:\s*min\((\d+)px/)
+  const rail = panel - 2 * px(/#podium-panel > \.pod-inner\s*\{[^}]*padding:\s*\d+px (\d+)px/) - 2 * px(/#podium-panel \.scroll\s*\{[^}]*padding:\s*\d+px (\d+)px/)
+  assert.equal(rail, 260, 'the rail the live measurement was taken in')
+  const swatch = (rail - 2 * px(/#podium-panel \.paint-swatches\s*\{ gap: \d+px; padding: (\d+)px/) - 6 * px(/#podium-panel \.paint-swatches\s*\{ gap: (\d+)px/)) / 7
+  assert.ok(swatch >= 24, `7 swatches across ${rail}px leave ${swatch.toFixed(1)}px each`)
+  // Five finishes: three across, then two.
+  const finish = (rail - 2 * px(/#podium-panel \.finishes\s*\{[^}]*gap:\s*(\d+)px/)) / 3
+  assert.ok(finish >= 64, `a finish tile is ${finish.toFixed(1)}px, too narrow for METALLIC`)
+  const hexRoom = rail - 2 * px(/#podium-panel \.paint-custom-drawer\s*\{[^}]*padding:\s*(\d+)px/) - px(/#podium-panel \.paint-custom-preview\s*\{[^}]*inline-size:\s*(\d+)px/) - px(/#podium-panel \.paint-hex-row\s*\{[^}]*gap:\s*(\d+)px/)
+  assert.ok(hexRoom >= 112, `the hex field gets ${hexRoom}px, too narrow for #FF4F24 at 16px`)
+})
+
+// Live at 390×844 (#1335): the touch Enter key (hud-enter.ts, `body > .vw-enter-key`, #2f5fd0) showed behind WHEEL and
+// SEAT, and the kit's enamel-blue bevel showed behind Radio.
+check('Car Podium hides every game-HUD key outside #over, and its Radio key has no blue kit bevel (#1335)', () => {
+  const rule = /html\.workbench :is\(([^)]*)\)\s*\{\s*display:\s*none\s*!important/.exec(indexHtml)
+  assert.ok(rule, 'index.html needs an html.workbench :is(…) { display: none !important } rule for the game keys outside #over')
+  const hidden = rule[1].split(',').map((s) => s.trim())
+  for (const sel of ['.vw-enter-key', '.vw-enter-hint', '#realm', '#drive-controls', '#recovery-prompt', '#lobby-tag']) assert.ok(hidden.includes(sel), `podium mode must hide ${sel}`)
+  // The names are the ones the game gives those keys.
+  assert.match(read('page/hud-enter.ts'), /className = 'vx-button drive vw-enter-key'/)
+  assert.match(read('page/drive-touch.ts'), /id = 'drive-controls'/)
+  assert.match(read('page/main/recovery.ts'), /id = 'recovery-prompt'/)
+  assert.match(read('page/lobbies.ts'), /id = 'lobby-tag'/)
+  assert.match(read('page/main.ts'), /classList\.add\('workbench'\)/)
+  assert.match(PODIUM_STYLE, /\[data-panel="radio-trigger"\]\.podium-radio \.rt-trig:not\(\[data-vx-live\]\)::before\s*\{\s*border:\s*0/)
+})
+
 if (failures.length) {
   console.error(`\n${failures.length} ui-gate check(s) failed`)
   process.exit(1)

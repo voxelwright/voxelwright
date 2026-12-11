@@ -107,6 +107,9 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   color: var(--vx-hw-ink, #eef2f6);
   box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(255 255 255 / 0.18)) inset, 0 4px 12px rgb(0 0 0 / 0.42);
 }
+/* The radio key is also the kit's .vx-button, whose plain look draws an enamel-blue slab up and left of it
+   (its ::before): on the podium it showed as a second, blue key behind Radio (#1335). */
+[data-panel="radio-trigger"].podium-radio .rt-trig:not([data-vx-live])::before { border: 0; }
 #podium-header > [data-panel="radio-trigger"].podium-radio .rt-trig-dot {
   background: var(--vx-vermilion, #ff4f24);
   box-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55));
@@ -424,6 +427,14 @@ ${paintPickerCss('#podium-panel')}
 #podium-panel .paint-swatch { block-size: 40px; }
 #podium-panel .paint-swatches { gap: 5px; padding: 6px; }
 #podium-panel .finishes > label { min-block-size: 34px; font-size: 9.5px; }
+
+/* Every stack in the rail takes the rail's width, never its widest child's (#1335). A grid with no columns named has an
+   auto track, which grows to a child's min-content: the open hex field's built-in width stretched the whole car pane
+   to 291px in a 260px rail, and .scroll clipped its right edge. A new grid in the rail goes on this list. */
+#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-swatch, .paint-custom-drawer, .paint-hsl, .sw-tile, .dial-ring, .faders, .fader, .lights, .fld-group) { grid-template-columns: minmax(0, 1fr); }
+#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-custom-drawer) > * { min-inline-size: 0; max-inline-size: 100%; }
+/* The hex field is as wide as its row leaves it, not the 20 characters an input is born with. */
+#podium-panel input.paint-hex { inline-size: 0; }
 
 /* Recessed machined <select> */
 #podium-panel .sel-wrap {
@@ -744,7 +755,7 @@ ${paintPickerCss('#podium-panel')}
 #podium-panel .lights { display: grid; gap: 7px; }
 #podium-panel .light {
   display: grid;
-  grid-template-columns: auto auto 1fr auto;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px 7px;
   padding: 7px;
