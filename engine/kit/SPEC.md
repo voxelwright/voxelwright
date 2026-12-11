@@ -65,6 +65,47 @@ low-profile hardware tier suited to live gameplay HUDs over a 3D scene:
 - A touch steering wheel (`.vx-recess[data-vx-ring]`, `engine/page/drive-touch.ts`) builds a thick rim, three
   spokes to a hub and a lit stripe at the top of the rim. The page turns the whole element as the wheel turns.
 
+## Machined smoked-glass look (UI v1)
+
+The Public Release 1 HUD, radial wheel, Settings console, Garage and Podium share one hardware
+language (#1328, owner, December 10, 2026). The primitives are plain CSS in `css/hardware-v2.css` and
+work with any finish (`data-vx-finish="alloy|opal|walnut|smoke"`); a live renderer can take over a
+housing with `data-vx-live` and the painted faces step aside with no layout shift.
+
+- **Housing** (`.vx-machined`, `.sm` for small pods): smoked glass (`--vx-hw-glass`, blurred by
+  `--vx-hw-glass-blur`) inside a 1 px anodized rim (`--vx-mach-rim`), cut with 6 px chamfers (3 px
+  small) by `clip-path`. Machined housings are the one place the kit cuts corners instead of stepping
+  them; they never use `border-radius` pills.
+- **Fittings:** `.vx-bolt` is a hex-socket fastener sunk in a corner (`.tl`, `.tr`, `.bl` or `.br`),
+  coloured by the finish's `--vx-hw-trim` (steel, brass on walnut). `.vx-groove` is a milled horizontal
+  groove parting the sections of one deck, so there are no nested cards. `.vx-vents` are micro-vents,
+  decoration only.
+- **Accent:** Golden Gate Vermilion, `--vx-vermilion: #ff4f24`, with `-hi`, `-lo`, `-ink`, `-glow`,
+  `-bounce` (warm light it casts on a bevel), `-led` / `-led-off` (a lit and an unlit pip), `-track`
+  (a fader's fill) and `-cap` (the sculpted primary keycap, whose legend is the dark `-ink`: 5.8:1, where
+  near-white would be 3:1). Text in an accent uses the finish's own `--vx-hw-accent-ink` and
+  `--vx-hw-stunt-ink`, which are darker on opal so every finish keeps 4.5:1 on its opaque glass. It marks the primary key, active LEDs and
+  tabs, fader fills, the redline, wanted stars and mission headlines. `--vx-nav-teal` is for navigation
+  and N2O only. The older `--vx-hw-cyan` tokens stay for surfaces not yet moved.
+- **Controls:** `.vx-led-pip` (dark socket, lit Vermilion under `[data-on]` or a checked, selected or
+  pressed parent); `.vx-fader` with `--vx-fader-fill` (0–1), a recessed track, ticks and a notched
+  `.vx-fader-thumb`; `.vx-slide-toggle` (`role="switch"`, `aria-checked`) whose paddle slides to the
+  right and lights its pip when on, beside visible `ON` / `OFF` words: position and lamp always agree,
+  so colour is never the only sign; `.vx-rail-key` for a tab rail key that presses in and lights a
+  Vermilion bar along its bottom; `.vx-hw-key[data-vx-kind="main"]` is the one Vermilion keycap on a
+  surface.
+- **Event banner** (`.vx-event-banner` on a `.vx-machined` strip, `slot:event`): 30 px tall at most
+  420 px wide, `data-tone="mission"` (amber-Vermilion headline) or `"stunt"` (green-teal), and a fill
+  along its bottom edge scaled by `--vx-banner-fill` when `data-fill` is set. `engine/page/hud-shell.ts`
+  (`eventBannerView`, `renderEventBanner`) owns what it shows. A mission's whole headline is in the
+  accent; a stunt's name is in ink with its score in green.
+- **Edges:** `--vx-hud-edge` (9 px of HUD layout, ~13 px at 1080p after `--hud-scale`) and
+  `--vx-hud-edge-top`, `-right`, `-bottom` and `-left`, which never come inside the safe-area inset.
+- **Accessibility:** `prefers-reduced-transparency: reduce` solidifies every housing (no blur, an opaque
+  glass colour per finish) and still never floods a hollow thumbstick ring; `prefers-contrast: more`
+  draws a light rim on housings, toggles and faders; `prefers-reduced-motion: reduce` makes pips and
+  paddles change in place. No rule uses `transition: all`. `engine/test/ui-gates.mjs` holds all of this.
+
 ## 1. Principles
 
 1. **The voxel is the unit.** Size every part in whole voxels. Build the cap, mount and light
