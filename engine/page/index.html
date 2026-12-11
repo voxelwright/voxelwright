@@ -129,15 +129,18 @@
   @media (pointer: fine) { html:not(.plain) #notices { top: calc(max(10px, env(safe-area-inset-top)) + 40px); } }
   #notices p { margin: 0; padding: 7px 14px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); font: 500 13px/1.3 -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; text-align: center; transition: opacity 150ms ease-out, transform 150ms cubic-bezier(0.22, 1, 0.36, 1); }
   #notices p[data-exiting="1"] { opacity: 0; transform: translateY(-6px) scale(0.97); }
-  /* On the desk a notice is the slim machined event strip (#1329, the kit's .vx-event-banner a fifth slimmer): one
-     line, cut with an ellipsis, never taller than the kit's 30 px banner. */
+  /* On the desk a notice is the slim machined event strip (#1329, the kit's .vx-event-banner a fifth slimmer). A short
+     one is one line, 24 px tall; a long one widens to 560 px and then takes a second line, so what to do is not cut off
+     (#1332). On the player's page (html.plain) as on the
+     workshop's: it was the workshop's alone, and players saw the old rounded box (#1332). */
   @media (pointer: fine) {
-    html:not(.plain) #notices { max-width: min(var(--vx-banner-max-w, 420px), 84vw); gap: 4px; }
+    html #notices, html:not(.plain) #notices { width: max-content; max-width: min(560px, 56vw); gap: 4px; }
+    html #notices p,
     html:not(.plain) #notices p {
       box-sizing: border-box;
-      height: calc(var(--vx-banner-h, 30px) * 0.8);
+      min-height: calc(var(--vx-banner-h, 30px) * 0.8);
       max-width: 100%;
-      padding: 0 22px;
+      padding: 4px 22px;
       border: 0;
       border-radius: 0;
       background: var(--vx-hw-glass, rgba(26, 31, 38, 0.72));
@@ -146,13 +149,15 @@
       clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
       box-shadow: 0 0 0 1px var(--vx-hw-rule, rgba(180, 206, 222, 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgba(196, 222, 236, 0.3)) inset, 0 -2px 0 var(--vx-vermilion, #ff4f24) inset;
       color: var(--vx-hw-ink, #f4f7fb);
-      font: 600 11.5px/24px var(--vx-font, system-ui, sans-serif);
+      font: 600 11.5px/16px var(--vx-font, system-ui, sans-serif);
       letter-spacing: 0.06em;
       text-transform: uppercase;
-      white-space: nowrap;
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
       overflow: hidden;
-      text-overflow: ellipsis;
-      overflow-wrap: normal;
+      overflow-wrap: break-word;
     }
   }
   #recovery-fade { position: fixed; inset: 0; z-index: 100; background: #000; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
@@ -229,7 +234,8 @@
   [data-panel="cockpit"] { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
   [data-panel="cockpit"][hidden] { display: none; }
   [data-panel="cockpit"] canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-  /* Slim bolted OLED driving cluster (living.ts): recessed speed, gear, 12-segment LED RPM bar, boost bar, DRIFT badge (#812). */
+  /* The driving read-out (living.ts driveReadout). By touch it is the slim bolted cluster below: speed, gear, 12-segment
+     LED RPM bar, boost bar, DRIFT badge (#812). On a desk it is the round tachometer further down (#1332). */
   [data-panel="drive-hud"] { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: max(14px, env(safe-area-inset-bottom)); display: none; flex-direction: column; gap: 4px; min-width: 172px; padding: 7px 10px 8px; border-radius: 6px; background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%)); border: 1px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); color: var(--vx-hw-ink, #e2ebf0); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.86)) inset, 0 10px 24px rgba(0, 0, 0, 0.46); }
   html.riding.driving:not(.drawer):not(.choosing):not(.map-open) [data-panel="drive-hud"] { display: flex; }
   html:has(#ask.open) [data-panel="drive-hud"] { display: none; }
@@ -270,6 +276,50 @@
     [data-panel="drive-hud"] { left: calc(max(14px, env(safe-area-inset-left, 0px) + 14px) + 150px); transform: none; }
     /* (The YouTube player stands in the minimap's place, 216 px wide: the speed stands beside it.) */
     html:has([data-panel="radio-yt"]:not([hidden])) [data-panel="drive-hud"] { left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px); }
+  }
+  /* The desk's tachometer (#1332, tachometer.ts): a round smoked-glass and gunmetal dial in the corner, the N2O arc
+     round its upper left rim, gear and speed recessed lower right. Elsewhere its wrapper is not there and its drawing
+     is not shown. Its size keeps it and the minimap under a twentieth of a 1280 x 720 picture (test/driving-hud.mjs);
+     --hud-scale grows it with the screen. */
+  [data-panel="drive-hud"] .dh-dial { display: contents; }
+  [data-panel="drive-hud"] :is(.dh-face, .dh-boost-arc, .dh-needle, .dh-hub) { display: none; }
+  @media (pointer: fine) {
+    [data-panel="drive-hud"] { --dh-size: 132px; right: var(--vx-hud-edge-right, 9px); bottom: var(--vx-hud-edge-bottom, 9px); width: var(--dh-size); height: var(--dh-size); min-width: 0; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none; }
+    [data-panel="drive-hud"] :is(.dh-rpm, .dh-boost) { display: none; }
+    [data-panel="drive-hud"] .dh-dial { display: block; position: relative; flex: none; width: var(--dh-size); height: var(--dh-size); border-radius: 50%; }
+    [data-panel="drive-hud"].speedo-off .dh-dial { display: none; }
+    [data-panel="drive-hud"] :is(.dh-face, .dh-boost-arc) { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; font-family: var(--vx-font, system-ui, sans-serif); }
+    [data-panel="drive-hud"] .tc-bezel { fill: #353d46; stroke: #0b0e11; stroke-width: 2; }
+    [data-panel="drive-hud"] .tc-rim { fill: none; stroke: #7d8995; stroke-width: 2.5; }
+    [data-vx-finish="walnut"] [data-panel="drive-hud"] .tc-rim { stroke: #b99455; }
+    [data-panel="drive-hud"] .tc-glass { fill: rgb(15 18 22 / 0.9); stroke: #05070a; stroke-width: 1.5; }
+    [data-panel="drive-hud"] :is(.tc-red, .tc-red-glow) { fill: none; stroke: var(--vx-vermilion, #ff4f24); stroke-width: 6; }
+    [data-panel="drive-hud"] .tc-red-glow { stroke-width: 13; opacity: 0.3; }
+    [data-panel="drive-hud"] .tc-tick { fill: none; stroke: #8b97a3; stroke-width: 1.4; }
+    [data-panel="drive-hud"] .tc-tick.major { stroke: #f2f5f8; stroke-width: 2.8; }
+    [data-panel="drive-hud"] .tc-tick.red { stroke: #ffc2b0; }
+    [data-panel="drive-hud"] .tc-num { fill: #f4f7fa; font-size: 18px; font-weight: 700; font-style: italic; text-anchor: middle; dominant-baseline: central; }
+    [data-panel="drive-hud"] .tc-num.red { fill: #ff8a68; }
+    [data-panel="drive-hud"] .tc-scale { fill: rgb(212 226 236 / 0.9); font-size: 11.5px; font-weight: 600; text-anchor: middle; }
+    [data-panel="drive-hud"] :is(.tc-n2o-track, .dh-n2o, .tc-n2o-gaps) { fill: none; stroke-width: 9; }
+    [data-panel="drive-hud"] .tc-n2o-track { stroke: rgb(10 26 30 / 0.86); stroke-width: 11; }
+    [data-panel="drive-hud"] .dh-n2o { stroke: var(--vx-nav-teal, #5eead4); }
+    [data-panel="drive-hud"].boost .dh-n2o { stroke: #e0fffa; }
+    [data-panel="drive-hud"].burn .dh-n2o { stroke: var(--vx-hw-amber, #ffbe66); }
+    [data-panel="drive-hud"] .tc-n2o-gaps { stroke: rgb(4 8 10 / 0.8); stroke-dasharray: 0.7 7.6; }
+    [data-panel="drive-hud"] .tc-n2o-label { fill: var(--vx-nav-teal, #5eead4); stroke: rgb(4 8 10 / 0.86); stroke-width: 3.5; paint-order: stroke; font-size: 15px; font-weight: 800; text-anchor: middle; dominant-baseline: central; }
+    [data-panel="drive-hud"] .dh-needle { display: block; position: absolute; left: calc(50% - 1.5px); bottom: 50%; width: 3px; height: 37%; transform-origin: 50% 100%; border-radius: 2px 2px 0 0; background: linear-gradient(180deg, #ffc4b2 0%, var(--vx-vermilion, #ff4f24) 28%); box-shadow: 0 0 6px 1px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)); will-change: transform; }
+    [data-panel="drive-hud"] .dh-hub { display: block; position: absolute; left: 43.5%; top: 43.5%; width: 13%; height: 13%; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #5d6772 0%, #161a1f 70%); box-shadow: 0 0 0 1px #05070a, 0 1px 3px rgb(0 0 0 / 0.7); }
+    [data-panel="drive-hud"] .dh-top { position: absolute; left: 53%; top: 50%; width: 33%; height: 34%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 0 1px 2px 0; border-radius: 8px 10px 55% 8px; background: #07090c; box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.9) inset, 0 0 0 1px rgb(255 255 255 / 0.09); }
+    [data-panel="drive-hud"] .dh-gear { order: 1; min-width: 0; height: auto; padding: 0; border: 0; background: none; font: 800 14px/1 var(--vx-font, system-ui, sans-serif); color: var(--vx-vermilion, #ff4f24); text-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)); }
+    [data-panel="drive-hud"] .dh-spd { order: 2; min-width: 0; font: 800 19px/1 var(--vx-font, system-ui, sans-serif); text-align: center; color: #fff; text-shadow: none; }
+    [data-panel="drive-hud"] .dh-unit { order: 3; margin: 0; font: 700 8px/1 var(--vx-font, system-ui, sans-serif); color: rgb(212 226 236 / 0.78); }
+    /* DRIFT stands just off the dial's left rim, clear of the figures (it is placed from the speed's recess, 70 px in). */
+    [data-panel="drive-hud"] .dh-drift { position: absolute; right: calc(100% + 76px); top: -8px; white-space: nowrap; }
+    /* The camera's name and what to do to start stand beside the dial, only while they have something to say. */
+    [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { position: absolute; right: calc(100% + 6px); bottom: 8px; padding: 5px 9px; border: 0; border-radius: 3px; background: rgb(15 18 22 / 0.86); white-space: nowrap; }
+    [data-panel="drive-hud"] .dh-cam { color: rgb(226 235 240 / 0.86); }
+    [data-panel="drive-hud"] .dh-note { bottom: 34px; }
   }
   /* Driving stunt & combo HUD (stunts.ts): slim bolted hardware readout, hidden until scoring, banking, or busting. */
   [data-panel="stunts"] { position: absolute; left: 50%; top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px)); transform: translateX(-50%) scale(1); display: none; flex-direction: column; align-items: center; gap: 3px; min-width: 180px; max-width: min(340px, calc(100vw - 28px)); padding: 6px 13px 8px; border-radius: 6px; border: 1.5px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); background: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%)); color: var(--vx-hw-ink, #f2ede4); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 24px rgba(0, 0, 0, 0.48); overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, border-color 0.2s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
@@ -339,6 +389,28 @@
   @media (prefers-reduced-motion: reduce) {
     [data-panel="stunts"], [data-panel="stunts"].pop { animation: none !important; transition: opacity 0.12s linear !important; }
   }
+  /* On the desk the combo is the top-centre slot:event strip, the same chamfered smoked gunmetal as a mission's or a
+     dispatcher's notice (#1332): one line, TRICK · +SCORE · ×N, its timer a green-teal bar along the bottom. */
+  @media (pointer: fine) {
+    html [data-panel="stunts"] { box-sizing: border-box; justify-content: center; gap: 0; min-width: 260px; max-width: min(var(--vx-banner-max-w, 420px), 84vw); height: var(--vx-banner-h, 30px); padding: 0 24px 3px; border: 0; border-radius: 0; background: var(--vx-hw-glass, rgba(26, 31, 38, 0.72)); backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px)); clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgba(180, 206, 222, 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgba(196, 222, 236, 0.3)) inset; color: var(--vx-hw-ink, #f4f7fb); text-transform: uppercase; }
+    html [data-panel="stunts"] .st-row { gap: 6px; flex-wrap: nowrap; min-width: 0; }
+    html [data-panel="stunts"] :is(.st-label, .st-score, .st-mult) { font: 700 11.5px/1 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.06em; }
+    html [data-panel="stunts"] .st-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--vx-hw-ink, #f4f7fb); }
+    html [data-panel="stunts"] :is(.st-score, .st-mult) { font-weight: 800; color: var(--vx-hw-stunt-ink, #3ee8a0); }
+    html [data-panel="stunts"] .st-mult[data-tier] { min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; color: var(--vx-hw-stunt-ink, #3ee8a0); }
+    html [data-panel="stunts"] :is(.st-score, .st-mult)::before { content: "·"; margin-right: 6px; color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.7)); }
+    /* (A run under way is points to come: it reads +112,480, as a banked one already does.) */
+    html [data-panel="stunts"][data-state="active"] .st-score::before { content: "· +"; color: inherit; }
+    html [data-panel="stunts"][data-state="banked"] .st-label { color: var(--vx-hw-stunt-ink, #3ee8a0); }
+    html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score) { color: var(--vx-hw-accent-ink, #ff6a2e); }
+    html [data-panel="stunts"] .st-chain { display: none; }
+    html [data-panel="stunts"] .st-bar { left: 12px; right: 12px; bottom: 3px; height: 2px; }
+    /* Opal's inks are dark: with Reduced Transparency on, its strips go solid light, not the shared solid dark. */
+    html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"]) { background: #e1eaf0; }
+    html [data-panel="stunts"] .st-bar > i { background: linear-gradient(90deg, var(--vx-stunt-green, #3ee8a0), var(--vx-nav-teal, #5eead4)); box-shadow: 0 0 6px var(--vx-stunt-green, #3ee8a0); }
+    html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar { background: rgb(23 35 45 / 0.14); }
+    html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar > i { background: #086b4a; box-shadow: none; }
+  }
   /* Radio trigger is hidden on desktop gameplay HUD (keyboard R or Phone OS opens Radio — zero desktop dock clutter, #812). */
   [data-panel="radio-trigger"] { position: fixed; top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); right: calc(max(14px, env(safe-area-inset-right, 0px) + 12px) + 46px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }
   @media (hover: hover) and (pointer: fine) {
@@ -376,6 +448,12 @@
   /* Visible YouTube Music mini-player (>=200x200 px viewport per YouTube ToS); hidden completely when idle or on FM. */
   [data-panel="radio-yt"] { position: absolute; right: max(18px, env(safe-area-inset-right)); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 114px); width: 216px; border-radius: 14px; overflow: hidden; background: rgba(12, 16, 22, 0.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.44); pointer-events: auto; display: none; flex-direction: column; }
   html.driving [data-panel="radio-yt"] { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 98px); }
+  /* On a desk both stand clear above the tachometer (132 px, #1332). */
+  @media (pointer: fine) {
+    html.driving [data-panel="radio-toast"] { bottom: calc(var(--vx-hud-edge-bottom, 9px) + 142px); }
+    html.driving [data-panel="radio-yt"] { bottom: calc(var(--vx-hud-edge-bottom, 9px) + 142px); }
+    html.driving.yt-mini [data-panel="radio-toast"] { bottom: calc(var(--vx-hud-edge-bottom, 9px) + 388px); }
+  }
   /* Landing page (desktop): anchor toast & YouTube mini-player above #first .corner (bottom-left), clear of #alpha-notice (bottom-right). */
   html.first [data-panel="radio-toast"],
   html.first [data-panel="radio-yt"] { left: max(18px, env(safe-area-inset-left)); right: auto; bottom: calc(max(18px, env(safe-area-inset-bottom)) + 64px); }

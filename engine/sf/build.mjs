@@ -176,6 +176,7 @@ if (missingPortraits.missingFiles.length) {
   fail(`Missing Valet portrait(s) or role fixture(s): ${missingPortraits.missingFiles.join(', ')}. Generate them with: ${cmds}`)
 }
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
+if (existsSync(join(root, 'page/brands'))) cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 

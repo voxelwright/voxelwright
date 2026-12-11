@@ -11,7 +11,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 const BADGE_DIR = join(here, 'badges')
 
 /** Supported fictional car brands whose emblems ship in engine/sf/badges/. */
-export const BRANDS = /** @type {const} */ (['marconi', 'richter'])
+export const BRANDS = /** @type {const} */ ([
+  'adler',
+  'caliber',
+  'hoshi',
+  'kensho',
+  'marconi',
+  'richter',
+  'steiner',
+  'toro',
+  'valor',
+])
 
 /** Detail atlas slot rectangles [x, y, w, h] matching sf/detail.mjs & page/pieces.ts. */
 export const ATLAS_SLOTS = {
@@ -22,10 +32,18 @@ export const ATLAS_SLOTS = {
   rear: [1032, 328, 384, 320],
 }
 
-/** Maps a kept vehicle library id to its fictional brand emblem, or null if none. */
+/** Maps a vehicle library or fleet id to its fictional brand emblem, or null if none. */
 export function brandForCar(id) {
-  if (id === 'saloon' || id === 'marconi') return 'marconi'
-  if (id === 'suv' || id === 'richter') return 'richter'
+  if (!id) return null
+  if (id === 'saloon' || id === 'polygon' || id.startsWith('marconi')) return 'marconi'
+  if (id === 'suv' || id.startsWith('richter')) return 'richter'
+  if (id === 'patrol' || id.startsWith('caliber')) return 'caliber'
+  if (id === 'pious' || id.startsWith('kensho')) return 'kensho'
+  if (id === 'furia' || id.startsWith('toro')) return 'toro'
+  if (id.startsWith('adler')) return 'adler'
+  if (id.startsWith('steiner')) return 'steiner'
+  if (id.startsWith('hoshi')) return 'hoshi'
+  if (id.startsWith('valor')) return 'valor'
   return null
 }
 

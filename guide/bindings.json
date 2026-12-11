@@ -623,7 +623,9 @@
     "engine/sf/life.py": "lines:^ap.add_argument",
     "engine/sf/pilot/current.json": [
       "release"
-    ]
+    ],
+    "engine/sf/badges.mjs": "lines:^export const BRANDS|^  '[a-z]+',$",
+    "engine/sf/import-brand-assets.mjs": "lines:^  buildSquareAsset\\(|badgeOutDir =|uiOutDir ="
   },
   "guide/deploy.md": {
     "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate|FEEDBACK_DB",
@@ -686,6 +688,7 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/tachometer.ts": "file",
     "engine/page/near-in-turn.ts": "file",
     "engine/test/car-entry-clips.mjs": "file",
     "engine/test/car-entry.mjs": "file",
