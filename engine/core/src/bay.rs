@@ -915,6 +915,8 @@ impl PatchIndex {
 
 #[derive(Default)]
 struct Pack {
+    /// Only the cooked reader refills existing allocations.
+    cooked: bool,
     /// The ground: a sample every `gstep` cells, `gw` a side, the first at (`gx0`, `gz0`).
     gstep: i32,
     gw: i32,
@@ -1121,7 +1123,7 @@ pub fn reuse_packs(on: bool) {
 }
 
 fn recycle_pack(pack: Pack) {
-    if !REUSE_PACKS.get() {
+    if !REUSE_PACKS.get() || !pack.cooked {
         return;
     }
     const MAX_PACKS: usize = 2;
@@ -1495,6 +1497,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     let u32_at = |p: &[u8], o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
     let i32_at = |p: &[u8], o: usize| i32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
     let mut pack = spare_pack(gstep, gw, tw);
+    pack.cooked = true;
     pack.gstep = gstep;
     pack.gw = gw;
     pack.gx0 = gx0;
@@ -1899,7 +1902,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
     // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
@@ -15212,6 +15215,7 @@ mod tests {
         // Synthetic pack: a sidewalk tree at (100, 100) whose exact trunk cell lacks CANOPY (offset crown at 105..120),
         // plus a second tree at (180, 100) whose trunk falls inside a landmark's owned volume while its crown spills out.
         let mut p = Pack {
+            cooked: false,
             gstep: 10, gw: 32, gx0: 0, gz0: 0,
             ground: vec![100; 32 * 32],
             tstep: 5, tw: 64, tx0: 0, tz0: 0,
@@ -15275,6 +15279,7 @@ mod tests {
         let gw = 40i32;
         let tw = 80i32;
         let mut p = Pack {
+            cooked: false,
             gstep: 10, gw, gx0: 0, gz0: 0,
             ground: vec![100; (gw * gw) as usize],
             tstep: 5, tw, tx0: 0, tz0: 0,
@@ -15323,6 +15328,7 @@ mod tests {
         let make_pack = |gw: i32, base: i16| -> Pack {
             let tw = gw * 2;
             Pack {
+                cooked: false,
                 gstep: 10, gw, gx0: 0, gz0: 0,
                 ground: vec![base; (gw * gw) as usize],
                 tstep: 5, tw, tx0: 0, tz0: 0,
@@ -15731,6 +15737,7 @@ mod tests {
             },
         ];
         let mut p = Pack {
+            cooked: false,
             gstep: 10, gw, gx0: 0, gz0: 0,
             ground: vec![100; (gw * gw) as usize],
             tstep: 5, tw, tx0: 0, tz0: 0,

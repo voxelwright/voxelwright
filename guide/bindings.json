@@ -667,7 +667,7 @@
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:^export function (ball|rows|stream|fineRows)",
     "engine/core/src/bake.rs": "file",
-    "engine/core/src/bay.rs": "lines:^const STYLE_C_ROOFS:|^\\((grey|colour)\\(|^fn (style_c_roof|roof_tint|foliage_tint|grass_tint|style_c_cap)\\(|is_style_c\\(\\) && tint != OWN|return colour\\(7, if lower|let (hue|tone) = if raw_|^colour\\(hue, tone\\)$|if tint >= 16 \\{ foliage_tint|^fn (spare_pack|recycle_pack|read_bayc)\\(|SPARE_PACKS|^const MAX_PACKS:|^const MAX_BYTES:|bytes\\.capacity\\(\\) <= 4 << 20|^pub fn reuse_packs\\(",
+    "engine/core/src/bay.rs": "lines:^const STYLE_C_ROOFS:|^\\((grey|colour)\\(|^fn (style_c_roof|roof_tint|foliage_tint|grass_tint|style_c_cap)\\(|is_style_c\\(\\) && tint != OWN|return colour\\(7, if lower|let (hue|tone) = if raw_|^colour\\(hue, tone\\)$|if tint >= 16 \\{ foliage_tint|^fn (spare_pack|recycle_pack|read_bayc)\\(|SPARE_PACKS|^const MAX_PACKS:|^const MAX_BYTES:|bytes\\.capacity\\(\\) <= 4 << 20|^pub fn reuse_packs\\(|pack\\.cooked",
     "engine/core/src/scratch.rs": "lines:KEPT_BLOCKS|release_(coarse_scratch|oversized_fine)\\(|emptied_sparse\\.capacity\\(|^self\\.occ = Vec::new\\(",
     "engine/core/src/fine.rs": "lines:release_smooth_scratch\\(|^fn resize_exact_zero|^if pn > |^self\\.(wall|queue|sum|shut|known|moves|even|eased|places|baked_words|baked_set|baked_flag|holes) = Vec::new\\(",
     "engine/core/src/bodies/ground.rs": "lines:kept_pool|bits_pool|^pub fn set_keep_limit|^pub\\(super\\) fn sector_bits_limit|^const LATEST_CAP",
