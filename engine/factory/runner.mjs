@@ -110,15 +110,33 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return isValidWheelId(candidate) ? candidate : `wheel_${suffix}`
   }
 
-  /** The badge the assembler stamps on the car's nose and boot (#1373, engine/sf/assemble/badge.py), passed as VW_BADGE: a shipped
-   *  brand by its id (the stage takes its flat icon, engine/page/brands/<id>-icon.webp), an added brand's own picture, or '' for none.
-   *  A badge still to be drawn is '': the drawn one sits on a backdrop, and the stage skips a picture with no alpha. */
+  /** The picture of the job's brand badge (#1373), or null: the one the brand came with, else the one kept for the brand since the job
+   *  began (the drawn badge is saved to the brand, not to the job's inputs, which are fixed when the job is made), else this job's own
+   *  drawn one. */
+  function brandBadgeOf(job) {
+    const b = job.inputs.brand
+    if (!b) return null
+    const drawn = job.snapshot.nodes.find((n) => n.saves === 'brandBadge')
+    const own = drawn && job.nodes[drawn.id]?.status === 'done' ? join(nodeDir(job, drawn.id), drawn.out.image) : null
+    return [b.badge, b.id ? store.brand(b.id)?.badge : null, own].find((p) => p && existsSync(p)) ?? null
+  }
+  /** The badge the assembler builds on the car's nose and tail (#1373, engine/sf/assemble/badge.py), passed as VW_BADGE: a shipped
+   *  brand by its id (the stage takes its flat icon, engine/page/brands/<id>-icon.webp), another brand's picture (an upload or the
+   *  drawn one; the stage keys out a flat backdrop), or '' for a car with no brand. A branded job with no picture throws, so the
+   *  step fails with the reason instead of making the car unbranded. */
   function badgeOf(job) {
     const b = job.inputs.brand
-    if (!b?.badge) return ''
-    if (b.badge.startsWith(join(REPO, 'engine/sf/badges') + '/') && existsSync(join(REPO, 'engine/page/brands', `${b.id}-icon.webp`))) return b.id
-    return existsSync(b.badge) ? b.badge : ''
+    if (!b) return ''
+    const pic = brandBadgeOf(job)
+    if (!pic) throw new Error(`the brand ${b.name} has no badge picture to build on the car (none uploaded and none drawn): give the brand a badge, or make the car without a brand`)
+    if (pic.startsWith(join(REPO, 'engine/sf/badges') + '/') && existsSync(join(REPO, 'engine/page/brands', `${b.id}-icon.webp`))) return b.id
+    return pic
   }
+  /** The steps a step waits for: the ones it reads, and for the assembler of a branded job the step that draws the brand's badge
+   *  (it reads the badge through the brand, not through a reference). */
+  const waitsOn = (job, node) => (node.assembler && job.inputs.brand
+    ? [...new Set([...upstreamOf(node), ...job.snapshot.nodes.filter((n) => n.saves === 'brandBadge' && job.nodes[n.id]?.status !== 'skipped').map((n) => n.id)])]
+    : upstreamOf(node))
   const badgeEnv = (job, node) => (node.assembler ? { VW_BADGE: badgeOf(job) } : {})
 
   /** What a step would be run with, and so whether its last result still holds. */
@@ -134,7 +152,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       if (def.env.VW_BADGE) { const f = existsSync(def.env.VW_BADGE) ? def.env.VW_BADGE : join(REPO, 'engine/page/brands', `${def.env.VW_BADGE}-icon.webp`); def.badge = contentHash(f) }
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
-    def.upstream = upstreamOf(node).map((u) => job.nodes[u]?.key ?? null)
+    def.upstream = waitsOn(job, node).map((u) => job.nodes[u]?.key ?? null)
     def.inputs = Object.keys(job.inputs).filter((k) => JSON.stringify(node).includes(`{input.${k}`)).map((k) => [k, job.inputs[k]])
     def.roll = job.nodes[node.id].roll ?? 0
     return h.update(JSON.stringify(def)).digest('hex').slice(0, 24)
@@ -150,7 +168,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (job.status === 'cancelled' || job.status === 'added') return job.status
     const nodes = job.snapshot.nodes
     const sts = nodes.map((n) => job.nodes[n.id].status)
-    const runnable = nodes.some((n) => job.nodes[n.id].status === 'pending' && upstreamOf(n).every((u) => job.nodes[u]?.status === 'done'))
+    const runnable = nodes.some((n) => job.nodes[n.id].status === 'pending' && waitsOn(job, n).every((u) => job.nodes[u]?.status === 'done'))
     if (sts.includes('running')) return 'running'
     if (runnable) return sts.some((s) => s === 'done' || s === 'failed') ? 'running' : 'queued'
     if (sts.includes('waiting')) return 'waiting'
@@ -360,7 +378,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
           for (const node of job.snapshot.nodes) {
             const st = job.nodes[node.id]
             if (st.status !== 'pending') continue
-            const ups = upstreamOf(node).map((u) => job.nodes[u]?.status)
+            const ups = waitsOn(job, node).map((u) => job.nodes[u]?.status)
             if (!ups.every((s) => s === 'done')) continue
             let key
             try { key = keyOf(job, node) } catch (e) {
@@ -487,7 +505,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
 
   function downstreamOf(job, from) {
     const out = new Set([from])
-    for (const n of job.snapshot.nodes) if (upstreamOf(n).some((u) => out.has(u))) out.add(n.id)
+    for (const n of job.snapshot.nodes) if (waitsOn(job, n).some((u) => out.has(u))) out.add(n.id)
     return out
   }
 
@@ -547,7 +565,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (job.status === 'added') throw Object.assign(new Error(`job ${id} was added to the game`), { status: 409 })
     const busyAfter = [...downstreamOf(job, nodeId)].filter((d) => running.has(`${id}/${d}`))
     if (busyAfter.length) throw Object.assign(new Error(`step ${busyAfter.join(', ')} of job ${id} is running and reads this step; stop the job first`), { status: 409 })
-    if (!upstreamOf(node).every((u) => job.nodes[u].status === 'done')) throw Object.assign(new Error(`step ${nodeId} waits on earlier steps`), { status: 409 })
+    if (!waitsOn(job, node).every((u) => job.nodes[u].status === 'done')) throw Object.assign(new Error(`step ${nodeId} waits on earlier steps`), { status: 409 })
     const src = store.uploadPath(uploadId)
     const kind = sniff(readFileSync(src))
     if (node.kind === 'image' ? !MIME[kind] : kind !== 'glb') throw Object.assign(new Error(`step ${nodeId} takes ${node.kind === 'image' ? 'a picture' : 'a GLB mesh'}`), { status: 415 })
@@ -604,7 +622,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       }
     }
     if (existsSync(join(asmDir, asm.out.pics))) cpSync(join(asmDir, asm.out.pics), join(dir, 'pics'), { recursive: true })
-    const badge = job.inputs.brand?.badge ?? (job.nodes.badge?.status === 'done' ? join(nodeDir(job, 'badge'), nodeOf(job, 'badge').out.image) : null)
+    const badge = brandBadgeOf(job)
     if (badge && existsSync(badge)) copyFileSync(badge, join(dir, `badge${EXT[sniff(readFileSync(badge))] ?? '.png'}`))
     if (config.workbenchDir) {
       mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })

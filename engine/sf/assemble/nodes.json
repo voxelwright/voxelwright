@@ -18,7 +18,7 @@
     "keyViews": "the key-colour views (front, left, rear, right .png): glass magenta, head lamps green, tail lamps blue, markers and reflectors yellow (required on the uncut route)",
     "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)",
     "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row",
-    "badge": "uncut: the brand's emblem, a brand id with an icon in engine/page/brands or a picture with a transparent background (VW_BADGE when not given): the badge node puts it on the nose and the tailgate as chrome, and the badge gate expects it",
+    "badge": "uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (VW_BADGE when not given): the badge node builds it as a small bevelled chrome part on the nose and the tail, and the badge gate expects it",
     "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
@@ -145,7 +145,7 @@
     },
     {
       "name": "badge", "routes": ["uncut"], "tool": "python", "program": "badge.py", "budgetS": 20,
-      "uses": ["glbw.py", "glbx.py", "png16.py", "frames.py", "frames.mjs", "../oracle-diff.mjs", "normalbake.py", "matmap.py", "lampmask.py", "cutlamps.py", "lampgate.py"],
+      "uses": ["glbw.py", "glbx.py", "matmap.py"],
       "when": "keyViews",
       "args": ["{work}/car-cabin.glb", "{work}/wells/car.json", "{work}/car-badged.glb", "{work}/badge.json"],
       "inputs": ["{work}/car-cabin.glb", "{work}/wells/car.json"],
@@ -314,12 +314,12 @@
       "outputs": ["{gates}/interiorgate.json"]
     },
     {
-      "name": "badgegate", "routes": ["uncut"], "tool": "python", "program": "badgegate.py", "uses": ["badge.py", "glbw.py", "glbx.py", "png16.py", "lampmask.py", "cutlamps.py", "lampgate.py"],
+      "name": "badgegate", "routes": ["uncut"], "tool": "python", "program": "badgegate.py", "uses": ["badge.py", "badgeview.py", "glbw.py", "glbx.py", "matmap.py", "png16.py", "frames.py", "frames.mjs", "../oracle-diff.mjs"],
       "when": "keyViews",
       "args": ["{out}/car.glb", "{work}/car-cabin.glb", "{work}/wells/car.json", "{gates}/badgegate.json", "--report", "{work}/badge.json"],
       "inputs": ["{out}/car.glb", "{work}/car-cabin.glb", "{work}/wells/car.json", "{work}/badge.json"],
       "outputs": ["{gates}/badgegate.json"],
-      "optional": [{ "when": "badge", "args": ["--expect"] }]
+      "optional": [{ "when": "badge", "args": ["--expect", "--badge", "{badge}"], "inputs": ["{badge}"] }]
     },
     {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",

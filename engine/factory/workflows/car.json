@@ -11,7 +11,7 @@
   "nodes": [
     {
       "id": "badge", "label": "Badge", "kind": "image", "when": "brand.needsBadge", "saves": "brandBadge",
-      "about": "draws a badge for a new brand that came without one, and keeps it as the brand's badge (the assembler stamps a brand's badge on the nose and boot lid only when it has a transparent background, as the shipped brands' icons and an uploaded cut-out do; this drawn one sits on grey, so it is kept for the brand and not stamped yet)",
+      "about": "draws a badge for a new brand that came without one, and keeps it as the brand's badge; the assembler waits for it and builds it on the nose and tail as a small chrome emblem, keying out its flat grey backdrop",
       "provider": "fal", "model": "fal-ai/nano-banana-pro",
       "prompt": "A chrome car badge for a fictional car maker called \"{input.brand.name}\", seen straight on, centred on a flat mid-grey background. A simple emblem shape. No other text.",
       "params": { "resolution": "1K", "aspect_ratio": "1:1" },

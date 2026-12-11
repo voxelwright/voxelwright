@@ -1,0 +1,237 @@
+# How the badge reads, from the car itself (#1373): ray-cast pictures of each end, whatever drew the badge (a decal in the outside's
+# maps or a mesh of its own). It reads no stage report.
+#   python -I -B badgeview.py <car.glb> <wells/car.json> <out json> --badge <brand id | picture> [--pics <dir>]
+# badgegate.py runs it as its view row; its selftest makes a badge that faces the sky and one with a bite out of its rim, and each fails.
+# A badge texel is one a respray cannot reach (material map R <= 2) on a paint part, outside glass, lamps and reflectors. Per end:
+#   frontal   the head-on picture (orthographic, along the car's length, 1 mm a pixel) holds the badge near the centreline, its face
+#             within FACING_DEG of the end, at least SPAN_MM across, and not squashed: its height over width at least SQUASH of the
+#             icon's own. A badge that faces the sky or the road (the Rove's decal on the hood's leading edge, 56 deg up) fails here.
+#   rim       the picture square to the badge's own plane (RIM_PX mm a pixel): along the icon's outline (its alpha edge, fitted to the
+#             badge's box) the badge's edge lies within EDGE_MM, and just inside it the surface rolls outward by at least TILT_DEG
+#             (the shading normal, the normal map decoded in the page's frame). No run of failing outline longer than RUN_MM and
+#             at most BAD_SHARE of it failing: a decal's edge stepped in colour texels, or broken by a UV chart seam, fails here.
+# Contrast is not judged: it needs the scene's light, which changes with the hour; the judging renders show it.
+import sys, os, io, json
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np
+from scipy import ndimage as ndi
+
+FACING_DEG, SPAN_MM, SQUASH = 30.0, 70.0, 0.85
+RIM_PX, EDGE_MM, INSET_MM, TILT_DEG, RUN_MM, BAD_SHARE = 0.25, 0.75, 0.8, 5.0, 3.0, 0.10
+FALLBACK = np.array([255, 89, 0, 255])
+
+
+def paint_parts(path, length_mm):
+    """Paint parts (outside, lamp_*, badge*) in the outside's mm frame with their maps; the outside's frame."""
+    import badge as BD, glbw, png16, matmap
+    from PIL import Image
+    J, B = glbw.load(path); names = [n.get('name', '') for n in J['nodes'] if 'mesh' in n]
+    paint = [n for n in names if n == 'outside' or n.startswith('lamp_') or n.startswith('badge')]
+    out = []
+    for name in paint:
+        _, _, m = matmap.read_part(path, name)
+        nt = m['mat'].get('normalTexture'); nmap = None
+        if nt is not None:
+            raw = BD.view_bytes(J, B, J['images'][J['textures'][nt['index']]['source']]['bufferView'])
+            nmap = png16.read(raw).astype(np.float64) / 65535.0 if png16.is16(raw) else np.asarray(Image.open(io.BytesIO(raw)).convert('RGB')).astype(np.float64) / 255.0
+        out.append(dict(name=name, pos=m['pos'].astype(np.float64), nrm=BD.unit(m['nrm'].astype(np.float64)), uv=m['uv'].astype(np.float64), idx=m['idx'],
+                        material=m.get('material'), mask=m.get('mask'), nmap=nmap, frames=None))
+    o = next(p for p in out if p['name'] == 'outside'); frame = BD.frame_of(o['pos'], length_mm)
+    for p in out: p['mm'] = BD.to_mm(p['pos'], frame)
+    return out
+
+
+class Scene:
+    def __init__(self, parts):
+        import open3d as o3d
+        self.o3d, self.parts = o3d, parts; self.s = o3d.t.geometry.RaycastingScene(); self.gid = {}
+        for i, p in enumerate(parts):
+            g = self.s.add_triangles(o3d.core.Tensor(p['mm'].astype(np.float32)), o3d.core.Tensor(p['idx'].astype(np.uint32))); self.gid[int(g)] = i
+
+    def cast(self, O, D, normals=True):
+        """Per ray: hit, part index, point (mm), badge texel?, material RGBA, shading normal."""
+        import badge as BD, matmap, frames
+        r = self.s.cast_rays(self.o3d.core.Tensor(np.c_[O, D].astype(np.float32)))
+        t = r['t_hit'].numpy().astype(np.float64); hit = np.isfinite(t); gi = r['geometry_ids'].numpy(); f = r['primitive_ids'].numpy().astype(np.int64)
+        b = r['primitive_uvs'].numpy().astype(np.float64); w = np.c_[1 - b.sum(1), b]
+        n = len(O); part = np.full(n, -1); pt = O + D * np.where(hit, t, 0)[:, None]
+        mat = np.zeros((n, 4)); badge = np.zeros(n, bool); sn = np.zeros((n, 3))
+        for k, gid in self.gid.items():
+            s = hit & (gi == k)
+            if not s.any(): continue
+            p = self.parts[gid]; part[s] = gid; tri = p['idx'][f[s]]; ww = w[s]
+            uvs = (p['uv'][tri] * ww[:, :, None]).sum(1)
+            mat[s] = matmap.sample(p['material'], uvs) if p['material'] is not None else FALLBACK
+            blocked = BD.blocked(BD.mask_at(p['mask'], uvs)) if p['mask'] is not None else np.zeros(s.sum(), bool)
+            badge[s] = (mat[s][:, 0] <= 2.5) & ~blocked
+            if not normals: continue
+            N = BD.unit((p['nrm'][tri] * ww[:, :, None]).sum(1))
+            if p['nmap'] is not None:
+                if p['frames'] is None: p['frames'] = frames.vertex_frames(p['pos'], p['nrm'], p['uv'], p['idx'])
+                T, Bt = p['frames']; tv = (T[tri] * ww[:, :, None]).sum(1); bv = (Bt[tri] * ww[:, :, None]).sum(1)
+                tn = matmap.sample(p['nmap'], uvs) * 2 - 1
+                N = BD.unit(tn[:, :1] * tv + tn[:, 1:2] * bv + tn[:, 2:3] * N)
+            sn[s] = N
+        return hit, part, pt, badge, mat, sn
+
+
+def icon_alpha(arg):
+    import badge as BD
+    path = BD.resolve_badge(arg); alpha, why, _ = BD.load_icon(path)
+    if alpha is None: raise SystemExit(f'badgeview: {why}')
+    return alpha
+
+
+def frontal(S, end, L, H, pitch=1.0, half=400.0):
+    """The head-on picture of one end: the badge blob's box, facing and the plane its hits lie in."""
+    zs = np.arange(-half, half, pitch) + pitch / 2; ys = np.arange(0, H, pitch) + pitch / 2; Z, Y = np.meshgrid(zs, ys[::-1])
+    O = np.c_[np.full(Z.size, end * (L / 2 + 600.0)), Y.ravel(), Z.ravel()]; D = np.tile([-end, 0.0, 0.0], (Z.size, 1))
+    hit, part, pt, badge, mat, sn = S.cast(O, D, normals=False)
+    img = badge.reshape(Z.shape); lab, n = ndi.label(img)
+    if not n: return None, img
+    best = None
+    for k in range(1, n + 1):
+        s = lab == k; a = s.sum() * pitch * pitch
+        if a < 150: continue
+        zc = Z[s].mean()
+        if abs(zc) > 80: continue
+        if best is None or a > best[0]: best = (a, k)
+    if best is None: return None, img
+    s = (lab == best[1]); q = pt[s.ravel()]; c = q.mean(0); _, _, vt = np.linalg.svd(q - c); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
+    rows, cols = np.nonzero(s)
+    return dict(area_mm2=float(best[0]), width_mm=float((cols.max() - cols.min() + 1) * pitch), height_mm=float((rows.max() - rows.min() + 1) * pitch),
+                centre_mm=c, normal=nrm, facing_deg=float(np.degrees(np.arccos(np.clip(nrm[0] * end, -1, 1))))), img
+
+
+def plane_picture(S, c, n, span, px=RIM_PX):
+    """The picture square to the badge's plane through c (a right, b up as a viewer facing it sees)."""
+    import badge as BD
+    r, u = BD.site_axes(n); g = np.arange(-span / 2, span / 2, px) + px / 2; A, Bb = np.meshgrid(g, g[::-1])
+    O = c + n * 200.0 + A.ravel()[:, None] * r + Bb.ravel()[:, None] * u; D = np.tile(-n, (A.size, 1))
+    hit, part, pt, badge, mat, sn = S.cast(O, D)
+    return dict(a=g, badge=badge.reshape(A.shape), sn=sn.reshape(A.shape + (3,)), r=r, u=u, n=n, px=px)
+
+
+def rim(pic, alpha):
+    """Fits the icon's alpha to the badge's box in the picture and walks its outline."""
+    import badge as BD
+    E = pic['badge']; lab, k = ndi.label(ndi.binary_closing(E, np.ones((5, 5), bool)))
+    if not k: return dict(pass_=False, why='no badge in the plane picture')
+    c = np.array(E.shape) // 2; ids, cnt = np.unique(lab[max(c[0] - 40, 0):c[0] + 40, max(c[1] - 40, 0):c[1] + 40], return_counts=True)
+    cnt = cnt[ids > 0]; ids = ids[ids > 0]
+    if not len(ids): return dict(pass_=False, why='no badge at the plane picture\'s centre')
+    # every blob within the centre blob's reach (a badge of separate strokes is several blobs)
+    rows, cols = np.nonzero(lab == ids[np.argmax(cnt)]); keep = np.zeros_like(E)
+    for j in range(1, k + 1):
+        rr, cc = np.nonzero(lab == j)
+        if rr.min() > rows.max() + 200 or rr.max() < rows.min() - 200 or cc.min() > cols.max() + 200 or cc.max() < cols.min() - 200: continue
+        keep |= (lab == j) & E
+    E = keep; rows, cols = np.nonzero(E); px = pic['px']
+    ia = alpha > 0.5; ir, ic = np.nonzero(ia); iH, iW = alpha.shape
+    # icon pixel (x, y) -> picture pixel, by the two boxes
+    sx = (cols.max() - cols.min() + 1) / (ic.max() - ic.min() + 1); sy = (rows.max() - rows.min() + 1) / (ir.max() - ir.min() + 1)
+    def to_pic(x, y): return cols.min() + (x - ic.min()) * sx - 0.5, rows.min() + (y - ir.min()) * sy - 0.5
+    up = 4; a = ndi.zoom(alpha, up, order=1); inside = a > 0.5
+    d = np.where(inside, ndi.distance_transform_edt(inside) - 0.5, -(ndi.distance_transform_edt(~inside) - 0.5)); d = ndi.gaussian_filter(d, 1.0)
+    gy, gx = np.gradient(d)
+    band = np.abs(d) < 0.6; yy, xx = np.nonzero(band)
+    x, y = (xx + 0.5) / up, (yy + 0.5) / up   # icon px
+    g = np.c_[gx[yy, xx], gy[yy, xx]]; g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
+    X, Y = to_pic(x, y); mm_per_icon = np.sqrt(sx * sy) * px
+    # thin the outline to one point per RIM_PX * 2 mm
+    key = np.floor(np.c_[X, Y] / 2).astype(np.int64); _, first = np.unique(key[:, 0] * 1_000_003 + key[:, 1], return_index=True)
+    X, Y, g = X[first], Y[first], g[first]
+    out_dir = -g * np.array([1.0, 1.0])   # outward in picture pixels (y down), as icon pixels are
+    # edge: distance from each outline point to the badge mask's edge
+    edge = E ^ ndi.binary_erosion(E); de = ndi.distance_transform_edt(~edge) * px
+    Xi, Yi = np.clip(np.round(X).astype(int), 0, E.shape[1] - 1), np.clip(np.round(Y).astype(int), 0, E.shape[0] - 1)
+    edge_err = de[Yi, Xi]
+    # tilt just inside: the shading normal's lean along the outward direction
+    step = INSET_MM / px; Xin, Yin = X - out_dir[:, 0] * step, Y - out_dir[:, 1] * step
+    Xn, Yn = np.clip(np.round(Xin).astype(int), 0, E.shape[1] - 1), np.clip(np.round(Yin).astype(int), 0, E.shape[0] - 1)
+    sn = pic['sn'][Yn, Xn]; ow = out_dir[:, :1] * pic['r'] - out_dir[:, 1:] * pic['u']   # picture y runs down, u up
+    lean = np.degrees(np.arcsin(np.clip((sn * ow).sum(1), -1, 1))); inside_ok = E[Yn, Xn]
+    bad = (edge_err > EDGE_MM) | (lean < TILT_DEG) | ~inside_ok
+    # runs along the outline: order the points by walking nearest neighbours
+    from scipy.spatial import cKDTree
+    pts = np.c_[X, Y] * px; tree = cKDTree(pts); order = []; left = np.ones(len(pts), bool); i = 0
+    runs = []; cur = 0.0
+    while left.any():
+        if not left[i]: i = int(np.nonzero(left)[0][0]); cur = 0.0
+        left[i] = False; order.append(i)
+        cur = cur + 2 * px if bad[i] else 0.0; runs.append(cur)
+        dd, jj = tree.query(pts[i], k=8)
+        nxt = [j for dist, j in zip(dd, jj) if j < len(pts) and left[j] and dist < 4 * px * 2]
+        if nxt: i = nxt[0]
+        elif left.any(): i = int(np.nonzero(left)[0][0]); cur = 0.0
+    run = float(max(runs)) if runs else 0.0; share = float(bad.mean())
+    ok = run <= RUN_MM and share <= BAD_SHARE
+    return dict(pass_=bool(ok), outline_points=int(len(pts)), edge_mm_p95=round(float(np.percentile(edge_err, 95)), 2), lean_deg_p10=round(float(np.percentile(lean, 10)), 1),
+                bad_share=round(share, 3), longest_bad_run_mm=round(run, 1), icon_mm_per_px=round(float(mm_per_icon), 3),
+                why=(f'the rim is whole: edge within {EDGE_MM} mm and rolling out at least {TILT_DEG:.0f} deg along {1 - share:.0%} of the outline' if ok
+                     else f'the rim is broken: {share:.0%} of the outline fails (edge off by over {EDGE_MM} mm, or not rolling out), longest run {run:.1f} mm'),
+                _pics=(E, bad, X, Y))
+
+
+def judge(car, wells, badge_arg, expect=True, pics=None):
+    import badge as BD
+    length = float(os.environ['CAR_MM']); fs = 1.0 if json.load(open(wells)).get('front_is', 'x>0') == 'x>0' else -1.0
+    parts = paint_parts(car, length); S = Scene(parts); o = next(p for p in parts if p['name'] == 'outside')
+    L = np.ptp(o['mm'][:, 0]); H = np.ptp(o['mm'][:, 1]); alpha = icon_alpha(badge_arg) if expect else None
+    rows = {}
+    for name, end in (('front', fs), ('rear', -fs)):
+        fr, img = frontal(S, end, L, H)
+        if pics: save(f'{pics}/{name}-frontal.png', img)
+        if fr is None:
+            rows[name] = dict(pass_=not expect, why='no badge at this end' if expect else 'not present (no brand)'); continue
+        if not expect: rows[name] = dict(pass_=False, why='a badge on a car with no brand'); continue
+        ia = alpha > 0.5; ir, ic = np.nonzero(ia); icon_aspect = (np.ptp(ir) + 1) / (np.ptp(ic) + 1)
+        squash = (fr['height_mm'] / fr['width_mm']) / icon_aspect; span = max(fr['width_mm'], fr['height_mm'])
+        okf = fr['facing_deg'] <= FACING_DEG and span >= SPAN_MM and squash >= SQUASH
+        front_row = dict(pass_=bool(okf), facing_deg=round(fr['facing_deg'], 1), width_mm=round(fr['width_mm'], 1), height_mm=round(fr['height_mm'], 1), squash=round(float(squash), 2),
+                         centre_mm=np.round(fr['centre_mm'], 1).tolist(),
+                         why=f'seen head-on: faces {fr["facing_deg"]:.0f} deg off the end, {span:.0f} mm across, height over width {squash:.2f} of the icon\'s'
+                         + ('' if okf else f' (want at most {FACING_DEG:.0f} deg, at least {SPAN_MM:.0f} mm and {SQUASH})'))
+        pic = plane_picture(S, fr['centre_mm'], fr['normal'], 1.5 * span)
+        rr = rim(pic, alpha); E, bad, X, Y = rr.pop('_pics')
+        if pics: save_rim(f'{pics}/{name}-rim.png', E, bad, X, Y)
+        rows[name] = dict(pass_=bool(okf and rr['pass_']), frontal=front_row, rim={k: v for k, v in rr.items() if k != 'pass_'} | dict(pass_=rr['pass_']),
+                          why='; '.join(x['why'] for x in (front_row, rr) if not x['pass_']) or 'reads head-on with a whole rim')
+    out = {k: strip(v) for k, v in rows.items()}
+    ok = all(v['pass_'] for v in rows.values())
+    return dict(expect=bool(expect), PASS=bool(ok), rows=out, why='; '.join(f'{k}: {v["why"]}' for k, v in rows.items() if not v['pass_']) or 'both badges read head-on with whole rims')
+
+
+def strip(v):
+    if isinstance(v, dict): return {('pass' if k == 'pass_' else k): strip(x) for k, x in v.items()}
+    return v
+
+
+def save(path, img):
+    from PIL import Image
+    Image.fromarray((img * 255).astype(np.uint8)).save(path)
+
+
+def save_rim(path, E, bad, X, Y):
+    from PIL import Image
+    rgb = np.dstack([E * 160] * 3).astype(np.uint8)
+    for x, y, b in zip(X, Y, bad):
+        xi, yi = int(round(x)), int(round(y))
+        if 0 <= yi < rgb.shape[0] and 0 <= xi < rgb.shape[1]: rgb[max(yi - 1, 0):yi + 2, max(xi - 1, 0):xi + 2] = (230, 40, 40) if b else (40, 200, 80)
+    Image.fromarray(rgb).save(path)
+
+
+def main(argv):
+    def opt(k):
+        if k not in argv: return None
+        i = argv.index(k); v = argv[i + 1]; del argv[i:i + 2]; return v
+    badge_arg, pics = opt('--badge'), opt('--pics')
+    if len(argv) != 3: sys.exit('usage: badgeview.py <car.glb> <wells/car.json> <out json> [--badge <brand id | picture>] [--pics <dir>]')
+    car, wells, out = argv
+    if pics: os.makedirs(pics, exist_ok=True)
+    g = judge(car, wells, badge_arg, expect=bool(badge_arg), pics=pics)
+    json.dump(g, open(out, 'w'), indent=1); print(json.dumps(dict(PASS=g['PASS'], why=g['why'])))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

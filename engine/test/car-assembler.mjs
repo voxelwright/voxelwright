@@ -82,7 +82,7 @@ const badgeNode = list.nodes.find((n) => n.name === 'badge'), badgeGate = list.n
 const tools = { python: 'py', blender: 'bl' }
 assert.ok(resolveNode(badgeNode, uncutVals, tools).cmd.includes('/w/car-cabin.glb') && !resolveNode(badgeNode, uncutVals, tools).cmd.includes('--badge'), 'no brand: the badge node runs without --badge (a pass-through)')
 assert.ok(resolveNode(badgeNode, { ...uncutVals, badge: '/b/icon.webp' }, tools).cmd.join(' ').includes('--badge /b/icon.webp'), 'a brand: the badge node gets its emblem')
-assert.ok(!resolveNode(badgeGate, uncutVals, tools).cmd.includes('--expect') && resolveNode(badgeGate, { ...uncutVals, badge: '/b/icon.webp' }, tools).cmd.includes('--expect'), 'the badge gate expects a badge only with a brand')
+assert.ok(!resolveNode(badgeGate, uncutVals, tools).cmd.includes('--expect') && resolveNode(badgeGate, { ...uncutVals, badge: '/b/icon.webp' }, tools).cmd.join(' ').includes('--expect --badge /b/icon.webp'), 'the badge gate expects a badge only with a brand, and reads its outline from the emblem')
 assert.equal(resolveNode(badgeNode, { ...uncutVals, route: 'twomesh' }, tools), null, 'the badge node is uncut only')
 assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).optional.some((g) => g.inputs?.includes('{gates}/badgegate.json')), 'the uncut gate reads the badge row')
 assert.equal(resolveNode(interiorNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'interior is off without --key-views (no mask, no glass to fit)')

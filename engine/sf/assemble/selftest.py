@@ -842,8 +842,9 @@ def uncut_cabin(bad):
 
 
 def badge_stage(bad):
-    """The brand badge stage and its gate (#1373, badgegate.selftest): front and rear placed on the centreline, bytes the same twice,
-    chrome that is not repaintable, the bevel in the normal map, nothing on the side, glass or lamps, and a pass-through with no brand."""
+    """The brand badge stage and its gate (#1373, badgegate.selftest): a pass-through with no brand, a badge part at each end on the
+    centreline, bytes the same twice, pictures on a flat backdrop keyed and a busy one refused, and made faults (repaintable, sunk, lifted,
+    off the centreline, facing the sky, a bitten rim) each failing their row."""
     import badgegate
     old = os.environ.get('CAR_MM')
     try: bad += badgegate.selftest()

@@ -1,53 +1,62 @@
-# The car's brand badge (#1373): the brand's emblem on the nose and on the tailgate, as a chrome decal in the outside's own maps.
+# The car's brand badge (#1373): the brand's emblem as its own small mesh on the nose and the tailgate, raised and bevelled, standing on
+# a plinth, with its own 256 px colour and material maps. The outside's mesh and maps are not touched; the badge is one more node, `badge`.
 #   python -I -B badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--place <json>]
-# Without --badge (or with an empty one) the car passes through unchanged and badge.json says why (a car with no brand).
+# Without --badge (or with an empty one) the car passes through unchanged and badge.json says why (a car with no brand). With one, a
+# picture that cannot be made into an emblem stops the stage (exit 1): a branded car never passes as an unbranded one.
 #
-# Why a decal and not a mesh (#1373, December 11, 2026). The pack (husk-read.mjs partKind) takes paint parts named `outside` or
-# `lamp_*` only, and its level 0 shares one 60,000-triangle body budget across paint parts while `outside` already holds 60,000:
-# a badge part over ~3,000 triangles re-simplifies the whole body. The decal changes no format: the game's lit shader reads the
-# colour, the 16-bit normal map and the material map (R paint mask, G roughness, B metallic, A coat) per pixel today.
-# On the Rove (4600 mm) a 100 mm badge spans 28 texels of the 2048 px colour map (3.5 mm a texel), 55 of the 4096 px normal map
-# (1.8 mm) and 28 of the material map, which this stage writes at the colour map's size when the car has none.
+# Why a mesh and not a decal in the outside's maps (December 11, 2026; matched renders and badgeview.py on the Rove in PR #1382):
+# - the decal's edge was drawn in 3.5 mm colour texels on a 4600 mm car, so it stepped, and a UV chart seam through the site cut the rim;
+#   the mesh's edge is geometry and its maps are its own, so nothing it draws crosses a body seam;
+# - the decal needed a flat spot, and a grille has none, so the Rove's front badge went on the hood's leading edge facing 56 deg up,
+#   where it mirrors the sky as the white paint does and washes out. The mesh stands facing the end on a plinth that reaches back into
+#   the body, so a honeycomb grille is a mount;
+# - the decal made a material map the size of the colour map for the whole outside (22.37 MB of GPU memory with mips on desktop); the
+#   mesh's three maps are 256 px (about 0.35 MB each with mips) and the outside keeps no material map it did not have.
 #
-# What it writes, inside the emblem only (the icon's alpha; no texel outside it changes, and none on glass or lamps):
-# - colour: the icon's flat colour as the metal's reflectance (F0), never the pre-lit badge render's highlights, floored at 0.04.
-# - material: paint mask 0 (a respray never paints the emblem), roughness 0.18, metallic 1, coat 1 (A stays 255: a texel with A 0
-#   may be premultiplied away by a PNG decoder). A car without a material map gets one: the game's fallback texel (255, 89, 0, 255)
-#   everywhere else, so the rest of the car draws as before.
-# - normals: a raised rim, RIM_MM high over BEVEL_MM from the emblem's edge, plus DETAIL_MM of relief from the icon's luminance, turned
-#   into the bevel's normals in the frame the page decodes (normalbake.solve_frame), so live sun and sky move across it.
-# Chart seams: the gutter texels next to stamped ones take the stamped value (the nearest covered texel, as every map's gutter does).
+# The picture (load_icon): a brand id resolves to its shipped flat icon (engine/page/brands/<id>-icon.webp). Any picture is used by its
+# alpha; one without a transparent background (an uploaded JPEG, a drawn badge on a flat grey) has its backdrop keyed out: the border's
+# colour, flood-filled from the border within a tolerance, so grey inside the emblem stays. A busy border stops the stage. The emblem
+# is then cropped to its box and padded square (PAD of the side), at ICON_SIDE px.
 #
-# Placement, per end: on the centreline (z = 0), at the height of that end's lamps in the mask map (head lamps at the front, tail
-# lamps at the rear; 0.55 of the end's height without them), then the flattest spot within SEARCH_MM up or down whose footprint
-# faces the end, lies within FLAT_MM of one plane, and touches no glass, lamp or reflector. The emblem's up is the world's up
-# projected on that plane. Size: SIZE_SHARE of the car's width, within SIZE_MM; shrunk by 15% steps to MIN_MM where no spot fits.
-# --place <json> overrides any of it: {"front": {"y_mm": 640, "z_mm": 0, "size_mm": 110} | false, "rear": {...} | false}
-# (y from the body's lowest point, z across, 0 on the centreline; false: no badge at that end).
+# Geometry, in the badge's plane (a right, b up as a viewer facing the end sees it, mm; the icon square SIZE mm on a side): the icon's
+# alpha edge (signed distance from its 0.5 level, upsampled 4x) gives rings of points at d = 0, BEVEL/2 and BEVEL inside the edge and a
+# sparse fill further in; their Delaunay triangles inside the edge are the face. Its height is WALL + ROUND sin(pi/2 d/BEVEL): the edge
+# rolls over like a pressed badge, so highlights run round it, and the face's normals are that surface's own (no normal map). The outline
+# drops as a chrome wall to the badge's back, then as a dark plinth to RAY_PAST behind the body under each outline point.
+#
+# Maps (ATLAS px; the icon in the top-left ICON_PX square, a chrome patch and a plinth patch in the bottom row):
+# - colour: the icon's colour; metal where the icon is light and not saturated (silver, grey, gold strokes: metallic 1, roughness
+#   METAL's G, the colour as F0), enamel where it is dark or saturated (a black face, red and blue arcs: metallic 0, glossy, coated).
+# - material: R (paint mask) 0 everywhere, so a respray never paints the badge; G roughness, B metallic, A coat 255.
+#
+# Placement, per end: on the centreline at the height of that end's lamps in the mask map (0.55 of its height without them), searched
+# SEARCH_MM up and down. The badge faces the end, tilted at most PITCH_MAX_DEG to the surface behind it; its footprint must hit the body
+# everywhere within MAX_GAP_MM behind its frontmost point and touch no glass, lamp or reflector. The flattest, squarest spot nearest the
+# anchor wins. --place <json> overrides it: {"front": {"y_mm", "z_mm", "size_mm", "pitch_deg"} | false, "rear": ...} (y from the
+# body's lowest point, z across; false: no badge at that end).
 import sys, os, io, json, time, hashlib, shutil
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
 Image.MAX_IMAGE_PIXELS = None
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 ICONS = os.path.normpath(os.path.join(HERE, '..', '..', 'page', 'brands'))   # <brand>-icon.webp: flat colour, alpha (import-brand-assets.mjs)
-SIZE_SHARE, SIZE_MM, MIN_MM = 0.058, (95.0, 135.0), 60.0   # the icon square's side (the emblem fills 88% of it)
-SEARCH_MM, STEP_MM = 220.0, 5.0
-FLAT_MM, FACE_MIN, HIT_COS = 4.0, 0.5, np.cos(np.radians(35))   # footprint within 4 mm of one plane, the plane facing the end, no hit normal over 35 deg off it
-DEPTH_MM, SHEET_COS = 15.0, 0.5   # a texel is on the badge's sheet within 15 mm of its plane and facing within 60 deg (no wrap onto a side face)
-RIM_MM, BEVEL_MM, DETAIL_MM = 1.2, 2.5, 0.6
-CHROME = (0, 46, 255, 255)        # material texel: paint 0, roughness 0.18, metallic 1, coat 1
-FALLBACK = (255, 89, 0, 255)      # page/husk-materials.ts HUSK_MATERIAL_FALLBACK_RGBA: what a part without a map draws with
-F0_MIN = 0.04
-GUTTER_PX, SS = 2, 4
+ICON_SIDE, PAD = 256, 0.06
+KEY_SPREAD, KEY_TOL = 0.12, 0.06   # a backdrop's border may vary by 0.12 (sRGB, any channel); pixels within tolerance of it are backdrop
+ATLAS, ICON_PX = 256, 224
+CHROME_PATCH, PLINTH_PATCH = (4, 232, 24, 252), (232, 232, 252, 252)   # x0, y0, x1, y1 px
+WALL_MM, ROUND_MM, BEVEL_MM = 1.2, 1.4, 2.2
+EDGE_STEP_MM, FILL_STEP_MM = 1.2, 7.0
+SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
+SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
+METAL = (0, 64, 255, 255); ENAMEL = (0, 31, 0, 255); PLINTH = (0, 115, 0, 255)   # material texels: roughness 0.25, 0.12, 0.45
+CHROME_F0, PLINTH_RGB = (0.80, 0.80, 0.82), (0.025, 0.025, 0.028)                  # linear
 
 
 def unit(v): return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
 def lin(c): return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
 def srgb(c): c = np.clip(c, 0, 1); return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
-def smoothstep(a, b, x): t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
 
 
 def resolve_badge(arg):
@@ -59,13 +68,38 @@ def resolve_badge(arg):
     sys.exit(f'badge: {arg} is neither a picture nor a brand with an icon in {ICONS}')
 
 
+def key_backdrop(rgb):
+    """(alpha, why) for an opaque picture on a flat backdrop: the border's colour, flood-filled from the border; (None, why) if the
+    border is not one colour."""
+    b = np.concatenate([rgb[:3].reshape(-1, 3), rgb[-3:].reshape(-1, 3), rgb[:, :3].reshape(-1, 3), rgb[:, -3:].reshape(-1, 3)])
+    bg = np.median(b, 0); spread = float(np.percentile(np.abs(b - bg).max(1), 90))
+    if spread > KEY_SPREAD: return None, f'its background is not one flat colour (border varies by {spread:.2f}): give a picture with a transparent background'
+    lo = max(1.5 * spread, KEY_TOL * 0.5); hi = lo + KEY_TOL
+    dist = np.abs(rgb - bg).max(2); lab, _ = ndi.label(dist < hi)
+    edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]]); back = np.isin(lab, edge[edge > 0])
+    alpha = np.where(back, np.clip((dist - lo) / (hi - lo), 0, 1), 1.0)
+    return alpha, f'backdrop {np.round(bg * 255).astype(int).tolist()} keyed out'
+
+
 def load_icon(path):
-    """(alpha [H, W] 0..1, linear colour [H, W, 3]) of a picture with a transparent background, or (None, why)."""
-    im = Image.open(path)
-    if 'A' not in im.getbands(): return None, f'{os.path.basename(path)} has no alpha: a picture on a backdrop (a drawn or uploaded badge) is not stamped'
-    a = np.asarray(im.convert('RGBA')).astype(np.float64) / 255.0
-    if (a[..., 3] < 0.5).mean() < 0.02: return None, f'{os.path.basename(path)} has no transparent background: not stamped'
-    return a[..., 3], lin(a[..., :3])
+    """(alpha [S, S] 0..1, linear colour [S, S, 3], how) of the emblem cropped to its box and padded square, or (None, why, None)."""
+    im = Image.open(path); name = os.path.basename(path)
+    a = np.asarray(im.convert('RGBA')).astype(np.float64) / 255.0; how = 'its own alpha'
+    if 'A' not in im.getbands() or (a[..., 3] < 0.5).mean() < 0.02:
+        alpha, how = key_backdrop(a[..., :3])
+        if alpha is None: return None, f'{name}: {how}', None
+        a = np.dstack([a[..., :3], alpha])
+    fg = a[..., 3] > 0.5
+    if not (0.02 <= fg.mean() <= 0.97): return None, f'{name}: the emblem covers {fg.mean():.0%} of the picture (want 2% to 97%)', None
+    ys, xs = np.nonzero(fg); y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    side = int(round(max(y1 - y0, x1 - x0) / (1 - 2 * PAD))); cy, cx = (y0 + y1) // 2, (x0 + x1) // 2
+    sq = np.zeros((side, side, 4)); oy, ox = cy - side // 2, cx - side // 2
+    sy0, sx0 = max(oy, 0), max(ox, 0); sy1, sx1 = min(oy + side, a.shape[0]), min(ox + side, a.shape[1])
+    sq[sy0 - oy:sy1 - oy, sx0 - ox:sx1 - ox] = a[sy0:sy1, sx0:sx1]
+    pre = np.dstack([sq[..., :3] * sq[..., 3:], sq[..., 3:]])   # premultiplied, so resizing never pulls the backdrop's colour in
+    chans = [np.asarray(Image.fromarray(pre[..., k].astype(np.float32), 'F').resize((ICON_SIDE, ICON_SIDE), Image.LANCZOS)) for k in range(4)]
+    al = np.clip(chans[3], 0, 1); col = np.clip(np.dstack(chans[:3]) / np.maximum(al, 1e-4)[..., None], 0, 1)
+    return al, lin(col), how
 
 
 def bilinear(img, x, y):
@@ -104,21 +138,6 @@ def to_mm(p, frame):
     c0, mm, y0 = frame; q = (p - c0) * mm; q[:, 1] = (p[:, 1] - y0) * mm; return q
 
 
-def texels(uv, idx, ids, tris_mask, size):
-    """Covered texels whose triangle is selected: (yy, xx, tri, barycentric weights [n, 3])."""
-    yy, xx = np.nonzero(ids); tri = ids[yy, xx] - 1; keep = tris_mask[tri]; yy, xx, tri = yy[keep], xx[keep], tri[keep]
-    c = (np.stack([xx, yy], 1) + 0.5) / size
-    a, b, d = uv[idx[tri, 0]], uv[idx[tri, 1]], uv[idx[tri, 2]]
-    v0, v1, v2 = b - a, d - a, c - a
-    den = v0[:, 0] * v1[:, 1] - v1[:, 0] * v0[:, 1]; den = np.where(np.abs(den) < 1e-12, 1e-12, den)
-    w1 = (v2[:, 0] * v1[:, 1] - v1[:, 0] * v2[:, 1]) / den; w2 = (v0[:, 0] * v2[:, 1] - v2[:, 0] * v0[:, 1]) / den
-    w1, w2 = np.clip(w1, 0, 1), np.clip(w2, 0, 1); s = np.maximum(w1 + w2, 1.0); w1, w2 = w1 / s, w2 / s
-    return yy, xx, tri, np.c_[1 - w1 - w2, w1, w2]
-
-
-def mix(V, idx, tri, w): return (V[idx[tri]] * w[:, :, None]).sum(1)
-
-
 def mask_at(mask, uvs):
     """The mask map's texel (RGBA, A as stored: 255 where reflector) under glTF UVs, nearest."""
     H, W = mask.shape[:2]; x = np.clip((uvs[:, 0] % 1 * W).astype(int), 0, W - 1); y = np.clip((uvs[:, 1] % 1 * H).astype(int), 0, H - 1)
@@ -128,7 +147,6 @@ def mask_at(mask, uvs):
 def blocked(m): return (m[:, 0] > 127) | (m[:, 1] > 127) | (m[:, 2] > 127) | (m[:, 3] > 127)
 
 
-# ---------------------------------------------------------------- placement
 class Surface:
     def __init__(self, Pmm, idx, uv, mask):
         import open3d as o3d
@@ -158,33 +176,8 @@ def site_axes(n):
     return np.cross(up, n), up   # right as a viewer facing the surface sees it (looking along -n), up
 
 
-def try_site(S, end, y, z, size):
-    """The badge plane at (y, z) on one end (+1 or -1 along x), or (None, why)."""
-    L = np.ptp(S.P[:, 0]); o = np.array([[end * (L / 2 + 400.0), y, z]]); d = np.array([[-end, 0.0, 0.0]])
-    hit, p, fn, _ = S.cast(o, d)
-    if not hit[0]: return None, 'no surface'
-    p = p[0]; n = fn[0] * np.sign(fn[0, 0] * end or 1.0)
-    for _ in range(2):   # the plane of the footprint's hits, then again around it
-        r, u = site_axes(n); off = disc(0.5 * size * 0.95)
-        O = p + n * 80.0 + off[:, :1] * r + off[:, 1:] * u
-        hit, q, hn, uvs = S.cast(O, np.tile(-n, (len(O), 1)))
-        if not hit.all(): return None, 'footprint off the body'
-        c = q.mean(0); _, _, vt = np.linalg.svd(q - c); nf = vt[2] * np.sign(vt[2] @ n or 1.0)
-        n = nf
-    res = np.abs((q - c) @ n); hn = hn * np.sign((hn @ n))[:, None]
-    if n[0] * end < FACE_MIN: return None, f'faces {np.degrees(np.arccos(np.clip(n[0] * end, -1, 1))):.0f} deg off the end'
-    if res.max() > FLAT_MM: return None, f'not flat ({res.max():.1f} mm off one plane)'
-    if (hn @ n).min() < HIT_COS: return None, 'folded footprint'
-    big = disc(0.5 * size * 1.15); O = p + n * 80.0 + big[:, :1] * r + big[:, 1:] * u
-    hit, _, _, uvs = S.cast(O, np.tile(-n, (len(O), 1)))
-    if blocked(mask_at(S.mask, uvs[hit])).any(): return None, 'touches glass, a lamp or a reflector'
-    centre = p - n * ((p - c) @ n)   # the footprint plane under the centre ray
-    r, u = site_axes(n)
-    return dict(centre_mm=centre, normal=n, right=r, up=u, size_mm=size, flat_mm=float(res.max())), None
-
-
 def lamp_height(S, end, channel):
-    """Median height of the mask's head (G) or tail (B) lamp at one end, from the mesh's vertices' UVs: None without lamps."""
+    """Median height of the mask's head (G) or tail (B) lamp at one end, from the mesh's triangles' UVs: None without lamps."""
     L = np.ptp(S.P[:, 0]); cen = S.P[S.idx].mean(1); cuv = S.uv[S.idx].mean(1)
     at = (cen[:, 0] * end > 0.3 * L) & (S.fn[:, 0] * end > 0.2)
     if not at.any(): return None
@@ -192,11 +185,97 @@ def lamp_height(S, end, channel):
     return float(np.median(cen[at][lit, 1])) if lit.sum() >= 3 else None
 
 
+# ---------------------------------------------------------------- the emblem's mesh
+def ramp(d):
+    """(height, d height / d d) of the face at signed distance d mm inside the edge."""
+    t = np.clip(d / BEVEL_MM, 0, 1)
+    return WALL_MM + ROUND_MM * np.sin(0.5 * np.pi * t), np.where(d < BEVEL_MM, ROUND_MM * 0.5 * np.pi / BEVEL_MM * np.cos(0.5 * np.pi * t), 0.0)
+
+
+class Icon:
+    """The icon's signed distance (mm, inside positive) and its unit gradient at badge size `size`, on badge-plane points (a, b)."""
+    def __init__(self, alpha, size, up=4):
+        a = ndi.zoom(alpha, up, order=1); inside = a > 0.5; self.N = a.shape[0]; self.size = size; self.px = size / self.N
+        d = np.where(inside, ndi.distance_transform_edt(inside) - 0.5, -(ndi.distance_transform_edt(~inside) - 0.5))
+        self.d = ndi.gaussian_filter(d, 1.0) * self.px
+        gy, gx = np.gradient(self.d, self.px); self.ga, self.gb = gx, -gy
+    def xy(self, a, b): return (a / self.size + 0.5) * self.N, (0.5 - b / self.size) * self.N
+    def sdf(self, a, b): x, y = self.xy(a, b); return bilinear(self.d, x, y)
+    def grad(self, a, b):
+        x, y = self.xy(a, b); g = np.c_[bilinear(self.ga, x, y), bilinear(self.gb, x, y)]
+        return g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
+
+
+def thin(p, step):
+    """Points no closer than about `step` (one kept per grid cell, then close pairs dropped)."""
+    from scipy.spatial import cKDTree
+    if not len(p): return p
+    key = np.floor(p / (0.7 * step)).astype(np.int64); _, first = np.unique(key[:, 0] * 1_000_003 + key[:, 1], return_index=True); p = p[np.sort(first)]
+    drop = set(j for i, j in sorted(cKDTree(p).query_pairs(0.55 * step)))
+    return p[[i for i in range(len(p)) if i not in drop]]
+
+
+def ring(I, level, step):
+    """Points on the level set d = level (mm), about `step` apart."""
+    y, x = np.nonzero(np.abs(I.d - level) < 0.75 * I.px)
+    p = thin(np.c_[(x + 0.5) / I.N * I.size - I.size / 2, I.size / 2 - (y + 0.5) / I.N * I.size], step)
+    for _ in range(3):   # Newton steps onto the level
+        p = p - (I.sdf(p[:, 0], p[:, 1]) - level)[:, None] * I.grad(p[:, 0], p[:, 1])
+    return p
+
+
+def build(alpha, size):
+    """The badge's face in its own plane: points P (a, b), triangles, heights z, normals, and the outline's edges in face order."""
+    from scipy.spatial import Delaunay
+    I = Icon(alpha, size)
+    rings = [ring(I, 0.0, EDGE_STEP_MM), ring(I, 0.5 * BEVEL_MM, EDGE_STEP_MM), ring(I, BEVEL_MM, 1.15 * EDGE_STEP_MM)]
+    g = np.arange(-size / 2, size / 2, FILL_STEP_MM) + FILL_STEP_MM / 2; A, Bb = np.meshgrid(g, g); fill = np.c_[A.ravel(), Bb.ravel()]
+    fill = fill[I.sdf(fill[:, 0], fill[:, 1]) > BEVEL_MM + 0.5 * FILL_STEP_MM]
+    edge_n = len(rings[0]); P = np.vstack(rings + [fill])
+    tri = Delaunay(P).simplices
+    c = P[tri].mean(1); keep = I.sdf(c[:, 0], c[:, 1]) > 0.02
+    for k in range(3):   # and every edge's midpoint inside, so no chord cuts across a notch
+        m = (P[tri[:, k]] + P[tri[:, (k + 1) % 3]]) / 2; keep &= I.sdf(m[:, 0], m[:, 1]) > -0.15
+    tri = tri[keep]
+    e1, e2 = P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]; cw = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) < 0
+    tri[cw] = tri[cw][:, [0, 2, 1]]
+    d = np.maximum(I.sdf(P[:, 0], P[:, 1]), 0.0); d[:edge_n] = 0.0
+    z, dz = ramp(d); gr = I.grad(P[:, 0], P[:, 1])
+    nrm = unit(np.c_[-dz[:, None] * gr, np.ones(len(P))])
+    E = np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]
+    key = np.minimum(E[:, 0], E[:, 1]) * len(P) + np.maximum(E[:, 0], E[:, 1]); u, cnt = np.unique(key, return_counts=True)
+    return dict(I=I, P=P, tri=tri, z=z, nrm=nrm, outline=E[np.isin(key, u[cnt == 1])], edge_n=edge_n)
+
+
+# ---------------------------------------------------------------- placement
+def site_at(S, end, y, z, size, pitch=None):
+    """The badge's frame at (y, z) on one end, facing the end (tilted to the surface, or `pitch` deg up), or (None, why)."""
+    L = np.ptp(S.P[:, 0]); c0 = np.array([end * L / 2, y, z])
+    def foot(n):
+        r, u = site_axes(n); off = disc(0.5 * size * 1.04, rings=6, spokes=20)
+        O = c0 + n * 300.0 + off[:, :1] * r + off[:, 1:] * u
+        hit, q, _, _ = S.cast(O, np.tile(-n, (len(O), 1))); return hit, q, r, u, O
+    if pitch is None:
+        hit, q, *_ = foot(np.array([end, 0.0, 0.0])); pitch = 0.0
+        if hit.sum() >= 8:
+            cq = q[hit].mean(0); _, _, vt = np.linalg.svd(q[hit] - cq); nf = vt[2] * np.sign(vt[2][0] * end or 1.0)
+            pitch = float(np.clip(np.degrees(np.arctan2(nf[1], nf[0] * end)), -PITCH_MAX_DEG, PITCH_MAX_DEG))
+    t = np.radians(pitch); n = np.array([end * np.cos(t), np.sin(t), 0.0])
+    hit, q, r, u, O = foot(n)
+    if not hit.all(): return None, 'footprint off the body'
+    depth = (O - q) @ n; front = depth.min(); gap = float(depth.max() - front)
+    if gap > MAX_GAP_MM: return None, f'{gap:.0f} mm deep behind the badge'
+    big = disc(0.5 * size * 1.2, rings=6, spokes=20); Ob = c0 + n * 300.0 + big[:, :1] * r + big[:, 1:] * u
+    hb, _, _, uvb = S.cast(Ob, np.tile(-n, (len(Ob), 1)))
+    if blocked(mask_at(S.mask, uvb[hb])).any(): return None, 'touches glass, a lamp or a reflector'
+    return dict(centre_mm=c0 + n * (300.0 - front), normal=n, right=r, up=u, size_mm=size, gap_mm=gap, pitch_deg=float(pitch)), None
+
+
 def place(S, end, name, width, end_height, override):
     if override is False: return None, 'off (--place)'
-    size = float((override or {}).get('size_mm', np.clip(SIZE_SHARE * width, *SIZE_MM)))
-    if override and 'y_mm' in override:
-        st, why = try_site(S, end, float(override['y_mm']), float(override.get('z_mm', 0.0)), size)
+    o = override or {}; size = float(o.get('size_mm', np.clip(SIZE_SHARE * width, *SIZE_MM)))
+    if 'y_mm' in o:
+        st, why = site_at(S, end, float(o['y_mm']), float(o.get('z_mm', 0.0)), size, o.get('pitch_deg'))
         return (dict(st, anchor='--place') if st else None), why
     anchor = lamp_height(S, end, 1 if name == 'front' else 2); how = 'lamps'
     if anchor is None: anchor = 0.55 * end_height; how = 'end height'
@@ -205,59 +284,86 @@ def place(S, end, name, width, end_height, override):
     while size >= MIN_MM - 1e-6:
         best = None
         for y in ys:
-            st, why = try_site(S, end, float(y), 0.0, size)
+            st, why = site_at(S, end, float(y), 0.0, size)
             if st is None: continue
-            score = st['flat_mm'] + 0.03 * abs(y - anchor)   # 1 mm flatter is worth 33 mm further from the anchor
+            score = st['gap_mm'] + 0.5 * abs(st['pitch_deg']) + 0.05 * abs(y - anchor)   # 1 mm shallower is worth 20 mm nearer the anchor
             if best is None or score < best[0] - 1e-9: best = (score, st)
         if best: return dict(best[1], anchor=f'{how} {anchor:.0f} mm'), None
-        size *= 0.85
-    return None, f'no flat spot within {SEARCH_MM:.0f} mm of {how} ({why})'
+        size *= 0.9
+    return None, f'no mount within {SEARCH_MM:.0f} mm of {how} ({why})'
 
 
-# ---------------------------------------------------------------- the emblem's height field
-def relief(alpha, colour, size_mm, pitch_mm):
-    """(dh/da, dh/db) maps [H, W] in mm per mm: a rim RIM_MM high over BEVEL_MM from the edge plus DETAIL_MM of the icon's luminance,
-    low-passed to the map's texel so the bevel never aliases. a runs right, b up (image y runs down)."""
-    H, W = alpha.shape; px = size_mm / W; inside = alpha > 0.5
-    d_in = ndi.distance_transform_edt(inside) * px
-    ramp = smoothstep(0.0, BEVEL_MM, d_in)
-    lum = ndi.gaussian_filter(colour @ np.array([0.2126, 0.7152, 0.0722]), 0.6 / px)
-    h = RIM_MM * ramp + DETAIL_MM * lum * ramp
-    h = ndi.gaussian_filter(h, max(0.35 * pitch_mm, 0.5 * px) / px)
-    gy, gx = np.gradient(h, px)
-    return gx, -gy
+# ---------------------------------------------------------------- maps and the part
+def maps(alpha, colour):
+    """(colour RGB, material RGBA, coat RGB) atlases as uint8 and the emblem's metal share; the emblem's colour is carried past its
+    edge so filtering never pulls the background in."""
+    al = np.asarray(Image.fromarray(alpha.astype(np.float32), 'F').resize((ICON_PX, ICON_PX), Image.BILINEAR))
+    rgb = np.dstack([np.asarray(Image.fromarray(srgb(colour[..., k]).astype(np.float32), 'F').resize((ICON_PX, ICON_PX), Image.BILINEAR)) for k in range(3)])
+    inside = al > 0.5; _, (iy, ix) = ndi.distance_transform_edt(~inside, return_indices=True); rgb = np.clip(rgb[iy, ix], 0, 1)
+    li = lin(rgb); lum = li @ np.array([0.2126, 0.7152, 0.0722]); sat = rgb.max(-1) - rgb.min(-1)
+    metal = (lum > 0.18) & (sat < 0.55)
+    col = np.zeros((ATLAS, ATLAS, 3)); mat = np.zeros((ATLAS, ATLAS, 4), np.uint8); mat[:] = PLINTH
+    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.maximum(li, 0.04), li); mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], METAL, ENAMEL)
+    x0, y0, x1, y1 = CHROME_PATCH; col[y0:y1, x0:x1] = CHROME_F0; mat[y0:y1, x0:x1] = METAL
+    x0, y0, x1, y1 = PLINTH_PATCH; col[y0:y1, x0:x1] = PLINTH_RGB; mat[y0:y1, x0:x1] = PLINTH
+    return np.round(srgb(col) * 255).astype(np.uint8), mat, np.repeat(mat[..., 3:4], 3, 2), float(metal[inside].mean())
 
 
-# ---------------------------------------------------------------- stamping
-def site_texels(site, pt, nr, uvs, mask):
-    q = pt - site['centre_mm']; a = q @ site['right']; b = q @ site['up']; dep = q @ site['normal']; half = 0.5 * site['size_mm']
-    sel = (np.abs(a) <= half) & (np.abs(b) <= half) & (np.abs(dep) <= DEPTH_MM) & (nr @ site['normal'] >= SHEET_COS)
-    sel &= ~blocked(mask_at(mask, uvs))
-    return sel, a, b
+def patch_uv(p): x0, y0, x1, y1 = p; return np.array([(x0 + x1) / 2, (y0 + y1) / 2]) / ATLAS
 
 
-def coverage(alpha, colour, a, b, size, pitch):
-    """Mean alpha over each texel's footprint (SS x SS points, pitch mm square) and the alpha-weighted mean colour there."""
-    H, W = alpha.shape; acc = np.zeros(len(a)); col = np.zeros((len(a), 3)); pre = colour * alpha[..., None]
-    for i in range(SS):
-        for j in range(SS):
-            aa = a + ((i + 0.5) / SS - 0.5) * pitch; bb = b + ((j + 0.5) / SS - 0.5) * pitch
-            x = (aa / size + 0.5) * W; y = (0.5 - bb / size) * H
-            out = (x < 0) | (x > W) | (y < 0) | (y > H)
-            al = np.where(out, 0.0, bilinear(alpha, x, y)); acc += al
-            col += np.where(out[:, None], 0.0, bilinear(pre, x, y))
-    cov = acc / (SS * SS); return cov, col / np.maximum(acc, 1e-9)[:, None]
+def badge_part(M, site, S, frame):
+    """Vertices (GLB units), normals, UVs and triangles of one badge at its site."""
+    P, tri, z, nrm, outline = M['P'], M['tri'], M['z'], M['nrm'], M['outline']; size = site['size_mm']
+    r, u, n, c = site['right'], site['up'], site['normal'], site['centre_mm']
+    world = lambda a, b, h: c + a[:, None] * r + b[:, None] * u + h[:, None] * n
+    turn = lambda v: v[:, :1] * r + v[:, 1:2] * u + v[:, 2:3] * n
+    sc = ICON_PX / ATLAS
+    fv = world(P[:, 0], P[:, 1], z); fn = turn(nrm); fuv = np.c_[(P[:, 0] / size + 0.5) * sc, (0.5 - P[:, 1] / size) * sc]
+    ids = np.unique(outline.ravel()); at = np.full(len(P), -1); at[ids] = np.arange(len(ids)); o = at[outline]
+    Pa, Pb = P[ids, 0], P[ids, 1]; wn = turn(np.c_[-M['I'].grad(Pa, Pb), np.zeros(len(ids))])
+    base = world(Pa, Pb, np.zeros(len(ids)))
+    hit, q, _, _ = S.cast(base + n * 0.5, np.tile(-n, (len(ids), 1)))
+    back = np.clip(np.where(hit, (base - q) @ n + RAY_PAST, 2.0), 1.0, MAX_GAP_MM + RAY_PAST + 5)
+    top, bot = world(Pa, Pb, z[ids]), world(Pa, Pb, -back)
+    k = len(ids); cuv, puv = patch_uv(CHROME_PATCH), patch_uv(PLINTH_PATCH)
+    jit = np.c_[np.linspace(0, 1, k), np.zeros(k)] * 0.002   # every wall triangle keeps a UV area
+    V = np.vstack([fv, top, base, base, bot]); N = np.vstack([fn, wn, wn, wn, wn])
+    UV = np.vstack([fuv, cuv + jit, cuv + jit + [0, 0.002], puv + jit, puv + jit + [0, 0.002]])
+    T, Mi, Mp, Bo = len(fv), len(fv) + k, len(fv) + 2 * k, len(fv) + 3 * k; i, j = o[:, 0], o[:, 1]
+    wall = np.r_[np.c_[T + i, Mi + i, Mi + j], np.c_[T + i, Mi + j, T + j], np.c_[Mp + i, Bo + i, Bo + j], np.c_[Mp + i, Bo + j, Mp + j]]
+    F = np.r_[tri, wall]
+    e1, e2 = V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]; flip = (np.cross(e1, e2) * N[F].sum(1)).sum(1) < 0; F[flip] = F[flip][:, [0, 2, 1]]
+    c0, mm, y0 = frame; G = V / mm + c0; G[:, 1] = V[:, 1] / mm + y0
+    return G, N, UV, F
 
 
-def gutter(img, ids, stamped):
-    """Uncovered texels within GUTTER_PX of a stamped texel take their nearest covered texel's value where that texel was stamped."""
-    ys, xs = np.nonzero(stamped)
-    if not len(ys): return 0
-    y0, y1 = max(ys.min() - 8, 0), min(ys.max() + 9, img.shape[0]); x0, x1 = max(xs.min() - 8, 0), min(xs.max() + 9, img.shape[1])
-    cov = ids[y0:y1, x0:x1] > 0; st = stamped[y0:y1, x0:x1]
-    d, (iy, ix) = ndi.distance_transform_edt(~cov, return_indices=True)
-    g = ~cov & (d <= GUTTER_PX) & st[iy, ix]
-    win = img[y0:y1, x0:x1]; win[g] = win[iy[g], ix[g]]; return int(g.sum())
+def add_part(J, B, name, pos, nrm, uv, idx, colour_png, mat_png, coat_png):
+    """Appends a node with one primitive and its own material (colour, extras.materialTexture, metallicRoughness, clear coat)."""
+    import matmap
+    B = bytearray(B)
+    def view(data, target=None):
+        while len(B) % 4: B.append(0)
+        v = {'buffer': 0, 'byteOffset': len(B), 'byteLength': len(data)}
+        if target: v['target'] = target
+        J['bufferViews'].append(v); B.extend(data); return len(J['bufferViews']) - 1
+    def accessor(arr, ctype, typ, target, box=False):
+        a = {'bufferView': view(arr.tobytes(), target), 'componentType': ctype, 'count': int(len(arr)), 'type': typ}
+        if box: a['min'] = arr.min(0).tolist(); a['max'] = arr.max(0).tolist()
+        J['accessors'].append(a); return len(J['accessors']) - 1
+    p = accessor(pos.astype(np.float32), 5126, 'VEC3', 34962, True); nn = accessor(nrm.astype(np.float32), 5126, 'VEC3', 34962)
+    t = accessor(uv.astype(np.float32), 5126, 'VEC2', 34962); ix = accessor(idx.astype(np.uint32).ravel(), 5125, 'SCALAR', 34963)
+    J.setdefault('images', []).append({'bufferView': view(colour_png), 'mimeType': 'image/png', 'name': f'{name}_colour'})
+    if not J.get('samplers'): J['samplers'] = [{}]
+    J.setdefault('textures', []).append({'source': len(J['images']) - 1, 'sampler': 0})
+    J['materials'].append({'name': name, 'doubleSided': False, 'pbrMetallicRoughness': {'baseColorTexture': {'index': len(J['textures']) - 1}, 'metallicFactor': 0.0, 'roughnessFactor': 0.25}})
+    J['meshes'].append({'name': name, 'primitives': [{'attributes': {'POSITION': p, 'NORMAL': nn, 'TEXCOORD_0': t}, 'indices': ix, 'material': len(J['materials']) - 1}]})
+    J['nodes'].append({'name': name, 'mesh': len(J['meshes']) - 1}); J['scenes'][J.get('scene', 0)]['nodes'].append(len(J['nodes']) - 1)
+    return matmap.attach_json(J, bytes(B), mat_png, coat_png, node=name)
+
+
+def png(a, mode):
+    b = io.BytesIO(); Image.fromarray(a, mode).save(b, 'PNG'); return b.getvalue()
 
 
 def main(argv):
@@ -267,108 +373,48 @@ def main(argv):
     badge_arg, place_arg = opt('--badge'), opt('--place')
     if len(argv) != 4: sys.exit('usage: badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--place <json>]')
     src, wells_p, dst, rep_p = argv
-    t0 = time.time(); rep = dict(present=False, sites={})
-    def done(why):
-        rep['why'] = why; rep['seconds'] = round(time.time() - t0, 2)
-        if os.path.abspath(src) != os.path.abspath(dst): shutil.copyfile(src, dst)
-        json.dump(rep, open(rep_p, 'w'), indent=1); print(json.dumps({k: rep[k] for k in ('present', 'why')}))
+    t0 = time.time(); rep = dict(present=False, part=None, sites={})
+    def write(): json.dump(rep, open(rep_p, 'w'), indent=1)
     path = resolve_badge(badge_arg)
-    if path is None: return done('no brand: the car passes through unchanged')
+    if path is None:
+        rep.update(why='no brand: the car passes through unchanged', seconds=round(time.time() - t0, 2))
+        if os.path.abspath(src) != os.path.abspath(dst): shutil.copyfile(src, dst)
+        write(); print(json.dumps({k: rep[k] for k in ('present', 'why')})); return
     rep['badge'] = dict(path=os.path.basename(path), sha256=hashlib.sha256(open(path, 'rb').read()).hexdigest()[:16])
-    alpha, colour = load_icon(path)
-    if alpha is None: return done(colour)
+    alpha, colour, how = load_icon(path)
+    if alpha is None: rep['why'] = colour; write(); sys.exit(f'badge: the brand\'s picture cannot be made into an emblem: {colour}')
+    rep['badge']['alpha'] = how
     length = float(os.environ['CAR_MM']); wells = json.load(open(wells_p)); fs = 1.0 if wells.get('front_is', 'x>0') == 'x>0' else -1.0
     override = json.load(open(place_arg)) if place_arg else {}
-    import glbw, png16, frames, matmap
-    from normalbake import solve_frame
-    import lampmask as LM
+    import glbw
     J, B, part, views = read_outside(src)
-    if views['base'] is None or views['normal'] is None or views['mask'] is None: sys.exit('badge: the outside needs a colour map, a normal map and a mask map (run normals and lampmask first)')
-    P, idx, uv, N = part['pos'], part['idx'], part['uv'], unit(part['nrm'])
+    if views['mask'] is None: sys.exit('badge: the outside needs a mask map (run lampmask first)')
+    if any(n.get('name') == 'badge' for n in J['nodes']): sys.exit('badge: the car already has a badge node')
+    P, idx, uv = part['pos'], part['idx'], part['uv']
     frame = frame_of(P, length); Pmm = to_mm(P, frame)
     mask = np.asarray(Image.open(io.BytesIO(view_bytes(J, B, views['mask']))).convert('RGBA'))
-    S = Surface(Pmm, idx, uv, mask)
-    width = float(np.ptp(Pmm[:, 2]))
-    eh = wells.get('end_heights_mm', {})
+    S = Surface(Pmm, idx, uv, mask); width = float(np.ptp(Pmm[:, 2])); eh = wells.get('end_heights_mm', {})
     sites = {}
     for name, end in (('front', fs), ('rear', -fs)):
         st, why = place(S, end, name, width, float(eh.get('x>0' if end > 0 else 'x<0', np.ptp(Pmm[:, 1]))), override.get(name))
         if st is None: rep['sites'][name] = dict(placed=False, why=why); continue
         sites[name] = st
-    if not sites: return done('no end has a spot for the badge: ' + '; '.join(f'{k}: {v["why"]}' for k, v in rep['sites'].items()))
-    # triangles near any site
-    cen = Pmm[idx].mean(1); near = np.zeros(len(idx), bool)
-    for st in sites.values(): near |= np.linalg.norm(cen - st['centre_mm'], axis=1) < st['size_mm'] * 1.2
-    tri_area = np.linalg.norm(np.cross(Pmm[idx[:, 1]] - Pmm[idx[:, 0]], Pmm[idx[:, 2]] - Pmm[idx[:, 0]]), axis=1) / 2
-    u1, u2 = uv[idx[:, 1]] - uv[idx[:, 0]], uv[idx[:, 2]] - uv[idx[:, 0]]; uv_area = np.abs(u1[:, 0] * u2[:, 1] - u1[:, 1] * u2[:, 0]) / 2
-    def pitch(size): return float(np.sqrt(tri_area[near].sum() / (uv_area[near].sum() * size * size)))
-    def at_size(size):
-        ids = LM.raster_ids(uv, idx, size); yy, xx, tri, w = texels(uv, idx, ids, near, size)
-        pt = mix(Pmm, idx, tri, w); nr = unit(mix(N, idx, tri, w)); uvs = (np.stack([xx, yy], 1) + 0.5) / size
-        return ids, yy, xx, tri, w, pt, nr, uvs
-    replace = {}; counts = {k: {} for k in sites}
-    # colour
-    bim = Image.open(io.BytesIO(view_bytes(J, B, views['base']))); bmode = 'RGBA' if 'A' in bim.getbands() else 'RGB'
-    base = np.asarray(bim.convert(bmode)).copy(); Sb = base.shape[0]
-    ids, yy, xx, tri, w, pt, nr, uvs = at_size(Sb); pb = pitch(Sb); stamped = np.zeros(base.shape[:2], bool)
-    covs_b = {}
+    if not sites:
+        rep['why'] = 'no end has a mount for the badge: ' + '; '.join(f'{k}: {v["why"]}' for k, v in rep['sites'].items()); write()
+        sys.exit(f'badge: {rep["why"]}')
+    colour8, mat8, coat8, metal_share = maps(alpha, colour)
+    Vs, Ns, UVs, Fs = [], [], [], []; nv = 0; built = {}
     for name, st in sites.items():
-        sel, a, b = site_texels(st, pt, nr, uvs, mask); cov, col = coverage(alpha, colour, a[sel], b[sel], st['size_mm'], pb)
-        k = cov >= 1 / 255; ty, tx = yy[sel][k], xx[sel][k]; c = cov[k][:, None]
-        old = lin(base[ty, tx, :3] / 255.0); new = c * np.maximum(col[k], F0_MIN) + (1 - c) * old
-        base[ty, tx, :3] = np.round(srgb(new) * 255).astype(np.uint8); stamped[ty, tx] = True; counts[name]['colour'] = int(k.sum())
-        covs_b[name] = cov
-    counts['gutter_colour'] = gutter(base, ids, stamped)
-    bb = io.BytesIO(); Image.fromarray(base, bmode).save(bb, 'PNG'); replace[views['base']] = bb.getvalue()
-    # material (made at the colour map's size when the car has none)
-    made = views['material'] is None
-    if made: mat = np.empty((Sb, Sb, 4), np.uint8); mat[:] = FALLBACK
-    else: mat = np.asarray(Image.open(io.BytesIO(view_bytes(J, B, views['material']))).convert('RGBA')).copy()
-    Sm = mat.shape[0]
-    if Sm != Sb: ids, yy, xx, tri, w, pt, nr, uvs = at_size(Sm)
-    pm = pitch(Sm); stamped = np.zeros(mat.shape[:2], bool)
-    for name, st in sites.items():
-        sel, a, b = site_texels(st, pt, nr, uvs, mask); cov, _ = coverage(alpha, colour, a[sel], b[sel], st['size_mm'], pm)
-        k = cov >= 0.5; ty, tx = yy[sel][k], xx[sel][k]; mat[ty, tx] = CHROME; stamped[ty, tx] = True; counts[name]['material'] = int(k.sum())
-    counts['gutter_material'] = gutter(mat, ids, stamped)
-    bm = io.BytesIO(); Image.fromarray(mat, 'RGBA').save(bm, 'PNG')
-    if made:
-        bc = io.BytesIO(); Image.fromarray(np.repeat(mat[..., 3:4], 3, 2), 'RGB').save(bc, 'PNG')
-    else: replace[views['material']] = bm.getvalue()
-    # normals: the bevel's normal, encoded in the page's frame
-    nraw = view_bytes(J, B, views['normal'])
-    nimg = png16.read(nraw).astype(np.float64) if png16.is16(nraw) else np.asarray(Image.open(io.BytesIO(nraw)).convert('RGB')).astype(np.float64) * (65535.0 / 255.0)
-    Sn = nimg.shape[0]; ids, yy, xx, tri, w, pt, nr, uvs = at_size(Sn); pn = pitch(Sn)
-    T, Bt = frames.vertex_frames(P, part['nrm'], uv, idx)
-    stamped = np.zeros(nimg.shape[:2], bool)
-    for name, st in sites.items():
-        sel, a, b = site_texels(st, pt, nr, uvs, mask); cov, _ = coverage(alpha, colour, a[sel], b[sel], st['size_mm'], pn)
-        gx, gy = relief(alpha, colour, st['size_mm'], pn); H, W = alpha.shape
-        x = (a[sel] / st['size_mm'] + 0.5) * W; y = (0.5 - b[sel] / st['size_mm']) * H
-        da, db = bilinear(gx, x, y) * cov, bilinear(gy, x, y) * cov
-        k = (cov > 0) & (np.hypot(da, db) > 1e-3); ty, tx = yy[sel][k], xx[sel][k]; tr, ww = tri[sel][k], w[sel][k]
-        at = mix(T, idx, tr, ww); bt = mix(Bt, idx, tr, ww); nt = mix(N, idx, tr, ww)
-        tn0 = nimg[ty, tx] / 65535.0 * 2 - 1
-        h0 = unit(tn0[:, :1] * at + tn0[:, 1:2] * bt + tn0[:, 2:3] * nt)
-        h1 = unit(h0 - da[k][:, None] * st['right'] - db[k][:, None] * st['up'])
-        nimg[ty, tx] = np.round((solve_frame(at, bt, nt, h1) * 0.5 + 0.5) * 65535)
-        stamped[ty, tx] = True; counts[name]['normal'] = int(k.sum())
-        counts[name]['tilt_deg_p90'] = round(float(np.percentile(np.degrees(np.arctan(np.hypot(da[k], db[k]))), 90)), 1) if k.any() else 0.0
-    counts['gutter_normal'] = gutter(nimg, ids, stamped)
-    replace[views['normal']] = png16.write(np.clip(nimg, 0, 65535).astype(np.uint16))
-    if made:
-        glbw.save(dst + '.tmp', J, B, replace); J2, B2 = glbw.load(dst + '.tmp'); os.remove(dst + '.tmp')
-        J2, B2 = matmap.attach_json(J2, B2, bm.getvalue(), bc.getvalue()); glbw.save(dst, J2, B2, {})
-    else: glbw.save(dst, J, B, replace)
-    for name, st in sites.items():
+        M = built.get(st['size_mm']) or build(alpha, st['size_mm']); built[st['size_mm']] = M
+        G, N, UV, F = badge_part(M, st, S, frame); Vs.append(G); Ns.append(N); UVs.append(UV); Fs.append(F + nv); nv += len(G)
         rep['sites'][name] = dict(placed=True, centre_mm=[round(float(v), 1) for v in st['centre_mm']], normal=[round(float(v), 3) for v in st['normal']],
-                                  size_mm=round(st['size_mm'], 1), flat_mm=round(st['flat_mm'], 2), anchor=st['anchor'], texels=counts[name])
-    rep.update(present=True, why='badge on ' + ' and '.join(sites), material_map='made at the colour map\'s size' if made else 'stamped into the car\'s own',
-               pitch_mm=dict(colour=round(pb, 2), material=round(pm, 2), normal=round(pn, 2)),
-               gutter=dict(colour=counts['gutter_colour'], material=counts['gutter_material'], normal=counts['gutter_normal']),
-               values=dict(paint=0, roughness=round(CHROME[1] / 255, 3), metallic=1, coat=1, rim_mm=RIM_MM, bevel_mm=BEVEL_MM, detail_mm=DETAIL_MM),
-               seconds=round(time.time() - t0, 2))
-    json.dump(rep, open(rep_p, 'w'), indent=1); print(json.dumps({k: rep[k] for k in ('present', 'why', 'pitch_mm', 'seconds')}))
+                                  size_mm=round(st['size_mm'], 1), gap_mm=round(st['gap_mm'], 1), pitch_deg=round(st['pitch_deg'], 1), anchor=st['anchor'], triangles=int(len(F)))
+    J2, B2 = add_part(J, B, 'badge', np.vstack(Vs), np.vstack(Ns), np.vstack(UVs), np.vstack(Fs), png(colour8, 'RGB'), png(mat8, 'RGBA'), png(coat8, 'RGB'))
+    glbw.save(dst, J2, B2, {})
+    rep.update(present=True, part='badge', why='badge on ' + ' and '.join(sites), triangles=int(sum(len(f) for f in Fs)), atlas_px=ATLAS, metal_share=round(metal_share, 2),
+               values=dict(paint=0, metal=dict(roughness=round(METAL[1] / 255, 3), metallic=1), enamel=dict(roughness=round(ENAMEL[1] / 255, 3), metallic=0),
+                           wall_mm=WALL_MM, round_mm=ROUND_MM, bevel_mm=BEVEL_MM), seconds=round(time.time() - t0, 2))
+    write(); print(json.dumps({k: rep[k] for k in ('present', 'why', 'triangles', 'seconds')}))
 
 
 if __name__ == '__main__':

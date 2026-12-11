@@ -1,203 +1,144 @@
-# The badge gate (#1373): reads the car the badge node wrote beside the car it was given and judges the difference itself, never the
-# badge node's own placement.
-#   python -I -B badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect] [--report <badge.json>]
+# The badge gate (#1373): reads the car the badge node wrote beside the car it was given, and judges the badge from the car itself; the
+# node's report is read only for its words when a badge that was expected is missing.
+#   python -I -B badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect --badge <brand id | picture>] [--report <badge.json>]
 #   python -I -B badgegate.py --selftest
-# --expect: the car has a brand, so a badge must be there. Without it nothing may change ("not present" passes). --report is read for
-# its words only, to say why a badge that was expected is missing.
-# Every texel that differs between the two cars' colour, material and normal maps is put on the surface (its triangle in the UV layout),
-# and the changed texels are grouped in 3D (15 mm links). Rows:
-#   sites      one group at the front end and one at the rear (wells.py's front_is), each on the centreline (|z| <= CENTRE_MM) and
-#              DIAMETER_MM across; with no other group: a stray group is a badge painted somewhere else.
-#   material   every changed material texel is not repaintable (R <= 2), metallic (B >= 242) and glossy (G 0.12 to 0.25): a respray
-#              never covers the emblem and it reads as chrome, not grey plastic.
-#   relief     each site's normal map turns: at least MIN_RELIEF texels changed and their p90 turn at least RELIEF_DEG, so the bevel
-#              is in the map the page lights, not drawn into the colour.
-#   no_bleed   no changed texel on glass, a lamp or a reflector (the output's own mask map), none facing more than 60 deg off its
-#              group, and every changed texel off the UV layout (gutter) within GUTTER_PX of a changed texel on it.
-#   untouched  the geometry, the mask map and every other image are byte for byte the car's before.
+# --expect: the car has a brand, so a badge must be there (--badge names it, for the view row's outline). Without it nothing may change.
+# Rows:
+#   part       a `badge` node with a brand, none without.
+#   untouched  every node the car had (its geometry, its maps) is byte for byte the car's before: the badge only adds.
+#   sites      the badge's vertices (those within PIECE_MM of each other one piece: an emblem's letters are separate shells) make one
+#              piece at the front end and one at the rear (wells.py's front_is), each on the centreline (|z| <= CENTRE_MM) and
+#              DIAMETER_MM across, and none elsewhere.
+#   material   no texel of the badge's material map is repaintable (R <= 2), and the edge of its face (the top of its wall) is metal
+#              (metallic p5 >= METAL_MIN): a respray never covers the emblem, and its rim catches the light.
+#   mount      no point of the face is behind the outside (along the badge's normal), and at least 98% of the plinth's feet are behind the
+#              outside's surface by at most FOOT_MM: no badge sunk into the paint, none floating off it.
+#   no_bleed   the body under the badge (straight behind each face point) is no glass, lamp or reflector.
+#   view       badgeview.py: head-on, each badge faces the end and reads full size, and its rim is whole (the first cut of #1373, a decal in
+#              the outside's maps, failed both on the Rove: its nose badge faced 56 deg up and both rims broke on the maps' texels and seams).
 import sys, os, io, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 
-CENTRE_MM, DIAMETER_MM = 10.0, (40.0, 170.0)
-LINK_MM, MIN_GROUP = 15.0, 30
-RELIEF_DEG, MIN_RELIEF = 8.0, 50
-FACE_COS, GUTTER_PX = 0.5, 2
-FALLBACK = (255, 89, 0, 255)
+CENTRE_MM, DIAMETER_MM = 10.0, (40.0, 190.0)
+METAL_MIN, FOOT_MM, PIECE_MM = 242, 6.0, 30.0   # metallic (of 255) at the edge; how far behind the body a plinth foot may stop
 
 
-def images(path):
-    """(J, B, outside part, {slot: image array or None}, {slot: bufferView}) of a car."""
-    import badge as BD, png16
-    from PIL import Image
-    J, B, part, views = BD.read_outside(path); out = {}
-    for k, v in views.items():
-        if v is None: out[k] = None; continue
-        raw = BD.view_bytes(J, B, v)
-        if k == 'normal' and png16.is16(raw): out[k] = png16.read(raw).astype(np.int64)
-        else:
-            im = Image.open(io.BytesIO(raw)); out[k] = np.asarray(im.convert('RGBA' if k in ('mask', 'material') else 'RGB')).astype(np.int64)
-            if k == 'normal': out[k] = out[k] * 257
-    return J, B, part, out, views
+def nodes(path):
+    """{node name: (mesh accessor bytes, image bytes by slot)} of a GLB, and (J, B)."""
+    import glbw
+    J, B = glbw.load(path)
+    def view(i): v = J['bufferViews'][i]; o = v.get('byteOffset', 0); return B[o:o + v['byteLength']]
+    def acc(i): a = J['accessors'][i]; return view(a['bufferView'])
+    def tex(info): return None if info is None else view(J['images'][J['textures'][info['index']]['source']]['bufferView'])
+    out = {}
+    for n in J['nodes']:
+        if 'mesh' not in n: continue
+        p = J['meshes'][n['mesh']]['primitives'][0]; m = J['materials'][p.get('material', 0)] if 'material' in p else {}
+        pbr = m.get('pbrMetallicRoughness', {}); ex = m.get('extras', {})
+        out[n.get('name', '')] = dict(geo=[acc(v) for v in sorted(p['attributes'].values())] + [acc(p['indices'])],
+                                      maps={k: tex(v) for k, v in (('base', pbr.get('baseColorTexture')), ('normal', m.get('normalTexture')),
+                                                                   ('mask', ex.get('maskTexture')), ('material', ex.get('materialTexture')))})
+    return out, J, B
 
 
-def judge(car, before, wells, expect, why_missing=None):
-    import badge as BD, lampmask as LM
-    from scipy.spatial import cKDTree
+def judge(car, before, wells, expect, badge_arg=None, why_missing=None):
+    import badge as BD, matmap, badgeview
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
-    J1, B1, p1, im1, v1 = images(car); J0, B0, p0, im0, v0 = images(before)
-    rows = {}
-    same_geo = all(np.array_equal(p1[k], p0[k]) for k in ('pos', 'idx', 'uv'))
-    other = set()
-    for i, im in enumerate(J1.get('images', [])):
-        if i < len(J0.get('images', [])) and im.get('bufferView') not in (v1['base'], v1['normal'], v1['material']):
-            if BD.view_bytes(J1, B1, im['bufferView']) != BD.view_bytes(J0, B0, J0['images'][i]['bufferView']): other.add(im.get('name', str(i)))
-    mask_same = im0['mask'] is not None and np.array_equal(im0['mask'], im1['mask'])
-    rows['untouched'] = dict(pass_=same_geo and mask_same and not other, why='geometry, mask map and other images unchanged' if same_geo and mask_same and not other
-                             else f'changed: {", ".join((["geometry"] if not same_geo else []) + (["mask map"] if not mask_same else []) + sorted(other))}')
-    if not same_geo: return finish(rows, expect, 'the geometry changed: the gate cannot read the maps against each other')
-    if im0['material'] is None:   # the car before had no map: the game drew the fallback texel everywhere
-        im0['material'] = np.broadcast_to(np.array(FALLBACK), im1['material'].shape if im1['material'] is not None else (1, 1, 4)).copy()
+    after, _, _ = nodes(car); prior, _, _ = nodes(before); rows = {}
+    has = 'badge' in after
+    rows['part'] = dict(pass_=has == bool(expect), why=('a badge node' if has else 'no badge node') + (' and a brand' if expect else ' and no brand') +
+                        ('' if has == bool(expect) else (f': {why_missing}' if why_missing else '')))
+    changed = sorted(k for k, v in prior.items() if k not in after or after[k] != v)
+    extra = sorted(set(after) - set(prior) - {'badge'})
+    rows['untouched'] = dict(pass_=not changed and not extra, why='every node of the car before is byte for byte the same' if not changed and not extra
+                             else f'changed: {", ".join(changed)}' + (f'; new nodes {", ".join(extra)}' if extra else ''))
+    if not has or not expect: return finish(rows)
     length = float(os.environ['CAR_MM']); fs = 1.0 if json.load(open(wells)).get('front_is', 'x>0') == 'x>0' else -1.0
-    P, idx, uv = p1['pos'], p1['idx'], p1['uv']; frame = BD.frame_of(P, length); Pmm = BD.to_mm(P, frame); N = BD.unit(p1['nrm']); L = np.ptp(Pmm[:, 0])
-    pts, nrs, tag, bleed = [], [], [], []
-    changed = {}
-    for k in ('base', 'material', 'normal'):
-        a, b = im1[k], im0[k]
-        if a is None: changed[k] = None; continue
-        if a.shape != b.shape: bleed.append(f'{k} map size changed'); changed[k] = None; continue
-        ch = (a != b).any(2); size = a.shape[0]; ids = LM.raster_ids(uv, idx, size)
-        on = ch & (ids > 0); off = ch & (ids == 0)
-        if off.any():
-            from scipy import ndimage as ndi
-            near = ndi.binary_dilation(on, np.ones((2 * GUTTER_PX + 1,) * 2, bool))
-            if (off & ~near).any(): bleed.append(f'{int((off & ~near).sum())} {k} texels changed off the layout and away from the badge')
-        yy, xx, tri, w = BD.texels(uv, idx, np.where(on, ids, 0), np.ones(len(idx), bool), size)
-        pt = BD.mix(Pmm, idx, tri, w); nr = BD.unit(BD.mix(N, idx, tri, w)); uvs = (np.stack([xx, yy], 1) + 0.5) / size
-        if BD.blocked(BD.mask_at(im1['mask'].astype(np.uint8), uvs)).any(): bleed.append(f'{int(BD.blocked(BD.mask_at(im1["mask"].astype(np.uint8), uvs)).sum())} {k} texels on glass, a lamp or a reflector')
-        changed[k] = dict(yy=yy, xx=xx, n=len(yy)); pts.append(pt); nrs.append(nr); tag += [k] * len(yy)
-    pts = np.concatenate(pts) if pts else np.zeros((0, 3)); nrs = np.concatenate(nrs) if nrs else np.zeros((0, 3)); tag = np.array(tag)
-    if not len(pts):
-        rows['sites'] = dict(pass_=not expect, found=[], why=('no badge on the car' + (f': {why_missing}' if why_missing else '')) if expect else 'not present (no brand)')
-        return finish(rows, expect, None, bleed)
-    pairs = cKDTree(pts).query_pairs(LINK_MM, output_type='ndarray')
-    n = len(pts); _, lab = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)), directed=False)
-    groups = []
-    for g in np.unique(lab):
-        s = lab == g; c = pts[s].mean(0); m = BD.unit(nrs[s].mean(0)[None])[0]
-        groups.append(dict(texels=int(s.sum()), centre_mm=c, normal=m, diameter_mm=float(2 * np.linalg.norm(pts[s] - c, axis=1).max()),
-                           end='front' if c[0] * fs > 0.35 * L else ('rear' if c[0] * fs < -0.35 * L else 'middle'), sel=s))
-        if (nrs[s] @ m < FACE_COS).any(): bleed.append(f'{int((nrs[s] @ m < FACE_COS).sum())} texels of the {groups[-1]["end"]} group face over 60 deg off it')
-    big = [g for g in groups if g['texels'] >= MIN_GROUP]; stray = [g for g in groups if g['texels'] < MIN_GROUP or g['end'] == 'middle']
-    if stray: bleed.append(f'{len(stray)} stray group(s) of changed texels away from the two ends: ' + ', '.join(f'{g["texels"]} at {np.round(g["centre_mm"]).tolist()}' for g in stray[:4]))
-    found = {}
-    for e in ('front', 'rear'):
-        gs = [g for g in big if g['end'] == e]
-        if len(gs) > 1: bleed.append(f'{len(gs)} groups at the {e}')
-        if gs: found[e] = max(gs, key=lambda g: g['texels'])
-    site_rows = {e: dict(centre_mm=np.round(g['centre_mm'], 1).tolist(), diameter_mm=round(g['diameter_mm'], 1), texels=g['texels'],
-                         centred=bool(abs(g['centre_mm'][2]) <= CENTRE_MM), sized=bool(DIAMETER_MM[0] <= g['diameter_mm'] <= DIAMETER_MM[1])) for e, g in found.items()}
-    ok = (set(found) == {'front', 'rear'} if expect else not found) and all(s['centred'] and s['sized'] for s in site_rows.values())
-    rows['sites'] = dict(pass_=ok, found=site_rows, why=(('a badge at both ends, on the centreline and badge-sized' if ok else
-                         f'want one badge at each end on the centreline ({CENTRE_MM:.0f} mm) and {DIAMETER_MM[0]:.0f} to {DIAMETER_MM[1]:.0f} mm across; found {sorted(found)}'
-                         + (f' ({why_missing})' if why_missing and len(found) < 2 else '')) if expect else ('not present' if ok else 'a badge on a car with no brand')))
-    # material
-    m = im1['material']; mc = changed['material']
-    if mc is None or not mc['n']: rows['material'] = dict(pass_=False, why='no material texel changed: the badge would be repainted with the body')
+    J0, B0, o, views = BD.read_outside(car)
+    frame = BD.frame_of(o['pos'], length); Omm = BD.to_mm(o['pos'], frame); L = np.ptp(Omm[:, 0])
+    _, _, b = matmap.read_part(car, 'badge'); P = BD.to_mm(b['pos'].astype(np.float64), frame); idx = b['idx']; N = BD.unit(b['nrm'].astype(np.float64))
+    # pieces: the badge's vertices within PIECE_MM of each other (an emblem's letters and rings are separate shells). A piece's normal: the
+    # sum of its triangles' area vectors is near it (mostly the face's), which finds the wall (vertex normals near square to it); the wall is
+    # the outline drawn straight along the badge's normal, so the one direction square to all the wall's normals is the badge's normal.
+    from scipy.spatial import cKDTree
+    pairs = cKDTree(P).query_pairs(PIECE_MM, output_type='ndarray'); n = len(P)
+    _, vlab = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n)), directed=False)
+    pieces = []; site_n = np.zeros_like(P)
+    for g in np.unique(vlab):
+        s = vlab == g; c = (P[s].min(0) + P[s].max(0)) / 2
+        ts = idx[s[idx[:, 0]]]; ar = np.cross(P[ts[:, 1]] - P[ts[:, 0]], P[ts[:, 2]] - P[ts[:, 0]]).sum(0); nn = ar / max(np.linalg.norm(ar), 1e-9)
+        for _ in range(3):
+            side = np.abs(N[s] @ nn) < 0.35
+            if side.sum() < 3: break
+            v = np.linalg.svd(N[s][side], full_matrices=False)[2][-1]; nn = v if v @ ar >= 0 else -v
+        site_n[s] = nn
+        pieces.append(dict(group=g, centre_mm=c, normal=nn, diameter_mm=float(max(np.ptp(P[s, 1]), np.ptp(P[s, 2]))),
+                           end='front' if c[0] * fs > 0.35 * L else ('rear' if c[0] * fs < -0.35 * L else 'middle')))
+    found = {}; stray = []
+    for p in pieces:
+        if p['end'] == 'middle' or p['end'] in found: stray.append(p)
+        else: found[p['end']] = p
+    site_rows = {k: dict(centre_mm=np.round(v['centre_mm'], 1).tolist(), diameter_mm=round(v['diameter_mm'], 1), centred=bool(abs(v['centre_mm'][2]) <= CENTRE_MM),
+                         sized=bool(DIAMETER_MM[0] <= v['diameter_mm'] <= DIAMETER_MM[1])) for k, v in found.items()}
+    ok = set(found) == {'front', 'rear'} and not stray and all(s['centred'] and s['sized'] for s in site_rows.values())
+    rows['sites'] = dict(pass_=ok, found=site_rows, stray=len(stray), why='one badge at each end, on the centreline and badge-sized' if ok else
+                         f'want one piece at each end on the centreline ({CENTRE_MM:.0f} mm) and {DIAMETER_MM[0]:.0f} to {DIAMETER_MM[1]:.0f} mm across; found {sorted(found)}'
+                         + (f' and {len(stray)} more' if stray else ''))
+    dot = (N * site_n).sum(1); wall = np.abs(dot) < 0.2; face = dot > 0.5
+    # over each outline point (one place in the badge's plane) the wall's vertices run from the face's edge (its top, chrome) down to the
+    # plinth's foot (its deepest)
+    feet, tops = [], []
+    for p in pieces:
+        s = np.nonzero((vlab == p['group']) & wall)[0]
+        if not len(s): continue
+        r, u = BD.site_axes(p['normal']); ab = np.c_[P[s] @ r, P[s] @ u]; pr = cKDTree(ab).query_pairs(0.1, output_type='ndarray'); k = len(s)
+        inv = connected_components(coo_matrix((np.ones(len(pr)), (pr[:, 0], pr[:, 1])), shape=(k, k)), directed=False)[1]; depth = P[s] @ p['normal']
+        order = np.lexsort((depth, inv)); first = np.r_[True, np.diff(inv[order]) != 0]; last = np.r_[first[1:], True]
+        feet += s[order[first]].tolist(); tops += s[order[last]].tolist()
+    feet = np.array(feet, np.int64)
+    # material: the whole map is the badge's, so every texel must be unpaintable; the edge of the face (the wall's tops) must be metal
+    m = b.get('material')
+    if m is None: rows['material'] = dict(pass_=False, why='the badge has no material map: the game would paint it with the body')
     else:
-        v = m[mc['yy'], mc['xx']]; okm = (v[:, 0] <= 2) & (v[:, 2] >= 242) & (v[:, 1] >= 31) & (v[:, 1] <= 64)
-        rows['material'] = dict(pass_=bool(okm.all()), texels=mc['n'], paint_max=int(v[:, 0].max()), metallic_min=round(float(v[:, 2].min()) / 255, 3),
-                                roughness=[round(float(v[:, 1].min()) / 255, 3), round(float(v[:, 1].max()) / 255, 3)],
-                                why='every badge texel is chrome: not repaintable, metallic, roughness 0.12 to 0.25' if okm.all() else f'{int((~okm).sum())} badge texels are paintable, not metal or not glossy')
-    # relief, per site
-    nc = changed['normal']; rel = {}
-    if nc is not None and nc['n']:
-        a = im1['normal'][nc['yy'], nc['xx']] / 65535.0 * 2 - 1; b = im0['normal'][nc['yy'], nc['xx']] / 65535.0 * 2 - 1
-        ang = np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), (a * b).sum(1)))
-        nl = lab[tag == 'normal']
-        for e, g in found.items():
-            gi = np.unique(lab[g['sel']]); s = np.isin(nl, gi)
-            rel[e] = dict(texels=int(s.sum()), turn_deg_p90=round(float(np.percentile(ang[s], 90)), 1) if s.any() else 0.0)
-    okr = bool(found) and all(e in rel and rel[e]['texels'] >= MIN_RELIEF and rel[e]['turn_deg_p90'] >= RELIEF_DEG for e in found)
-    rows['relief'] = dict(pass_=okr, sites=rel, why=f'each badge turns the normal map (p90 at least {RELIEF_DEG:.0f} deg over at least {MIN_RELIEF} texels)' if okr
-                          else 'a badge without its bevel in the normal map (flat paint that only looks raised)')
-    return finish(rows, expect, None, bleed)
+        mt = matmap.sample(m.astype(np.float64), b['uv'].astype(np.float64))
+        paint_max = int(m[..., 0].max()); metal_wall = float(np.percentile(mt[np.array(tops, np.int64), 2], 5)) if tops else 0.0
+        okm = paint_max <= 2 and metal_wall >= METAL_MIN
+        rows['material'] = dict(pass_=bool(okm), paint_max=paint_max, wall_metallic_p5=round(metal_wall / 255, 3),
+                                why='no badge texel is repaintable and its edge is metal' if okm else
+                                f'paint mask up to {paint_max} (want at most 2) or an edge that is not metal (metallic p5 {metal_wall / 255:.2f}, want at least {METAL_MIN / 255:.2f})')
+    # mount: rays from the badge to the body
+    from PIL import Image
+    S = BD.Surface(Omm, o['idx'], o['uv'], np.asarray(Image.open(io.BytesIO(BD.view_bytes(J0, B0, views['mask']))).convert('RGBA')))
+    fp, fn = P[face], site_n[face]
+    hit_out, q, _, _ = S.cast(fp + fn * 0.05, fn)   # the body in front of a face point: the face is sunk into it
+    sunk = hit_out & (np.linalg.norm(q - fp, axis=1) < 200)
+    hb, qb, _, _ = S.cast(P[feet] - site_n[feet] * 0.01, site_n[feet])   # from a foot outward the body is crossed: the foot is behind its surface
+    behind = hb & (np.linalg.norm(qb - P[feet], axis=1) <= FOOT_MM)
+    share = float(behind.mean()) if len(feet) else 0.0
+    okmount = not sunk.any() and share >= 0.98
+    rows['mount'] = dict(pass_=bool(okmount), sunk_points=int(sunk.sum()), feet=int(len(feet)), feet_behind_share=round(share, 3),
+                         why='the face stands proud of the body and the plinth reaches into it' if okmount else
+                         f'{int(sunk.sum())} face points behind the body; {1 - share:.0%} of the plinth stops short of it')
+    hit_in, _, _, uvs = S.cast(fp - fn * 0.05, -fn)
+    bl = BD.blocked(BD.mask_at(S.mask, uvs[hit_in]))
+    rows['no_bleed'] = dict(pass_=not bl.any(), why='nothing under the badge is glass, a lamp or a reflector' if not bl.any() else f'{int(bl.sum())} face points over glass, a lamp or a reflector')
+    if badge_arg:
+        v = badgeview.judge(car, wells, badge_arg, expect=True)
+        rows['view'] = dict(pass_=v['PASS'], ends={k: {'frontal': x.get('frontal'), 'rim': x.get('rim')} for k, x in v['rows'].items()}, why=v['why'])
+    return finish(rows)
 
 
-def finish(rows, expect, stop=None, bleed=()):
-    if stop: rows['stop'] = dict(pass_=False, why=stop)
-    rows['no_bleed'] = dict(pass_=not bleed, why='no texel changed off the badges, on glass or lamps, or facing away' if not bleed else '; '.join(bleed))
+def finish(rows):
     out = {k: {('pass' if kk == 'pass_' else kk): vv for kk, vv in v.items()} for k, v in rows.items()}
-    present = bool(rows.get('sites', {}).get('found'))
-    return dict(expect=bool(expect), present=present, rows=out, PASS=bool(all(v['pass_'] for v in rows.values())),
-                why='; '.join(v['why'] for v in rows.values() if not v['pass_']) or ('badges in place' if present else 'not present (no brand)'))
+    present = rows['part']['why'].startswith('a badge')
+    return dict(present=present, rows=out, PASS=bool(all(v['pass_'] for v in rows.values())),
+                why='; '.join(v['why'] for v in rows.values() if not v['pass_']) or ('badges in place' if present else 'not present (no brand)'),
+                expect=None)
 
 
-def selftest():
-    """A box car (wells front +x): no badge passes without --expect and fails with it; the badge stage's output passes; a badge painted on
-    the side or the windscreen, a repaintable badge, a badge with no bevel, and one off the centreline each fail; two runs of the stage write the same bytes."""
-    import tempfile, shutil, subprocess, hashlib
-    d = tempfile.mkdtemp(prefix='vw-badge-'); bad = []
-    try:
-        car, wells, icon = box_car(d)
-        env = {**os.environ, 'CAR_MM': '4400'}; here = os.path.dirname(os.path.abspath(__file__))
-        def stage(out, *extra):
-            r = subprocess.run([sys.executable, '-I', '-B', f'{here}/badge.py', car, wells, f'{d}/{out}.glb', f'{d}/{out}.json', *extra], capture_output=True, text=True, env=env)
-            if r.returncode: bad.append(f'badge.py {out} failed: {r.stderr.strip()[-400:]}')
-            return f'{d}/{out}.glb'
-        os.environ['CAR_MM'] = '4400'
-        def verdict(glb, expect, label, want):
-            g = judge(glb, car, wells, expect); ok = g['PASS'] == want
-            print(f"  {'ok  ' if ok else 'BAD '} badge gate: {label}: {'PASS' if g['PASS'] else 'FAIL'} ({g['why'][:150]})")
-            if not ok: bad.append(f'badge gate {label}')
-            return g
-        verdict(car, False, 'no brand, no badge', True)
-        verdict(car, True, 'a brand and no badge', False)
-        a = stage('a', '--badge', icon); b = stage('b', '--badge', icon)
-        if not os.path.exists(a) or not os.path.exists(b): return bad
-        same = hashlib.sha256(open(a, 'rb').read()).digest() == hashlib.sha256(open(b, 'rb').read()).digest()
-        print(f"  {'ok  ' if same else 'BAD '} badge.py writes the same bytes twice"); bad += [] if same else ['badge.py is not deterministic']
-        g = verdict(a, True, 'the stage\'s badges', True)
-        verdict(a, False, 'a badge on a car with no brand', False)
-        rep = json.load(open(f'{d}/a.json'))
-        none = stage('none'); same0 = open(none, 'rb').read() == open(car, 'rb').read()
-        print(f"  {'ok  ' if same0 else 'BAD '} no --badge: the car passes through byte for byte"); bad += [] if same0 else ['pass-through changed the car']
-        # faults, each made from the stage's output
-        import badge as BD, glbw, png16
-        from PIL import Image
-        J, B, part, views = BD.read_outside(a)
-        def write(name, slot, fn):
-            raw = BD.view_bytes(J, B, views[slot]);
-            if slot == 'normal': img = png16.read(raw); img = fn(img); data = png16.write(img)
-            else:
-                im = Image.open(io.BytesIO(raw)); arr = np.asarray(im).copy(); arr = fn(arr); bb = io.BytesIO(); Image.fromarray(arr, im.mode).save(bb, 'PNG'); data = bb.getvalue()
-            J2 = json.loads(json.dumps(J)); glbw.save(f'{d}/{name}.glb', J2, B, {views[slot]: data}); return f'{d}/{name}.glb'
-        _, _, _, im0, _ = images(car)
-        def paint_side(arr):   # a patch of chrome on the left door's texels
-            side = side_texels(car, arr.shape[0]); arr[side[0], side[1]] = (0, 46, 255, 255); return arr
-        verdict(write('side', 'material', paint_side), True, 'chrome painted on the side door', False)
-        def paint_glass(arr):  # chrome on a patch of the windscreen's texels (mask R), near the front badge
-            mk = np.asarray(im0['mask']); ys, xs = np.nonzero(mk[..., 0] > 127); k = arr.shape[0] / mk.shape[0]
-            sel = np.argsort(np.abs(xs - np.median(xs)) + np.abs(ys - ys.max()))[:12]
-            for y, x in zip(ys[sel], xs[sel]): arr[int(y * k):int((y + 1) * k), int(x * k):int((x + 1) * k)] = (0, 46, 255, 255)
-            return arr
-        verdict(write('glass', 'material', paint_glass), True, 'chrome on the windscreen', False)
-        verdict(write('paintable', 'material', lambda arr: np.where((arr == (0, 46, 255, 255)).all(2, keepdims=True), np.array([255, 46, 255, 255], np.uint8), arr)), True, 'a repaintable badge', False)
-        verdict(write('flat', 'normal', lambda img: im0['normal'].astype(np.uint16)), True, 'a badge without its bevel', False)
-        off = f'{d}/off.json'; json.dump({'front': {'y_mm': 600, 'z_mm': 250}, 'rear': {'y_mm': 600, 'z_mm': 250}}, open(off, 'w'))
-        verdict(stage('offc', '--badge', icon, '--place', off), True, 'badges off the centreline', False)
-        opaque = f'{d}/opaque.png'; Image.new('RGB', (64, 64), (128, 128, 128)).save(opaque); o = stage('opaque', '--badge', opaque)
-        r = json.load(open(f'{d}/opaque.json')); ok = not r['present'] and 'alpha' in r['why'] and open(o, 'rb').read() == open(car, 'rb').read()
-        print(f"  {'ok  ' if ok else 'BAD '} a picture with no alpha passes the car through and says why ({r['why'][:70]})"); bad += [] if ok else ['opaque badge picture']
-        g = judge(o, car, wells, True, r['why']); ok = not g['PASS'] and 'alpha' in g['rows']['sites']['why']   # a brand whose picture cannot be stamped: the row fails and says why
-        print(f"  {'ok  ' if ok else 'BAD '} badge gate: a brand whose picture has no alpha: {'PASS' if g['PASS'] else 'FAIL'} ({g['rows']['sites']['why'][:90]})"); bad += [] if ok else ['gate on an opaque badge picture']
-        st = rep['sites']; okp = all(st[e]['placed'] and abs(st[e]['centre_mm'][2]) < 1 for e in ('front', 'rear'))
-        print(f"  {'ok  ' if okp else 'BAD '} the stage placed both badges on the centreline: front {st['front'].get('centre_mm')}, rear {st['rear'].get('centre_mm')}"); bad += [] if okp else ['placement']
-    finally: shutil.rmtree(d, ignore_errors=True)
-    return bad
-
-
+# ---------------------------------------------------------------- selftest
 BOX = (4400.0, 1400.0, 1800.0)   # length, height, width (mm; the GLB is in metres)
 
 
@@ -232,7 +173,6 @@ def box_car(d):
         return len(J['textures']) - 1
     nm = np.zeros((size * 2, size * 2, 3), np.uint16); nm[...] = (32768, 32768, 65535)
     J['materials'][0]['normalTexture'] = {'index': add(png16.write(nm), 'outside_normal')}
-    # the mask: texels by their 3D height on the end faces
     ids = LM.raster_ids(U.astype(np.float64), I.astype(np.int64), 256); yy, xx, tri, pt, nr = LM.texel_points(P.astype(np.float64), Nn.astype(np.float64), U.astype(np.float64), I.astype(np.int64), ids, 256)
     mk = np.zeros((256, 256, 4), np.uint8); h = pt[:, 1] / Hm; end = np.abs(nr[:, 0]) > 0.9; zz = np.abs(pt[:, 2]) / (Wm / 2)
     mk[yy[end & (h > 0.7)], xx[end & (h > 0.7)], 0] = 255
@@ -242,23 +182,112 @@ def box_car(d):
     J['materials'][0].setdefault('extras', {})['maskTexture'] = {'index': add(bb.getvalue(), 'outside_mask')}
     glbw.save(f'{d}/car.glb', J, bytes(B), {})
     wells = f'{d}/wells.json'; json.dump({'front_is': 'x>0', 'end_heights_mm': {'x>0': BOX[1], 'x<0': BOX[1]}}, open(wells, 'w'))
-    ic = Image.new('RGBA', (64, 64), (0, 0, 0, 0)); dr = ImageDraw.Draw(ic)
-    dr.ellipse((6, 6, 57, 57), outline=(200, 205, 210, 255), width=7); dr.rectangle((14, 28, 49, 35), fill=(190, 160, 70, 255))
+    ic = Image.new('RGBA', (128, 128), (0, 0, 0, 0)); dr = ImageDraw.Draw(ic)
+    dr.ellipse((12, 12, 115, 115), outline=(200, 205, 210, 255), width=12); dr.rectangle((28, 56, 99, 71), fill=(190, 160, 70, 255))
     icon = f'{d}/icon.png'; ic.save(icon)
     return f'{d}/car.glb', wells, icon
 
 
-def side_texels(car, size):
-    """(rows, cols) of a 20 x 20 texel patch on the box car's +z face (its atlas cell: column 0, row 1)."""
-    y0 = int((1 + 0.5) / 3 * size); x0 = int(0.25 * size); return np.mgrid[y0:y0 + 20, x0:x0 + 20].reshape(2, -1)
+def edit_badge(src, dst, fn):
+    """A copy of a car with the badge node's positions (and normals, uvs, indices) changed by fn(dict) -> dict."""
+    import glbw
+    J, B = glbw.load(src); ni = next(i for i, n in enumerate(J['nodes']) if n.get('name') == 'badge'); p = J['meshes'][J['nodes'][ni]['mesh']]['primitives'][0]
+    def get(i, dt, k):
+        a = J['accessors'][i]; v = J['bufferViews'][a['bufferView']]; o = v.get('byteOffset', 0) + a.get('byteOffset', 0)
+        return np.frombuffer(B, dt, count=a['count'] * k, offset=o).reshape(a['count'], k).copy()
+    at = p['attributes']; m = dict(pos=get(at['POSITION'], np.float32, 3), nrm=get(at['NORMAL'], np.float32, 3), uv=get(at['TEXCOORD_0'], np.float32, 2), idx=get(p['indices'], np.uint32, 1).reshape(-1, 3))
+    m = fn(m); rep = {}
+    for k, i in (('pos', at['POSITION']), ('nrm', at['NORMAL']), ('uv', at['TEXCOORD_0'])):
+        rep[J['accessors'][i]['bufferView']] = m[k].astype(np.float32).tobytes()
+    a = J['accessors'][at['POSITION']]; a['min'] = m['pos'].min(0).tolist(); a['max'] = m['pos'].max(0).tolist()
+    J['accessors'][p['indices']]['count'] = int(m['idx'].size); rep[J['accessors'][p['indices']]['bufferView']] = m['idx'].astype(np.uint32).tobytes()
+    glbw.save(dst, J, B, rep); return dst
+
+
+def selftest():
+    """The box car through the badge stage: a car with no brand passes through byte for byte and passes the gate, a brand without a badge
+    fails, the stage's badges pass every row (twice the same bytes), and a picture on a flat backdrop is keyed and stamped while a busy one stops
+    the stage. Faults made from the stage's output each fail their row: a repaintable badge, one sunk into the body, one lifted off it, one off
+    the centreline, one tilted to face the sky (view: frontal), and one with a bite out of its rim (view: rim)."""
+    import tempfile, shutil, subprocess, hashlib, glbw
+    from PIL import Image
+    d = tempfile.mkdtemp(prefix='vw-badge-'); bad = []
+    try:
+        car, wells, icon = box_car(d)
+        env = {**os.environ, 'CAR_MM': str(BOX[0])}; here = os.path.dirname(os.path.abspath(__file__)); os.environ['CAR_MM'] = str(BOX[0])
+        def stage(out, *extra, want=0):
+            r = subprocess.run([sys.executable, '-I', '-B', f'{here}/badge.py', car, wells, f'{d}/{out}.glb', f'{d}/{out}.json', *extra], capture_output=True, text=True, env=env)
+            if (r.returncode != 0) != bool(want): bad.append(f'badge.py {out} exited {r.returncode}: {r.stderr.strip()[-300:]}')
+            return f'{d}/{out}.glb', r
+        def verdict(glb, expect, label, want, row=None, arg=icon):
+            g = judge(glb, car, wells, expect, arg if expect else None); ok = g['PASS'] == want and (row is None or not g['rows'][row]['pass'])
+            print(f"  {'ok  ' if ok else 'BAD '} badge gate: {label}: {'PASS' if g['PASS'] else 'FAIL'}{f' at {row}' if row else ''} ({g['why'][:140]})")
+            if not ok: bad.append(f'badge gate {label}'); print(json.dumps({k: {kk: vv for kk, vv in v.items() if kk != 'ends'} for k, v in g['rows'].items()}, default=str)[:2500])
+            return g
+        none, _ = stage('none')
+        same0 = open(none, 'rb').read() == open(car, 'rb').read()
+        print(f"  {'ok  ' if same0 else 'BAD '} no --badge: the car passes through byte for byte"); bad += [] if same0 else ['pass-through changed the car']
+        verdict(none, False, 'no brand, no badge', True)
+        verdict(none, True, 'a brand and no badge', False, 'part')
+        a, _ = stage('a', '--badge', icon); b, _ = stage('b', '--badge', icon)
+        same = hashlib.sha256(open(a, 'rb').read()).digest() == hashlib.sha256(open(b, 'rb').read()).digest()
+        print(f"  {'ok  ' if same else 'BAD '} badge.py writes the same bytes twice"); bad += [] if same else ['badge.py is not deterministic']
+        verdict(a, True, "the stage's badges", True)
+        verdict(a, False, 'a badge on a car with no brand', False, 'part')
+        rep = json.load(open(f'{d}/a.json')); st = rep['sites']
+        okp = all(st[e]['placed'] and abs(st[e]['centre_mm'][2]) < 1 for e in ('front', 'rear'))
+        print(f"  {'ok  ' if okp else 'BAD '} both badges on the centreline: front {st['front'].get('centre_mm')}, rear {st['rear'].get('centre_mm')}, {rep.get('triangles')} triangles"); bad += [] if okp else ['placement']
+        # pictures the factory hands over: an opaque one on a flat grey (a drawn badge), one on white (an uploaded JPEG), a busy one
+        src = np.asarray(Image.open(icon).convert('RGBA')).astype(np.float64)
+        for name, bg, fmt in (('grey', (128, 128, 128), 'PNG'), ('white', (255, 255, 255), 'JPEG')):
+            flat = src[..., :3] * src[..., 3:] / 255 + np.array(bg) * (1 - src[..., 3:] / 255)
+            p = f'{d}/{name}.{"jpg" if fmt == "JPEG" else "png"}'; Image.fromarray(flat.astype(np.uint8), 'RGB').save(p, fmt)
+            o, _ = stage(name, '--badge', p); r = json.load(open(f'{d}/{name}.json'))
+            ok = r['present'] and 'keyed' in r['badge'].get('alpha', '')
+            print(f"  {'ok  ' if ok else 'BAD '} a badge on a flat {name} backdrop is keyed and stamped ({r['badge'].get('alpha')})"); bad += [] if ok else [f'{name} backdrop']
+            if ok: verdict(o, True, f'the keyed {name} badge', True, arg=p)
+        busy = f'{d}/busy.png'; Image.fromarray((np.random.default_rng(1).random((96, 96, 3)) * 255).astype(np.uint8), 'RGB').save(busy)
+        _, r = stage('busy', '--badge', busy, want=1); okb = r.returncode == 1 and 'flat colour' in r.stderr
+        print(f"  {'ok  ' if okb else 'BAD '} a picture on a busy background stops the stage ({r.stderr.strip()[-90:]})"); bad += [] if okb else ['busy picture']
+        # faults from the stage's output
+        from matmap import read_part
+        _, _, bp = read_part(a, 'badge'); length = BOX[0] / 1000
+        import badge as BD
+        J0, B0, o, views = BD.read_outside(a); fr = BD.frame_of(o['pos'], BOX[0]); mm = fr[1]
+        def per_end(m, f):
+            x = m['pos'][:, 0]; m['pos'] = f(m['pos'], x > 0); return m
+        J, B = glbw.load(a); mi = J['materials'][J['meshes'][J['nodes'][-1]['mesh']]['primitives'][0]['material']]['extras']['materialTexture']['index']
+        bv = J['images'][J['textures'][mi]['source']]['bufferView']; arr = bp['material'].copy(); arr[..., 0] = 255
+        bb = io.BytesIO(); Image.fromarray(arr.astype(np.uint8), 'RGBA').save(bb, 'PNG'); glbw.save(f'{d}/paintable.glb', J, B, {bv: bb.getvalue()})
+        verdict(f'{d}/paintable.glb', True, 'a repaintable badge', False, 'material')
+        verdict(edit_badge(a, f'{d}/sunk.glb', lambda m: per_end(m, lambda P, f: P - np.where(f, 1, -1)[:, None] * np.array([0.012, 0, 0]))), True, 'a badge sunk 12 mm into the body', False, 'mount')
+        verdict(edit_badge(a, f'{d}/lifted.glb', lambda m: per_end(m, lambda P, f: P + np.where(f, 1, -1)[:, None] * np.array([0.12, 0, 0]))), True, 'a badge lifted 120 mm off the body', False, 'mount')
+        verdict(edit_badge(a, f'{d}/offc.glb', lambda m: per_end(m, lambda P, f: P + np.array([0, 0, 0.25]))), True, 'badges 250 mm off the centreline', False, 'sites')
+        def tilt(m):   # the front badge turned 60 deg about its own horizontal axis: it faces the sky
+            P = m['pos'].copy(); f = P[:, 0] > 0; c = (P[f].min(0) + P[f].max(0)) / 2; t = np.radians(60)
+            R = np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+            P[f] = (P[f] - c) @ R.T + c + np.array([0.03, 0, 0]); m['nrm'][f] = m['nrm'][f] @ R.T; m['pos'] = P; return m
+        g = verdict(edit_badge(a, f'{d}/tilt.glb', tilt), True, 'a front badge turned to face the sky', False, 'view')
+        if 'front: seen head-on' not in g['rows']['view']['why']: bad.append('the tilted badge did not fail frontal')
+        def bite(m):   # the face's triangles in a 50 deg wedge at the rear badge's lower rim removed: a broken rim
+            P = m['pos']; tri = m['idx']; c = P[tri].mean(1); rear = c[:, 0] < 0; cen = (P[P[:, 0] < 0].min(0) + P[P[:, 0] < 0].max(0)) / 2
+            ang = np.degrees(np.arctan2(c[:, 1] - cen[1], c[:, 2] - cen[2])); r = np.hypot(c[:, 1] - cen[1], c[:, 2] - cen[2])
+            cut = rear & (np.abs(ang + 90) < 25) & (r > 0.6 * r[rear].max()); m['idx'] = tri[~cut]; return m
+        g = verdict(edit_badge(a, f'{d}/bite.glb', bite), True, 'a rear badge with a bite out of its rim', False, 'view')
+        if 'rim' not in g['rows']['view']['why']: bad.append('the bitten rim did not fail the rim check')
+    finally: shutil.rmtree(d, ignore_errors=True)
+    return bad
 
 
 def main(a):
-    expect = '--expect' in a; a = [x for x in a if x != '--expect']; rp = None
-    if '--report' in a: i = a.index('--report'); rp = a[i + 1]; a = a[:i] + a[i + 2:]
-    if len(a) != 4: sys.exit('usage: badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect] [--report <badge.json>]')
+    def opt(k):
+        nonlocal a
+        if k not in a: return None
+        i = a.index(k); v = a[i + 1]; a = a[:i] + a[i + 2:]; return v
+    expect = '--expect' in a; a = [x for x in a if x != '--expect']; rp = opt('--report'); badge_arg = opt('--badge')
+    if len(a) != 4: sys.exit('usage: badgegate.py <car.glb> <car before the badge.glb> <wells/car.json> <out json> [--expect --badge <brand id | picture>] [--report <badge.json>]')
     why = json.load(open(rp)).get('why') if rp and os.path.exists(rp) else None
-    res = judge(a[0], a[1], a[2], expect, why); json.dump(res, open(a[3], 'w'), indent=1)
+    res = judge(a[0], a[1], a[2], expect, badge_arg, why); res['expect'] = expect; json.dump(res, open(a[3], 'w'), indent=1)
     print(json.dumps({k: v['pass'] for k, v in res['rows'].items()} | {'PASS': res['PASS']}))
 
 

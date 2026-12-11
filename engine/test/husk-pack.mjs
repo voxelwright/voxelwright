@@ -24,8 +24,9 @@ const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
 /** The levels' budgets (triangles) as the spec has them, written here and not read from the builder: a pack is judged against this. */
 const HUSK_LEVELS = [
-  { level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000 }, { level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000 },
-  { level: 2, body: 4000, cabin: 0, pane: 40, glass: 400 }, { level: 3, body: 1200, cabin: 0, pane: 12, glass: 120 }, { level: 4, body: 300, cabin: 0, pane: 0, glass: 0 },
+  { level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }, { level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000, badge: 2000 },
+  { level: 2, body: 4000, cabin: 0, pane: 40, glass: 400, badge: 0 }, { level: 3, body: 1200, cabin: 0, pane: 12, glass: 120, badge: 0 },
+  { level: 4, body: 300, cabin: 0, pane: 0, glass: 0, badge: 0 },
 ]
 const BUDGET_SLACK = 1.05
 /** From this level the cabin is gone and no normal map is read. */
@@ -62,7 +63,7 @@ const partFaults = (nodes, pack) => {
 /**
  * A pack's levels against HUSK_LEVELS (#961): all five, in order, each part's counts matching its sections, every index
  * in range, each kind within its budget (paint `body`, cabin `cabin`, one pane `min(pane, glass / panes)`, all panes
- * `glass`; a budget of 0 means none), no cabin or tangent frame from level 2, the car's length kept within 3 % of level 0's,
+ * `glass`, the brand's emblem `badge`; a budget of 0 means none), no cabin or tangent frame from level 2, the car's length kept within 3 % of level 0's,
  * and level 0's panes at most `pane` each. Works for a pack with no panes at all.
  */
 const levelFaults = (pack) => {
@@ -85,6 +86,7 @@ const levelFaults = (pack) => {
     if (sum('paint') > b.body * BUDGET_SLACK) out.push(`${tag}: body ${sum('paint')} > ${b.body}`)
     if (sum('cabin') > b.cabin * BUDGET_SLACK) out.push(`${tag}: cabin ${sum('cabin')} > ${b.cabin}`)
     if (sum('glass') > b.glass * BUDGET_SLACK) out.push(`${tag}: glass ${sum('glass')} > ${b.glass}`)
+    if (sum('badge') > b.badge * BUDGET_SLACK) out.push(`${tag}: badge ${sum('badge')} > ${b.badge}`)
     for (const p of panes) if (p.triangles > Math.ceil(perPane * BUDGET_SLACK)) out.push(`${tag}: ${p.name} ${p.triangles} > ${perPane}`)
     if (b.level >= HUSK_FLAT_FROM) {
       if (L.parts.some((p) => p.kind === 'cabin')) out.push(`${tag}: cabin kept`)
@@ -233,6 +235,25 @@ function syntheticCar() {
   assert.deepEqual(kinds.map((s) => [...s]), [[0], [2], [3], [3]], 'the vertex ninth float is the part kind')
   ok(`synthetic car: ${pack.parts.length} parts round-trip (names, triangles, colour/normal maps, tint, kinds)`)
 
+  // #1373: the brand's emblem is its own `badge` part, lit as paint (ninth float 0), with its own budget: the body's levels are the same
+  // with it as without it, it is simplified within 2000 triangles at level 1 and gone from level 2.
+  const g = 48, bv = [], bi = []
+  for (let j = 0; j <= g; j++) for (let i = 0; i <= g; i++) bv.push(2.31, 0.55 + 0.12 * j / g, -0.06 + 0.12 * i / g)
+  for (let j = 0; j < g; j++) for (let i = 0; i < g; i++) { const a = j * (g + 1) + i; bi.push(a, a + g + 1, a + 1, a + 1, a + g + 1, a + g + 2) }
+  const badge = { name: 'badge', positions: Float32Array.from(bv), normals: new Float32Array(bv.length).map((_, i) => (i % 3 === 0 ? 1 : 0)), indices: Uint32Array.from(bi),
+    uvs: new Float32Array((bv.length / 3) * 2).map((_, i) => (i % 5) / 5), basePng: png(2, 2, [220, 220, 225, 255]) }
+  const plain = decodeHuskPack(packHusk(readGlbParts(glb(nodes)), manifest))
+  const branded = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, badge])), manifest))
+  const bp = branded.parts.find((p) => p.name === 'badge')
+  assert.equal(bp?.kind, 'badge')
+  assert.deepEqual([...new Set(Array.from(bp.vertex.filter((_, i) => i % 9 === 8)))], [0], 'the badge is lit as paint')
+  assert.deepEqual(levelFaults(branded), [])
+  const tri = (pk, kind, li) => pk.levels[li].parts.filter((p) => p.kind === kind).reduce((a, p) => a + p.triangles, 0)
+  assert.deepEqual([0, 1, 2, 3, 4].map((li) => tri(branded, 'paint', li)), [0, 1, 2, 3, 4].map((li) => tri(plain, 'paint', li)), 'the body\'s levels do not change with a badge')
+  const bt = [0, 1, 2, 3, 4].map((li) => tri(branded, 'badge', li))
+  assert.ok(bt[0] === g * g * 2 && bt[1] > 0 && bt[1] <= 2000 * 1.05 && bt.slice(2).every((t) => t === 0), `badge triangles by level ${bt}`)
+  ok(`a badge part: kind badge, lit as paint, its own budget (${bt.join(' / ')} triangles by level), the body's levels unchanged`)
+
   const fits = huskArchFit(pack.parts[0].vertex, pack.header.wheels)
   assert.deepEqual(archFaults(fits, pack.header.wheels), [], JSON.stringify(fits))
   ok(`synthetic car: every wheel in its arch (${fits.map((f) => `dx ${f.dx} dy ${f.dy} gap ${f.clearance} floor ${f.bottom}`).join('; ')} cm)`)
@@ -249,7 +270,7 @@ function syntheticCar() {
   big.wheels.wheels.front_right.radius_mm.default = 430
   const bigPack = decodeHuskPack(packHusk(read, big))
   assert.ok(archFaults(huskArchFit(bigPack.parts[0].vertex, bigPack.header.wheels), bigPack.header.wheels).some((f) => /front_right: cuts/.test(f)), 'an oversized tyre cuts the arch')
-  assert.throws(() => packHusk([...read, { ...read[1], name: 'spoiler' }], manifest), /not outside, cabin or pane_/, 'an unknown node name is refused, not guessed')
+  assert.throws(() => packHusk([...read, { ...read[1], name: 'spoiler' }], manifest), /not outside, lamp_\*, badge, cabin or pane_/, 'an unknown node name is refused, not guessed')
   ok('a dropped part, a wheel moved 15 cm, an oversized tyre and an unknown node all fail')
 
   // A car whose manifest has its front at -x is turned to face +x: the wheels and the body turn together.
