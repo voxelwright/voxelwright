@@ -311,6 +311,21 @@ try {
     check(!!dial && !!dmap && dial.left >= dmap.right && dial.left - dmap.right <= 10 && Math.abs(dial.top - dmap.top) < 1 && dial.right - dial.left >= 76, `the tachometer is docked right of the minimap, as tall as it and the health strip (${dial ? `${Math.round(dial.left)},${Math.round(dial.top)} ${Math.round(dial.right - dial.left)} px` : 'not shown'})`)
     const tag = at('.dh-drift')
     check(!!dial && !!tag && Math.abs((tag.left + tag.right) / 2 - (dial.left + dial.right) / 2) < 2 && tag.top >= dial.bottom, `DRIFT stands centred under the dial (${tag ? `${Math.round(tag.left)}..${Math.round(tag.right)} under ${Math.round(dial?.left)}..${Math.round(dial?.right)}` : 'not shown'})`)
+    // On its side the goal keeps to the rail's row, between the dial and Horn: any taller, it hangs into the band where
+    // notices and phone messages start. Also on the narrowest notched phone, 812 x 375.
+    if (!screen.portrait) {
+      for (const [width, height] of [[screen.width, screen.height], [812, 375]]) {
+        await page.setViewportSize({ width, height })
+        await page.evaluate(() => window.__tick())
+        const all = await look(page, DRIVE)
+        const [g, d, h] = ['#garage-goal', '.dh-dial', '[horn]'].map((n) => all.find((k) => k.name === n))
+        const whole = await page.evaluate(() => { const b = document.querySelector('#garage-goal b'); return b.scrollWidth <= b.clientWidth })
+        check(!!g && !!d && !!h && g.left >= d.right && g.right <= h.left && g.bottom <= h.bottom + 0.5 && whole,
+          `${width} x ${height}: the goal line keeps to the rail's row, between the dial and Horn, its title whole${whole ? '' : ' (cut)'} (${g && d && h ? `x ${Math.round(g.left)}..${Math.round(g.right)} in ${Math.round(d.right)}..${Math.round(h.left)}, bottom ${Math.round(g.bottom)} of ${Math.round(h.bottom)}` : 'not shown'})`)
+      }
+      await page.setViewportSize({ width: screen.width, height: screen.height })
+      await page.evaluate(() => window.__tick())
+    }
     const icons = await page.evaluate(() => ({ exit: !!document.querySelector('[data-act="leave"] .ic-exit'), radio: document.querySelectorAll('[data-act="radio"] .rt-wave i').length, onFootRadio: document.querySelector('[data-panel="radio-trigger"]').checkVisibility() }))
     check(icons.exit && icons.radio === 5 && !icons.onFootRadio, `Exit is the door and arrow, Radio the waveform, and the on-foot Radio key steps aside (${JSON.stringify(icons)})`)
     const accents = {}

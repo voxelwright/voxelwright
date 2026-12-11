@@ -1270,10 +1270,12 @@ html .hud-lens { display: none; }
     html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"].show { transform: none; }
     html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { top: calc(var(--m-top) + 52px); }
-    /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn, wrapping to fit: centred on
-       the screen it stood on Horn. (232 px in from the left clears the dial; the rail's Horn is 304 px in from the right.) */
-    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 10px 7px; text-wrap: balance; }
-    html[data-hud].driving #garage-goal b { letter-spacing: 0.08em; }
+    /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn: centred on the screen it
+       stood on Horn. (232 px in from the left clears the dial; the rail's Horn is 304 px in from the right.) Two lines,
+       the address cut with an ellipsis where it is narrow: wrapped, it hung into the notices' band under the row. */
+    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 8px 7px; }
+    html[data-hud].driving #garage-goal :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    html[data-hud].driving #garage-goal b { letter-spacing: 0.06em; }
   }
 
   /* ── Driving: the thumb clusters (drive-touch.ts lays them out): the same lenses, with their accents ── */
