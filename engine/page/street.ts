@@ -5500,7 +5500,7 @@ export function street(o: {
       const isParked = c.kind === 'parked' && !c.toDrive
       const wakeWheels = ownWheelsOf(m) ?? (huskModel ? huskWheelsOf(m) : undefined)
       const thing = await o.alive.spawn({
-        hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
+        hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), modelId: m.id, powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
         cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive',
         seats: m.seats, eye: m.eye,
         ...(fine ? { fine } : {}),

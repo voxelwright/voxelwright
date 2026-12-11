@@ -1,6 +1,7 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
 import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
+import { brandForVehicle } from './brands.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
@@ -308,6 +309,8 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
 export interface Bare { seats: [number, number, number][]; eye?: [number, number, number] }
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
+  /** The library model, where known, independent of paint and service names. */
+  modelId?: string
   hero?: VehicleHero
   /** Optional portable HSK1 pack reference preserved across shared/replayed spawns (#1151). */ husk?: SharedHuskRef
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
@@ -1086,6 +1089,13 @@ export function living(o: {
   const { cam: dhCam, note: dhNote, update: updateDriveHud } = driveReadout(drivePanel)
   let lastNote = ''
   let camToastTimer: ReturnType<typeof setTimeout> | undefined
+  let clearEntryNotice: ReturnType<Hud['notice']>
+  const confirmEntry = (thing: Thing, changed: boolean) => {
+    enteredVehicle()
+    if (changed && (thing.controls ?? 'drive') === 'drive' && thing.name) {
+      clearEntryNotice = o.hud.notice(thing.name, 2000, brandForVehicle(thing)?.iconUrl)
+    }
+  }
   const showCamToast = () => {
     clearTimeout(camToastTimer)
     dhCam.textContent = `CAM · ${cam.label}`
@@ -3179,6 +3189,7 @@ export function living(o: {
     }
     view(false, undefined, true)
     riding = thing?.alive ? thing : null
+    if (was !== riding) { clearEntryNotice?.(); clearEntryNotice = undefined }
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
       riding.strobes = false
@@ -3196,13 +3207,13 @@ export function living(o: {
         void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
           const refused = said === 'full' || said === 'gone' || said === 'down'
           // Counted only on the world's yes: an answer never heard leaves the ride standing, and the line to be shown again.
-          if (said === 'ok' && opts?.byPlayer) enteredVehicle()
+          if (said === 'ok' && opts?.byPlayer) confirmEntry(asked, riding === asked && was !== asked)
           if (!refused || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
           o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
-      } else if (riding && opts?.byPlayer) enteredVehicle()
+      } else if (riding && opts?.byPlayer) confirmEntry(riding, was !== riding)
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) {
         leave?.(); leave = null

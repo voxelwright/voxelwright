@@ -2,6 +2,7 @@
   #podium-load { position: fixed; inset: 0; z-index: 99; display: grid; place-content: center; text-align: center; background: radial-gradient(ellipse at 50% 68%, #1e222a, #0e1116 56%); color: #f0f4f8; opacity: 1; transition: opacity 320ms ease-out; }
   #podium-load.done { opacity: 0; pointer-events: none; }
   #podium-load strong { font: 600 clamp(24px, 5vw, 42px)/1.2 system-ui, sans-serif; letter-spacing: -.035em; }
+  #podium-load .car-brand-mark { justify-self: center; margin-block-end: 12px; }
   #podium-load p { margin: 10px 24px 20px; color: #b8c2cc; }
   #podium-load i { display: block; position: relative; justify-self: center; width: min(220px, 66vw); height: 2px; overflow: hidden; background: #22262e; }
   #podium-load i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ff4f24, #ff7a55, transparent); animation: podium-sweep 1.6s ease-in-out infinite; }
@@ -12,6 +13,7 @@
   body > [data-panel="radio-trigger"].podium-radio { left: max(12px, env(safe-area-inset-left)); right: auto; }
 </style>
 <section id="podium-load" role="status" aria-live="polite">
+  <img class="car-brand-mark" alt="" width="72" height="72" hidden>
   <strong>Car Podium</strong>
   <p>Opening the studio…</p>
   <i aria-hidden="true"></i>

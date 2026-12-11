@@ -40,9 +40,12 @@
             <label class="field grow">Name <input class="input" name="name" maxlength="80" placeholder="optional"></label>
             <label class="field len">Length <span class="unit"><input class="input" name="lengthMm" type="number" min="2500" max="7000" step="10" placeholder="4600">mm</span></label>
           </div>
-          <label class="field">Brand
-            <select class="input" name="brand" id="brand"></select>
-          </label>
+          <div class="brand-pick">
+            <label class="field">Brand
+              <select class="input" name="brand" id="brand"></select>
+            </label>
+            <img id="brand-preview" alt="" width="64" height="64" hidden>
+          </div>
           <div class="newbrand" id="newbrand" hidden>
             <label class="field">New brand name <input class="input" name="brandName" maxlength="60"></label>
             <label class="drop small" id="badge-drop" tabindex="0">

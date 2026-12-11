@@ -837,7 +837,7 @@ html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
   box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.55);
   padding: 6px 12px 2px;
 }
-[data-panel="phone"] .ph-app-root .garage-model span { font: 600 10px/1.4 -apple-system, system-ui, sans-serif; letter-spacing: 0.1em; color: var(--ph-muted); }
+[data-panel="phone"] .ph-app-root .garage-model > span:first-child { font: 600 10px/1.4 -apple-system, system-ui, sans-serif; letter-spacing: 0.1em; color: var(--ph-muted); }
 [data-panel="phone"] .ph-app-root .garage-model select { color: var(--ph-ink); background: transparent; font: 650 17px/1.2 -apple-system, system-ui, sans-serif; min-height: 36px; padding: 0 28px 2px 0; }
 [data-panel="phone"] .ph-app-root .garage-model select option { background: var(--ph-surface); color: var(--ph-ink); }
 [data-panel="phone"] .ph-app-root .garage-model::after { border-color: var(--ph-muted); right: 14px; bottom: 20px; }
@@ -1618,6 +1618,13 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     if (!isOpen) return
     if (distance !== undefined) panel.style.setProperty('--ph-stow', `${distance}px`)
     isOpen = false
+    if (CSS.supports('selector(:open)')) {
+      for (const select of panel.querySelectorAll<HTMLSelectElement>('select:open')) {
+        select.blur()
+        // Chromium's customizable picker can stay open after blur. Reinsert the same control to dismiss it.
+        if (select.matches(':open')) select.replaceWith(select)
+      }
+    }
     if (activeAppId) mounted.get(activeAppId)?.inst.onHide?.()
     panel.inert = true
     document.documentElement.classList.remove('phone-open', 'phone-drive-dock')
@@ -1748,18 +1755,21 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   const onKeyDown = (e: KeyboardEvent) => {
     if (!opts.engaged() || opts.blocked()) return
     const target = e.target as HTMLElement | null
+    const select = target?.closest?.('select')
     const isRadioOrRange = target instanceof HTMLInputElement && (target.type === 'radio' || target.type === 'range')
     const isNativeTextOrSelect = target && (
       (target.tagName === 'INPUT' && !isRadioOrRange && !['button', 'submit', 'reset', 'checkbox'].includes((target as HTMLInputElement).type)) ||
       target.tagName === 'TEXTAREA' ||
-      target.tagName === 'SELECT' ||
+      select ||
       target.isContentEditable
     )
     if (isNativeTextOrSelect) {
       if (isOpen && e.code === 'Escape') {
+        e.stopImmediatePropagation()
+        // Let the browser close an open customizable picker and return focus to the select.
+        if (select && CSS.supports('selector(:open)') && select.matches(':open')) return
         target.blur()
         e.preventDefault()
-        e.stopImmediatePropagation()
       }
       return
     }

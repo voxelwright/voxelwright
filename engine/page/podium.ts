@@ -7,6 +7,7 @@
 // them, loads `asset`, and calls `ready` once the workbench exists.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { RealmPage } from './realm-ui.ts'
+import { brandForBake, setBrandMark } from './brands.ts'
 
 import { podiumCamera, type PodiumCamera } from './podium-camera.ts'
 import type { AssetWorkbench } from './workbench.ts'
@@ -57,9 +58,11 @@ if (selected) {
 
 const loader = document.querySelector<HTMLElement>('#podium-load')!
 const message = loader.querySelector('p')!
+const brandBadge = loader.querySelector('img')
+if (brandBadge) setBrandMark(brandBadge, brandForBake(record.car, record.carName)?.badgeUrl)
 let camera: PodiumCamera
 const host: PodiumHost = {
-  loadingCar() { message.textContent = 'Loading the car…' },
+  loadingCar() { message.textContent = `Loading ${record.carName}…` },
   pictured() {
     if (loader.classList.contains('failed')) return
     loader.classList.add('done')

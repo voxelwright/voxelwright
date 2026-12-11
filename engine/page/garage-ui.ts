@@ -6,6 +6,8 @@
 // saved on this origin. Kit rules (DESIGN.md, game-ux): one primary Vermilion action, keyboard/touch/gamepad parity,
 // no low-contrast labels, safe-area fit. Headless checks: test/garage-craft.mjs.
 import { actions } from './actions.ts'
+import { brandForVehicle, setBrandMark } from './brands.ts'
+import type { Making } from './living.ts'
 import { paintBayCss, paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
 import { BAY_ANGLES, type Phase } from './garages.ts'
 import { HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
@@ -69,6 +71,12 @@ export const GARAGE_STYLE = /* css */ `
   text-transform: uppercase;
   color: var(--vx-craft-ink, #f4f1ea);
 }
+#garage-card .garage-car {
+  grid-column: 1;
+  display: flex; align-items: center; gap: 6px;
+  margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere;
+}
+#garage-card .garage-car[hidden] { display: none; }
 #garage-card .where {
   grid-column: 1;
   margin: 2px 0 0;
@@ -295,6 +303,8 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
     padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
   }
   #garage-card header { block-size: var(--g-head); padding-inline: 6px; }
+  #garage-card .garage-car { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+  #garage-card .garage-car span, #garage-card .garage-car:not([hidden]) ~ .garage-pinhole { display: none; }
   #garage-card h2 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #garage-card .where { margin: 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #garage-card .paint-box .paint-head, #garage-card .paint-box .paint-finish-lbl { display: none; }
@@ -320,6 +330,8 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
   }
   #garage-bay:not([hidden]) { display: none; }
   #garage-card h2 { font-size: 14px; }
+  #garage-card .garage-car { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+  #garage-card .garage-car span, #garage-card .garage-car:not([hidden]) ~ .garage-pinhole { display: none; }
   #garage-card .where { margin: 0; font-size: 11px; }
   #garage-card .paint-box .paint-head, #garage-card .paint-box .paint-finish-lbl { display: none; }
 }
@@ -403,6 +415,7 @@ export const GARAGE_CARD_HTML = /* html */ `
     <header>
       <h2></h2>
       <p class="where"></p>
+      <p class="garage-car" hidden><img class="car-brand-mark" alt="" width="18" height="18" hidden><span></span></p>
       <span class="garage-pinhole" aria-hidden="true"></span>
     </header>
     <hr class="vx-groove" aria-hidden="true">
@@ -465,7 +478,7 @@ export interface GarageUi {
   /** The goal line (null hides it). */
   goal(g: { title: string; sub: string } | null): void
   /** The card for a step of the work at this garage (null closes it); `delivered` says it is the K3's delivery. */
-  show(phase: Phase, at: { name: string; street: string } | null, through: number, o?: { delivered?: boolean; paint?: Respray | null }): void
+  show(phase: Phase, at: { name: string; street: string } | null, through: number, o?: { delivered?: boolean; paint?: Respray | null; vehicle?: Pick<Making, 'name' | 'modelId'> | null }): void
   /** The tip that garages across the city do this too, with a way to see them on the map. */
   tip(seeMap: () => void): void
   readonly tipShown: boolean
@@ -518,6 +531,8 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   doc.defaultView?.addEventListener('storage', onStorage)
   const $ = <T extends Element>(sel: string) => card.querySelector(sel) as T
   const h2 = $<HTMLHeadingElement>('h2'), where = $<HTMLParagraphElement>('.where')
+  const car = $<HTMLParagraphElement>('.garage-car'), carIcon = $<HTMLImageElement>('.garage-car img')
+  const carName = $<HTMLSpanElement>('.garage-car span')
   const statusBox = $<HTMLDivElement>('.garage-status'), line = $<HTMLParagraphElement>('.line'), note = $<HTMLParagraphElement>('.note')
   const work = $<HTMLDivElement>('.work'), bar = $<HTMLElement>('.bar > i')
   const paintBox = $<HTMLDivElement>('.paint-box'), keys = $<HTMLDivElement>('.keys')
@@ -703,12 +718,15 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
         line.textContent = phase === 'arriving' ? (o.delivered ? 'K3 delivered, and it’s yours to keep. First, a fix and a fresh coat.' : 'Welcome in.') : title
         note.textContent = words
         const inPaint = phase === 'paint'
+        car.hidden = !inPaint || !o.vehicle?.name
         statusBox.hidden = inPaint
         work.hidden = !(phase === 'arriving' || phase === 'repair' || phase === 'spraying' || phase === 'finishing')
         paintBox.hidden = keys.hidden = consoleHint.hidden = !inPaint
         // The console put away for a look at the car comes back as the work moves on.
         if (!inPaint) setCollapsed(false)
         if (inPaint) {
+          carName.textContent = o.vehicle?.name ?? ''
+          setBrandMark(carIcon, o.vehicle ? brandForVehicle(o.vehicle)?.iconUrl : undefined)
           if (o.paint !== undefined) picker.set(o.paint)
           if (!collapsed && (!doc.activeElement || !card.contains(doc.activeElement))) focusPaint()
         }
