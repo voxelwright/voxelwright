@@ -45,10 +45,14 @@ const WARM_LAMP = k(LAMP, hue(3, 1))
 
 // Clear projecting trim across the full doorway, including the player’s collision radius.
 const ENTRY_CLEAR_CELLS = 12
-const STREAM_RADIUS_M = 28
-const ORDER_STREAM_RADIUS_M = 40
-const EVICT_RADIUS_M = 46
-const MAX_HYDRATED = DEVICE === 'phone' ? 1 : 2
+// Stream storefronts well ahead of the player so entrances and interiors are ready long before approach (#1298):
+// 46 m on desktop matches the L0 voxel grid radius (~51 m); 34 m on phone fits its tighter memory budget.
+export const STREAM_RADIUS_M = DEVICE === 'phone' ? 34 : 46
+export const ORDER_STREAM_RADIUS_M = DEVICE === 'phone' ? 42 : 52
+export const EVICT_RADIUS_M = DEVICE === 'phone' ? 46 : 56
+export const MAX_HYDRATED = DEVICE === 'phone' ? 4 : 8
+export const SCAN_INTERVAL_S = 0.2
+const MAX_INTERIOR_SIGNS = 64
 // Cells of an angled shell walked a frame (#958): about 0.8 ms on an M1 Pro, inside the 1.5 ms a frame a room may take.
 export const SHELL_CELLS_PER_FRAME = 120_000
 // Each stock module is at most 80 KB of packed faces. Count shared modules too so a cold shop fits the same budget.
@@ -829,6 +833,43 @@ interface HydratedShop {
   signSpecs: SignSpec[]
 }
 
+/**
+ * Lower score = higher priority (#1298): prioritizes storefronts facing the player's street and lying
+ * ahead of the player's heading so dense blocks prepare visible entrances before shops behind the player
+ * or facing away onto a parallel street, while keeping immediate neighbors (<= 12 m) always top priority.
+ */
+export const shopPriority = (
+  doorX: number,
+  doorZ: number,
+  rawNx: number,
+  rawNz: number,
+  px: number,
+  pz: number,
+  fwdX: number,
+  fwdZ: number,
+  sticky: boolean,
+  isPriority: boolean,
+): number => {
+  const dx = doorX - px
+  const dz = doorZ - pz
+  const dist = Math.hypot(dx, dz)
+  const inv = dist > 1e-3 ? 1 / dist : 0
+  const nLen = Math.hypot(rawNx, rawNz)
+  const nx = nLen > 1e-3 ? rawNx / nLen : 0
+  const nz = nLen > 1e-3 ? rawNz / nLen : 0
+  const frontDot = (-dx * nx - dz * nz) * inv
+  const aheadDot = (dx * fwdX + dz * fwdZ) * inv
+  let score = dist
+  // No bonus a farther shop can earn outranks a neighbor, and only the active pickup outranks both.
+  if (dist <= 12) score -= 100
+  if (frontDot < -0.15 && dist > 14) score += 18
+  if (aheadDot < -0.15 && dist > 12) score += 16 * Math.min(1, (dist - 12) / 10)
+  else if (aheadDot > 0.25 && frontDot > -0.15) score -= Math.min(6, aheadDot * 6)
+  if (sticky) score -= 3
+  if (isPriority) score -= 200
+  return score
+}
+
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
@@ -844,6 +885,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   let currentInside: HydratedShop | null = null
   let taskBinding: WalkInTaskBinding | null = null
   let scanAcc = 0
+  let wasOnFoot = false
+  let lastPriorityId: string | null = null
   let scanKeep: ReadonlySet<string> = new Set()
   let animTime = 0
   let activeCue: { remove(): void; text: string } | null = null
@@ -888,14 +931,28 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   // painted together, with its shell, held one of a chase's frames 4 ms more).
   let shownSigns: SignSpec[] = []
   let queuedSigns: SignSpec[] = []
-  /** The set of rooms changed: drop the signs of rooms let go, queue those of rooms made. */
+  /** The set of rooms changed: drop the signs of rooms let go, queue those of rooms made (nearest first, capped at atlas capacity). */
   const syncAllSigns = () => {
+    const shops = [...hydrated.values()].sort((a, b) => {
+      if (a === currentInside) return -1
+      if (b === currentInside) return 1
+      return Math.hypot(a.fit.doorX - lastPlayer.x, a.fit.doorZ - lastPlayer.z)
+        - Math.hypot(b.fit.doorX - lastPlayer.x, b.fit.doorZ - lastPlayer.z)
+    })
+    const ordered: SignSpec[] = []
     const wanted = new Set<string>()
-    for (const shop of hydrated.values()) for (const sp of shop.signSpecs) wanted.add(sp.id)
+    for (const shop of shops) {
+      for (const sp of shop.signSpecs) {
+        if (ordered.length >= MAX_INTERIOR_SIGNS) break
+        ordered.push(sp)
+        wanted.add(sp.id)
+      }
+      if (ordered.length >= MAX_INTERIOR_SIGNS) break
+    }
     const kept = shownSigns.filter((sp) => wanted.has(sp.id))
     const known = new Set(kept.map((sp) => sp.id))
     const queued: SignSpec[] = []
-    for (const shop of hydrated.values()) for (const sp of shop.signSpecs) if (!known.has(sp.id)) queued.push(sp)
+    for (const sp of ordered) if (!known.has(sp.id)) queued.push(sp)
     if (kept.length !== shownSigns.length) signsDirty = true
     shownSigns = kept
     queuedSigns = queued
@@ -1035,17 +1092,25 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const cached = carvedMeta.get(id)
     return !cached || !opts.shellRetained(cached.editIndex)
   }
-  /** Whether a slot can be found for another room, the farthest other room giving up its own. */
+  const playerForward = (yaw: number): [number, number] => {
+    const y = Number.isFinite(yaw) ? yaw : 0
+    return [Math.sin(y), -Math.cos(y)]
+  }
+  /** Whether a slot can be found for another room, the lowest-priority other room giving up its own. */
   const evictFor = (keep: ReadonlySet<string> | undefined, dryRun: boolean): boolean => {
     let size = hydrated.size
     const gone = new Set<string>()
+    const [fwdX, fwdZ] = playerForward(lastPlayer.yaw)
     while (size >= MAX_HYDRATED) {
       let farKey = ''
-      let farD = -1
+      let farScore = -Infinity
       for (const [id, s] of hydrated) {
         if (s === currentInside || keep?.has(id) || gone.has(id)) continue
-        const d = Math.hypot(s.fit.doorX - lastPlayer.x, s.fit.doorZ - lastPlayer.z)
-        if (d > farD) { farD = d; farKey = id }
+        const sc = shopPriority(
+          s.fit.doorX, s.fit.doorZ, s.fit.nx, s.fit.nz,
+          lastPlayer.x, lastPlayer.z, fwdX, fwdZ, false, id === lastPriorityId,
+        )
+        if (sc > farScore) { farScore = sc; farKey = id }
       }
       if (!farKey) return false
       gone.add(farKey)
@@ -1218,16 +1283,21 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
 
     // Stop a passerby's pending work immediately when they get into a car, even between scans.
+    lastPriorityId = priorityStore?.id ?? null
     if (job && !player.onFoot && job.place.id !== priorityStore?.id) cancelJob()
+    const steppedOnFoot = player.onFoot && !wasOnFoot
+    wasOnFoot = player.onFoot
+    if (steppedOnFoot) scanAcc = SCAN_INTERVAL_S
 
-    // 2. Throttled proximity streaming: choose the nearest street-level storefronts, evict distant ones.
+    // 2. Throttled proximity streaming: choose the highest-priority visible street-level storefronts, evict distant ones.
     scanAcc += dt
-    if (scanAcc >= 0.35) {
+    if (scanAcc >= SCAN_INTERVAL_S) {
       scanAcc = 0
       // Nothing of a room is seen from a car until its shell is carved, so no room is made for an eye off foot
       // (a car, or #704's flying bench eye) but the one an active pickup waits in (#958: rooms made for a car
       // driving past held its frames 53 to 103 ms). Rooms already made stay until the eye is far from them.
       const offFoot = !player.onFoot
+      const [fwdX, fwdZ] = playerForward(player.yaw)
       const groundHere = sampleLoadedGroundCells(opts.land, player.x, player.z)
       const flyingHigh = groundHere !== null && (player.y - groundHere / M) > 18
 
@@ -1243,46 +1313,76 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
       if (evictedAny) syncAllSigns()
 
-      const picks = new Map<string, { place: StorePlaceMeta; distance: number; q?: number }>()
+      const picks = new Map<string, { place: StorePlaceMeta; score: number; q?: number }>()
       if (!flyingHigh) {
-        // Discover shifted doors even when a nearer tenant already occupies the furniture
+        // Discover shifted doors even when nearer tenants already occupy the furniture
         // budget. Survey one additional frontage per scan, giving an active pickup first turn.
         if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
         else if (!offFoot) {
           const unknown = candidates.filter(p => !measured.has(p.id) && !unfitIds.has(p.id) &&
             Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
-          unknown.sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z))
+          unknown.sort((a, b) =>
+            shopPriority(a.x, a.z, a.nx ?? 0, a.nz ?? 0, player.x, player.z, fwdX, fwdZ, false, false)
+            - shopPriority(b.x, b.z, b.nx ?? 0, b.nz ?? 0, player.x, player.z, fwdX, fwdZ, false, false))
           if (unknown[0]) measure(unknown[0])
         }
         const consider = (place: StorePlaceMeta, radius: number, q?: number) => {
           if (place.nx === undefined || place.nz === undefined || unfitIds.has(place.id)) return
           if (offFoot && place.id !== priorityStore?.id) return
           const f = measured.get(place.id)
-          const distance = Math.hypot((f?.doorX ?? place.x) - player.x, (f?.doorZ ?? place.z) - player.z)
-          if (distance <= radius) picks.set(place.id, { place, distance, q })
+          const doorX = f?.doorX ?? place.x, doorZ = f?.doorZ ?? place.z
+          const distance = Math.hypot(doorX - player.x, doorZ - player.z)
+          if (distance > radius) return
+          const nx = f?.nx ?? place.nx, nz = f?.nz ?? place.nz
+          const score = shopPriority(
+            doorX, doorZ, nx, nz, player.x, player.z, fwdX, fwdZ,
+            hydrated.has(place.id) || job?.place.id === place.id,
+            place.id === priorityStore?.id,
+          )
+          const prev = picks.get(place.id)
+          if (!prev || score < prev.score) picks.set(place.id, { place, score, q })
         }
         for (const p of candidates) consider(p, STREAM_RADIUS_M)
         if (priorityStore) consider(priorityStore, ORDER_STREAM_RADIUS_M)
         for (const entry of carvedMeta.values()) consider(entry.place, STREAM_RADIUS_M, entry.driverQueueCount)
-        const nearest = [...picks.values()].sort((a, b) => a.distance - b.distance)
-        let slots = MAX_HYDRATED - (currentInside ? 1 : 0)
-        // Keep the occupied room and any nearer rooms chosen on this pass; start making at most one room a scan.
+        const nearest = [...picks.values()].sort((a, b) => a.score - b.score)
         const selected = new Set<string>()
         if (currentInside) selected.add(currentInside.place.id)
-        for (const { place, q } of nearest) {
-          if (!slots || selected.has(place.id)) continue
-          if (hydrated.has(place.id) || job?.place.id === place.id) { selected.add(place.id); slots--; continue }
-          if (job) continue
-          job = startJob(place, q ?? 2, selected)
-          if (job) { selected.add(place.id); slots-- }
+        for (const { place } of nearest) {
+          if (selected.size >= MAX_HYDRATED) break
+          // A room whose ground is not in yet cannot be started, so it does not push out one being made.
+          if (!hydrated.has(place.id) && !measured.has(place.id) && opts.terrainReady && !opts.terrainReady(place)) continue
+          selected.add(place.id)
         }
-        scanKeep = selected
+        // Drop a pending room that left the top MAX_HYDRATED set so higher-priority ahead storefronts start immediately.
+        if (job && !selected.has(job.place.id)) cancelJob()
+        if (!job) {
+          // Keep the occupied room and highest-priority rooms; start making at most one room a scan.
+          const keep = new Set<string>()
+          if (currentInside) keep.add(currentInside.place.id)
+          for (const { place, q } of nearest) {
+            if (keep.size >= MAX_HYDRATED) break
+            if (keep.has(place.id)) continue
+            if (hydrated.has(place.id)) { keep.add(place.id); continue }
+            if (!job) {
+              const started = startJob(place, q ?? 2, keep)
+              if (started) { job = started; keep.add(place.id) }
+            }
+          }
+          scanKeep = keep
+        } else {
+          scanKeep = selected
+        }
       }
-      // A room no longer wanted (walked away, or got in a car) is not finished.
+      // A room no longer wanted (walked away, flying high, or got in a car) is not finished.
       if (job && !picks.has(job.place.id)) cancelJob()
     }
     // One turn of the room being made, on every frame.
-    if (job) pump(SHELL_CELLS_PER_FRAME, scanKeep)
+    if (job) {
+      const finished = pump(SHELL_CELLS_PER_FRAME, scanKeep)
+      // Chain the next waiting storefront on the very next frame rather than sitting idle for SCAN_INTERVAL_S (#1298).
+      if (finished && player.onFoot) scanAcc = SCAN_INTERVAL_S
+    }
 
     // 3. Detect if the player walked inside a hydrated shop (no teleport / no loading!)
     let nowInside: HydratedShop | null = null
@@ -1298,6 +1398,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     if (nowInside !== currentInside) {
       currentInside = nowInside
+      // The occupied shop's signs come first, also when the atlas was full without them.
+      syncAllSigns()
       clearCue()
       if (!currentInside) clearMarkers()
       opts.onInsideChanged?.(currentInside?.place ?? null)
@@ -1715,6 +1817,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       nearbyPlaces = []
       taskBinding = null
       scanAcc = 0
+      wasOnFoot = false
+      lastPriorityId = null
+      scanKeep = new Set()
       cancelJob()
       shells.clear()
       shellBytes = 0

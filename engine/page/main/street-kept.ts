@@ -12,6 +12,7 @@ import type { EngineFrame } from '../feature-registry.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { RacingFeature } from '../features/racing.ts'
 import type { First } from '../first.ts'
+import { footGroundAt } from '../foot-ground.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { VehicleHero } from '../hero-vehicle.ts'
 import { tell } from '../host.ts'
@@ -203,6 +204,11 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
+  if (folk) {
+    // Per-foot ground sampler for skinned characters (#1078): resolves discrete 1-voxel road camber/kerb/terrace steps
+    // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
+    folk.footGround = (x, z, refY) => footGroundAt(core, x, z, refY)
+  }
   const propPush: [number, number, number] = [0, 0, 0]
   me.footPushOut = (x, y, z, radius, out) => {
     const car = streetLife?.pushOutFoot(x, y, z, radius, out)

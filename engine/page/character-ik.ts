@@ -22,6 +22,14 @@ export interface LimbRig {
   /** [thigh, shin, foot] per side, or null. */
   readonly legL: readonly [number, number, number] | null
   readonly legR: readonly [number, number, number] | null
+  /** Toe base bone index per side (-1 where absent). */
+  readonly toeL: number
+  readonly toeR: number
+  /** Bind-pose ankle & toe Y in model space (cells above the Y=0 sole plane). */
+  readonly ankleLY: number
+  readonly ankleRY: number
+  readonly toeLY: number
+  readonly toeRY: number
 }
 
 function normName(name: string): string {
@@ -43,6 +51,26 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
   }
   const spine: number[] = []
   for (const k of ['spine', 'spine1', 'spine2', 'spine3']) { const i = get(k); if (i >= 0) spine.push(i) }
+  const legL = chain('leftupleg', 'leftleg', 'leftfoot')
+  const legR = chain('rightupleg', 'rightleg', 'rightfoot')
+  const toeL = get('lefttoebase')
+  const toeR = get('righttoebase')
+  let ankleLY = 0, ankleRY = 0, toeLY = 0, toeRY = 0
+  if ((legL || legR) && asset.evalOrder?.length && asset.rootNorm) {
+    const n = asset.nodes.length
+    const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
+    for (let i = 0; i < n; i++) {
+      const nd = asset.nodes[i]
+      t[i * 3] = nd.translation[0]; t[i * 3 + 1] = nd.translation[1]; t[i * 3 + 2] = nd.translation[2]
+      r[i * 4] = nd.rotation[0]; r[i * 4 + 1] = nd.rotation[1]; r[i * 4 + 2] = nd.rotation[2]; r[i * 4 + 3] = nd.rotation[3]
+      s[i * 3] = nd.scale[0]; s[i * 3 + 1] = nd.scale[1]; s[i * 3 + 2] = nd.scale[2]
+    }
+    forwardKinematics(asset, t, r, s, wm)
+    if (legL) ankleLY = wm[legL[2] * 16 + 13]
+    if (legR) ankleRY = wm[legR[2] * 16 + 13]
+    if (toeL >= 0) toeLY = wm[toeL * 16 + 13]
+    if (toeR >= 0) toeRY = wm[toeR * 16 + 13]
+  }
   const rig: LimbRig = {
     hips: asset.bones.hips >= 0 ? asset.bones.hips : get('hips'),
     spine,
@@ -50,8 +78,14 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
     head: asset.bones.head >= 0 ? asset.bones.head : get('head'),
     armL: chain('leftarm', 'leftforearm', 'lefthand'),
     armR: chain('rightarm', 'rightforearm', 'righthand'),
-    legL: chain('leftupleg', 'leftleg', 'leftfoot'),
-    legR: chain('rightupleg', 'rightleg', 'rightfoot'),
+    legL,
+    legR,
+    toeL,
+    toeR,
+    ankleLY,
+    ankleRY,
+    toeLY,
+    toeRY,
   }
   rigs.set(asset, rig)
   return rig

@@ -34,6 +34,7 @@ import type { Stunts, stunts as stuntsFn } from '../stunts.ts'
 import type { Things } from '../things.ts'
 import type { Born } from '../told.ts'
 import type { Tracks } from '../tracks.ts'
+import { resolveEngineOut, resolveEngineVent } from '../vent-face.ts'
 import type { rollsOnCarWheels as rollsOnCarWheelsFn } from '../wheel-carve.ts'
 import type { WheelVehicle } from '../wheels.ts'
 import { M, type Core } from './types.ts'
@@ -164,9 +165,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     thing,
     refitLook,
     rollsOnCarWheels,
-    engineVent,
-    engineVentRest,
-    engineOut,
     introPlant,
   } = deps
 
@@ -283,16 +281,25 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.16, 0.21, 0.24], 0.11, 2.2, 0.48 + strength * 0.25, true)
       },
       engine: (at, level, dt, source) => {
+        if (!Number.isFinite(at[0]) || !Number.isFinite(at[1]) || !Number.isFinite(at[2]) || !Number.isFinite(level) || level < 0.25 || !(dt > 0)) return
         // (A car coming into a garage, and held in its bay while it is mended, lets off no steam: none hangs over the
         // mechanic at its nose, nor drifts after it through the door.)
         const garagesFeat = getGarages()
         if (garagesFeat && (['arriving', 'repair'].includes(garagesFeat.phase) || isBeforeGarageDoor(at[0] / M, at[2] / M, 20, 14))) return
-        const hero = source?.hero
-        const thermal = source && hero ? { field: hero.skin.heat, mirror: hero.lod1?.heat, rest: engineVentRest(source, at, source.texOffset ?? [0, 0, 0]),
-          bodyLength: Math.max(hero.skin.heat.restSize[0], hero.skin.heat.restSize[2]) } : undefined
-        // A burned-out hulk burns from its engine bay (the bonnet point over it), not from the nose face a crash vents through.
-        if (source) smoke.engine((source.charred ?? 0) >= 0.9 ? at : engineVent(source, at), level, dt, engineOut(source), thermal)
-        else smoke.engine(at, level, dt)
+        if (!source) {
+          smoke.engine(at, level, dt)
+          return
+        }
+        const resolved = resolveEngineVent(source, at, source.texOffset ?? [0, 0, 0])
+        if (!resolved) return
+        const hero = source.hero
+        const thermal = hero ? {
+          field: hero.skin.heat,
+          mirror: hero.lod1?.heat,
+          rest: resolved.rest,
+          bodyLength: Math.max(hero.skin.heat.restSize[0], hero.skin.heat.restSize[2]),
+        } : undefined
+        smoke.engine(resolved.world, level, dt, resolveEngineOut(source), thermal, source)
       },
       rain: () => march.rain,
       day: () => march.day,
