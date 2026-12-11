@@ -207,11 +207,13 @@ int main(int argc, char **argv) {
     }
 
     // A wrapper that imports the engine and runs its main, like assets/main.mr.
-    // Put it in outDir rather than /tmp so a full shared tmpfs cannot make the compiler see an empty file.
+    // Put it in outDir rather than /tmp so a full shared tmpfs cannot make the compiler see an empty file,
+    // and use absolute paths so stale files in outDir can never shadow the requested engine or engine_sim.mr.
     const fs::path wrapper = fs::path(outDir) / ("engine-sim-render-" + std::to_string(::getpid()) + ".mr");
+    const fs::path esMain = (fs::path(ENGINE_SIM_ES_DIR) / "engine_sim.mr").lexically_normal();
     {
         std::ofstream w(wrapper);
-        w << "import \"engine_sim.mr\"\nimport \"" << enginePath.filename().string() << "\"\nmain()\n";
+        w << "import \"" << esMain.string() << "\"\nimport \"" << enginePath.string() << "\"\nmain()\n";
     }
 
     es_script::Compiler compiler;

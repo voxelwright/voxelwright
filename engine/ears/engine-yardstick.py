@@ -498,6 +498,22 @@ def cmd_refs(args: argparse.Namespace) -> None:
             "frames": int(cat.shape[1]),
         }
 
+    missing = []
+    if not result["envelopes"].get("idle_ext"):
+        missing.append("idle_ext (exterior idle WAVs in ~/.village/engine/sound/packs/nox/.../Vehicle_Essential_Car/ or ~/.cache/engine-715-b/refs/)")
+    if not result["envelopes"].get("steady_ext_all"):
+        missing.append("steady_ext_all (exterior rear/front/drive WAVs in ~/.village/engine/sound/packs/nox/.../Vehicle_Essential_Car/)")
+    if not result["mfcc_pools"].get("real_engine_all"):
+        missing.append("real_engine_all (real vehicle recordings across nox/sonniss/cache refs)")
+    if missing:
+        raise SystemExit(
+            "Incomplete reference recordings; refusing to write "
+            + str(args.out)
+            + "\nMissing groups:\n  - "
+            + "\n  - ".join(missing)
+            + f"\nSearched:\n  - {NOX_CAR_DIR}\n  - {CACHE_REFS_DIR}\n  - {SONNISS_DIR}"
+        )
+
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(result, indent=2) + "\n")
 
@@ -632,7 +648,12 @@ def cmd_eval(args: argparse.Namespace) -> None:
         idle_scores, steady_scores = [], []
         for clip in eng["steadyClips"]:
             x = load_mono(sweep_dir / clip["file"], max_sec=6.0)
-            f_fire = clip["rpm"] / 60.0 * cyl / strokes
+            cycles = clip.get("cycles")
+            length = clip.get("loopSeconds") or clip.get("length")
+            if cycles and length and length > 0:
+                f_fire = (float(cycles) / float(length)) * cyl
+            else:
+                f_fire = clip["rpm"] / 60.0 * cyl / strokes
             m = measure_steady_clip(x, f_fire=f_fire, cyl=cyl)
             flat = flatten_scalar_metrics(m)
             if clip["isIdle"]:

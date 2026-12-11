@@ -2103,7 +2103,7 @@
   ],
   "engines": {
     "b58": {
-      "file": "engines/b58.mp3",
+      "file": "engines/b58-aa90e091.mp3",
       "engine": "BMW B58B30 3.0 L inline-six turbo",
       "cars": [
         "Richter K3"
@@ -2296,7 +2296,7 @@
       ]
     },
     "gt_v8": {
-      "file": "engines/gt_v8.mp3",
+      "file": "engines/gt_v8-1fe7c131.mp3",
       "engine": "4.5 L flat-plane V8, mid-engine GT",
       "cars": [
         "sports coupe"
@@ -2489,7 +2489,7 @@
       ]
     },
     "rally_boxer": {
-      "file": "engines/rally_boxer.mp3",
+      "file": "engines/rally_boxer-eda29da9.mp3",
       "engine": "2.5 L turbo flat-four, unequal-length headers",
       "cars": [
         "Apex Courier RS"
@@ -2666,7 +2666,7 @@
       ]
     },
     "city_i4": {
-      "file": "engines/city_i4.mp3",
+      "file": "engines/city_i4-15a5bfdb.mp3",
       "engine": "2.0 L naturally aspirated inline-four",
       "cars": [
         "blue saloon"
@@ -2843,7 +2843,7 @@
       ]
     },
     "van_v6": {
-      "file": "engines/van_v6.mp3",
+      "file": "engines/van_v6-c2544f80.mp3",
       "engine": "3.5 L 60-degree V6",
       "cars": [
         "delivery van"
@@ -3036,7 +3036,7 @@
       ]
     },
     "truck_v8": {
-      "file": "engines/truck_v8.mp3",
+      "file": "engines/truck_v8-de4d9309.mp3",
       "engine": "7.4 L big-block cross-plane V8",
       "cars": [
         "box truck"
@@ -3213,7 +3213,7 @@
       ]
     },
     "kart_single": {
-      "file": "engines/kart_single.mp3",
+      "file": "engines/kart_single-ec293512.mp3",
       "engine": "206 cc air-cooled OHV kart single",
       "cars": [
         "kart"
@@ -3342,7 +3342,7 @@
       ]
     },
     "moped_single": {
-      "file": "engines/moped_single.mp3",
+      "file": "engines/moped_single-865c9d2e.mp3",
       "engine": "150 cc air-cooled single, CVT",
       "cars": [
         "FogRunner 150 Moped"
