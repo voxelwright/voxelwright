@@ -182,14 +182,36 @@ try {
   check(themed.enclosure === 'purple-poly' && /4be8ff/i.test(themed.led), `a saved build applies at the next open (${themed.enclosure}, LED ${themed.led})`)
   await p.keyboard.up('KeyQ')
   const faces = []
+  // The contrast a person sees between a key legend and its keycap, from the pixels (lightest against darkest).
+  const contrast = async (selector) => {
+    const png = (await p.locator(selector).first().screenshot()).toString('base64')
+    return p.evaluate(async (data) => {
+      const img = new Image()
+      img.src = `data:image/png;base64,${data}`
+      await img.decode()
+      const g = new OffscreenCanvas(img.width, img.height).getContext('2d')
+      g.drawImage(img, 0, 0)
+      const d = g.getImageData(0, 0, img.width, img.height).data
+      const linear = (v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4)
+      const lum = []
+      for (let i = 0; i < d.length; i += 4) lum.push(0.2126 * linear(d[i]) + 0.7152 * linear(d[i + 1]) + 0.0722 * linear(d[i + 2]))
+      return (Math.max(...lum) + 0.05) / (Math.min(...lum) + 0.05)
+    }, png)
+  }
+  const faint = []
   for (const enclosure of ['graphite-walnut', 'smoke-poly', 'walnut-bronze', 'forged-carbon', 'glazed-ceramic', 'jade-poly', 'purple-poly']) {
     await p.evaluate((e) => localStorage.setItem('vw.hwBuild', JSON.stringify({ enclosure: e })), enclosure)
     await p.keyboard.down('KeyQ'); await up(p)
     await p.waitForFunction(() => getComputedStyle(document.querySelector('.qr')).getPropertyValue('--vx-craft-plate').trim() !== '')
     faces.push(await p.$eval('.qr', (n) => { const s = getComputedStyle(n); return s.backgroundImage + s.backgroundColor }))
     if (shots) await p.screenshot({ path: join(shots, `theme-${enclosure}.png`), clip: { x: 330, y: 50, width: 620, height: 260 } })
+    for (const selector of ['.qr-bank kbd', '.qr-power kbd']) {
+      const ratio = await contrast(selector)
+      if (ratio < 3) faint.push(`${enclosure} ${selector} ${ratio.toFixed(1)}:1`)
+    }
     await p.keyboard.up('KeyQ'); await wait(p, 50)
   }
+  check(!faint.length, `the key legends read at 3:1 or better on all seven builds${faint.length ? ` (${faint.join(', ')})` : ''}`)
   // Obsidian & Walnut and Walnut & Bronze share nothing but wood: all seven plates differ.
   check(new Set(faces).size === 7, `each of the seven builds gives the deck its own face, from the kit's stylesheet (${new Set(faces).size} distinct)`)
 

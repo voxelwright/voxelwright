@@ -28,7 +28,7 @@ const CSS = `
   --qr-case: var(--vx-craft-plate, rgb(38 43 50 / 0.84)); --qr-cap: var(--vx-craft-cap, linear-gradient(#414147, #1e1e22)); }
 .qr button { all: unset; box-sizing: border-box; position: relative; cursor: pointer; }
 .qr button:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
-.qr kbd { position: absolute; top: 3px; font: 600 10px/1 var(--vx-mono, ui-monospace, monospace); color: var(--qr-dim); opacity: 0.75; }
+.qr kbd { position: absolute; top: 3px; font: 600 10px/1 var(--vx-mono, ui-monospace, monospace); color: inherit; opacity: 0.75; }
 .qr-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 68px; gap: 10px; align-items: stretch; }
 .qr button.qr-key { border-radius: 9px; background: var(--qr-cap); color: var(--vx-craft-cap-ink, #fff); border: 1px solid rgb(0 0 0 / 0.55); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 2px 0 rgb(0 0 0 / 0.5); }
 .qr button.qr-key:active { translate: 0 1px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14); }
