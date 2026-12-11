@@ -20,7 +20,7 @@ import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitLabel } from './hud-shell.ts'
-import { n2oOffset, tachAngle, tachBoost, tachFace } from './tachometer.ts'
+import { atShiftPoint, n2oOffset, needleAt, needleStep, tachBoost, tachFace, tachNeedle } from './tachometer.ts'
 import type { Input } from './input.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Answer, Ask } from './mover.ts'
@@ -839,20 +839,21 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
 
 /**
  * The drive HUD's panel, built once, and the update a driving frame calls. On a desk it is the round tachometer
- * (tachometer.ts, #1332): needle, N2O arc, gear and speed. By touch it is the compact read-out (speed, gear, RPM bar,
- * boost bar); index.html shows one set of parts or the other. The camera toast, the note and DRIFT belong to both.
+ * (tachometer.ts, #1332, #1378): needle, N2O crown, gear and speed. By touch it is the compact read-out (speed, gear, RPM
+ * bar, boost bar); index.html shows one set of parts or the other. The camera toast, the note and DRIFT belong to both.
  *
  * Speed and gear change most frames: each is written into its own kept text node, never `textContent`, so no child list
  * changes under the page. A child list change there made the browser restyle about sixty elements of other panels a
- * frame (#974); test/hud-mutations.mjs counts them. The needle moves by `transform` and the arc by `stroke-dashoffset`,
- * each written only when it changes.
+ * frame (#974); test/hud-mutations.mjs counts them. The needle moves by `transform`, on a spring (`needleStep`) stepped
+ * by the time between frames (`now`, ms; the page's clock unless a test gives its own), still under reduced motion; the
+ * crown by `stroke-dashoffset`; `.shift` marks the redline reached. Each is written only when it changes.
  *
  * The unit and whether the speedometer shows are the player's Settings (hud-shell.ts), read here and again on
  * `HUD_PREFS_EVENT`, which rewrites the panel at once: Settings is over the picture while they change. Hidden, the
  * whole tachometer goes (`.speedo-off`); by touch the speed, unit, gear and revs go and the boost bar stays.
  */
-export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null } = {}) {
-  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial">' + tachFace() + tachBoost() + '<i class="dh-needle"></i><i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null; now?: () => number; still?: () => boolean } = {}) {
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial"><i class="dh-glass"></i><i class="dh-bezel"></i>' + tachFace() + tachBoost() + tachNeedle() + '<i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
   const spdBox = panel.querySelector<HTMLElement>('.dh-spd')!, unitBox = panel.querySelector<HTMLElement>('.dh-unit')!, gearBox = panel.querySelector<HTMLElement>('.dh-gear')!
   const rpmBox = panel.querySelector<HTMLElement>('.dh-rpm')!
   const spd = spdBox.firstChild as Text
@@ -863,14 +864,24 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   const boost = panel.querySelector<HTMLElement>('.dh-boost i')!
   const needle = panel.querySelector<HTMLElement>('.dh-needle')!
   const n2o = panel.querySelector<HTMLElement>('.dh-n2o')!
-  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false, lastDeg = -1, lastOffset = -1
+  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false, lastDeg = -1, lastOffset = -1, lastShift = false
   let unit = loadSpeedUnit(prefs.storage), lastKmh = 0
+  const now = prefs.now ?? (() => (typeof performance === 'object' ? performance.now() : Date.now()))
+  const reduceQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+  const still = prefs.still ?? (() => reduceQuery?.matches === true || globalThis.document?.documentElement?.dataset?.vxMotion === 'reduce')
+  let hand = needleAt(0), lastAt = Number.NaN, limiter = true
   const writeSpeed = () => {
     const s = speedInUnit(Math.max(0, lastKmh) / 3.6, unit)
     if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
   }
   const turnNeedle = (r: number) => {
-    const deg = tachAngle(r)
+    const t = now(), dt = Number.isFinite(lastAt) ? (t - lastAt) / 1000 : 0
+    lastAt = t
+    // (After a pause of more than half a second, a new drive or a menu, the needle starts where the revs are: it does
+    // not carry the last drive's swing into this one.)
+    if (dt > 0.5) hand = needleAt(r)
+    hand = needleStep(hand, r, dt, still(), limiter)
+    const deg = Math.round(hand.deg * 2) / 2
     if (deg !== lastDeg) { needle.style.transform = `rotate(${deg}deg)`; lastDeg = deg }
   }
   const fillArc = (share: number) => {
@@ -887,19 +898,27 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
     writeSpeed()
   }
   applyPrefs()
-  turnNeedle(0)
+  needle.style.transform = `rotate(${hand.deg}deg)`
+  lastDeg = hand.deg
   fillArc(1)
   const events = prefs.events === undefined ? (typeof addEventListener === 'function' ? globalThis : null) : prefs.events
   events?.addEventListener(HUD_PREFS_EVENT, applyPrefs)
-  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
+  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0, electric = false) => {
     lastKmh = kmh
+    limiter = !electric
     writeSpeed()
     turnNeedle(r)
+    const shift = atShiftPoint(r)
+    if (shift !== lastShift) { panel.classList.toggle('shift', shift); lastShift = shift }
     const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
     if (lit !== lastBars) {
-      for (let i = 0; i < 12; i++) bars[i].className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+      // (Only the bars that change are written: on a desk the bars are not shown, and each write restyles.)
+      for (let i = 0; i < 12; i++) {
+        const want = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+        if (bars[i].className !== want) bars[i].className = want
+      }
       lastBars = lit
     }
     // (DRIFT is shown and put away by its style, not `hidden`: rules on the page watch `hidden` inside html:has(), so
@@ -4482,7 +4501,7 @@ export function living(o: {
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)
         boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - boostEnergyPunch) * Math.min(1, dt * 5.5)
-        updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge)
+        updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         telemetryNow = { kmh, gear, rpm, slip: slipAmt, drifting, cam: cam.mode, fovAdd: cam.fovAdd + boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
         wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
         // Sync dynamic vehicle lamp emissives (brake, reverse, headlights) on the vehicle body & fine look pieces.

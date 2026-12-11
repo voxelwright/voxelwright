@@ -7,7 +7,12 @@
 //     `HUD_PREFS_EVENT` from anywhere else;
 //   - the markup of the machined controls: backlit faders with a scale read from each control's real range, ON/OFF
 //     slide toggles over a real checkbox, and the four finish tiles;
-//   - how wide the typed FPS limit field is, so its placeholder is never cut.
+//   - how wide the typed FPS limit field is, so its placeholder is never cut;
+//   - the hardware craft (#1372): the console wears the player's Finish & Fittings build (#1351, `vw.hwBuild`) live,
+//     its header badge and Studio key (and the `S` shortcut) lead to `/studio/finish` and `/studio`, every tab and option
+//     key has a milled LED groove that is dark at rest and lit only when chosen, and on a phone the panes scroll in a
+//     recessed aperture with a milled fader scrollbar. Its CSS is {@link SETTINGS_CRAFT_CSS}.
+import { HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, speedUnitLabel, type SpeedUnit } from './hud-shell.ts'
 import type { StorageLike } from './save.ts'
 
@@ -128,9 +133,12 @@ export function createTabRail<Id extends string>(o: {
   return { get active() { return active }, select }
 }
 
-/** The tab key's markup: a rail key with its recessed LED pip; `aria-selected` is set by {@link createTabRail}. */
+/**
+ * The tab key's markup: a rail key seated in its cavity, with a milled LED groove that is dark at rest and lit only by
+ * `aria-selected="true"` (set by {@link createTabRail}), so the lit groove is always the one selected tab.
+ */
 export function tabKeyMarkup(t: (typeof SETTINGS_TABS)[number], selected: boolean): string {
-  return `<button class="vx-hw-key vx-rail-key esc-tab" id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span><i class="vx-led-pip esc-led" aria-hidden="true"></i></button>`
+  return `<button class="vx-hw-key vx-rail-key esc-tab" id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><i class="esc-groove" aria-hidden="true"></i><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span></button>`
 }
 
 // ── Machined controls ──
@@ -270,3 +278,938 @@ export const UI_SCALE_MIN = 85
 export const UI_SCALE_MAX = 135
 export const UI_SCALE_MARKS: readonly number[] = [85, 100, 115, 135]
 export const pctText = (v: number): string => `${v}%`
+
+// ── Hardware craft (#1372): the player's Finish & Fittings build, read live ──
+
+/** The build's enclosure, as `applyHardwareBuild` writes it (`data-vx-enclosure`). */
+export type HardwareEnclosure = 'graphite-walnut' | 'smoke-poly' | 'walnut-bronze' | 'forged-carbon' | 'glazed-ceramic' | 'jade-poly' | 'purple-poly'
+
+/**
+ * What the header badge says for each of the seven #1351 builds: the whole name on a desktop, one word on a phone.
+ * Only the build's choices are stored (no preset id), so the enclosure names it.
+ */
+export const HARDWARE_BADGES: Readonly<Record<HardwareEnclosure, { readonly long: string; readonly short: string }>> = {
+  'graphite-walnut': { long: 'Obsidian · Walnut', short: 'Obsidian' },
+  'smoke-poly': { long: 'Prism Poly', short: 'Prism' },
+  'walnut-bronze': { long: 'Bay Mist Horizon', short: 'Bay Mist' },
+  'forged-carbon': { long: 'Carbon Low-Pro', short: 'Carbon' },
+  'glazed-ceramic': { long: 'Glossy White Ceramic', short: 'Ceramic' },
+  'jade-poly': { long: 'Atomic Jade', short: 'Jade' },
+  'purple-poly': { long: 'Atomic Purple', short: 'Purple' },
+}
+/** The see-through builds, whose plate shows its circuit board and its keys their stems. */
+export const TRANSLUCENT_ENCLOSURES: readonly HardwareEnclosure[] = ['smoke-poly', 'jade-poly', 'purple-poly']
+
+export const badgeFor = (enclosure: string): { long: string; short: string } =>
+  HARDWARE_BADGES[enclosure as HardwareEnclosure] ?? HARDWARE_BADGES['graphite-walnut']
+
+/** What the binding needs of the console (`#realm-sky`, an `HTMLElement` in the page). */
+export interface CraftRoot {
+  getAttribute(name: string): string | null
+  setAttribute(name: string, value: string): void
+  removeAttribute(name: string): void
+  toggleAttribute(name: string, force?: boolean): boolean
+  closest(selector: string): unknown
+  readonly style: { setProperty(name: string, value: string): void }
+  querySelectorAll(selector: string): Iterable<{ textContent: string | null; setAttribute(name: string, value: string): void }>
+}
+export interface CraftEvents {
+  addEventListener(type: string, listener: (e: { key?: string | null }) => void): void
+  removeEventListener(type: string, listener: (e: { key?: string | null }) => void): void
+}
+/** Announced on `window` by whatever edits the build in this tab (a theme picker): `storage` only reaches other tabs. */
+export const HARDWARE_BUILD_EVENT = 'vw:hw-build'
+
+/**
+ * Puts the console on the hardware surface and keeps it in the build the player chose: on mount, on `storage` (another
+ * tab's Finish & Fittings), on `focus` and `visibilitychange` (back from `/studio/finish`), on {@link HARDWARE_BUILD_EVENT}
+ * (a picker in this tab), and on `sync()` (the console opening). Writes the badge's words and `data-esc-translucent`.
+ */
+export function bindHardwareBuild(o: {
+  root: CraftRoot
+  storage?: Storage | null
+  win?: CraftEvents | null
+  doc?: CraftEvents | null
+}): { sync(): string; dispose(): void } {
+  o.root.setAttribute('data-vx-surface', 'hardware')
+  const sync = (): string => {
+    const build = applyHardwareBuild(o.root, loadHardwareBuild(o.storage ?? undefined)) ?? loadHardwareBuild(o.storage ?? undefined)
+    const enclosure = String(build.enclosure)
+    const badge = badgeFor(enclosure)
+    o.root.toggleAttribute('data-esc-translucent', (TRANSLUCENT_ENCLOSURES as readonly string[]).includes(enclosure))
+    for (const el of o.root.querySelectorAll('.esc-badge-long')) el.textContent = badge.long
+    for (const el of o.root.querySelectorAll('.esc-badge-short')) el.textContent = badge.short
+    const linked = o.root.getAttribute('data-esc-studio') !== 'off'
+    for (const el of o.root.querySelectorAll('.esc-badge')) el.setAttribute('aria-label', `Hardware build: ${badge.long}${linked ? '. Open Finish & Fittings' : ''}`)
+    return enclosure
+  }
+  const onStorage = (e: { key?: string | null }) => { if (e.key == null || e.key === HARDWARE_BUILD_KEY) sync() }
+  const onAny = () => { sync() }
+  o.win?.addEventListener('storage', onStorage)
+  o.win?.addEventListener('focus', onAny)
+  o.win?.addEventListener(HARDWARE_BUILD_EVENT, onAny)
+  o.doc?.addEventListener('visibilitychange', onAny)
+  sync()
+  return {
+    sync,
+    dispose: () => {
+      o.win?.removeEventListener('storage', onStorage)
+      o.win?.removeEventListener('focus', onAny)
+      o.win?.removeEventListener(HARDWARE_BUILD_EVENT, onAny)
+      o.doc?.removeEventListener('visibilitychange', onAny)
+    },
+  }
+}
+
+// ── Studio and Finish & Fittings: where the header leads ──
+
+export const STUDIO_ROUTE = '/studio'
+export const FINISH_ROUTE = '/studio/finish'
+export type SettingsRoute = typeof STUDIO_ROUTE | typeof FINISH_ROUTE
+
+let navHook: ((route: SettingsRoute) => void) | null = null
+const navWatchers = new Set<() => void>()
+/**
+ * The one hook for where the Studio key and the build badge go. Unset, they load the same-origin page; #1367's
+ * zero-reload transition sets it (and `null` puts the page load back). Setting it also shows the Studio key.
+ */
+export function setSettingsNavigator(fn: ((route: SettingsRoute) => void) | null): void {
+  navHook = fn
+  for (const w of navWatchers) w()
+}
+/** Hears the hook come and go (the console shows or hides its Studio key). Returns the unsubscribe. */
+export function onSettingsNavigator(fn: () => void): () => void {
+  navWatchers.add(fn)
+  return () => { navWatchers.delete(fn) }
+}
+/**
+ * Whether the Studio can be reached from here. Nothing on this build serves `/studio` or `/studio/finish` yet, so the
+ * Studio key, `S` and the badge's link stay off (the console without a Studio key) until #1367 sets the hook, or the
+ * page is opened with `?studio` (a check or a QA pass looking at them). A key that drops a player out of a live game
+ * onto a missing page is worse than no key.
+ */
+export function studioReachable(search: string = globalThis.location?.search ?? ''): boolean {
+  return navHook !== null || new URLSearchParams(search).has('studio')
+}
+/** Goes to `route`: through the hook when one is set, else a same-origin page load. */
+export function navigateSettings(route: SettingsRoute, loc: { readonly origin: string; assign(url: string): void } | undefined = globalThis.location): void {
+  if (navHook) { navHook(route); return }
+  loc?.assign(new URL(route, loc.origin).href)
+}
+
+/** What the `S` shortcut reads of a key event. */
+export interface ShortcutKey {
+  readonly key: string
+  readonly repeat?: boolean
+  readonly ctrlKey?: boolean
+  readonly metaKey?: boolean
+  readonly altKey?: boolean
+  readonly defaultPrevented?: boolean
+}
+/** What it reads of the focused element. */
+export interface FocusLike { readonly tagName?: string; readonly type?: string; readonly isContentEditable?: boolean }
+
+const NON_TEXT_INPUTS = ['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'color', 'file', 'image']
+/** Whether typing goes into `el`: a text-like input, a textarea, a select, or anything editable. */
+export function isTextEntry(el: FocusLike | null | undefined): boolean {
+  if (!el) return false
+  if (el.isContentEditable) return true
+  const tag = (el.tagName ?? '').toUpperCase()
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true
+  return tag === 'INPUT' && !NON_TEXT_INPUTS.includes((el.type ?? 'text').toLowerCase())
+}
+/** Whether a key press while Settings is open is the Studio shortcut: a bare `S`, not into a text field, not held. */
+export function isStudioShortcut(e: ShortcutKey, focused: FocusLike | null | undefined): boolean {
+  if (e.key !== 's' && e.key !== 'S') return false
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return false
+  return !isTextEntry(focused)
+}
+
+/**
+ * The header bar: the brand over the build badge (a recessed key that opens Finish & Fittings), the Studio keycap with
+ * its carved `S` legend in the corner of its face and an emerald READY pinhole on its housing, and the close key.
+ * The `S` legend is a pointer-fine detail: CSS hides it on touch, where there is no keyboard to press it on.
+ */
+export function craftHeaderMarkup(enclosure: string): string {
+  const b = badgeFor(enclosure)
+  return `<div class="esc-hdr">
+          <div class="esc-title">
+            <span class="esc-brand">Voxelwright / <strong>Settings</strong></span>
+            <button class="esc-badge" type="button" data-esc-nav="finish" aria-label="Hardware build: ${b.long}. Open Finish &amp; Fittings" title="Finish &amp; Fittings: change the enclosure, keycaps and lighting"><span class="esc-badge-long">${b.long}</span><span class="esc-badge-short">${b.short}</span><i class="esc-badge-led" aria-hidden="true"></i></button>
+          </div>
+          <span class="esc-leds" aria-hidden="true"><i class="vx-led-pip power" data-on></i><i class="vx-led-pip busy"></i><i class="vx-vents"></i></span>
+          <span class="esc-studio-housing">
+            <span class="esc-ready" aria-hidden="true"><i class="esc-ready-led"></i>Ready</span>
+            <button class="vx-hw-key esc-studio" type="button" data-esc-nav="studio" aria-keyshortcuts="S" title="Open the Studio (S)"><kbd class="esc-studio-legend" aria-hidden="true">S</kbd><i class="esc-studio-icon" aria-hidden="true"></i><span class="esc-studio-lbl">Studio</span></button>
+          </span>
+          <button class="vx-hw-key esc-close vx-hit-44" type="button" aria-label="Close settings" title="Close settings (Esc)">&times;</button>
+        </div>`
+}
+
+/** The footer's raised key hints (desktop, fine pointers only): Esc closes, the arrows walk the tabs, Tab moves focus. */
+export const KBD_HINTS_MARKUP = `<p class="esc-kbd-hints" aria-hidden="true"><kbd class="vx-craft-kbd">Esc</kbd><span>Close</span><b>·</b><kbd class="vx-craft-kbd">↑</kbd><kbd class="vx-craft-kbd">↓</kbd><span>Tabs</span><b>·</b><kbd class="vx-craft-kbd">Tab</kbd><span>Focus</span></p>`
+
+// ── Phone aperture: the milled fader scrollbar ──
+
+/** The scrollbar's thumb for a scroller: its length and offset along a track `track` long (all in px). */
+export function apertureThumb(scrollTop: number, scrollHeight: number, clientHeight: number, track: number, minThumb = 28): { size: number; offset: number; scrollable: boolean } {
+  const room = scrollHeight - clientHeight
+  if (!(room > 0.5) || !(track > 0) || !(clientHeight > 0)) return { size: Math.max(0, track), offset: 0, scrollable: false }
+  const size = Math.min(track, Math.max(minThumb, (track * clientHeight) / scrollHeight))
+  const travel = track - size
+  const at = Math.max(0, Math.min(1, scrollTop / room))
+  return { size, offset: travel * at, scrollable: true }
+}
+/** The `scrollTop` that puts the thumb at `offset` (the inverse of {@link apertureThumb}). */
+export function apertureScrollFor(offset: number, scrollHeight: number, clientHeight: number, track: number, minThumb = 28): number {
+  const room = scrollHeight - clientHeight
+  if (!(room > 0.5)) return 0
+  const { size } = apertureThumb(0, scrollHeight, clientHeight, track, minThumb)
+  const travel = track - size
+  if (!(travel > 0)) return 0
+  return Math.max(0, Math.min(room, (offset / travel) * room))
+}
+
+export interface ScrollerLike {
+  scrollTop: number
+  readonly scrollHeight: number
+  readonly clientHeight: number
+  addEventListener(type: 'scroll', listener: () => void, opts?: AddEventListenerOptions): void
+}
+export interface PointerLike { readonly clientY: number; readonly pointerId: number; readonly target?: unknown; preventDefault(): void }
+export interface WheelLike { readonly deltaY: number; readonly deltaMode?: number; preventDefault(): void }
+export interface ScrollPartLike {
+  readonly clientHeight: number
+  readonly style: { setProperty(name: string, value: string): void }
+  setAttribute(name: string, value: string): void
+  addEventListener(type: string, listener: (e: Event) => void, opts?: AddEventListenerOptions): void
+  setPointerCapture?(id: number): void
+  getBoundingClientRect?(): { top: number }
+}
+
+/**
+ * Binds the aperture's milled scrollbar to its scroller both ways: scrolling (touch, wheel, keys, focus) moves the
+ * knurled thumb; dragging the thumb, pressing the track, or turning the wheel over the bar scrolls the panes.
+ * The thumb's place is written as `--esc-thumb-size` / `--esc-thumb-at` (px) on the track; `data-scrollable` hides a
+ * bar with nothing to scroll. `zoom` is the CSS zoom the bar is drawn at (the HUD scale): pointer and wheel distances
+ * arrive in screen pixels and the scroll geometry is in the element's own, so they are divided by it.
+ */
+export function bindApertureScrollbar(o: { scroller: ScrollerLike; track: ScrollPartLike; thumb: ScrollPartLike; zoom?: () => number }): { sync(): void } {
+  const { scroller, track, thumb, zoom = () => 1 } = o
+  const sync = () => {
+    const t = apertureThumb(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
+    track.style.setProperty('--esc-thumb-size', `${t.size.toFixed(1)}px`)
+    track.style.setProperty('--esc-thumb-at', `${t.offset.toFixed(1)}px`)
+    track.setAttribute('data-scrollable', String(t.scrollable))
+  }
+  const scrollTo = (offset: number) => {
+    scroller.scrollTop = apertureScrollFor(offset, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
+    sync()
+  }
+  scroller.addEventListener('scroll', sync, { passive: true })
+  let drag: { id: number; y0: number; at0: number } | null = null
+  thumb.addEventListener('pointerdown', (ev: Event) => {
+    const e = ev as unknown as PointerLike
+    e.preventDefault()
+    const t = apertureThumb(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
+    drag = { id: e.pointerId, y0: e.clientY, at0: t.offset }
+    try { thumb.setPointerCapture?.(e.pointerId) } catch { /* a synthetic pointer */ }
+  })
+  thumb.addEventListener('pointermove', (ev: Event) => {
+    const e = ev as unknown as PointerLike
+    if (!drag || e.pointerId !== drag.id) return
+    scrollTo(drag.at0 + (e.clientY - drag.y0) / zoom())
+  })
+  const end = (ev: Event) => { const e = ev as unknown as PointerLike; if (drag && e.pointerId === drag.id) drag = null }
+  thumb.addEventListener('pointerup', end)
+  thumb.addEventListener('pointercancel', end)
+  track.addEventListener('pointerdown', (ev: Event) => {
+    const e = ev as unknown as PointerLike
+    if (e.target === thumb) return
+    e.preventDefault()
+    const top = track.getBoundingClientRect?.().top ?? 0
+    const t = apertureThumb(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
+    scrollTo((e.clientY - top) / zoom() - t.size / 2)
+  })
+  track.addEventListener('wheel', (ev: Event) => {
+    const e = ev as unknown as WheelLike
+    e.preventDefault()
+    const line = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1 / zoom()
+    scroller.scrollTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + e.deltaY * line))
+    sync()
+  }, { passive: false })
+  sync()
+  return { sync }
+}
+
+// ── Radio banks without voxels ──
+
+/**
+ * The click cues of the console's radio banks. The kit's toggle group plays them only while it holds the bank, and the
+ * console is released to CSS (#1372), so the page plays the same two: `press` as a key goes down under a pointer or
+ * Space, `tick` when the choice moves. A choice set from code fires no `change`, so it stays silent.
+ */
+export function bindBankCues(root: { addEventListener(type: string, listener: (e: Event) => void): void }, cue: (name: 'press' | 'tick', opts?: { target: Element }) => void): void {
+  const radioIn = (seat: Element | null | undefined) => seat?.querySelector<HTMLInputElement>(':scope > input[type="radio"]')
+  const press = (t: EventTarget | null) => {
+    const seat = (t as Element | null)?.closest?.('.vx-toggle-group > label')
+    const radio = radioIn(seat)
+    if (seat && radio && !radio.matches(':disabled')) cue('press', { target: seat })
+  }
+  root.addEventListener('pointerdown', (e) => { if ((e as PointerEvent).button === 0) press(e.target) })
+  root.addEventListener('keydown', (e) => {
+    const k = e as KeyboardEvent
+    // A focused radio is the event's target, inside its seat.
+    if (k.key === ' ' && !k.repeat) press(k.target)
+  })
+  root.addEventListener('change', (e) => {
+    const t = e.target as HTMLInputElement | null
+    if (t?.type === 'radio' && t.closest('.vx-toggle-group')) cue('tick')
+  })
+}
+
+/** The enclosure of the build saved now (the header's first words, before {@link bindHardwareBuild} keeps them live). */
+export const savedEnclosure = (storage?: Storage | null): string => String(loadHardwareBuild(storage ?? undefined).enclosure)
+
+/**
+ * The console's hardware craft (#1372), appended after realm-ui.ts's own sheet so it wins at equal specificity.
+ * Colours come from the #1351 build tokens (`--vx-craft-*`, set on `#realm-sky` by `applyHardwareBuild`); the one lit
+ * colour is `--esc-lit`: the colour-vision accent when one is chosen, else the build's LED, else Vermilion. Only
+ * `[aria-selected="true"]` (tabs) and `:has(input:checked)` (option keys) light a groove; hover, focus and press never do.
+ */
+export const SETTINGS_CRAFT_CSS = /* css */ `
+/* ── Build tokens: the build's case, plate, caps and ink drive the console's own hardware tokens ── */
+#realm-sky[data-vx-surface="hardware"] {
+  --esc-lit: var(--esc-accent, var(--vx-craft-light, var(--vx-vermilion)));
+  --esc-lit-glow: color-mix(in srgb, var(--esc-lit) 50%, transparent);
+  --esc-groove-dark: linear-gradient(#040506, #111317);
+  --esc-trough: linear-gradient(#030405, #0d0f12);
+  --esc-cap-ink: var(--vx-craft-cap-ink, #fff);
+  --esc-cap-ink-dim: color-mix(in srgb, var(--vx-craft-cap-ink, #fff) 72%, transparent);
+  --esc-stem: transparent;
+  --vx-hw-ink: var(--vx-craft-ink, #f5f0e8);
+  --vx-hw-ink-dim: color-mix(in srgb, var(--vx-craft-ink, #f5f0e8) 66%, transparent);
+  --vx-hw-cap-top: var(--vx-craft-cap);
+  --vx-hw-cap-on: var(--vx-craft-cap);
+  --vx-hw-cap-ink: var(--vx-craft-cap-ink);
+  --vx-hw-cap-side: var(--vx-craft-skirt);
+  --vx-hw-face: var(--vx-craft-plate);
+  /* Wells, rules and rims follow the build, not the HUD finish (Opal's pale well would sit in a dark build). */
+  --vx-hw-well: #0b0d10;
+  --vx-hw-rule: color-mix(in srgb, var(--vx-craft-ink, #f5f0e8) 14%, transparent);
+  --vx-hw-rim-hi: var(--vx-craft-bevel, #ffffff24);
+  --vx-hw-rim-lo: #000000d6;
+  padding: 4px var(--vx-craft-rail, 10px);
+  border-radius: 7px;
+  background: var(--vx-craft-case);
+  box-shadow: inset 0 1px var(--vx-craft-bevel, #ffffff24), inset 0 -2px #0007, 0 18px 42px #000a;
+}
+/* The play deck's own rule has two ids: the cheeks and corners are set again at its weight. */
+html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
+  padding: 4px var(--vx-craft-rail, 10px);
+  border-radius: 7px;
+}
+#realm-sky[data-vx-surface="hardware"] .esc-plate {
+  position: relative;
+  isolation: isolate;
+  border-radius: 4px;
+  /* The shorthand: Forged Carbon's plate token gives each layer a size, which background-image would reject whole. It
+     also undoes the Smoke and Opal finishes' 16px PCB tile size. */
+  background: var(--vx-craft-plate);
+  box-shadow: inset 0 1px #ffffff14, inset 0 0 0 1px #0008;
+}
+@media (min-width: 641px) and (min-height: 521px) {
+  html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
+    inline-size: min(880px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+    block-size: min(600px, calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
+  }
+  /* The rail is wide enough for the longest legend (AUDIO & SYS) beside its groove. */
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 176px minmax(0, 1fr); gap: 14px; }
+}
+/* Short landscape (a phone on its side): a narrower rail and smaller legends, still clear of the groove. */
+@media (orientation: landscape) and (max-height: 520px) {
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 136px minmax(0, 1fr); gap: 10px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail { gap: 5px; padding: 6px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-tab { min-block-size: 26px; padding: 4px 8px; gap: 7px; font-size: 10px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-groove { block-size: 14px; inline-size: 4px; }
+}
+
+/* ── Translucent builds (Prism Poly, Atomic Jade, Atomic Purple): the board inside shows through the plate ── */
+#realm-sky[data-esc-translucent] { --esc-stem: #ffffff17; --esc-copper: color-mix(in srgb, #d0813f 42%, transparent); }
+#realm-sky[data-esc-translucent] .esc-plate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background:
+    radial-gradient(circle at 16px 16px, #ecd08f 0 2.5px, #7d5f2c 3px 4.5px, #0000 5px),
+    radial-gradient(circle at calc(100% - 16px) 16px, #ecd08f 0 2.5px, #7d5f2c 3px 4.5px, #0000 5px),
+    radial-gradient(circle at 16px calc(100% - 16px), #ecd08f 0 2.5px, #7d5f2c 3px 4.5px, #0000 5px),
+    radial-gradient(circle at calc(100% - 16px) calc(100% - 16px), #ecd08f 0 2.5px, #7d5f2c 3px 4.5px, #0000 5px),
+    radial-gradient(circle at 52% 10px, #ecd08f 0 2px, #7d5f2c 2.5px 4px, #0000 4.5px),
+    linear-gradient(90deg, #0000 calc(31% - 1px), var(--esc-copper) calc(31% - 1px) 31%, #0000 31%),
+    linear-gradient(90deg, #0000 calc(63% - 1px), var(--esc-copper) calc(63% - 1px) 63%, #0000 63%),
+    linear-gradient(0deg, #0000 calc(27% - 1px), var(--esc-copper) calc(27% - 1px) 27%, #0000 27%),
+    linear-gradient(0deg, #0000 calc(71% - 1px), var(--esc-copper) calc(71% - 1px) 71%, #0000 71%),
+    repeating-linear-gradient(135deg, #0000 0 58px, var(--vx-craft-trace, #fff1) 58px 59px),
+    repeating-linear-gradient(90deg, #0000 0 37px, var(--vx-craft-trace, #fff1) 37px 38px);
+  opacity: 0.85;
+}
+/* Frosted stems behind each key's legend; the legend stays sharp over them. */
+#realm-sky[data-esc-translucent] :is(.esc-tab, .vx-toggle-group > label, .esc-util, .esc-studio, .esc-hold, .part.acts .foot > .home) {
+  background-image: linear-gradient(var(--esc-stem) 0 0), linear-gradient(var(--esc-stem) 0 0), var(--vx-craft-cap);
+  background-size: 14px 3px, 3px 14px, 100% 100%;
+  background-position: center, center, 0 0;
+  background-repeat: no-repeat;
+  text-shadow: 0 1px 1px #000c;
+}
+/* Reduced transparency or solid panels: no board, no stems, and an opaque backing under the resin case and plate. */
+@media (prefers-reduced-transparency: reduce) {
+  #realm-sky .esc-plate::before { display: none; }
+  #realm-sky[data-esc-translucent] { --esc-stem: transparent; background-color: #14151a; }
+  #realm-sky[data-esc-translucent] .esc-plate { background-color: #13151a; }
+}
+html[data-vx-solid="1"] #realm-sky .esc-plate::before { display: none; }
+html[data-vx-solid="1"] #realm-sky[data-esc-translucent] { --esc-stem: transparent; background-color: #14151a; }
+html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background-color: #13151a; }
+
+/* ── Header: brand over the build badge; the Studio keycap in its housing; the close key ── */
+#realm-sky[data-vx-surface="hardware"] .esc-hdr { gap: 10px; padding-block-end: 9px; }
+#realm-sky[data-vx-surface="hardware"] .esc-leds { display: none; }
+#realm-sky[data-vx-surface="hardware"] .esc-title {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+#realm-sky .esc-brand {
+  font: 700 13px/1.1 var(--vx-font);
+  letter-spacing: 0.04em;
+  color: var(--vx-hw-ink);
+}
+#realm-sky .esc-brand strong { font-weight: 700; color: inherit; }
+#realm-sky .esc-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 22px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: linear-gradient(#0007, #0003);
+  color: var(--vx-hw-ink-dim);
+  font: 600 9.5px/1 var(--vx-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: inset 0 1px 3px #000c, inset 0 0 0 1px #0006, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+#realm-sky .esc-badge-short { display: none; }
+#realm-sky .esc-badge-led,
+#realm-sky .esc-ready-led {
+  flex: none;
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #c9ffd9 0 20%, #36d977 55%, #11602f);
+  box-shadow: 0 0 4px #36d97799;
+}
+#realm-sky .esc-badge:focus-visible,
+#realm-sky .esc-studio:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  #realm-sky .esc-badge:hover { color: var(--vx-hw-ink); }
+}
+#realm-sky .esc-studio-housing {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  padding: 3px 4px 3px 7px;
+  border-radius: 6px;
+  background: linear-gradient(#0006, #0002);
+  box-shadow: inset 0 1px 3px #000b, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+#realm-sky .esc-ready {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 600 7px/1 var(--vx-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim);
+}
+/* While settings apply, the READY pinhole turns amber (the status line says what). */
+#realm-sky:has(.esc-applying:not([hidden])) .esc-ready-led { background: radial-gradient(circle at 40% 35%, #fff0c9 0 20%, #ffb13b 55%, #7a4a0c); box-shadow: 0 0 4px #ffb13b99; }
+#realm-sky .esc-studio {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-block-size: 32px;
+  padding: 6px 13px 6px 24px;
+  border-radius: 5px;
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink);
+  font: 600 12px/1 var(--vx-font);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  box-shadow: inset 0 1px #ffffff2e, inset 0 -2px #0006, 0 3px 0 var(--vx-craft-skirt, #101014), 0 4px 6px #0008;
+}
+#realm-sky .esc-studio:active { transform: translateY(2px); box-shadow: inset 0 1px #ffffff2e, inset 0 -1px #0006, 0 1px 0 var(--vx-craft-skirt, #101014); }
+/* The carved S: a small muted legend folded into the top-left corner of the Studio key's face. */
+#realm-sky kbd.esc-studio-legend {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  font: 700 8.5px/1 var(--vx-mono);
+  color: color-mix(in srgb, var(--esc-cap-ink) 58%, transparent);
+  text-shadow: 0 1px 0 #ffffff1c, 0 -1px 0 #0009;
+}
+#realm-sky .esc-studio-icon {
+  inline-size: 14px;
+  block-size: 11px;
+  background:
+    linear-gradient(currentColor 0 0) 0 100% / 2px 55% no-repeat,
+    linear-gradient(currentColor 0 0) 4px 100% / 2px 85% no-repeat,
+    linear-gradient(currentColor 0 0) 8px 100% / 2px 40% no-repeat,
+    linear-gradient(currentColor 0 0) 12px 100% / 2px 70% no-repeat;
+  opacity: 0.85;
+}
+#realm-sky[data-vx-surface="hardware"] .esc-close {
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 5px;
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink);
+  box-shadow: inset 0 1px #ffffff2e, inset 0 -2px #0006, 0 0 0 2px #0007, 0 3px 0 var(--vx-craft-skirt, #101014);
+}
+/* Until the Studio can be reached (settings-console.ts studioReachable) the console has no Studio key, and the badge only names the build. */
+#realm-sky[data-esc-studio="off"] .esc-studio-housing { display: none; }
+#realm-sky .esc-badge:disabled { cursor: default; }
+/* No keyboard on touch: the S legend and its hint go; the Studio key stays. Touch keys keep their 36 and 44 px. */
+@media (pointer: coarse) {
+  #realm-sky kbd.esc-studio-legend { display: none; }
+  #realm-sky .esc-studio { padding-inline-start: 12px; }
+  #realm-sky[data-vx-surface="hardware"] .esc-close { inline-size: 36px; block-size: 36px; }
+}
+
+/* ── Tabs: each key seated in a cavity, a milled LED groove dark at rest, lit only on the selected tab ── */
+#realm-sky[data-vx-surface="hardware"] .esc-rail {
+  gap: 7px;
+  padding: 9px;
+  border-radius: 6px;
+  background: var(--esc-trough);
+  box-shadow: inset 0 2px 5px #000d, inset 0 0 0 1px #0009, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+#realm-sky[data-vx-surface="hardware"] .esc-tab {
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink-dim);
+  font: 700 11.5px/1.1 var(--vx-font);
+  letter-spacing: 0.04em;
+  box-shadow: inset 0 1px #ffffff26, inset 0 -2px #0007, 0 0 0 2px #000a, 0 3px 0 var(--vx-craft-skirt, #101014);
+}
+#realm-sky[data-vx-surface="hardware"] .esc-tab[aria-selected="true"] {
+  color: var(--esc-cap-ink);
+  transform: translateY(2px);
+  box-shadow: inset 0 2px 4px #0009, inset 0 -1px #ffffff12, 0 0 0 2px #000a, 0 1px 0 var(--vx-craft-skirt, #101014);
+}
+#realm-sky .esc-groove {
+  position: relative;
+  flex: none;
+  inline-size: 5px;
+  block-size: 18px;
+  border-radius: 3px;
+  background: var(--esc-groove-dark);
+  box-shadow: inset 0 1px 2px #000, inset 0 0 0 1px #0008, 0 1px 0 #ffffff1c;
+}
+#realm-sky .esc-tab[aria-selected="true"] .esc-groove {
+  background: linear-gradient(color-mix(in srgb, var(--esc-lit) 70%, #fff), var(--esc-lit) 45%, color-mix(in srgb, var(--esc-lit) 70%, #000));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vx-craft-ink, #fff) 40%, transparent), inset 0 1px 2px #0006, 0 0 4px var(--esc-lit-glow);
+}
+
+/* ── Option keys: every bank's keys get the same cavity and groove; the checked key's groove is lit ── */
+#realm-sky[data-vx-surface="hardware"] .vx-toggle-group {
+  gap: 7px;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--esc-trough);
+  box-shadow: inset 0 2px 4px #000c, inset 0 0 0 1px #0009, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+#realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label {
+  position: relative;
+  min-block-size: 30px;
+  padding: 6px 8px 6px 18px;
+  border-radius: 4px;
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink-dim);
+  font: 600 11px/1.1 var(--vx-font);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  box-shadow: inset 0 1px #ffffff26, inset 0 -2px #0007, 0 0 0 2px #000a, 0 3px 0 var(--vx-craft-skirt, #101014);
+}
+#realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 7px;
+  inline-size: 4px;
+  block-size: 14px;
+  margin: 0;
+  translate: 0 -50%;
+  border-radius: 2px;
+  background: var(--esc-groove-dark);
+  box-shadow: inset 0 1px 2px #000, inset 0 0 0 1px #0008, 0 1px 0 #ffffff1c;
+}
+#realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label:has(input:checked) {
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink);
+  transform: translateY(2px);
+  box-shadow: inset 0 2px 4px #0009, inset 0 -1px #ffffff12, 0 0 0 2px #000a, 0 1px 0 var(--vx-craft-skirt, #101014);
+}
+#realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label:has(input:checked)::after {
+  background: linear-gradient(color-mix(in srgb, var(--esc-lit) 70%, #fff), var(--esc-lit) 45%, color-mix(in srgb, var(--esc-lit) 70%, #000));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vx-craft-ink, #fff) 40%, transparent), inset 0 1px 2px #0006, 0 0 4px var(--esc-lit-glow);
+}
+#realm-sky[data-esc-translucent] .vx-toggle-group > label:has(input:checked) {
+  background-image: linear-gradient(var(--esc-stem) 0 0), linear-gradient(var(--esc-stem) 0 0), var(--vx-craft-cap);
+}
+
+/* ── Sections sit in recessed bays ── */
+#realm-sky[data-vx-surface="hardware"] .esc-pane > .esc-field {
+  padding: 9px 11px 11px;
+  border-radius: 6px;
+  background: linear-gradient(#0000002e, #00000014);
+  box-shadow: inset 0 1px 3px #0008, inset 0 0 0 1px #0005, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+#realm-sky[data-vx-surface="hardware"] .esc-pane > * + .esc-field { padding-block-start: 9px; }
+#realm-sky[data-vx-surface="hardware"] .esc-pane.world { flex-flow: row wrap; align-items: stretch; gap: 10px; }
+#realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-field { flex: 1 1 240px; }
+#realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-tod { flex: 2 1 360px; }
+#realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-look { flex-basis: 100%; }
+
+/* ── TIME OF DAY: a chamfered metal cap riding a milled slot over a frosted segmented LED strip ── */
+#realm-sky .esc-tod .esc-slider { block-size: 40px; }
+#realm-sky .esc-tod .esc-slider::before,
+#realm-sky .esc-tod .esc-slider::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  block-size: 7px;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(90deg, var(--vx-hw-ink-dim) 0 1px, #0000 1px calc((100% - 1px) / 4)) 0 0 / 100% 100% no-repeat,
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--vx-hw-ink) 30%, transparent) 0 1px, #0000 1px calc((100% - 1px) / 24)) 0 100% / 100% 4px no-repeat;
+}
+#realm-sky .esc-tod .esc-slider::before { top: 2px; }
+#realm-sky .esc-tod .esc-slider::after { bottom: 2px; scale: 1 -1; }
+/* The trough is dark smoked acrylic on every build, Glossy White Ceramic too: the LEDs need the dark to read. */
+#realm-sky .esc-tod .esc-fader-track {
+  block-size: 12px;
+  margin-inline: 2px;
+  border-radius: 6px;
+  background:
+    repeating-linear-gradient(90deg, #ffffff14 0 14px, #0000 14px 18px) 4px 4px / calc(100% - 8px) 4px no-repeat,
+    linear-gradient(#030405, #0d0f12);
+  box-shadow: inset 0 2px 3px #000, inset 0 0 0 1px #000c, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+#realm-sky .esc-tod .esc-fader-fill {
+  left: 4px;
+  top: 4px;
+  block-size: 4px;
+  inline-size: calc(var(--fader-pct) * (100% - 8px));
+  border-radius: 2px;
+  background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--esc-lit) 22%, #fff6e6) 0 14px, #0000 14px 18px);
+  box-shadow: none;
+  filter: drop-shadow(0 0 2px var(--esc-lit-glow));
+}
+#realm-sky .esc-tod .esc-fader-thumb {
+  inline-size: 16px;
+  block-size: 32px;
+  margin-top: -16px;
+  margin-left: -8px;
+  border-radius: 3px;
+  background:
+    linear-gradient(90deg, #0000 44%, #0008 44% 56%, #0000 56%) center / 100% 70% no-repeat,
+    var(--vx-craft-carriage, linear-gradient(90deg, #292d34, #a2a8ac 27%, #565d65 48%, #34393e 85%));
+  box-shadow: inset 1px 1px 0 #ffffffb0, inset -1px -1px 0 #0009, inset 0 0 0 2px #ffffff1a, 0 3px 6px #000b;
+}
+#realm-sky .esc-tod .esc-fader-thumb::after { top: 9px; bottom: 9px; background: var(--esc-lit); box-shadow: none; }
+/* The recessed smoked-glass amber OLED clock. */
+#realm-sky output.esc-tod-oled {
+  flex: none;
+  min-inline-size: 92px;
+  padding: 7px 11px;
+  border-radius: 5px;
+  background: linear-gradient(#140b05, #070403);
+  color: #ffac3d;
+  font: 600 22px/1 var(--vx-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  letter-spacing: 0.04em;
+  text-shadow: 0 0 6px #ff8a1f8c;
+  box-shadow: inset 0 2px 5px #000, inset 0 0 0 1px #ff9a3a24, 0 0 0 2px #000a, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+}
+
+/* ── Footer: raised key hints left; Back, Report a bug, Credits, Unstuck, Hold to reset and Resume right ── */
+#realm-sky[data-vx-surface="hardware"] .esc-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block-start: 10px;
+}
+#realm-sky .esc-kbd-hints {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  margin: 0;
+  font: 500 10.5px/1 var(--vx-font);
+  color: var(--vx-hw-ink-dim);
+  white-space: nowrap;
+}
+#realm-sky .esc-kbd-hints b { font-weight: 400; opacity: 0.6; }
+#realm-sky .esc-kbd-hints kbd.vx-craft-kbd { margin-block-end: 3px; }
+@media (pointer: coarse), (max-width: 760px) { #realm-sky .esc-kbd-hints { display: none; } }
+html.first #realm-sky .esc-kbd-hints { display: none; }
+#realm-sky[data-vx-surface="hardware"] .part.acts .foot {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-inline-start: auto;
+}
+#realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) {
+  min-block-size: 32px;
+  padding: 6px 11px;
+  border-radius: 5px;
+  font: 600 11px/1 var(--vx-font);
+  letter-spacing: 0.01em;
+  text-transform: none;
+  white-space: nowrap;
+  box-shadow: inset 0 1px #ffffff26, inset 0 -2px #0007, 0 0 0 2px #000a, 0 3px 0 var(--vx-craft-skirt, #101014);
+}
+@media (pointer: coarse) {
+  #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-block-size: 44px; }
+}
+#realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.esc-util, .home) {
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink);
+}
+#realm-sky[data-vx-surface="hardware"] .part.acts .foot > .home { order: -1; }
+/* Hold to reset world: a recessed dark-smoked groove milled into the key face that fills red while held. */
+#realm-sky[data-vx-surface="hardware"] .esc-hold {
+  margin-inline-start: 0;
+  min-inline-size: 140px;
+  flex-direction: column-reverse;
+  gap: 5px;
+  padding: 6px 12px 7px;
+  background: var(--vx-craft-cap);
+  color: var(--esc-cap-ink-dim);
+  font: 600 10.5px/1 var(--vx-font);
+  letter-spacing: 0.01em;
+}
+#realm-sky[data-vx-surface="hardware"] .esc-hold-bar {
+  block-size: 5px;
+  border-radius: 3px;
+  background: linear-gradient(#030405, #101216);
+  box-shadow: inset 0 1px 2px #000, inset 0 0 0 1px #000a, 0 1px 0 #ffffff1c;
+}
+#realm-sky[data-vx-surface="hardware"] .esc-hold-bar > .vx-hold-fill {
+  inset: 1px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #a3160b, #ff3a22);
+  box-shadow: none;
+}
+#realm-sky[data-vx-surface="hardware"] .esc-hold[data-holding="true"] { color: var(--esc-cap-ink); }
+#realm-sky[data-vx-surface="hardware"] .esc-resume {
+  min-inline-size: 96px;
+  justify-content: center;
+  background: var(--vx-craft-primary, var(--vx-vermilion));
+  color: var(--vx-craft-primary-ink, var(--vx-vermilion-ink));
+  font-weight: 700;
+}
+
+/* ── Desktop: the panes' aperture is plain; its milled scrollbar is a phone part ── */
+#realm-sky .esc-aperture {
+  position: relative;
+  display: flex;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+#realm-sky .esc-aperture > .esc-panes { flex: 1 1 auto; }
+#realm-sky .esc-scrollbar { display: none; }
+
+/* ── Phone portrait: fixed 3×2 tab bank, fixed 3×2 footer bank, a recessed scrolling aperture between ── */
+@media (max-width: 640px) {
+  html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
+    inline-size: min(430px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 16px));
+    block-size: min(860px, calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px));
+    padding-inline: 8px;
+  }
+  #realm-sky .esc-badge-long { display: none; }
+  #realm-sky .esc-badge-short { display: inline; }
+  #realm-sky .esc-ready { display: none; }
+  #realm-sky .esc-studio-housing { padding: 0; background: none; box-shadow: none; }
+  #realm-sky .esc-studio { padding-inline: 11px; min-block-size: 36px; }
+  #realm-sky kbd.esc-studio-legend { display: none; }
+  #realm-sky[data-vx-surface="hardware"] .esc-close { inline-size: 36px; block-size: 36px; }
+  #realm-sky[data-vx-surface="hardware"] .esc-rail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 8px; }
+  #realm-sky[data-vx-surface="hardware"] .esc-tab {
+    flex-direction: column-reverse;
+    justify-content: center;
+    gap: 6px;
+    min-block-size: 46px;
+    padding: 7px 4px 6px;
+    font-size: 11px;
+  }
+  #realm-sky .esc-tab .esc-groove { position: relative; top: auto; right: auto; inline-size: 52%; block-size: 4px; }
+  #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label { padding: 7px 6px 12px; text-align: center; justify-content: center; min-block-size: 40px; }
+  #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after {
+    top: auto;
+    bottom: 4px;
+    left: 50%;
+    inline-size: 44%;
+    block-size: 3px;
+    translate: -50% 0;
+  }
+  #realm-sky[data-vx-surface="hardware"] .esc-pane.world { flex-direction: column; }
+  #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-field { flex: none; }
+  /* The aperture: a recessed window whose machined upper and lower lips clip what scrolls under them. */
+  #realm-sky .esc-aperture.vx-craft-aperture {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 12px;
+    gap: 7px;
+    padding: 9px 7px 9px 9px;
+    overflow: hidden;
+    border-radius: 8px;
+    background: var(--esc-trough);
+    box-shadow: inset 0 0 0 1px #000c, 0 1px 0 var(--vx-craft-bevel, #ffffff24);
+  }
+  #realm-sky .esc-aperture.vx-craft-aperture::before,
+  #realm-sky .esc-aperture.vx-craft-aperture::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    z-index: 3;
+    block-size: 9px;
+    pointer-events: none;
+  }
+  #realm-sky .esc-aperture.vx-craft-aperture::before { top: 0; background: linear-gradient(#000e, #0006 60%, #0000); box-shadow: inset 0 1px 0 #0008; }
+  #realm-sky .esc-aperture.vx-craft-aperture::after { bottom: 0; background: linear-gradient(#0000, #0006 40%, #000e); box-shadow: 0 1px 0 var(--vx-craft-bevel, #ffffff24); }
+  #realm-sky .esc-aperture > .esc-panes {
+    scrollbar-width: none;
+    mask-image: none;
+    -webkit-mask-image: none;
+    padding: 4px 2px 10px 0;
+  }
+  #realm-sky .esc-aperture > .esc-panes::-webkit-scrollbar { display: none; }
+  /* The milled vertical fader scrollbar and its knurled metal thumb (settings-console.ts bindApertureScrollbar). */
+  #realm-sky .esc-scrollbar {
+    position: relative;
+    display: block;
+    inline-size: 8px;
+    margin-inline: 2px;
+    margin-block: 4px;
+    border-radius: 4px;
+    background: linear-gradient(90deg, #030405, #121418);
+    box-shadow: inset 0 1px 3px #000, 0 1px 0 #ffffff1a;
+    touch-action: none;
+    cursor: pointer;
+  }
+  #realm-sky .esc-scroll-thumb {
+    position: absolute;
+    top: 0;
+    left: -3px;
+    right: -3px;
+    block-size: var(--esc-thumb-size, 40px);
+    transform: translateY(var(--esc-thumb-at, 0px));
+    border-radius: 3px;
+    background:
+      repeating-linear-gradient(0deg, #0007 0 1px, #fff6 1px 2px, #0000 2px 4px),
+      var(--vx-craft-carriage, linear-gradient(90deg, #292d34, #a2a8ac 27%, #565d65 48%, #34393e 85%));
+    box-shadow: inset 1px 1px 0 #ffffffa0, inset -1px -1px 0 #0009, 0 2px 4px #000b;
+    touch-action: none;
+    cursor: grab;
+  }
+  #realm-sky .esc-scrollbar[data-scrollable="false"] .esc-scroll-thumb { display: none; }
+  /* The footer bank: Back, Report a bug, Credits, Unstuck flow into the free seats; Hold and Resume keep the last two. */
+  #realm-sky .esc-foot { padding-block-start: 9px; }
+  #realm-sky[data-vx-surface="hardware"] .part.acts .foot {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: row dense;
+    gap: 8px;
+    margin: 0;
+  }
+  #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-block-size: 44px; min-inline-size: 0; justify-content: center; padding-inline: 6px; }
+  #realm-sky[data-vx-surface="hardware"] .esc-hold { grid-area: 2 / 2; min-inline-size: 0; }
+  #realm-sky[data-vx-surface="hardware"] .esc-resume { grid-area: 2 / 3; min-inline-size: 0; }
+  /* "Hold to reset world" is wider than a third of a phone in a fallback font, so it takes two lines in its key. */
+  #realm-sky[data-vx-surface="hardware"] .esc-hold .reset-lbl { white-space: normal; text-wrap: balance; text-align: center; font-size: 10px; line-height: 1.15; }
+}
+/* The landing dock (312px): the phone's tab bank, groove under the legend. */
+html.first #realm-sky[data-vx-surface="hardware"] .esc-rail { gap: 6px; padding: 6px; }
+html.first #realm-sky[data-vx-surface="hardware"] .esc-tab {
+  flex-direction: column-reverse;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 38px;
+  padding: 6px 3px 5px;
+  font-size: 10px;
+}
+html.first #realm-sky .esc-tab .esc-groove { inline-size: 52%; block-size: 3px; }
+html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label { padding-inline: 14px 5px; font-size: 10px; }
+html.first #realm-sky .esc-badge-long,
+html.first #realm-sky .esc-ready,
+html.first #realm-sky kbd.esc-studio-legend { display: none; }
+html.first #realm-sky .esc-badge-short { display: inline; }
+html.first #realm-sky .esc-studio { padding-inline: 10px; }
+/* The dock is too narrow for a one-row header: the brand beside the close key, the build badge beside the Studio key. */
+html.first #realm-sky[data-vx-surface="hardware"] .esc-hdr {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "brand brand close" "badge studio studio";
+  align-items: center;
+  gap: 7px 8px;
+}
+html.first #realm-sky[data-vx-surface="hardware"] .esc-title { display: contents; }
+html.first #realm-sky .esc-brand { grid-area: brand; min-inline-size: 0; }
+html.first #realm-sky .esc-badge { grid-area: badge; justify-self: start; }
+html.first #realm-sky .esc-studio-housing { grid-area: studio; justify-self: end; }
+html.first #realm-sky[data-vx-surface="hardware"] .esc-close { grid-area: close; justify-self: end; }
+/* TIME OF DAY: the clock goes over the fader, which then has the whole width for its hour labels. */
+html.first #realm-sky .esc-tod .esc-fader-row { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
+html.first #realm-sky output.esc-tod-oled { align-self: flex-end; padding: 5px 9px; font-size: 16px; }
+/* The phone's dock (first.ts, 228px) leaves its panes about 150px, whatever the screen: these go by the pane's width. */
+html.first #realm-sky .esc-panes { container: esc-first-panes / inline-size; }
+@container esc-first-panes (max-width: 200px) {
+  html.first #realm-sky .esc-tod .esc-fader-scale > span:nth-child(even) { display: none; }
+  html.first #realm-sky .aim-ctl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  html.first #realm-sky .aim-ctl .esc-num { justify-self: end; }
+  html.first #realm-sky .aim-lbl small { display: block; margin: 2px 0 0; }
+  html.first #realm-sky :is(.modes, .window-fx, .upscale-modes, .graphics) { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html.first #realm-sky :is(.modes, .window-fx, .upscale-modes, .graphics) > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  html.first #realm-sky .esc-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  html.first #realm-sky .fin-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Bays and banks give up their margins to the keys, which carry the groove under a legend that may take two lines:
+     "Retrowave" has to fit one in a fallback font. */
+  html.first #realm-sky[data-vx-surface="hardware"] .esc-pane > .esc-field { padding-inline: 6px; }
+  html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group { gap: 4px; padding: 4px; }
+  html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label { padding: 7px 1px 12px; justify-content: center; text-align: center; letter-spacing: 0; white-space: normal; }
+  html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after { top: auto; bottom: 4px; left: 50%; inline-size: 44%; block-size: 3px; translate: -50% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #realm-sky :is(.esc-scroll-thumb, .esc-tab, .vx-toggle-group > label, .esc-studio) { transition: none; }
+}
+`

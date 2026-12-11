@@ -1679,6 +1679,8 @@ export const OEM_MATERIALS_PACKED = [
   { baseColor: [0.016, 0.014, 0.012], roughness: 0.96, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x232b2419, flopBPower: 0x3c002225, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
   // [9] Glass reflection
   { baseColor: [0.0, 0.0, 0.0], roughness: 0.07, opticalLength: 400.0, coatRoughness: 0.2, metalCoat: 0x00000000, flopRG: 0x00000000, flopBPower: 0x3c000000, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
+  // [10] Matte wrap (#1359): no clearcoat, no metal, broad rough highlight. Flop equals base, so a tint carries through.
+  { baseColor: [0.2, 0.2, 0.2], roughness: 0.78, opticalLength: 400.0, coatRoughness: 0.6, metalCoat: 0x00000000, flopRG: 0x32663266, flopBPower: 0x3c003266, tintRG: 0x3c003c00, tintBIridescence: 0x00003c00, iorAnisotropy: 0x00003e00 },
 ] as const satisfies readonly OemMaterialPacked[]
 
 function unpackOemMaterial(m: OemMaterialPacked): OemMaterial {
@@ -1810,7 +1812,7 @@ fn oemReflect(m: OemMaterialPreset, v: vec3f, l: vec3f) -> vec3f {
 ${Object.keys(OEM_LAYER_MATERIAL_ID).map((name, layer) => `const ${name} = ${layer}u;`).join('\n')}
 const OEM_LAYER_MATERIAL_ID = array<u32, 7>(${Object.values(OEM_LAYER_MATERIAL_ID).map(id => `${id}u`).join(',')});
 const LAYER_REACTIVE = array<f32, 7>(${LAYER_REACTIVE.join(',')});
-const OEM_MATERIALS = array<OemMaterial, 10>(
+const OEM_MATERIALS = array<OemMaterial, ${OEM_MATERIALS_PACKED.length}>(
   ${OEM_MATERIALS_PACKED.map(({ baseColor, roughness, opticalLength, coatRoughness, metalCoat, flopRG, flopBPower, tintRG, tintBIridescence, iorAnisotropy }) =>
     `OemMaterial(vec3f(${baseColor.join(',')}), ${roughness}, ${opticalLength}, ${coatRoughness}, ${hexU32(metalCoat)}, ${hexU32(flopRG)}, ${hexU32(flopBPower)}, ${hexU32(tintRG)}, ${hexU32(tintBIridescence)}, ${hexU32(iorAnisotropy)})`).join(',\n  ')}
 );
