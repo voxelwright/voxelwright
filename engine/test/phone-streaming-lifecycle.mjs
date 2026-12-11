@@ -401,6 +401,32 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
       `live street/hero GPU VRAM stays flat after reaching ${PHONE_MAX_STREET_MESH_TYPES}-type cap (${(bytesAt5 / MB).toFixed(2)} -> ${(st.liveGpuBytes / MB).toFixed(2)} MB across 9 models)`)
 
     streetMesh.clear()
+
+    // A camera standing still with more types in range than the cap: prewarms must settle, not reload one another.
+    let loads = 0
+    const capped = createStreetMesh({
+      renderer: async () => heroRenderer,
+      cars: new URL('http://localhost/cars/index.json'),
+      primary: () => 0,
+      cells: async () => new Uint16Array(64),
+      body: () => { loads++; return new Uint16Array(64).fill(10 | (32 << 8)) },
+      maxTypes: 1,
+    })
+    const [a, b] = [makeModel(20), makeModel(21)]
+    for (let t = 0; t < 30; t++) {
+      capped.warm(a, 0)
+      capped.warm(b, 0)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    check(loads <= 2 && capped.typeCount === 1,
+      `prewarming 2 types past a cap of 1 settles instead of reloading (body reads=${loads}, cached=${capped.typeCount})`)
+    let demanded = false
+    for (let t = 0; t < 200 && !demanded; t++) {
+      demanded = Boolean(capped.type(b, 0))
+      if (!demanded) await new Promise((r) => setTimeout(r, 10))
+    }
+    check(demanded, 'a car that is drawn still loads its type when the prewarm cap is full')
+    capped.clear()
     heroRenderer.destroy()
   } finally {
     setHeroSurfaceMaskTier(false)
@@ -531,6 +557,17 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
     check(world.maxWorkerWasmBytes === (32 << 20),
       `World phone maxWorkerWasmBytes tightened to 32 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
     world.close?.()
+    // The worker is told the tier the page resolved, not the one the hardware suggests (`?tier=tablet`, a saved choice).
+    const { setBudgetTier } = await import('../page/bay.ts')
+    setBudgetTier('tablet')
+    try {
+      const tablet = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
+      check(spawnedUrls.at(-1).includes('tier=tablet'),
+        `World.hire() forwards the resolved tier to the sector worker (${spawnedUrls.at(-1)})`)
+      tablet.close?.()
+    } finally {
+      setBudgetTier('phone')
+    }
   } finally {
     globalThis.Worker = prevWorker
   }

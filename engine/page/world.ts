@@ -505,7 +505,9 @@ export class World {
 
   /** A maker of sectors (worker.ts). One that fails is let go and another hired: what it was making is asked again. */
   private hire(): Maker {
-    const tierQuery = TIER_CODE > 0 ? `&tier=${TIER}` : ''
+    // The tier the page resolved (`?tier=`, the saved choice or the hardware): `TIER` alone only knows the hardware.
+    const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+    const tierQuery = tier ? `&tier=${tier}` : ''
     const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }))
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
     if (this.core) worker.postMessage(this.coreModule ? { core: this.core, module: this.coreModule } : { core: this.core })

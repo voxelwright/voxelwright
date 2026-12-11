@@ -26,6 +26,8 @@ export const STREET_MESH_HYSTERESIS = 1.15
 export const STREET_WHEEL_ID = 1 << 30
 /** Maximum cached sleeping street-mesh model types on phones before evicting idle models' GPU assets (#544). */
 export const PHONE_MAX_STREET_MESH_TYPES = 5
+/** How long a type counts as in use after a car asked for it: a prewarm never takes the place of one that does (#544). */
+const WARM_HOLD_MS = 1000
 
 /** The switch. Off by default: main stays as it was. */
 let on = false
@@ -54,6 +56,8 @@ interface TypeReady {
   readonly wheels?: WheelProfile
   readonly front: number
   lastUsed: number
+  /** `performance.now()` of the last time a car asked for this type. */
+  askedAt: number
   activeCars: number
 }
 type TypeState = { status: 'loading' } | { status: 'failed'; error: string } | TypeReady
@@ -149,6 +153,21 @@ export function createStreetMesh(o: {
     }
   }
 
+  /**
+   * Whether a prewarm may start a load: only while fewer types than the cap are loading, worn or lately asked for.
+   * Without this, more types in range than the cap would evict and reload one another on every update (#544).
+   */
+  const roomToWarm = () => {
+    const cap = maxTypesCap()
+    if (!Number.isFinite(cap)) return true
+    const now = performance.now()
+    let held = 0
+    for (const st of types.values()) {
+      if (st.status === 'loading' || (st.status === 'ready' && (st.activeCars > 0 || now - st.askedAt < WARM_HOLD_MS))) held++
+    }
+    return held < cap
+  }
+
   const loadType = (m: StreetMeshModel, paint: number) => {
     types.set(m, { status: 'loading' })
     void (async () => {
@@ -205,7 +224,7 @@ export function createStreetMesh(o: {
         const [root, ...subRoots] = loaded
         types.set(m, { status: 'ready', root, ...(lod1 ? { lod1 } : {}), subs: subConfigs.map((sub, k) => ({ sub, root: subRoots[k] })),
           look: { size: [...look.size], per: look.per, low: [...look.low] }, kinds, ...(wheels ? { wheels } : {}), front: motor.front & 3,
-          lastUsed: ++useTick, activeCars: 0 })
+          lastUsed: ++useTick, askedAt: performance.now(), activeCars: 0 })
         paints.set(`${m.id}/${paint}`, { status: 'ready', hero })
         evictIdleTypes(m)
       } catch (error) {
@@ -261,15 +280,15 @@ export function createStreetMesh(o: {
     warm(m: StreetMeshModel, paint = -1): void {
       if (!m.heroMesh || !m.motor) return
       const state = types.get(m)
-      if (!state) { loadType(m, paint); return }
-      if (state.status === 'ready') { state.lastUsed = ++useTick; paintOf(m, paint) }
+      if (!state) { if (roomToWarm()) loadType(m, paint); return }
+      if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); paintOf(m, paint) }
     },
     /** The model's skins once loaded (and starts loading them); undefined while loading or when it has none. */
     type(m: StreetMeshModel, paint: number): TypeReady | undefined {
       if (!m.heroMesh || !m.motor) return undefined
       const state = types.get(m)
       if (!state) { loadType(m, paint); return undefined }
-      if (state.status === 'ready') { state.lastUsed = ++useTick; return state }
+      if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); return state }
       return undefined
     },
     /**
