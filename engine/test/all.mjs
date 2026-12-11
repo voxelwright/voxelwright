@@ -87,6 +87,7 @@ let checks = [
   ['minimap-glyphs', 'node', ['test/minimap-glyphs.mjs'], false, here, { noCore: true }],
   ['hud-mutations', 'node', ['test/hud-mutations.mjs'], false, here, { noCore: true }],
   ['driving-hud', 'node', ['test/driving-hud.mjs'], false, here, { noCore: true }],
+  ['onfoot-radial-craft', 'node', ['test/onfoot-radial-craft.mjs'], false, here, { noCore: true }],
   ['nearest-roads', 'node', ['test/nearest-roads.mjs'], false, here, { noCore: true }],
   ['bus-route', 'node', ['test/bus-route.mjs'], false, here, { noCore: true }],
   ['vent-face', 'node', ['test/vent-face.mjs'], false, here, { noCore: true }],
