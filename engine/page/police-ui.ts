@@ -681,7 +681,7 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
 
   let lastMmClass = ''
   let lastHp = -1
-  // Health shows only while it matters (#1329): on a hit, while below full, and for 10 s after the last of those.
+  // Health shows only while it matters (#1378, locked December 11): for 10 s after a hit, and while below half.
   const healthShown = createHealthVisibility()
 
   return {

@@ -207,13 +207,14 @@ check('the stars stand in the top right corner itself, in Vermilion', () => {
   assert.match(playCss.inside, /html\[data-hud\]\.riding\.driving[^{]*\.police-hud \.ph-wanted \{ top: var\(--vx-hud-edge-top, 9px\); right: var\(--vx-hud-edge-right, 9px\); \}/)
   assert.match(read('page/police-ui.ts'), /\.police-hud \.ph-star\.on \{\s*fill: var\(--vx-vermilion/)
 })
-check('health: nothing at full, there on a hit, gone 10 s after it is full again', () => {
+check('health: nothing at full, there on a hit, gone 10 s after it unless below half (#1378)', () => {
   const h = createHealthVisibility()
   assert.equal(h.update(100, 100, 0), false)
   assert.equal(h.update(70, 100, 1000), true)
-  assert.equal(h.update(100, 100, 2000), true)
-  assert.equal(h.update(100, 100, 11_999), true)
-  assert.equal(h.update(100, 100, 12_001), false)
+  assert.equal(h.update(80, 100, 10_999), true)
+  assert.equal(h.update(80, 100, 11_001), false, 'damaged but above half, 10 s on: the world is clear again')
+  assert.equal(h.update(30, 100, 20_000), true)
+  assert.equal(h.update(30, 100, 60_000), true, 'below half it stays')
   assert.match(read('page/police-ui.ts'), /healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
 })
 

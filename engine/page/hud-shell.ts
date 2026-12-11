@@ -740,14 +740,16 @@ export function speedUnitLabel(unit: SpeedUnit): 'MPH' | 'KM/H' {
 }
 
 /**
- * How long the health bar stays up after the last moment it had a reason to be (a hit, or health below full), ms.
- * The on-foot HUD is empty at rest: health shows only while it matters.
+ * How long the health bar stays up after the last hit, ms. The HUD is empty at rest: health shows only while it
+ * matters (owner, December 11, 2026, #1378: damaged within the last 10 s, or below half).
  */
 export const HEALTH_LINGER_MS = 10_000
+/** Below this share of full health the bar stays up with no recent hit. */
+export const HEALTH_LOW_FRAC = 0.5
 
-/** True while health is below full or within `lingerMs` of the last hit or of returning to full. */
+/** True while health is below half, or within `lingerMs` of the last hit. Healing never brings it back up. */
 export function healthVisible(healthFrac: number, msSinceHurt: number, lingerMs = HEALTH_LINGER_MS): boolean {
-  if (Number.isFinite(healthFrac) && healthFrac < 1) return true
+  if (Number.isFinite(healthFrac) && healthFrac < HEALTH_LOW_FRAC) return true
   return Number.isFinite(msSinceHurt) && msSinceHurt >= 0 && msSinceHurt < lingerMs
 }
 
@@ -761,9 +763,10 @@ export interface HealthVisibility {
 }
 
 /**
- * Health-bar visibility over time: shown on any hit, while health is below full, and for {@link HEALTH_LINGER_MS}
- * after the last of those; hidden otherwise. Invalid health (NaN, no maximum) reads as full, so bad data never
- * pins the bar on screen.
+ * Health-bar visibility over time, one rule for every HUD (on foot, driving, desk and touch): shown for
+ * {@link HEALTH_LINGER_MS} after the last hit (a drop in health, or `hurt`), and while health is below
+ * {@link HEALTH_LOW_FRAC}; hidden otherwise, however long regeneration takes to reach full. Invalid health (NaN, no
+ * maximum) reads as full, so bad data never pins the bar on screen.
  */
 export function createHealthVisibility(lingerMs = HEALTH_LINGER_MS): HealthVisibility {
   let lastHealth = Number.NaN
@@ -772,9 +775,8 @@ export function createHealthVisibility(lingerMs = HEALTH_LINGER_MS): HealthVisib
     update(health, maxHealth, now) {
       const valid = Number.isFinite(health) && Number.isFinite(maxHealth) && maxHealth > 0
       const frac = valid ? Math.max(0, Math.min(1, health / maxHealth)) : 1
-      // Below full, a drop, or the moment health is seen back at full: the linger counts from the latest of these.
-      const wasBelow = Number.isFinite(lastHealth) && lastHealth < maxHealth
-      if (valid && (frac < 1 || wasBelow || (Number.isFinite(lastHealth) && health < lastHealth))) hurtAt = now
+      // Only a drop is a hit: healing back up (regeneration, a medkit) never restarts the linger.
+      if (valid && Number.isFinite(lastHealth) && health < lastHealth) hurtAt = now
       if (valid) lastHealth = health
       return healthVisible(frac, now - hurtAt, lingerMs)
     },
