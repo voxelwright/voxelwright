@@ -152,6 +152,7 @@ interface MutableOverlayFrameInput {
   dayFade: number
   physSun: readonly [number, number, number]
   skyLutActive: boolean
+  giActive: boolean
   skyExposure: number
   aerialStrength: number
   shownDirect: number
@@ -590,6 +591,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     dayFade: 0,
     physSun: shown.rawSun,
     skyLutActive: false,
+    giActive: true,
     skyExposure: 1,
     aerialStrength: 0,
     shownDirect: 1,
@@ -1050,6 +1052,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.dayFade = sceneOut.dayFade
         overlayInputScratch.physSun = sceneOut.physSun
         overlayInputScratch.skyLutActive = sceneOut.skyLutActive
+        overlayInputScratch.giActive = sceneOut.giActive
         overlayInputScratch.skyExposure = sceneOut.skyExposure
         overlayInputScratch.aerialStrength = sceneOut.aerialStrength
         overlayInputScratch.shownDirect = shown.direct

@@ -13,12 +13,12 @@
 // The frame is the hill-day-car anchor (engine/test/style-c-anchors.mjs) with its own sky patches, drawn with this
 // checkout's page code over a built SF folder, in Chrome with WebGPU, at a small window (preset as the host picks).
 //
-//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog] [--plate]] [--self-check] [--headed]
+//   node test/style-c-sky.mjs [--dist dist-sf] [--built | --code <engine folder>] [--png <frame.png> [--car | --grid | --golden | --fog | --night [--gi-off]] [--plate]] [--self-check] [--headed]
 //
 // `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
 // own numbers (must pass) and main's measured day sky (must fail) with no GPU.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { arg, CHROME, has, here, launchChrome, still, turn } from './kit.mjs'
@@ -241,6 +241,179 @@ export function cloudGridPhases(pngBuf, { period = 8, top = 0.30 } = {}) {
   return { x: sum(hx, nx), y: sum(hy, ny) }
 }
 
+/**
+ * Night (#1117, plates W-02, NR-01, NR-02, NR-04, CB-03; 1360 px wide). Sky and warm windows are read over the frame:
+ *
+ *   plate     sky crop mean (sRGB)  sky hue  warm share of bright px
+ *   W-02      8, 21, 65             226      0.32
+ *   NR-02     7, 20, 64             226      0.34
+ *   NR-04     8, 20, 63             227      0.68
+ *   CB-03     25, 52, 89            214      0.30
+ *   main clear night (f7af16c6)     9, 15, 30 223    0.10
+ *   main rain night                 38, 38, 40 245   0.04
+ *
+ *   sky blue  >= 0.8 x the dimmest plate's (63 -> 50), sky B/R >= 2.5 (plates 3.6..9.6), hue 205..250: cobalt-indigo, never black or grey
+ *   lit windows warm: of pixels with a channel >= 170, share with saturation >= 0.35 and hue 15..55 >= 0.8 x the plates' least (0.295 -> 0.24)
+ *
+ * The street is read on named patches (median luma, so a stripe or a lit window in the box does not count), each against
+ * the same kind of surface on the plates. A whole-frame floor is not like for like: the plates' frames hold neon and lamps.
+ * Plate boxes are x0,y0,x1,y1 as shares of the plate:
+ *
+ *   plate   road between the pools       shadowed facade               car flank                      lamp pool
+ *   NR-01   54.4 (.56,.91,.68,.98)       92.4 (.775,.50,.80,.60)       85.1 (.405,.665,.475,.705)     121.7 (.06,.70,.11,.735)
+ *   NR-02   56.5 (.84,.90,.97,.98)       67.5 (.80,.12,.825,.22)       32.6 (.43,.79,.48,.82)         104.0 (.04,.635,.10,.655)
+ *   W-02    42.8 (.34,.91,.46,.98)       37.7 (.01,.28,.05,.38)        33.6 (.41,.73,.47,.77)         147.9 (.52,.66,.57,.69)
+ *
+ *   road, facade, flank >= 0.85 x the dimmest plate's (42.8 -> 36, 37.7 -> 32, 32.6 -> 28)
+ *   lamp pools keep their shape: pool / road >= 0.85 x the faintest plate pool's (80.3 / 56.5 = 1.42 -> 1.2), so a lift
+ *   that washes the pool into the road fails; and pool <= 1.15 x the brightest plate pool (147.9 -> 170), so it does not blow out
+ *
+ * NR-01's sky is mostly lanterns and buildings and is left out of the sky bounds. Our patches are `night` on the anchor.
+ *
+ * Contrast (round 2): a night lifted evenly in grey passes every floor and reads as overcast dusk. The plates tint their
+ * shadows indigo and let the lamps and windows carry the light:
+ *
+ *   share of mid-tones (luma 30..200) that are neutral (saturation < 0.18), whole frame:
+ *     NR-01 0.137, NR-02 0.206, W-02 0.159, NR-04 0.159, CB-03 0.180     the grey lift: clear 0.61, rain 0.41
+ *     <= 1.2 x the greyest plate's (0.206 -> 0.25)
+ *   lamp pool over the surrounding wall (pool / facade luma, from the table above): NR-01 1.32, NR-02 1.54, W-02 3.92
+ *     >= 0.85 x the faintest (1.32 -> 1.12), on the anchor's pale `wall` patch, which no lamp reaches   the grey lift: 0.81
+ *   The plates' walls are saturated paint and ours is pale, so the second reads brightness only, never hue.
+ */
+export const NIGHT = Object.freeze({ neutralShareMax: 0.25, poolOverWallMin: 1.12, skyBlueMin: 50, skyBlueOverRedMin: 2.5, skyHue: [205, 250], warmShareMin: 0.24, roadMin: 36, facadeMin: 32, flankMin: 28, poolOverRoadMin: 1.2, poolMax: 170 })
+const hueOf = (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mx === mn) return -1; return mx === r ? 60 * (((g - b) / (mx - mn) + 6) % 6) : mx === g ? 60 * (2 + (b - r) / (mx - mn)) : 60 * (4 + (r - g) / (mx - mn)) }
+/** Reads one night frame: `cam` is its anchor (its `patches.skyZenith` and `night` boxes). */
+export function nightStats(pngBuf, cam) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), skyPatch = cam.patches.skyZenith
+  let n = 0, rs = 0, gs = 0, bs = 0
+  for (let y = Math.floor(skyPatch[1] * h); y < skyPatch[3] * h; y++) for (let x = Math.floor(skyPatch[0] * w); x < skyPatch[2] * w; x++) { const i = (y * w + x) * ch; n++; rs += data[i]; gs += data[i + 1]; bs += data[i + 2] }
+  const skyRgb = [rs, gs, bs].map((v) => +(v / Math.max(1, n)).toFixed(1))
+  let bright = 0, warm = 0, mid = 0, neutral = 0
+  for (let i = 0; i < w * h * ch; i += ch) {
+    const r = data[i], g = data[i + 1], b = data[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (l >= 30 && l <= 200) { mid++; if ((mx - mn) / mx < 0.18) neutral++ }
+    if (mx < 170) continue
+    bright++
+    const hu = hueOf(r, g, b)
+    if ((mx - mn) / mx >= 0.35 && hu >= 15 && hu <= 55) warm++
+  }
+  const patches = {}
+  for (const [name, box] of Object.entries(cam.night)) {
+    const lum = []
+    for (let y = Math.floor(box[1] * h); y < box[3] * h; y++) for (let x = Math.floor(box[0] * w); x < box[2] * w; x++) { const i = (y * w + x) * ch; lum.push(0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) }
+    lum.sort((p, q) => p - q)
+    patches[name] = +lum[lum.length >> 1].toFixed(1)
+  }
+  return { skyRgb, skyHue: Math.round(hueOf(...skyRgb)), warmShare: +(warm / Math.max(1, bright)).toFixed(3), neutralShare: +(neutral / Math.max(1, mid)).toFixed(3), patches }
+}
+/** `needsWall`: the anchor has a pale wall patch beside its lamp pool. */
+export function judgeNightContrast({ neutralShare, patches: { pool, wall } = {} }, needsWall = wall !== undefined) {
+  const fails = [], N = NIGHT
+  if (!(neutralShare <= N.neutralShareMax)) fails.push(`flat grey night: ${neutralShare} of mid-tones are neutral (> ${N.neutralShareMax}); the plates' shadows are tinted indigo`)
+  if (needsWall && !(pool / wall >= N.poolOverWallMin)) fails.push(`lamp pool does not stand out: pool ${pool} over the unlit pale wall ${wall} = ${(pool / wall).toFixed(2)} (>= ${N.poolOverWallMin})`)
+  return fails
+}
+export function judgeNightSky({ skyRgb, skyHue, warmShare }) {
+  const fails = [], [r, , b] = skyRgb, N = NIGHT
+  if (!(b >= N.skyBlueMin) || !(b / Math.max(1, r) >= N.skyBlueOverRedMin) || !(skyHue >= N.skyHue[0] && skyHue <= N.skyHue[1])) fails.push(`night sky ${skyRgb.join(',')} (hue ${skyHue}) is not cobalt-indigo: blue >= ${N.skyBlueMin}, B/R >= ${N.skyBlueOverRedMin}, hue ${N.skyHue.join('..')}`)
+  if (!(warmShare >= N.warmShareMin)) fails.push(`lit windows not warm: warm share of bright pixels ${warmShare} < ${N.warmShareMin}`)
+  return fails
+}
+/** `needsPool`: the anchor has a lamp pool patch, so its absence is a failure rather than a pass. */
+export function judgeNightPatches({ road, facade, flank, pool }, needsPool = pool !== undefined) {
+  const fails = [], N = NIGHT
+  if (!(road >= N.roadMin)) fails.push(`road between the lamp pools crushed: luma ${road} < ${N.roadMin}`)
+  if (!(facade >= N.facadeMin)) fails.push(`shadowed facade crushed: luma ${facade} < ${N.facadeMin}`)
+  if (!(flank >= N.flankMin)) fails.push(`car flank unreadable: luma ${flank} < ${N.flankMin}`)
+  if (needsPool && (!(pool / road >= N.poolOverRoadMin) || !(pool <= N.poolMax))) fails.push(`lamp pool washed out or blown: pool ${pool} over road ${road} = ${(pool / road).toFixed(2)} (>= ${N.poolOverRoadMin}), pool <= ${N.poolMax}`)
+  return fails
+}
+
+/**
+ * Night look (#1117 round 3), from the cold review of round 2 (both frames 6/10 against the plates, two new obvious faults):
+ * the even night lift flattened the red corner building, washed the rain night's pale block in lavender, and cooled the lamp
+ * pool. Read on the anchor's `nightLook` boxes (`paint`: a painted red facade; `block`: the pale block beside the street)
+ * and its `night.pool` patch:
+ *
+ *   red paint luma p90 / p10 (saturation >= 0.35, hue 340..18), plates' red facades:
+ *     W-02 3.40 (left) 3.30 (right), NR-01 2.81 / 3.36, NR-02 2.24 / 2.95        round 2: clear 1.61, rain 1.13
+ *     (red paint share of each box: 0.17 / 0.40, 0.41 / 0.30, 0.09 / 0.20)
+ *     >= 0.85 x the flattest plate's (2.24 -> 1.9): light and shade across the bays, not one even value. Fails too when
+ *     under 0.08 of the box is readable red paint, below every plate box (main's crushed clear night: 0.02)
+ *   pale lavender share (luma >= 60, saturation 0.08..0.35, hue 200..300) of the block box, plates' upper 60%, left and
+ *     right 40%: W-02 0.026 / 0.042, NR-01 0.068 / 0.050, NR-02 0.129 / 0.102, NR-04 0.065 / 0.076, CB-03 0.066 / 0.106
+ *     <= 1.2 x the most lavender plate's (0.129 -> 0.155)                     round 2: clear 0.203, rain 0.385
+ *   lamp pool mean R/B: NR-01 1.21, NR-02 1.37 (W-02's pool box lies in the white car's tyre smoke, 0.99, left out)
+ *     >= 0.85 x the coolest (1.21 -> 1.03): a lamp pool is warm                round 2: clear 0.98; main 1.34
+ *
+ * Only proven to fail round 2's frames (and pass the plates); whether round 3 passes needs new frames from a GPU host.
+ */
+export const NIGHT_LOOK = Object.freeze({ paintSpreadMin: 1.9, paintShareMin: 0.08, paintClipShareMax: 0.02, lavenderShareMax: 0.155, poolRedOverBlueMin: 1.03 })
+/** Reads the night look on one frame: `cam` is its anchor (its `nightLook` boxes and `night.pool`). */
+export function nightLookStats(pngBuf, cam) {
+  const { w, h, data } = decodePng(pngBuf), ch = data.length / (w * h), out = {}
+  const each = (box, fn) => { for (let y = Math.floor(box[1] * h); y < box[3] * h; y++) for (let x = Math.floor(box[0] * w); x < box[2] * w; x++) { const i = (y * w + x) * ch; fn(data[i], data[i + 1], data[i + 2]) } }
+  const look = cam.nightLook ?? {}
+  if (look.paint) {
+    const lum = []; let n = 0
+    each(look.paint, (r, g, b) => { n++; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), hu = hueOf(r, g, b); if (mx && (mx - mn) / mx >= 0.35 && (hu >= 340 || (hu >= 0 && hu <= 18))) lum.push(0.2126 * r + 0.7152 * g + 0.0722 * b) })
+    lum.sort((p, q) => p - q)
+    out.paintShare = +(lum.length / Math.max(1, n)).toFixed(3)
+    out.paintSpread = lum.length ? +(lum[Math.floor(0.9 * (lum.length - 1))] / Math.max(1, lum[Math.floor(0.1 * (lum.length - 1))])).toFixed(2) : 0
+  }
+  const clipBox = look.lowerPaint ?? look.paint
+  if (clipBox) {
+    let red = 0, clip = 0
+    // Saturated red/orange brick (hue <= 25 catches R-clipped lava shifting orange): share hitting R >= 245.
+    each(clipBox, (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), hu = hueOf(r, g, b); if (mx && (mx - mn) / mx >= 0.35 && (hu >= 340 || (hu >= 0 && hu <= 25))) { red++; if (r >= 245) clip++ } })
+    out.paintClipShare = +(clip / Math.max(1, red)).toFixed(3)
+  }
+  if (look.block) {
+    let n = 0, lav = 0
+    each(look.block, (r, g, b) => { n++; const l = 0.2126 * r + 0.7152 * g + 0.0722 * b, mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx ? (mx - mn) / mx : 0, hu = hueOf(r, g, b); if (l >= 60 && sat >= 0.08 && sat < 0.35 && hu >= 200 && hu <= 300) lav++ })
+    out.lavenderShare = +(lav / Math.max(1, n)).toFixed(3)
+  }
+  if (cam.night?.pool) {
+    let rs = 0, bs = 0
+    each(cam.night.pool, (r, g, b) => { rs += r; bs += b })
+    out.poolRedOverBlue = +(rs / Math.max(1, bs)).toFixed(3)
+  }
+  return out
+}
+/** Judges what `nightLookStats` read; a missing measure is not judged (the anchor has no such box). */
+export function judgeNightLook({ paintShare, paintSpread, paintClipShare, lavenderShare, poolRedOverBlue }) {
+  const fails = [], N = NIGHT_LOOK
+  if (paintShare !== undefined && !(paintShare >= N.paintShareMin)) fails.push(`facade paint unreadable: ${paintShare} of the facade box is red paint (< ${N.paintShareMin})`)
+  else if (paintSpread !== undefined && !(paintSpread >= N.paintSpreadMin)) fails.push(`flat facade: red paint luma p90/p10 ${paintSpread} < ${N.paintSpreadMin}; the bays need light and shade, not one even lift`)
+  if (paintClipShare !== undefined && !(paintClipShare <= N.paintClipShareMax)) fails.push(`blown lower brick: ${paintClipShare} of red paint hits R>=245 (> ${N.paintClipShareMax}); lower storeys clip like lava`)
+  if (lavenderShare !== undefined && !(lavenderShare <= N.lavenderShareMax)) fails.push(`lavender wash: ${lavenderShare} of the pale block is pale lavender (> ${N.lavenderShareMax}); it reads as daylight`)
+  if (poolRedOverBlue !== undefined && !(poolRedOverBlue >= N.poolRedOverBlueMin)) fails.push(`cool lamp pool: R/B ${poolRedOverBlue} < ${N.poolRedOverBlueMin}; a lamp pool is warm`)
+  return fails
+}
+
+/**
+ * A night frame is only comparable with global illumination on (#1117): with it off the same code reads much brighter
+ * (clear-night road 31.6 against 19.4), so a GI-off frame can pass the street floors on light the player never sees.
+ * `meta` is the capture's JSON beside the frame (style-c-anchors writes `live.giActive`). `null` or no field: the state is
+ * unknown (older captures did not record it), which is reported but not rejected.
+ */
+export function judgeNightCapture(meta) {
+  return meta?.live?.giActive === false ? ['captured with global illumination off (giActive: false): not comparable, capture again'] : []
+}
+
+/**
+ * A GI-off night frame (the Medium preset and below draw no voxel GI, #1117 round 4), judged with `--night --gi-off`. The
+ * street floors are not judged (GI-off light reads brighter than what a GI-on player sees), but everything a player on
+ * Medium would point at is: the car flank floor, the lamp pool over the pale wall, the night tint, and the look (lavender
+ * wash, flat facade, cool pool). The Ally's Medium frame of round 3 (ee366287d) had walls 79.4 lit icy lavender (0.359)
+ * and a car flank of 8.2, and passed nothing before because GI-off frames were only rejected.
+ */
+export function judgeNightGiOff(m, look, needsWall = m.patches?.wall !== undefined) {
+  const fails = [], N = NIGHT, { flank } = m.patches ?? {}
+  if (!(flank >= N.flankMin)) fails.push(`car flank unreadable: luma ${flank} < ${N.flankMin}`)
+  return [...fails, ...judgeNightContrast(m, needsWall), ...judgeNightLook(look)]
+}
+
 const report = (label, m) => {
   const fails = judgeDaySky(m)
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${label}: zenith ${m.skyZenithRgb.join(',')}, horizon near-white ${m.horizonNearWhiteShare} (haze ${m.horizonHazeShare})`)
@@ -281,6 +454,76 @@ if (has('self-check')) {
   if (judgeFogSkyClouds({ cloudShare: 0, skyMean: 0 }).length === 0) bad.push('a black dawn sky should fail')
   if (judgeFogDawn(0.107).length === 0) bad.push('p2a2f\'s mint stripe (0.107) should fail')
   if (judgeFogDawn(0.0011).length) bad.push('the C-03 plate (0.001) should pass')
+  for (const [label, m] of [
+    ['W-02', { skyRgb: [7.6, 20.7, 65.3], skyHue: 226, warmShare: 0.322 }],
+    ['NR-02', { skyRgb: [6.6, 19.5, 63.6], skyHue: 226, warmShare: 0.337 }],
+    ['NR-04', { skyRgb: [8, 20.1, 63.1], skyHue: 227, warmShare: 0.681 }],
+    ['CB-03', { skyRgb: [24.9, 52.4, 89.1], skyHue: 214, warmShare: 0.295 }],
+  ]) if (judgeNightSky(m).length) bad.push(`night plate ${label} should pass: ${judgeNightSky(m).join('; ')}`)
+  for (const [label, p] of [
+    ['NR-01', { road: 54.4, facade: 92.4, flank: 85.1, pool: 121.7 }],
+    ['NR-02', { road: 56.5, facade: 67.5, flank: 32.6, pool: 104 }],
+    ['NR-02 faintest pool', { road: 56.5, facade: 67.5, flank: 32.6, pool: 80.3 }],
+    ['W-02', { road: 42.8, facade: 37.7, flank: 33.6, pool: 147.9 }],
+  ]) if (judgeNightPatches(p).length) bad.push(`night plate ${label} patches should pass: ${judgeNightPatches(p).join('; ')}`)
+  // main (f7af16c6) Ultra night frames, ~/.cache/vw-style-c/shots/baseline-main (r1): sky, windows and every street patch fail
+  if (judgeNightSky({ skyRgb: [8.7, 14.7, 29.8], skyHue: 223, warmShare: 0.103 }).length < 2) bad.push('main\'s clear night sky and windows should fail')
+  if (judgeNightSky({ skyRgb: [38, 37.8, 40.1], skyHue: 245, warmShare: 0.039 }).length < 2) bad.push('main\'s rain night sky and windows should fail')
+  if (judgeNightPatches({ road: 7.3, facade: 20.5, flank: 15.7, pool: 45.8 }).length < 3) bad.push('main\'s clear night road, facade and flank should all fail')
+  if (judgeNightPatches({ road: 33.4, facade: 9.3, flank: 24.1 }).length < 3) bad.push('main\'s rain night road, facade and flank should all fail')
+  if (!judgeNightPatches({ road: 90, facade: 80, flank: 60, pool: 96 }).length) bad.push('a lift that washes the lamp pool into the road should fail')
+  if (!judgeNightPatches({ road: 80, facade: 80, flank: 60, pool: 210 }).length) bad.push('a blown lamp pool should fail')
+  if (!judgeNightPatches({ road: 50, facade: 50, flank: 50 }, true).length) bad.push('a missing lamp pool patch should fail where one is needed')
+  for (const [label, m] of [
+    ['NR-01', { neutralShare: 0.137, patches: { pool: 121.7, wall: 92.4 } }],
+    ['NR-02', { neutralShare: 0.206, patches: { pool: 104, wall: 67.5 } }],
+    ['W-02', { neutralShare: 0.159, patches: { pool: 147.9, wall: 37.7 } }],
+    ['CB-03', { neutralShare: 0.18 }],
+  ]) if (judgeNightContrast(m).length) bad.push(`night plate ${label} contrast should pass: ${judgeNightContrast(m).join('; ')}`)
+  // Round 1's frames (~/.cache/vw-style-c/shots/p2bf-final): every street floor but two passed, and they read as overcast dusk
+  if (judgeNightContrast({ neutralShare: 0.613, patches: { pool: 69.1, wall: 85.2 } }).length < 2) bad.push('the grey-lifted clear night should fail both contrast checks')
+  if (!judgeNightContrast({ neutralShare: 0.409 }).length) bad.push('the grey-lifted rain night should fail the contrast check')
+  if (!judgeNightContrast({ neutralShare: 0.2, patches: { pool: 69 } }, true).length) bad.push('a missing wall patch should fail where one is needed')
+  for (const [label, m] of [
+    ['W-02', { paintShare: 0.17, paintSpread: 3.4, lavenderShare: 0.042 }],
+    ['NR-01', { paintShare: 0.41, paintSpread: 2.81, lavenderShare: 0.068, poolRedOverBlue: 1.21 }],
+    ['NR-02', { paintShare: 0.09, paintSpread: 2.24, lavenderShare: 0.129, poolRedOverBlue: 1.37 }],
+    ['CB-03', { lavenderShare: 0.106 }],
+  ]) if (judgeNightLook(m).length) bad.push(`night plate ${label} look should pass: ${judgeNightLook(m).join('; ')}`)
+  // Round 2's frames (~/.cache/vw-style-c/shots/p2br2: night-clear-b, night-rain), which the cold review scored 6/10 with the faults above
+  if (judgeNightLook({ paintShare: 0.42, paintSpread: 1.61, lavenderShare: 0.203, poolRedOverBlue: 0.98 }).length < 3) bad.push('round 2\'s clear night should fail the flat facade, lavender and cool pool checks')
+  if (judgeNightLook({ paintShare: 0.73, paintSpread: 1.13, lavenderShare: 0.385 }).length < 2) bad.push('round 2\'s rain night should fail the flat facade and lavender checks')
+  if (!judgeNightLook({ paintShare: 0.02, paintSpread: 6.1 }).length) bad.push('main\'s crushed facade (0.02 red paint) should fail')
+  if (!judgeNightCapture({ live: { giActive: false } }).length) bad.push('a frame captured with GI off should be rejected')
+  if (judgeNightCapture({ live: { giActive: true } }).length) bad.push('a frame captured with GI on should be accepted')
+  // Round 3 on the ROG Ally (ee366287d, Wave 6A): every number below was measured there and each frame was visibly wrong.
+  {
+    const clear = { neutralShare: 0.2, patches: { road: 36.2, facade: 60.4, flank: 26.3, pool: 65.8, wall: 70.2 } }
+    const clearLook = { paintShare: 0.4, paintSpread: 1.52, lavenderShare: 0.265, poolRedOverBlue: 0.951 }
+    if (!judgeNightPatches(clear.patches).some((f) => f.includes('flank'))) bad.push('round 3\'s clear-night flank (26.3) should fail')
+    if (!judgeNightContrast(clear).length) bad.push('round 3\'s clear night, its pale wall over its lamp pool (65.8 / 70.2), should fail')
+    if (judgeNightLook(clearLook).length < 3) bad.push('round 3\'s clear night should fail the flat facade, lavender and cool pool checks')
+    const rain = { neutralShare: 0.428, patches: { road: 43.3, facade: 41.3, flank: 23.6 } }
+    if (!judgeNightPatches(rain.patches).some((f) => f.includes('flank'))) bad.push('round 3\'s rain-night flank (23.6) should fail')
+    if (!judgeNightContrast(rain).length) bad.push('round 3\'s grey rain night (0.428 neutral) should fail')
+    if (!judgeNightLook({ paintShare: 0.7, paintSpread: 1.15, lavenderShare: 0.069 }).length) bad.push('round 3\'s flat rain facade (1.15) should fail')
+    const giOff = judgeNightGiOff({ neutralShare: 0.2, patches: { flank: 8.2, wall: 79.4, pool: 65 } }, { lavenderShare: 0.359 })
+    if (!giOff.some((f) => f.includes('flank')) || !giOff.some((f) => f.includes('lavender'))) bad.push('round 3\'s Medium (GI off) frame should fail its flank (8.2) and lavender walls (0.359)')
+    if (judgeNightGiOff({ neutralShare: 0.137, patches: { flank: 85.1, pool: 121.7, wall: 92.4 } }, { paintShare: 0.41, paintSpread: 2.81, lavenderShare: 0.068, poolRedOverBlue: 1.21 }).length) bad.push('NR-01 should pass the GI-off judge')
+  }
+  // Round 4 on the ROG Ally (eb8223dfe, Wave 6B-1): the clear night at Ultra passed; the rain night's upper red brick was a
+  // flat dark plane and Medium's car flank stayed dark. The passing clear night must keep passing.
+  {
+    if (judgeNightPatches({ road: 40.5, facade: 51.4, flank: 29.7, pool: 88.6 }).length || judgeNightLook({ paintSpread: 1.93, lavenderShare: 0.025, poolRedOverBlue: 1.309 }).length) bad.push('round 4\'s clear night at Ultra should pass')
+    const rain = judgeNightPatches({ road: 45.2, facade: 25, flank: 30.5 })
+    if (rain.length !== 1 || !rain[0].includes('facade')) bad.push('round 4\'s rain night at Ultra should fail its crushed upper facade (25) and nothing else')
+    for (const spread of [1.49, 1.55]) if (!judgeNightLook({ paintSpread: spread, lavenderShare: 0.006 }).some((f) => f.includes('flat facade'))) bad.push(`round 4's flat rain facade (${spread}) should fail`)
+    for (const flank of [20.4, 26]) if (!judgeNightGiOff({ neutralShare: 0.034, patches: { flank } }, {}).some((f) => f.includes('flank'))) bad.push(`round 4's Medium (GI off) flank (${flank}) should fail`)
+    // Round 5 on the ROG Ally (ff217aaa8, Wave 6C-1): NIGHT_RAIN_GLOW 5.0 clipped 33.9% (Ultra) / 24.6% (Med) of lower red brick at R>=245.
+    if (!judgeNightLook({ paintShare: 0.72, paintSpread: 2.0, paintClipShare: 0.339, lavenderShare: 0.007 }).some((f) => f.includes('blown lower brick'))) bad.push('round 5\'s R-clipped rain lower brick (0.339) should fail')
+    if (!judgeNightGiOff({ neutralShare: 0.04, patches: { flank: 30.5 } }, { paintShare: 0.72, paintSpread: 1.9, paintClipShare: 0.246, lavenderShare: 0.007 }).some((f) => f.includes('blown lower brick'))) bad.push('round 5\'s Medium R-clipped rain lower brick (0.246) should fail')
+    if (judgeNightLook({ paintShare: 0.72, paintSpread: 2.1, paintClipShare: 0, lavenderShare: 0.007 }).length) bad.push('unclipped rain brick (paintClipShare 0) should pass')
+  }
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }
@@ -296,6 +539,22 @@ if (png && has('fog')) {
   const buf = readFileSync(png), m = mintStripeShare(buf), b = fogBankMeasure(buf, has('plate') ? C03_WATER_RECTS : FOG_WATER_RECTS), c = fogSkyCloudCover(buf, has('plate') ? C03_SKY_RECTS : FOG_SKY_RECTS)
   const fails = [...judgeFogDawn(m), ...judgeFogBank(b), ...judgeFogSkyClouds(c)]
   console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png}: mint share ${m.toFixed(4)}, water band p90 ${b.p90.toFixed(0)}, fog ${b.fogShare.toFixed(3)}, open ${b.openShare.toFixed(3)}, fog R/B ${b.fogRedOverBlue.toFixed(3)}, sky clouds ${c.cloudShare.toFixed(3)}`)
+  for (const f of fails) console.log(`         ${f}`)
+  process.exit(fails.length ? 1 : 0)
+}
+if (png && has('night')) {
+  // By the file's own name (`<anchor>.png` or a repeat's `<anchor>-r2.png`): a folder may be named for another anchor.
+  const stem = basename(png, '.png').replace(/-r\d+$/, '')
+  const cam = ANCHORS.find((a) => a.night && stem.endsWith(a.name))
+  if (!cam) { console.error(`nothing was judged: ${png} is not named for a night anchor (${ANCHORS.filter((a) => a.night).map((a) => a.name).join(', ')})`); process.exit(1) }
+  const sidecar = png.replace(/\.png$/, '.json'), meta = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : null
+  if (meta?.live?.giActive === undefined) console.log(`  warn: ${sidecar} does not record giActive; GI state unknown`)
+  const buf = readFileSync(png), m = nightStats(buf, cam), look = nightLookStats(buf, cam)
+  // `--gi-off`: a Medium (no GI) frame, judged without the street floors (judgeNightGiOff).
+  const fails = has('gi-off')
+    ? [...judgeNightSky(m), ...judgeNightGiOff(m, look, 'wall' in cam.night)]
+    : [...judgeNightCapture(meta), ...judgeNightSky(m), ...judgeNightPatches(m.patches, 'pool' in cam.night), ...judgeNightContrast(m, 'wall' in cam.night), ...judgeNightLook(look)]
+  console.log(`  ${fails.length ? 'FAIL' : 'ok  '} ${png} (${cam.name}): sky ${m.skyRgb.join(',')} hue ${m.skyHue}, warm ${m.warmShare}, neutral ${m.neutralShare}, ${Object.entries(m.patches).map(([k, v]) => `${k} ${v}`).join(', ')}, ${Object.entries(look).map(([k, v]) => `${k} ${v}`).join(', ')}`)
   for (const f of fails) console.log(`         ${f}`)
   process.exit(fails.length ? 1 : 0)
 }
