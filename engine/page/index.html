@@ -16,7 +16,7 @@
   @media (pointer: coarse) and (max-height: 520px), (pointer: coarse) and (max-width: 520px) { body:not(.status) #hud { display: none; } }
   html.workbench #hud, html.workbench #aim, html.workbench #tools, html.workbench #boom, html.workbench #minimap, html.workbench #world-map, html.workbench #over > :not([data-panel="studio"]) { display: none !important; }
   /* The game's keys that stand outside #over: the car's own Enter key (hud-enter.ts, offered beside the podium's car), the thumb cluster, the driving keys, Unstuck and a lobby's tag (#1335). */
-  html.workbench :is(.vw-enter-key, .vw-enter-hint, #realm, #drive-controls, #recovery-prompt, #lobby-tag) { display: none !important; }
+  html.workbench :is(.vw-enter-key, .vw-enter-hint, #realm, #drive-controls, #recovery-prompt, #lobby-tag, [data-panel="radio-tuner"]) { display: none !important; }
   #hud { position: fixed; left: max(10px, env(safe-area-inset-left)); top: max(10px, env(safe-area-inset-top)); padding: 5px 9px; border-radius: 8px; background: rgba(12, 16, 22, 0.6); font-variant-numeric: tabular-nums; max-width: calc(100vw - 20px); pointer-events: none; }
   #aim { position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(255, 255, 255, 0.82); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4); pointer-events: none; transition: opacity 0.2s ease-out; z-index: 4; }
   #aim .pip { display: none; position: absolute; pointer-events: none; background: #5cff6a; box-shadow: 0 0 0 1px rgba(6, 10, 14, 0.92), 0 0 3px rgba(0, 0, 0, 0.55); border-radius: 0.5px; transition: transform 0.04s linear, opacity 0.08s ease-out; }
@@ -480,7 +480,7 @@
   }
   [data-panel="radio-toast"].has-track { border-radius: 14px; padding: 7px 12px 7px 9px; }
   html:not(.drawer):not(.choosing):not(.map-open) [data-panel="radio-toast"]:not([hidden]) { display: inline-flex; }
-  html:has(#ask.open, #radio-picker[open]) [data-panel="radio-toast"] { display: none !important; }
+  html:has(#ask.open, #radio-picker[open], [data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] { display: none !important; }
   html:has(#radio-picker[open]) :is([data-panel="drive-hud"], [data-panel="stunts"]) { display: none !important; }
   html:has(#realm.open, #radio-picker[open], #ask.open) [data-panel="living"] { display: none !important; }
   [data-panel="radio-toast"].show { opacity: 1; transform: translateY(0); }

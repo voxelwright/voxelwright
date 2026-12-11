@@ -1239,7 +1239,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureRadio: async () => (await startSound())?.radio ?? null,
     openFullPicker: (tab) => openRadioPicker(tab),
     isDriving: () => radioDriving,
-    mount: () => document.getElementById('over') ?? document.body,
+    mount: () => document.body,
     getPointerLockTarget: () => canvas,
   }) : null
   if (quickTuner) controls.setRadio?.(quickTuner.gamepadHooks())

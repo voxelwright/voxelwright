@@ -223,10 +223,10 @@ try {
       playing: st.playing,
       toastShown: !!toast && !toast.hidden && toast.classList.contains('show'),
       trigShown: !!trig && trig.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
-      trigPlaying: !!trig?.classList.contains('playing'),
+      trigPlaying: !!trig?.classList.contains('playing') && !!trig?.classList.contains('is-radio-on'),
     }
   })
-  bcheck(!footBay.driving && footBay.id === 'baydrive' && footBay.active && footBay.playing && footBay.toastShown && footBay.trigShown && footBay.trigPlaying, 'N tunes Bay Drive FM directly on foot with visible Radio trigger and toast pill')
+  bcheck(!footBay.driving && footBay.id === 'baydrive' && footBay.active && footBay.playing && footBay.toastShown && !footBay.trigShown && footBay.trigPlaying, 'N tunes Bay Drive FM directly on foot, shows toast pill, and updates trigger state (desktop trigger stays hidden)')
   // Turn back off so the driving sequence below starts cleanly from Off.
   await page.evaluate(() => globalThis.engine.ears.radio.tune('off', true))
   await page.waitForTimeout(150)

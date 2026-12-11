@@ -269,7 +269,7 @@ function ensureTunerAssets(): void {
   --rt-cap-ink: var(--vx-craft-cap-ink, #f4f6fa);
   --rt-muted: rgba(212, 220, 232, 0.72);
   position: fixed;
-  z-index: 120;
+  z-index: 28;
   left: 50%;
   top: max(12px, calc(var(--safe-t, 0px) + 10px));
   transform: translate3d(-50%, 0, 0) scale(var(--rt-scale, 1));
@@ -323,6 +323,13 @@ function ensureTunerAssets(): void {
   z-index: 1;
 }
 [data-panel="radio-tuner"][hidden] {
+  display: none !important;
+}
+html.first [data-panel="radio-tuner"],
+html.workbench [data-panel="radio-tuner"] {
+  display: none !important;
+}
+html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
   display: none !important;
 }
 [data-panel="radio-tuner"].is-closing {
@@ -456,7 +463,7 @@ function ensureTunerAssets(): void {
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 8px;
   background: rgba(13, 16, 22, 0.86);
-  color: var(--rt-ink);
+  color: #F4F1EA;
   padding: 4px 4px 8px;
   display: flex;
   flex-direction: column;
@@ -498,6 +505,7 @@ function ensureTunerAssets(): void {
   gap: 4px;
   font-size: 10px;
   line-height: 1.1;
+  color: #F4F1EA;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -506,13 +514,14 @@ function ensureTunerAssets(): void {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-size: 9.5px;
   font-weight: 700;
-  color: var(--rt-light);
+  color: color-mix(in srgb, var(--vx-craft-led, #FF4726) 48%, #F4F1EA);
 }
 .rt-tile-name {
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
   letter-spacing: 0.03em;
+  color: #F4F1EA;
 }
 .rt-tile-led {
   position: absolute;
@@ -673,43 +682,61 @@ function ensureTunerAssets(): void {
   padding: 4px 8px;
 }
 [data-panel="radio-tuner"].is-landscape {
-  padding: 5px 7px 5px;
+  padding: 4px 7px;
   border-radius: 12px;
+}
+[data-panel="radio-tuner"].is-landscape .rt-sources {
+  gap: 3px;
+}
+[data-panel="radio-tuner"].is-landscape .rt-carousel {
+  padding: 2px;
+}
+[data-panel="radio-tuner"].is-landscape .rt-tile {
+  padding: 2px 2px 4px;
+  gap: 2px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-tile-art {
   aspect-ratio: 16 / 9;
-  max-height: 38px;
+  max-height: 24px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-tile-label {
   font-size: 9px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-step-btn {
-  min-height: 44px;
+  min-height: 38px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-src-btn {
-  min-height: 24px;
-  padding: 3px 6px;
+  min-height: 20px;
+  padding: 2px 5px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-power-key {
-  padding: 5px 5px 6px;
-  gap: 2px;
+  padding: 3px 5px 4px;
+  gap: 1px;
+}
+[data-panel="radio-tuner"].is-landscape .rt-power-glyph {
+  font-size: 14px;
+}
+[data-panel="radio-tuner"].is-landscape .rt-power-label {
+  font-size: 9.5px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-lower {
-  margin-top: 4px;
-  padding: 3px 7px;
+  margin-top: 2px;
+  padding: 2px 7px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-scrubber {
-  height: 10px;
+  height: 7px;
 }
 [data-panel="radio-tuner"].is-landscape .rt-oled {
-  margin-top: 3px;
-  gap: 1px;
+  margin-top: 1px;
+  gap: 0;
 }
 [data-panel="radio-tuner"].is-landscape .rt-oled-title {
   font-size: 10px;
+  line-height: 1.15;
 }
 [data-panel="radio-tuner"].is-landscape .rt-oled-sub {
   font-size: 8.5px;
+  line-height: 1.15;
 }
 
 /* Mobile live waveform octagon trigger (.rt-wave inside .drive-util [data-act="radio"] and [data-panel="radio-trigger"] .rt-trig) */
@@ -899,6 +926,14 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     return options.ensureRadio ? await options.ensureRadio() : null
   }
 
+  const isOctagonVisible = (el: HTMLElement): boolean => {
+    if (!el.isConnected || el.hidden || el.closest('[hidden]')) return false
+    const cs = getComputedStyle(el)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false
+    const r = el.getBoundingClientRect()
+    return r.width > 2 && r.height > 2
+  }
+
   const isCompactMobile = (): boolean => {
     const coarse = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(hover: none)').matches
@@ -909,7 +944,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
 
   const boundHasCompact = (): boolean => {
     for (const entry of boundOctagons) {
-      if (entry.compact) return true
+      if (entry.compact && isOctagonVisible(entry.el)) return true
     }
     return false
   }
@@ -929,7 +964,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   }
 
   const mountIntoHost = () => {
-    const desired = options.mount?.() ?? document.getElementById('over') ?? document.body
+    const desired = options.mount?.() ?? document.body
     if (root.parentElement !== desired) desired.appendChild(root)
   }
 
@@ -1143,7 +1178,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     root.style.maxWidth = ''
 
     const leftSelectors = '[data-panel="minimap"], [data-panel="drive-hud"], #where'
-    const rightSelectors = '.drive-util, [data-panel="phone-trigger"], [data-panel="radio-trigger"], #realm .fold'
+    const rightSelectors = '.drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], #realm .fold'
 
     const measureBoxes = (sel: string): DOMRect[] => {
       const out: DOMRect[] = []
@@ -1160,15 +1195,43 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     if (landscapeMobile) {
       const leftBoxes = measureBoxes(leftSelectors).filter((r) => r.left < vw * 0.52 && r.top < vh * 0.55)
       const rightBoxes = measureBoxes(rightSelectors).filter((r) => r.right > vw * 0.48 && r.top < vh * 0.55)
-      const leftEdge = leftBoxes.length ? Math.max(...leftBoxes.map((r) => r.right)) + 8 : 12
-      const rightEdge = rightBoxes.length ? Math.min(...rightBoxes.map((r) => r.left)) - 8 : vw - 12
-      const gap = Math.max(220, rightEdge - leftEdge)
-      const centerX = Math.max(12 + gap / 2, Math.min(vw - 12 - gap / 2, (leftEdge + rightEdge) / 2))
-      const naturalW = gap >= 340 ? Math.min(460, Math.floor(gap)) : 340
-      const scale = gap >= 340 ? 1 : Math.max(0.68, gap / naturalW)
+      const intersectsBand = (r: DOMRect, y0: number, y1: number) => r.bottom > y0 && r.top < y1
+
+      root.style.width = `${Math.min(440, vw - 24)}px`
+      const estH = Math.max(84, Math.ceil(root.getBoundingClientRect().height) || 96)
+
+      const topLeft = leftBoxes.filter((r) => intersectsBand(r, 8, 8 + estH))
+      const topRight = rightBoxes.filter((r) => intersectsBand(r, 8, 8 + estH))
+      const topLeftEdge = topLeft.length ? Math.max(...topLeft.map((r) => r.right)) + 8 : 12
+      const topRightEdge = topRight.length ? Math.min(...topRight.map((r) => r.left)) - 8 : vw - 12
+      const topGap = topRightEdge - topLeftEdge
+
+      let deckTop = 8
+      let leftEdge = topLeftEdge
+      let rightEdge = topRightEdge
+
+      if (topGap < 340) {
+        const topRightRow = rightBoxes.filter((r) => r.top < 36 && r.bottom <= 80)
+        const belowTop = topRightRow.length ? Math.ceil(Math.max(...topRightRow.map((r) => r.bottom))) + 4 : 62
+        const belowLeft = leftBoxes.filter((r) => intersectsBand(r, belowTop, belowTop + estH))
+        const belowRight = rightBoxes.filter((r) => intersectsBand(r, belowTop, belowTop + estH))
+        const belowLeftEdge = belowLeft.length ? Math.max(...belowLeft.map((r) => r.right)) + 8 : 12
+        const belowRightEdge = belowRight.length ? Math.min(...belowRight.map((r) => r.left)) - 8 : vw - 12
+        if (belowRightEdge - belowLeftEdge > topGap) {
+          deckTop = belowTop
+          leftEdge = belowLeftEdge
+          rightEdge = belowRightEdge
+        }
+      }
+
+      const gap = Math.max(180, rightEdge - leftEdge)
+      const naturalW = gap >= 320 ? Math.min(440, Math.floor(gap)) : 320
+      const scale = gap >= naturalW ? 1 : Math.min(1, gap / naturalW)
+      const actualW = naturalW * scale
+      const centerX = Math.max(leftEdge + actualW / 2, Math.min(rightEdge - actualW / 2, vw / 2))
       root.style.width = `${naturalW}px`
       root.style.left = `${centerX}px`
-      root.style.top = '8px'
+      root.style.top = `${deckTop}px`
       root.style.setProperty('--rt-scale', scale.toFixed(3))
       return
     }

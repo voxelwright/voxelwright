@@ -28,7 +28,11 @@ const DESKTOP_HARNESS = `<!doctype html>
 <head><meta charset="utf-8"><title>Quick Radio Tuner Test</title><link rel="stylesheet" href="/kit/voxelmorphism.css"></head>
 <body style="margin:0;background:#10151d;">
   <canvas id="c" width="1280" height="720" style="display:block;width:100vw;height:100vh"></canvas>
-  <div id="over"></div>
+  <div id="over" style="position:fixed;inset:0;pointer-events:none;z-index:6;">
+    <div data-panel="radio-toast" style="position:fixed;right:14px;bottom:92px;display:inline-flex;">104.7 · BAY DRIVE FM</div>
+  </div>
+  <div id="garage-goal" style="position:fixed;z-index:7;left:50%;top:14px;transform:translateX(-50%);padding:7px 16px;pointer-events:auto;"><b>DELIVER THE K3</b></div>
+  <div data-panel="radio-trigger" style="display:none"><button class="rt-trig" type="button">Radio</button></div>
   <div id="pad-menu" data-pad-menu hidden><button id="pad-menu-ok" type="button">OK</button></div>
   <script type="module">
     import { createQuickRadioTuner } from '/page/radio-tuner.ts'
@@ -168,7 +172,6 @@ const DESKTOP_HARNESS = `<!doctype html>
       getRadio: () => radio,
       openFullPicker: (tab) => { pickerOpened++; pickerTab = tab ?? null },
       isDriving: () => driving,
-      mount: () => document.getElementById('over'),
       getPointerLockTarget: () => canvas,
     })
     controls.setRadio?.(tuner.gamepadHooks())
@@ -322,12 +325,16 @@ try {
       fmLedBg,
       ytLedBg,
       kbdTexts,
+      toastDisplayWhileOpen: getComputedStyle(document.querySelector('[data-panel="radio-toast"]')).display,
+      hitOverGoal: deck.contains(document.elementFromPoint(640, 26)),
       oledTitle: deck.querySelector('[data-rt-oled-title]')?.textContent?.trim(),
       oledSub: deck.querySelector('[data-rt-oled-sub]')?.textContent?.trim(),
     }
   })
 
   check(holdOpenSnap.isOpen && holdOpenSnap.keyWHeld, 'Hold Q opens deck without dropping KeyW movement')
+  check(holdOpenSnap.toastDisplayWhileOpen === 'none', 'Opening deck suppresses [data-panel="radio-toast"]')
+  check(holdOpenSnap.hitOverGoal, 'Tuner deck stacks above #garage-goal (DELIVER THE K3)')
   check(holdOpenSnap.locks.lockExits === 1 && !holdOpenSnap.locks.locked, 'Hold Q unlocks pointer without closing deck via cancel()')
   check(holdOpenSnap.hasSurface && holdOpenSnap.alpha > 0.65 && holdOpenSnap.alpha < 0.96, `Smoked polycarbonate translucency preserved (alpha=${holdOpenSnap.alpha.toFixed(2)})`)
   check(holdOpenSnap.screwCount === 0, 'Zero corner screws rendered on deck')
@@ -402,11 +409,24 @@ try {
   const themeResults = await page.evaluate(() => {
     const deck = document.querySelector('[data-panel="radio-tuner"]')
     const presets = Object.entries(window.__T.HARDWARE_PRESETS)
+    const luma = (cssColor) => {
+      const srgb = cssColor.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/)
+      if (srgb) {
+        const [, r, g, b] = srgb.map(Number)
+        return ((r * 299 + g * 587 + b * 114) * 255) / 1000
+      }
+      const m = cssColor.match(/rgba?\(([^)]+)\)/)
+      if (!m) return 0
+      const [r, g, b] = m[1].split(',').map((s) => Number(s.trim()))
+      return (r * 299 + g * 587 + b * 114) / 1000
+    }
     return presets.map(([id, rawPreset]) => {
       const choices = rawPreset?.build ?? rawPreset?.choices ?? rawPreset
       window.__T.saveHardwareBuild(choices)
       window.dispatchEvent(new Event('vx:hw-build'))
       const cs = getComputedStyle(deck)
+      const tileName = deck.querySelector('.rt-tile-name')
+      const tileFreq = deck.querySelector('.rt-tile-freq')
       const attrs = Array.from(deck.attributes).filter((a) => a.name.startsWith('data-vx-')).map((a) => `${a.name}=${a.value}`).sort().join('|')
       return {
         id,
@@ -414,14 +434,36 @@ try {
         ledVar: cs.getPropertyValue('--vx-craft-led').trim(),
         caseVar: cs.getPropertyValue('--vx-craft-case').trim(),
         lightVar: cs.getPropertyValue('--vx-craft-light').trim(),
+        nameLuma: tileName ? luma(getComputedStyle(tileName).color) : 0,
+        freqLuma: tileFreq ? luma(getComputedStyle(tileFreq).color) : 0,
         sheets: document.styleSheets.length,
       }
     })
   })
   check(themeResults.length === 7 && new Set(themeResults.map((t) => t.attrs)).size >= 6 && themeResults.every((t) => t.caseVar.length > 0 && t.lightVar.length > 0), `All 7 Finish & Fittings presets inherit live (${themeResults.length} presets, unique=${new Set(themeResults.map((t) => t.attrs)).size}, sample=${JSON.stringify(themeResults[1])})`)
+  const ceramicTheme = themeResults.find((t) => t.id === 'glossy-white-ceramic')
+  check(!!ceramicTheme && ceramicTheme.nameLuma >= 180 && ceramicTheme.freqLuma >= 145, `Glossy White Ceramic renders light high-contrast tile title/freq over dark cards (nameLuma=${ceramicTheme?.nameLuma?.toFixed(0)}, freqLuma=${ceramicTheme?.freqLuma?.toFixed(0)})`)
 
   await page.keyboard.up('KeyN')
   await page.waitForTimeout(40)
+
+  // Regression check: binding a hidden mobile octagon at 1280x720 must NEVER force .is-mobile mode
+  const hiddenCompactSnap = await page.evaluate(() => {
+    const trig = document.querySelector('[data-panel="radio-trigger"] .rt-trig')
+    const binding = window.__T.tuner.bindOctagon(trig, { compact: true })
+    window.__T.tuner.open('manual')
+    const deck = document.querySelector('[data-panel="radio-tuner"]')
+    const kbdVisible = Array.from(deck.querySelectorAll('.rt-kbd')).every((el) => {
+      const r = el.getBoundingClientRect()
+      return getComputedStyle(el).display !== 'none' && r.width > 0 && r.height > 0
+    })
+    const ytLbl = deck.querySelector('[data-rt-yt-lbl]')?.textContent?.trim()
+    const isMobile = deck.classList.contains('is-mobile')
+    window.__T.tuner.close({ commit: false })
+    binding.dispose()
+    return { isMobile, kbdVisible, ytLbl }
+  })
+  check(!hiddenCompactSnap.isMobile && hiddenCompactSnap.kbdVisible && hiddenCompactSnap.ytLbl === 'YOUTUBE', `Desktop 1280x720 with hidden bindOctagon(..., { compact: true }) keeps .is-mobile=false, visible .rt-kbd legends, and YOUTUBE label (${JSON.stringify(hiddenCompactSnap)})`)
 
   // 5. Gamepad tests: D-pad Left tap, double-tap, hold + Right Stick steer + X/A confirm + touchpad swipe + menu/text gate
   await page.evaluate(() => {
@@ -535,8 +577,9 @@ try {
   ${vp.width > vp.height
     ? '[data-panel="drive-hud"] { position:fixed; left:132px; top:14px; width:112px; height:62px; background:#222; }'
     : '[data-panel="drive-hud"] { position:fixed; right:14px; top:14px; width:102px; height:64px; background:#222; } #where { position:fixed; left:14px; top:84px; width:96px; height:18px; }'}
-  .drive-util { position:fixed; ${vp.width > vp.height ? 'top:14px; right:124px;' : 'top:86px; right:14px;'} display:flex; gap:6px; }
+  .drive-util { position:fixed; ${vp.width > vp.height ? 'top:14px; right:124px;' : 'top:86px; right:14px;'} display:flex; gap:8px; }
   .drive-util .vx-button { width:44px; height:44px; border-radius:9px; background:#212c34; border:1px solid #456; color:#eee; display:inline-flex; align-items:center; justify-content:center; }
+  ${vp.width > vp.height ? '.drive-util [data-act="repair"] { position:fixed; top:66px; right:14px; }' : ''}
   [data-panel="phone-trigger"] { position:fixed; top:14px; right:64px; width:44px; height:44px; }
   #realm .fold { position:fixed; top:14px; right:14px; width:44px; height:44px; background:#222; }
   .dt-cluster { position:fixed; left:12px; right:12px; bottom:12px; height:112px; pointer-events:none; }
@@ -550,7 +593,11 @@ try {
     <div id="realm"><div class="fold" aria-label="Gear"></div></div>
     <div data-panel="phone-trigger"></div>
     <div class="drive-util">
+      <button type="button" class="vx-button" data-act="horn">H</button>
       <button type="button" class="vx-button" data-act="radio" data-radio-waveform="1"><span class="rt-wave"><i></i><i></i><i></i></span><span class="rt-oct-lbl">Radio</span></button>
+      <button type="button" class="vx-button" data-act="cam">C</button>
+      <button type="button" class="vx-button" data-act="leave">E</button>
+      ${vp.width > vp.height ? '<button type="button" class="vx-button" data-act="repair">R</button>' : ''}
     </div>
     <div class="dt-cluster"></div>
     <div class="car-focus"></div>
@@ -574,7 +621,6 @@ try {
       getRadio: () => radio,
       openFullPicker: () => {},
       isDriving: () => true,
-      mount: () => document.getElementById('over'),
     })
     const btn = document.querySelector('[data-act="radio"]')
     tuner.bindOctagon(btn, { compact: true })
@@ -614,8 +660,8 @@ try {
       const deck = document.querySelector('[data-panel="radio-tuner"]')
       const rect = deck.getBoundingClientRect()
       const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-      const obstacles = Array.from(document.querySelectorAll('[data-panel="minimap"], [data-panel="drive-hud"], #where, .drive-util, [data-panel="phone-trigger"], #realm .fold, .dt-cluster, .car-focus'))
-        .map((el) => ({ cls: el.className || el.id || el.getAttribute('data-panel'), r: el.getBoundingClientRect() }))
+      const obstacles = Array.from(document.querySelectorAll('[data-panel="minimap"], [data-panel="drive-hud"], #where, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], #realm .fold, .dt-cluster, .car-focus'))
+        .map((el) => ({ cls: el.getAttribute('data-act') || el.className || el.id || el.getAttribute('data-panel'), r: el.getBoundingClientRect() }))
       const hits = obstacles.filter((o) => overlaps(rect, o.r)).map((o) => o.cls)
       const ytText = deck.querySelector('[data-rt-yt-lbl]')?.textContent?.trim()
       const kbdVisible = Array.from(deck.querySelectorAll('.rt-kbd')).some((k) => getComputedStyle(k).display !== 'none')
@@ -635,7 +681,7 @@ try {
       }
     })
     check(mLayout.open && mLayout.heldGlow, `${vp.name}: hold lights Radio octagon Vermilion & opens upper sky deck`)
-    check(mLayout.inBounds && mLayout.hits.length === 0, `${vp.name}: deck (${mLayout.rect.w}x${mLayout.rect.h} at ${mLayout.rect.l},${mLayout.rect.t}) has zero overlap with HUD/car/pads (hits=${JSON.stringify(mLayout.hits)})`)
+    check(mLayout.inBounds && mLayout.hits.length === 0 && mLayout.rect.h >= 80, `${vp.name}: deck (${mLayout.rect.w}x${mLayout.rect.h} at ${mLayout.rect.l},${mLayout.rect.t}) has zero overlap with HUD/car/pads & readable height (hits=${JSON.stringify(mLayout.hits)})`)
     check(mLayout.ytText === 'YT' && !mLayout.kbdVisible && mLayout.leds.fm !== mLayout.leds.yt, `${vp.name}: compact YT label, PC legends omitted, recessed LED dots kept distinct`)
 
     await mCtx.close()
