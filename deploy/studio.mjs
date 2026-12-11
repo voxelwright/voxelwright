@@ -11,13 +11,18 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { all, copyRadioIcons } from '../engine/podium/build.mjs'
+import { finishHtml, landingHtml } from './finish-page.mjs'
+import { studioStyle } from './finish-style.mjs'
 import { assembleAudio } from './assemble-audio.mjs'
 import { AUDIO_PREFIX, STUDIO_PREFIX } from './public-routes.mjs'
+
+export { landingHtml }
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
@@ -84,294 +89,6 @@ export function studioHeaders() {
   ].join('\n')
 }
 
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-
-const countLabel = (count, noun) => count ? ` · ${count} ${noun}${count === 1 ? '' : 's'}` : ''
-
-/** The studio showcases are static. Older podium releases may supply a pre-v1 kit stylesheet. */
-export function landingHtml(kitCss, { modelCount, cueCount } = {}) {
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Voxelwright Studio</title>
-<meta name="description" content="Look at Voxelwright's newest car on the podium, or listen through the game's sound.">
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="${esc(kitCss)}">
-<style>
-  .studio {
-    --studio-ground: #151413;
-    --studio-grid: rgb(223 205 184 / 0.075);
-    --studio-obsidian: #252321;
-    --studio-graphite: #373532;
-    --studio-rim: #48443e;
-    --studio-well: #171614;
-    --studio-ink: #f4ede3;
-    --studio-muted: #c4bbb0;
-    --studio-vermilion: var(--vx-vermilion, #FF4F24);
-    --studio-emerald: var(--vx-stunt-green, #3ee8a0);
-    --studio-edge: clamp(16px, 4vw, 48px);
-    color-scheme: dark;
-    margin: 0;
-    padding-block-start: env(safe-area-inset-top, 0px);
-    min-block-size: 100vh;
-    display: flex;
-    flex-direction: column;
-    background-color: var(--studio-ground);
-    background-image: linear-gradient(var(--studio-grid) 1px, transparent 1px),
-      linear-gradient(90deg, var(--studio-grid) 1px, transparent 1px);
-    background-size: 40px 40px;
-    background-position: center top;
-    color: var(--studio-ink);
-    font: 400 1rem/1.45 var(--vx-font, system-ui, sans-serif);
-    overflow-wrap: anywhere;
-  }
-  .studio, .studio *, .studio *::before, .studio *::after { box-sizing: border-box; }
-  .studio p, .studio h1, .studio h2, .studio figure { margin: 0; }
-  .studio-width {
-    inline-size: 100%;
-    max-inline-size: 64rem;
-    margin-inline: auto;
-    padding-inline-start: max(var(--studio-edge), env(safe-area-inset-left, 0px));
-    padding-inline-end: max(var(--studio-edge), env(safe-area-inset-right, 0px));
-  }
-  .studio-header { padding-block: clamp(28px, 5vw, 46px) clamp(20px, 3vw, 32px); }
-  .studio-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-  .studio-title h1 { font-size: clamp(1.5rem, 3.5vw, 2.25rem); line-height: 1.05; letter-spacing: 0.015em; }
-  .studio-header > p { margin-block-start: 8px; color: var(--studio-muted); }
-  .studio-live, .studio-label, .studio-caption, .studio-orbit {
-    font: 400 0.75rem/1.3 var(--vx-mono, ui-monospace, monospace);
-    letter-spacing: 0.035em;
-  }
-  .studio-live, .studio-meta {
-    inline-size: fit-content;
-    max-inline-size: 100%;
-    padding: 3px 8px;
-    border: 1px solid var(--studio-rim);
-    border-radius: 999px;
-  }
-  .studio-live { background: #1b2720; color: #b6ddc8; }
-  .studio-live span { color: var(--studio-emerald); }
-  .studio-modules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-  .studio-module {
-    min-inline-size: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: clamp(12px, 2vw, 18px);
-    border: var(--vx-mach-rim, 1px) solid var(--studio-rim);
-    border-radius: var(--vx-mach-chamfer, 6px);
-    background: var(--studio-obsidian);
-    box-shadow: inset 0 1px rgb(255 239 211 / 0.055), 0 10px 26px rgb(0 0 0 / 0.27);
-  }
-  .studio-module .studio-label { font-weight: 600; }
-  .studio-preview {
-    position: relative;
-    aspect-ratio: 16 / 9;
-    inline-size: 100%;
-    overflow: hidden;
-    border: 1px solid #0d0c0b;
-    border-radius: var(--vx-mach-chamfer, 6px);
-    background: var(--studio-well);
-    box-shadow: 0 0 0 1px #454039, inset 0 0 0 2px #100f0e;
-  }
-  .studio-podium img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: cover; }
-  .studio-podium::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(transparent 65%, rgb(10 9 8 / 0.92));
-    box-shadow: inset 0 0 0 2px rgb(10 9 8 / 0.85);
-  }
-  .studio-caption {
-    position: absolute;
-    z-index: 1;
-    inset: auto 0 0;
-    display: flex;
-    align-items: end;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px;
-    font-size: 0.6875rem;
-  }
-  .studio-orbit { flex: none; padding: 2px 5px; border: 1px solid #817970; border-radius: 4px; }
-
-  .studio-audio {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 23%;
-    gap: 8%;
-    padding: 5%;
-    background: linear-gradient(155deg, #363431, #22211f);
-  }
-  .studio-scope {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 11%;
-    gap: 5%;
-    min-block-size: 0;
-    padding: 5%;
-    border: 1px solid #100f0e;
-    border-radius: 5px;
-    background: #111817;
-    box-shadow: inset 0 0 0 2px #0d100f, 0 1px #4a4640;
-  }
-  .studio-traces {
-    display: block;
-    inline-size: 100%;
-    block-size: 100%;
-    min-block-size: 0;
-    border: 1px solid #3b4743;
-    background-image: linear-gradient(transparent calc(50% - 0.5px), #43514b 50%, transparent calc(50% + 0.5px)),
-      linear-gradient(rgb(185 222 201 / 0.10) 1px, transparent 1px),
-      linear-gradient(90deg, rgb(185 222 201 / 0.10) 1px, transparent 1px);
-    background-size: 100% 100%, 100% 20%, 10% 100%;
-  }
-  .studio-traces path { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-  .studio-traces .channel-a { stroke: var(--studio-vermilion); }
-  .studio-traces .channel-b { stroke: var(--studio-emerald); }
-  .studio-vu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14%; }
-  .studio-vu span {
-    --studio-level: 73%;
-    background: repeating-linear-gradient(to top, #111817 0 1px, transparent 1px 4px),
-      linear-gradient(to top, #37bd83 0 56%, #dfb665 56% var(--studio-level), #39423c var(--studio-level));
-  }
-  .studio-vu span + span { --studio-level: 64%; }
-  .studio-encoders {
-    display: grid;
-    grid-template-rows: repeat(2, minmax(0, 1fr));
-    place-items: center;
-    min-block-size: 0;
-    border: 1px solid #2b1e15;
-    border-radius: 5px;
-    background: repeating-linear-gradient(93deg, rgb(34 20 10 / 0.22) 0 1px, transparent 1px 5px),
-      linear-gradient(90deg, #493124, #76533b 42%, #513729);
-    box-shadow: inset 0 1px #997357, 0 1px #514539;
-  }
-  .studio-encoder {
-    position: relative;
-    inline-size: 88%;
-    max-inline-size: 4.5rem;
-    aspect-ratio: 1;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    background: repeating-conic-gradient(from 12deg, #bd9b71 0 2deg, transparent 2deg 22.5deg);
-  }
-  .studio-encoder::before {
-    content: "";
-    inline-size: 82%;
-    aspect-ratio: 1;
-    border: 2px solid #4b371d;
-    border-radius: 50%;
-    background: repeating-radial-gradient(circle, rgb(98 67 31 / 0.16) 0 1px, transparent 1px 2px),
-      conic-gradient(#c09a5e, #7d582e, #e7c791, #8f6b3c, #dbb879, #c09a5e);
-    box-shadow: 0 0 0 2px #684a31, inset 0 0 0 1px #e0c395, 0 3px 4px #332116;
-  }
-  .studio-encoder::after {
-    content: "";
-    position: absolute;
-    inset-block-start: 22%;
-    block-size: 17%;
-    inline-size: 2px;
-    background: #352619;
-  }
-
-  .studio-description { flex: 1; color: var(--studio-muted); }
-  .studio-description::before {
-    content: "";
-    display: block;
-    block-size: 3px;
-    margin-block-end: 11px;
-    border-radius: 2px;
-    background: #151412;
-    box-shadow: inset 0 1px #0e0d0c, 0 1px #49433c;
-  }
-  .studio-meta { background: var(--studio-graphite); color: var(--studio-muted); font-size: 0.8125rem; }
-  .studio-cta {
-    display: grid;
-    place-items: center;
-    min-block-size: 44px;
-    padding: 8px 12px;
-    border: 1px solid #57534d;
-    border-radius: var(--vx-mach-chamfer-sm, 3px);
-    background: linear-gradient(#3c3935, var(--studio-graphite));
-    box-shadow: inset 0 1px rgb(255 237 215 / 0.13), inset 0 -2px rgb(0 0 0 / 0.30), 0 0 0 3px #171614;
-    color: var(--studio-ink);
-    font-size: 0.875rem;
-    font-weight: 700;
-    letter-spacing: 0.055em;
-    text-align: center;
-    text-decoration: none;
-  }
-  .studio-cta-primary {
-    border-color: var(--vx-vermilion-lo, #b8300f);
-    background: var(--vx-vermilion-cap, linear-gradient(#ff7a55, var(--studio-vermilion) 48%, #e2401a));
-    color: var(--vx-vermilion-ink, #1c0a05);
-  }
-  .studio-cta:active { transform: translateY(1px); }
-  .studio a:focus-visible { outline: 2px solid var(--studio-ink); outline-offset: 4px; }
-  @media (hover: hover) and (pointer: fine) {
-    .studio-cta:hover { filter: brightness(1.1); }
-  }
-  .studio-footer { margin-block-start: auto; color: var(--studio-muted); font-size: 0.875rem; }
-  .studio-footer > div {
-    margin-block-start: 28px;
-    padding-block-end: env(safe-area-inset-bottom, 0px);
-    border-block-start: 1px solid var(--studio-rim);
-    background: #201e1b;
-  }
-  .studio-footer p { margin-inline: auto; padding-block: 12px; }
-  .studio-footer a { color: var(--studio-ink); text-underline-offset: 0.2em; }
-
-  @media (max-width: 44rem) {
-    .studio-modules { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-    .studio-cta { inline-size: 100%; }
-    .studio-footer { text-align: center; }
-  }
-</style>
-</head>
-<body class="studio">
-  <header class="studio-header studio-width">
-    <div class="studio-title">
-      <h1>VOXELWRIGHT / STUDIO</h1>
-      <span class="studio-live"><span aria-hidden="true">●</span> LIVE WORKSHOP</span>
-    </div>
-    <p>Where the game's cars and sound are made, open to look at and listen to.</p>
-  </header>
-  <main class="studio-modules studio-width">
-    <article class="studio-module" aria-labelledby="podium-title">
-      <h2 class="studio-label" id="podium-title">01 // CAR PODIUM</h2>
-      <figure class="studio-preview studio-podium">
-        <img src="./${podiumPreview}" width="600" height="273" alt="Red Richter K3 under studio lights">
-        <figcaption class="studio-caption">RICHTER K3 // CAR PODIUM <span class="studio-orbit">3D <span aria-hidden="true">↻</span></span></figcaption>
-      </figure>
-      <p class="studio-description">Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.</p>
-      <p class="studio-meta">WebGPU${countLabel(modelCount, 'model')}</p>
-      <a class="studio-cta studio-cta-primary" href="./podium/">OPEN THE PODIUM →</a>
-    </article>
-    <article class="studio-module" aria-labelledby="audio-title">
-      <h2 class="studio-label" id="audio-title">02 // AUDIO STUDIO · AW-03</h2>
-      <div class="studio-preview studio-audio" aria-hidden="true">
-        <div class="studio-scope">
-          <svg class="studio-traces" viewBox="0 0 280 140" preserveAspectRatio="none">
-            <path class="channel-a" d="M0 70 Q9 70 17 73 T32 70 T47 62 T58 77 Q66 94 73 65 T86 50 T100 103 Q107 119 113 60 T126 37 T139 88 Q146 105 152 74 T164 53 T178 75 T192 73 T206 64 T221 76 T236 72 T249 67 T265 71 T280 70"/>
-            <path class="channel-b" d="M0 72 Q9 66 18 70 T33 74 T46 68 T60 67 T75 75 T90 72 T104 62 T118 74 T132 79 T147 64 T162 66 T176 91 Q184 111 190 72 T203 44 T218 76 T232 83 T246 65 T261 68 T280 70"/>
-          </svg>
-          <div class="studio-vu"><span></span><span></span></div>
-        </div>
-        <div class="studio-encoders"><span class="studio-encoder"></span><span class="studio-encoder"></span></div>
-      </div>
-      <p class="studio-description">Every sound, song and radio station in the game: browse them, read how each was made, and play them.</p>
-      <p class="studio-meta">${AUDIO_STUDIO}${countLabel(cueCount, 'cue')}</p>
-      <a class="studio-cta" href="${AUDIO_STUDIO}">OPEN AUDIO STUDIO →</a>
-    </article>
-  </main>
-  <footer class="studio-footer"><div><p class="studio-width">A part of <a href="/">Voxelwright</a> · <a href="./finish/">Finish &amp; Fittings</a> · Car Podium requires WebGPU</p></div></footer>
-</body>
-</html>
-`
-}
-
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
 /**
@@ -418,18 +135,24 @@ export async function writeSite(out, builds, audioOptions) {
   cpSync(join(newest, 'kit'), join(studio, 'kit'), { recursive: true })
   const kitCss = readdirSync(join(studio, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
   if (!kitCss) throw new Error('the newest build has no kit stylesheet')
-  const { cars } = JSON.parse(readFileSync(join(newest, 'build.json'), 'utf8'))
   const audio = await assembleAudio(join(out, AUDIO_PREFIX.slice(1)), audioOptions)
-  cpSync(join(here, 'finish'), join(studio, 'finish'), { recursive: true })
+  // Build the UI with the current hardware kit even when the latest Podium archive predates it.
+  const require = createRequire(import.meta.url)
+  const { build } = require(require.resolve('esbuild', { paths: [here, join(repo, 'engine'), join(repo, 'site')] }))
+  await build({ entryPoints: [join(here, 'finish-controls.mjs')], outfile: join(studio, 'hardware.js'), bundle: true, format: 'esm', minify: true })
+  const craft = readFileSync(join(repo, 'engine/kit/css/hardware-craft.css'), 'utf8')
+  writeFileSync(join(studio, 'hardware.css'), craft + studioStyle)
+  mkdirSync(join(studio, 'finish'))
+  writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
   copyFileSync(join(repo, 'engine/page/valet/suv-Red.webp'), join(studio, podiumPreview))
-  writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`, { modelCount: cars?.length || 1, cueCount: audio.cues }))
+  writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`, { cueCount: audio.cues }))
   writeFileSync(join(out, '_headers'), studioHeaders() + audio.headers)
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.
   const buildsPath = `${STUDIO_PREFIX}/b`
   const podiumPath = `${STUDIO_PREFIX}/podium/`
   writeFileSync(join(studio, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
-  writeFileSync(join(out, '_redirects'), `${buildsPath}/${latest.commit.slice(0, 12)}/* ${podiumPath}:splat 200\n${buildsPath}/:commit/ ${podiumPath} 302\n${buildsPath}/:commit ${podiumPath} 302\n`)
+  writeFileSync(join(out, '_redirects'), `${STUDIO_PREFIX}/customize ${STUDIO_PREFIX}/finish/ 301\n${STUDIO_PREFIX}/customize/ ${STUDIO_PREFIX}/finish/ 301\n${buildsPath}/${latest.commit.slice(0, 12)}/* ${podiumPath}:splat 200\n${buildsPath}/:commit/ ${podiumPath} 302\n${buildsPath}/:commit ${podiumPath} 302\n`)
   writeFileSync(join(studio, '404.html'), `<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="${STUDIO_PREFIX}/">Voxelwright Studio</a></p>\n`)
   const all = files(out)
   if (all.length > MAX_FILES) throw new Error(`${all.length} files, over the host's ${MAX_FILES}`)

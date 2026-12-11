@@ -118,10 +118,12 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 | Public path | Assembled files |
 | --- | --- |
-| `/studio/` | Studio Hub with links to Car Podium, Audio Studio and Finish & Fittings |
+| `/studio/` | VW-00 Studio Hub. Keys 1, 2 and 3 open Car Podium, Audio Studio and Finish & Fittings. |
 | `/studio/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/studio/b/<commit>/` still works. |
 | `/studio/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
-| `/studio/finish/` | Reserved Finish & Fittings page. The configurator can replace `deploy/finish/index.html` and add its assets alongside it. |
+| `/studio/finish/` | FF-03 Finish & Fittings. Preview seven hardware builds on the Signal Desk and save a custom build with **Apply to workspace**. The old `/studio/customize` path redirects here. |
+
+Assembly packages the current hardware controls and switch synthesizer for the Hub and Finish & Fittings. Both pages use the kit’s nine-field `vw.hwBuild` record on the game origin. The Hub dial saves brightness immediately. Edits on the Signal Desk stay in preview until applied.
 
 Publish the podium from the machine that has the car bakes. The commit must already be on GitHub. Use `--dry-run` to build without uploading.
 

@@ -305,7 +305,7 @@ Cloudflare evaluates Single Redirects before the Worker. Install `world-blog-rul
 
 ## Studio
 
-[Studio Hub](https://voxels.world/studio/) links to [Car Podium](https://voxels.world/studio/podium/) and [Audio Studio](https://voxels.world/studio/audio/). [Finish & Fittings](https://voxels.world/studio/finish/) is reserved for the hardware configurator. The game and Studio share a browser origin for hardware finishes and in-game navigation. Direct requests to Studio load Studio assets. The game releases stay on the realm Worker.
+[Studio Hub](https://voxels.world/studio/) has three bays. Keys 1, 2 and 3 open [Car Podium](https://voxels.world/studio/podium/), [Audio Studio](https://voxels.world/studio/audio/) and [Finish & Fittings](https://voxels.world/studio/finish/). Use the Signal Desk to try a build, mix materials, set the lights and hear the switches. **Apply to workspace** saves those choices in this browser. The game and Studio share a browser origin for hardware finishes and in-game navigation. Direct requests to Studio load Studio assets. The game releases stay on the realm Worker.
 
 The assembled output serves Audio Studio’s bundled UI, public fallback catalog and previews. The Worker handles the Audio subpaths `api/*`, `auth/*`, `audio/*`, `staging/*` and `mcp`. It removes the `/studio/audio` prefix before proxying to the VPS, so the local workbench still runs at `/`. [Audio workbench](/sound)
 

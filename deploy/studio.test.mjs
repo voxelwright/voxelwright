@@ -8,7 +8,11 @@ import { matchRoutes, Miniflare, parseRoutes } from 'miniflare'
 import { AUDIO_WORKER_ROUTES, DEV_WORLD_ORIGIN, EDGE_ROUTES, WORLD_ORIGIN } from './public-routes.mjs'
 import studioWorker from './studio-worker.mjs'
 import world from './world-worker.mjs'
-import { AUDIO_STUDIO, checkBuild, isStudioTag, landingHtml, studioCsp, studioHeaders, tagOf, writeSite } from './studio.mjs'
+import { finishHtml } from './finish-page.mjs'
+import { studioStyle } from './finish-style.mjs'
+import { capFamily, hardwareWorkspace, scopePaths, studioShortcut } from './finish-controls.mjs'
+import { HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } from '../engine/kit/src/core/hardware-theme.js'
+import { checkBuild, isStudioTag, landingHtml, studioCsp, studioHeaders, tagOf, writeSite } from './studio.mjs'
 
 const sha = (c) => c.repeat(40).slice(0, 40)
 const raw = (commit, branch, builtAt, extra = {}) => ({ commit, branch, subject: `work on ${branch}`, date: '2026-12-05T08:00:00Z', carName: 'Richter K3', car: 'car/suv.json', builtAt, ...extra })
@@ -34,45 +38,128 @@ test('the studio policy permits its packaged assets and revalidates the latest s
   assert.match(headers, /^\/studio\/podium\/\*\n  Cache-Control: no-cache$/m)
 })
 
-test('the landing page shows the two named showcases, previews and destination links', () => {
-  const html = landingHtml('/kit/voxelmorphism-00000000.css', { modelCount: 1, cueCount: 12 })
-  assert.match(html, /<h1>VOXELWRIGHT \/ STUDIO<\/h1>/)
-  assert.match(html, /LIVE WORKSHOP/)
+test('VW-00 presents three same-origin bays and a live light dial', () => {
+  const html = landingHtml('./kit/test.css', { cueCount: 12 })
+  assert.match(html, /<h1>VOXELWRIGHT STUDIO<\/h1>/)
+  assert.match(html, /STUDIO HUB · VW-00/)
   assert.match(html, /Where the game's cars and sound are made, open to look at and listen to\./)
-  assert.match(html, /<h2[^>]*>01 \/\/ CAR PODIUM<\/h2>/)
-  assert.match(html, /<h2[^>]*>02 \/\/ AUDIO STUDIO · AW-03<\/h2>/)
-  assert.match(html, /<img[^>]*src="\.\/richter-k3\.webp"[^>]*alt="Red Richter K3 under studio lights"/)
-  assert.match(html, /RICHTER K3 \/\/ CAR PODIUM <span class="studio-orbit">3D/)
-  assert.match(html, /Explore the latest cars on a lit stage\. Pick a model, turn around it, repaint it, or change the lights\./)
-  assert.match(html, /Every sound, song and radio station in the game: browse them, read how each was made, and play them\./)
-  assert.match(html, /WebGPU · 1 model<\/p>/)
-  assert.match(html, /\/studio\/audio\/ · 12 cues<\/p>/)
-  assert.match(html, /class="studio-cta studio-cta-primary" href="\.\/podium\/">OPEN THE PODIUM →<\/a>/)
-  assert.ok(html.includes(`class="studio-cta" href="${AUDIO_STUDIO}">OPEN AUDIO STUDIO →</a>`))
-  assert.match(html, /class="channel-a"[^>]*>[\s\S]*class="channel-b"/)
-  assert.match(html, /class="studio-vu"><span><\/span><span><\/span>/)
-  assert.match(html, /class="studio-encoders"><span class="studio-encoder"><\/span><span class="studio-encoder">/)
-  assert.match(html, /A part of <a[^>]*>Voxelwright<\/a> · <a[^>]*>Finish &amp; Fittings<\/a> · Car Podium requires WebGPU/)
-  assert.doesNotMatch(html, /<(script|canvas)\b|landing\.js|\bvx-(card|button|deck|plate|screw|page)\b|AW-02|Open the audio studio|The podium needs a browser/i)
-  assert.doesNotMatch(html, /nfs|need for speed/i)
+  assert.equal((html.match(/<article /g) || []).length, 3)
+  const bays = [
+    ['podium', 'Podium-01 · WEBGPU', 'Open the podium'],
+    ['audio', 'Audio-03 · 12 CUES', 'Open the audio studio'],
+    ['finish', 'FF-03 · HARDWARE KIT', 'Customize hardware'],
+  ]
+  for (const [i, [slug, badge, action]] of bays.entries()) {
+    const article = html.split('<article ')[i + 1].split('</article>')[0]
+    for (const text of [badge, action, `voxels.world/studio/${slug}`, `href="/studio/${slug}"`,
+      `data-shortcut="${i + 1}"`, `<kbd class="vx-craft-kbd">${i + 1}</kbd>`]) assert.ok(article.includes(text), text)
+  }
+  const header = html.split('<header')[1].split('</header>')[0]
+  assert.match(header, /vx-craft-dial/)
+  assert.match(header, /data-light/)
+  assert.match(header, /data-capability="gpu">WebGPU/)
+  assert.match(header, /data-capability="audio">Audio/)
+  assert.doesNotMatch(header, /data-preset|theme-picker|data-sample/)
+  assert.match(html, /alt="Red Richter K3 under studio lights"/)
+  assert.match(html, /class="vx-craft-vu"/)
+  assert.match(html, /SIGNAL DESK · SD-01/)
+  assert.equal([...html.matchAll(/data-sample=/g)].length, 4)
+  assert.match(html, /The podium needs a browser with WebGPU\./)
 })
 
-test('the studio pairs solid v1 finishes with shrinkable columns and full-width touch targets', () => {
-  const html = landingHtml('/kit/voxelmorphism-00000000.css')
-  assert.match(html, /--studio-obsidian:\s*#252321;/)
-  assert.match(html, /--studio-graphite:\s*#373532;/)
-  assert.match(html, /--studio-vermilion:\s*var\(--vx-vermilion,\s*#ff4f24\);/i)
-  assert.match(html, /\.studio-module\s*\{[^}]*min-inline-size:\s*0;[^}]*background:\s*var\(--studio-obsidian\)/)
-  assert.match(html, /\.studio-cta\s*\{[^}]*min-block-size:\s*44px;[^}]*background:[^;]*var\(--studio-graphite\)/)
-  assert.match(html, /\.studio-cta-primary\s*\{[^}]*background:\s*var\(--vx-vermilion-cap, [^;]*var\(--studio-vermilion\)/)
-  assert.match(html, /\.channel-a\s*\{\s*stroke:\s*var\(--studio-vermilion\)/)
-  assert.match(html, /\.channel-b\s*\{\s*stroke:\s*var\(--studio-emerald\)/)
-  assert.match(html, /name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/)
-  assert.match(html, /\.studio-preview\s*\{[^}]*aspect-ratio:\s*16 \/ 9;/)
-  assert.match(html, /\.studio-modules\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/)
-  assert.match(html, /@media \(max-width: 44rem\)\s*\{\s*\.studio-modules\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)[^}]*\}\s*\.studio-cta\s*\{\s*inline-size:\s*100%/)
-  assert.match(html, /env\(safe-area-inset-left, 0px\)[^}]*env\(safe-area-inset-right, 0px\)/)
-  assert.match(html, /\.studio a:focus-visible\s*\{\s*outline:\s*2px solid/)
+test('hardware shortcuts follow each rendered destination and respect native controls', () => {
+  const html = landingHtml('./kit/test.css')
+  const bays = new Map([...html.matchAll(/data-shortcut="(\d)"[^>]+href="([^"]+)"/g)].map(([, key, href]) => [key, href]))
+  const calls = []
+  const handlers = { bays, navigate: href => calls.push(href), turn: step => calls.push(step), scan: () => calls.push('scan') }
+  const press = (key, overrides = {}) => studioShortcut({ key, target: {}, preventDefault() {}, ...overrides }, handlers)
+  for (const key of ['1', '2', '3', '4']) press(key)
+  press('2', { ctrlKey: true })
+  press('1', { target: { isContentEditable: true } })
+  press('3', { target: { closest: () => true } })
+  assert.deepEqual(calls, ['/studio/podium', '/studio/audio', '/studio/finish'])
+  bays.clear()
+  for (const key of ['ArrowLeft', 'ArrowRight', ' ']) press(key)
+  press(' ', { target: { closest: selector => selector === 'button, a' } })
+  assert.deepEqual(calls.slice(3), [-1, 1, 'scan'])
+})
+
+test('FF-03 exposes the kit presets, populated and reserved sockets, and SD-01 fittings', () => {
+  const html = finishHtml('../kit/test.css')
+  assert.match(html, /FF-03/)
+  assert.match(html, /SIGNAL DESK · SD-01/)
+  assert.match(html, /FIELD SCOPE \/ 01/)
+  const presets = [...html.matchAll(/data-preset="([^"]+)" aria-pressed="false">([^<]+)/g)]
+  assert.deepEqual(presets.map(m => m[2]), ['Obsidian', 'Prism Poly', 'Atomic Purple', 'Atomic Jade', 'Bay Mist', 'Ceramic', 'Carbon'])
+  assert.deepEqual(presets.map(m => m[1]).sort(), Object.keys(HARDWARE_PRESETS).sort())
+  const choices = field => [...html.matchAll(new RegExp(`data-field="${field}" value="([^"]+)"`, 'g'))].map(m => m[1])
+  assert.deepEqual(choices('enclosure').sort(), [...HARDWARE_OPTIONS.enclosure].sort())
+  assert.equal([...html.matchAll(/class="empty socket"/g)].length, 1)
+  assert.equal(choices('keycapMaterial').length, 4)
+  assert.deepEqual(choices('lightingMode'), HARDWARE_OPTIONS.lightingMode)
+  assert.equal(choices('lightingColor').length, 6)
+  assert.deepEqual(choices('deskMat').sort(), [...HARDWARE_OPTIONS.deskMat].sort())
+  for (const material of HARDWARE_OPTIONS.keycapMaterial) assert.ok(choices('keycapMaterial').includes(capFamily(material)))
+  const sounds = [...html.matchAll(/<option value="[^"]+">([^<]+)/g)].map(m => m[1])
+  assert.deepEqual(sounds, ['Tactile Brown', 'Linear Red', 'Clicky Blue', 'Silent Thock'])
+  assert.equal([...html.matchAll(/data-light\b/g)].length, 2)
+  assert.equal([...html.matchAll(/data-lamp="/g)].length, 4)
+  assert.match(html, /id="contour" type="range"/)
+  assert.match(html, /id="match" type="checkbox" role="switch"/)
+  assert.match(html, /Audition switch sound/)
+  assert.match(html, /Apply to workspace/)
+})
+
+test('both pages fit safe areas and expose keyboard hints only for fine pointers', () => {
+  for (const inset of ['top', 'right', 'bottom', 'left']) assert.ok(studioStyle.includes(`env(safe-area-inset-${inset}`))
+  assert.match(studioStyle, /\.bays \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/)
+  assert.match(studioStyle, /\.builder \{[^}]*minmax\(0, 62fr\) minmax\(0, 38fr\)/)
+  assert.match(studioStyle, /\.sockets \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/)
+  assert.match(studioStyle, /scroll-snap-type: x proximity/)
+  assert.match(studioStyle, /\.hints, \.open kbd.vx-craft-kbd \{ display: none;/)
+  assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.hints \{ display: block;/)
+  const mobile = studioStyle.split('@media (max-width: 760px)')[1]
+  assert.match(mobile, /\.bays \{ grid-template-columns: minmax\(0, 1fr\)/)
+  assert.match(mobile, /\.stage \{ position: sticky; top: 0;/)
+  assert.match(mobile, /@media \(max-height: 520px\)[^{]*\{\s*\.stage \{ position: static;/)
+})
+
+test('preview and apply round-trip nine choices and preserve edits from another same-origin surface', () => {
+  const data = new Map()
+  const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) }
+  const stage = hardwareWorkspace(storage)
+  stage.edit(HARDWARE_PRESETS['atomic-purple'].build)
+  stage.edit({ syncMatToEnclosure: false, deskMat: 'slate-navy', switchSound: 'silent-thock' })
+  assert.equal(data.size, 0)
+  assert.equal(stage.apply(), true)
+  assert.equal(Object.keys(JSON.parse(data.get('vw.hwBuild'))).length, 9)
+  const hub = hardwareWorkspace(storage)
+  assert.deepEqual(hub.build, stage.build)
+  stage.edit({ enclosure: 'forged-carbon' })
+  hub.edit({ lightingBrightness: .37 })
+  hub.apply()
+  assert.equal(stage.refresh().lightingBrightness, .37)
+  assert.equal(stage.build.enclosure, 'forged-carbon')
+  assert.equal(stage.apply(), true)
+  assert.deepEqual(loadHardwareBuild(storage), { ...HARDWARE_PRESETS['atomic-purple'].build, enclosure: 'forged-carbon',
+    syncMatToEnclosure: false, deskMat: 'slate-navy', lightingBrightness: .37, switchSound: 'silent-thock' })
+})
+
+test('blocked storage leaves the live preview usable and cannot report a successful Apply', () => {
+  const blocked = hardwareWorkspace({ getItem() { throw Error() }, setItem() { throw Error() } })
+  blocked.edit({ lightingBrightness: .22 })
+  assert.equal(blocked.apply(), false)
+  assert.equal(blocked.build.lightingBrightness, .22)
+})
+
+test('the lamp, contour and scan each change the sampled field scope', () => {
+  const initial = scopePaths(0, 46, 0)
+  assert.equal(initial.length, 7)
+  for (const args of [[1, 46, 0], [0, 60, 0], [0, 46, 1]]) {
+    const changed = scopePaths(...args)
+    assert.notDeepEqual(changed, initial)
+    assert.ok(changed.every(path => path.startsWith('M0,') && !path.includes('NaN')))
+  }
 })
 
 /** A build folder as engine/podium/build.mjs writes it, small. */
@@ -127,8 +214,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.throws(() => readFileSync(join(studio, 'b', 'a1a1a1a1a1a1', 'car', 'suv.json')), /ENOENT/)
     const html = readFileSync(join(studio, 'index.html'), 'utf8')
     assert.match(html, /href="\.\/kit\/voxelmorphism-12345678\.css"/)
-    assert.match(html, /WebGPU · 2 models/)
-    assert.match(html, /\/studio\/audio\/ · [1-9][0-9]* cues/)
+    assert.match(html, /Audio-03 · [1-9][0-9]* CUES/)
     assert.match(html, /src="\.\/richter-k3\.webp"/)
     const preview = readFileSync(join(studio, 'richter-k3.webp'))
     assert.equal(preview.toString('ascii', 8, 12), 'WEBP')
@@ -173,7 +259,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     }
     for (const origin of [WORLD_ORIGIN, DEV_WORLD_ORIGIN]) {
       assert.equal(await (await get('/', {}, origin)).text(), 'San Francisco')
-      assert.match(await (await get('/studio/', {}, origin)).text(), /VOXELWRIGHT \/ STUDIO/)
+      assert.match(await (await get('/studio/', {}, origin)).text(), /VOXELWRIGHT STUDIO/)
       assert.equal((await get('/studio/audio/api/auth/me', {}, origin)).status, 200)
     }
     for (const file of ['index.html', 'releases', 'bay', 'page']) {
@@ -184,7 +270,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       assert.equal(moved.status, 307, path)
       assert.equal(moved.headers.get('Location'), `${path}/?from=studio%20hub`)
     }
-    for (const [path, heading] of [['/studio/', 'VOXELWRIGHT / STUDIO'], ['/studio/podium/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
+    for (const [path, heading] of [['/studio/', 'VOXELWRIGHT STUDIO'], ['/studio/podium/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
       const res = await get(path)
       assert.equal(res.status, 200, path)
       assert.ok((await res.text()).includes(heading), path)
@@ -193,6 +279,18 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.equal((await get('/studio/b/b2b2b2b2b2b2/build.json')).status, 200)
     const podiumBundle = await get('/studio/podium/links.js')
     assert.ok((await podiumBundle.text()).includes('href="/studio/">Studio</a><a href="/studio/audio/">'))
+
+    for (const path of ['/studio/customize', '/studio/customize/']) {
+      const response = await get(path)
+      assert.equal(response.status, 301)
+      assert.equal(new URL(response.headers.get('Location'), WORLD_ORIGIN).pathname, '/studio/finish/')
+    }
+    for (const [asset, contentType] of [['hardware.js', /javascript/], ['hardware.css', /css/]]) {
+      const response = await get('/studio/' + asset)
+      assert.equal(response.status, 200)
+      assert.match(response.headers.get('Content-Type'), contentType)
+      assert.ok((await response.text()).length > 100)
+    }
 
     const audioPage = await get('/studio/audio/')
     assert.equal(audioPage.status, 200)
