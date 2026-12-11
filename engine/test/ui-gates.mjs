@@ -670,6 +670,10 @@ check('accent text keeps 4.5:1 on every finish (opaque glass), and the primary c
   assert.doesNotMatch(ruleBody(css, '.vx-hw-key.is-on'), /transform/, 'a latched key must not move: no layout or position change on is-on')
 })
 
+check('event banner padding stays inside its documented height and width', () => {
+  assert.match(ruleBody(stripCssComments(hwCss), '.vx-event-banner'), /box-sizing:\s*border-box/)
+})
+
 check('slide toggle keeps paddle and pip in agreement and a >=44px hit target', () => {
   const css = stripCssComments(hwCss)
   assert.match(css, /\.vx-slide-toggle\[aria-checked="true"\]\s+\.vx-slide-toggle-paddle\s*\{[^}]*transform:\s*translateX\(/)

@@ -3365,6 +3365,7 @@ p > span.vx-figure:only-child { display: grid; }
   --_fill: var(--vx-vermilion-track);
   --vx-banner-fill: 0;
   position: relative;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
