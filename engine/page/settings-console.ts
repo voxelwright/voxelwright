@@ -31,7 +31,7 @@ export interface RailTab {
   tabIndex: number
   setAttribute(name: string, value: string): void
   focus(options?: FocusOptions): void
-  addEventListener(type: 'click' | 'focus' | 'pointerdown', listener: (e: RailEvent) => void): void
+  addEventListener(type: 'click' | 'focus' | 'pointercancel' | 'pointerdown', listener: (e: RailEvent) => void): void
 }
 /** What the rail needs of a tab's pane. */
 export interface RailPane { hidden: boolean }
@@ -95,6 +95,8 @@ export function createTabRail<Id extends string>(o: {
     const id = tab.dataset.tab
     if (!known(id)) continue
     tab.addEventListener('pointerdown', () => { pressed = tab })
+    // (A touch that turns into a scroll gets no focus and no click: left set, a later pad step onto this tab would count as its tap.)
+    tab.addEventListener('pointercancel', () => { pressed = null })
     tab.addEventListener('focus', (e) => {
       if (focusing) return
       const byPointer = pressed === tab

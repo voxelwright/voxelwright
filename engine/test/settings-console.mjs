@@ -151,6 +151,17 @@ check('coming back up out of a pane, or wrapping in, the focus lands on the lit 
   assert.deepEqual(w.changes, ['comfort'])
 })
 
+check('a cancelled touch on a tab leaves no tap behind: the pad coming back into the rail there does not select it', () => {
+  const w = railWorld()
+  const graphics = w.tabs[1]
+  graphics.fire('pointerdown'); graphics.fire('pointercancel')
+  w.controls.get('world')[0].focus()
+  graphics.focus()
+  w.invariant('pad entry after a cancelled touch')
+  assert.equal(w.rail.active, 'world')
+  assert.equal(w.doc.active, w.tabs[0])
+})
+
 check('re-selecting the open tab changes nothing; a pointer on it does not steal the focus into the pane', () => {
   const w = railWorld()
   w.tap(w.tabs[2])
