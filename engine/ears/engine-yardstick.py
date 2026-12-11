@@ -207,33 +207,42 @@ def envelope_modulation(x: np.ndarray, f_fire: float) -> dict[str, float]:
     lp = min(4.0 * f_fire, 1500.0)
     env = signal.sosfiltfilt(signal.butter(2, lp, "low", fs=SR, output="sos"), env)
     env = np.maximum(env, 1e-12)
-    # Downsample envelope 8x (5512.5 Hz > 3.6x max lp=1500 Hz) for fast, exact lag search.
-    dec = 8
-    env_d = env[::dec]
-    sr_d = SR / dec
-    tf = sr_d / max(f_fire, 5.0)
-    win = max(int(0.5 * sr_d), int(round(6.0 * tf)))
+    # Full-rate FFT autocorrelation + parabolic sub-sample peak search keeps lag accuracy < 0.01% even at 400+ Hz.
+    tf = SR / max(f_fire, 5.0)
+    win = max(int(0.5 * SR), int(round(6.0 * tf)))
     step = max(1, win // 2)
     nb = 32
     shares, cvs = [], []
-    for start in range(0, max(1, len(env_d) - win + 1), step):
-        seg = env_d[start : start + win]
+    for start in range(0, max(1, len(env) - win + 1), step):
+        seg = env[start : start + win]
         if len(seg) < int(4 * tf):
             continue
-        # Refine local firing period within ±4% using envelope autocorrelation.
+        # Refine local firing period within ±4% using full-rate FFT autocorrelation.
         s0 = seg - seg.mean()
-        if np.dot(s0, s0) < 1e-24:
+        e0 = float(np.dot(s0, s0))
+        if e0 < 1e-24:
             continue
-        best_lag = tf
-        best_c = -1.0
-        lo_l = max(4, int(round(tf * 0.96)))
-        hi_l = min(len(s0) // 2, int(round(tf * 1.04)))
-        for l in range(lo_l, hi_l + 1):
-            a, b = s0[:-l], s0[l:]
-            c = float(np.dot(a, b)) / (math.sqrt(float(np.dot(a, a) * np.dot(b, b))) + 1e-24)
-            if c > best_c:
-                best_c = c
-                best_lag = float(l)
+        lo_l = max(4, int(math.floor(tf * 0.96)))
+        hi_l = min(len(s0) // 2, int(math.ceil(tf * 1.04)))
+        if hi_l <= lo_l:
+            continue
+        n_fft = 1 << int(math.ceil(math.log2(2 * len(s0))))
+        spec = np.fft.rfft(s0, n_fft)
+        acf = np.fft.irfft(spec * np.conj(spec), n_fft)[: hi_l + 2]
+        # Normalize by overlapping energy so lag bias doesn't pull toward shorter lags.
+        csum = np.concatenate(([0.0], np.cumsum(s0 * s0)))
+        lags = np.arange(lo_l, hi_l + 1)
+        ea = csum[len(s0) - lags]
+        eb = csum[len(s0)] - csum[lags]
+        corrs = acf[lags] / (np.sqrt(np.maximum(ea * eb, 1e-24)) + 1e-24)
+        idx_max = int(np.argmax(corrs))
+        best_lag = float(lags[idx_max])
+        if 0 < idx_max < len(corrs) - 1:
+            y0, y1, y2 = float(corrs[idx_max - 1]), float(corrs[idx_max]), float(corrs[idx_max + 1])
+            denom = y0 - 2.0 * y1 + y2
+            if abs(denom) > 1e-12:
+                delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
+                best_lag += delta
         n_fires = int(len(seg) // best_lag)
         if n_fires < 4:
             continue
@@ -530,7 +539,9 @@ def score_against_envelope(flat: dict[str, float], env: dict[str, list[float]], 
         total_err += min(err, 4.0)
         count += 1
     faults.sort(key=lambda d: -d["err"])
-    mean_err = total_err / max(count, 1)
+    if count == 0:
+        raise ValueError("Reference envelope has no matching metrics; cannot score clip")
+    mean_err = total_err / count
     # 100 = wholly inside envelope; drops proportionally with out-of-envelope error.
     score = max(0.0, round(100.0 * (1.0 - mean_err / 2.0), 1))
     return {"score": score, "mean_err": round(mean_err, 3), "out_count": len(faults), "total_axes": count, "faults": faults}

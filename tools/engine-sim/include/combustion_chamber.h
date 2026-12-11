@@ -71,12 +71,13 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         void destroy();
         void setEngine(Engine *engine) { m_engine = engine; }
         // Voxelwright: every chamber draws from its own stream of one seed; cylinderSpread adds
-        // realistic per-cylinder port/flow trim (~3-5%) so cylinders are not mathematically identical.
+        // fixed per-cylinder port/flow trim (~3-5%) seeded only by cylinder index so the engine's
+        // physical geometry stays identical across every rendered RPM rung and load.
         void seed(uint64_t seed, int cylinder, double cylinderSpread = 0.0) {
             m_random.seed(seed, (uint64_t)cylinder + 1);
             if (cylinderSpread > 0.0) {
                 SeededRandom portRng;
-                portRng.seed(seed ^ 0x51a7ULL, (uint64_t)cylinder + 17);
+                portRng.seed(0x51a7c3ULL, (uint64_t)cylinder + 17);
                 const double d = portRng.normal() * cylinderSpread;
                 m_portScale = std::fmax(0.85, std::fmin(1.15, 1.0 + d));
             } else {

@@ -51,14 +51,24 @@ function driveScenario(t, idle, redline) {
     const k = (t - 2.5) / 1.5
     return { rpm: idle + span * (0.12 + 0.82 * k), throttle: 1.0, regime: 'wot' }
   }
+  if (t < 4.14) {
+    // 1->2 flywheel shift ramp + brief shift throttle cut (mirrors living.ts shiftCut 0.14 s)
+    const k = (t - 4.0) / 0.14
+    return { rpm: idle + span * (0.94 - 0.42 * k), throttle: 0.0, regime: 'shift' }
+  }
   if (t < 5.5) {
-    // 2nd gear WOT pull (shift drop mirrors living.ts -0.34)
-    const k = (t - 4.0) / 1.5
+    // 2nd gear WOT pull
+    const k = (t - 4.14) / 1.36
     return { rpm: idle + span * (0.52 + 0.44 * k), throttle: 1.0, regime: 'wot' }
+  }
+  if (t < 5.64) {
+    // 2->3 flywheel shift ramp + brief shift throttle cut
+    const k = (t - 5.5) / 0.14
+    return { rpm: idle + span * (0.96 - 0.36 * k), throttle: 0.0, regime: 'shift' }
   }
   if (t < 7.0) {
     // 3rd gear WOT pull
-    const k = (t - 5.5) / 1.5
+    const k = (t - 5.64) / 1.36
     return { rpm: idle + span * (0.60 + 0.36 * k), throttle: 1.0, regime: 'wot' }
   }
   if (t < 9.5) {

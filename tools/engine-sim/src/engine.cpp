@@ -32,6 +32,7 @@ Engine::Engine() {
     m_dynoMaxSpeed = 0;
     m_dynoHoldStep = 0;
     m_redline = 0;
+    m_displacement = 0.0;
 
     m_throttle = nullptr;
     m_throttleValue = 0.0;

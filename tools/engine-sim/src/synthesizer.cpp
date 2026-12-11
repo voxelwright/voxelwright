@@ -257,6 +257,7 @@ void Synthesizer::destroy() {
     m_filters = nullptr;
 
     m_inputChannelCount = 0;
+    m_totalInputChannels = 0;
 }
 
 int Synthesizer::readAudioOutput(int samples, int16_t *buffer) {
