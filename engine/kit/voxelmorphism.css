@@ -3493,6 +3493,12 @@ p > span.vx-figure:only-child { display: grid; }
   --vx-vermilion-cap: linear-gradient(180deg, #ff7a55 0%, #ff4f24 48%, #e2401a 100%);
   --vx-nav-teal: #5eead4;
   --vx-nav-teal-glow: rgb(94 234 212 / 0.45);
+  /* Instrument colours locked for the driving HUD (owner, December 11, 2026, #1378): the N2O crown's LEDs, the
+     read-outs' warm white and health's LEDs. */
+  --vx-n2o-ice: #4be8ff;
+  --vx-n2o-ice-glow: rgb(75 232 255 / 0.5);
+  --vx-bone: #f4f1ea;
+  --vx-signal-emerald: #2ee578;
   --vx-nav-ink: #04211d;
   --vx-stunt-green: #3ee8a0;
 

@@ -49,6 +49,24 @@ pub extern "C" fn output() -> *const u8 {
     OUTPUT.with_borrow(|v| v.as_ptr())
 }
 
+/// Drops oversized scratch allocations (> 256 KiB) after the caller has copied the decoded bytes out (#544).
+#[no_mangle]
+pub extern "C" fn trim() {
+    const KEEP_CAP: usize = 256 << 10;
+    INPUT.with_borrow_mut(|v| {
+        v.clear();
+        if v.capacity() > KEEP_CAP {
+            v.shrink_to(0);
+        }
+    });
+    OUTPUT.with_borrow_mut(|v| {
+        v.clear();
+        if v.capacity() > KEEP_CAP {
+            v.shrink_to(0);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -66,5 +84,14 @@ mod tests {
         unsafe { std::ptr::copy_nonoverlapping(enc.as_ptr(), p, enc.len()) };
         assert_eq!(super::decode(enc.len()), 5);
         assert_eq!(unsafe { std::slice::from_raw_parts(super::output(), 5) }, b"hello");
+    }
+
+    #[test]
+    fn trim_releases_oversized_buffers() {
+        let _ = super::input(512 << 10);
+        super::OUTPUT.with_borrow_mut(|v| v.resize(512 << 10, 1));
+        super::trim();
+        super::INPUT.with_borrow(|v| assert_eq!(v.capacity(), 0));
+        super::OUTPUT.with_borrow(|v| assert_eq!(v.capacity(), 0));
     }
 }

@@ -64,7 +64,7 @@ jobs held the load average at 4 to 10. Times are in seconds:
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 0.0 | 4.3 | 0.7 | 0.1 | 20.2 | 78.2 | 0.0 | 2.2 | 28.8 | 4.7 | 0.2 |
 
-On the uncut route `interior` (the cabin behind the glass, #1214) takes 0.25 to 0.4 s a car and `interiorgate` 0.4 s (open3d ray casts; the Furia, December 9, 2026).
+On the uncut route `interior` (the cabin behind the glass, #1214) takes 0.25 to 0.4 s a car and `interiorgate` 0.4 s (open3d ray casts; the Furia, December 9, 2026). `badge` (the brand's emblem as its own mesh, #1373) takes 0.7 s on the Rove and `badgegate` 7 s, most of it `badgeview.py`'s ray-cast pictures and the tangent frames it gets from `frames.mjs` (December 11, 2026). `badgegate.py --selftest` takes about 30 s.
 
 The total is 329 s with the optional sheet node. No node takes 5 minutes; `reduce` (Blender) and `render` (pictures for
 people) were 60% of it. (*December 9–10, #976: `paintcolour`, `paint` and `seamfair` (134 s on the Rove) are replaced by

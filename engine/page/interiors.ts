@@ -1217,7 +1217,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
   let pendingSigns: SignSpec[] | null = null
   const ensureSignsPass = () => {
     if (signsPass || signsOpening) return
-    signsOpening = createStorefrontSigns(opts.device, opts.format).then((sp) => {
+    signsOpening = createStorefrontSigns(opts.device, opts.format, DEVICE === 'phone' ? { rows: 4 } : undefined).then((sp) => {
       signsOpening = null
       if (!active && DEVICE === 'phone') {
         sp.destroy()

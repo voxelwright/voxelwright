@@ -313,12 +313,12 @@ check('four finish tiles in order Alloy, Opal, Walnut (brass trim), Smoke, exact
   assert.match(m, /data-finish="walnut" aria-pressed="true"><i class="fin-tile" aria-hidden="true"><b class="fin-brass"><\/b>/)
 })
 
-check('tab keys: six rail keys with a recessed LED pip, ids and panes paired, one selected', () => {
+check('tab keys: six rail keys with a milled LED groove (#1372), ids and panes paired, one selected', () => {
   const m = SETTINGS_TABS.map((t, i) => tabKeyMarkup(t, i === 0)).join('')
   assert.deepEqual(SETTINGS_TABS.map((t) => t.label), ['World & Sky', 'Graphics', 'Screen', 'Controls', 'Comfort', 'Audio & Sys'])
   for (const t of SETTINGS_TABS) assert.match(m, new RegExp(`id="esc-tab-${t.id}"[^>]*data-tab="${t.id}" aria-controls="esc-pane-${t.id}"`))
   assert.equal((m.match(/aria-selected="true"/g) ?? []).length, 1)
-  assert.equal((m.match(/class="vx-led-pip esc-led"/g) ?? []).length, 6)
+  assert.equal((m.match(/<i class="esc-groove" aria-hidden="true"><\/i>/g) ?? []).length, 6)
 })
 
 check('the typed FPS limit field is wide enough for its placeholder ("20 to 360" was cut to "20 to 3")', () => {
@@ -342,7 +342,8 @@ check('all six panes are built, each a tabpanel labelled by its tab, with their 
   assert.match(pane('screen'), /gfx\.limit/)
   assert.match(pane('controls'), /sens-range[\s\S]*bind-list/)
   assert.match(pane('comfort'), /finishTilesMarkup\(currentFinish, FINISH_LABELS\)[\s\S]*class="ui-scale"[\s\S]*acc-captions[\s\S]*acc-motion[\s\S]*acc-solid[\s\S]*acc-sfx/)
-  assert.match(pane('system'), /audio-master[\s\S]*sys-loader-slot[\s\S]*class="foot esc-view-keys"/)
+  assert.match(pane('system'), /audio-master[\s\S]*sys-loader-slot/)
+  assert.doesNotMatch(pane('system'), /class="foot/, '#1372: "Back to the view" moved to the footer')
   assert.equal((rui.match(/class="[^"]*\bvx-hold(?!-)[^"]*"/g) ?? []).length, 1, 'one hold-to-reset key, in the footer')
   assert.match(rui, /bindDrivingHudPrefs\(\{\s*units: \[\.\.\.root\.querySelectorAll<HTMLInputElement>\('input\[name=realm-speed-unit\]'\)\]/)
   assert.match(rui, /createTabRail<TabId>\(\{/)
@@ -354,20 +355,18 @@ check('no kit voxel switches or sliders left in the console (they would cover th
   assert.doesNotMatch(rui, /sliderMarkup\(/)
 })
 
-check('"Back to the view" lands in AUDIO & SYS: its .foot comes before the footer\'s, so entry.ts / explore.ts find it first', () => {
-  const view = rui.indexOf('class="foot esc-view-keys"'), footer = rui.indexOf('<div class="part acts"')
-  assert.ok(view > 0 && footer > view)
-  assert.match(css, /#realm-sky \.esc-view:not\(:has\(\.esc-view-keys > \*\)\)\s*\{[^}]*display:\s*none/)
+check('"Back to the view" lands in the footer (#1372): the footer\'s .foot is the panel\'s first, so entry.ts / explore.ts prepend it there', () => {
+  const firstFoot = rui.indexOf('class="foot'), footer = rui.indexOf('<div class="part acts"')
+  assert.ok(footer > 0 && firstFoot > footer, 'no .foot ahead of the footer')
 })
 
-check('footer: Unstuck, Report bug, Credits on the left; Hold to reset world and the Vermilion Resume [Esc] key on the right', () => {
+check('footer (#1372): Report a bug, Credits, Unstuck, then Hold to reset world and the accent Resume key', () => {
   const foot = rui.slice(rui.indexOf('<div class="part acts"'), rui.indexOf('</section>'))
-  const order = ['esc-unstuck', 'report', 'sky-credits-link', 'esc-hold reset', 'esc-resume'].map((c) => foot.indexOf(c))
+  const order = ['report', 'sky-credits-link', 'esc-unstuck', 'esc-hold reset', 'esc-resume'].map((c) => foot.indexOf(c))
   assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `order ${order}`)
-  assert.match(foot, /class="vx-hw-key esc-resume" type="button" data-vx-kind="main"[^>]*>Resume <kbd aria-hidden="true">Esc<\/kbd>/)
+  assert.match(foot, />Report a bug</)
+  assert.match(foot, /class="vx-hw-key esc-resume" type="button" data-vx-kind="main"[^>]*>Resume<\/button>/)
   assert.match(foot, /<span class="esc-hold-bar" aria-hidden="true"><span class="vx-hold-fill"><\/span><\/span>/)
-  assert.doesNotMatch(foot, /Back to the view|esc-legend/)
-  assert.ok(rules(/\.esc-hold\b/).some((r) => /margin-inline-start:\s*auto/.test(r.body)), 'the action pair is pushed right')
 })
 
 check('only the selected tab is lit: no hover, focus or press rule paints a tab with the accent or its LED', () => {

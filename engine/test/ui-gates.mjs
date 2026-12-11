@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, HEALTH_LOW_FRAC, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPickerHtml } from '../page/paint.ts'
@@ -759,28 +759,35 @@ check('vw.speedUnit defaults to mph and vw.showSpeedo to on, persist, and recove
   assert.equal(speedUnitLabel('kmh'), 'KM/H')
 })
 
-check('contextual health bar: hidden at full rest, shown on damage and below full, hides 10 s after the last reason', () => {
+check('contextual health bar (locked Dec 11, #1378): shown only when hit within 10 s or below 50%', () => {
   assert.equal(HEALTH_LINGER_MS, 10_000)
+  assert.equal(HEALTH_LOW_FRAC, 0.5)
   assert.equal(healthVisible(1, Number.POSITIVE_INFINITY), false)
-  assert.equal(healthVisible(0.5, Number.POSITIVE_INFINITY), true)
+  assert.equal(healthVisible(0.49, Number.POSITIVE_INFINITY), true, 'below half: always up')
+  assert.equal(healthVisible(0.5, Number.POSITIVE_INFINITY), false, 'at half with no recent hit: hidden')
+  assert.equal(healthVisible(0.8, Number.POSITIVE_INFINITY), false, 'damaged but above half, long ago: hidden (the old rule kept it up)')
   assert.equal(healthVisible(1, 9_999), true)
   assert.equal(healthVisible(1, 10_000), false)
   const hv = createHealthVisibility()
   assert.equal(hv.update(100, 100, 0), false, 'full health at rest is hidden')
   assert.equal(hv.update(100, 100, 5_000), false)
   assert.equal(hv.update(80, 100, 6_000), true, 'a hit shows it')
-  assert.equal(hv.update(90, 100, 12_000), true, 'still below full: stays')
-  assert.equal(hv.update(100, 100, 20_000), true, 'back to full: lingers')
-  assert.equal(hv.update(100, 100, 29_999), true)
-  assert.equal(hv.update(100, 100, 30_001), false, '10 s after the last reason it hides')
-  hv.hurt(40_000)
-  assert.equal(hv.update(100, 100, 40_001), true, 'a hit that took no health still shows it')
-  assert.equal(hv.update(100, 100, 50_001), false)
-  assert.equal(hv.update(Number.NaN, 100, 60_000), false, 'bad data never pins it on')
-  assert.equal(hv.update(100, 0, 60_000), false)
-  assert.equal(hv.update(0, 100, 61_000), true, 'dead is below full')
+  assert.equal(hv.update(85, 100, 12_000), true, 'healing inside the 10 s: still up')
+  assert.equal(hv.update(90, 100, 16_001), false, 'above half, 10 s after the hit: hidden even though not full')
+  assert.equal(hv.update(100, 100, 20_000), false, 'reaching full again is not a hit')
+  assert.equal(hv.update(40, 100, 30_000), true, 'a hit to below half')
+  assert.equal(hv.update(45, 100, 45_000), true, 'still below half long after: stays')
+  assert.equal(hv.update(60, 100, 46_000), false, 'healed past half, last hit 16 s ago: hidden')
+  hv.hurt(50_000)
+  assert.equal(hv.update(60, 100, 50_001), true, 'a hit that took no health still shows it')
+  assert.equal(hv.update(60, 100, 60_001), false)
+  assert.equal(hv.update(Number.NaN, 100, 61_000), false, 'bad data never pins it on')
+  assert.equal(hv.update(100, 0, 61_000), false)
+  assert.equal(hv.update(0, 100, 62_000), true, 'dead is below half')
   hv.reset()
-  assert.equal(hv.update(100, 100, 61_001), false, 'reset (respawn) hides it')
+  assert.equal(hv.update(100, 100, 62_001), false, 'reset (respawn) hides it')
+  hv.reset()
+  assert.equal(hv.update(70, 100, 63_000), false, 'loading in at 70% is not a hit')
 })
 
 check('top-centre slot:event banner contract: two tones, progress or draining timer fill, live politeness', () => {
@@ -1052,18 +1059,19 @@ check('paint.ts exposes the 6 real finishes (Matte, zero Factory) and no freefor
   assert.ok(h >= 10 && h <= 14 && s >= 95 && l >= 55 && l <= 59)
 })
 
-check('Garage Respray Panel (#1334) uses v1 machined Vermilion chassis, Spray right / Drive out left, and safe mobile portrait & landscape layout', () => {
+// (#1379 moved Spray to the left, as its mockups have it, and the stock reset's wording to the bay variant in paint.ts.)
+check('Garage Respray Panel (#1334, #1379) uses v1 machined Vermilion chassis, Spray left / Drive out right, and safe mobile portrait & landscape layout', () => {
   const garageTs = read('page/garage-ui.ts')
   const css = stripCssComments(GARAGE_STYLE)
-  assert.doesNotMatch(garageTs, /factory/i, 'garage-ui.ts must not mention Factory')
+  assert.doesNotMatch(paintPickerHtml({ name: 'garage', bay: true }), /name="garage-finish"[^>]*>factory/i, 'Factory is the reset key, never a finish')
   assert.doesNotMatch(css, /cyan|#6ef7e6|110 247 230|92 242 224/i, 'garage-ui.ts must use Vermilion, never cyan')
   assert.match(garageTs, /card\.className\s*=\s*'vx-machined'/)
   assert.match(garageTs, /vx-bolt tl[\s\S]*vx-bolt tr[\s\S]*vx-bolt bl[\s\S]*vx-bolt br/)
-  assert.match(garageTs, /class="garage-led-bar"/)
-  // Footer action order: Drive out [Esc] left, Spray [Enter] Vermilion primary right.
+  assert.match(garageTs, /class="garage-pinhole"/)
+  // Footer action order: Spray [Enter] Vermilion primary left, Drive out [Esc] right.
   const outIdx = garageTs.indexOf('class="vx-hw-key out"')
   const sprayIdx = garageTs.indexOf('class="vx-hw-key spray"')
-  assert.ok(outIdx > 0 && sprayIdx > outIdx, 'Drive out [Esc] must sit left of Spray [Enter]')
+  assert.ok(sprayIdx > 0 && outIdx > sprayIdx, 'Spray [Enter] must sit left of Drive out [Esc]')
   assert.match(garageTs, /class="vx-hw-key spray"[^>]*data-vx-kind="main"/)
   // Safe-area & zero horizontal overflow/clipping rules on desktop, mobile portrait, and landscape.
   assert.match(css, /#garage-card\s*\{[^}]*overflow-x:\s*clip/)

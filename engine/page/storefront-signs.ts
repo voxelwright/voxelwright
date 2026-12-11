@@ -208,12 +208,14 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; painter?: SignPainter },
+  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
+  const rows = Math.max(1, Math.min(ROWS, Math.round(options?.rows ?? ROWS)))
+  const maxSigns = COLS * rows
   const atlasW = COLS * slotW
-  const atlasH = ROWS * slotH
+  const atlasH = rows * slotH
   const module = await shader(device, 'storefront-signs', CODE)
   const bgl = device.createBindGroupLayout({
     entries: [
@@ -270,7 +272,7 @@ export async function createStorefrontSigns(
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const instances = device.createBuffer({
-    size: MAX_SIGNS * FLOATS_PER_INST * 4,
+    size: maxSigns * FLOATS_PER_INST * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   })
 
@@ -320,18 +322,18 @@ export async function createStorefrontSigns(
   let paintedThisFrame = 0
   const wanted = new Set<string>()
   const slotOf = new Map<string, number>()
-  const slotOwner: (string | null)[] = Array(MAX_SIGNS).fill(null)
-  const slotPainted: boolean[] = Array(MAX_SIGNS).fill(false)
-  const slotAsked: boolean[] = Array(MAX_SIGNS).fill(false)
+  const slotOwner: (string | null)[] = Array(maxSigns).fill(null)
+  const slotPainted: boolean[] = Array(maxSigns).fill(false)
+  const slotAsked: boolean[] = Array(maxSigns).fill(false)
   // Which sign a slot holds now: a picture that comes for an older one (the slot freed or given to another) is dropped.
-  const slotGen = new Uint32Array(MAX_SIGNS)
-  const slotBornSec = new Float32Array(MAX_SIGNS)
+  const slotGen = new Uint32Array(maxSigns)
+  const slotBornSec = new Float32Array(maxSigns)
   const freeSlot = (slot: number) => { slotPainted[slot] = false; slotAsked[slot] = false; slotGen[slot]++; slotBornSec[slot] = 0 }
   const startPerf = performance.now()
   let hasDrawnFrame = false
   let currentSpecs: readonly SignSpec[] = []
   let hasPendingPaints = false
-  const instData = new Float32Array(MAX_SIGNS * FLOATS_PER_INST)
+  const instData = new Float32Array(maxSigns * FLOATS_PER_INST)
   const uData = new Float32Array(44)
   const prevCamZero: [number, number, number] = [0, 0, 0]
   const prevCamWrap = {
@@ -421,7 +423,7 @@ export async function createStorefrontSigns(
     clear() {
       slotOf.clear()
       slotOwner.fill(null)
-      for (let i = 0; i < MAX_SIGNS; i++) freeSlot(i)
+      for (let i = 0; i < maxSigns; i++) freeSlot(i)
       hasDrawnFrame = false
       currentSpecs = []
       hasPendingPaints = false
@@ -439,11 +441,11 @@ export async function createStorefrontSigns(
       preparedBind = null
     },
     sync(specs) {
-      const capped = specs.length > MAX_SIGNS ? specs.slice(0, MAX_SIGNS) : specs
+      const capped = specs.length > maxSigns ? specs.slice(0, maxSigns) : specs
       wanted.clear()
       for (let i = 0; i < capped.length; i++) wanted.add(capped[i].id)
       // Free slots no longer in the active window.
-      for (let i = 0; i < MAX_SIGNS; i++) {
+      for (let i = 0; i < maxSigns; i++) {
         const owner = slotOwner[i]
         if (owner && !wanted.has(owner)) {
           slotOf.delete(owner)

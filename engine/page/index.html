@@ -277,50 +277,100 @@
     /* (The YouTube player stands in the minimap's place, 216 px wide: the speed stands beside it.) */
     html:has([data-panel="radio-yt"]:not([hidden])) [data-panel="drive-hud"] { left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px); }
   }
-  /* The desk's tachometer (#1332, tachometer.ts): a round smoked-glass and gunmetal dial in the corner, the N2O arc
-     round its upper left rim, gear and speed recessed lower right. Elsewhere its wrapper is not there and its drawing
-     is not shown. Its size keeps it and the minimap under a twentieth of a 1280 x 720 picture (test/driving-hud.mjs);
-     --hud-scale grows it with the screen. */
+  /* The desk's tachometer (#1332, hardware craft #1378, tachometer.ts): a machined round instrument in the corner. Its
+     bezel wears the player's finish (--dh-case, --dh-crown below: the four Settings finishes and the seven Finish &
+     Fittings enclosures); its markings, needle and read-outs are the same in all of them. Elsewhere its wrapper is not
+     there and its drawing is not shown. Its size keeps it and the minimap under a twentieth of a 1280 x 720 picture,
+     and the bezel 160 to 184 px across at 1080p (test/driving-hud.mjs); --hud-scale grows it with the screen. Nothing
+     is drawn outside the panel's square: the crown sits on the bezel's edge, inside it. */
   [data-panel="drive-hud"] .dh-dial { display: contents; }
-  [data-panel="drive-hud"] :is(.dh-face, .dh-boost-arc, .dh-needle, .dh-hub) { display: none; }
+  [data-panel="drive-hud"] :is(.dh-glass, .dh-bezel, .dh-face, .dh-boost-arc, .dh-needle, .dh-hub) { display: none; }
   @media (pointer: fine) {
     [data-panel="drive-hud"] { --dh-size: 132px; right: var(--vx-hud-edge-right, 9px); bottom: var(--vx-hud-edge-bottom, 9px); width: var(--dh-size); height: var(--dh-size); min-width: 0; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none; }
+    /* The instrument's own tokens. Brushed gunmetal, turned: the default and alloy. */
+    [data-panel="drive-hud"] {
+      --dh-case: conic-gradient(from 210deg, #2b3036, #626a73 9%, #31363c 20%, #4f565e 33%, #262a2f 47%, #5c646c 61%, #2d3238 74%, #4a5159 88%, #2b3036);
+      --dh-crown: #22262b;
+      --dh-crown-lip: rgb(214 224 232 / 0.32);
+      --dh-groove: #071216;
+      --dh-glass-bg: rgb(18 18 20 / 0.72);
+      --dh-ice: var(--vx-n2o-ice, #4be8ff);
+      --dh-bone: var(--vx-bone, #f4f1ea);
+    }
     [data-panel="drive-hud"] :is(.dh-rpm, .dh-boost) { display: none; }
     [data-panel="drive-hud"] .dh-dial { display: block; position: relative; flex: none; width: var(--dh-size); height: var(--dh-size); border-radius: 50%; }
     [data-panel="drive-hud"].speedo-off .dh-dial { display: none; }
-    [data-panel="drive-hud"] :is(.dh-face, .dh-boost-arc) { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; font-family: var(--vx-font, system-ui, sans-serif); }
-    [data-panel="drive-hud"] .tc-bezel { fill: #353d46; stroke: #0b0e11; stroke-width: 2; }
-    [data-panel="drive-hud"] .tc-rim { fill: none; stroke: #7d8995; stroke-width: 2.5; }
-    [data-vx-finish="walnut"] [data-panel="drive-hud"] .tc-rim { stroke: #b99455; }
-    [data-panel="drive-hud"] .tc-glass { fill: rgb(15 18 22 / 0.9); stroke: #05070a; stroke-width: 1.5; }
-    [data-panel="drive-hud"] :is(.tc-red, .tc-red-glow) { fill: none; stroke: var(--vx-vermilion, #ff4f24); stroke-width: 6; }
-    [data-panel="drive-hud"] .tc-red-glow { stroke-width: 13; opacity: 0.3; }
-    [data-panel="drive-hud"] .tc-tick { fill: none; stroke: #8b97a3; stroke-width: 1.4; }
-    [data-panel="drive-hud"] .tc-tick.major { stroke: #f2f5f8; stroke-width: 2.8; }
-    [data-panel="drive-hud"] .tc-tick.red { stroke: #ffc2b0; }
-    [data-panel="drive-hud"] .tc-num { fill: #f4f7fa; font-size: 18px; font-weight: 700; font-style: italic; text-anchor: middle; dominant-baseline: central; }
-    [data-panel="drive-hud"] .tc-num.red { fill: #ff8a68; }
-    [data-panel="drive-hud"] .tc-scale { fill: rgb(212 226 236 / 0.9); font-size: 11.5px; font-weight: 600; text-anchor: middle; }
-    [data-panel="drive-hud"] :is(.tc-n2o-track, .dh-n2o, .tc-n2o-gaps) { fill: none; stroke-width: 9; }
-    [data-panel="drive-hud"] .tc-n2o-track { stroke: rgb(10 26 30 / 0.86); stroke-width: 11; }
-    [data-panel="drive-hud"] .dh-n2o { stroke: var(--vx-nav-teal, #5eead4); }
-    [data-panel="drive-hud"].boost .dh-n2o { stroke: #e0fffa; }
+    /* Smoked polycarbonate behind everything, round to the bezel's edge (88 of 100), and the instrument's shadow. */
+    [data-panel="drive-hud"] .dh-glass { display: block; position: absolute; inset: 6%; border-radius: 50%; background: var(--dh-glass-bg); backdrop-filter: blur(6px) saturate(1.1); -webkit-backdrop-filter: blur(6px) saturate(1.1); box-shadow: 0 6px 18px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.45); }
+    /* The bezel: a ring from the face (81) to the edge (88), cut from the finish's material. */
+    [data-panel="drive-hud"] .dh-bezel { display: block; position: absolute; inset: 6%; border-radius: 50%; background: var(--dh-case); -webkit-mask: radial-gradient(closest-side, transparent 91.6%, #000 92.4%); mask: radial-gradient(closest-side, transparent 91.6%, #000 92.4%); }
+    [data-panel="drive-hud"] :is(.dh-face, .dh-boost-arc, .dh-needle) { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; font-family: var(--vx-font, system-ui, sans-serif); }
+    [data-panel="drive-hud"] .tc-crown { fill: var(--dh-crown); stroke: rgb(0 0 0 / 0.55); stroke-width: 0.8; }
+    [data-panel="drive-hud"] .tc-crown-lip { fill: none; stroke: var(--dh-crown-lip); stroke-width: 0.9; }
+    [data-panel="drive-hud"] .tc-plate { fill: url(#dh-plate); fill-opacity: 0.86; }
+    [data-panel="drive-hud"] .tc-recess { fill: none; stroke: rgb(0 0 0 / 0.85); stroke-width: 1.6; }
+    [data-panel="drive-hud"] .tc-glass { fill: none; stroke: rgb(255 255 255 / 0.07); stroke-width: 5; }
+    [data-panel="drive-hud"] .tc-spec { fill: none; stroke-width: 1.2; }
+    [data-panel="drive-hud"] .tc-red { fill: var(--vx-vermilion, #ff4f24); opacity: 0.88; }
+    [data-panel="drive-hud"] .tc-red-glow { fill: none; stroke: var(--vx-vermilion, #ff4f24); stroke-width: 5; opacity: 0.16; }
+    [data-panel="drive-hud"] .tc-hatch { fill: none; stroke: var(--vx-vermilion, #ff4f24); stroke-width: 1.5; stroke-linecap: butt; }
+    [data-panel="drive-hud"] .tc-tick { fill: none; stroke: #8f979f; stroke-width: 1.3; }
+    [data-panel="drive-hud"] .tc-tick.major { stroke: #f4f1ea; stroke-width: 2.6; }
+    [data-panel="drive-hud"] .tc-tick.red { stroke: #ffd0c2; }
+    [data-panel="drive-hud"] .tc-num { fill: var(--dh-bone); font-size: 17px; font-weight: 700; font-style: italic; text-anchor: middle; dominant-baseline: central; }
+    [data-panel="drive-hud"] .tc-num.red { fill: #ff8466; }
+    [data-panel="drive-hud"] .tc-scale { fill: rgb(244 241 234 / 0.78); font-size: 11px; font-weight: 600; text-anchor: middle; }
+    [data-panel="drive-hud"] .tc-bay { fill: #050506; stroke: rgb(255 255 255 / 0.1); stroke-width: 0.9; }
+    /* The crown's LEDs: a dark lens in every milled groove, Ice Cyan where charge is left, dark dividers between. */
+    [data-panel="drive-hud"] :is(.tc-n2o-track, .dh-n2o, .tc-n2o-gaps) { fill: none; stroke-width: 6; }
+    [data-panel="drive-hud"] .tc-n2o-track { stroke: var(--dh-groove); stroke-width: 7; }
+    [data-panel="drive-hud"] .dh-n2o { stroke: var(--dh-ice); filter: drop-shadow(0 0 1.2px var(--vx-n2o-ice-glow, rgb(75 232 255 / 0.5))); }
+    [data-panel="drive-hud"].boost .dh-n2o { stroke: #c8faff; filter: drop-shadow(0 0 2.5px var(--dh-ice)); animation: dh-n2o-pulse 0.42s ease-in-out infinite alternate; }
     [data-panel="drive-hud"].burn .dh-n2o { stroke: var(--vx-hw-amber, #ffbe66); }
-    [data-panel="drive-hud"] .tc-n2o-gaps { stroke: rgb(4 8 10 / 0.8); stroke-dasharray: 0.7 7.6; }
-    [data-panel="drive-hud"] .tc-n2o-label { fill: var(--vx-nav-teal, #5eead4); stroke: rgb(4 8 10 / 0.86); stroke-width: 3.5; paint-order: stroke; font-size: 15px; font-weight: 800; text-anchor: middle; dominant-baseline: central; }
-    [data-panel="drive-hud"] .dh-needle { display: block; position: absolute; left: calc(50% - 1.5px); bottom: 50%; width: 3px; height: 37%; transform-origin: 50% 100%; border-radius: 2px 2px 0 0; background: linear-gradient(180deg, #ffc4b2 0%, var(--vx-vermilion, #ff4f24) 28%); box-shadow: 0 0 6px 1px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)); will-change: transform; }
-    [data-panel="drive-hud"] .dh-hub { display: block; position: absolute; left: 43.5%; top: 43.5%; width: 13%; height: 13%; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #5d6772 0%, #161a1f 70%); box-shadow: 0 0 0 1px #05070a, 0 1px 3px rgb(0 0 0 / 0.7); }
-    [data-panel="drive-hud"] .dh-top { position: absolute; left: 53%; top: 50%; width: 33%; height: 34%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 0 1px 2px 0; border-radius: 8px 10px 55% 8px; background: #07090c; box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.9) inset, 0 0 0 1px rgb(255 255 255 / 0.09); }
-    [data-panel="drive-hud"] .dh-gear { order: 1; min-width: 0; height: auto; padding: 0; border: 0; background: none; font: 800 14px/1 var(--vx-font, system-ui, sans-serif); color: var(--vx-vermilion, #ff4f24); text-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)); }
-    [data-panel="drive-hud"] .dh-spd { order: 2; min-width: 0; font: 800 19px/1 var(--vx-font, system-ui, sans-serif); text-align: center; color: #fff; text-shadow: none; }
-    [data-panel="drive-hud"] .dh-unit { order: 3; margin: 0; font: 700 8px/1 var(--vx-font, system-ui, sans-serif); color: rgb(212 226 236 / 0.78); }
-    /* DRIFT stands just off the dial's left rim, clear of the figures (it is placed from the speed's recess, 70 px in). */
-    [data-panel="drive-hud"] .dh-drift { position: absolute; right: calc(100% + 76px); top: -8px; white-space: nowrap; }
+    [data-panel="drive-hud"] .tc-n2o-gaps { stroke: var(--dh-crown); stroke-width: 8; }
+    [data-panel="drive-hud"] .tc-n2o-tab { fill: rgb(10 30 36 / 0.92); stroke: var(--dh-ice); stroke-width: 1; }
+    [data-panel="drive-hud"] .tc-n2o-label { fill: var(--dh-ice); font-size: 11px; font-weight: 800; font-style: italic; letter-spacing: 0.02em; text-anchor: middle; dominant-baseline: central; }
+    [data-panel="drive-hud"] .tc-n2o-label .tc-sub { font-size: 7.5px; }
+    /* The needle: matte counterweight, tapered Vermilion blade with a warm core, turned whole round the pivot. */
+    [data-panel="drive-hud"] .dh-needle { transform-origin: 50% 50%; will-change: transform; }
+    [data-panel="drive-hud"] .tc-weight { fill: #24262a; stroke: #0b0c0e; stroke-width: 0.6; }
+    [data-panel="drive-hud"] .tc-blade { fill: var(--vx-vermilion, #ff4f24); filter: drop-shadow(0 0 1.6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55))); }
+    [data-panel="drive-hud"] .tc-core { fill: none; stroke: #ffd9c9; stroke-width: 0.7; stroke-linecap: round; opacity: 0.9; }
+    /* The pivot cap: matte dark charcoal with a bevelled rim. */
+    [data-panel="drive-hud"] .dh-hub { display: block; position: absolute; left: 43.25%; top: 43.25%; width: 13.5%; height: 13.5%; border-radius: 50%; background: radial-gradient(circle at 50% 50%, #2c2e33 0 58%, #3c3f45 66%, #1a1b1e 76%, #101113 100%); box-shadow: 0 0 0 0.5px #050506, 0 0.5px 0 0.5px rgb(255 255 255 / 0.12) inset, 0 1.5px 3px rgb(0 0 0 / 0.7); }
+    /* The stepped recess (tachometer.ts BAY, 111..178 x 104..178 of 200): gear in the upper slot, speed and unit below. */
+    [data-panel="drive-hud"] .dh-top { position: absolute; left: 55.5%; top: 52%; width: 33.5%; height: 37%; box-sizing: border-box; display: block; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+    [data-panel="drive-hud"] .dh-gear { position: absolute; left: 30%; right: 1%; top: 0; height: 37.5%; display: flex; align-items: center; justify-content: center; min-width: 0; padding: 0; border: 0; background: none; font: 800 calc(var(--dh-size) * 0.112)/1 var(--vx-font, system-ui, sans-serif); font-style: italic; color: var(--vx-vermilion, #ff4f24); text-shadow: 0 0 5px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)); transition: text-shadow 0.12s ease-out; }
+    /* (The lower bay narrows along the dial's curve, so speed and unit stand against its straight left wall:
+       test/tach-fit.mjs measures every glyph inside it, "188" and "KM/H" included.) */
+    [data-panel="drive-hud"] .dh-spd { position: absolute; left: 3.5%; width: 66%; top: 37%; height: 29%; display: flex; align-items: center; justify-content: flex-start; min-width: 0; font: 800 calc(var(--dh-size) * 0.105)/1 var(--vx-font, system-ui, sans-serif); font-style: italic; font-variant-numeric: tabular-nums; letter-spacing: -0.03em; text-align: left; color: var(--dh-bone); text-shadow: none; }
+    [data-panel="drive-hud"] .dh-unit { position: absolute; left: 4.5%; width: auto; top: 70%; text-align: left; margin: 0; font: 700 calc(var(--dh-size) * 0.045)/1 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.06em; color: rgb(244 241 234 / 0.7); }
+    /* The shift point: the redline and the gear burn brighter. */
+    [data-panel="drive-hud"].shift .tc-red { opacity: 1; }
+    [data-panel="drive-hud"].shift .tc-red-glow { opacity: 0.42; }
+    [data-panel="drive-hud"].shift .dh-gear { text-shadow: 0 0 4px var(--vx-vermilion, #ff4f24), 0 0 10px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)); }
+    /* DRIFT stands just off the dial's left rim, clear of the figures (it is placed from the speed's recess, 74 px in). */
+    [data-panel="drive-hud"] .dh-drift { position: absolute; right: calc(100% + 78px); top: -8px; white-space: nowrap; }
     /* The camera's name and what to do to start stand beside the dial, only while they have something to say. */
     [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { position: absolute; right: calc(100% + 6px); bottom: 8px; padding: 5px 9px; border: 0; border-radius: 3px; background: rgb(15 18 22 / 0.86); white-space: nowrap; }
     [data-panel="drive-hud"] .dh-cam { color: rgb(226 235 240 / 0.86); }
     [data-panel="drive-hud"] .dh-note { bottom: 34px; }
+    /* Finish & Fittings. The Settings console's four finishes, then the seven enclosures (#1351, hud-shell.ts
+       applyHudEnclosure), which win where one is chosen. Only the housing changes. */
+    [data-vx-finish="walnut"] [data-panel="drive-hud"] { --dh-case: repeating-conic-gradient(from 12deg, #4a2b1b 0 4deg, #7a4f34 4deg 7deg, #5a3824 7deg 11deg, #6d452c 11deg 15deg); --dh-crown: #3a2618; --dh-crown-lip: rgb(214 178 110 / 0.5); }
+    [data-vx-finish="smoke"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 200deg, rgb(70 84 96 / 0.78), rgb(30 38 48 / 0.66) 30%, rgb(84 100 114 / 0.78) 55%, rgb(28 36 46 / 0.7) 80%, rgb(70 84 96 / 0.78)); --dh-crown: rgb(26 33 42 / 0.9); --dh-glass-bg: rgb(16 20 26 / 0.62); }
+    [data-vx-finish="opal"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 200deg, #e9eef1, #c3ced6 22%, #f6f8f9 45%, #b9c5ce 70%, #e9eef1); --dh-crown: #d5dde3; --dh-crown-lip: rgb(255 255 255 / 0.85); --dh-groove: #0c1b20; }
+    html[data-vx-enclosure="graphite-walnut"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 210deg, #141416, #3a3b40 10%, #18181b 24%, #2e2f33 40%, #121214 55%, #393a3f 70%, #161618 86%, #141416); --dh-crown: #151517; --dh-crown-lip: rgb(197 166 109 / 0.45); --dh-glass-bg: rgb(18 18 20 / 0.72); --dh-groove: #071216; }
+    html[data-vx-enclosure="smoke-poly"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 160deg, rgb(73 88 101 / 0.62), rgb(20 29 41 / 0.6) 25%, rgb(174 204 223 / 0.4) 40%, rgb(20 29 41 / 0.62) 60%, rgb(73 88 101 / 0.62)); --dh-crown: rgb(22 30 40 / 0.86); --dh-crown-lip: rgb(174 204 223 / 0.5); --dh-glass-bg: rgb(16 22 30 / 0.6); --dh-groove: #071216; }
+    html[data-vx-enclosure="walnut-bronze"] [data-panel="drive-hud"] { --dh-case: repeating-conic-gradient(from 8deg, #4a2b1b 0 4deg, #86583b 4deg 6deg, #573623 6deg 10deg, #71482e 10deg 14deg); --dh-crown: #46362a; --dh-crown-lip: rgb(197 166 109 / 0.7); --dh-glass-bg: rgb(24 20 16 / 0.74); --dh-groove: #071216; }
+    html[data-vx-enclosure="forged-carbon"] [data-panel="drive-hud"] { --dh-case: repeating-conic-gradient(from 28deg, #181a1d 0 9deg, #2c2f33 9deg 12deg, #1e2023 12deg 21deg, #34383c 21deg 23deg); --dh-crown: #1c1e21; --dh-crown-lip: rgb(186 193 197 / 0.6); --dh-glass-bg: rgb(18 18 20 / 0.72); --dh-groove: #071216; }
+    html[data-vx-enclosure="glazed-ceramic"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 200deg, #ece9df, #fffff5 18%, #b8b3a6 40%, #fffff4 62%, #dfdbce 82%, #ece9df); --dh-crown: #f2efe5; --dh-crown-lip: rgb(255 255 255 / 0.95); --dh-groove: #0c1b20; --dh-glass-bg: rgb(18 18 20 / 0.72); }
+    html[data-vx-enclosure="jade-poly"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 150deg, rgb(50 138 131 / 0.74), rgb(6 44 41 / 0.7) 30%, rgb(120 210 196 / 0.6) 48%, rgb(6 44 41 / 0.72) 68%, rgb(50 138 131 / 0.74)); --dh-crown: rgb(8 52 48 / 0.88); --dh-crown-lip: rgb(207 144 83 / 0.6); --dh-glass-bg: rgb(8 30 28 / 0.62); --dh-groove: #071216; }
+    html[data-vx-enclosure="purple-poly"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 150deg, rgb(130 98 161 / 0.74), rgb(39 23 62 / 0.7) 30%, rgb(196 170 226 / 0.58) 48%, rgb(39 23 62 / 0.72) 68%, rgb(130 98 161 / 0.74)); --dh-crown: rgb(42 26 66 / 0.88); --dh-crown-lip: rgb(206 198 186 / 0.55); --dh-glass-bg: rgb(26 16 40 / 0.62); --dh-groove: #071216; }
   }
+  @keyframes dh-n2o-pulse { from { opacity: 0.8; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { [data-panel="drive-hud"].boost .dh-n2o { animation: none; } }
+  html[data-vx-motion="reduce"] [data-panel="drive-hud"].boost .dh-n2o { animation: none; }
   /* Driving stunt & combo HUD (stunts.ts): slim bolted hardware readout, hidden until scoring, banking, or busting. */
   [data-panel="stunts"] { position: absolute; left: 50%; top: max(18px, calc(env(safe-area-inset-top, 0px) + 12px)); transform: translateX(-50%) scale(1); display: none; flex-direction: column; align-items: center; gap: 3px; min-width: 180px; max-width: min(340px, calc(100vw - 28px)); padding: 6px 13px 8px; border-radius: 6px; border: 1.5px solid var(--vx-hw-rim-hi, rgb(196 222 236 / 0.28)); background: var(--vx-hw-face, linear-gradient(180deg, #2a363f 0%, #212c34 100%)); color: var(--vx-hw-ink, #f2ede4); pointer-events: none; font-variant-numeric: tabular-nums; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.24)) inset, 0 8px 24px rgba(0, 0, 0, 0.48); overflow: hidden; opacity: 1; transition: opacity 0.22s ease-out, border-color 0.2s ease-out, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1); }
   /* On non-plain workshop pages where #hud status line is shown top-left, sit cleanly below it. */
