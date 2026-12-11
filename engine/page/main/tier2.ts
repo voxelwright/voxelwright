@@ -491,7 +491,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getShadow: () => personShadow.shadow, nearMain, jumpEye, first, seen, arrivalAsked, stageWorkbench,
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    getGaragesFeat: () => playFeat?.garages ?? null, getPaused: () => frameLoop.paused,
+    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
+    getPaused: () => frameLoop.paused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => slots.isResetInProgress(),
     getTelemetry: () => slots.telemetry, getInteriorSys: () => playFeat?.interiors ?? null,
@@ -581,6 +582,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   slots.getRewind = () => combatSpells?.rewind ?? null
   slots.getCombat = () => combatSpells?.combat ?? null
+  folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
   slots.getRubble = () => combatSpells?.rubble ?? null
   slots.getGrass = () => combatSpells?.grass ?? null
   slots.getCleave = () => combatSpells?.cleave ?? null
@@ -845,7 +847,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
-    grip: toolsApi.grip, march, marine, getHour: () => atmos.hour, getEars: () => pipelines.ears,
+    grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
+    getHour: () => atmos.hour, getEars: () => pipelines.ears,
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
     getCachedPlaces: () => mapNav.cachedPlaces, ensurePlacesPayload: mapNav.ensurePlacesPayload, prebakeLook,
     onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),

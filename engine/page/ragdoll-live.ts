@@ -22,6 +22,7 @@ export interface ShootablePerson {
   readonly at: readonly [number, number, number]
   readonly yaw: number
   readonly down?: number
+  readonly own?: boolean
   readonly inCar?: boolean
   readonly ragdollPose?: RagdollRenderPose
 }
@@ -194,7 +195,7 @@ export function raycastFolkBones<T extends ShootablePerson>(
   let bestHit: BoneRayHit<T> | null = null
 
   for (const p of people) {
-    if (p.inCar) continue
+    if (p.own || p.inCar) continue
     const pose = poseLookup?.(p.seed) ?? p.ragdollPose
     const isRag = Boolean(pose && pose.limbs.length === BONE_COUNT)
     const cx = isRag ? pose!.pelvisPos[0] : p.at[0]

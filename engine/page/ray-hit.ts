@@ -2,6 +2,8 @@
 // Shared by `engine/page/main.ts` (`rayHit`), `engine/page/street.ts` (`raycast`), and headless checks.
 
 import type { RayHit } from './combat-tools.ts'
+import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
+import { raycastFolkBones, type ShootablePerson } from './ragdoll-live.ts'
 
 export type Vec3 = readonly [number, number, number]
 export type V3 = [number, number, number]
@@ -503,4 +505,27 @@ export function traceWorldRay(
   }
 
   return bestHit
+}
+
+/** Exact bone hits compete with the first piece, vehicle or voxel. Cover wins ties. */
+export function traceFirearmImpact(
+  from: Vec3,
+  dir: Vec3,
+  reach: number,
+  input: RayWorldInput,
+  people: Iterable<ShootablePerson>,
+  poseFor?: (seed: number) => RagdollRenderPose | undefined,
+): RayHit | null {
+  const solid = traceWorldRay(from, dir, reach, { ...input, people: undefined })
+  const npc = raycastFolkBones(from, dir, solid?.dist ?? reach, people, poseFor)
+  if (!npc) return solid
+  return {
+    pos: npc.pos,
+    normal: unitV([-dir[0], -dir[1], -dir[2]]),
+    dist: npc.dist,
+    material: npc.bone === BONE.Head ? 'headshot' : 'flesh',
+    npcSeed: npc.person.seed,
+    npcBone: npc.bone,
+    npcAlreadyRagdoll: npc.alreadyRagdoll,
+  }
 }
