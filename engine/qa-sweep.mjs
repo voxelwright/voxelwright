@@ -742,7 +742,7 @@ const SCENARIO_DEFS = [
       const toolAudit = await page.evaluate(async () => {
         const e = globalThis.engine
         const buttons = [...document.querySelectorAll('#tools button')]
-        const names = buttons.map((b) => b.textContent.replace(/^\d+/, '').trim())
+        const names = buttons.map((b) => [...b.childNodes].filter((n) => n.nodeName !== 'I').map((n) => n.textContent ?? '').join('').trim())
         const picked = []
         for (let i = 0; i < names.length; i++) {
           e.pickTool(i)

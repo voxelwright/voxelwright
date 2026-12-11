@@ -59,7 +59,7 @@ export function hasAimReticle(opts: {
 /** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
 const KIN: Readonly<Record<string, string>> = {
   // 1. Pistols
-  'Six-Seven Pistol': 'pistols',
+  '6.7 Pistol': 'pistols',
   'Deagle .50': 'pistols',
   // 2. SMGs
   'Mac-10': 'smgs',

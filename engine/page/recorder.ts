@@ -72,6 +72,7 @@ export interface PedestrianSnap {
   pace?: number
   down?: number
   name?: string
+  inCar?: boolean
 }
 
 export interface MemorySample {
@@ -681,6 +682,7 @@ export function detectPedestrianGlitches(
     const p = peds[i]
     if (!p || !Array.isArray(p.at) || p.at.length < 3) continue
     if (excludeSeed !== undefined && p.seed === excludeSeed) continue
+    if (p.inCar) continue
     const [x, y, z] = p.at
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       findings.push({

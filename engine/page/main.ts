@@ -173,7 +173,7 @@ async function main() {
   const seen: SeenTimestamps = { first: 0, near: 0, whole: 0 }
   const pluginDraws = pluginPasses()
 
-  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
+  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof BOOT_FEATURES> = new FeatureRegistry(

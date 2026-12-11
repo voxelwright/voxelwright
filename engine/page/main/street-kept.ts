@@ -22,6 +22,7 @@ import type { SharedLent } from '../lent.ts'
 import type { Link } from '../link.ts'
 import type { Living, Making, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
+import { onForecourt } from '../auto-stores.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood, PlacesPayload } from '../neighborhood.ts'
@@ -219,6 +220,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     return out
   }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
+  const storesWanted = !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0'
 
   // ── A realm run alone (#450, local.ts) ─────────────────────────────────
   // Its living things come from a kept library: each a plain file beside the page (sf/kept.mjs), set down where the
@@ -420,7 +422,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       const junctionsFile = streetCfg.junctions
       const life = streetOf({
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
-        noParking: garagesWanted ? (x, z) => isBeforeGarageDoor(x / M, z / M) : undefined,
+        noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)),
         fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
         pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },

@@ -1380,6 +1380,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         const distLabel = opts.district?.() ?? ''
         for (let i = 0; i < list.length; i++) {
           const p = list[i]
+          if (p.inCar) continue
           const dx = p.at[0] - obs.at[0]
           const dz = p.at[2] - obs.at[2]
           if (dx * dx + dz * dz > 90 * 90) continue
