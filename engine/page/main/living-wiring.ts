@@ -299,7 +299,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           rest: resolved.rest,
           bodyLength: Math.max(hero.skin.heat.restSize[0], hero.skin.heat.restSize[2]),
         } : undefined
-        smoke.engine(resolved.world, level, dt, resolveEngineOut(source), thermal)
+        smoke.engine(resolved.world, level, dt, resolveEngineOut(source), thermal, source)
       },
       rain: () => march.rain,
       day: () => march.day,

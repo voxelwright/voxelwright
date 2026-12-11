@@ -12,6 +12,8 @@
 //      and removal without leaking detached emitters.
 //   6. `billows.ts` `FlameSiteRegistry` updates refreshed world buckets in place, expires and rewinds them, and
 //      stays within its site cap.
+//   7. The real `puffs()` particles of a burning car at 10 and 20 m/s, turning and stopping dead, read back from the
+//      instance buffer the GPU draws: nothing that glows is ever left behind on the street, while cold smoke trails.
 //
 //   node engine/test/engine-fire-attach.mjs
 import assert from 'node:assert/strict'
@@ -25,6 +27,7 @@ import {
   VehicleDeformation,
 } from '../page/crash-field.ts'
 import { createLivingWiring } from '../page/main/living-wiring.ts'
+import { puffs } from '../page/puffs.ts'
 import { resolveEngineOut, resolveEngineVent } from '../page/vent-face.ts'
 
 const failures = []
@@ -97,6 +100,57 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   ])
   const piecePos = placeOf(wLow)
   return { placeOf, bonnet, piecePos, f, half }
+}
+
+/** Inert `createLivingWiring` dependencies; a test overrides the ones it watches. */
+function wiringDeps() {
+  return {
+    query: new URLSearchParams(),
+    core: { world_kind: () => 0, ground_at: () => 0, top_at: () => 0, world_under: () => 0 },
+    mover: { postMessage() {} },
+    far: null,
+    controls: {},
+    over: {},
+    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    march: { rain: 0, day: 1 },
+    getMe: () => ({ on: false, id: 0, feet: null, walk() {} }),
+    moving: new Map(),
+    wheelsOff: new Map(),
+    lookFaces: new WeakMap(),
+    smoothing: new Map(),
+    smoothen() {},
+    refitNow: false,
+    falling: { add: () => ({}), refit() {} },
+    smoke: {},
+    debris: { spark() {}, dust() {}, burst() {} },
+    roadTracks: { mark() {}, lift() {} },
+    tireRubber: { lay() {}, lift() {} },
+    racingMix: { crash() {} },
+    hue: () => [0.5, 0.5, 0.5],
+    heroRenderer: async () => ({}),
+    wake() {},
+    worldPace: () => 1,
+    setDriveLens() {},
+    setPlayerSiren() {},
+    openRadioPicker() {},
+    isBeforeGarageDoor: () => false,
+    getMade: () => ({}),
+    getStreetLife: () => null,
+    getPolice: () => null,
+    getGarages: () => null,
+    getRacing: () => null,
+    getPillars: () => null,
+    getEars: () => null,
+    living: () => ({}),
+    stunts: () => ({}),
+    thing: () => ({ id: 0, cells: 0, low: [0, 0, 0], size: [1, 1, 1], com: [0, 0, 0], faces: new Uint32Array(0) }),
+    refitLook() {},
+    rollsOnCarWheels: () => false,
+    engineVent: () => { throw new Error('living-wiring should use resolveEngineVent, not stale puffs.engineVent') },
+    engineVentRest: () => { throw new Error('living-wiring should use resolveEngineVent rest, not stale puffs.engineVentRest') },
+    engineOut: () => { throw new Error('living-wiring should use resolveEngineOut') },
+    introPlant: () => false,
+  }
 }
 
 // 1. Mesh-only SF hero/HSK1 vehicles stay anchored inside the engine bay across all 4 front axes.
@@ -289,54 +343,15 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   const moving = new Map([[42, { pos: [0, 0, 0], rot: [0, 0, 0, 1] }]])
 
   createLivingWiring({
-    query: new URLSearchParams(),
-    core: { world_kind: () => 0, ground_at: () => 0, top_at: () => 0, world_under: () => 0 },
-    mover: { postMessage() {} },
-    far: null,
-    controls: {},
-    over: {},
-    pose: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    march: { rain: 0, day: 1 },
-    getMe: () => ({ on: false, id: 0, feet: null, walk() {} }),
+    ...wiringDeps(),
     moving,
-    wheelsOff: new Map(),
-    lookFaces: new WeakMap(),
-    smoothing: new Map(),
-    smoothen() {},
-    refitNow: false,
-    falling: { add: () => ({}), refit() {} },
     smoke: {
       engine(at, level, dt, out, thermal) { emitted.push({ at: [...at], level, dt, out: out ? [...out] : undefined, thermal }) },
       tireSmoke() {}, exhaust() {}, glint() {}, crash() {},
     },
-    debris: { spark() {}, dust() {}, burst() {} },
-    roadTracks: { mark() {}, lift() {} },
-    tireRubber: { lay() {}, lift() {} },
-    racingMix: { crash() {} },
-    hue: () => [0.5, 0.5, 0.5],
-    heroRenderer: async () => ({}),
-    wake() {},
-    worldPace: () => 1,
-    setDriveLens() {},
-    setPlayerSiren() {},
-    openRadioPicker() {},
     isBeforeGarageDoor: () => nearGarage,
-    getMade: () => ({}),
-    getStreetLife: () => null,
-    getPolice: () => null,
     getGarages: () => ({ phase: garagePhase }),
-    getRacing: () => null,
-    getPillars: () => null,
-    getEars: () => null,
     living: (opts) => { capturedOpts = opts; return { things: [], riding: null, where: () => null, chunks: () => [], wheelDrive: null, damage: () => null } },
-    stunts: () => ({}),
-    thing: () => ({ id: 0, cells: 0, low: [0, 0, 0], size: [1, 1, 1], com: [0, 0, 0], faces: new Uint32Array(0) }),
-    refitLook() {},
-    rollsOnCarWheels: () => false,
-    engineVent: () => { throw new Error('living-wiring should use resolveEngineVent, not stale puffs.engineVent') },
-    engineVentRest: () => { throw new Error('living-wiring should use resolveEngineVent rest, not stale puffs.engineVentRest') },
-    engineOut: () => { throw new Error('living-wiring should use resolveEngineOut') },
-    introPlant: () => false,
   })
 
   assert.ok(capturedOpts?.fx?.engine, 'living-wiring registers fx.engine')
@@ -445,6 +460,213 @@ function makeVehicleFrame(thingSize, front, wLow, wSize, per, bodyPos, rot) {
   const v1 = resolveEngineVent(piece, bonnet1)
   const local1 = invTurned(rot1, [v1.world[0] - pos1[0], v1.world[1] - pos1[1], v1.world[2] - pos1[2]])
   check(dist3(local0, local1) < 1e-6, `voxel-skinned car vent follows exact same open socket across 90° turn + 30 m drive (drift=${dist3(local0, local1).toFixed(6)})`)
+}
+
+// 9. Real particles (#1296): the burning car moves, and everything that glows moves with it.
+{
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= new Proxy({}, { get: () => 1 })
+  globalThis.GPUTextureUsage ??= new Proxy({}, { get: () => 1 })
+  let seed = 1296
+  const realRandom = Math.random
+  Math.random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32 }
+
+  const stub = () => new Proxy(function () {}, { get: (_, k) => (k === 'then' ? undefined : stub()), apply: () => stub() })
+  /** Real `puffs()` on a device that keeps what is written to the instance buffer: the particles the GPU would draw. */
+  async function realPuffs() {
+    let drawn = new Float32Array(0)
+    const queue = {
+      writeBuffer(buffer, _at, data, from = 0, count) {
+        if (buffer.label === 'puff instances') drawn = data.slice(from, from + count)
+      },
+    }
+    const device = new Proxy({}, {
+      get: (_, k) => k === 'then' ? undefined
+        : k === 'queue' ? queue
+        : k === 'createBuffer' ? (d) => ({ label: d.label })
+        : k === 'createRenderPipelineAsync' ? async () => stub()
+        : k === 'createShaderModule' ? () => ({ getCompilationInfo: async () => ({ messages: [] }) })
+        : stub(),
+    })
+    const smoke = await puffs(device, 'rgba16float')
+    smoke.billowsEnabled = false
+    /** Every live particle in world cells, from the same bytes the vertex shader reads. */
+    const particles = (eye) => {
+      drawn = new Float32Array(0)
+      smoke.prepare(stub(), { color: stub(), depth: stub(), size: [1280, 720] }, { eye, forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 })
+      const out = []
+      for (let o = 0; o < drawn.length; o += 12) {
+        out.push({
+          at: [0, 1, 2].map((i) => drawn[o + i] + Math.floor(eye[i] / 64) * 64),
+          cover: drawn[o + 7], heat: drawn[o + 8], late: drawn[o + 11],
+        })
+      }
+      return out
+    }
+    return { smoke, particles }
+  }
+  // Flame tongues (`late < 0`) and anything hot enough for the shader to make it glow.
+  const isFire = (p) => p.late < 0 || p.heat > 0.08
+  // Which Stage-3 emitter a glowing particle came from, by how much it covers.
+  const fireClass = (p) => p.late < 0 ? 'tongue' : p.cover < 0.08 ? 'ember' : p.cover < 0.18 ? 'lick' : 'glow'
+  const flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
+  const CELLS = 10 // world cells a metre
+  const ENVELOPE = 2 * CELLS // no fire 2 m or more from the vent along the ground
+
+  /** A burning saloon: its engine-bay point and source piece at a body position and heading. */
+  function burningCar(id) {
+    const dents = new VehicleDeformation()
+    const frame = (bodyPos, yaw) => makeVehicleFrame([47, 14, 21], 0, [0, -1, 0], [188, 60, 84], 4, bodyPos, eulerQuat(yaw, 0, 0))
+    const f0 = frame([5000, 405, 6000], 0)
+    const state = dents.recordImpact(id, { pos: f0.piecePos, rot: [0, 0, 0, 1], cell: 0.25, born: { com: [0, 0, 0], size: [188, 60, 84] }, front: 0 }, f0.placeOf([46, 6, 10]), [1, 0, 0], 120, 12000)
+    const piece = { pos: f0.piecePos, rot: [0, 0, 0, 1], cell: 0.25, born: { faces: new Uint32Array(0), size: [188, 60, 84], com: [0, 0, 0] }, deform: state, meshDrawn: true }
+    return {
+      piece,
+      pose(bodyPos, yaw) {
+        const f = frame(bodyPos, yaw)
+        piece.pos = f.piecePos
+        piece.rot = eulerQuat(yaw, 0, 0)
+        return { bonnet: f.bonnet, vent: resolveEngineVent(piece, f.bonnet).world }
+      },
+    }
+  }
+
+  /** `createLivingWiring`'s `fx.engine` over the real puffs, as the game calls it. */
+  function wiredEngine(smoke) {
+    let fx = null
+    createLivingWiring({
+      ...wiringDeps(),
+      smoke,
+      living: (opts) => { fx = opts.fx; return { things: [], riding: null, where: () => null, chunks: () => [], wheelDrive: null, damage: () => null } },
+    })
+    return fx.engine
+  }
+
+  // 9a. 10 and 20 m/s in a straight line, with the source piece (living cars) and without (voxel wreck hulks).
+  for (const speed of [10, 20]) {
+    for (const keyed of [true, false]) {
+      const { smoke, particles } = await realPuffs()
+      const engine = wiredEngine(smoke)
+      const car = burningCar(60)
+      const dt = 1 / 60
+      let worst = 0, lowest = Infinity, trail = 0, bare = 0
+      const seen = new Set()
+      for (let step = 0; step < 180; step++) {
+        const { bonnet, vent } = car.pose([5000 + speed * CELLS * step * dt, 405, 6000], 0)
+        engine(bonnet, 0.95, dt, keyed ? car.piece : undefined)
+        smoke.step(dt)
+        const at = keyed ? vent : bonnet
+        const all = particles([at[0], at[1] + 30, at[2] + 60])
+        const fire = all.filter(isFire)
+        if (!fire.length) bare++
+        for (const p of fire) {
+          seen.add(fireClass(p))
+          worst = Math.max(worst, flat(p.at, at))
+          lowest = Math.min(lowest, p.at[1] - at[1])
+        }
+        for (const p of all) if (!isFire(p)) trail = Math.max(trail, at[0] - p.at[0])
+      }
+      const who = `${speed} m/s ${keyed ? 'car' : 'sourceless hulk'}`
+      check(bare === 0 && seen.size === 4, `${who}: fire on every frame, all four kinds seen (${[...seen].sort().join(', ')})`)
+      check(worst < ENVELOPE, `${who}: every glowing particle stays in the engine-bay envelope (worst ${(worst / CELLS).toFixed(2)} m, limit 2 m)`)
+      check(lowest > -4, `${who}: no flame drops to the street below the vent (lowest ${(lowest / CELLS).toFixed(2)} m)`)
+      check(trail > ENVELOPE * 2, `${who}: cold smoke still trails behind (${(trail / CELLS).toFixed(1)} m)`)
+    }
+  }
+
+  // 9b. A hard turn at 20 m/s, then a dead stop: flames neither swing wide nor carry on ahead. The firelight follows.
+  {
+    const { smoke, particles } = await realPuffs()
+    const engine = wiredEngine(smoke)
+    const car = burningCar(61)
+    const dt = 1 / 30
+    let x = 5000, z = 6000, yaw = 0, worst = 0, farLight = 0, lit = 0
+    for (let step = 0; step < 150; step++) {
+      const speed = step < 100 ? 20 : 0
+      if (step >= 40 && step < 100) yaw += dt * 1.6
+      const fwd = turned(eulerQuat(yaw, 0, 0), [1, 0, 0])
+      x += fwd[0] * speed * CELLS * dt
+      z += fwd[2] * speed * CELLS * dt
+      const { bonnet, vent } = car.pose([x, 405, z], yaw)
+      engine(bonnet, 0.95, dt, car.piece)
+      smoke.step(dt)
+      for (const p of particles([vent[0], vent[1] + 30, vent[2] + 60])) if (isFire(p)) worst = Math.max(worst, flat(p.at, vent))
+      smoke.lights({ dark: 1, addPoint: (lx, ly, lz) => { lit++; farLight = Math.max(farLight, flat([lx, ly, lz], vent)) } })
+    }
+    check(worst < ENVELOPE, `20 m/s turn then dead stop: fire stays on the engine bay (worst ${(worst / CELLS).toFixed(2)} m)`)
+    check(lit > 0 && farLight < ENVELOPE, `firelight stays with the car, none left on the road (worst ${(farLight / CELLS).toFixed(2)} m over ${lit} lights)`)
+
+    // 9c. A frozen world keeps the fire, including the first frame after, when the rate is still the frozen one.
+    const still = car.pose([x, 405, z], yaw)
+    const burning = () => particles([still.vent[0], still.vent[1] + 30, still.vent[2] + 60]).filter((p) => isFire(p) && p.late >= 0).length
+    const before = burning()
+    smoke.setRate(0)
+    for (let i = 0; i < 10; i++) { engine(still.bonnet, 0.95, dt, car.piece); smoke.step(0) }
+    engine(still.bonnet, 0.95, dt, car.piece)
+    smoke.setRate(1)
+    smoke.step(dt)
+    check(before > 5 && burning() > before * 0.5, `pausing and resuming does not blow the fire out (${before} -> ${burning()} glowing puffs)`)
+
+    // 9d. Repair, garage or removal: the car is no longer fed, so nothing keeps glowing where it was.
+    smoke.step(dt)
+    smoke.step(dt)
+    const left = particles([still.vent[0], still.vent[1] + 30, still.vent[2] + 60])
+    check(left.some((p) => !isFire(p)) && !left.some(isFire), `an engine no longer fed stops glowing at once; its smoke hangs on (${left.length} cold puffs)`)
+  }
+
+  // 9e. Two burning cars passing each other keep their own flames.
+  {
+    const { smoke, particles } = await realPuffs()
+    const engine = wiredEngine(smoke)
+    const a = burningCar(62), b = burningCar(63)
+    const dt = 1 / 60
+    let worst = 0, fewest = Infinity
+    for (let step = 0; step < 150; step++) {
+      const pa = a.pose([5000 + 200 * step * dt, 405, 6000], 0)
+      const pb = b.pose([5500 - 200 * step * dt, 405, 6030], Math.PI)
+      engine(pa.bonnet, 0.95, dt, a.piece)
+      engine(pb.bonnet, 0.95, dt, b.piece)
+      smoke.step(dt)
+      const fire = particles([pa.vent[0], pa.vent[1] + 30, pa.vent[2] + 60]).filter(isFire)
+      let onA = 0, onB = 0
+      for (const p of fire) {
+        const da = flat(p.at, pa.vent), db = flat(p.at, pb.vent)
+        worst = Math.max(worst, Math.min(da, db))
+        if (da < ENVELOPE) onA++
+        if (db < ENVELOPE) onB++
+      }
+      fewest = Math.min(fewest, onA, onB)
+    }
+    check(worst < ENVELOPE && fewest >= 6, `two cars crossing at 20 m/s each keep their own fire (worst ${(worst / CELLS).toFixed(2)} m, fewest on one car ${fewest})`)
+  }
+
+  // 9f. A puff slot a flame used before is not dragged along when something else takes it over, whoever writes it.
+  const takers = [
+    ['dust', (smoke, at) => smoke.dust(at, 1, 3000, [0.5, 0.5, 0.5])],
+    ['tyre smoke', (smoke, at) => { for (let i = 0; i < 3000; i++) smoke.tireSmoke(at, [0, 0, 0], 1) }],
+    ['nitrous', (smoke, at) => { for (let i = 0; i < 1000; i++) smoke.exhaust(at, [-1, 0, 0], false, true) }],
+    ['backfire', (smoke, at) => { for (let i = 0; i < 750; i++) smoke.exhaust(at, [-1, 0, 0], true) }],
+    ['exhaust', (smoke, at) => { for (let i = 0; i < 3000; i++) smoke.exhaust(at, [-1, 0, 0]) }],
+  ]
+  for (const [name, take] of takers) {
+    const { smoke, particles } = await realPuffs()
+    const car = burningCar(64)
+    const dt = 1 / 60
+    const burn = (x) => {
+      const { vent } = car.pose([x, 405, 6000], 0)
+      smoke.engine(vent, 0.95, dt, undefined, undefined, car.piece)
+      smoke.step(dt)
+    }
+    for (let step = 0; step < 30; step++) burn(5000)
+    take(smoke, [4000, 405, 6000]) // more than the ring holds: every slot is taken again
+    burn(5200)
+    const all = particles([4000, 435, 6060])
+    const kept = all.filter((p) => Math.abs(p.at[0] - 4000) < 100).length
+    const dragged = all.filter((p) => p.at[0] > 4100 && p.at[0] < 4900).length
+    check(kept > 2000 && dragged === 0, `${name} in recycled flame slots stays where it was born (${kept} puffs, ${dragged} dragged)`)
+  }
+
+  Math.random = realRandom
 }
 
 console.log(failures.length ? `FAIL engine-fire-attach: ${failures.length}` : 'ok engine-fire-attach')

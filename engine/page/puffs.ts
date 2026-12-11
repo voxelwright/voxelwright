@@ -105,6 +105,12 @@ const MOST = 3072
 const GRID_PUFFS_MAX = 384
 /** A puff that lives longer than this many seconds is one of the first KEPT. */
 const LASTS = 8, KEPT = 384
+/** Below this heat the shader gives a puff with cover no glow: it is smoke, and the air's, no longer the engine's. */
+const GLOWS = 0.08
+/** How far (cells) a fire nobody names may move in a frame and still be the same fire: 20 m/s at 10 frames a second. */
+const FIRE_REACH = 30
+/** Where a burning engine is this frame; its glowing puffs go with it (#1296). `fed` is the last step it burned. */
+interface FireSeat { readonly car: object | undefined; x: number; y: number; z: number; fed: number }
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
@@ -405,8 +411,8 @@ export interface Puffs {
   exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
   /** A crash (#37): a little road dust and grit knocked up where two things met, `strength` 0 to 1; gone in two seconds. */
   crash(at: readonly [number, number, number], strength: number): void
-  /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). */
-  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number], thermal?: EngineVentHeat): void
+  /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). Everything that glows goes with the engine while it does, and its smoke is left in the air (#1296): `car` names which engine this is from frame to frame; without it, the nearest fire of the frame before is taken for it. A fire not fed for a step stops glowing. */
+  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number], thermal?: EngineVentHeat, car?: object): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
   /** Attaches (or clears) a voxel solidity sampler (and optional bulk box sampler) to drive room-colliding 32^3 volumetric smoke advection (#166). */
@@ -540,6 +546,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const heat = new Float32Array(MOST), heat0 = new Float32Array(MOST), cool = new Float32Array(MOST), rise = new Float32Array(MOST), drag = new Float32Array(MOST)
   const born = new Float64Array(MOST)
   const tone = new Float32Array(MOST * 4), seed = new Float32Array(MOST), late = new Float32Array(MOST), wind = new Float32Array(MOST)
+  // The engine fire a glowing puff rides, and where that fire was when the puff started.
+  const rides = new Array<FireSeat | null>(MOST).fill(null), rodeFrom = new Float64Array(MOST * 3)
+  const fires: FireSeat[] = []
+  let steps = 0
   const packed = new Float32Array(MOST * EACH)
   const order = new Uint16Array(MOST), far = new Float32Array(MOST)
   // Scratch storage for sorting regular puffs + advected grid cells together back-to-front.
@@ -611,8 +621,28 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
   }
 
+  /** The engine fire burning at `at` this frame: `car`'s, or failing a name the nearest one of the frame before. */
+  const fireAt = (at: readonly [number, number, number], car: object | undefined): FireSeat => {
+    let found: FireSeat | undefined, nearest = FIRE_REACH
+    for (const fire of fires) {
+      if (fire.car !== car) continue
+      if (car) { found = fire; break }
+      const d = Math.hypot(at[0] - fire.x, at[1] - fire.y, at[2] - fire.z)
+      // One already fed this frame is another engine's, unless this is the very same spot again.
+      if (d < nearest && (fire.fed !== steps || d < 0.5)) { found = fire; nearest = d }
+    }
+    if (!found) fires.push(found = { car, x: 0, y: 0, z: 0, fed: steps })
+    found.x = at[0]; found.y = at[1]; found.z = at[2]; found.fed = steps
+    dirty = true
+    return found
+  }
+  /** Puts out what still glows on a fire (repaired, garaged, gone): none of it stays burning where the car was. */
+  const putOut = (fire: FireSeat) => {
+    for (let i = 0; i < MOST; i++) if (rides[i] === fire) { rides[i] = null; span[i] = 0; life[i] = 0 }
+  }
+
   /** One puff. `out` is how fast it leaves `at`, in a direction of its own. */
-  const puff = (at: readonly [number, number, number], spread: number, out: number, up: number, o: { size: number; grow: number; life: number; heat: number; cool: number; rise: number; drag: number; colour: readonly [number, number, number]; cover: number; /** How far through its life it has come before it shows at all. */ late?: number; /** How strongly world wind pushes this puff (default 1). */ wind?: number; /** Initial horizontal drift added to velocity. */ drift?: readonly [number, number, number] }) => {
+  const puff = (at: readonly [number, number, number], spread: number, out: number, up: number, o: { size: number; grow: number; life: number; heat: number; cool: number; rise: number; drag: number; colour: readonly [number, number, number]; cover: number; /** How far through its life it has come before it shows at all. */ late?: number; /** How strongly world wind pushes this puff (default 1). */ wind?: number; /** Initial horizontal drift added to velocity. */ drift?: readonly [number, number, number]; /** The engine fire it goes with for as long as it glows. */ fire?: FireSeat }) => {
     // What lasts has places of its own: a street on fire makes hundreds of flames a second, and they would take the
     // place of the smoke and dust over it within seconds.
     const i = o.life > LASTS ? lasting++ % KEPT : KEPT + (next++ % (MOST - KEPT))
@@ -631,6 +661,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     seed[i] = Math.floor(Math.random() * 65536)
     late[i] = o.late ?? 0
     wind[i] = o.wind ?? 1
+    rides[i] = o.fire ?? null
+    if (o.fire) { rodeFrom[i * 3] = o.fire.x; rodeFrom[i * 3 + 1] = o.fire.y; rodeFrom[i * 3 + 2] = o.fire.z }
     dirty = true
   }
   const TWO_HUNDRED_PI = 200 * Math.PI
@@ -666,6 +698,13 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       p[j + 2] = p0[j + 2] + v0[j + 2] * k1
       size[i] = Math.max(0.05, size0[i] + grow[i] * age)
       heat[i] = Math.max(0, heat0[i] - cool[i] * age)
+      const fire = rides[i]
+      if (fire) {
+        const dx = fire.x - rodeFrom[j], dy = fire.y - rodeFrom[j + 1], dz = fire.z - rodeFrom[j + 2]
+        p[j] += dx; p[j + 1] += dy; p[j + 2] += dz
+        // Cooled to smoke: it is left in the air where it has got to, and the car drives out from under it.
+        if (heat[i] <= GLOWS) { p0[j] += dx; p0[j + 1] += dy; p0[j + 2] += dz; rides[i] = null }
+      }
     }
     evaluatedClock = clock
     dirty = false
@@ -695,6 +734,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     pruneAfter(t) {
       if (!Number.isFinite(t)) return
       billowsInst.pruneAfter(t)
+      // The cars are back where they were: their fires start over from there.
+      for (const fire of fires) putOut(fire)
+      fires.length = 0
       for (let i = 0; i < MOST; i++) {
         if (span[i] > 0 && late[i] >= 0 && born[i] > t) {
           span[i] = 0
@@ -707,6 +749,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     clear() {
       span.fill(0)
       life.fill(0)
+      rides.fill(null)
+      fires.length = 0
       live = 0
       next = 0
       lasting = 0
@@ -897,6 +941,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       seed[i] = Math.floor(Math.random() * 65536)
       late[i] = 0
       wind[i] = 1
+      rides[i] = null
       dirty = true
     },
     exhaust(at, dir, pop = false, boost = false) {
@@ -921,6 +966,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           seed[i] = Math.floor(Math.random() * 65536)
           late[i] = 0
           wind[i] = 1
+          rides[i] = null
         }
         dirty = true
         return
@@ -944,6 +990,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           seed[i] = Math.floor(Math.random() * 65536)
           late[i] = 0
           wind[i] = 1
+          rides[i] = null
         }
       }
       const j = KEPT + (next++ % (MOST - KEPT))
@@ -956,6 +1003,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       seed[j] = Math.floor(Math.random() * 65536)
       late[j] = pop ? 0.22 : 0
       wind[j] = 1
+      rides[j] = null
       dirty = true
     },
     crash(at, strength) {
@@ -964,8 +1012,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(at, 1.6, rnd(10, 24) * (0.5 + strength), rnd(3, 9), { size: rnd(1.3, 2.5), grow: rnd(2.8, 4.6), life: rnd(1.0, 1.8), heat: 0, cool: 0, rise: 4, drag: 2.6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.36 })
       }
     },
-    engine(at, level, dt, out, thermal) {
+    engine(at, level, dt, out, thermal, car) {
       if (!Number.isFinite(level) || level < 0.25) return
+      // Before the frozen-world return: a fire follows its car even then, and is not put out for missing a step.
+      const fire = level >= ENGINE_FIRE ? fireAt(at, car) : undefined
       const wdt = Number.isFinite(dt) && dt > 0 ? dt * worldRate : 0
       if (wdt <= 0) return
       const ox = out && Number.isFinite(out[0]) ? out[0] : 0
@@ -1060,7 +1110,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           size: rnd(2.1, 3.2), grow: rnd(3.4, 5.2), life: rnd(1.3, 2.0),
           heat: 0.46 + 0.16 * s3, cool: 0.88, rise: 13.0, drag: 1.6,
           colour: [warmBase * 1.12, warmBase * 0.94, warmBase * 0.82],
-          cover: 0.25 + 0.08 * s3, late: 0.0, wind: 0.65, drift: smokeDrift,
+          cover: 0.25 + 0.08 * s3, late: 0.0, wind: 0.65, drift: smokeDrift, fire,
         })
       }
       if (Math.random() < wdt * (26 + 18 * s3)) {
@@ -1073,7 +1123,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(emberAt, 0.85, rnd(2.2, 5.4), rnd(15, 26), {
           size: rnd(0.38, 0.82), grow: rnd(-0.2, 0.35), life: rnd(0.50, 1.05),
           heat: 0.92 + 0.08 * s3, cool: 1.05, rise: 30, drag: 1.65,
-          colour: [0.24, 0.12, 0.04], cover: 0.05, late: 0.0, wind: 0.58, drift: smokeDrift,
+          colour: [0.24, 0.12, 0.04], cover: 0.05, late: 0.0, wind: 0.58, drift: smokeDrift, fire,
         })
       }
       smokeAcc = Math.min(smokeAcc + wdt, 0.28)
@@ -1146,7 +1196,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(lickAt, 0.45, rnd(1.5, 3.4), rnd(12, 19), {
           size: rnd(1.1, 2.05), grow: rnd(-0.5, 0.45), life: rnd(0.26, 0.52),
           heat: rnd(0.84, 1.0), cool: 2.4, rise: 25, drag: 1.65,
-          colour: [0.08, 0.05, 0.04], cover: 0.12, late: 0.0, wind: 0.55, drift: smokeDrift,
+          colour: [0.08, 0.05, 0.04], cover: 0.12, late: 0.0, wind: 0.55, drift: smokeDrift, fire,
         })
       }
     },
@@ -1187,6 +1237,15 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       recenterEpoch++
       if (grid && solidSampler && h > 0) grid.step(h, 6, 0)
       billowsInst.step(h)
+      if (h > 0) {
+        for (let k = fires.length - 1; k >= 0; k--) {
+          if (fires[k].fed === steps) continue
+          putOut(fires[k])
+          fires.splice(k, 1)
+          dirty = true
+        }
+        steps++
+      }
       syncPuffs(billowsInst.clock, h > 0)
     },
     prepare(encoder, to, view, velocityView = null, temporal) {
