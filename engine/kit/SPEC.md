@@ -106,6 +106,68 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
   draws a light rim on housings, toggles and faders; `prefers-reduced-motion: reduce` makes pips and
   paddles change in place. No rule uses `transition: all`. `engine/test/ui-gates.mjs` holds all of this.
 
+## Studio hardware craft (UI v1)
+
+Studio and hardware menus can fit seven builds over the machined foundation. Obsidian & Walnut
+is the default, with Prism Poly, Bay Mist Horizon, Carbon Low-Pro, Glossy White Ceramic, Atomic
+Jade and Atomic Purple in `HARDWARE_PRESETS`.
+
+Mark the root `data-vx-surface="hardware"` and call `applyHardwareBuild(root)` to use the
+saved build. Pass a build explicitly for a preview. `saveHardwareBuild(build)` writes
+`vw.hwBuild` and returns the normalized choices for applying to any mounted surfaces.
+Copy the current build when editing one axis. Each choice has its own `data-vx-*` attribute.
+
+| Axis | Attribute |
+| --- | --- |
+| Enclosure | `data-vx-enclosure` |
+| Keycap material | `data-vx-keycap-material` |
+| Lighting mode (off, steady, spectrum) | `data-vx-lighting-mode` |
+| Lighting color (six-digit hex) | `data-vx-lighting-color` |
+| Lighting brightness (0–1) | `data-vx-lighting-brightness` |
+| Hardware finish | `data-vx-hardware-finish` |
+| Desk mat | `data-vx-desk-mat` |
+| Match mat to enclosure | `data-vx-sync-mat-to-enclosure` |
+| Switch sound | `data-vx-switch-sound` |
+
+The effective `data-vx-mat` is derived. Matching a mat preserves the stored choice for when
+matching is turned off. Atomic Jade's matched mat is forest-tinted dark weave. Mark any software
+subtree inside a hardware root `data-vx-surface="software"`. BayOS and the full-screen World Map
+use software styling. The hardware build does not set the shared HUD or software palette.
+
+- Assemble `.vx-craft-mat`, `.vx-craft-deck` and `.vx-craft-plate` in that order. Use
+  `.vx-craft-display` for the smoked glass readout on any enclosure, including ceramic.
+- Use a native button with `.vx-craft-key`, a `.vx-craft-cap` holding `.vx-craft-legend`,
+  and an always-present `.vx-craft-led` sibling. The cap descends behind the fixed plate lip
+  only during a press. `aria-pressed` or `aria-selected` latches the groove at full cap height.
+  The cap setting controls skirt depth and optics. The clear cap shows the switch housing and
+  defaults to a north-facing emitter. `data-vx-emitter="south"` seats it at the opposite edge.
+  In a `.vx-craft-tabs` bank with equal seats, set `data-caps="field"`, the
+  `--vx-craft-tab-count`, and each seat's `--vx-craft-tab-position` from `0%` to `100%`
+  to register the continuous Ridgeline print. Call `adopt(root)` for tab behavior.
+- Give list rows and the native checkbox in `.vx-craft-toggle` their own smoked fitting.
+  The same `.vx-craft-led` marks a row via `aria-current="true"` or `aria-selected="true"`
+  and follows the checked paddle of a toggle. Use `aria-hidden="true"` for a lens whose
+  state is already available through its control.
+- `mountStereoVu(host)` fills a `.vx-craft-vu` host with two accessible meter rows.
+  The returned updater takes left and right dBFS. The pinholes are spaced every 2 dB
+  from −24 to 0, with amber starting at −8 and Vermilion at −2. Pass `-Infinity` for silence.
+  The signal colors work even with the build's accent lighting off.
+- `bindHardwareRange(input)` drives the painted mechanism of a labeled range input.
+  Use `.vx-craft-dial` for a rotary with angular or vertical drag, a smoked
+  `.vx-craft-track` with `.vx-craft-segments` and a chamfered thumb for the scrub fader,
+  and `.vx-craft-roller` for the knurled roller. Call its `sync()` after changing a value
+  or bounds from code and `dispose()` on teardown. The aperture uses the kit's
+  `.vx-scroll.vx-craft-aperture` and `.vx-scroll-bar[data-vx-fader]` with `adopt(root)`.
+  Its fixed lips frame native wheel, touch and keyboard scrolling. `kbd.vx-craft-kbd` is
+  the raised inline shortcut cap.
+- With UI clicks enabled, `adopt(root)` connects hardware keys and toggles to the selected
+  synthesized press and release sounds.
+  Call `auditionSwitchSound(id)` from an explicit gesture to hear both strokes at the current
+  sound volume, independently of the UI click setting.
+
+The [hardware craft specimen](showcase/hardware-craft.html) shows the markup and wiring with
+each preset. The headless hardware-craft gate checks the presets, DOM, stylesheet and synthesis.
+
 ## 1. Principles
 
 1. **The voxel is the unit.** Size every part in whole voxels. Build the cap, mount and light

@@ -69,7 +69,9 @@ import { datePicker } from './components/date-picker.js';
 import { carousel } from './components/carousel.js';
 import { resizable } from './components/resizable.js';
 import { codeInput } from './components/code-input.js';
-import { behave, unbehave, plainPart } from './plain.js';
+import { behave, unbehave, plainPart, wireTabs } from './plain.js';
+import { hardwareSwitchSound } from './core/hardware-theme.js';
+import { cue } from './core/sound.js';
 
 export { Model, Part } from './core/model.js';
 export { MATERIALS, LIGHTS, defineMaterial } from './core/materials.js';
@@ -84,7 +86,23 @@ export { Spring, assemble, crumble, PRESS, RELEASE, SLIDE, CALM, PANEL, MOMENTUM
 export { FONTS, registerFont, makeFont, layout as layoutText, measure as measureText } from './core/fonts/index.js';
 
 export { plant, pot, STAGES, stageOf } from './core/plant.js';
-export { sound, cue, volume as soundVolume } from './core/sound.js';
+export { sound, cue, volume as soundVolume, auditionSwitchSound } from './core/sound.js';
+export { HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS, SWITCH_SOUNDS,
+  resolveHardwareBuild, loadHardwareBuild, saveHardwareBuild, applyHardwareBuild } from './core/hardware-theme.js';
+export { bindHardwareRange, mountStereoVu } from './core/hardware-controls.js';
+
+const hardwareStroke = {
+  name: 'hardware-stroke',
+  selector: '.vx-craft-key, .vx-craft-toggle > input',
+  plain(el, on) {
+    if (!hardwareSwitchSound(el)) return;
+    return button.plain(el, on, {
+      momentary: true,
+      keys: el.type === 'checkbox' ? [' '] : [' ', 'Enter'],
+      play: (name) => cue(name, { target: el }),
+    });
+  },
+};
 
 export const components = [
   button, lampKey, toggle, slider, rotary, backplane, field, card, list, tabs, meter, menu, dialog, toastDef, lettering, block, groove, recess, lamp, pointer,
@@ -92,6 +110,8 @@ export const components = [
   bubble, messageScroller, attachment, questionnaire, trace, sheet, drawer, contextMenu, dataTable, chart, themePicker,
   navs, navbar, sidebar, navigationMenu, navigationMenuFloat, menubar, commandPalette, combobox,
   calendar, datePicker, carousel, resizable, codeInput,
+  { name: 'hardware-tabs', selector: '.vx-craft-tabs', plain: wireTabs },
+  hardwareStroke,
 ];
 // what a part must do with no voxels at all
 for (const def of components) if (def.plain) plainPart(def.selector, def.plain);

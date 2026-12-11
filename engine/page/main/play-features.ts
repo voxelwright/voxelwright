@@ -137,6 +137,7 @@ export interface PlayFeaturesDeps {
   readonly limp: ReadonlyMap<number, unknown>
   readonly getPlayerSiren: () => { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null
   readonly getResetInProgress: () => boolean
+  readonly isCarEntryActive?: () => boolean
   readonly recoveryBusy: () => boolean
   readonly playerHealth: PlayerHealth
   readonly onPoliceRelease: (from: OutcomeOrigin) => void
@@ -234,7 +235,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         return f ? { at: f.at, forward: v.forward, yaw: f.yaw } : { at: [pose.x * M, pose.y * M, pose.z * M], forward: v.forward, yaw: pose.yaw }
       },
       candidates: () => [...remoteActors.values()],
-      disabled: () => Boolean((first && !first.engaged) || alive.riding || over.line.open || deps.getMapSys()?.open || deps.getPlayedHud()?.choosing),
+      disabled: () => Boolean((first && !first.engaged) || alive.riding || me.carEntryPose || deps.isCarEntryActive?.() || over.line.open || deps.getMapSys()?.open || deps.getPlayedHud()?.choosing),
       suppressKey: (code) =>
         (actions.matches('grab', code) && Boolean(grip.holding || grip.reach)) ||
         (actions.matches('vehicle', code) && Boolean(alive.near)) ||

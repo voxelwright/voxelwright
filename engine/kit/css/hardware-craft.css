@@ -1,0 +1,671 @@
+/* UI v1 studio hardware. These tokens and painted parts belong to opted-in surfaces. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  :scope {
+    --vx-craft-ink: #f5f0e8;
+    --vx-craft-plate: linear-gradient(#202024, #121214 12%, #17171a);
+    --vx-craft-walnut: repeating-linear-gradient(94deg, #4a2b1b 0, #86583b 3px, #573623 7px, #71482e 13px);
+    --vx-craft-case: var(--vx-craft-walnut);
+    --vx-craft-rail: 10px;
+    --vx-craft-bevel: #ffffff24;
+    --vx-craft-light: color-mix(in srgb, var(--vx-craft-led, #ff4726) calc(100% * var(--vx-craft-power)), #17191d);
+    --vx-craft-power: var(--vx-craft-brightness, .8);
+    --vx-craft-secondary: var(--vx-craft-light);
+    --vx-craft-bounce: 12%;
+    --vx-craft-cap: linear-gradient(#414147, #28282c 40%, #1e1e22);
+    --vx-craft-cap-ink: #fff;
+    --vx-craft-primary-ink: #220b08;
+    --vx-craft-primary: linear-gradient(#ff8c73, #ff4726 48%, #dc3417);
+    --vx-craft-skirt: #101014;
+    --vx-craft-rise: 4px;
+    --vx-craft-metal: linear-gradient(100deg, #5b4023, #efce87 27%, #a58143 50%, #d2ad68 70%, #70532b);
+    --vx-craft-carriage: linear-gradient(90deg, #292d34, #a2a8ac 27%, #565d65 48%, #34393e 85%);
+    --vx-craft-grain: repeating-linear-gradient(90deg, #0005 0 1px, #fff3 1px 2px, transparent 2px 4px);
+    --vx-craft-mat-fiber:
+      repeating-linear-gradient(0deg, #0003 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(90deg, #fff1 0 1px, transparent 1px 4px);
+    --vx-craft-mat-base: #202023;
+    --vx-craft-stitch: #85807480;
+  }
+
+  :scope[data-vx-enclosure="smoke-poly"],
+  :scope[data-vx-enclosure="jade-poly"],
+  :scope[data-vx-enclosure="purple-poly"] {
+    --vx-craft-rail: 7px;
+    --vx-craft-case:
+      radial-gradient(circle at 9px 9px, #352c20 0 1px, #b89957 1.5px 2.5px, #0007 3px, transparent 4px)
+        0 0 / 83px 67px,
+      repeating-linear-gradient(90deg, transparent 0 18px, var(--vx-craft-trace) 18px 19px, transparent 19px 23px),
+      repeating-linear-gradient(0deg, transparent 0 51px, var(--vx-craft-trace) 52px 53px, transparent 54px 67px),
+      linear-gradient(125deg, var(--vx-craft-resin-hi), var(--vx-craft-resin-lo) 40%, var(--vx-craft-resin-hi)), #101719;
+    --vx-craft-plate: linear-gradient(160deg, var(--vx-craft-resin-hi), var(--vx-craft-resin-lo) 33%, #080e16c2);
+  }
+  :scope[data-vx-enclosure="smoke-poly"] {
+    --vx-craft-resin-hi: #49586580;
+    --vx-craft-resin-lo: #141d299e;
+    --vx-craft-trace: #aeccdf25;
+  }
+  :scope[data-vx-enclosure="jade-poly"] {
+    --vx-craft-resin-hi: #328a83ad;
+    --vx-craft-resin-lo: #062c29ac;
+    --vx-craft-trace: #cf90535c;
+  }
+  :scope[data-vx-enclosure="purple-poly"] {
+    --vx-craft-resin-hi: #8262a1ad;
+    --vx-craft-resin-lo: #27173eab;
+    --vx-craft-trace: #cec6ba56;
+  }
+  :scope[data-vx-enclosure="walnut-bronze"] {
+    --vx-craft-rail: 10px;
+    --vx-craft-case: var(--vx-craft-walnut);
+    --vx-craft-plate: linear-gradient(#46362a, #30271f 12%, #2b231d);
+    --vx-craft-inlay: #c5a66d;
+  }
+  :scope[data-vx-enclosure="forged-carbon"] {
+    --vx-craft-case: linear-gradient(90deg, #737b81, #bac1c5 1%, #6d7479 50%, #b2bcc3 99%, #737b81);
+    --vx-craft-plate:
+      repeating-conic-gradient(from 28deg at 48% 54%, #fff0 0 14deg, #fff1 14deg 19deg, #0003 19deg 46deg) 0 0 / 29px 19px,
+      repeating-conic-gradient(from 58deg at 60% 46%, #181a1d 0 16deg, #282b2f 16deg 21deg, #1e2023 21deg 43deg) 0 0 / 47px 28px;
+  }
+  :scope[data-vx-enclosure="glazed-ceramic"] {
+    --vx-craft-case: linear-gradient(108deg, #b8b3a6, #fffff5 6%, #ece9df 13%, #fffff4 70%, #b5b0a3);
+    --vx-craft-plate: linear-gradient(166deg, #fffff8, #e0ddd2 34%, #f7f4eb 45%, #dfdbce);
+    --vx-craft-ink: #211f19;
+    --vx-craft-bevel: #ffffffe0;
+    --vx-craft-bounce: 35%;
+  }
+
+  :scope[data-vx-keycap-material="low-profile-pbt"] {
+    --vx-craft-rise: 2px;
+    --vx-craft-cap: linear-gradient(#333940, #252a30 45%, #1b1e24);
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] {
+    --vx-craft-cap: linear-gradient(#f5e8cc, #d8c29c 78%, #bfa581);
+    --vx-craft-cap-ink: #171b19;
+    --vx-craft-skirt: #685847;
+    --vx-craft-primary: linear-gradient(#e49877, #c77858 65%, #af6047);
+  }
+  :scope[data-vx-keycap-material="glazed-ceramic"] {
+    --vx-craft-rise: 5px;
+    --vx-craft-cap: linear-gradient(157deg, #fffef8 3%, #fefbef 26%, #d5d2c5 28%, #f7f5eb 85%);
+    --vx-craft-cap-ink: #211f19;
+    --vx-craft-skirt: #8b8576;
+    --vx-craft-primary: linear-gradient(157deg, #ffb8a4, #ff8065 25%, #e85133 28%, #ff5b37 67%, #db381e);
+  }
+  :scope[data-vx-keycap-material="clear-poly"] {
+    --vx-craft-clear-legend-bed: #343941;
+    --vx-craft-cap: linear-gradient(105deg, #74949c5c, #2b323b28 25% 78%, #b1c7d34a);
+    --vx-craft-skirt: #525c686e;
+    --vx-craft-primary: var(--vx-craft-cap);
+    --vx-craft-primary-ink: #fff;
+  }
+  :scope[data-vx-keycap-material="frosted-jade"],
+  :scope[data-vx-keycap-material="frosted-purple"] {
+    --vx-craft-cap: linear-gradient(145deg, var(--vx-craft-resin-face), var(--vx-craft-resin-edge));
+    --vx-craft-primary: linear-gradient(150deg, var(--vx-craft-resin-main), var(--vx-craft-resin-main-edge));
+    --vx-craft-skirt: var(--vx-craft-resin-edge);
+    --vx-craft-primary-ink: #1c0e1a;
+  }
+  :scope[data-vx-keycap-material="frosted-jade"] {
+    --vx-craft-resin-face: #276c66c7;
+    --vx-craft-resin-edge: #103b37e8;
+    --vx-craft-resin-main: #ffbf71ed;
+    --vx-craft-resin-main-edge: #e97b34ef;
+  }
+  :scope[data-vx-keycap-material="frosted-purple"] {
+    --vx-craft-resin-face: #654290da;
+    --vx-craft-resin-edge: #3e285ce8;
+    --vx-craft-resin-main: #ffa3eedf;
+    --vx-craft-resin-main-edge: #dc57bcef;
+  }
+
+  :scope[data-vx-lighting-mode="off"] { --vx-craft-power: 0; }
+  :scope[data-vx-lighting-mode="spectrum"] {
+    --vx-craft-secondary: color-mix(in srgb, #ec52f1 calc(100% * var(--vx-craft-power)), #17191d);
+  }
+  :scope[data-vx-hardware-finish="silver-chrome"] {
+    --vx-craft-metal: linear-gradient(100deg, #4d5460, #e3eaf0 25%, #969ea9 55%, #f3f6f8 74%, #5a626e);
+    --vx-craft-carriage: var(--vx-craft-metal);
+  }
+  :scope[data-vx-hardware-finish="brushed-brass"] {
+    --vx-craft-metal: linear-gradient(100deg, #77603c, #d8bf82 28%, #937746 67%, #cdb278);
+    --vx-craft-carriage: var(--vx-craft-metal);
+  }
+  :scope[data-vx-hardware-finish="silver-titanium"] {
+    --vx-craft-metal: linear-gradient(100deg, #62686c, #c3c8cb 35%, #9da5ab 78%, #72797f);
+    --vx-craft-carriage: var(--vx-craft-metal);
+  }
+  :scope[data-vx-hardware-finish="mirror-chrome"] {
+    --vx-craft-metal: linear-gradient(104deg, #51555b, #fff 22%, #dce1e5 40%, #383e43 43%, #b2bdc4 49%, #f6faff 81%, #61696f);
+    --vx-craft-carriage: var(--vx-craft-metal);
+  }
+  :scope[data-vx-hardware-finish="satin-brass"] {
+    --vx-craft-metal: linear-gradient(100deg, #856543, #e2c597 34%, #bd985c 70%, #8f6f3d);
+    --vx-craft-carriage: var(--vx-craft-metal);
+  }
+  :scope[data-vx-hardware-finish="blasted-chrome"] {
+    --vx-craft-metal: linear-gradient(100deg, #5e5b67, #d1cdd9 33%, #9e9ba8 72%, #696675);
+    --vx-craft-carriage: var(--vx-craft-metal);
+  }
+
+  :scope[data-vx-mat="slate-navy"] { --vx-craft-mat-base: #1c2635; }
+  :scope[data-vx-mat="oatmeal"] {
+    --vx-craft-mat-base: #b9a687;
+    --vx-craft-stitch: #624c3e99;
+  }
+  :scope[data-vx-mat="sf-topo"] {
+    --vx-craft-mat-base: #202529;
+    --vx-craft-mat-fiber:
+      repeating-radial-gradient(ellipse at 12% 76%, transparent 0 8px, #abb2b225 9px 10px, transparent 11px 18px),
+      repeating-radial-gradient(ellipse at 92% 15%, transparent 0 17px, #9eafba25 18px 19px, transparent 20px 27px);
+  }
+  :scope[data-vx-mat="dove-felt"] {
+    --vx-craft-mat-base: #b2aea5;
+    --vx-craft-mat-fiber:
+      repeating-linear-gradient(33deg, #fff2 0 1px, transparent 1px 5px),
+      repeating-linear-gradient(151deg, #0002 0 1px, transparent 1px 4px);
+    --vx-craft-stitch: #544d4799;
+  }
+  :scope[data-vx-mat="forest-weave"] { --vx-craft-mat-base: #1f2925; }
+  :scope[data-vx-mat="plum"] { --vx-craft-mat-base: #2b2231; }
+
+  .vx-craft-mat {
+    padding: clamp(10px, 3vw, 30px);
+    border: 4px double #0005;
+    outline: 1px dashed var(--vx-craft-stitch);
+    outline-offset: -7px;
+    border-radius: 10px;
+    background: var(--vx-craft-mat-fiber), var(--vx-craft-mat-base);
+    box-shadow: inset 0 0 24px #0003, 0 12px 24px #0005;
+  }
+  .vx-craft-deck {
+    position: relative;
+    isolation: isolate;
+    padding: 6px var(--vx-craft-rail);
+    border-radius: 7px;
+    background: var(--vx-craft-case);
+    box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -2px #0007, 0 4px 11px #0009;
+  }
+  /* The spectrum diffuser sits inside the perimeter and stays visible with the lamps off. */
+  .vx-craft-deck::before {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 5px;
+    border: 1px solid var(--vx-craft-inlay, #16171ba8);
+    pointer-events: none;
+  }
+  :scope[data-vx-enclosure="smoke-poly"] .vx-craft-deck::before {
+    border-color: transparent;
+    background: linear-gradient(110deg, var(--vx-craft-light), var(--vx-craft-secondary)) border-box;
+    mask: linear-gradient(#000 0 0) padding-box exclude, linear-gradient(#000 0 0);
+  }
+  :scope[data-vx-enclosure="smoke-poly"] .vx-craft-mat:has(.vx-craft-deck) {
+    box-shadow: inset 0 0 24px #0003, inset 16px 0 35px -27px var(--vx-craft-light),
+      inset -16px 0 35px -27px var(--vx-craft-secondary), 0 12px 24px #0005;
+  }
+  .vx-craft-plate {
+    position: relative;
+    color: var(--vx-craft-ink);
+    background: var(--vx-craft-plate);
+    border-radius: 4px;
+    box-shadow: inset 0 1px #0007, inset 0 -1px var(--vx-craft-bevel);
+  }
+  .vx-craft-display {
+    color: #f2f3f4;
+    background: linear-gradient(158deg, #1d2226, #101216 23%, #080a0b);
+    box-shadow: inset 0 2px 4px #000c, 0 1px var(--vx-craft-bevel);
+    border-radius: 3px;
+  }
+
+  /* Key seat, cap assembly and fixed lip. Only press travel moves the cap. */
+  .vx-craft-key {
+    appearance: none;
+    position: relative;
+    isolation: isolate;
+    display: inline-grid;
+    grid-template-rows: 1fr;
+    place-items: stretch;
+    box-sizing: border-box;
+    min-block-size: 38px;
+    padding: 2px 3px calc(4px + var(--vx-craft-rise));
+    border: 0;
+    border-radius: 4px;
+    background: #101116;
+    box-shadow: inset 0 2px 4px #000e, 0 1px var(--vx-craft-bevel);
+    font: 600 .8rem/1.15 var(--vx-font, system-ui);
+    cursor: pointer;
+  }
+  .vx-craft-key::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 4px;
+    border-radius: 0 0 4px 4px;
+    background: linear-gradient(#17181b, #111216 55%, #2a2b30);
+    pointer-events: none;
+  }
+  .vx-craft-cap {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    padding: 5px 8px;
+    border-radius: 3px;
+    background: var(--vx-craft-cap);
+    color: var(--vx-craft-cap-ink);
+    box-shadow: inset 0 1px #fff5, inset 0 -2px #0004, 0 var(--vx-craft-rise) var(--vx-craft-skirt);
+    transition: transform 125ms cubic-bezier(.2,.85,.32,1.2);
+  }
+  .vx-craft-key:active:not(:disabled) > .vx-craft-cap {
+    transform: translateY(var(--vx-craft-rise));
+    transition-duration: 40ms;
+  }
+  .vx-craft-key[data-vx-kind="main"] > .vx-craft-cap {
+    background: var(--vx-craft-primary);
+    color: var(--vx-craft-primary-ink);
+  }
+  .vx-craft-key:disabled { opacity: .66; cursor: default; }
+  .vx-craft-key[aria-selected="true"],
+  .vx-craft-key[aria-pressed="true"],
+  .vx-craft-row[aria-current="true"],
+  .vx-craft-row[aria-selected="true"] {
+    box-shadow: inset 0 2px 4px #000d,
+      inset 0 -1px color-mix(in srgb, var(--vx-craft-light) var(--vx-craft-bounce), #1b1b1f),
+      0 1px color-mix(in srgb, var(--vx-craft-light) var(--vx-craft-bounce), var(--vx-craft-bevel));
+  }
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) .vx-craft-legend {
+    text-decoration: underline solid currentColor 2px;
+    text-underline-offset: .16em;
+  }
+  .vx-craft-row:is([aria-selected="true"], [aria-current="true"])::after {
+    content: "";
+    position: absolute;
+    inset: 5px auto 5px 9px;
+    inline-size: 2px;
+    background: currentColor;
+    pointer-events: none;
+  }
+  .vx-craft-key > .vx-craft-led {
+    position: absolute;
+    z-index: 1;
+    inset: auto 14% 1px;
+    block-size: 3px;
+  }
+  .vx-craft-tabs {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 3px;
+    --vx-craft-tab-count: 1;
+  }
+  .vx-craft-tabs .vx-craft-cap { padding-inline: 3px; }
+
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-cap {
+    background-image: var(--vx-cap-ridge, none), var(--vx-cap-inlay, none), var(--vx-craft-cap);
+    background-size: calc(100% * var(--vx-craft-tab-count)) 100%, calc(100% * var(--vx-craft-tab-count)) 94%, 100% 100%;
+    background-position-x: var(--vx-craft-tab-position, 0%);
+    background-repeat: no-repeat;
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n+2) {
+    --vx-craft-cap: linear-gradient(#ead2ad, #cbb18b);
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n) {
+    --vx-craft-cap: linear-gradient(#e49877, #bd7355);
+  }
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::before,
+  :scope[data-vx-keycap-material="frosted-jade"] .vx-craft-cap::before,
+  :scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 12% 27%;
+    border: 1px solid #080b11ad;
+    border-radius: 2px;
+    background: linear-gradient(90deg, #11161e 0 27%, #343941 28% 72%, #171d23 73%);
+    box-shadow: 0 1px 2px #000a;
+  }
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-legend {
+    color: #fff;
+    background: var(--vx-craft-clear-legend-bed);
+    border-radius: 2px;
+    padding: 0 2px;
+  }
+  /* Both emitter positions end well before the legend's centreline. */
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 0 8% auto;
+    block-size: 23%;
+    opacity: var(--vx-craft-key-power, 0);
+    background: radial-gradient(ellipse at 30% 12%, var(--vx-craft-light), transparent 63%);
+  }
+  :scope[data-vx-keycap-material="clear-poly"] [data-vx-emitter="south"] .vx-craft-cap::after {
+    inset-block: auto 0;
+    background: radial-gradient(ellipse at 70% 88%, var(--vx-craft-secondary), transparent 63%);
+  }
+  :scope[data-vx-keycap-material="frosted-jade"] .vx-craft-cap::before,
+  :scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap::before {
+    opacity: .35;
+    filter: blur(.65px);
+  }
+  :scope[data-vx-keycap-material="frosted-jade"] .vx-craft-cap,
+  :scope[data-vx-keycap-material="frosted-purple"] .vx-craft-cap {
+    box-shadow: inset 0 1px #fff6, inset 0 -5px 11px -4px color-mix(in srgb, var(--vx-craft-light) calc(var(--vx-craft-key-power, 0) * 75%), transparent),
+      0 var(--vx-craft-rise) var(--vx-craft-skirt);
+  }
+  :scope[data-vx-keycap-material="frosted-purple"] [data-vx-kind="alt"] {
+    --vx-craft-cap: linear-gradient(#247685, #205869);
+  }
+  :scope[data-vx-keycap-material="low-profile-pbt"] .vx-craft-key[aria-selected="true"] .vx-craft-legend {
+    color: color-mix(in srgb, var(--vx-craft-light) 44%, white);
+  }
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], :active:not(:disabled)) {
+    --vx-craft-key-power: var(--vx-craft-power);
+  }
+
+  /* One unpowered fitting. Its emitter is inside the recess. */
+  .vx-craft-led {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    border-radius: 2px;
+    background: linear-gradient(#0c0d11, #272b31 56%, #191c21);
+    box-shadow: inset 0 1px 1px #000c, 0 1px var(--vx-craft-bevel);
+    pointer-events: none;
+  }
+  .vx-craft-led::after {
+    content: "";
+    position: absolute;
+    inset: 1px;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--vx-craft-light), var(--vx-craft-secondary));
+    box-shadow: inset 0 0 2px #fff7, 0 0 2px var(--vx-craft-light);
+    opacity: 0;
+  }
+  .vx-craft-led[data-on]::after,
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) > .vx-craft-led::after,
+  .vx-craft-row:is([aria-selected="true"], [aria-current="true"]) > .vx-craft-led::after,
+  .vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led::after {
+    opacity: var(--vx-craft-power);
+  }
+  .vx-craft-row {
+    position: relative;
+    padding: 6px 8px 6px 14px;
+    color: var(--vx-craft-ink);
+    border: 1px solid #81818540;
+    border-radius: 3px;
+    background: var(--vx-craft-plate);
+  }
+  .vx-craft-row > .vx-craft-led {
+    position: absolute;
+    inset: 3px auto 3px 3px;
+    inline-size: 4px;
+  }
+  .vx-craft-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-block-size: 44px;
+    position: relative;
+    cursor: pointer;
+  }
+  .vx-craft-toggle > input {
+    opacity: 0;
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    cursor: inherit;
+  }
+  .vx-craft-toggle-slot {
+    pointer-events: none;
+    position: relative;
+    width: 42px;
+    height: 18px;
+    border-radius: 4px;
+    background: #17191e;
+    box-shadow: inset 0 2px 4px #000d, 0 1px var(--vx-craft-bevel);
+  }
+  .vx-craft-paddle {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 14px;
+    margin: 2px;
+    background: var(--vx-craft-grain), var(--vx-craft-carriage);
+    border-radius: 2px;
+    box-shadow: inset 0 1px #fff7, 0 2px 2px #000a;
+    transition: transform 125ms ease-out;
+  }
+  .vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-paddle { transform: translateX(18px); }
+  .vx-craft-toggle-slot .vx-craft-led { inline-size: 7px; block-size: 7px; border-radius: 50%; }
+
+  .vx-craft-vu { display: grid; gap: 5px; padding: 8px; }
+  .vx-craft-vu-row { display: grid; grid-template-columns: repeat(13, minmax(5px, 1fr)); gap: 3px; }
+  .vx-craft-vu-row .vx-craft-led {
+    width: min(100%, 9px);
+    aspect-ratio: 1;
+    justify-self: center;
+    border-radius: 50%;
+    --vx-craft-power: 1;
+  }
+  .vx-craft-vu-row .vx-craft-led::after {
+    background: radial-gradient(circle at 38% 32%, #ffffffe0 0 9%, var(--vx-craft-light) 36%, #15181b 100%);
+  }
+  .vx-craft-vu-row [data-vx-zone="emerald"] { --vx-craft-light: #36d977; }
+  .vx-craft-vu-row [data-vx-zone="amber"] { --vx-craft-light: #ffbe56; }
+  .vx-craft-vu-row [data-vx-zone="vermilion"] { --vx-craft-light: #ff4726; }
+
+  /* The transparent native range keeps the hit area, drag, keyboard and focus. */
+  .vx-craft-range {
+    position: relative;
+    display: grid;
+    align-items: center;
+    min-block-size: 44px;
+    direction: ltr;
+    --vx-craft-thumb: 16px;
+  }
+  .vx-craft-range > input {
+    appearance: none;
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    cursor: ew-resize;
+  }
+  .vx-craft-range > input::-webkit-slider-thumb { appearance: none; width: var(--vx-craft-thumb); height: 24px; }
+  .vx-craft-range > input::-moz-range-thumb { width: var(--vx-craft-thumb); height: 24px; border: 0; }
+  .vx-craft-track {
+    position: relative;
+    display: grid;
+    align-items: center;
+    block-size: 15px;
+    border-radius: 3px;
+    background: #191c21;
+    box-shadow: inset 0 2px 4px #000d, inset 0 -1px #35393f, 0 1px var(--vx-craft-bevel);
+  }
+  .vx-craft-segments {
+    position: absolute;
+    inset: 5px calc(var(--vx-craft-thumb) / 2);
+    display: flex;
+    gap: 2px;
+  }
+  .vx-craft-segments > .vx-craft-led { flex: 1; }
+  .vx-craft-fader-thumb {
+    position: absolute;
+    inset: -4px auto -4px calc(var(--vx-craft-thumb) / 2 + (100% - var(--vx-craft-thumb)) * var(--vx-craft-position, 0));
+    translate: -50% 0;
+    width: var(--vx-craft-thumb);
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 4px), 0 4px);
+    background: var(--vx-craft-grain), var(--vx-craft-carriage);
+    box-shadow: inset 0 1px #fff8, inset 0 -2px #0009;
+  }
+  .vx-craft-dial {
+    justify-items: center;
+    min-inline-size: 54px;
+    --vx-craft-thumb: 14px;
+  }
+  .vx-craft-dial > input { cursor: ns-resize; touch-action: none; }
+  :is(.vx-craft-toggle, .vx-craft-range):has(> input:disabled) {
+    opacity: .62;
+    cursor: default;
+  }
+  :is(.vx-craft-toggle, .vx-craft-range) > input:disabled { cursor: default; }
+  .vx-craft-dial-face {
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    inline-size: 52px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
+    mask-image: conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+  }
+  .vx-craft-dial-well {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    inline-size: 42px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: #14161b;
+    box-shadow: inset 0 2px 5px #000d, 0 1px var(--vx-craft-bevel);
+    pointer-events: none;
+  }
+  .vx-craft-knob {
+    display: block;
+    position: relative;
+    inline-size: 34px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    rotate: calc(-135deg + 270deg * var(--vx-craft-position, 0));
+    background:
+      repeating-radial-gradient(circle, #0000 0 1px, #0002 1px 1.5px) center / 100% 100%,
+      conic-gradient(from -40deg, #fff0, #fff9, #0006, #fff3, #0005, #fff0),
+      var(--vx-craft-metal);
+    box-shadow: inset 0 0 0 2px #c5bba046, 0 2px 3px #000d;
+  }
+  .vx-craft-knob::after {
+    content: "";
+    position: absolute;
+    inset: 3px calc(50% - 1px) auto;
+    block-size: 6px;
+    border-radius: 1px;
+    background: #14161b;
+    box-shadow: 0 1px #fff9;
+  }
+  .vx-craft-roller {
+    --vx-craft-thumb: 12px;
+    padding-inline: 1px;
+  }
+  .vx-craft-cylinder {
+    display: block;
+    position: relative;
+    block-size: 12px;
+    margin-inline: 8px;
+    border-radius: 4px / 5px;
+    overflow: hidden;
+    background:
+      repeating-linear-gradient(45deg, #0000 0 2px, #0006 2px 3px) calc(var(--vx-craft-position, 0) * 32px) 0,
+      repeating-linear-gradient(-45deg, #0000 0 2px, #fff5 2px 3px) calc(var(--vx-craft-position, 0) * 32px) 0,
+      linear-gradient(#0007, #fff6 30%, #0000 57%, #000a), var(--vx-craft-carriage);
+    box-shadow: inset 2px 0 1px #0008, inset -2px 0 1px #0008;
+  }
+  .vx-craft-cylinder::after {
+    content: "";
+    position: absolute;
+    inset-block: 2px;
+    left: calc(3px + (100% - 8px) * var(--vx-craft-position, 0));
+    width: 2px;
+    background: #151619;
+    box-shadow: 1px 0 #fff8;
+  }
+
+  /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
+  .vx-craft-aperture {
+    --vx: 2px;
+    /* The frame is dark in every build, so its focus ring stays light on ceramic too. */
+    --vx-focus: #f5f0e8;
+    grid-template-columns: minmax(0, 1fr) 18px;
+    gap: 5px;
+    padding: 4px;
+    direction: ltr;
+    background: #17181b;
+    border-radius: 4px;
+    box-shadow: inset 0 2px 5px #000b, 0 1px var(--vx-craft-bevel);
+  }
+  .vx-craft-aperture .vx-scroll-well { position: relative; overflow: hidden; }
+  .vx-craft-aperture .vx-scroll-view { padding: 4px 2px; }
+  .vx-craft-aperture .vx-scroll-well::before,
+  .vx-craft-aperture .vx-scroll-well::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: 6px;
+    background: linear-gradient(#111216 0 2px, #0b0c0e9c 3px, transparent);
+    pointer-events: none;
+  }
+  .vx-craft-aperture .vx-scroll-well::after { inset-block: auto 0; rotate: 180deg; }
+  .vx-craft-aperture[data-vx-on] .vx-scroll-bar { visibility: visible; }
+  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live]) {
+    background:
+      linear-gradient(90deg, transparent 0 38%, #0a0c10 39% 61%, transparent 62%),
+      repeating-linear-gradient(#a6a3a773 0 1px, transparent 1px 12px) center / 100% 100%,
+      #25272d;
+    border-radius: 2px;
+    box-shadow: inset 0 2px 3px #0008;
+  }
+  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live])::after {
+    inset-inline: 2px;
+    border-radius: 2px;
+    clip-path: polygon(2px 0, calc(100% - 2px) 0, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 0 calc(100% - 2px), 0 2px);
+    background: repeating-linear-gradient(#0003 0 1px, #fff4 1px 2px, transparent 2px 4px), var(--vx-craft-carriage);
+    box-shadow: inset 0 1px #fffc, inset 0 -2px #0008;
+  }
+
+  kbd.vx-craft-kbd {
+    display: inline-block;
+    padding: 3px 5px;
+    margin: 0 1px 3px;
+    border-radius: 3px;
+    background: var(--vx-craft-cap);
+    color: var(--vx-craft-cap-ink);
+    font: 600 .85em/1 var(--vx-mono, monospace);
+    box-shadow: inset 0 1px #ffffff55, inset 0 -1px #0005, 0 3px var(--vx-craft-skirt), 0 4px 3px #0007;
+  }
+
+  .vx-craft-key:focus-visible,
+  .vx-craft-toggle:has(input:focus-visible) .vx-craft-toggle-slot,
+  .vx-craft-range:has(input:focus-visible) :is(.vx-craft-track, .vx-craft-dial-well) {
+    outline: 2px solid var(--vx-craft-ink);
+    outline-offset: 1px;
+  }
+  .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) {
+    outline: 2px solid var(--vx-focus);
+    outline-offset: 1px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vx-craft-cap, .vx-craft-paddle { transition: none; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .vx-craft-deck { background-color: #14151a; }
+    :scope:is([data-vx-enclosure="smoke-poly"], [data-vx-enclosure="jade-poly"], [data-vx-enclosure="purple-poly"]) .vx-craft-plate {
+      background: linear-gradient(var(--vx-craft-resin-hi), var(--vx-craft-resin-lo)), #13151a;
+    }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-key, .vx-craft-cap, .vx-craft-row, .vx-craft-toggle-slot, .vx-craft-track, .vx-craft-dial-well, kbd.vx-craft-kbd {
+      border: 1px solid ButtonText;
+    }
+    .vx-craft-led, .vx-craft-paddle, .vx-craft-fader-thumb, .vx-craft-knob, .vx-craft-cylinder,
+    .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; }
+  }
+}
