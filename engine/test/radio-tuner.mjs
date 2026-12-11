@@ -513,7 +513,8 @@ try {
   check(suppressedSnap.afterMenu === suppressedSnap.before && suppressedSnap.afterText === suppressedSnap.before, 'Gamepad D-pad Left radio tuner yields cleanly when menu or text mode consumes input')
 
   // The pad's X sends the radio key with no release: it must not start the hold timer and leave the deck stuck open.
-  await page.evaluate(() => window.__T.controls.tap('KeyQ'))
+  // Driving, where Q is the radio key (the cases above leave the harness on foot).
+  await page.evaluate(() => { window.__T.setDriving(true); window.__T.controls.tap('KeyQ') })
   await page.waitForTimeout(320)
   const keydownOnly = await page.evaluate(() => window.__T.tuner.isOpen())
   check(!keydownOnly, 'A radio press with no key release (pad X) does not open the hold deck')
