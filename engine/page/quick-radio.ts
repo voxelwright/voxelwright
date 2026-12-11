@@ -28,7 +28,8 @@ let live: Live | null = null
 export function installQuickRadio({ controls, radio, wake }: QuickRadioWiring) {
   if (live || typeof document === 'undefined') return
   let youtube: readonly PlaylistItem[] = []
-  const catalog = () => import('./sound/radio-providers.ts').then((m) => { youtube = m.CURATED_PLAYLISTS.youtube })
+  let fm: readonly PlaylistItem[] = []
+  const catalog = () => import('./sound/radio-providers.ts').then((m) => { ({ youtube, fm } = m.CURATED_PLAYLISTS) })
 
   const context = (): QuickContext | null => {
     if (document.hidden) return null
@@ -88,6 +89,7 @@ export function installQuickRadio({ controls, radio, wake }: QuickRadioWiring) {
     radio,
     wake: () => Promise.all([wake(), catalog()]).then(([r]) => r),
     youtube: () => youtube,
+    fm: () => fm,
     context,
     later: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t) },
     show: (next) => {

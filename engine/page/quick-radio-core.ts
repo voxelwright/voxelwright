@@ -45,8 +45,9 @@ export interface QuickRadioDeps {
   radio(): QuickRadioLike | null
   /** Starts sound (a press is the gesture a browser asks for). */
   wake(): Promise<QuickRadioLike | null>
-  /** The curated YouTube catalog; the player's own playlists come from the radio's state. */
+  /** The curated catalog: YouTube's playlists (the player's own come from the radio's state) and the FM stations' second lines. */
   youtube(): readonly PlaylistItem[]
+  fm?(): readonly PlaylistItem[]
   /** Where play is now, or null with a menu or anything else over it. */
   context(): QuickContext | null
   later(fn: () => void, ms: number): () => void
@@ -70,7 +71,7 @@ export function quickRadioCore(deps: QuickRadioDeps) {
     return [...deps.youtube(), ...(s.providers.youtube?.playlists ?? [])].filter((p) => !seen.has(p.id) && !!seen.add(p.id))
   }
   const entriesOf = (s: RadioState, source: QuickSource): QuickEntry[] => source === 'fm'
-    ? s.stations.filter((x) => x.id !== 'off').map((x) => ({ id: x.id, name: x.name, freq: x.freq, subtitle: x.subtitle ?? '', accent: x.accent }))
+    ? s.stations.filter((x) => x.id !== 'off').map((x) => ({ id: x.id, name: x.name, freq: x.freq, subtitle: x.subtitle ?? deps.fm?.().find((p) => p.id === x.id)?.subtitle ?? '', accent: x.accent }))
     : s.enabled.youtube ? playlists(s).map((p) => ({ id: p.id, name: p.name, freq: '', subtitle: p.subtitle ?? '', accent: p.accent ?? '#ff4726', artwork: p.artwork })) : []
   /** The entry on the air in a source, or the one that was last: -1 when neither is in it. */
   const currentIn = (s: RadioState, source: QuickSource, entries: readonly QuickEntry[]) => {

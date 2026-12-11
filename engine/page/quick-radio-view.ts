@@ -30,8 +30,8 @@ const CSS = `
 .qr button:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 .qr kbd { position: absolute; top: 3px; font: 600 10px/1 var(--vx-mono, ui-monospace, monospace); color: var(--qr-dim); opacity: 0.75; }
 .qr-row { display: grid; grid-template-columns: 92px minmax(0, 1fr) 68px; gap: 10px; align-items: stretch; }
-.qr-key { border-radius: 9px; background: var(--qr-cap); color: var(--vx-craft-cap-ink, #fff); border: 1px solid rgb(0 0 0 / 0.55); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 2px 0 rgb(0 0 0 / 0.5); }
-.qr-key:active { translate: 0 1px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14); }
+.qr button.qr-key { border-radius: 9px; background: var(--qr-cap); color: var(--vx-craft-cap-ink, #fff); border: 1px solid rgb(0 0 0 / 0.55); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 2px 0 rgb(0 0 0 / 0.5); }
+.qr button.qr-key:active { translate: 0 1px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14); }
 .qr-banks { display: grid; grid-template-rows: 1fr 1fr; gap: 7px; }
 .qr button.qr-bank { display: flex; align-items: center; gap: 7px; padding: 0 8px; min-height: 40px; font-weight: 700; font-size: 11px; letter-spacing: 0.04em; }
 .qr button.qr-bank:disabled { opacity: 0.4; cursor: default; }
@@ -56,7 +56,7 @@ const CSS = `
 .qr-power svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .qr-groove { width: 32px; height: 4px; border-radius: 2px; background: #090a0c; box-shadow: inset 0 1px 2px #000, 0 1px 0 rgb(255 255 255 / 0.12); }
 .qr[data-on] .qr-groove { background: #2ee578; box-shadow: 0 0 8px #2ee578; }
-.qr[data-focus="power"] .qr-power { border-color: var(--qr-led); box-shadow: 0 0 12px color-mix(in srgb, var(--qr-led) 70%, transparent); }
+.qr[data-focus="power"] button.qr-power { border-color: var(--qr-led); box-shadow: 0 0 12px color-mix(in srgb, var(--qr-led) 70%, transparent); }
 .qr[data-focus="power"] button.qr-tile.mid { border-color: rgb(255 255 255 / 0.3); box-shadow: none; }
 .qr-bar { width: 22%; height: 3px; margin: 6px auto 0; border-radius: 2px; background: var(--qr-led); box-shadow: 0 0 8px var(--qr-led); }
 .qr-rail { position: relative; height: 22px; margin-top: 7px; border-radius: 7px; background: rgb(6 8 10 / 0.66); box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.65); }
