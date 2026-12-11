@@ -688,6 +688,7 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/tachometer.ts": "file",
     "engine/page/near-in-turn.ts": "file",
     "engine/test/car-entry-clips.mjs": "file",
     "engine/test/car-entry.mjs": "file",

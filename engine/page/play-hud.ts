@@ -301,6 +301,20 @@ html:not(.first)[data-hud]:has(#realm.open) :is(#ask:not(.open), #realm .held),
 html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !important; }
 
 #realm[data-hud] .help, #realm[data-hud] .stick { display: none !important; }
+/* ── Driving on a desk, the top corners are clear (#1332) ──
+   At rest only the minimap and the tachometer show. The card of the car's name and keys, the servers key and a lobby's
+   tag go from the top left; the Settings gear and the phone's key from the top right (Esc, the phone's own key and the
+   pad's buttons still open them). Health shows there only on a hit and the stars only while wanted (police-ui.ts), so
+   they take the corners' own places. By touch these keys stay (#1333). */
+@media (pointer: fine) {
+  html[data-hud].driving #card,
+  html[data-hud].driving #lobby-tag,
+  html[data-hud].driving #realm .lobbies,
+  html[data-hud].driving #realm:not(.open) > .fold,
+  html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
+  html[data-hud].driving .police-hud .ph-health { top: var(--vx-hud-edge-top, 9px) !important; }
+  html[data-hud].riding.driving:not(.in-interior):not(.first) .police-hud .ph-wanted { top: var(--vx-hud-edge-top, 9px); right: var(--vx-hud-edge-right, 9px); }
+}
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
 html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */

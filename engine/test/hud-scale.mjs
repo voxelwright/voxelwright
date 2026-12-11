@@ -73,7 +73,8 @@ const HARNESS = `<!doctype html>
 </script></body></html>`
 
 // What stands at a side of the screen, and must be on the page for the check to mean something.
-const CORNERS = ['#minimap', '#where', '.police-hud .ph-health', '.police-hud .ph-wanted', '#realm .fold', '[data-panel="drive-hud"]', '[data-panel="radio-toast"]', '.vw-enter-hint']
+// (The Settings gear is not among them: driving on a desk it is put away, #1332. It is measured on foot, with the tool's key.)
+const CORNERS = ['#minimap', '#where', '.police-hud .ph-health', '.police-hud .ph-wanted', '[data-panel="drive-hud"]', '[data-panel="radio-toast"]', '.vw-enter-hint']
 
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
@@ -149,8 +150,9 @@ try {
     await wide.page.evaluate(() => window.__be('driving'))
     return aim
   }
-  // The held tool's key shows only on foot with the menu shut, so it is measured so and not among the corners.
-  const heldOnFoot = async () => {
+  // The held tool's key and the gear show only on foot with the menu shut, so they are measured so and not among the
+  // corners.
+  const heldOnFoot = async (selector = '#realm .held') => {
     const wasOpen = await wide.page.evaluate(() => {
       window.__be('on foot')
       const realm = document.getElementById('realm'), open = realm.classList.contains('open')
@@ -158,17 +160,18 @@ try {
       return open
     })
     await wide.page.waitForTimeout(500)
-    const box = await wide.page.evaluate(() => {
-      const el = document.querySelector('#realm .held')
+    const box = await wide.page.evaluate((sel) => {
+      const el = document.querySelector(sel)
       if (!el || !el.checkVisibility({ visibilityProperty: true })) return null
       const r = el.getBoundingClientRect()
       return r.width > 0 ? { left: r.left, right: r.right } : null
-    })
+    }, selector)
     await wide.page.evaluate((open) => { document.getElementById('realm').classList.toggle('open', open); window.__be('driving') }, wasOpen)
     return box
   }
   const aimOff = await aimOnFoot()
   const heldOff = await heldOnFoot()
+  const gearOff = await heldOnFoot('#realm .fold')
   await frame(wide.page, true)
   const on = await measure(wide.page)
   const edge = (3440 - 1440 * 16 / 9) / 2
@@ -182,6 +185,8 @@ try {
   check(!!aimOff && !!aimOn && JSON.stringify(aimOn) === JSON.stringify(aimOff), `on foot, the crosshair did not move (${JSON.stringify(aimOff)} then ${JSON.stringify(aimOn)})`)
   const heldOn = await heldOnFoot()
   check(!!heldOff && !!heldOn && heldOn.right <= 3440 - edge + 1 && Math.abs(heldOff.right - heldOn.right - edge) <= 2, `on foot, #realm .held came in by the frame's edge (right ${heldOff ? Math.round(heldOff.right) : 'gone'} then ${heldOn ? Math.round(heldOn.right) : 'gone'}, band ends at ${3440 - edge})`)
+  const gearOn = await heldOnFoot('#realm .fold')
+  check(!!gearOff && !!gearOn && gearOn.right <= 3440 - edge + 1 && Math.abs(gearOff.right - gearOn.right - edge) <= 2, `on foot, #realm .fold came in by the frame's edge (right ${gearOff ? Math.round(gearOff.right) : 'gone'} then ${gearOn ? Math.round(gearOn.right) : 'gone'}, band ends at ${3440 - edge})`)
   if (shots) await wide.page.screenshot({ path: join(shots, 'frame-on.png') })
   for (const how of ['driving', 'on foot', 'armed']) {
     await wide.page.evaluate((h) => window.__be(h), how)

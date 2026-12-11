@@ -424,22 +424,20 @@ const radioVolGap = (css) => {
   const p = /padding-inline:\s*(\d+)px|padding-left:\s*(\d+)px/.exec(range)
   return Number(gap) + Number(m?.[1] ?? m?.[2] ?? 0) + Number(p?.[1] ?? p?.[2] ?? 0)
 }
-check('desktop driving handset (.form-desk) clears Settings (.fold) at 720px, 900px and 1080px (#1336)', () => {
-  const foldTop = num(realmSrc, /#realm\.folds \.fold \{[^}]*top:\s*max\((\d+)px/)
-  const foldMinH = num(realmSrc, /#realm \.fold \{[^}]*min-block-size:\s*(\d+)px/)
-  const foldBottomAt1x = foldTop + foldMinH + 2 // 16 + 44 + 2px kit edge = 62px at 1x
+check('desktop driving handset (.form-desk) keeps its height between the top edge and the tachometer at 720px, 900px and 1080px (#1336, #1332)', () => {
+  // The Settings gear, which this used to stand under, is put away while driving on a desk (#1332).
+  assert.match(playHudSrc, /html\[data-hud\]\.driving #realm:not\(\.open\) > \.fold,/)
   for (const [vw, vh] of [[1280, 720], [1600, 900], [1920, 1080]]) {
     const zoom = hudScaleFor(vw, vh, 1, true)
     const box = deskDriveBox(phoneCss, vh, zoom)
-    const foldBottom = foldBottomAt1x * zoom
-    assert.ok(box.top >= 74 && box.top > foldBottom, `${vw}x${vh}: top ${box.top}px must be >= 74px and below .fold (${foldBottom.toFixed(1)}px)`)
-    assert.ok(Math.abs(box.bottom - (vh - 106 * zoom)) < 0.01, `${vw}x${vh}: bottom keeps 106 layout px clearance above drive-hud`)
+    assert.ok(box.top >= 20 - 0.01, `${vw}x${vh}: top ${box.top}px must be >= 20px`)
+    assert.ok(Math.abs(box.bottom - (vh - 156 * zoom)) < 0.01, `${vw}x${vh}: bottom keeps 156 layout px clearance above drive-hud`)
     assert.ok(box.height >= 530, `${vw}x${vh}: the handset keeps at least 530 screen px, got ${box.height.toFixed(0)}`)
   }
-  assert.deepEqual(deskDriveBox(phoneCss, 720, 1), { bottom: 614, height: 536, top: 78 })
-  // Fails on the old CSS (before capping .ph-chassis when riding.driving): top was 24px, overlapping .fold.
+  assert.deepEqual(deskDriveBox(phoneCss, 720, 1), { bottom: 564, height: 544, top: 20 })
+  // Fails without the driving cap on .ph-chassis: the top runs off the screen.
   const oldPhoneCss = phoneCss.replace(/html\.riding\.driving \[data-panel="phone"\]\.form-desk \.ph-chassis\s*\{[^}]*\}/g, '')
-  assert.ok(deskDriveBox(oldPhoneCss, 720, 1).top < 74, 'old CSS must fail the 720px .fold clearance check')
+  assert.ok(deskDriveBox(oldPhoneCss, 720, 1).top < 20, 'uncapped CSS must fail the 720px top clearance check')
 })
 check('an on-screen keyboard is taken off the driving handset once, not twice (#1336)', () => {
   const selector = 'html.riding.driving [data-panel="phone"].form-desk .ph-chassis'

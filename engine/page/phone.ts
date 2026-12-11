@@ -512,12 +512,30 @@ html:is([data-phone-form="sheet"], [data-phone-form="drawer"]) [data-panel="phon
 [data-panel="phone"].dragging, [data-panel="phone-scrim"].dragging { transition: none; }
 html.first [data-panel="phone"], html.first [data-panel="phone-scrim"],
 html.map-open [data-panel="phone"], html.map-open [data-panel="phone-scrim"] { display: none !important; }
+/* Driving, the handset stands above the desk tachometer (132 px, 9 px off the edge, index.html): 156 leaves 15 px. */
 html.riding.driving [data-panel="phone"].form-desk {
-  bottom: max(106px, calc(env(safe-area-inset-bottom, 0px) + 102px), var(--ph-keyboard, 0px));
+  bottom: max(156px, calc(env(safe-area-inset-bottom, 0px) + 152px), var(--ph-keyboard, 0px));
 }
 @media (max-height: 690px) {
   html.riding.driving [data-panel="phone"].form-desk {
     bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px), var(--ph-keyboard, 0px));
+  }
+}
+/* The open handset takes the top right corner, so the wanted stars (there while driving, play-hud.ts) step to its left,
+   under where a two-line notice ends. 346 = its 22 px edge + 312 px wide + 12. */
+@media (min-width: 521px) {
+  html.riding.driving.phone-open[data-phone-form="desk"] .police-hud .ph-wanted {
+    top: 120px !important;
+    right: max(346px, calc(env(safe-area-inset-right, 0px) + 342px)) !important;
+  }
+}
+/* A window too short to hold it above the dial: it stands beside the dial instead. */
+@media (max-height: 690px) and (min-width: 521px) {
+  html.riding.driving [data-panel="phone"].form-desk {
+    right: max(156px, calc(env(safe-area-inset-right, 0px) + 152px));
+  }
+  html.riding.driving.phone-open[data-phone-form="desk"] .police-hud .ph-wanted {
+    right: max(480px, calc(env(safe-area-inset-right, 0px) + 476px)) !important;
   }
 }
 @media (max-width: 520px) {
@@ -545,13 +563,13 @@ html.riding.driving [data-panel="phone"].form-desk {
   -webkit-user-select: none;
   color-scheme: dark;
 }
-/* Keep the lifted driving handset below the top-right Settings gear (.fold, y <= 62 at 1x): bottom 106 + top clearance 78 = 184px. */
+/* The lifted driving handset keeps 20 px at the top (the Settings gear is put away while driving on a desk, play-hud.ts): bottom 156 + 20. */
 html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
-  height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(0px, max(106px, calc(env(safe-area-inset-bottom, 0px) + 102px)) - var(--ph-keyboard, 0px)) - 78px));
+  height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(0px, max(156px, calc(env(safe-area-inset-bottom, 0px) + 152px)) - var(--ph-keyboard, 0px)) - 20px));
 }
 @media (max-height: 690px) {
   html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
-    height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(0px, max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px)) - var(--ph-keyboard, 0px)) - 78px));
+    height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(0px, max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px)) - var(--ph-keyboard, 0px)) - 20px));
   }
 }
 /* The Vermilion side key, milled into the titanium rail. */

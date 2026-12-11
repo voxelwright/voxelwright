@@ -20,6 +20,7 @@ import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitLabel } from './hud-shell.ts'
+import { n2oOffset, tachAngle, tachBoost, tachFace } from './tachometer.ts'
 import type { Input } from './input.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Answer, Ask } from './mover.ts'
@@ -837,17 +838,21 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
 }
 
 /**
- * The drive HUD's panel (speed, gear, RPM bar, boost bar, the camera toast and note, DRIFT), built once, and the
- * update a driving frame calls. Speed and gear change most frames: each is written into its own kept text node, never
- * `textContent`, so no child list changes under the page. A child list change there made the browser restyle about
- * sixty elements of other panels a frame (#974); test/hud-mutations.mjs counts them.
+ * The drive HUD's panel, built once, and the update a driving frame calls. On a desk it is the round tachometer
+ * (tachometer.ts, #1332): needle, N2O arc, gear and speed. By touch it is the compact read-out (speed, gear, RPM bar,
+ * boost bar); index.html shows one set of parts or the other. The camera toast, the note and DRIFT belong to both.
  *
- * The unit and whether the speedometer (speed, unit, gear, revs) shows are the player's Settings (hud-shell.ts), read
- * here and again on `HUD_PREFS_EVENT`, which rewrites the panel at once: Settings is over the picture while they change.
- * The camera toast, the note, DRIFT and the boost bar stay either way.
+ * Speed and gear change most frames: each is written into its own kept text node, never `textContent`, so no child list
+ * changes under the page. A child list change there made the browser restyle about sixty elements of other panels a
+ * frame (#974); test/hud-mutations.mjs counts them. The needle moves by `transform` and the arc by `stroke-dashoffset`,
+ * each written only when it changes.
+ *
+ * The unit and whether the speedometer shows are the player's Settings (hud-shell.ts), read here and again on
+ * `HUD_PREFS_EVENT`, which rewrites the panel at once: Settings is over the picture while they change. Hidden, the
+ * whole tachometer goes (`.speedo-off`); by touch the speed, unit, gear and revs go and the boost bar stays.
  */
 export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null } = {}) {
-  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial">' + tachFace() + tachBoost() + '<i class="dh-needle"></i><i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
   const spdBox = panel.querySelector<HTMLElement>('.dh-spd')!, unitBox = panel.querySelector<HTMLElement>('.dh-unit')!, gearBox = panel.querySelector<HTMLElement>('.dh-gear')!
   const rpmBox = panel.querySelector<HTMLElement>('.dh-rpm')!
   const spd = spdBox.firstChild as Text
@@ -856,26 +861,40 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   const drift = panel.querySelector<HTMLElement>('.dh-drift')!
   const bars = [...panel.querySelectorAll<HTMLElement>('.dh-rpm i')]
   const boost = panel.querySelector<HTMLElement>('.dh-boost i')!
-  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false
+  const needle = panel.querySelector<HTMLElement>('.dh-needle')!
+  const n2o = panel.querySelector<HTMLElement>('.dh-n2o')!
+  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false, lastDeg = -1, lastOffset = -1
   let unit = loadSpeedUnit(prefs.storage), lastKmh = 0
   const writeSpeed = () => {
     const s = speedInUnit(Math.max(0, lastKmh) / 3.6, unit)
     if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
   }
+  const turnNeedle = (r: number) => {
+    const deg = tachAngle(r)
+    if (deg !== lastDeg) { needle.style.transform = `rotate(${deg}deg)`; lastDeg = deg }
+  }
+  const fillArc = (share: number) => {
+    const offset = n2oOffset(share)
+    if (offset !== lastOffset) { n2o.style.strokeDashoffset = String(offset); lastOffset = offset }
+  }
   const applyPrefs = () => {
     unit = loadSpeedUnit(prefs.storage)
     unitText.data = speedUnitLabel(unit)
     // (By style, not `hidden`, as DRIFT is: #974.)
-    const display = loadShowSpeedo(prefs.storage) ? '' : 'none'
-    for (const box of [spdBox, unitBox, gearBox, rpmBox]) box.style.display = display
+    const show = loadShowSpeedo(prefs.storage)
+    for (const box of [spdBox, unitBox, gearBox, rpmBox]) box.style.display = show ? '' : 'none'
+    panel.classList.toggle('speedo-off', !show)
     writeSpeed()
   }
   applyPrefs()
+  turnNeedle(0)
+  fillArc(1)
   const events = prefs.events === undefined ? (typeof addEventListener === 'function' ? globalThis : null) : prefs.events
   events?.addEventListener(HUD_PREFS_EVENT, applyPrefs)
   const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
     lastKmh = kmh
     writeSpeed()
+    turnNeedle(r)
     const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
@@ -887,7 +906,9 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
     // each toggle restyled other panels, #974.)
     if (drifting !== lastDrift) { drift.style.display = drifting ? '' : 'none'; lastDrift = drifting }
     const burn = burnoutCharge > 0.05
-    const pct = Math.max(0, Math.min(100, Math.round((burn ? burnoutCharge : boostFuel) * 100)))
+    const share = burn ? burnoutCharge : boostFuel
+    fillArc(share)
+    const pct = Math.max(0, Math.min(100, Math.round(share * 100)))
     if (pct !== lastBoost) { boost.style.width = `${pct}%`; lastBoost = pct }
     if (boosting !== lastBoosting) { panel.classList.toggle('boost', boosting); lastBoosting = boosting }
     if (burn !== lastBurn) { panel.classList.toggle('burn', burn); lastBurn = burn }
@@ -1041,7 +1062,7 @@ export function living(o: {
   const touch = driveTouch({ input: o.input })
   const buttons = o.hud.panel('living')
   const cabin = cockpit(o.hud)
-  // Sleek speed, gear, RPM bar, subtle boost bar, camera-mode toast and DRIFT indicator shown while driving a car.
+  // The tachometer (by touch the compact speed read-out), camera-mode toast and DRIFT indicator shown while driving a car.
   const drivePanel = o.hud.panel('drive-hud')
   const { cam: dhCam, note: dhNote, update: updateDriveHud } = driveReadout(drivePanel)
   let lastNote = ''

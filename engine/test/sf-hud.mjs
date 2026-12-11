@@ -763,7 +763,7 @@ try {
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
           const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
-          return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')) }
+          return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')), gear: seen(document.querySelector('#realm .fold')), phoneKey: seen(document.querySelector('[data-panel="phone-trigger"]')), dial: seen(document.querySelector('[data-panel="drive-hud"] .dh-dial .dh-face')) }
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
         if (phone) {
@@ -875,8 +875,14 @@ try {
           }
           await tap('leave')
         } else {
-          check(shown.keys.length === 0 && shown.card, `${scheme}: on a desk the card says the keys, and no keys are shown`)
-          check(shown.servers, `${scheme}: the servers key is shown beside the card (measured against it above)`)
+          if (scheme === 'drive') {
+            // (#1332: driving on a desk the top corners are clear, and the tachometer is the car's own read-out.)
+            check(shown.keys.length === 0 && !shown.card && !shown.servers && !shown.gear && !shown.phoneKey, `drive: on a desk the top corners are clear: no card, servers key, gear or phone key, and no keys (${JSON.stringify({ keys: shown.keys.length, card: shown.card, servers: shown.servers, gear: shown.gear, phone: shown.phoneKey })})`)
+            check(shown.dial, 'drive: on a desk the tachometer is shown')
+          } else {
+            check(shown.keys.length === 0 && shown.card, `${scheme}: on a desk the card says the keys, and no keys are shown`)
+            check(shown.servers, `${scheme}: the servers key is shown beside the card (measured against it above)`)
+          }
           // (#255: no seat view on a desk either: V does nothing, and C goes round the outside views only.)
           await page.keyboard.press('KeyV'); await page.waitForTimeout(400)
           let seated = await page.evaluate(() => globalThis.engine.alive.inside)
