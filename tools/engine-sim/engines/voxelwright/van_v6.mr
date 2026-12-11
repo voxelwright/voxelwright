@@ -138,12 +138,16 @@ public node van_v6_engine {
         throttle_gamma: 2.0,
         fuel: fuel(
             max_burning_efficiency: 0.85,
-            burning_efficiency_randomness: 0.3
+            burning_efficiency_randomness: 0.15
         ),
-        hf_gain: 0.008,
-        noise: 0.8,
-        jitter: 0.25,
-        simulation_frequency: 11000
+        tailpipe: 1.0,
+        silencer_loss: 14.5,
+        flow_noise: 0.5,
+        intake_sound: 0.85,
+        block_sound: 1.1,
+        mechanical_sound: 0.7,
+        cylinder_spread: 0.04,
+        simulation_frequency: 22050
     )
 
     van_wires wires()
@@ -208,7 +212,7 @@ public node van_v6_engine {
         runner_flow_rate: k_carb(200.0),
         runner_length: 16.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.994,
+        idle_throttle_plate_position: 0.9957,
         velocity_decay: 0.5
     )
 

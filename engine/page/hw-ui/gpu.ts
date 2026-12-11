@@ -195,7 +195,9 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       const began = performance.now()
       count = packPrimitives(list, f32, u32, targetSize, frame.scale)
       dropped = Math.max(0, list.length - count)
-      if (count === 0 || targetSize[0] < 1 || targetSize[1] < 1) { encodeMs = performance.now() - began; return false }
+      // Over the cap, nothing is drawn: the caller strips the CSS from every root it drew, so a cut list would leave
+      // the omitted parts with no paint at all.
+      if (count === 0 || list.length > MAX_PRIMS || targetSize[0] < 1 || targetSize[1] < 1) { encodeMs = performance.now() - began; return false }
       const key = `${targetSize[0]}x${targetSize[1]}`
       if (!pyramid || pyramid.key !== key) { pyramid?.texture.destroy(); for (const b of pyramid?.uniforms ?? []) b.destroy(); pyramid = makePyramid(targetSize) }
       const py = pyramid

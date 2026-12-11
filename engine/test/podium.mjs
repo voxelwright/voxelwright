@@ -113,6 +113,7 @@ try {
     const podium = html.indexOf('src="./assets/podium-'), main = html.indexOf('<script type="module" src="./assets/main-')
     assert.ok(podium > 0 && main > podium, 'the podium entry runs before main')
     assert.doesNotMatch(html, /src="\/page\/main\.ts"/)
+    assert.deepEqual(readdirSync(join(out, 'page/brands')).sort(), readdirSync(join(here, 'page/brands')).sort())
     const assets = readdirSync(join(out, 'assets'))
     for (const chunk of [/^c-workbench-[0-9a-f]{8}\.js$/, /^c-workbench-vehicle-[0-9a-f]{8}\.js$/, /^c-podium-ui-[0-9a-f]{8}\.js$/, /^core-[0-9a-f]{8}\.wasm$/]) {
       assert.ok(assets.some((f) => chunk.test(f)), `assets/ has ${chunk}`)

@@ -32,6 +32,7 @@ Engine::Engine() {
     m_dynoMaxSpeed = 0;
     m_dynoHoldStep = 0;
     m_redline = 0;
+    m_displacement = 0.0;
 
     m_throttle = nullptr;
     m_throttleValue = 0.0;
@@ -43,6 +44,10 @@ Engine::Engine() {
     m_tailpipe = 0.0;
     m_silencerLoss = 15.0;
     m_flowNoise = 0.5;
+    m_intakeSound = 1.0;
+    m_blockSound = 1.0;
+    m_mechanicalSound = 1.0;
+    m_cylinderSpread = 0.04;
 }
 
 Engine::~Engine() {
@@ -77,6 +82,10 @@ void Engine::initialize(const Parameters &params) {
     m_tailpipe = params.tailpipe;
     m_silencerLoss = params.silencerLoss;
     m_flowNoise = params.flowNoise;
+    m_intakeSound = params.intakeSound;
+    m_blockSound = params.blockSound;
+    m_mechanicalSound = params.mechanicalSound;
+    m_cylinderSpread = params.cylinderSpread;
 
     m_crankshafts = new Crankshaft[m_crankshaftCount];
     m_cylinderBanks = new CylinderBank[m_cylinderBankCount];

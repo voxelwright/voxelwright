@@ -241,7 +241,7 @@ const ts = read('page/podium-ui.ts')
 check('Podium-01 is the badge on the rail header and the index plate; the plate has an emerald pinhole and an amber OLED counter', () => {
   assert.equal(PODIUM_BADGE, 'Podium-01')
   assert.match(ts, /<p class="pod-sub">Car Podium · <span class="pod-model-badge">\$\{PODIUM_BADGE\}<\/span><\/p>/)
-  assert.match(ts, /<span class="podium-badge-dot" aria-hidden="true"><\/span><span class="podium-badge-name">\$\{esc\(record\.carName\)\}<\/span><span class="podium-badge-tag"[^>]*>\$\{esc\(badgeTagText\(\)\)\}<\/span><span class="podium-badge-model">\$\{PODIUM_BADGE\}<\/span>/)
+  assert.match(ts, /<span class="podium-badge-dot" aria-hidden="true"><\/span><img class="car-brand-mark"[^>]*><span class="podium-badge-name">\$\{esc\(record\.carName\)\}<\/span><span class="podium-badge-tag"[^>]*>\$\{esc\(badgeTagText\(\)\)\}<\/span><span class="podium-badge-model">\$\{PODIUM_BADGE\}<\/span>/)
   assert.match(ts, /return `\$\{pad2\(idx \+ 1\)\}\/\$\{pad2\(cars\.length\)\}`/)
   assert.match(css, /:is\(#podium-panel \.pod-status, #podium-name \.podium-badge-dot\) \{[^}]*var\(--pod-emerald, #36d977\)/)
   assert.match(css, /#podium-name \.podium-badge-tag \{[^}]*color: var\(--pod-amber, #ffb43a\)/)

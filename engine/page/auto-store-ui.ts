@@ -4,6 +4,7 @@
 // pad (d-pad, A, B) and touch all work it; the picture beside it can be dragged to turn round the car.
 // Strictly erasable TypeScript.
 import { BUY_NOTE, STORE_CARS, dollars, type StoreView } from './auto-stores.ts'
+import { brandForCar } from './brands.ts'
 import { paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
 
 export const AUTO_STORE_STYLE = /* css */ `
@@ -31,6 +32,7 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .cars label:has(input:checked) { background: var(--vx-hw-cap-on, #2e1d19); box-shadow: 0 0 0 1.5px var(--vx-vermilion, #ff4f24) inset, 0 0 8px var(--vx-vermilion-bounce, rgb(255 79 36 / 0.25)); }
 #auto-store .cars label:has(input:focus-visible) { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 #auto-store .cars span { font-weight: 600; font-size: 12.5px; color: var(--vx-hw-ink, #f0f4f8); }
+#auto-store .car-name { display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
 #auto-store .cars small { font-size: 11.5px; color: var(--vx-hw-ink-dim, rgb(214 224 234 / 0.78)); font-variant-numeric: tabular-nums; }
 #auto-store .paint-box { display: grid; gap: 9px; }
 ${paintPickerCss('#auto-store')}
@@ -66,7 +68,11 @@ html.auto-store-open :is(#cues, #aim, #ask, #tools, #boom, [data-panel="drive-hu
 
 /** The card's markup. Only what a shopper picks: no cameras, scenes, lights, optics or build line (the podium's workshop). */
 export function autoStoreHtml(): string {
-  const cars = STORE_CARS.map((c) => `<label><input type="radio" name="auto-store-model" value="${c.model}"><span>${c.name}</span><small>${dollars(c.price)}</small></label>`).join('')
+  const cars = STORE_CARS.map((c) => {
+    const brand = brandForCar(c.model)
+    const icon = brand ? `<img class="car-brand-mark" src="${brand.iconUrl}" alt="" width="18" height="18" loading="lazy">` : ''
+    return `<label><input type="radio" name="auto-store-model" value="${c.model}"><span class="car-name">${icon}<span>${c.name}</span></span><small>${dollars(c.price)}</small></label>`
+  }).join('')
   return /* html */ `
   <div class="card vx-machined">
     <i class="vx-bolt tl" aria-hidden="true"></i>

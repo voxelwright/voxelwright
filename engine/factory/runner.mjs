@@ -110,6 +110,35 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return isValidWheelId(candidate) ? candidate : `wheel_${suffix}`
   }
 
+  /** The picture of the job's brand badge (#1373), or null: this job's own badge step's picture once that step is done (drawn, or a
+   *  file dropped in to replace it), else the one the brand came with, else the one kept for the brand since the job began. The job's
+   *  own comes first because the brand keeps the first picture it was given, so a replacement lives only in the step. */
+  function brandBadgeOf(job) {
+    const b = job.inputs.brand
+    if (!b) return null
+    const drawn = job.snapshot.nodes.find((n) => n.saves === 'brandBadge')
+    const own = drawn && job.nodes[drawn.id]?.status === 'done' ? join(nodeDir(job, drawn.id), drawn.out.image) : null
+    return [own, b.badge, b.id ? store.brand(b.id)?.badge : null].find((p) => p && existsSync(p)) ?? null
+  }
+  /** The badge the assembler builds on the car's nose and tail (#1373, engine/sf/assemble/badge.py), passed as VW_BADGE: a shipped
+   *  brand by its id (the stage takes its flat icon, engine/page/brands/<id>-icon.webp), another brand's picture (an upload or the
+   *  drawn one; the stage keys out a flat backdrop), or '' for a car with no brand. A branded job with no picture throws, so the
+   *  step fails with the reason instead of making the car unbranded. */
+  function badgeOf(job) {
+    const b = job.inputs.brand
+    if (!b) return ''
+    const pic = brandBadgeOf(job)
+    if (!pic) throw new Error(`the brand ${b.name} has no badge picture to build on the car (none uploaded and none drawn): give the brand a badge, or make the car without a brand`)
+    if (pic.startsWith(join(REPO, 'engine/sf/badges') + '/') && existsSync(join(REPO, 'engine/page/brands', `${b.id}-icon.webp`))) return b.id
+    return pic
+  }
+  /** The steps a step waits for: the ones it reads, and for the assembler of a branded job the step that draws the brand's badge
+   *  (it reads the badge through the brand, not through a reference). */
+  const waitsOn = (job, node) => (node.assembler && job.inputs.brand
+    ? [...new Set([...upstreamOf(node), ...job.snapshot.nodes.filter((n) => n.saves === 'brandBadge' && job.nodes[n.id]?.status !== 'skipped').map((n) => n.id)])]
+    : upstreamOf(node))
+  const badgeEnv = (job, node) => (node.assembler ? { VW_BADGE: badgeOf(job) } : {})
+
   /** What a step would be run with, and so whether its last result still holds. */
   function keyOf(job, node) {
     const ctx = ctxOf(job, node)
@@ -119,10 +148,11 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (node.kind === 'mesh') def.views = fill(node.views, ctx)
     if (node.kind === 'program') {
       def.args = fill(node.args, ctx)
-      def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job) }
+      def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job), ...badgeEnv(job, node) }
+      if (def.env.VW_BADGE) { const f = existsSync(def.env.VW_BADGE) ? def.env.VW_BADGE : join(REPO, 'engine/page/brands', `${def.env.VW_BADGE}-icon.webp`); def.badge = contentHash(f) }
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
-    def.upstream = upstreamOf(node).map((u) => job.nodes[u]?.key ?? null)
+    def.upstream = waitsOn(job, node).map((u) => job.nodes[u]?.key ?? null)
     def.inputs = Object.keys(job.inputs).filter((k) => JSON.stringify(node).includes(`{input.${k}`)).map((k) => [k, job.inputs[k]])
     def.roll = job.nodes[node.id].roll ?? 0
     return h.update(JSON.stringify(def)).digest('hex').slice(0, 24)
@@ -138,7 +168,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (job.status === 'cancelled' || job.status === 'added') return job.status
     const nodes = job.snapshot.nodes
     const sts = nodes.map((n) => job.nodes[n.id].status)
-    const runnable = nodes.some((n) => job.nodes[n.id].status === 'pending' && upstreamOf(n).every((u) => job.nodes[u]?.status === 'done'))
+    const runnable = nodes.some((n) => job.nodes[n.id].status === 'pending' && waitsOn(job, n).every((u) => job.nodes[u]?.status === 'done'))
     if (sts.includes('running')) return 'running'
     if (runnable) return sts.some((s) => s === 'done' || s === 'failed') ? 'running' : 'queued'
     if (sts.includes('waiting')) return 'waiting'
@@ -194,7 +224,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (!cmd[0]) throw new Error(`no ${node.tool} configured (set it in the factory's config.json)`)
     const env = cleanEnv()
     const safeWheelId = wheelIdOf(job)
-    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId })
+    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId, ...badgeEnv(job, node) })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
     writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
@@ -348,7 +378,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
           for (const node of job.snapshot.nodes) {
             const st = job.nodes[node.id]
             if (st.status !== 'pending') continue
-            const ups = upstreamOf(node).map((u) => job.nodes[u]?.status)
+            const ups = waitsOn(job, node).map((u) => job.nodes[u]?.status)
             if (!ups.every((s) => s === 'done')) continue
             let key
             try { key = keyOf(job, node) } catch (e) {
@@ -475,7 +505,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
 
   function downstreamOf(job, from) {
     const out = new Set([from])
-    for (const n of job.snapshot.nodes) if (upstreamOf(n).some((u) => out.has(u))) out.add(n.id)
+    for (const n of job.snapshot.nodes) if (waitsOn(job, n).some((u) => out.has(u))) out.add(n.id)
     return out
   }
 
@@ -535,7 +565,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (job.status === 'added') throw Object.assign(new Error(`job ${id} was added to the game`), { status: 409 })
     const busyAfter = [...downstreamOf(job, nodeId)].filter((d) => running.has(`${id}/${d}`))
     if (busyAfter.length) throw Object.assign(new Error(`step ${busyAfter.join(', ')} of job ${id} is running and reads this step; stop the job first`), { status: 409 })
-    if (!upstreamOf(node).every((u) => job.nodes[u].status === 'done')) throw Object.assign(new Error(`step ${nodeId} waits on earlier steps`), { status: 409 })
+    if (!waitsOn(job, node).every((u) => job.nodes[u].status === 'done')) throw Object.assign(new Error(`step ${nodeId} waits on earlier steps`), { status: 409 })
     const src = store.uploadPath(uploadId)
     const kind = sniff(readFileSync(src))
     if (node.kind === 'image' ? !MIME[kind] : kind !== 'glb') throw Object.assign(new Error(`step ${nodeId} takes ${node.kind === 'image' ? 'a picture' : 'a GLB mesh'}`), { status: 415 })
@@ -592,7 +622,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       }
     }
     if (existsSync(join(asmDir, asm.out.pics))) cpSync(join(asmDir, asm.out.pics), join(dir, 'pics'), { recursive: true })
-    const badge = job.inputs.brand?.badge ?? (job.nodes.badge?.status === 'done' ? join(nodeDir(job, 'badge'), nodeOf(job, 'badge').out.image) : null)
+    const badge = brandBadgeOf(job)
     if (badge && existsSync(badge)) copyFileSync(badge, join(dir, `badge${EXT[sniff(readFileSync(badge))] ?? '.png'}`))
     if (config.workbenchDir) {
       mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })

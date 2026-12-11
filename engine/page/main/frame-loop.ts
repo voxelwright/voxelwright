@@ -7,6 +7,7 @@ import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { releaseBuffer } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Far } from '../far.ts'
@@ -1419,7 +1420,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const markRoads = (tries: number): void => {
     marksAsked = true
     void roadMarks().then((bytes) => {
-      if (bytes) { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
+      if (bytes) {
+        try { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') }
+        finally { releaseBuffer(bytes) }
+      } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
     })
   }
 

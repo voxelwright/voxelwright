@@ -35,6 +35,25 @@ def unit(v): return v / np.sqrt(np.einsum('ij,ij->i', v, v)).clip(1e-12)[:, None
 def at3(af, f, w):   # barycentric mix of per-face corner values af [F, 3, 3] on faces f: one gather of a face's 9 values, not 3 of a vertex's
     c = af[f]; return c[:, 0] * w[:, 0:1] + c[:, 1] * w[:, 1:2] + c[:, 2] * w[:, 2:3]
 
+def solve_frame(a, b, n, h):
+    """The unit tangent-space vector tn that the page turns back into the normal h: [T B N] tn = h with the columns a, b, n as the page
+    interpolates them (badge.py writes its bevel through this too, so the map has one encoder).
+    The inverse's rows are the columns' cross products over the determinant, and tn is normalised after, so only the determinant's sign is
+    kept. Where |det| < SINGULAR (either collinear columns OR a cancelled/shrunk interpolated T/B/N across a mirrored seam), solve with
+    Tikhonov-damped normal equations so tn stays accurate in the well-conditioned subspace without blowing up the vanished axis before
+    16-bit quantisation."""
+    def cross(u, v): return np.stack([u[:, 1] * v[:, 2] - u[:, 2] * v[:, 1], u[:, 2] * v[:, 0] - u[:, 0] * v[:, 2], u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]], 1)
+    def dot(u, v): return np.einsum('ij,ij->i', u, v)
+    bc = cross(b, n); det = dot(a, bc)
+    tn_ = np.stack([dot(bc, h), dot(cross(n, a), h), dot(cross(a, b), h)], 1) * np.sign(det)[:, None]
+    bad = np.abs(det) < np.float32(SINGULAR)
+    if bad.any():
+        M = np.stack([a[bad], b[bad], n[bad]], 2).astype(np.float64)
+        MtM = np.einsum('nij,nik->njk', M, M) + np.eye(3, dtype=np.float64) * 1e-2
+        Mth = np.einsum('nij,ni->nj', M, h[bad].astype(np.float64))
+        tn_[bad] = np.linalg.solve(MtM, Mth[..., None])[..., 0].astype(tn_.dtype)
+    return unit(tn_)
+
 def bake(low, T, B, hs, hnf, W, H):
     """Tangent-space normals [H, W, 3] (unit) and the covered mask, for one part."""
     li, luv = low['idx'], low['uv']
@@ -105,23 +124,8 @@ def bake(low, T, B, hs, hnf, W, H):
         if got.any():
             Hn[sel[got]] = unit(acc[got] + np.float32(1e-7) * Hn[sel[got]])
             used_miss[sel[got]] = miss_acc[got] / cnt[got]
-    # tn solves [T B N] tn = Hn with the columns as the page interpolates them; the inverse's rows are the columns' cross products
-    # over the determinant, and tn is normalised after, so only the determinant's sign is kept. Where |det| < SINGULAR (either collinear
-    # columns OR a cancelled/shrunk interpolated T/B/N across a mirrored seam), solve with Tikhonov-damped normal equations so tn stays
-    # accurate in the well-conditioned subspace without blowing up the vanished axis before 16-bit quantisation.
-    def solve_tn(tri_, w_, Hn_):
-        a, b, n, h = at3(Tf, tri_, w_), at3(Bf, tri_, w_), at3(lnf, tri_, w_), Hn_
-        def cross(u, v): return np.stack([u[:, 1] * v[:, 2] - u[:, 2] * v[:, 1], u[:, 2] * v[:, 0] - u[:, 0] * v[:, 2], u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]], 1)
-        def dot(u, v): return np.einsum('ij,ij->i', u, v)
-        bc = cross(b, n); det = dot(a, bc)
-        tn_ = np.stack([dot(bc, h), dot(cross(n, a), h), dot(cross(a, b), h)], 1) * np.sign(det)[:, None]
-        bad = np.abs(det) < np.float32(SINGULAR)
-        if bad.any():
-            M = np.stack([a[bad], b[bad], n[bad]], 2).astype(np.float64)
-            MtM = np.einsum('nij,nik->njk', M, M) + np.eye(3, dtype=np.float64) * 1e-2
-            Mth = np.einsum('nij,ni->nj', M, h[bad].astype(np.float64))
-            tn_[bad] = np.linalg.solve(MtM, Mth[..., None])[..., 0].astype(np.float32)
-        return unit(tn_)
+    # tn solves [T B N] tn = Hn with the columns as the page interpolates them (solve_frame).
+    def solve_tn(tri_, w_, Hn_): return solve_frame(at3(Tf, tri_, w_), at3(Bf, tri_, w_), at3(lnf, tri_, w_), Hn_)
     tn = solve_tn(tri, w, Hn)
     img = np.zeros((H * W, 3), np.float32); img[:, 2] = 1; img[at] = tn
     # 1-ring UV chart border gutter texels (~cv adjacent to cv): bilinear filtering along UV chart seams (which xatlas places on creases

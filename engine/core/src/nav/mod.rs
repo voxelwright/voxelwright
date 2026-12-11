@@ -52,6 +52,11 @@ impl NavWorld {
         self.seen_edits = 0;
     }
 
+    /// Approximate heap bytes retained by the navigation cache and path output (#544).
+    pub fn heap_bytes(&self) -> usize {
+        self.cache.heap_bytes() + self.path_out.capacity() * std::mem::size_of::<f32>()
+    }
+
     #[inline]
     pub fn mark_dirty_box(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         self.cache.mark_dirty_box(lo, hi);

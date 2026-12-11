@@ -16,8 +16,6 @@ const LAMP: u16 = 15;
 const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
-const PHONE_MESH_CORNERS: usize = 98_304;
-const PHONE_MESH_CELLS: usize = 1_700_000;
 const MOST_MOVE: f64 = 1.5;
 const REACH: f64 = 5.0;
 /// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
@@ -177,10 +175,7 @@ fn resize_exact_zero<T: Copy + Default>(v: &mut Vec<T>, len: usize) {
     v.resize(len, T::default());
 }
 
-fn resize_smooth_grid<T: Copy + Default>(v: &mut Vec<T>, len: usize, phone: bool) {
-    if phone && (65_537..=PHONE_MESH_CELLS).contains(&len) && v.capacity() < len {
-        *v = Vec::with_capacity(PHONE_MESH_CELLS);
-    }
+fn resize_smooth_grid<T: Copy + Default>(v: &mut Vec<T>, len: usize, _phone: bool) {
     resize_exact_zero(v, len);
 }
 
@@ -191,14 +186,7 @@ impl FineBuf {
 
     pub(crate) fn prepare_cells(&mut self, len: usize) -> *mut Kind {
         if self.cells.capacity() < len {
-            // Keep the same input allocation across ordinary vehicle sizes.
-            const PHONE_FINE_CELLS: usize = 1 << 20;
-            let target = if self.phone && (65_537..=PHONE_FINE_CELLS).contains(&len) {
-                PHONE_FINE_CELLS
-            } else {
-                len
-            };
-            self.cells.reserve_exact(target - self.cells.len());
+            self.cells.reserve_exact(len - self.cells.len());
         }
         self.cells.resize(len, 0);
         self.cells.as_mut_ptr()
@@ -231,25 +219,39 @@ impl FineBuf {
             + self.raw_bytes.capacity()
     }
 
-    /// Drops dense temporary grids and keeps a bounded queue and corner workspace for repeat phone car meshes.
+    /// Drops dense temporary grids and corner workspaces after smoothing so `mainCore` never retains
+    /// multi-megabyte scratch buffers between rare phone car/chunk remeshes (#544).
     fn release_smooth_scratch(&mut self) {
         self.wall = Vec::new();
         self.sum = Vec::new();
         self.shut = Vec::new();
-        if !self.phone || self.queue.capacity() > PHONE_MESH_CELLS {
-            self.queue = Vec::new();
-        }
-        if !self.phone || self.known.capacity() > PHONE_MESH_CORNERS {
-            self.known = Vec::new();
-            self.moves = Vec::new();
-            self.even = Vec::new();
-            self.eased = Vec::new();
-            self.places = Vec::new();
-        }
+        self.queue = Vec::new();
+        self.known = Vec::new();
+        self.moves = Vec::new();
+        self.even = Vec::new();
+        self.eased = Vec::new();
+        self.places = Vec::new();
         self.baked_words = Vec::new();
         self.baked_set = Vec::new();
         self.baked_flag = Vec::new();
         self.holes = Vec::new();
+    }
+
+    /// Releases phone-tier output/input buffers after JS has copied them out so `FineBuf` returns to ~0 B at rest (#544).
+    pub fn trim_phone(&mut self) {
+        if !self.phone {
+            return;
+        }
+        self.release_smooth_scratch();
+        self.cells = Vec::new();
+        self.out_cells = Vec::new();
+        self.bytes = Vec::new();
+        self.palette = Vec::new();
+        self.faces = Vec::new();
+        self.smooth = Vec::new();
+        self.surface = Vec::new();
+        self.out_air = Vec::new();
+        self.raw_bytes = Vec::new();
     }
 }
 
@@ -1100,16 +1102,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
             }
         }
     }
-    let slot = &mut buf.queue;
-    let known = &mut buf.known;
-    let baked_flag = &mut buf.baked_flag;
-    let baked_words = &buf.baked_words;
-    let sum_ref = &buf.sum;
-    let shut_ref = &buf.shut;
-    let wall_ref = &buf.wall;
     let strides: [isize; 3] = [1, sy as isize, pw as isize];
-    let sum_ptr = sum_ref.as_ptr();
-    let shut_ptr = shut_ref.as_ptr();
     let n0 = &way.normal[0];
     let n1 = &way.normal[1];
     let n2 = &way.normal[2];
@@ -1117,35 +1110,28 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
     let shape_l = &way.shape;
     let small_l = &way.small;
 
-    // 6. Merged face pass with smooth corners: once through for every corner an outside face has; their moves
-    //    eased; then the faces, with their words (fine.ts).
-    let faces_out = &mut buf.faces;
-    let smooth_out = &mut buf.smooth;
+    // 6. Merged face pass with smooth corners: pass 0 discovers every outside corner using `sum`/`shut`;
+    //    then `sum`/`shut` (~9 MiB on car-sized grids) are dropped before easing/evening and face emission
+    //    so `even`/`eased`/`faces`/`smooth` never coexist with the 3D prefix tables (#544).
     buf.moves.clear();
     buf.places.clear();
-    let moves = &mut buf.moves;
-    let even = &mut buf.even;
-    let eased = &mut buf.eased;
-    let places = &mut buf.places;
-    if buf.phone && pn > PHONE_MESH_CORNERS {
-        known.reserve_exact(PHONE_MESH_CORNERS);
-        moves.reserve_exact(PHONE_MESH_CORNERS);
-        even.clear();
-        even.reserve_exact(PHONE_MESH_CORNERS);
-        eased.clear();
-        eased.reserve_exact(PHONE_MESH_CORNERS);
-        places.reserve_exact(PHONE_MESH_CORNERS);
-    }
+    buf.even.clear();
+    buf.eased.clear();
     let mut here = [0u32; 4];
     let mut first = [0u32; 4];
     let mut last = [0u32; 4];
 
     for pass in 0..2usize {
     if pass == 1 {
-        let count = moves.len();
+        let count = buf.moves.len();
+        let slot = &buf.queue;
+        let known = &mut buf.known;
+        let baked_flag = &buf.baked_flag;
+        let moves = &mut buf.moves;
+        let places = &buf.places;
         // Each corner's normal and openness evened with those a cell from it that look much the same way (fine.ts).
-        even.clear();
-        even.resize(count, [0.0f32; 4]);
+        resize_exact_zero(&mut buf.even, count);
+        let even = &mut buf.even;
         for _ in 0..EVEN_TURNS {
             for c in 0..count {
                 let kc = known[c];
@@ -1189,8 +1175,8 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
         for c in 0..count {
             known[c][3] = js_round(known[c][3] as f64) as f32;
         }
-        eased.clear();
-        eased.resize(count, 0.0);
+        resize_exact_zero(&mut buf.eased, count);
+        let eased = &mut buf.eased;
         for _ in 0..EASE_TURNS {
             for c in 0..count {
                 if use_surface && baked_flag[c] != 0 {
@@ -1215,9 +1201,21 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
         for c in 0..count {
             known[c][4] = clamp(js_round(moves[c] * 64.0 / 3.0) + 32.0, 0.0, 63.0) as f32;
         }
-        faces_out.clear();
-        smooth_out.clear();
+        buf.faces.clear();
+        buf.smooth.clear();
     }
+    let cells = &buf.cells[..n];
+    let slot = &mut buf.queue;
+    let known = &mut buf.known;
+    let baked_flag = &mut buf.baked_flag;
+    let baked_words = &buf.baked_words;
+    let wall_ref = &buf.wall;
+    let sum_ptr = buf.sum.as_ptr();
+    let shut_ptr = buf.shut.as_ptr();
+    let moves = &mut buf.moves;
+    let places = &mut buf.places;
+    let faces_out = &mut buf.faces;
+    let smooth_out = &mut buf.smooth;
     for axis in 0..3usize {
         for side in 0..2usize {
             let step: isize = side as isize * 2 - 1;
@@ -1298,7 +1296,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
                                     }
                                     let idx = if slot[qi] != 0 {
                                         (slot[qi] - 1) as usize
-                                    } else {
+                                    } else if pass == 0 {
                                         let mut nx = 0.0f64;
                                         let mut ny = 0.0f64;
                                         let mut nz = 0.0f64;
@@ -1446,6 +1444,8 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
                                         }
                                         slot[qi] = (id + 1) as u32;
                                         id
+                                    } else {
+                                        0
                                     };
                                     let kv = known[idx];
                                     let (mut nx, mut ny, mut nz) = (kv[0] as f64, kv[1] as f64, kv[2] as f64);
@@ -1497,7 +1497,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
                                 continue;
                             }
                         }
-                        if kind != 0 {
+                        if pass == 1 && kind != 0 {
                             let sx = if axis == 0 { b } else { start };
                             let sz = if axis == 0 { start } else { b };
                             faces_out.push((sx | (a << 10) | (sz << 20)) as u32);
@@ -1522,7 +1522,7 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
         }
     }
     }
-    let out_faces = faces_out.len() / 2;
+    let out_faces = buf.faces.len() / 2;
     if use_surface {
         for &qi in &buf.baked_set {
             buf.baked_words[qi] = 0;

@@ -60,7 +60,19 @@ function renderBrandPick() {
   const cur = sel.value
   sel.innerHTML = '<option value="">No brand</option>' + state.brands.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}${b.badge ? '' : ' (no badge yet)'}</option>`).join('') + '<option value="+new">New brand…</option>'
   sel.value = [...sel.options].some((o) => o.value === cur) ? cur : ''
-  $('#newbrand').hidden = sel.value !== '+new'
+  showBrandPick()
+}
+
+function showBrandPick() {
+  const id = $('#brand').value
+  $('#newbrand').hidden = id !== '+new'
+  const brand = state.brands.find((b) => b.id === id)
+  const image = $('#brand-preview')
+  const url = brand?.badge ? `/api/brands/${encodeURIComponent(id)}/${brand.shipped ? 'preview' : 'badge'}` : null
+  if (image.getAttribute('src') === url) return
+  if (url) image.src = url
+  else image.removeAttribute('src')
+  image.hidden = !url
 }
 
 function renderWfPick() {
@@ -102,7 +114,8 @@ function wireNewCar() {
   for (const ev of ['dragenter', 'dragover']) drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over') })
   for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('over'))
   drop.addEventListener('drop', (e) => { e.preventDefault(); addPhotos(e.dataTransfer.files) })
-  $('#brand').addEventListener('change', () => { $('#newbrand').hidden = $('#brand').value !== '+new' })
+  $('#brand').addEventListener('change', showBrandPick)
+  $('#brand-preview').addEventListener('error', (e) => { e.currentTarget.hidden = true })
   $('#wf-pick').addEventListener('change', costNote)
   const bd = $('#badge-drop')
   bd.addEventListener('click', () => $('#badge').click())

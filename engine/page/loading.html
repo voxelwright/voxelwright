@@ -47,6 +47,8 @@
   #loading:not([data-loader=fog]) .bar { display: block; }
   #loading.out { opacity: 0; transition: opacity 0.9s ease-in-out; }
   #loading .card { position: absolute; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom)); display: grid; gap: 8px; min-width: 210px; padding: 12px 14px 13px; border-radius: 12px; background: rgba(12, 16, 22, 0.66); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); color: #e8ecf1; box-shadow: inset 0 1px rgba(255, 255, 255, 0.08), 0 8px 28px rgba(8, 12, 18, 0.28); animation: loading-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) 0.2s both; transition: opacity 0.4s ease-out, translate 0.4s ease-out; }
+  #loading .car-feature { display: flex; align-items: center; gap: 8px; font: 600 13px/1.25 system-ui, sans-serif; }
+  #loading .car-feature[hidden] { display: none; }
   #loading h1 { margin: 0; font: 400 19px/1 "Vox Zakon Loader", "Vox Zakon", system-ui, sans-serif; letter-spacing: 0.06em; text-transform: uppercase; }
   #loading p { margin: 0; font: 500 13px/1.3 -apple-system, system-ui, sans-serif; color: #cfd6df; }
   #loading p.next { animation: loading-say 0.22s ease-out; }
@@ -93,7 +95,7 @@
 </style>
 <div id="loading" data-loader="fog" tabindex="-1" role="progressbar" aria-label="Opening {{name}}" aria-valuemin="0" aria-valuemax="6" aria-valuenow="0">
   <canvas aria-hidden="true"></canvas>
-  <div class="card"><h1>{{name}}</h1><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li></ol><div class="bar" aria-hidden="true"><i></i></div><div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div><div class="slow" role="status" hidden><span>Still going — a slow connection can take a while.</span><button type="button">Reload</button></div></div>
+  <div class="card"><h1>{{name}}</h1><div class="car-feature" hidden><img class="car-brand-mark" alt="" width="48" height="48" fetchpriority="low"><span></span></div><p></p><ol aria-hidden="true"><li></li><li></li><li></li><li></li><li></li><li></li></ol><div class="bar" aria-hidden="true"><i></i></div><div class="skip" hidden><button type="button">Skip</button><span>May stutter briefly while graphics finish warming</span></div><div class="slow" role="status" hidden><span>Still going — a slow connection can take a while.</span><button type="button">Reload</button></div></div>
 </div>
 <script>
 (() => {
@@ -122,6 +124,12 @@
   const chosen = (() => { try { const r = JSON.parse(localStorage.getItem('voxelwright.save') || 'null')?.records?.loader; return r ? r.value?.id ?? null : localStorage.getItem('voxelwright.loader') } catch { return null } })()
   let kind = [asked.get('loader'), chosen, 'podium'].find((k) => k && Object.hasOwn(KINDS, k))
   if (!KINDS[kind]) kind = PODIUM ? 'podium' : POSTCARDS ? 'postcards' : 'fog'
+  if (kind === 'podium' && PODIUM.feature) {
+    const feature = root.querySelector('.car-feature')
+    feature.querySelector('span').textContent = PODIUM.feature.name
+    feature.querySelector('img').src = PODIUM.feature.badge
+    feature.hidden = false
+  }
   const which = () => (!PICTURES ? null : told !== undefined ? told : ['at', 'look', 'fov', 'roll'].some((k) => asked.has(k)) ? null : innerHeight > innerWidth ? 'upright' : 'wide')
 
   let reached = 0, share = 0, since = performance.now(), finishing = 0, over = false, failed = false, shadersSkipped = false

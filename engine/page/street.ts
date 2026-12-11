@@ -47,7 +47,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
-import { createNavWarm, warmNav } from './nav-warm.ts'
+import { createNavWarm, warmNav, WARM_TILES, WARM_TILES_PHONE } from './nav-warm.ts'
 import { buildSignalAxes, createWalkGraph, cycleAt, DEFAULT_RING_CAPS, hourly, lightFor, phaseOf, phaseTiming, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
@@ -424,13 +424,13 @@ export const TRANSIT_DRAWN = DEVICE === 'phone' ? 2000 : 2400
  * is open to cars and to the city's router, unlike every other tunnel (#352). */
 export const BROADWAY_BORE_WAY = 8921175
 /** Moving traffic spawn/retire/draw bounds (cells): stays inside phone `nearMain`'s ±200 m L1 loaded ground window (#255). */
-export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1900 : DRIVEN
+export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1450 : DRIVEN
 /** `holdLine` leaves a car on a held road that is in sight within this (cells): it would be seen to go. */
 const HOLD_SEEN = 4000
 /** A road on another layer than the one a racer kept to a line is on counts as this much further off the line (cells, `alongLine`). */
 const LINE_LAYER = 120
-export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 2000 : DRAWN
-const TRAFFIC_RETIRE = DEVICE === 'phone' ? 2000 : DRIVEN * 1.25
+export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 1500 : DRAWN
+const TRAFFIC_RETIRE = DEVICE === 'phone' ? 1750 : DRIVEN * 1.25
 /** A junction's lights (seconds): one cycle, each phase's green and amber, and how long a walking sign shows at the start of a green. */
 const CYCLE = 60, GREEN = 26, AMBER = 3, WALK = 16
 /** Cells a second: a car's top speed on a small street, an ordinary one and a wide one; how fast it gathers and stops. */
@@ -2571,7 +2571,7 @@ export function street(o: {
       awningCache.clear()
       lastAwningShockLen = blastShockCount
     }
-    warmNav(o.land, navWarm, eye[0], eye[2], dt)
+    warmNav(o.land, navWarm, eye[0], eye[2], dt, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
     const activeThreats = syncPanicFlow(eye, t)
     const nowPerf = simTime
     const activeHorn = hornPulse && nowPerf - hornPulse.t < 2.6 ? hornPulse : null
@@ -4434,7 +4434,7 @@ export function street(o: {
   const faces = new Map<string, Born | 'asked'>()
   const evictedFaceUntil = new Map<string, number>()
   const activeFaceScratch = new Set<string>()
-  const heavyFaceCap = () => (DEVICE === 'phone' ? 6 : Math.floor(BUDGET.maxStreetFaces / 3))
+  const heavyFaceCap = () => (DEVICE === 'phone' ? 2 : Math.floor(BUDGET.maxStreetFaces / 3))
   const isHeavyFace = (v: Born) => v.faces.byteLength + (v.smooth?.byteLength ?? 0) >= 262_144
   const syncActiveFaces = (protectKey?: string) => {
     activeFaceScratch.clear()
@@ -4470,6 +4470,36 @@ export function street(o: {
         faces.delete(k)
         noteFaceEvicted(k, now)
         heavyCount--
+      }
+      // On phones, if active drawn sleeping cars still pin > heavyCap heavy smooth face buffers (e.g. when
+      // hovering over a dense street during settling), downgrade the oldest active heavy key back to coarse lod-0
+      // so its GPU `piece faces` buffer drops to refcount 0 and destroys (#544).
+      if (DEVICE === 'phone' && heavyCount > heavyCap) {
+        for (const [k, v] of faces) {
+          if (heavyCount <= heavyCap) break
+          if (v === 'asked' || !isHeavyFace(v) || k === protectKey) continue
+          let pinnedByPending = false
+          for (const c of pending.keys()) {
+            if (`${c.model.id}/${c.paint}/${c.shown}` === k) { pinnedByPending = true; break }
+          }
+          if (pinnedByPending) continue
+          for (const c of [...drawn]) {
+            if (`${c.model.id}/${c.paint}/${c.shown}` !== k) continue
+            const lod = lods(c.model)
+            const coarse = lod.length ? faces.get(`${c.model.id}/${c.paint}/${lod[0].i}`) : undefined
+            if (coarse && coarse !== 'asked') {
+              c.piece?.destroy()
+              c.piece = o.pieces.add(coarse, true)
+              c.shown = `${lod[0].i}`
+              c.placed = false
+            } else {
+              hide(c)
+            }
+          }
+          faces.delete(k)
+          noteFaceEvicted(k, now)
+          heavyCount--
+        }
       }
     }
     if (faces.size > cap) {
@@ -5018,8 +5048,8 @@ export function street(o: {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2], ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
       if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
-        const fineDist = DEVICE === 'phone' ? 280 : 450
-        const medDist = DEVICE === 'phone' ? 550 : 700
+        const fineDist = DEVICE === 'phone' ? 200 : 450
+        const medDist = DEVICE === 'phone' ? 360 : 700
         const curIdx = c.shown ? lod.findIndex((x) => `${x.i}` === c.shown) : -1
         const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
         const medExit = curIdx >= 1 ? medDist + 100 : medDist
@@ -5470,7 +5500,7 @@ export function street(o: {
       const isParked = c.kind === 'parked' && !c.toDrive
       const wakeWheels = ownWheelsOf(m) ?? (huskModel ? huskWheelsOf(m) : undefined)
       const thing = await o.alive.spawn({
-        hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
+        hero, ...(coarseMesh ? { coarseMesh } : {}), name: carName(m, c.paint), modelId: m.id, powertrain: m.kind === 'robotaxi' ? 'electric' : undefined,
         cells: Int32Array.from(body), size: m.size, low, motor, controls: m.controls ?? 'drive',
         seats: m.seats, eye: m.eye,
         ...(fine ? { fine } : {}),
@@ -5536,7 +5566,7 @@ export function street(o: {
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
   /** Kits (look-kit.ts, #958) on the desktop memory tier only, and the parts' cells kept there (`KITS_KEPT`). */
-  const KITS_ON = TIER === 'desktop'
+  const KITS_ON = DEVICE !== 'phone' && TIER === 'desktop'
   const fineKeptCap = KITS_ON ? Math.max(BUDGET.maxFineKept, KITS_KEPT) : BUDGET.maxFineKept
   /** The parts asked ahead (`warmKits`), and when: to say at a wake whether its kit was dropped since or never asked. */
   const askedAhead = new Map<string, number>()
@@ -5777,7 +5807,7 @@ export function street(o: {
     }
     // Keep simultaneously awake thrown/crashed traffic cars bounded so multi-car pileups don't stall the mover worker (#155).
     const thrown = [...living].filter((l) => l.thrown && l.thing && l.thing !== o.alive.riding)
-    const maxThrown = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 ? 4 : 6
+    const maxThrown = DEVICE === 'phone' ? 3 : (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 ? 4 : 6)
     if (thrown.length > maxThrown && lastEye) {
       thrown.sort((a, b) => {
         const wa = o.alive.where(a.thing!), wb = o.alive.where(b.thing!)
@@ -9094,11 +9124,12 @@ export function street(o: {
         }
         const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
         if (mesh && meshOn && motor && m.heroMesh) {
+          const wantMesh = streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
           // Prewarm hero mesh skins & paint ahead of entry distance so cars never pop from voxels to mesh in view.
-          if (d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
-          const type = mesh.type(m, c.paint)
+          if (!wantMesh && d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
+          const type = wantMesh ? mesh.type(m, c.paint) : undefined
           const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
-          const pose = type && streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
+          const pose = type && wantMesh
             ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive), doorFL: c.doorFL })
             : undefined
           p.meshDrawn = !!pose
@@ -9110,7 +9141,8 @@ export function street(o: {
               look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
             continue
           }
-          if (d > meshMaxDist * 1.35) mesh.release(c.id)
+          // On phones release immediately once past mesh hysteresis so `activeCars` drops to 0 and idle types can evict (#544).
+          if ((!wantMesh && DEVICE === 'phone') || d > meshMaxDist * 1.35) mesh.release(c.id)
         } else {
           if (p.meshDrawn) p.meshDrawn = false
           if (mesh && !meshOn) mesh.release(c.id)

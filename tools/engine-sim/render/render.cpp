@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
     double seconds = 4.0, warmup = 1.5, gain = 1.0;
     int seed = 1, frequencyOverride = 0;
     bool raw = false;
-    double inputLowPass = 1900.0, settle = -1;
+    double inputLowPass = -1.0, settle = -1;
     std::string loadArg = "soft";
     bool trace = false;
     double probe = 0;
@@ -190,7 +190,7 @@ int main(int argc, char **argv) {
                 "--seed", std::to_string(seed), "--gain", std::to_string(gain) };
             if (frequencyOverride > 0) { a.push_back("--frequency"); a.push_back(std::to_string(frequencyOverride)); }
             if (raw) a.push_back("--raw");
-            a.push_back("--input-lowpass"); a.push_back(std::to_string(inputLowPass));
+            if (inputLowPass > 0) { a.push_back("--input-lowpass"); a.push_back(std::to_string(inputLowPass)); }
             a.push_back("--load"); a.push_back(loadArg);
             if (settle >= 0) { a.push_back("--settle"); a.push_back(std::to_string(settle)); }
             if (trace) a.push_back("--trace");
@@ -207,10 +207,13 @@ int main(int argc, char **argv) {
     }
 
     // A wrapper that imports the engine and runs its main, like assets/main.mr.
-    const fs::path wrapper = fs::temp_directory_path() / ("engine-sim-render-" + std::to_string(::getpid()) + ".mr");
+    // Put it in outDir rather than /tmp so a full shared tmpfs cannot make the compiler see an empty file,
+    // and use absolute paths so stale files in outDir can never shadow the requested engine or engine_sim.mr.
+    const fs::path wrapper = fs::path(outDir) / ("engine-sim-render-" + std::to_string(::getpid()) + ".mr");
+    const fs::path esMain = (fs::path(ENGINE_SIM_ES_DIR) / "engine_sim.mr").lexically_normal();
     {
         std::ofstream w(wrapper);
-        w << "import \"engine_sim.mr\"\nimport \"" << enginePath.filename().string() << "\"\nmain()\n";
+        w << "import \"" << esMain.string() << "\"\nimport \"" << enginePath.string() << "\"\nmain()\n";
     }
 
     es_script::Compiler compiler;
@@ -273,10 +276,12 @@ int main(int argc, char **argv) {
         ap.airNoise = (float)engine->getInitialNoise();
         ap.dF_F_mix = (float)engine->getInitialHighFrequencyGain();
         ap.volume = (float)gain;
-        ap.inputLowPass = (float)inputLowPass;
+        ap.inputLowPass = (float)(inputLowPass > 0 ? inputLowPass : (engine->getTailpipe() > 0 ? std::min(6500.0, 0.35 * frequency) : 1900.0));
         if (engine->getTailpipe() > 0) {
-            // The tailpipe model writes what a tailpipe radiates before its d/dt and brings its own noise
-            // (PistonEngineSimulator::writeTailpipeToSynthesizer): all derivative, no noise or jitter knob.
+            // Physical multi-source acoustic path: linear tailpipe radiation + intake + block + bay bed.
+            ap.physicalExhaust = true;
+            ap.exhaustLengthM = (float)(engine->getExhaustSystemCount() > 0 ? engine->getExhaustSystem(0)->getLength() / units::m : 3.0);
+            ap.silencerLossDb = (float)engine->getSilencerLoss();
             ap.dF_F_mix = 1.0f;
             ap.airNoise = 0.0f;
             ap.inputSampleNoise = 0.0f;
@@ -301,7 +306,8 @@ int main(int argc, char **argv) {
             engine->getCrankshaft(c)->m_body.v_theta = -units::rpm(rpm0);
         }
 
-        for (int c = 0; c < engine->getCylinderCount(); ++c) engine->getChamber(c)->seed((uint64_t)seed, c);
+        const double spread = engine->getTailpipe() > 0 ? engine->getCylinderSpread() : 0.0;
+        for (int c = 0; c < engine->getCylinderCount(); ++c) engine->getChamber(c)->seed((uint64_t)seed, c, spread);
 
         sim->m_dyno.m_enabled = true;
         sim->m_dyno.m_hold = true;
@@ -324,8 +330,12 @@ int main(int argc, char **argv) {
         // rate, so each firing speeds the crank up and each burn's surplus or shortfall carries it a
         // little ahead or behind, while the mean speed stays the car's.
         constexpr double DRIVELINE_HZ = 6.0, DRIVELINE_DAMPING = 0.5;
-        const double spring = inertia * (2 * constants::pi * DRIVELINE_HZ) * (2 * constants::pi * DRIVELINE_HZ);
-        const double damper = 2 * DRIVELINE_DAMPING * std::sqrt(spring * inertia);
+        // Single-cylinder engines have tiny bare flywheel inertia (~0.003-0.007 kg*m^2), so a spring scaled
+        // strictly to bare inertia twists >100 deg per power stroke and stalls/reverses the crank; floor the
+        // driveline stiffness to a realistic light-vehicle chain/belt load (~0.08 kg*m^2 equivalent).
+        const double effInertia = std::max(inertia, 0.08);
+        const double spring = effInertia * (2 * constants::pi * DRIVELINE_HZ) * (2 * constants::pi * DRIVELINE_HZ);
+        const double damper = 2 * DRIVELINE_DAMPING * std::sqrt(spring * effInertia);
         // free: an idle-speed governor on the throttle, as an engine's own controller is: proportional and
         // integral on the speed error, working on the logarithm of the opening so one setting suits a
         // moped and a truck. While the clamp still holds the engine (the warm-up) it opens the throttle

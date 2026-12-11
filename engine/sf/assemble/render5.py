@@ -25,11 +25,15 @@ def mat(name, col, rough, coat=0.0, alpha=1.0, emit=None):
 for o in body:  # textured parts: no metal, clear coat on the paint, cabin plain
     for s in o.material_slots:
         nt = s.material.node_tree; b = next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED')
-        for k in ('Metallic', 'Roughness'):
-            for l in list(b.inputs[k].links): nt.links.remove(l)
-        b.inputs['Metallic'].default_value = 0.0
         is_cab = o.name.startswith('cabin')
-        b.inputs['Roughness'].default_value = 0.6 if is_cab else 0.35; b.inputs['Coat Weight'].default_value = 0.0 if is_cab else 1.0
+        # A part with a material map (the brand badge, #1373; matmap.py) keeps its metallic and roughness texels, as the game reads them;
+        # without one every texel is the game's fallback (rough 0.35, metal 0).
+        if not (b.inputs['Metallic'].is_linked and b.inputs['Roughness'].is_linked):
+            for k in ('Metallic', 'Roughness'):
+                for l in list(b.inputs[k].links): nt.links.remove(l)
+            b.inputs['Metallic'].default_value = 0.0
+            b.inputs['Roughness'].default_value = 0.6 if is_cab else 0.35
+        b.inputs['Coat Weight'].default_value = 0.0 if is_cab else 1.0
         b.inputs['Coat Roughness'].default_value = 0.04
         # The coat reads the normal map too, as the game's coat does (oracle-glb.ts: every layer reads one normal). Blender's glTF
         # import links the map to Normal only, so the coat used to shade the low mesh's vertex normals alone and drew their

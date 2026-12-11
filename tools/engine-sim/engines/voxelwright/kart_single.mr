@@ -37,10 +37,14 @@ public node kart_single_engine {
         redline: 6100 * units.rpm,
         fuel: fuel(max_burning_efficiency: 0.9),
         throttle_gamma: 1.5,
-        hf_gain: 0.003,
-        noise: 0.35,
-        jitter: 0.4,
-        simulation_frequency: 20000
+        tailpipe: 1.0,
+        silencer_loss: 6.0,
+        flow_noise: 0.85,
+        intake_sound: 1.15,
+        block_sound: 0.85,
+        mechanical_sound: 1.2,
+        cylinder_spread: 0.0,
+        simulation_frequency: 22050
     )
 
     wires wires()
@@ -92,7 +96,7 @@ public node kart_single_engine {
         runner_flow_rate: k_carb(60.0),
         runner_length: 3.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.985,
+        idle_throttle_plate_position: 0.9948,
         velocity_decay: 0.5
     )
 

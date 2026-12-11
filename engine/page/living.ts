@@ -1,6 +1,7 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
 import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
+import { brandForVehicle } from './brands.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
@@ -20,7 +21,7 @@ import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitLabel } from './hud-shell.ts'
-import { n2oOffset, tachAngle, tachBoost, tachFace } from './tachometer.ts'
+import { atShiftPoint, n2oOffset, needleAt, needleStep, tachBoost, tachFace, tachNeedle } from './tachometer.ts'
 import type { Input } from './input.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Answer, Ask } from './mover.ts'
@@ -308,6 +309,8 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
 export interface Bare { seats: [number, number, number][]; eye?: [number, number, number] }
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
+  /** The library model, where known, independent of paint and service names. */
+  modelId?: string
   hero?: VehicleHero
   /** Optional portable HSK1 pack reference preserved across shared/replayed spawns (#1151). */ husk?: SharedHuskRef
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
@@ -839,20 +842,21 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
 
 /**
  * The drive HUD's panel, built once, and the update a driving frame calls. On a desk it is the round tachometer
- * (tachometer.ts, #1332): needle, N2O arc, gear and speed. By touch it is the compact read-out (speed, gear, RPM bar,
- * boost bar); index.html shows one set of parts or the other. The camera toast, the note and DRIFT belong to both.
+ * (tachometer.ts, #1332, #1378): needle, N2O crown, gear and speed. By touch it is the compact read-out (speed, gear, RPM
+ * bar, boost bar); index.html shows one set of parts or the other. The camera toast, the note and DRIFT belong to both.
  *
  * Speed and gear change most frames: each is written into its own kept text node, never `textContent`, so no child list
  * changes under the page. A child list change there made the browser restyle about sixty elements of other panels a
- * frame (#974); test/hud-mutations.mjs counts them. The needle moves by `transform` and the arc by `stroke-dashoffset`,
- * each written only when it changes.
+ * frame (#974); test/hud-mutations.mjs counts them. The needle moves by `transform`, on a spring (`needleStep`) stepped
+ * by the time between frames (`now`, ms; the page's clock unless a test gives its own), still under reduced motion; the
+ * crown by `stroke-dashoffset`; `.shift` marks the redline reached. Each is written only when it changes.
  *
  * The unit and whether the speedometer shows are the player's Settings (hud-shell.ts), read here and again on
  * `HUD_PREFS_EVENT`, which rewrites the panel at once: Settings is over the picture while they change. Hidden, the
  * whole tachometer goes (`.speedo-off`); by touch the speed, unit, gear and revs go and the boost bar stays.
  */
-export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null } = {}) {
-  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial">' + tachFace() + tachBoost() + '<i class="dh-needle"></i><i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null; now?: () => number; still?: () => boolean } = {}) {
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-dial"><i class="dh-glass"></i><i class="dh-bezel"></i>' + tachFace() + tachBoost() + tachNeedle() + '<i class="dh-hub"></i><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
   const spdBox = panel.querySelector<HTMLElement>('.dh-spd')!, unitBox = panel.querySelector<HTMLElement>('.dh-unit')!, gearBox = panel.querySelector<HTMLElement>('.dh-gear')!
   const rpmBox = panel.querySelector<HTMLElement>('.dh-rpm')!
   const spd = spdBox.firstChild as Text
@@ -863,14 +867,24 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   const boost = panel.querySelector<HTMLElement>('.dh-boost i')!
   const needle = panel.querySelector<HTMLElement>('.dh-needle')!
   const n2o = panel.querySelector<HTMLElement>('.dh-n2o')!
-  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false, lastDeg = -1, lastOffset = -1
+  let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false, lastDeg = -1, lastOffset = -1, lastShift = false
   let unit = loadSpeedUnit(prefs.storage), lastKmh = 0
+  const now = prefs.now ?? (() => (typeof performance === 'object' ? performance.now() : Date.now()))
+  const reduceQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+  const still = prefs.still ?? (() => reduceQuery?.matches === true || globalThis.document?.documentElement?.dataset?.vxMotion === 'reduce')
+  let hand = needleAt(0), lastAt = Number.NaN, limiter = true
   const writeSpeed = () => {
     const s = speedInUnit(Math.max(0, lastKmh) / 3.6, unit)
     if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
   }
   const turnNeedle = (r: number) => {
-    const deg = tachAngle(r)
+    const t = now(), dt = Number.isFinite(lastAt) ? (t - lastAt) / 1000 : 0
+    lastAt = t
+    // (After a pause of more than half a second, a new drive or a menu, the needle starts where the revs are: it does
+    // not carry the last drive's swing into this one.)
+    if (dt > 0.5) hand = needleAt(r)
+    hand = needleStep(hand, r, dt, still(), limiter)
+    const deg = Math.round(hand.deg * 2) / 2
     if (deg !== lastDeg) { needle.style.transform = `rotate(${deg}deg)`; lastDeg = deg }
   }
   const fillArc = (share: number) => {
@@ -887,19 +901,27 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
     writeSpeed()
   }
   applyPrefs()
-  turnNeedle(0)
+  needle.style.transform = `rotate(${hand.deg}deg)`
+  lastDeg = hand.deg
   fillArc(1)
   const events = prefs.events === undefined ? (typeof addEventListener === 'function' ? globalThis : null) : prefs.events
   events?.addEventListener(HUD_PREFS_EVENT, applyPrefs)
-  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
+  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0, electric = false) => {
     lastKmh = kmh
+    limiter = !electric
     writeSpeed()
     turnNeedle(r)
+    const shift = atShiftPoint(r)
+    if (shift !== lastShift) { panel.classList.toggle('shift', shift); lastShift = shift }
     const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
     if (lit !== lastBars) {
-      for (let i = 0; i < 12; i++) bars[i].className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+      // (Only the bars that change are written: on a desk the bars are not shown, and each write restyles.)
+      for (let i = 0; i < 12; i++) {
+        const want = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+        if (bars[i].className !== want) bars[i].className = want
+      }
       lastBars = lit
     }
     // (DRIFT is shown and put away by its style, not `hidden`: rules on the page watch `hidden` inside html:has(), so
@@ -992,6 +1014,8 @@ export function living(o: {
     horn(on: boolean, powertrain?: Powertrain): void
     siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit', car?: { carId?: number; ambient?: boolean }): void
+    radioKey?(code: string, e?: KeyboardEvent): boolean
+    bindRadioButton?(el: HTMLElement): () => void
   }
 }): Living {
   const M = 10
@@ -1041,7 +1065,7 @@ export function living(o: {
   const selfSkinClipsScratch = new Map<number, SkinClip>()
   const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, shiftCut = 0, loadSmooth = 0.1, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
@@ -1067,6 +1091,13 @@ export function living(o: {
   const { cam: dhCam, note: dhNote, update: updateDriveHud } = driveReadout(drivePanel)
   let lastNote = ''
   let camToastTimer: ReturnType<typeof setTimeout> | undefined
+  let clearEntryNotice: ReturnType<Hud['notice']>
+  const confirmEntry = (thing: Thing, changed: boolean) => {
+    enteredVehicle()
+    if (changed && (thing.controls ?? 'drive') === 'drive' && thing.name) {
+      clearEntryNotice = o.hud.notice(thing.name, 2000, brandForVehicle(thing)?.iconUrl)
+    }
+  }
   const showCamToast = () => {
     clearTimeout(camToastTimer)
     dhCam.textContent = `CAM · ${cam.label}`
@@ -1079,7 +1110,7 @@ export function living(o: {
     clearTimeout(camToastTimer)
     dhCam.hidden = true
     prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
-    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    gear = 1; rpm = 0.16; shiftCool = 0; shiftCut = 0; loadSmooth = 0.1; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -1137,6 +1168,7 @@ export function living(o: {
   }
   let seat: HTMLButtonElement | null = null
   let repairBtn: HTMLButtonElement | null = null
+  let disposeRadioBtn: (() => void) | null = null
   const isDamaged = (thing: Thing | null) => {
     if (!thing) return false
     if (pendingDents.has(thing)) return true
@@ -1167,10 +1199,23 @@ export function living(o: {
       hornBtn.setAttribute('aria-label', 'Honk horn')
       util.append(hornBtn)
       if (o.audio?.radio) {
-        const radioBtn = button('radio', 'Radio', () => { o.audio?.radio?.('open') })
-        radioBtn.setAttribute('aria-haspopup', 'dialog')
-        radioBtn.setAttribute('aria-label', 'Open car radio and playlists')
-        util.append(radioBtn)
+        disposeRadioBtn?.()
+        disposeRadioBtn = null
+        if (o.audio.bindRadioButton) {
+          const radioBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button' })
+          radioBtn.dataset.act = 'radio'
+          radioBtn.dataset.radioWaveform = '1'
+          radioBtn.innerHTML = '<span class="rt-wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="rt-oct-lbl">Radio</span>'
+          radioBtn.setAttribute('aria-haspopup', 'region')
+          radioBtn.setAttribute('aria-label', 'Toggle Radio or hold for Quick Tuner')
+          disposeRadioBtn = o.audio.bindRadioButton(radioBtn)
+          util.append(radioBtn)
+        } else {
+          const radioBtn = button('radio', 'Radio', () => { o.audio?.radio?.('open') })
+          radioBtn.setAttribute('aria-haspopup', 'dialog')
+          radioBtn.setAttribute('aria-label', 'Open car radio and playlists')
+          util.append(radioBtn)
+        }
       }
       const camBtn = button('cam', 'Cam', nextView)
       camBtn.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
@@ -1495,7 +1540,12 @@ export function living(o: {
     const generation = ++heroGeneration
     orig.heroGeneration = generation
     // Rims draw through the wheel mesh (`WheelLook.rimMesh`), not as HMS1 sub-skins.
-    const subConfigs = (config.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
+    // On phones, omit sub-meshes on ambient non-ridden traffic/crash cars and omit duplicate lod1 skins so
+    // awake pile-ups stay within the phone hero-vertices + hero-atlas GPU budget (#544).
+    const phoneTier = DEVICE === 'phone'
+    const subConfigs = phoneTier && thing.ambient && thing !== riding
+      ? []
+      : (config.subMeshes ?? []).filter(sub => sub.slot !== 'rim')
     orig.heroSubIds = subConfigs.map((_, i) => subRootId(thing.id, i))
     heroStatus.set(thing, { status: 'loading' })
     const current = () => origSkins.get(thing.id) === orig && orig.heroGeneration === generation
@@ -1512,7 +1562,7 @@ export function living(o: {
         const baseline = orig.coarseHero
           ? { kinds: orig.kinds, size: orig.coarseSize, restSize: orig.size, per: orig.per, origin: orig.low }
           : orig
-        const lod1Config = config.lod1
+        const lod1Config = phoneTier ? undefined : config.lod1
         const settled = await Promise.allSettled([
           renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline,
             ...(config.surfaceMask ? { surfaceMask: config.surfaceMask } : {}) }),
@@ -2204,6 +2254,7 @@ export function living(o: {
         }
         glassCache.set(g.kinds, w.glass)
         remeshWorn(w, g.kinds, w.size, surface)
+        releaseBuffer(g.mask.buffer)
       }
     }
 
@@ -2653,6 +2704,7 @@ export function living(o: {
         const offset = turned(t.rot, [fx / w.per, fy / w.per, fz / w.per])
         o.fx?.shatterGlass?.([t.at[0] + offset[0], t.at[1] + offset[1], t.at[2] + offset[2]], Math.min(1, t.speed / 95))
       }
+      releaseBuffer(g.mask.buffer)
     }
     return windows
   }
@@ -3153,6 +3205,7 @@ export function living(o: {
     }
     view(false, undefined, true)
     riding = thing?.alive ? thing : null
+    if (was !== riding) { clearEntryNotice?.(); clearEntryNotice = undefined }
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
       riding.strobes = false
@@ -3170,13 +3223,13 @@ export function living(o: {
         void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
           const refused = said === 'full' || said === 'gone' || said === 'down'
           // Counted only on the world's yes: an answer never heard leaves the ride standing, and the line to be shown again.
-          if (said === 'ok' && opts?.byPlayer) enteredVehicle()
+          if (said === 'ok' && opts?.byPlayer) confirmEntry(asked, riding === asked && was !== asked)
           if (!refused || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
           o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
-      } else if (riding && opts?.byPlayer) enteredVehicle()
+      } else if (riding && opts?.byPlayer) confirmEntry(riding, was !== riding)
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) {
         leave?.(); leave = null
@@ -3227,7 +3280,7 @@ export function living(o: {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(null)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
@@ -4344,6 +4397,7 @@ export function living(o: {
         const top = Math.max(120, riding.motor.top)
         const RATIOS = GEAR_RATIOS
         shiftCool = Math.max(0, shiftCool - dt)
+        shiftCut = Math.max(0, shiftCut - dt)
         popCool = Math.max(0, popCool - dt)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const
         // Place exhaust tips cleanly at the rear bumper diffuser (combustion vehicles only — EVs & e-scooters have zero tailpipes).
@@ -4431,7 +4485,7 @@ export function living(o: {
           if (gear < 6 && shiftCool <= 0 && grounded && burnout === 0 && ((want > 0.91 && axes.go > 0.2) || fwdSpeed > hi)) {
             gear++
             shiftCool = 0.32
-            rpm = Math.max(0.46, rpm - 0.34)
+            shiftCut = 0.14
             o.audio?.event('shift', 0.68 + Math.min(0.3, Math.abs(axes.go) * 0.25), pt)
             o.input.pulse?.('shift', 0.5 + Math.min(0.4, Math.abs(axes.go) * 0.4))
             if (inside) cabin.jolt('shift', 0.45 + Math.min(0.45, Math.abs(axes.go) * 0.45))
@@ -4443,10 +4497,15 @@ export function living(o: {
           } else if (gear > 1 && want < 0.32 && shiftCool <= 0) {
             gear--
             shiftCool = 0.24
-            rpm = Math.min(0.78, rpm + 0.22)
-          } else {
-            rpm += (Math.min(0.99, want) - rpm) * Math.min(1, dt * (want > rpm ? 11 : 7))
           }
+          // Recompute target RPM for the active gear so shifts ramp smoothly over ~140 ms instead of teleporting in one frame.
+          const curHi = top * RATIOS[gear], curLo = gear === 1 ? 0 : top * RATIOS[gear - 1] * 0.62
+          let curWant = 0.2 + 0.78 * Math.max(0, Math.min(1.05, (Math.max(0, fwdSpeed) - curLo) / Math.max(18, curHi - curLo)))
+          if (burnout > 0 || !grounded) curWant = Math.max(curWant, 0.22 + Math.max(0, axes.go) * 0.74)
+          if (boosting) curWant = Math.max(curWant, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
+          if (drifting && axes.go > 0.2) curWant = Math.max(curWant, 0.68 + slipAmt * 0.24)
+          const rpmRate = shiftCut > 0 ? 15 : (curWant > rpm ? 11 : 7)
+          rpm += (Math.min(0.99, curWant) - rpm) * Math.min(1, dt * rpmRate)
           // High-RPM throttle lift-off overrun backfire pop, or aggressive drift entry pop!
           if (((wasThrottle > 0.65 && axes.go <= 0.05 && rpm > 0.54) || (drifting && !wasDrifting && rpm > 0.55)) && popCool <= 0 && horizSpeed > 32) {
             popCool = 0.72
@@ -4467,7 +4526,10 @@ export function living(o: {
         rough = grounded ? on.rough : 0
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
         const regenLoad = !isCombustion && braking ? 0.42 : 0
-        const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
+        const loadRaw = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
+        const loadTarget = isCombustion && shiftCut > 0 ? 0.08 : loadRaw
+        loadSmooth += (loadTarget - loadSmooth) * Math.min(1, dt * (loadTarget > loadSmooth ? 16 : 12))
+        const load = loadSmooth
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
         o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: riding.name })
@@ -4475,7 +4537,7 @@ export function living(o: {
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)
         boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - boostEnergyPunch) * Math.min(1, dt * 5.5)
-        updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge)
+        updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         telemetryNow = { kmh, gear, rpm, slip: slipAmt, drifting, cam: cam.mode, fovAdd: cam.fovAdd + boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
         wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
         // Sync dynamic vehicle lamp emissives (brake, reverse, headlights) on the vehicle body & fine look pieces.

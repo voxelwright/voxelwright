@@ -9,7 +9,9 @@
 //   node engine/test/bayos.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { createActions } from '../page/actions.ts'
 import { createDoorSmashApp } from '../page/delivery-ui.ts'
 import { findOverlaps, hudScaleFor } from '../page/hud-shell.ts'
@@ -130,6 +132,25 @@ check('the left thumbstick, minimap and street stay live: nothing outside the ri
 })
 
 // ── 4. Stowing ──
+check('Escape on an open Valet option leaves native dismissal to the browser and keeps the phone open', () => {
+  const handler = phoneSrc.slice(phoneSrc.indexOf('  const onKeyDown ='), phoneSrc.indexOf('  const onPhoneAlways ='))
+  let stopped = false
+  const select = { matches: (selector) => selector === ':open' }
+  const onKeyDown = runInNewContext(`${stripTypeScriptTypes(handler)}\nonKeyDown`, {
+    opts: { engaged: () => true, blocked: () => false },
+    isOpen: true,
+    HTMLInputElement: class {},
+    CSS: { supports: (selector) => selector === 'selector(:open)' },
+    closePhone: () => assert.fail('Escape stowed the phone'),
+  })
+  onKeyDown({
+    code: 'Escape',
+    target: { tagName: 'OPTION', closest: (selector) => selector === 'select' ? select : null },
+    preventDefault: () => assert.fail('Escape canceled native picker dismissal'),
+    stopImmediatePropagation: () => { stopped = true },
+  })
+  assert.equal(stopped, true, 'Escape must stay out of game and Settings handlers')
+})
 check('a swipe stows on distance or a flick, never on a nudge or an upward drag', () => {
   assert.equal(swipeStows({ distance: 3, speed: 0, size: 640, moved: true }), false)
   assert.equal(swipeStows({ distance: 30, speed: 0, size: 640, moved: true }), false)

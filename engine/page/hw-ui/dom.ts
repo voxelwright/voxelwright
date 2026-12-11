@@ -350,7 +350,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
         parts.push({
           el, root, kind,
           stateEl: el.closest(STATE_HOLDER),
-          input: el.closest('.vx-craft-range, .vx-craft-toggle, label')?.querySelector('input') ?? (el.querySelector('input') as HTMLInputElement | null),
+          input: el.closest('.pod-fader, .vx-craft-range, .vx-craft-toggle, label')?.querySelector('input') ?? (el.querySelector('input') as HTMLInputElement | null),
           clipEl: clips.find(c => c.matches(CLIP_HOLDER)) ?? null,
           clips,
           radius: num(style?.borderTopLeftRadius),

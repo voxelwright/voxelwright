@@ -427,6 +427,18 @@ await check('with primitives: the pyramid passes, then one hw-ui pass drawing ev
   assert.equal(r.stats().primitives, 3)
 })
 
+await check('over the primitive cap nothing is drawn, so every root keeps its CSS', async () => {
+  const device = fakeDevice(), enc = fakeEncoder()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  const keys = Array.from({ length: MAX_PRIMS + 1 }, () => ({ kind: 'keycap', x: 10, y: 10, w: 40, h: 40 }))
+  r.setPrimitives(keys)
+  assert.equal(r.encode(enc, scene, target, [1920, 1080], frame), false)
+  assert.equal(enc.passes.length, 0)
+  assert.equal(r.stats().dropped, 1)
+  r.setPrimitives(keys.slice(1))
+  assert.equal(r.encode(enc, scene, target, [1920, 1080], frame), true)
+})
+
 await check('a translucent build draws with the glass pipeline; a resize remakes the pyramid', async () => {
   const device = fakeDevice()
   const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
@@ -567,6 +579,16 @@ await check('roles: data-vx-hw names, kit classes, and "none" leaves a part to t
   const { doc, canvas } = scenePage()
   const list = createHwUiAdapter({ canvas, doc }).sync()
   assert.deepEqual(list.map(p => p.kind), ['panel', 'keycap', 'grooveLed', 'keycap', 'keycap', 'fader', 'paintChip', 'metalToggle'])
+})
+
+await check("a podium fixture fader reads its own range input, not the row's colour picker", () => {
+  const { doc, canvas, rail } = scenePage()
+  const row = new El('div', { class: 'light' })
+  const wrap = new El('span', { class: 'pod-fader' })
+  wrap.append(new El('span', { class: 'vx-fader' }, [620, 480, 200, 12]), new Input('input', { type: 'range', min: '0', max: '10', value: '7.5' }))
+  row.append(new Input('input', { type: 'color', value: '#ffffff' }), wrap)
+  rail.append(row)
+  close(createHwUiAdapter({ canvas, doc }).sync().filter(p => p.kind === 'fader').at(-1).value, 0.75)
 })
 
 await check('software surfaces and everything in them are never drawn; parts outside any root neither', () => {
