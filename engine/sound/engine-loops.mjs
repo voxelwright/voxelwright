@@ -245,13 +245,7 @@ async function buildProfile(p, work) {
   // Content-hash filename so returning browsers with 7-day cached MP3s never slice old audio with new manifest offsets.
   const hash = createHash('sha256').update(readFileSync(tmpMp3)).digest('hex').slice(0, 8)
   const mp3Name = `${p.id}-${hash}.mp3`
-  const mp3 = join(OUT_DIR, mp3Name)
-  for (const old of readdirSync(OUT_DIR)) {
-    if (old === `${p.id}.mp3` || (old.startsWith(`${p.id}-`) && old.endsWith('.mp3') && old !== mp3Name)) {
-      rmSync(join(OUT_DIR, old), { force: true })
-    }
-  }
-  writeFileSync(mp3, readFileSync(tmpMp3))
+  writeFileSync(join(OUT_DIR, mp3Name), readFileSync(tmpMp3))
   console.log(`${p.id}: ${plan.length} loops, ${(at / RATE).toFixed(1)} s, peak ${peak.toFixed(2)}, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
   return {
     file: `engines/${mp3Name}`, engine: p.engine, cars: p.cars, match: p.match, cylinders: p.cylinders, stroke: p.stroke ?? 4,
@@ -275,6 +269,17 @@ async function main() {
   manifest.engines = Object.fromEntries(profiles.filter((p) => engines[p.id]).map((p) => [p.id, engines[p.id]]))
   manifest.engineFallback = engines[fallback] ? fallback : undefined
   writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + '\n')
+  // Prune superseded MP3s only after the replacement manifest is safely on disk.
+  if (existsSync(OUT_DIR)) {
+    const active = new Set(Object.values(manifest.engines).map((e) => e.file.replace(/^engines\//, '')))
+    for (const p of chosen) {
+      for (const old of readdirSync(OUT_DIR)) {
+        if ((old === `${p.id}.mp3` || (old.startsWith(`${p.id}-`) && old.endsWith('.mp3'))) && !active.has(old)) {
+          rmSync(join(OUT_DIR, old), { force: true })
+        }
+      }
+    }
+  }
   if (!keep) rmSync(work, { recursive: true, force: true })
   else console.log(`renders kept in ${work}`)
 }
