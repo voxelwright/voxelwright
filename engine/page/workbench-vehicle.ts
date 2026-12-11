@@ -13,6 +13,7 @@ import type { Ask } from './mover.ts'
 import type { Piece } from './pieces.ts'
 import { releaseBuffer } from './wasm.ts'
 import { crashFieldStatus } from './crash-field.ts'
+import { FINISHES } from './paint.ts'
 import {
   decodeImageRgba,
   defaultStageAnchor,
@@ -96,6 +97,9 @@ export interface VehicleWorkbenchDeps {
   readonly previewPaint?: boolean
   readonly wake?: () => void
 }
+
+/** Paint finish ids `setPaint` takes: paint.ts `FINISHES` (hero-mesh OEM ids 0..4 and the matte wrap, 10). */
+const PAINT_MATERIAL_IDS = new Set(FINISHES.map(([id]) => id))
 
 const FRONTS: readonly (readonly [number, number, number])[] = [
   [1, 0, 0],
@@ -639,14 +643,14 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
   const paintOriginal = new WeakMap<object, { tint: VehicleHero['tint']; paintMaterialId: number | undefined }>()
   const actions: NonNullable<AssetWorkbenchAdapter['actions']> = {
       /** Live paint override for the viewer: `colour` is linear RGB 0..1 (omit for the variant's own),
-       *  `material` an OEM paint id (0 fine flake, 1 pearl, 2 satin wrap, 3 brushed alloy, 4 solid gloss) or null for the default. */
+       *  `material` an OEM paint id (0 fine flake, 1 pearl, 2 satin wrap, 3 brushed alloy, 4 solid gloss, 10 matte wrap) or null for the default. */
       async setPaint(handle, params, host) {
         const st = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state
         const pieces = [st.primaryPiece, ...alive.chunks().filter((c) => c.parentId === st.thing.id).map((c) => c.piece)]
         const colour = Array.isArray(params.colour) ? params.colour.map(Number) : null
         if (colour && (colour.length !== 3 || colour.some((v) => !Number.isFinite(v)))) throw new Error('setPaint colour must be [r,g,b]')
         const material = params.material === null ? null : params.material === undefined ? undefined : Number(params.material)
-        if (material !== undefined && material !== null && !(Number.isInteger(material) && material >= 0 && material <= 4)) throw new Error('setPaint material must be 0..4 or null')
+        if (material !== undefined && material !== null && !PAINT_MATERIAL_IDS.has(material)) throw new Error('setPaint material must be a paint finish id (0..4, 10) or null')
         let painted = 0, changed = 0
         for (const piece of pieces) {
           // A viewer-only override: the worn hero is read each frame by heroInstance, and the paint is never baked back.

@@ -688,6 +688,9 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/save.ts": "lines:^const (SATIN_FINISH|keepRespray)",
+    "engine/page/workbench.ts": "lines:HUSK_PAINT_FINISHES\\.matteWrap",
+    "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|matte: r\\.finish",
     "engine/page/tachometer.ts": "file",
     "engine/page/near-in-turn.ts": "file",
     "engine/test/car-entry-clips.mjs": "file",
@@ -807,6 +810,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/world-map-ui.ts": "file",
     "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
     "engine/page/main/car-entry-runtime.ts": "lines:code === 'Escape'|thing\\.controls !== 'drive'|if \\(!me\\.on \\|\\| !me\\.feet\\) return false",
     "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
@@ -908,6 +912,7 @@
     ]
   },
   "guide/kit.md": {
+    "engine/page/podium-ui.ts": "lines:addEventListener\\('storage'|applyHardwareBuild\\(|data-vx-surface|^export const PODIUM_BUILDS",
     "engine/kit/package.json": [
       "name",
       "license",
@@ -1100,6 +1105,8 @@
     "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
+    "engine/kit/src/core/hardware-theme.js": "lines:^export (const HARDWARE|function (load|save)HardwareBuild)|^'[a-z-]+': preset\\(|localStorage|storage\\.(get|set)Item|^const defaultBuild",
+    "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",
     "engine/page/valet/suv-Red.webp": "file",
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
@@ -1108,7 +1115,7 @@
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
     "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
-    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)",
+    "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'|saveHardwareBuild\\(|applyHardwareBuild\\(|wearBuild\\(",
     "deploy/studio.mjs": "lines:@media \\(max-width: 44rem\\)|\\.studio-modules \\{|class=\"studio-label\"|<img src=\"/\\$\\{podiumPreview\\}\"|export const AUDIO_STUDIO|class=\"studio-cta\" href=\"\\$\\{AUDIO_STUDIO\\}|class=\"channel-[ab]\"|engine/page/valet/suv-Red\\.webp",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },

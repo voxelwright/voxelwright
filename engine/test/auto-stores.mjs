@@ -336,9 +336,9 @@ await check('the eye stays on the street side of the car however far it is turne
 
 /* ── The card ── */
 
-await check('the card has Buy, Test Drive and the v1 paint picker (Custom Colour, zero Factory), and none of the podium\'s developer controls', () => {
+await check('the card has Buy, Test Drive and the shared Paint & Finish selector (REC families, RESET, zero Factory), and none of the podium\'s developer controls', () => {
   const html = autoStoreHtml()
-  for (const want of ['<button class="vx-button buy', '<span class="vx-label">Buy</span></button>', '<button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button>', 'paint-swatches', 'paint-custom-btn', 'Custom Colour', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
+  for (const want of ['<button class="vx-button buy', '<span class="vx-label">Buy</span></button>', '<button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button>', 'data-paint-family="rec"', 'paint-reset', 'auto-store-colour', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
   assert.doesNotMatch(html, /factory/i, 'Auto Store must not show Factory paint options')
   assert.doesNotMatch(html, /data-tab|<select|podium|optics|wireframe|exposure|branch|commit/i)
 })
@@ -410,8 +410,8 @@ await check('showroom UI toggles auto-store-open cleanly and preserves .vx-canva
   const nameEl = makeEl('h2'), whereEl = makeEl('p'), moneyEl = makeEl('b'), saidEl = makeEl('p')
   const buy = makeButton('buy', 'Buy'), drive = makeButton('drive', 'Test Drive')
   const leave = makeButton('leave', 'Leave'), turnL = makeButton('turn-left', '⟲'), turnR = makeButton('turn-right', '⟳')
-  const paintBox = makeEl('div'), paintName = makeEl('span'), customBtn = makeButton('paint-custom-btn', 'Custom Colour')
-  paintBox._query = (sel) => ({ '.paint-name': paintName, '.paint-custom-btn': customBtn.btn }[sel] ?? null)
+  const paintBox = makeEl('div'), paintName = makeEl('span'), resetKey = makeButton('paint-reset', 'Reset')
+  paintBox._query = (sel) => ({ '.paint-name': paintName, '.paint-reset': resetKey.btn }[sel] ?? null)
   paintBox._queryAll = () => []
   const modelRadio = makeEl('input')
   modelRadio.value = 'saloon'

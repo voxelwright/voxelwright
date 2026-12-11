@@ -371,8 +371,9 @@ try {
     }
     // Verify the upgraded 10-entry EPFL RGL dual-lobe GGX catalog (tools/hms1/results/oem.wgsl) and layer mapping.
     expect('exact ten-entry EPFL RGL OEM material catalog and independent HMS1 mapping',
-      OEM_MATERIALS.length === 10 &&
-      OEM_MATERIALS_PACKED.length === 10 &&
+      OEM_MATERIALS.length === 11 &&
+      OEM_MATERIALS_PACKED.length === 11 &&
+      OEM_MATERIALS[10].metallic === 0 && OEM_MATERIALS[10].coatWeight === 0 && OEM_MATERIALS[10].roughness > 0.7 &&
       near(OEM_MATERIALS[0].gratingPeriodNm, 642.92896, 1e-3) && OEM_MATERIALS[0].iridescence === 1 &&
       near(OEM_MATERIALS[1].gratingPeriodNm, 631.6051, 1e-3) && OEM_MATERIALS[1].iridescence === 1 &&
       OEM_MATERIALS[2].coatTint[1] > OEM_MATERIALS[2].coatTint[0] && OEM_MATERIALS[2].coatTint[1] > OEM_MATERIALS[2].coatTint[2] &&
