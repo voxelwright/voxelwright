@@ -1,6 +1,7 @@
 // Five-region non-overlapping HUD shell, declarative ModeDescriptor registry, popLayout notice exit,
 // comfort/accessibility preferences, and shared `?data=worst` stress fixture (#812).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
+import { HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import { save, type StorageLike } from './save.ts'
 
 /** The 5 mutually non-overlapping HUD regions over the live picture. */
@@ -737,6 +738,45 @@ export function speedInUnit(metresPerSecond: number, unit: SpeedUnit): number {
 
 export function speedUnitLabel(unit: SpeedUnit): 'MPH' | 'KM/H' {
   return unit === 'kmh' ? 'KM/H' : 'MPH'
+}
+
+/**
+ * The seven Finish & Fittings enclosures (#1351) the HUD's housings can wear: the tachometer's bezel and crown
+ * (index.html), and any HUD piece that keys its material off `html[data-vx-enclosure]`.
+ */
+export const HUD_ENCLOSURES: readonly string[] = HARDWARE_OPTIONS.enclosure
+
+/**
+ * The enclosure the HUD wears: `?hw=<preset>` (a preview for captures, e.g. `?hw=atomic-purple`, never saved), else
+ * the build the player saved in a hardware surface (the kit's `vw.hwBuild`), else none, and the Settings console's
+ * finish (`data-vx-finish`) dresses the HUD alone. Reads the kit's own key in the kit's own form; a blocked or broken
+ * store reads as none.
+ */
+export function hudEnclosure(search = '', storage: Pick<Storage, 'getItem'> | null = typeof localStorage === 'object' ? localStorage : null): string | null {
+  const preview = new URLSearchParams(search).get('hw')
+  if (preview && Object.hasOwn(HARDWARE_PRESETS, preview)) return (HARDWARE_PRESETS as Record<string, { build: { enclosure: string } }>)[preview].build.enclosure
+  try {
+    const saved = JSON.parse(storage?.getItem(HARDWARE_BUILD_KEY) ?? 'null') as { enclosure?: unknown } | null
+    return typeof saved?.enclosure === 'string' && HUD_ENCLOSURES.includes(saved.enclosure) ? saved.enclosure : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Sets `data-vx-enclosure` on `root` (the page's `<html>`) from {@link hudEnclosure}, or takes it away, and keeps it so:
+ * a build saved in another tab (the studio's Finish & Fittings) reaches the HUD at once through the `storage` event.
+ * Returns what it set.
+ */
+export function applyHudEnclosure(root: HTMLElement, search = typeof location === 'object' ? location.search : '', events: Pick<EventTarget, 'addEventListener'> | null = typeof addEventListener === 'function' ? globalThis : null, storage?: Pick<Storage, 'getItem'> | null): string | null {
+  const set = () => {
+    const enclosure = storage === undefined ? hudEnclosure(search) : hudEnclosure(search, storage)
+    if (enclosure) root.setAttribute('data-vx-enclosure', enclosure)
+    else root.removeAttribute('data-vx-enclosure')
+    return enclosure
+  }
+  events?.addEventListener('storage', (e) => { const key = (e as StorageEvent).key; if (key === null || key === HARDWARE_BUILD_KEY) set() })
+  return set()
 }
 
 /**

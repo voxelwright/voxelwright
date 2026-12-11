@@ -17,7 +17,7 @@ import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
 import { bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, finishTilesMarkup, limitFieldCh, pctText, SETTINGS_TABS, SLIDE_TOGGLE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
-import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { applyHudEnclosure, applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
@@ -1566,6 +1566,8 @@ export function realmControls(page: RealmPage) {
   // Apply persisted hardware finish & accessibility preferences on mount.
   let currentFinish: UiFinish = loadSavedFinish()
   html.dataset.vxFinish = currentFinish
+  // The seven Finish & Fittings enclosures dress the HUD's housings where a build was saved (#1378).
+  applyHudEnclosure(html)
   let uiAccess: UiAccessPrefs = loadUiAccess()
   applyUiAccess(uiAccess, html)
   let shooterPrefs: ShooterPrefs = loadShooterPrefs()

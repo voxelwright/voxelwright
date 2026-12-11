@@ -368,8 +368,9 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   height: 100%;
   width: calc(var(--seg, 1) * 100%);
   border-radius: 1px;
-  background: var(--vx-hw-go, #36d977);
-  box-shadow: 0 0 4px rgb(54 217 119 / 0.45);
+  /* Signal Emerald, locked for health's LEDs (#1378). */
+  background: var(--vx-signal-emerald, #2ee578);
+  box-shadow: 0 0 4px rgb(46 229 120 / 0.45);
   transition: width 80ms linear, background-color 140ms ease;
 }
 .police-hud .ph-health[data-tone="warn"] .ph-health-seg > i {
@@ -466,7 +467,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   }
   /* (Under the servers key or a shared world's tag while they show.) */
   html:not(.away):has(#realm .lobbies, #lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
-  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-hw-go, #36d977); filter: drop-shadow(0 0 3px rgb(54 217 119 / 0.6)); }
+  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-signal-emerald, #2ee578); filter: drop-shadow(0 0 3px rgb(46 229 120 / 0.6)); }
   .police-hud .ph-health-ic svg { width: 10px; height: 10px; }
   .police-hud .ph-health-track { gap: 3px; padding: 2px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
   .police-hud .ph-health-seg { border-radius: 0; background: #15191d; box-shadow: 0 1px 1px rgb(0 0 0 / 0.7) inset; }
