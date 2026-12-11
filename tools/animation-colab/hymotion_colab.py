@@ -357,8 +357,7 @@ def _export_npz_to_target(npz_path: Path, out_path: Path, fmt: str, fps: int) ->
     trans = np.array(data["trans"], dtype=np.float32, copy=True) if "trans" in data else np.zeros((len(poses), 3), dtype=np.float32)
 
     # Convert HY-Motion absolute Y translation into displacement relative to standing T-pose.
-    # Every height HY-Motion writes is absolute, a lying or crawling take's low ones included.
-    if "trans" in data and trans.ndim == 2 and trans.shape[1] >= 2:
+    if trans.ndim == 2 and trans.shape[1] >= 2 and float(np.max(trans[:, 1])) > 0.4:
         trans[:, 1] -= HYMOTION_STANDING_TRANS_Y_M
 
     # Reshape axis-angle flat vector (F, >=66) -> (F, 22, 3) when needed.
