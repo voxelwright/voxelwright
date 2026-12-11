@@ -1694,6 +1694,7 @@ export function living(o: {
       if (i > 0) dents.repairVehicle(dentId(thing, i))
       w.piece.cracks = undefined
       w.piece.lampMask = undefined
+      w.piece.opening = undefined
       w.heroPartMask = undefined
       w.heroPlanes = undefined
       w.strippedPanels = 0
