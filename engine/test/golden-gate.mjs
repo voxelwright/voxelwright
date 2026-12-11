@@ -6,7 +6,8 @@
 //      10 cm cell between samples 25 cm apart, no lump or hole against the roadway's own height, nothing standing in
 //      the lane below 2.6 m, and its grade turning no more than 2% between one 16 m stretch and the next (the old south
 //      approach broke from 1.2% to 8.4% at the anchorage and from 8.4% to 3% at the plaza);
-//   2. the rails: on both sides of the deck, every 25 cm from the plaza to the landing, solid a metre over the roadway;
+//   2. the rails: on both sides of the deck, every 25 cm from the plaza's mouth barriers to the landing, solid a metre
+//      over the roadway;
 //   3. the Marin end is closed: from the northern deck a car may go anywhere its wheels take it (three cells up from
 //      one 10 cm column to the next, any drop down)
 //      and must stay on the deck or the turnaround: a flood fill over the world's columns finds no way off past its
@@ -190,9 +191,10 @@ check(offRoad === 0, `drive lines: asphalt, paint or concrete under every wheel 
 check(snags === 0, `drive lines: nothing stands in a lane below 2.6 m (${snags})`)
 check(worstKink <= 0.02, `drive lines: the grade turns no more than 2% from one 16 m stretch to the next (worst ${(worstKink * 100).toFixed(1)}%)`)
 
-// ── 2. The deck's rails, both sides, plaza to landing.
+// ── 2. The deck's rails, both sides, from where they join the Toll Plaza mouths' barriers to the landing. South of the
+// mouths the deck's side is the open plaza.
 let railGaps = 0
-for (let u = SOUTH + 12; u < NORTH - 1; u += 0.25) {
+for (let u = MOUTH_U - 1; u < NORTH - 1; u += 0.25) {
   for (const side of [-1, 1]) {
     const road = gg(0, ...onLine(u, side * 13.5))
     let high = -Infinity
@@ -311,11 +313,14 @@ check(railGaps === 0, `rails: a metre high on both sides every 25 cm of the deck
       if (at[0] >= SOUTH + ABUT - 1) continue
       const [x, z] = column(...at)
       let y = Math.round(road * 10) + frame.foot - 4, air = false
-      for (; y > Math.round((road - 30) * 10) + frame.foot; y--) {
+      const low = Math.round((road - 30) * 10) + frame.foot
+      for (; y > low; y--) {
         const solid = api.world_solid(x, y, z)
         if (!solid) air = true
         else if (air) { floating++; note('floating', `air under the abutment at u ${u} o ${o}, ${((y - frame.foot) * 0.1).toFixed(1)} m`); break }
       }
+      // Air all the way to the bottom of the scan is no support either.
+      if (air && y <= low) { floating++; note('floating', `no ground within 30 m under the abutment at u ${u} o ${o}`) }
     }
   }
   check(floating === 0, `south abutment: solid from the roadway to the ground (${floating} columns with air under it)`)

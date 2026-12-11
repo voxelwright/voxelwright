@@ -4771,10 +4771,13 @@ mod tests {
         }
         // The island's barrier and its sign, lettered.
         assert_eq!(world(GT_D + GT_RI - 0.35, 0.0, 0.6, -3.0), GT_JERSEY);
-        let letters = (0..76).flat_map(|i| (0..36).map(move |j| (i, j))).filter(|&(i, j)| {
-            world(GT_D - 2.1, -3.8 + i as f32 * 0.1, 1.3 + j as f32 * 0.1, -3.0) == GT_INK
-        });
-        assert!(letters.count() > 150, "the sign is not lettered");
+        // The L of CLOSED, dot by dot, well inside the inked rim: its left column and bottom row, so a blank or mirrored
+        // sign fails. (CLOSED is 35 dots of 20 cm, its top line 1.8 m under ROAD's at 4.7 m over the deck.)
+        for (col, row) in (0..5).flat_map(|col| (0..7).map(move |row| (col, row))) {
+            let (o, dy) = (-3.5 + (6 + col) as f32 * 0.2 + 0.1, 4.7 - 1.8 - row as f32 * 0.2 - 0.1);
+            let want = if col == 0 || row == 6 { GT_INK } else { GT_ORANGE };
+            assert_eq!(world(GT_D - 2.1, o, dy, -3.0), want, "the sign's L is wrong at dot ({col}, {row})");
+        }
         // Past the bay, on the ground, the closure: barricades, and cones in front of them.
         let closed = (0..96).filter(|&i| world(GT_D + GT_RO + GT_CLOSE + 0.1, -GT_CLOSE_HALF + i as f32 * 0.5, 0.9, 0.0) != 0);
         assert!(closed.count() > 40, "no closure past the bay");
