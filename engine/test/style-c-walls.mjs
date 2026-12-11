@@ -47,7 +47,8 @@ export const PLATE_MEASURES = {
 /** Hue bands (degrees) no coloured facade box on the plates falls in: between their bluest wall (219) and their
  * pinkest (308) lie indigo, violet and magenta; between their yellowest (43) and their mint (127), lemon and lime. */
 export const OFF_PLATE = [[225, 300], [52, 90]]
-/** The bake's share of grey guesses (bake.py: one in five), which #1103 keeps. */
+/** The bake's share of grey guesses (bake.py: one in five). #1103 keeps them, which puts the city's guessed walls just
+ * over the plates' neutral bound (16.5%): a named exception (KEPT_GREYS) the check prints, for the lead to settle. */
 const BAKE_GREY_SHARE = 1 / 5
 
 const pooled = Object.values(PLATE_MEASURES).reduce((a, m) => ({ boxes: a.boxes + m.boxes, neutral: a.neutral + m.neutral, offPlate: a.offPlate + m.offPlate }), { boxes: 0, neutral: 0, offPlate: 0 })
@@ -57,14 +58,16 @@ export function wilson(k, n, z = 1.96) {
   return [Math.max(0, c - h), Math.min(1, c + h)]
 }
 const [neutralLo, neutralHiPlates] = wilson(pooled.neutral, pooled.boxes)
-/** Bounds, all from the plates (and the bake's greys the issue keeps). The value tolerance is twice the largest
+/** Bounds from the plates: the 95% intervals of their pooled boxes. The value tolerance is twice the largest
  * difference of a box's value between repeat captures of hill-day-car (0.012, p2c3f-v14 r0 to r2), rounded up. */
 export const BOUNDS = Object.freeze({
   neutralMin: neutralLo,
-  neutralMax: Math.max(neutralHiPlates, BAKE_GREY_SHARE),
+  neutralMax: neutralHiPlates,
   offPlateMax: wilson(pooled.offPlate, pooled.boxes)[1],
   valueTol: 0.02,
 })
+/** The exception: the guessed walls' neutral share may reach the bake's grey share, which #1103 keeps. */
+export const KEPT_GREYS = BAKE_GREY_SHARE
 
 // ---------------------------------------------------------------------------------------------------------------
 // One classifier for plates and frames.
@@ -262,13 +265,13 @@ function cook(core, bytes, on) {
   if (n < 0) throw new Error('core.wasm would not cook the pack')
   const c = new Uint8Array(core.memory.buffer, core.bay_cooked(), n).slice(), v = new DataView(c.buffer), h = (i) => v.getUint32(4 * i, true)
   let o = 128 + h(27) * 8
-  const walls = []
-  for (let i = 0; i < h(16); i++) walls.push(v.getUint32(o + 56 * i + 8, true) & 0xffff)
+  const walls = [], trims = []
+  for (let i = 0; i < h(16); i++) { const w = v.getUint32(o + 56 * i + 8, true); walls.push(w & 0xffff); trims.push(w >>> 16) }
   o += h(16) * 56 + h(26) * 44 + h(17) * 16 + h(18) * 16 + h(19) * 32
   for (let i = 20; i <= 25; i++) o += h(i) * 4
   o += (h(12) + h(13)) * 2
   const coarse = Array.from({ length: h(15) }, (_, i) => v.getUint16(o + 2 * i, true))
-  return { walls, coarse }
+  return { walls, trims, coarse }
 }
 
 /** A WGSL function of whole-number arithmetic (u32 in and out, ifs and a for) as a JavaScript one, so the check
@@ -331,6 +334,9 @@ async function check() {
     const [, , vOn] = hsv(drawn(on)), [, , vOff] = hsv(drawn(k))
     if (vOn < vOff - 1e-4) fail(`a measured ${h}/${t} wall is drawn darker under Style C (value ${vOn.toFixed(3)} against ${vOff.toFixed(3)})`)
   }
+  // A guess that moves to a hue its trim already has: the trim goes white, so the two still part.
+  const lemon = cook(core, lone(kind(PLASTER, colour(4, 0)), kind(PLASTER, colour(3, 3))), true)
+  if (lemon.walls[0] !== kind(PLASTER, colour(3, 3)) || lemon.trims[0] !== kind(PLASTER, WHITE)) fail(`a lemon guess with gold trim came out wall ${lemon.walls[0] >> 8}, trim ${lemon.trims[0] >> 8} (want gold ${colour(3, 3)} and white trim)`)
   // A street of guesses wall to wall: moved apart by the nudge, never back off the plates.
   const street = Array.from({ length: 12 }, (_, i) => ({ lo: [i * 30, 100], hi: [i * 30 + 30, 300], wall: guessed[(i * 5) % guessed.length], trim: kind(PLASTER, WHITE), seed: i * 37 }))
   const moved = cook(core, bay1(street), true).walls
@@ -346,45 +352,44 @@ async function check() {
     const k = guess.wall(s), out = (k >> 8) < 16 ? k : near.get(k)
     if ((out >> 8) < 16 || classify(drawn(out)).kind !== 'colour') neutral++
   }
-  const share = neutral / N, slack = 3 * Math.sqrt((share * (1 - share)) / N)
-  if (share > BOUNDS.neutralMax + slack || share < BOUNDS.neutralMin - slack) fail(`${(share * 100).toFixed(1)}% of guessed walls white, grey or cream (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%)`)
-  notes.push(`neutral share of guessed walls ${(share * 100).toFixed(1)}% (bounds ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%)`)
+  const share = neutral / N, slack = 3 * Math.sqrt((share * (1 - share)) / N), max = Math.max(BOUNDS.neutralMax, KEPT_GREYS)
+  if (share > max + slack || share < BOUNDS.neutralMin - slack) fail(`${(share * 100).toFixed(1)}% of guessed walls white, grey or cream (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%, the kept greys ${(KEPT_GREYS * 100).toFixed(0)}%)`)
+  notes.push(`neutral share of guessed walls ${(share * 100).toFixed(1)}% (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%)`)
+  if (share > BOUNDS.neutralMax + slack) notes.push(`EXCEPTION KEPT_GREYS: the bake's one-in-five grey guesses, kept by #1103, put the neutral share over the plates' bound`)
 
   // The far: its tables against looks.py, bake.py and core.wasm; then the shader's own slot finder over the seeds.
   const looks = farLooks(), on = farShader(true), off = farShader(false)
   for (const name of ['farStyleCWall', 'farGuessSlot', 'FAR_LOW', 'FAR_C_WALL']) if (new RegExp(`\\b${name}\\b`).test(off)) fail(`style off: the far shader holds Style C's ${name}`)
-  const lowM = on.match(/const FAR_LOW = array<u32, 12>\(([^)]*)\);/), wallM = on.match(/const FAR_C_WALL = array<vec3f, 12>\((.*)\);/), gate = on.match(/style == (\d+)u \|\| \(style == (\d+)u && tall < ([\d.]+)\)/)
-  let agree = 0, coloured = 0, found = 0, lowFaces = 0
+  const lowM = on.match(/const FAR_LOW = array<u32, 12>\(([^)]*)\);/), wallM = on.match(/const FAR_C_WALL = array<vec3f, 12>\((.*)\);/), gate = on.match(/\(rgbStyle >> 24u\) != (\d+)u/)
   if (!lowM || !wallM || !gate) {
     fail('the far shader does not draw guessed walls as the near does (no FAR_LOW, FAR_C_WALL or farStyleCWall gate)')
   } else {
     const FAR_LOW = lowM[1].split(',').map((x) => Number(x.trim().replace(/u$/, '')))
     const FAR_C_WALL = [...wallM[1].matchAll(/vec3f\(([^)]*)\)/g)].map((m) => m[1].split(',').map(Number))
     if (FAR_LOW.join() !== looks.LOW.join()) fail("the far's LOW colours are not looks.py's")
-    if (Number(gate[1]) !== looks.house || Number(gate[2]) !== looks.flats) fail(`the far's house and flats styles (${gate[1]}, ${gate[2]}) are not looks.py's (${looks.house}, ${looks.flats})`)
+    if (Number(gate[1]) !== looks.house) fail(`the far's house style (${gate[1]}) is not looks.py's (${looks.house})`)
     const slotOf = intFn(on, 'farGuessSlot', { FAR_LOW })
     for (let slot = 0; slot < 12; slot++) {
       const want = near.get(kind(PLASTER, colour(guess.hues[slot], 0)))
       const l = lin((want >> 8) & 255), top = Math.max(...l), far = FAR_C_WALL[slot]
       if (!far || far.some((x, i) => Math.abs(x - l[i] / top) > 2e-4)) fail(`far slot ${slot} draws (${far}), the near's colour ${(want >> 8) & 255} is (${l.map((x) => (x / top).toFixed(5))})`)
     }
-    for (const s of seeds) for (const style of ['house', 'flats']) {
-      const face = looks.face(s, style)
-      if (!looks.LOW.includes(face)) continue
-      lowFaces++
-      const slot = slotOf(face, style === 'house' ? looks.house : looks.flats, s & 0xffffff)
+    // Every house of the census as both bakes colour it, alone (not nudged): the far's slot, and whether it draws the
+    // near's colour. The near's grey guesses cannot match (the far cannot tell them); they are counted, not failed.
+    let found = 0, agree = 0, coloured = 0, greys = 0
+    for (const s of seeds) {
+      const slot = slotOf(looks.face(s, 'house'))
       // (LOW's first two are one colour, and both are the bake's hue 3: either slot is the guess.)
       if (slot < 12 && guess.hues[slot] === guess.hues[s % 12]) found++
-      if (style !== 'house') continue
       const k = guess.wall(s)
-      if ((k >> 8) < 16) continue
+      if ((k >> 8) < 16) { greys++; continue }
       coloured++
       const n = lin((near.get(k) >> 8) & 255), top = Math.max(...n), far = FAR_C_WALL[slot]
       if (far && far.every((x, i) => Math.abs(x - n[i] / top) < 2e-4)) agree++
     }
-    if (found !== lowFaces) fail(`the far finds the bake's guessed hue for ${found} of ${lowFaces} LOW faces from their 24-bit ids`)
+    if (found !== N) fail(`the far finds the bake's guessed hue for ${found} of ${N} houses from their LOW colour`)
     if (agree !== coloured) fail(`far and near agree on ${agree} of ${coloured} coloured guessed houses`)
-    notes.push(`far finds the guessed hue of ${found}/${lowFaces} LOW faces; far and near agree on ${agree}/${coloured} coloured guesses (the near's one-in-five greys draw far in their slot's colour)`)
+    notes.push(`far finds the guessed hue of ${found}/${N} houses; far and near agree on ${agree}/${N} guessed houses (${(100 * agree / N).toFixed(1)}%): all ${coloured} coloured ones, none of the ${greys} grey ones; nudged ones are not counted here`)
   }
   notes.push(`${guessed.length} guessed and ${measured} measured walls through core.wasm; march lift ${lift.toFixed(4)}`)
   return { fails, notes }
