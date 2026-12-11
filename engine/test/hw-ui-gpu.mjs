@@ -92,7 +92,7 @@ await check('every kind has its own shading case in the WGSL switch', () => {
   assert.equal(new Set(kinds.map(([, v]) => v)).size, kinds.length, 'kind ids are unique')
   assert.deepEqual(kinds.map(([, v]) => v), kinds.map((_, i) => i), 'kind ids run 0..n-1 (append only)')
   for (const [name, id] of kinds) assert.match(UI, new RegExp(`case ${id}u: \\{ s = shade\\w+\\(`), `case for ${name}`)
-  assert.equal(Object.keys(HW_KIND).length, 11)
+  assert.equal(Object.keys(HW_KIND).length, 13)
 })
 
 await check('packPrimitives writes each field at its offset, clamps, skips empties and caps', () => {

@@ -377,7 +377,7 @@ ${s} .finishes > label:has(> input:checked) { box-shadow: ${cap}, 0 0 13px -2px 
  * surface's radio groups apart. (`swatches` is accepted for older callers; the chips are always drawn.) `bay` is the
  * garage's variant (`paintBayCss`): its two headings, the chips in a tray, Matte first, and RESET worded FACTORY.
  */
-export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boolean }): string {
+export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boolean; reset?: boolean }): string {
   const n = esc(o.name), bay = o.bay === true
   const finishes = bay ? BAY_FINISH_ORDER.map((id) => FINISHES.find(([f]) => f === id)!) : FINISHES
   const grids = PAINT_FAMILIES.map((f) => {
@@ -398,7 +398,7 @@ export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boo
   </div>
   <div class="paint-readout-row">
     <output class="paint-readout" aria-live="polite"><span class="paint-idx">--</span><span class="paint-of">/</span><span class="paint-count">${pad2(PAINT_FAMILIES[0].shades.length)}</span><span class="paint-name">Stock paint</span></output>
-    ${reset}
+    ${o.reset === false ? '' : reset}
   </div>
   ${bay ? `<div class="paint-tray">${grids}${track}</div>
   <span class="paint-lbl paint-finish-lbl">Finish Matrix</span>` : `${grids}

@@ -1,0 +1,97 @@
+// One document for the three Studio hardware pages. Each mount owns its listeners and GPU resources.
+const studioPages = new Set(['/studio', '/studio/finish', '/studio/ui-kit'])
+export function studioPath(path) {
+  const name = path.replace(/\/$/, '')
+  if (!studioPages.has(name)) return null
+  return name === '/studio/ui-kit' ? name : name + '/'
+}
+
+export function mountStudioNavigation(doc, win, load = url => import(url)) {
+  const marker = 'meta[data-studio-entry]'
+  let active = new AbortController()
+  let pending = null
+  let revision = 0
+  let page = studioPath(win.location.pathname)
+  const navigate = async (href, push = true) => {
+    const url = new URL(href, win.location.href)
+    const path = studioPath(url.pathname)
+    if (url.origin !== win.location.origin || !path || url.hash) {
+      win.location.assign(url.href)
+      return
+    }
+    url.pathname = path
+    pending?.abort()
+    pending = null
+    const ticket = ++revision
+    if (page === path && url.search === win.location.search) return
+    const request = new AbortController()
+    pending = request
+    const added = []
+    try {
+      const response = await win.fetch(url, { signal: request.signal })
+      if (!response.ok) throw new Error('Studio page unavailable')
+      const next = new win.DOMParser().parseFromString(await response.text(), 'text/html')
+      const entry = next.querySelector(marker)?.getAttribute('content')
+      if (!next.body.dataset.studioPage || !entry?.startsWith('/studio/')) throw new Error('Studio entry missing')
+      const styles = [...doc.querySelectorAll('link[data-studio-style]')]
+      const incoming = new Set([...next.querySelectorAll('link[data-studio-style]')]
+        .map(link => new URL(link.getAttribute('href'), url).href))
+      if (request.signal.aborted) return
+      const ready = [...incoming].filter(href => !styles.some(link => link.href === href)).map(href => new Promise((resolve, reject) => {
+        const link = doc.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = href
+        link.media = 'not all'
+        link.dataset.studioStyle = ''
+        link.onload = resolve
+        link.onerror = reject
+        request.signal.addEventListener('abort', reject, { once: true })
+        added.push(link)
+        doc.head.append(link)
+      }))
+      const [module] = await Promise.all([load(entry), ...ready])
+      if (request.signal.aborted) return
+      const body = doc.importNode(next.body, true)
+      active.abort()
+      active = new AbortController()
+      if (push) win.history.pushState(null, '', url)
+      page = path
+      doc.documentElement.toggleAttribute('data-vx-plain', next.documentElement.hasAttribute('data-vx-plain'))
+      doc.documentElement.toggleAttribute('data-theme', next.documentElement.hasAttribute('data-theme'))
+      if (next.documentElement.hasAttribute('data-theme')) doc.documentElement.dataset.theme = next.documentElement.dataset.theme
+      doc.title = next.title
+      for (const link of styles) if (!incoming.has(link.href)) link.remove()
+      for (const link of added) link.media = 'all'
+      doc.body.replaceWith(body)
+      module.mount(doc, win, { signal: active.signal, navigate })
+      win.scrollTo(0, 0)
+      const heading = body.querySelector('h1')
+      heading?.setAttribute('tabindex', '-1')
+      heading?.focus({ preventScroll: true })
+    } catch {
+      for (const link of added) link.remove()
+      if (ticket === revision) {
+        if (push) win.location.assign(url.href)
+        else win.location.reload()
+      }
+    } finally {
+      if (ticket === revision) pending = null
+    }
+  }
+  doc.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    const link = event.target.closest?.('a[href]')
+    if (!link || link.target || link.hasAttribute('download')) return
+    const url = new URL(link.href)
+    if (url.origin !== win.location.origin || url.hash || !studioPath(url.pathname)) return
+    event.preventDefault()
+    void navigate(url)
+  })
+  win.addEventListener('popstate', () => { void navigate(win.location.href, false) })
+
+  const signal = active.signal
+  const entry = doc.querySelector(marker)?.getAttribute('content')
+  if (entry) void load(entry).then(module => {
+    if (!signal.aborted) module.mount(doc, win, { signal, navigate })
+  })
+}

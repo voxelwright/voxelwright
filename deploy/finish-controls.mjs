@@ -67,7 +67,7 @@ export function hardwareWorkspace(storage) {
   return { refresh, edit, apply, get build() { return build } }
 }
 
-export function mountStudio(doc, win) {
+export function mountStudio(doc, win, { signal, navigate = href => win.location.assign(href) } = {}) {
   const root = doc.body
   const find = selector => root.querySelector(selector)
   const all = selector => [...root.querySelectorAll(selector)]
@@ -77,6 +77,7 @@ export function mountStudio(doc, win) {
   const fields = all('[data-field]')
   const buttons = all('[data-preset]')
   const ranges = all('.vx-craft-range > input').map(bindHardwareRange)
+  signal?.addEventListener('abort', () => ranges.forEach(range => range.dispose()), { once: true })
   const match = find('#match'), metal = find('#hardware-finish'), sound = find('#switch-sound'), result = find('#result')
 
   function render() {
@@ -117,8 +118,8 @@ export function mountStudio(doc, win) {
     if (result) result.textContent = ''
     render()
   }
-  win.addEventListener('pageshow', event => { if (event.persisted) restore() })
-  win.addEventListener('storage', event => { if (event.key === HARDWARE_BUILD_KEY || event.key === null) restore() })
+  win.addEventListener('pageshow', event => { if (event.persisted) restore() }, { signal })
+  win.addEventListener('storage', event => { if (event.key === HARDWARE_BUILD_KEY || event.key === null) restore() }, { signal })
 
   const traces = find('[data-traces]')
   const paths = Array.from({ length: 7 }, () => {
@@ -169,10 +170,10 @@ export function mountStudio(doc, win) {
   }
   const bays = new Map(all('[data-shortcut]').map(link => [link.dataset.shortcut, link.href]))
   win.addEventListener('keydown', event => studioShortcut(event, {
-    bays, navigate: href => win.location.assign(href),
+    bays, navigate,
     turn: steps => change({ lightingBrightness: (Math.round(workspace.build.lightingBrightness * 100) + steps) / 100 }),
     scan: () => find('#scan').click(),
-  }))
+  }), { signal })
 }
 
 // Leave native editing, activation and modified browser shortcuts to the focused control.
@@ -192,4 +193,4 @@ export function studioShortcut(event, { bays, navigate, turn, scan }) {
   }
 }
 
-if (typeof document !== 'undefined') mountStudio(document, window)
+export { mountStudio as mount }

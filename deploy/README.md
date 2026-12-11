@@ -118,10 +118,11 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 | Public path | Assembled files |
 | --- | --- |
-| `/studio/` | VW-00 Studio Hub. Keys 1, 2 and 3 open Car Podium, Audio Studio and Finish & Fittings. |
+| `/studio/` | VWS-01 Studio Hub. Keys 1–4 open Car Podium, Audio Studio, Finish & Fittings and UI Kit. |
 | `/studio/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/studio/b/<commit>/` still works. |
 | `/studio/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
 | `/studio/finish/` | FF-03 Finish & Fittings. Preview seven hardware builds on the Signal Desk and save a custom build with **Apply to workspace**. The old `/studio/customize` path redirects here. |
+| `/studio/ui-kit` | Hardware UI Kit Workbench with interactive specimens, seven finish previews and WebGPU / CSS Lite modes. |
 
 Assembly packages the current hardware controls and switch synthesizer for the Hub and Finish & Fittings. Both pages use the kit’s nine-field `vw.hwBuild` record on the game origin. The Hub dial saves brightness immediately. Edits on the Signal Desk stay in preview until applied.
 

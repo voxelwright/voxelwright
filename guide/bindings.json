@@ -917,6 +917,7 @@
     ]
   },
   "guide/kit.md": {
+    "deploy/ui-kit-page.mjs": "lines:^function (keys|tach|paint|faders|telemetry|touch)|card\\(",
     "engine/page/hw-ui/primitives.ts": "lines:^export const (HW_KIND|PRIM_BYTES|MAX_PRIMS)|^  [a-zA-Z]+: \\d+,$",
     "engine/page/hw-ui/theme.ts": "lines:^  '[a-z-]+': \\{|^export const (CENTER_THICKNESS|WALL_THICKNESS|LED_GAIN)",
     "engine/page/hw-ui/dom.ts": "lines:^export (const|function) |^  \\['\\.|reason: '",
@@ -1116,6 +1117,8 @@
     "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
+    "deploy/studio-navigation.mjs": "lines:^const studioPages|pushState|popstate",
+    "deploy/ui-kit-page.mjs": "lines:^export const UI_KIT_PATH|^const modes|^const views|aria-keyshortcuts|themeSelector",
     "engine/page/hw-ui/mount.ts": "lines:^export ",
     "engine/kit/src/core/hardware-theme.js": "lines:^export (const HARDWARE|function (load|save)HardwareBuild)|^'[a-z-]+': preset\\(|localStorage|storage\\.(get|set)Item|^const defaultBuild",
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",

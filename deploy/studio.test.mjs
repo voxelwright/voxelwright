@@ -7,6 +7,10 @@ import { test } from 'node:test'
 import { matchRoutes, Miniflare, parseRoutes } from 'miniflare'
 import { AUDIO_WORKER_ROUTES, DEV_WORLD_ORIGIN, EDGE_ROUTES, WORLD_ORIGIN } from './public-routes.mjs'
 import studioWorker from './studio-worker.mjs'
+import legacyWorker from './legacy-worker.mjs'
+import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.mjs'
+import { matchesComponent, mountWorkbench } from './ui-kit-controls.mjs'
+import { mountStudioNavigation } from './studio-navigation.mjs'
 import world from './world-worker.mjs'
 import { finishHtml } from './finish-page.mjs'
 import { studioStyle } from './finish-style.mjs'
@@ -259,6 +263,32 @@ test('the hero draws the real map format in Lite, supports pan and zoom, and upd
   win.fetch = async () => new Response('missing', { status: 404 })
   await mount().ready
   assert.equal(find('[data-map-status]').textContent, 'San Francisco map unavailable.')
+})
+
+test('leaving the Hub releases map buffers and detaches the hardware restore callback', async () => {
+  const { doc, win, find } = hubFixture(['[data-map]', '[data-beacon]', '[data-coordinates]', '[data-map-status]', '[data-map-lite]', '[data-map-gpu]'])
+  const viewport = find('[data-map]')
+  viewport.clientWidth = 360; viewport.clientHeight = 150
+  let disconnected = 0, destroyed = 0, canceled = 0
+  win.ResizeObserver = class { observe() {} disconnect() { disconnected++ } }
+  win.requestAnimationFrame = () => 1
+  win.cancelAnimationFrame = () => { canceled++ }
+  win.fetch = async () => new Response(mapFixture())
+  win.navigator = { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } }
+  const native = { stage: { device: { lost: new Promise(() => {}) } }, onrestore() {} }
+  const previous = native.onrestore
+  const abort = new AbortController()
+  const mounted = mountHubMap(doc, win, {
+    mapUrl: '/map.bin', parseMap, saveKey: SAVE_KEY, locationOf, paintLite: () => () => {},
+    signal: abort.signal,
+    MapGpu: class { setMap() {} async warm() {} destroy() { destroyed++ } },
+  })
+  await mounted.ready
+  mounted.setRenderer(native)
+  assert.notEqual(native.onrestore, previous)
+  abort.abort()
+  assert.deepEqual([disconnected, destroyed, canceled], [1, 1, 1])
+  assert.equal(native.onrestore, previous)
 })
 
 test('FF-03 exposes all seven presets, nine build controls and SD-01 fittings', () => {
@@ -528,6 +558,27 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.match(hub, /voxelwright\.save/)
     assert.deepEqual(readFileSync(join(studio, 'hub/wordmark.png')), readFileSync(new URL('./logo-world.png', import.meta.url)))
 
+    for (const origin of [WORLD_ORIGIN, DEV_WORLD_ORIGIN]) {
+      const kit = await get(UI_KIT_PATH + '?from=hub', {}, origin)
+      assert.equal(kit.status, 200)
+      assert.equal(kit.headers.get('Content-Security-Policy'), studioCsp())
+      assert.equal(kit.headers.get('Cache-Control'), 'no-cache')
+      assert.match(await kit.text(), /data-studio-page="ui-kit"/)
+    }
+    for (const [path, type] of [
+      ['/studio/navigation.js', /javascript/], [UI_KIT_PATH + '/workbench.js', /javascript/],
+      [UI_KIT_PATH + '/workbench.css', /css/], [UI_KIT_PATH + '/sf.webp', /image\/webp/],
+    ]) {
+      const asset = await get(path)
+      assert.equal(asset.status, 200, path)
+      assert.match(asset.headers.get('Content-Type'), type)
+      assert.equal(asset.headers.get('Cache-Control'), 'no-cache')
+      assert.ok((await asset.arrayBuffer()).byteLength > 100)
+    }
+    const oldKit = legacyWorker.fetch(new Request('https://studio.voxels.world/ui-kit?from=old%20link'))
+    assert.equal(oldKit.status, 301)
+    assert.equal(oldKit.headers.get('Location'), WORLD_ORIGIN + UI_KIT_PATH + '?from=old%20link')
+
     const audioPage = await get('/studio/audio/')
     assert.equal(audioPage.status, 200)
     const csp = audioPage.headers.get('Content-Security-Policy')
@@ -577,4 +628,282 @@ test('the Studio route wildcard delegates unrelated prefixes to the game origin'
   const origin = t.mock.method(globalThis, 'fetch', async () => new Response('Game origin'))
   assert.equal(await (await studioWorker.fetch(request)).text(), 'Game origin')
   assert.deepEqual(origin.mock.calls[0].arguments, [request])
+})
+
+test('the workbench publishes seven real themes, all grouped specimens and direct guide anchors', () => {
+  const html = uiKitHtml('/studio/kit/voxelmorphism-12345678.css')
+  const guide = readFileSync(new URL('../guide/kit.md', import.meta.url), 'utf8')
+  const anchors = new Set([...guide.matchAll(/^#{2,6} (.+)$/gm)]
+    .map(([, name]) => name.toLowerCase().replace(/[^\w\s-]/g, '').replace(/\s+/g, '-')))
+  const cards = [...html.matchAll(/<article[^>]+data-card="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)]
+  assert.deepEqual(cards.map(([, id]) => id), ['keycaps', 'tachometer', 'paint', 'faders', 'telemetry', 'touch', 'overlays'])
+  for (const [, id, card] of cards) {
+    const anchor = card.match(/href="https:\/\/voxelwright\.mintlify\.app\/kit#([\w-]+)"/)?.[1]
+    assert.ok(anchors.has(anchor), `${id} has a direct guide anchor`)
+    assert.match(card, /class="ui-tag"/)
+  }
+  for (const id of Object.keys(HARDWARE_PRESETS)) assert.match(html, new RegExp(`<option value="${id}">`))
+  assert.match(html, /Glossy White Ceramic/)
+  assert.match(html, /Keycaps &amp; Hardware LEDs/)
+  assert.match(html, /data-radio[^>]+aria-pressed="true"[\s\S]*?⏻ RADIO[\s\S]*?class="ui-radio-led/)
+  assert.doesNotMatch(html, /PRODUCTION|HARDWARE ENGINE|FACTORY|Factory paint/)
+  assert.deepEqual([...html.matchAll(/name="workbench-finish" value="\d+">([^<]+)/g)].map(([, name]) => name),
+    ['Matte', 'Gloss', 'Metallic', 'Pearl', 'Satin', 'Brushed'])
+  assert.equal([...html.matchAll(/<button[^>]*data-category-filter="[^"]+"[^>]*>\s*<i class="ui-groove /g)].length, 7)
+  assert.equal([...html.matchAll(/<button[^>]*data-view="[^"]+"[^>]*>\s*<i class="ui-groove /g)].length, 4)
+  assert.equal([...html.matchAll(/class="ui-bat"/g)].length, 3, 'the horizontal bat is used by mobile mode and both placements of the animation switch')
+  const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
+  assert.match(css, /--ui-board: #F2EFEA/)
+  assert.match(css, /\.ui-kit \.ui-groove, \.ui-kit \.ui-mode-dot\s*\{\s*background: linear-gradient\(102deg, #0b0d10/)
+  assert.match(css, /\.ui-bat \{\s*width: 29px; height: 26px;/)
+  assert.match(css, /\.ui-bottom \.ui-groove \{[^}]+height:/)
+  assert.match(css, /\.ui-category-list \.ui-groove \{[^}]+width:/)
+  assert.match(css, /--ui-glass: rgb\(31 42 48 \/ \.55\)/)
+  assert.match(css, /aspect-ratio: 2 \/ 1/)
+  assert.match(css, /prefers-reduced-transparency: reduce/)
+  assert.match(finishHtml('/kit.css'), /href="\/studio\/ui-kit">UI Kit/)
+})
+
+function workbenchFixture() {
+  const singles = [
+    'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
+    'time', 'offset', 'roller', 'time-readout', 'radio', 'monitor', 'start', 'drive-out', 'open-menu', 'demo-menu', 'sweep',
+  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-health', '[data-card="paint"]'])
+  const { doc, win, stored, find } = hubFixture(singles)
+  const batch = new Map()
+  const nodes = (selector, values, data) => {
+    const el = values.map(value => {
+      const node = new HubElement()
+      if (data) node.dataset[data] = value
+      node.textContent = String(value)
+      return node
+    })
+    batch.set(selector, el)
+    return el
+  }
+  const cards = nodes('[data-card]', ['keys', 'gauges', 'paint', 'faders', 'gauges', 'touch', 'overlays'], 'category')
+  for (const [i, card] of cards.entries()) card.dataset.keywords = ['radio', 'N₂O', 'gloss', 'clock', 'health', 'gas', 'menu'][i]
+  const [all, keys] = nodes('[data-category-filter]', ['all', 'keys'], 'categoryFilter')
+  const views = nodes('[data-view]', ['components', 'tokens', 'themes', 'lab'], 'view')
+  const panels = nodes('[data-panel]', ['components', 'tokens', 'themes', 'lab'], 'panel')
+  const themes = nodes('[data-ui-theme]', ['', ''])
+  const roots = nodes('[data-vx-gpu-ready]', [1, 2, 3])
+  const [desktop, mobile] = nodes('[data-mode-lamp]', ['desktop', 'mobile'], 'modeLamp')
+  const [animate, labAnimate] = nodes('[data-animate]', ['', ''])
+  const [gas, brake, boost, , , drift] = nodes('[data-touch]', ['gas', 'brake', 'boost', 'left', 'right', 'drift'], 'touch')
+  const stars = nodes('[data-star]', [1, 2, 3, 4, 5], 'star')
+  const tach = nodes('tach', ['angle', 'charge', '3', '74'])
+  for (const element of [...roots, doc.body]) {
+    element.setAttribute('data-vx-surface', 'hardware')
+    element.closest = () => null
+  }
+  find('[data-card="paint"]').querySelectorAll = () => []
+  find('[data-card="paint"]').querySelector = () => null
+  find('[data-tach]').querySelector = selector => tach[['.dh-needle', '.dh-n2o', '.dh-gear', '.dh-spd'].indexOf(selector)]
+  find('.ui-health').children = nodes('segments', Array.from({ length: 10 }, (_, i) => i))
+  doc.body.querySelector = find
+  doc.body.querySelectorAll = selector => batch.get(selector) ?? []
+  win.navigator = { gpu: {} }
+  win.AudioContext = class {}
+  win.matchMedia = query => Object.assign(new HubElement(), { matches: query.includes('max-width') })
+  win.scrollTo = () => {}
+  win.performance = { now: () => 1000 }
+  let raf = null
+  win.requestAnimationFrame = draw => { raf = draw; return 1 }
+  win.cancelAnimationFrame = () => { raf = null }
+  const draw = time => raf?.(time)
+  const search = find('[data-search]')
+  search.value = ''
+  search.focus = () => { doc.activeElement = search }
+  search.select = () => {}
+  find('[data-time]').valueAsNumber = 810
+  find('[data-offset]').valueAsNumber = 0
+  find('[data-throttle]').valueAsNumber = 36
+  for (const target of [gas, brake, boost, drift]) target.setPointerCapture = () => {}
+  const controller = new AbortController()
+  const ready = args => mountWorkbench(doc, win, { signal: controller.signal, mountMap() {}, bindRange: () => ({ sync() {}, dispose() {} }), ...args })
+  return { doc, win, stored, find, ready, controller, draw, cards, all, keys, views, panels, roots, themes, desktop, mobile,
+    animate, labAnimate, gas, brake, boost, drift, stars, tach }
+}
+
+test('theme, filters, preview mode, keyboard search and animation operate on the mounted workbench', () => {
+  const f = workbenchFixture()
+  const { win, find, draw, roots, themes, cards } = f
+  win.navigator = {}
+  f.ready()
+  assert.equal(find('[data-gpu]').disabled, true)
+  for (const [id, { build }] of Object.entries(HARDWARE_PRESETS)) {
+    themes[0].value = id
+    themes[0].dispatch('change')
+    for (const root of roots) {
+      assert.equal(root.getAttribute('data-vx-enclosure'), build.enclosure)
+      assert.equal(root.getAttribute('data-vx-keycap-material'), build.keycapMaterial)
+      assert.equal(root.getAttribute('data-vx-lighting-brightness'), String(build.lightingBrightness))
+    }
+    assert.equal(themes[1].value, id)
+  }
+  assert.equal(f.stored.has(hardwareTheme.HARDWARE_BUILD_KEY), false, 'workbench previews are local')
+  assert.equal(f.mobile.getAttribute('data-vx-led'), 'on')
+  assert.equal(f.desktop.getAttribute('data-vx-led'), 'off')
+  find('[data-mobile-mode]').dispatch('click')
+  assert.equal(f.doc.body.dataset.preview, 'desktop')
+  assert.equal(f.mobile.getAttribute('data-vx-led'), 'off')
+  f.keys.dispatch('click')
+  assert.deepEqual(cards.filter(card => !card.hidden), [cards[0]])
+  f.all.dispatch('click')
+  f.views[1].dispatch('click')
+  assert.equal(f.panels[1].hidden, false)
+  assert.equal(f.panels[0].hidden, true)
+  win.dispatch('keydown', { key: 'k', metaKey: true })
+  const search = find('[data-search]')
+  assert.equal(f.doc.activeElement, search)
+  assert.equal(f.panels[0].hidden, false)
+  search.value = 'n2o'
+  search.dispatch('input')
+  assert.deepEqual(cards.filter(card => !card.hidden), [cards[1]])
+  search.value = 'nothing here'
+  search.dispatch('input')
+  assert.equal(find('[data-empty]').hidden, false)
+  assert.ok(matchesComponent('   Curve · Health bars ', ' Bars HEALTH '))
+  f.animate.dispatch('click')
+  assert.equal(f.labAnimate.getAttribute('aria-checked'), 'true')
+  draw(1750)
+  assert.equal(f.doc.body.dataset.animationStep, '1')
+  f.labAnimate.dispatch('click')
+  assert.equal(f.animate.getAttribute('aria-checked'), 'false')
+  assert.equal(f.doc.body.hasAttribute('data-animation-step'), false)
+  assert.equal(f.stars[2].getAttribute('aria-pressed'), 'true')
+  f.controller.abort()
+})
+
+test('the workbench routes touch presses, tachometers, radio LEDs, light and fader inputs to live specimens', () => {
+  const f = workbenchFixture()
+  f.win.navigator = {}
+  f.ready()
+  const { find, gas, drift, draw, stars, tach } = f
+  const radio = find('[data-radio]')
+  radio.setAttribute('aria-pressed', 'true')
+  radio.dispatch('click')
+  assert.equal(radio.getAttribute('aria-pressed'), 'false')
+  const time = find('[data-time]')
+  time.valueAsNumber = 420
+  time.dispatch('input')
+  assert.equal(find('[data-time-readout]').textContent, '07:00')
+  find('[data-light]').valueAsNumber = 31
+  find('[data-light]').dispatch('input')
+  assert.equal(f.roots[0].getAttribute('data-vx-lighting-brightness'), '0.31')
+  gas.dispatch('pointerdown', { button: 0, isPrimary: true, pointerId: 1 })
+  assert.equal(find('.ui-city').dataset.activeTouch, 'gas')
+  assert.equal(gas.getAttribute('data-vx-press'), '1')
+  draw(1100)
+  assert.ok(Number(tach[3].textContent) > 74)
+  gas.dispatch('lostpointercapture')
+  assert.equal(find('.ui-city').dataset.activeTouch, undefined)
+  assert.equal(gas.getAttribute('data-vx-press'), '0')
+  drift.dispatch('click')
+  assert.equal(find('.ui-health').getAttribute('aria-valuenow'), '7')
+  assert.equal(stars[3].getAttribute('aria-pressed'), 'true')
+  f.controller.abort()
+})
+
+test('the WebGPU and Audio switches honor Lite startup, retry GPU loss and release resources on navigation', async () => {
+  const f = workbenchFixture()
+  f.stored.set('vw.studioLite', '1')
+  let opens = 0, shuts = 0, builds = [], lose
+  f.ready({ openGpu: async (_, onLoss) => {
+    opens++
+    lose = onLoss
+    return { draw() {}, setTheme(build) { builds.push(build) }, destroy() { shuts++ } }
+  } })
+  const gpu = f.find('[data-gpu]'), audio = f.find('[data-audio]')
+  assert.equal(opens, 0)
+  gpu.dispatch('click')
+  await Promise.resolve()
+  assert.equal(opens, 1)
+  assert.equal(gpu.getAttribute('aria-pressed'), 'true')
+  assert.equal(f.doc.documentElement.hasAttribute('data-vx-plain'), false)
+  f.themes[0].value = 'glossy-white-ceramic'
+  f.themes[0].dispatch('change')
+  assert.equal(builds.at(-1).enclosure, 'glazed-ceramic')
+  gpu.dispatch('click')
+  assert.equal(shuts, 1)
+  assert.equal(gpu.getAttribute('aria-pressed'), 'false')
+  assert.equal(f.stored.get('vw.studioLite'), '1')
+  gpu.dispatch('click')
+  await Promise.resolve()
+  lose()
+  assert.equal(shuts, 2)
+  assert.equal(f.doc.documentElement.hasAttribute('data-vx-plain'), true)
+  gpu.dispatch('click')
+  await Promise.resolve()
+  audio.dispatch('click')
+  assert.equal(f.stored.get('vw.studioMuted'), '1')
+  f.controller.abort()
+  assert.equal(shuts, 3)
+})
+
+test('Studio navigation switches pages, goes back in the same document and falls back on a failed fetch', async () => {
+  const doc = new HubElement(), win = new HubElement()
+  const path = page => page === 'hub' ? '/studio/' : '/studio/' + page + (page === 'finish' ? '/' : '')
+  const source = page => '/studio/' + page + '.js'
+  const at = page => new URL(path(page), WORLD_ORIGIN)
+  const events = [], metas = new Map()
+  for (const page of ['hub', 'finish', 'ui-kit']) {
+    const body = new HubElement()
+    body.dataset.studioPage = page
+    const element = new HubElement()
+    element.setAttribute('content', source(page))
+    const html = new HubElement()
+    if (page !== 'finish') html.setAttribute('data-theme', 'dark')
+    if (page === 'ui-kit') html.setAttribute('data-vx-plain', '')
+    metas.set(page, { body, querySelector: () => element, querySelectorAll: () => [], title: page, documentElement: html })
+  }
+  Object.assign(doc, metas.get('hub'))
+  const heading = new HubElement()
+  heading.focus = () => { doc.activeElement = heading }
+  for (const { body } of metas.values()) {
+    body.replaceWith = replacement => { doc.body = replacement }
+    body.querySelector = () => heading
+  }
+  doc.importNode = node => node
+  win.location = {
+    href: at('hub').href, pathname: path('hub'), origin: WORLD_ORIGIN, search: '',
+    assign: href => events.push(['reload', href]),
+  }
+  const go = url => Object.assign(win.location, { href: url.href, pathname: url.pathname, search: url.search })
+  win.history = { pushState: (_, __, url) => { go(url); events.push(['push', url.href]) } }
+  win.scrollTo = () => {}
+  win.DOMParser = class { parseFromString(page) { return metas.get(page) } }
+  let reject = false
+  win.fetch = async url => {
+    events.push(['fetch', url.pathname])
+    return { ok: !reject, text: async () => url.pathname.split('/').filter(Boolean).at(1) ?? 'hub' }
+  }
+  const mounts = new Map(), navigators = []
+  mountStudioNavigation(doc, win, async entry => ({
+    mount(_, __, { signal, navigate }) {
+      mounts.set(entry, signal)
+      navigators.push(navigate)
+    },
+  }))
+  await Promise.resolve()
+  assert.equal(mounts.has(source('hub')), true)
+  await navigators[0](at('ui-kit'))
+  assert.equal(doc.body.dataset.studioPage, 'ui-kit')
+  assert.equal(doc.documentElement.hasAttribute('data-vx-plain'), true)
+  assert.equal(mounts.get(source('hub')).aborted, true)
+  assert.equal(doc.activeElement, heading)
+  await navigators[0](at('finish'))
+  assert.equal(mounts.get(source('ui-kit')).aborted, true)
+  assert.equal(doc.title, 'finish')
+  assert.equal(doc.documentElement.hasAttribute('data-theme'), false)
+  go(at('ui-kit'))
+  win.dispatch('popstate')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(doc.body.dataset.studioPage, 'ui-kit')
+  assert.equal(mounts.get(source('finish')).aborted, true)
+  assert.equal(events.filter(([type]) => type === 'push').length, 2, 'Back did not push another history item')
+  reject = true
+  await navigators[0](at('hub'))
+  assert.deepEqual(events.at(-1), ['reload', at('hub').href])
 })

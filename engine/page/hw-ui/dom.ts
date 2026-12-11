@@ -34,6 +34,8 @@ export const HW_ROLES: Readonly<Record<string, HwKind>> = Object.freeze({
   roller: 'roller',
   'paint-chip': 'paintChip',
   aperture: 'aperture',
+  'scene-window': 'sceneWindow',
+  'touch-glass': 'touchGlass',
 })
 
 /**
@@ -264,6 +266,7 @@ function ledOf(part: Part): number {
 }
 
 function pressOf(part: Part): number {
+  if (part.kind === 'touchGlass') return part.el.matches(':active') || part.el.getAttribute('data-vx-press') === '1' ? 1 : 0
   if (part.kind !== 'keycap') return 0
   const el = part.el
   if (el.matches(':active')) return 1
@@ -360,7 +363,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
           color: colorOf(el, kind, style),
           finish: (HW_FINISH as readonly string[]).includes(el.getAttribute('data-vx-paint-finish') ?? '') ? el.getAttribute('data-vx-paint-finish') as HwFinish : 'gloss',
           primary: el.getAttribute('data-vx-kind') === 'main',
-          vertical: el.getAttribute('aria-orientation') === 'vertical' || el.closest('[aria-orientation="vertical"]') !== null,
+          vertical: el.getAttribute('aria-orientation') === 'vertical' || el.closest('[aria-orientation="vertical"]') !== null
+            || Boolean(el.closest('label')?.querySelector('input[aria-orientation="vertical"]')),
         })
       }
     }

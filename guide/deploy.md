@@ -309,6 +309,8 @@ The VWS-01 Studio Hub ships with its own bundled module, stylesheet, wordmark an
 
 The Signal Desk in Finish & Fittings previews hardware independently until **Apply to workspace** saves the build in this browser. Studio and the game share those settings. The Hub’s **Light** dial updates the shared build as it turns.
 
+The Studio assembly serves the UI Kit at `/studio/ui-kit` and its assets under `/studio/ui-kit/`. The Hub, Workbench and Finish & Fittings share an in-document navigator. The deployment health check probes the canonical workbench route. The legacy Studio redirect preserves `/ui-kit` and its query. [UI Kit](/studio#hardware-ui-kit-workbench)
+
 The assembled output serves Audio Studio’s bundled UI, public fallback catalog and previews. The Worker handles the Audio subpaths `api/*`, `auth/*`, `audio/*`, `staging/*` and `mcp`. It removes the `/studio/audio` prefix before proxying to the VPS, so the local workbench still runs at `/`. [Audio workbench](/sound)
 
 Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.

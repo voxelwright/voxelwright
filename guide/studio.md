@@ -116,11 +116,21 @@ The generalized **Asset Workbench** (`engine/page/workbench.ts`, `engine/page/wo
 
 The VWS-01 deck opens on an interactive San Francisco map. The beacon marks the last place saved in this browser, or North Beach on a first visit. Drag to pan, and use the wheel after focusing the map or pinch on touch to zoom. With the map focused, the arrow keys pan, `+` and `−` zoom, and `Home` recenters the beacon. **Start** (`P`) enters the game. [Studio Hub](https://voxels.world/studio/)
 
-The three lower bays open Car Podium (`1`), Audio Studio (`2`), and Finish & Fittings (`3`). The **UI Kit** key (`4`) sits next to **Customize hardware** in the third bay and leads to the workbench route tracked by [#1385](https://github.com/voxelwright/voxelwright/issues/1385). On a phone held upright, Car Podium and Audio Studio sit side by side above the full-width material swatches and paired keys. Touch layouts omit the carved shortcut legends.
+The three lower bays open Car Podium (`1`), Audio Studio (`2`), and Finish & Fittings (`3`). The **UI Kit** key (`4`) sits next to **Customize hardware** in the third bay and opens the Hardware UI Kit Workbench. On a phone held upright, Car Podium and Audio Studio sit side by side above the full-width material swatches and paired keys. Touch layouts omit the carved shortcut legends.
 
 **WebGPU** switches the Hub between voxel keys and CSS Lite mode. Lite keeps the map interactive with the same San Francisco street data. Browsers without WebGPU open the Hub in Lite. **Audio** mutes the Hub’s switch sounds and **Light** adjusts the brightness shared with Finish & Fittings. The deck uses the active finish and desk mat. [Car Podium](https://voxels.world/studio/podium/) · [Audio Studio](https://voxels.world/studio/audio/) · [Finish & Fittings](https://voxels.world/studio/finish/)
 
 Each quick build highlights its case light and desk mat. Atomic Jade uses Tangerine lighting and Forest Weave. Use **Hardware Finish** to change the metal on the dial and fader. Turn off **Match enclosure** to pick a mat independently, then use **Apply to workspace** to save your choices.
+
+## Hardware UI Kit Workbench
+
+Open **UI Kit** from Studio Bay 3 or Finish & Fittings. **Studio** takes you back to the Hub, and the browser’s back and forward buttons move between all three pages in the same document. Leaving a page releases its drawing surfaces and map buffers. [UI Kit](https://voxels.world/studio/ui-kit)
+
+Choose **Desktop UI** or **Mobile UI** to rearrange the same live fittings. Each card links directly to its kit guide. **⌘K** or **Ctrl+K** focuses search, and the desktop rail filters by component family. On a phone, **Components**, **Tokens**, **Themes** and **Lab** sit on the bottom rail. Each rail keeps an unlit groove cut into every inactive position.
+
+The seven hardware finishes preview on every fitting without writing to the saved workspace. Use **Finish & Fittings** to save a custom build. **WebGPU** switches the shared renderer on and off, with CSS Lite available from first paint and after a device failure. **Audio** switches mechanical sounds and **Light** adjusts the preview's lamps.
+
+Use **Play All Animations** for a gauge sweep, LED sequence and moving street preview. Drag the time fader, turn the offset dial or move the roller. The touch rig uses a San Francisco game capture for its street scene. Steering pans the view, the time fader changes the light and the pedals drive the tachometer. [Workbench specimens](/kit#workbench-specimens)
 
 ## The hosted Car Podium
 

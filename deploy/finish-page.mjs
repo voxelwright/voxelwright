@@ -24,9 +24,9 @@ function page(title, kitCss, bodyClass, content) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${title}</title><link rel="icon" href="${STUDIO_PREFIX}/icons/icon-192.png">
-<link rel="stylesheet" href="${esc(kitCss)}"><link rel="stylesheet" href="${STUDIO_PREFIX}/hardware.css">
-<script type="module" src="${STUDIO_PREFIX}/hardware.js"></script>
-</head><body class="${bodyClass}" data-vx-surface="hardware">${content}</body></html>`
+<link rel="stylesheet" data-studio-style href="${esc(kitCss)}"><link rel="stylesheet" data-studio-style href="${STUDIO_PREFIX}/hardware.css">
+<script type="module" src="${STUDIO_PREFIX}/navigation.js"></script><meta name="studio-entry" data-studio-entry content="${STUDIO_PREFIX}/hardware.js">
+</head><body class="${bodyClass}" data-studio-page="${bodyClass}" data-vx-surface="hardware">${content}</body></html>`
 }
 function dial() {
   return `<label class="dial"><span class="vx-craft-range vx-craft-dial">
@@ -87,7 +87,7 @@ export function landingHtml(kitCss, { cueCount = 0 } = {}) {
 
 export function finishHtml(kitCss) {
   return page('Finish &amp; Fittings · Voxelwright Studio', kitCss, 'finish', `<main class="builder">
-  <header class="intro"><a class="back" href="${STUDIO_PREFIX}/">‹　VOXELWRIGHT STUDIO</a><small>FF-03</small>
+  <header class="intro"><a class="back" href="${STUDIO_PREFIX}/">‹　VOXELWRIGHT STUDIO</a><small>FF-03</small><a href="${STUDIO_PREFIX}/ui-kit">UI Kit</a>
   <h1>FINISH &amp; FITTINGS</h1><p>Customize your hardware kit. Every studio and menu follows your build.</p>
   <div class="presets" role="group" aria-label="Quick builds">${entries(presets, (id, label) => `<button data-preset="${id}" aria-pressed="false">${label}</button>`)}</div></header>
   <section class="stage" aria-label="Live hardware preview"><div class="stage-mat vx-craft-mat">${signalDesk()}</div>

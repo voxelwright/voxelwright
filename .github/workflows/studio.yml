@@ -92,7 +92,7 @@ jobs:
           node studio-edge.mjs "$mode" --message "$GITHUB_SHA"
           deployed=true
           latest=$(node -p "'/studio/b/' + require('./dist-studio/studio/index.json').latest.slice(0, 12) + '/'")
-          for page in / /studio/ /studio/index.json /studio/podium/ /studio/finish/ /studio/audio/ /studio/audio/api/library "$latest" "${latest}build.json"; do
+          for page in / /studio/ /studio/index.json /studio/podium/ /studio/finish/ /studio/ui-kit /studio/audio/ /studio/audio/api/library "$latest" "${latest}build.json"; do
             for attempt in $(seq 1 15); do
               status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$origin$page" || true)
               [[ "$status" == 200 ]] && break

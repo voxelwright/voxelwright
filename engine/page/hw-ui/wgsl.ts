@@ -169,7 +169,7 @@ fn quadMargin(kind: u32, rect: vec4f, depth: f32, scale: f32) -> f32 {
   let short = min(rect.z, rect.w) * 0.5;
   var m = 1.0;
   switch kind {
-    case ${K.panel}u, ${K.paintChip}u, ${K.knob}u: { m = depth * 2.0 + 2.0 * scale; }
+    case ${K.panel}u, ${K.paintChip}u, ${K.knob}u, ${K.touchGlass}u: { m = depth * 2.0 + 2.0 * scale; }
     case ${K.keycap}u: { m = 4.0 * scale; }
     case ${K.grooveLed}u, ${K.pinholeLed}u: { m = 9.0 * scale; }
     case ${K.metalToggle}u: { m = 8.0 * scale; }
@@ -750,6 +750,29 @@ fn shadeChip(p: Prim, amb: vec3f) -> Shaded {
   return o;
 }
 
+// A window presents the source picture inside a physical frame. Glass above it
+// samples the same picture, so resizing a lens never changes the camera crop.
+fn shadeSceneWindow(p: Prim) -> Shaded {
+  let sd = sdShape(p.q, p.b, p.r, p.ch);
+  let rim = smoothstep(0.0, p.depth, -sd);
+  let col = mix(vec3f(0.012, 0.015, 0.017), sceneAt(p.px), rim);
+  return Shaded(col, coverage(sd), vec3f(0.0), 0.0);
+}
+
+fn shadeTouchGlass(p: Prim, amb: vec3f) -> Shaded {
+  let sd = sdShape(p.q, p.b, p.r, p.ch);
+  let g = sdGrad(p.q, p.b, p.r, p.ch);
+  let edge = 1.0 - smoothstep(0.0, p.depth, -sd);
+  let n = bevelNormal(g, sd, p.depth, 1.25);
+  let frost = glass(p.px, n, 1.52, 0.55, p.depth, 0.42, vec3f(0.15, 0.08, 0.04));
+  let tint = mix(vec3f(0.022, 0.032, 0.042), p.color.rgb, p.color.a);
+  let reflection = envSpec(p.px, n, 0.18, p.depth * 4.0, amb) * schlick(vec3f(0.04), n.z);
+  let drive = max(p.press, p.led);
+  let col = mix(frost.col, tint, 0.55) + reflection + tint * drive * 0.35
+    + vec3f(0.10, 0.12, 0.13) * edge * (1.0 + drive);
+  return Shaded(col, coverage(sd), tint * edge * drive * 0.25, dropShadow(sd, p.depth, 0.28));
+}
+
 fn shadeAperture(p: Prim, amb: vec3f) -> Shaded {
   var o: Shaded;
   let sd = sdShape(p.q, p.b, p.r, p.ch);
@@ -801,6 +824,8 @@ fn shadeAperture(p: Prim, amb: vec3f) -> Shaded {
     case ${K.roller}u: { s = shadeRoller(p, amb); }
     case ${K.paintChip}u: { s = shadeChip(p, amb); }
     case ${K.aperture}u: { s = shadeAperture(p, amb); }
+    case ${K.sceneWindow}u: { s = shadeSceneWindow(p); }
+    case ${K.touchGlass}u: { s = shadeTouchGlass(p, amb); }
     default: { s.col = vec3f(0.0); s.cov = 0.0; s.glow = vec3f(0.0); s.shade = 0.0; }
   }
   let inClip = step(i.clip.x, i.px.x) * step(i.px.x, i.clip.z) * step(i.clip.y, i.px.y) * step(i.px.y, i.clip.w);

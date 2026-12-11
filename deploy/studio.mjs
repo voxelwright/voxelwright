@@ -18,6 +18,8 @@ import { fileURLToPath } from 'node:url'
 
 import { all, copyRadioIcons } from '../engine/podium/build.mjs'
 import { finishHtml } from './finish-page.mjs'
+import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.mjs'
+import { paintBayCss, paintPickerCss } from '../engine/page/paint.ts'
 import { studioStyle } from './finish-style.mjs'
 import { scopePaths, studioShortcut } from './finish-controls.mjs'
 import { assembleAudio } from './assemble-audio.mjs'
@@ -63,9 +65,10 @@ export function landingHtml(kitCss) {
   return `<!doctype html><html lang="en" data-theme="dark" data-vx-plain><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Studio · voxels.world</title><link rel="icon" href="${STUDIO_PREFIX}/icons/icon-192.png">
-<link rel="stylesheet" href="${escape(kitCss)}"><link rel="stylesheet" href="${STUDIO_PREFIX}/hardware.css">
-<link rel="stylesheet" href="${hubPath}/deck.css"><script type="module" src="${hubPath}/deck.js"></script>
-</head><body class="vws" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck"><div class="vws-face vx-craft-plate">
+<link rel="stylesheet" data-studio-style href="${escape(kitCss)}"><link rel="stylesheet" data-studio-style href="${STUDIO_PREFIX}/hardware.css">
+<link rel="stylesheet" data-studio-style href="${hubPath}/deck.css">
+<meta name="studio-entry" data-studio-entry content="${hubPath}/deck.js"><script type="module" src="${STUDIO_PREFIX}/navigation.js"></script>
+</head><body class="vws" data-studio-page="hub" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck"><div class="vws-face vx-craft-plate">
   <header class="vws-head"><div class="vws-brand"><span class="vws-oled"><img src="./icons/icon-192.png" width="34" height="34" alt=""></span><h1>Studio</h1></div>
   <div class="vws-controls">${pushbutton('gpu', 'WebGPU')}${pushbutton('audio', 'Audio')}
     <label class="vws-dial"><span class="vx-craft-range vx-craft-dial">
@@ -268,8 +271,8 @@ export const hubStyle = `
 `
 
 // These browser functions are also called by the deploy tests. Bundle them with their browser-only imports below.
-export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, onRenderer }) {
-  const root = doc.documentElement
+export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, onRenderer, signal, navigate = href => win.location.assign(href) }) {
+  const root = doc.documentElement, body = doc.body
   const gpu = doc.querySelector('[data-gpu]'), audio = doc.querySelector('[data-audio]'), light = doc.querySelector('[data-light]')
   const keys = [...doc.querySelectorAll('[data-shortcut]')]
   const bays = new Map(keys.map(link => [link.dataset.shortcut, link.href]))
@@ -285,7 +288,7 @@ export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, 
   let audioOn = audioAvailable && !stored(soundKey)
 
   function showBuild() {
-    applyHardwareBuild(doc.body, build)
+    applyHardwareBuild(body, build)
     light.value = String(Math.round(build.lightingBrightness * 100))
     light.setAttribute('aria-valuetext', light.value + '%')
     range.sync()
@@ -295,15 +298,15 @@ export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, 
     showBuild()
   })
   const restoreBuild = () => { build = loadHardwareBuild(); showBuild() }
-  win.addEventListener('storage', e => { if (e.key === HARDWARE_BUILD_KEY || e.key === null) restoreBuild() })
-  win.addEventListener('pageshow', e => { if (e.persisted) restoreBuild() })
+  win.addEventListener('storage', e => { if (e.key === HARDWARE_BUILD_KEY || e.key === null) restoreBuild() }, { signal })
+  win.addEventListener('pageshow', e => { if (e.persisted) restoreBuild() }, { signal })
   showBuild()
 
   audio.disabled = !audioAvailable
   pressed(audio, audioOn)
   const startSound = () => { if (audioOn && !kit.sound()) kit.sound(true) }
-  win.addEventListener('pointerdown', startSound, { capture: true, passive: true })
-  win.addEventListener('keydown', startSound, { capture: true })
+  win.addEventListener('pointerdown', startSound, { capture: true, passive: true, signal })
+  win.addEventListener('keydown', startSound, { capture: true, signal })
   audio.addEventListener('click', () => {
     audioOn = !audioOn
     kit.sound(audioOn)
@@ -314,11 +317,11 @@ export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, 
   for (const key of keys) key.addEventListener('click', () => {
     if (!key.hasAttribute('data-vx-live')) kit.cue('press', { target: key })
   })
-  win.addEventListener('keydown', event => shortcut(event, { bays, navigate: href => win.location.assign(href) }))
+  win.addEventListener('keydown', event => shortcut(event, { bays, navigate }), { signal })
 
   function useLite() {
     enabled = false
-    kit.release(doc.body)
+    kit.release(body)
     root.setAttribute('data-vx-plain', '')
     pressed(gpu, false)
     onRenderer(null)
@@ -335,19 +338,22 @@ export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, 
     try {
       if (!native) {
         native = await renderer()
+        if (signal?.aborted) return
         if (!native) return unavailable()
         await kit.use(native)
+        if (signal?.aborted) return
       }
       root.removeAttribute('data-vx-plain')
-      if (!kit.adopt(doc.body)) return unavailable()
+      if (!kit.adopt(body)) return unavailable()
       enabled = true
       pressed(gpu, true)
       gpu.disabled = false
       onRenderer(native)
-    } catch { unavailable() }
+    } catch { if (!signal?.aborted) unavailable() }
     finally { waiting = false }
   }
-  doc.addEventListener('vx-plain', unavailable)
+  doc.addEventListener('vx-plain', unavailable, { signal })
+  signal?.addEventListener('abort', () => { range.dispose(); kit.release(body) }, { once: true })
   gpu.addEventListener('click', () => {
     if (waiting || gpu.disabled) return
     kit.cue('press', { target: gpu })
@@ -412,14 +418,14 @@ function liteMapPicture(doc, map) {
   }
 }
 
-export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoint, locationOf, paintLite, saveKey }) {
+export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoint, locationOf, paintLite, saveKey, signal }) {
   const viewport = doc.querySelector('[data-map]'), beacon = doc.querySelector('[data-beacon]'), coordinates = doc.querySelector('[data-coordinates]')
   const status = doc.querySelector('[data-map-status]'), lite = doc.querySelector('[data-map-lite]'), canvas = doc.querySelector('[data-map-gpu]')
-  let map, anchor, paint, native, observed, gpu, device, drawRequest, zoom = 1, cx, cz
+  let map, anchor, paint, native, observed, gpu, device, drawRequest, unobserve, zoom = 1, cx, cz
   const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
   const pointers = new Map()
   const span = () => zoom * Math.max(1550, 4000 * viewport.clientHeight / viewport.clientWidth)
-  function queueDraw() { drawRequest ??= win.requestAnimationFrame(draw) }
+  function queueDraw() { if (!signal?.aborted) drawRequest ??= win.requestAnimationFrame(draw) }
   function recenter() {
     zoom = 1
     cx = anchor.x - Math.min(900, span() * viewport.clientWidth / viewport.clientHeight * .22)
@@ -441,18 +447,24 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     try {
       const current = native.stage.device
       if (current === device) return
+      gpu?.destroy()
       device = current
       gpu = new MapGpu(current, win.navigator.gpu.getPreferredCanvasFormat())
       // This is a north-up street map. The building buffers are useful in the game's tilted views.
       gpu.setMap({ ...map, nBldgs: 0 })
-      void gpu.warm().then(queueDraw)
+      void gpu.warm().then(queueDraw, () => {
+        if (device !== current) return
+        gpu?.destroy()
+        gpu = null
+        queueDraw()
+      })
       void device.lost.then(() => {
         if (device !== current) return
-        gpu?.release(canvas)
+        gpu?.destroy()
         device = gpu = null
         queueDraw()
       })
-    } catch { device = gpu = null }
+    } catch { gpu?.destroy(); device = gpu = null }
   }
   function draw() {
     drawRequest = undefined
@@ -464,7 +476,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     let vp = null
     if (native && gpu) {
       try { vp = gpu.render(canvas, pw, ph, cam) }
-      catch { gpu.release(canvas); gpu = null }
+      catch { gpu.destroy(); gpu = null }
     }
     canvas.hidden = !vp
     lite.hidden = Boolean(vp)
@@ -524,15 +536,24 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     }
     e.preventDefault()
   })
-  new win.ResizeObserver(() => { if (map) queueDraw() }).observe(viewport)
-  win.addEventListener('storage', e => { if (e.key === saveKey || e.key === null) readPosition() })
-  win.addEventListener('pageshow', e => { if (e.persisted) readPosition() })
+  const observer = new win.ResizeObserver(() => { if (map) queueDraw() })
+  observer.observe(viewport)
+  signal?.addEventListener('abort', () => {
+    observer.disconnect()
+    if (drawRequest !== undefined) win.cancelAnimationFrame(drawRequest)
+    gpu?.destroy()
+    unobserve?.()
+    device = gpu = native = null
+  }, { once: true })
+  win.addEventListener('storage', e => { if (e.key === saveKey || e.key === null) readPosition() }, { signal })
+  win.addEventListener('pageshow', e => { if (e.persisted) readPosition() }, { signal })
 
   const ready = (async () => {
     try {
-      const response = await win.fetch(mapUrl, { signal: AbortSignal.timeout(30_000) })
+      const response = await win.fetch(mapUrl, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) })
       if (!response.ok) throw new Error(`Map response ${response.status}`)
       const parsed = parseMap(await response.arrayBuffer())
+      if (signal?.aborted) return
       if (!parsed?.nEdges || !parsed.rw || !parsed.rh) throw new Error('No SF map data')
       paint = paintLite(doc, parsed)
       map = parsed
@@ -544,9 +565,12 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   return { ready, setRenderer(next) {
     if (!next) gpu?.release(canvas)
     else if (observed !== next) {
+      unobserve?.()
       observed = next
       const restoreHardware = next.onrestore
-      next.onrestore = () => { restoreHardware?.(); if (native === next) connectMap() }
+      const restored = () => { restoreHardware?.(); if (native === next) connectMap() }
+      next.onrestore = restored
+      unobserve = () => { if (next.onrestore === restored) next.onrestore = restoreHardware }
     }
     native = next
     connectMap()
@@ -573,17 +597,41 @@ async function writeHub(studio, kitCss, build) {
 
     LOOKS.lit.materials.key = { day: '#36373c', night: '#36373c', jitter: .006 }
     theme({ light: { day: '#787981', night: '#5b5c64' }, cap: { day: '#ff4726', night: '#ff4726' }, link: { day: '#90311f', night: '#ffac92' }, legend: '#fff7ef' })
-    const map = (${mountHubMap})(document, window, {
-      mapUrl: ${JSON.stringify(sfMapPath)}, parseMap, MapGpu, projectMapPoint, saveKey: SAVE_KEY,
-      locationOf: (data, raw) => (${studioMapLocation})(data, raw, { parseSave, latLon, place }), paintLite: ${liteMapPicture},
-    })
-    void (${mountHubControls})(document, window, {
-      hardware: { ...hardware, bindHardwareRange }, kit: { adopt, release, use, cue, sound }, renderer,
-      shortcut: ${studioShortcut}, onRenderer: map.setRenderer,
-    })
+    export function mountMap(document, window, signal) {
+      return (${mountHubMap})(document, window, {
+        mapUrl: ${JSON.stringify(sfMapPath)}, parseMap, MapGpu, projectMapPoint, saveKey: SAVE_KEY, signal,
+        locationOf: (data, raw) => (${studioMapLocation})(data, raw, { parseSave, latLon, place }), paintLite: ${liteMapPicture},
+      })
+    }
+    export function mount(document, window, { signal, navigate }) {
+      const map = mountMap(document, window, signal)
+      void (${mountHubControls})(document, window, {
+        hardware: { ...hardware, bindHardwareRange }, kit: { adopt, release, use, cue, sound }, renderer,
+        shortcut: ${studioShortcut}, onRenderer: map.setRenderer, signal, navigate,
+      })
+    }
   ` }, outfile: join(hub, 'deck.js'), bundle: true, format: 'esm', minify: true })
   writeFileSync(join(hub, 'deck.css'), hubStyle)
   writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`))
+}
+
+async function writeWorkbench(studio, kitCss, build) {
+  const dir = join(studio, 'ui-kit')
+  mkdirSync(dir)
+  const kit = join(repo, 'engine/kit/css')
+  const css = readFileSync(join(kit, 'hardware-gpu.css'), 'utf8')
+    + paintPickerCss('.ui-kit') + paintBayCss('.ui-kit') + readFileSync(join(here, 'ui-kit.css'), 'utf8')
+  writeFileSync(join(dir, 'workbench.css'), css)
+  copyFileSync(join(repo, 'engine/sf/loaders/card-ladies.webp'), join(dir, 'sf.webp'))
+  await build({ stdin: { resolveDir: here, sourcefile: 'studio-workbench-entry.mjs', contents: `
+    import { mountWorkbench } from './ui-kit-controls.mjs'
+    import { openWorkbenchGpu } from './ui-kit-gpu.ts'
+    import { mountMap } from '${hubPath}/deck.js'
+    export function mount(doc, win, { signal }) {
+      mountWorkbench(doc, win, { signal, openGpu: openWorkbenchGpu, mountMap })
+    }
+  ` }, external: [`${hubPath}/deck.js`], outfile: join(dir, 'workbench.js'), bundle: true, format: 'esm', minify: true })
+  writeFileSync(join(studio, 'ui-kit.html'), uiKitHtml(`${STUDIO_PREFIX}/kit/${kitCss}`))
 }
 
 export const AUDIO_STUDIO = `${AUDIO_PREFIX}/`
@@ -638,6 +686,12 @@ export function studioHeaders() {
     `${STUDIO_PREFIX}/podium/*`,
     '  Cache-Control: no-cache',
     `${STUDIO_PREFIX}/finish/*`,
+    '  Cache-Control: no-cache',
+    UI_KIT_PATH,
+    '  Cache-Control: no-cache',
+    `${UI_KIT_PATH}/*`,
+    '  Cache-Control: no-cache',
+    `${STUDIO_PREFIX}/navigation.js`,
     '  Cache-Control: no-cache',
     `${hubPath}/*`,
     '  Cache-Control: no-cache',
@@ -705,6 +759,8 @@ export async function writeSite(out, builds, audioOptions) {
   mkdirSync(join(studio, 'finish'))
   writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
   await writeHub(studio, kitCss, build)
+  await writeWorkbench(studio, kitCss, build)
+  writeFileSync(join(studio, 'navigation.js'), readFileSync(join(here, 'studio-navigation.mjs'), 'utf8') + '\nmountStudioNavigation(document, window)\n')
   writeFileSync(join(out, '_headers'), studioHeaders() + audio.headers)
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.

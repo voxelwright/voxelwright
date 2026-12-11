@@ -1373,4 +1373,13 @@ export class MapGpu {
     canvas.height = 1
     this.surfaces.delete(canvas)
   }
+
+  /** Releases this map instance when its Studio page is replaced. The device is shared with the kit. */
+  destroy() {
+    this.bldgGen++
+    if (this.bldgRaf) cancelAnimationFrame(this.bldgRaf)
+    for (const canvas of this.surfaces.keys()) this.release(canvas)
+    for (const buffer of [this.uniformBuf, this.roadVBuf, this.roadIBuf, this.bldgVBuf, this.bldgIBuf, this.routeVBuf, this.routeIBuf]) buffer?.destroy()
+    this.rasterTex?.destroy()
+  }
 }
