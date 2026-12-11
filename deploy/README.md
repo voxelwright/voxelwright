@@ -114,7 +114,7 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 ## Audio Workbench (`audio.voxelwright.world`)
 
-`voxelwright-audio` (`npx cf deploy --mode audio` via `deploy/cloudflare.config.ts`, Worker `deploy/audio-worker.mjs`, assembled by `node deploy/assemble-audio.mjs`) serves the slim Voxelmorphism Audio Workbench web app, bundled kit, and static fallback catalog/audio directly from Cloudflare Workers Static Assets at `https://audio.voxelwright.world`:
+`voxelwright-audio` (`npx cf deploy --mode audio` via `deploy/cloudflare.config.ts`, Worker `deploy/audio-worker.mjs`, assembled by `node deploy/assemble-audio.mjs`) serves the slim Voxelmorphism Audio Workbench web app, bundled kit, and static fallback catalog/audio directly from Cloudflare Workers Static Assets at `https://audio.voxelwright.world`: The assembler points the page's three asset links at content-hashed files (`deploy/audio-index.mjs`) and stops if one of them is missing from the workbench's `index.html`.
 
 - **Public listening**: anyone can browse all cues, beds, place music, and FM radio stations, inspect prompts and waveforms, and play audio with zero login. Unauthenticated reads strip internal server paths, key presence flags, and unpublished drafts.
 - **Owner-locked modifications**: every write route, draft/staging endpoint, SSE stream, and `POST /mcp` requires Cloudflare Zero Trust Access authentication (`GET /auth/login` verified via RS256 JWKS against `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` + `OWNER_EMAIL`, minting a signed `__Host-vw_audio_session` cookie with same-origin CSRF checks). Remote MCP accepts an Access Service Token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`.
