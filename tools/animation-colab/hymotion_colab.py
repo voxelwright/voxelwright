@@ -234,6 +234,8 @@ def ensure_hymotion_installed() -> None:
         "transforms3d==0.4.2",
         "PyYAML>=6.0",
         "omegaconf>=2.3.0",
+        # T2MRuntime imports the prompt rewriter, and so `openai`, even with prompt engineering off.
+        "openai",
     ]
     run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
 
@@ -337,7 +339,7 @@ def convert_bvh_to_fbx_via_blender(bvh_path: Path, fbx_path: Path) -> None:
         f"bpy.ops.import_anim.bvh(filepath={str(bvh_path)!r}, global_scale=0.01, update_scene_fps=True)\n"
         f"bpy.ops.export_scene.fbx(filepath={str(fbx_path)!r}, use_selection=False, add_leaf_bones=False)\n"
     )
-    run([blender_bin, "--background", "--python-expr", py])
+    run([blender_bin, "--background", "--python-exit-code", "1", "--python-expr", py])
 
 
 # HY-Motion WoodenMesh SMPL-H outputs absolute `trans[:, 1]` ~= 1.175 m for a standing figure on Y=0
@@ -355,7 +357,8 @@ def _export_npz_to_target(npz_path: Path, out_path: Path, fmt: str, fps: int) ->
     trans = np.array(data["trans"], dtype=np.float32, copy=True) if "trans" in data else np.zeros((len(poses), 3), dtype=np.float32)
 
     # Convert HY-Motion absolute Y translation into displacement relative to standing T-pose.
-    if trans.ndim == 2 and trans.shape[1] >= 2 and float(np.max(trans[:, 1])) > 0.4:
+    # Every height HY-Motion writes is absolute, a lying or crawling take's low ones included.
+    if "trans" in data and trans.ndim == 2 and trans.shape[1] >= 2:
         trans[:, 1] -= HYMOTION_STANDING_TRANS_Y_M
 
     # Reshape axis-angle flat vector (F, >=66) -> (F, 22, 3) when needed.

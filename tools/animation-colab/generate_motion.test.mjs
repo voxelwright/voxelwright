@@ -173,6 +173,12 @@ refused("blender", {**a, "format": "fbx"})
   assert.equal(res.status, 0, res.stderr || res.stdout)
 })
 
+test('hymotion_colab.py setup installs openai, which HY-Motion imports on load, and Blender failures are not swallowed', () => {
+  const source = readFileSync(PY_SCRIPT, 'utf8')
+  assert.match(source, /^\s+"openai",$/m)
+  assert.match(source, /"--python-exit-code", "1", "--python-expr"/)
+})
+
 test('CLI --dry-run runs cleanly without invoking colab', () => {
   const res = spawnSync(process.execPath, [
     SCRIPT,
