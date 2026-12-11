@@ -707,7 +707,7 @@ await check('the Car Podium gives the canvas the whole viewport while the pass d
   // Wave 7D: the desktop rail narrows the canvas, so #podium-panel sat beside it and stayed CSS while its header and
   // camera rail were drawn. With data-vx-hwui the canvas runs under the rail and the panel is a whole root on it.
   const podium = read('page/podium-ui.ts')
-  assert.match(podium, new RegExp(`html\\[${HWUI_PAGE_ATTR}="1"\\] body:has\\(#podium-panel:not\\(\\[hidden\\]\\)\\) > canvas:first-of-type \\{ width: 100vw; height: var\\(--app-h, 100dvh\\); \\}`))
+  assert.match(podium, new RegExp(`@media \\(min-width: 641px\\) \\{\\s*html\\[${HWUI_PAGE_ATTR}="1"\\] body:has\\(#podium-panel:not\\(\\[hidden\\]\\)\\) > canvas:first-of-type \\{ width: 100vw; \\}`), 'desktop only: a phone keeps its shelf')
   const { doc, canvas } = makeDoc()
   const panel = new El('div', { id: 'podium-panel', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [700, 20, 250, 500])
   panel.append(new El('button', { class: 'vx-hw-key' }, [710, 40, 80, 30]))

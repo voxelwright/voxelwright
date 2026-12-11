@@ -93,10 +93,12 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 @media (max-width: 640px) {
   body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: calc(100dvh - var(--podium-shelf, 360px)); }
 }
-/* #1360: while the WebGPU hardware pass draws (data-vx-hwui on <html>, engine/page/hw-ui/mount.ts), the canvas keeps
-   the whole viewport under the rail and the shelf, so the pass draws #podium-panel over the picture it refracts,
-   like the header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. */
-html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: 100vw; height: var(--app-h, 100dvh); }
+/* #1360: while the WebGPU hardware pass draws (data-vx-hwui on <html>, engine/page/hw-ui/mount.ts), a desktop canvas
+   keeps the whole viewport under the rail, so the pass draws #podium-panel over the picture it refracts, like the
+   header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. A phone keeps its shelf. */
+@media (min-width: 641px) {
+  html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: 100vw; }
+}
 
 /* ── Top-left non-overlapping header strip (#podium-header) ──
    Holds the podium Radio trigger on all viewports, and on <= 960px (mobile portrait 390x844 & landscape 844x390)

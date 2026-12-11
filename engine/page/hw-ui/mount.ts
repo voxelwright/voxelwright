@@ -8,7 +8,7 @@ import { createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter } from './
 
 /**
  * Set on `<html>` while the pass can draw. A page that shrinks the canvas beside a hardware rail (the Car Podium's
- * desktop rail, its phone shelf) gives the canvas the whole viewport under it instead, so the rail sits over the
+ * desktop rail) gives the canvas the whole viewport under it instead, so the rail sits over the
  * picture it refracts and is drawn whole, like the podium's header and camera rail, rather than left to the CSS.
  * Off whenever the pass stops, so the CSS layout comes back with the CSS hardware.
  */
