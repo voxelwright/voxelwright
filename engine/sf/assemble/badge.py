@@ -16,7 +16,8 @@
 # The picture (load_icon): a brand id resolves to its shipped flat icon (engine/page/brands/<id>-icon.webp). Any picture is used by its
 # alpha; one without a transparent background (an uploaded JPEG, a drawn badge on a flat grey) has its backdrop keyed out: the border's
 # colour, flood-filled from the border within a tolerance, so grey inside the emblem stays. A busy border stops the stage. The emblem
-# is then cropped to its box and padded square (PAD of the side), at ICON_SIDE px.
+# is then cropped to its box and padded square (PAD of the side), at ICON_SIDE px. A picture over MAX_PICTURE_PIXELS stops the stage
+# before it is decoded.
 #
 # Geometry, in the badge's plane (a right, b up as a viewer facing the end sees it, mm; the icon square SIZE mm on a side): the icon's
 # alpha edge (signed distance from its 0.5 level, upsampled 4x) gives rings of points at d = 0, BEVEL/2 and BEVEL inside the edge and a
@@ -43,6 +44,7 @@ Image.MAX_IMAGE_PIXELS = None
 
 ICONS = os.path.normpath(os.path.join(HERE, '..', '..', 'page', 'brands'))   # <brand>-icon.webp: flat colour, alpha (import-brand-assets.mjs)
 ICON_SIDE, PAD = 256, 0.06
+MAX_PICTURE_PIXELS = 4096 * 4096   # a small file can decode to gigabytes: a picture's size is read from its header and checked first
 KEY_SPREAD, KEY_TOL = 0.12, 0.06   # a backdrop's border may vary by 0.12 (sRGB, any channel); pixels within tolerance of it are backdrop
 ATLAS, ICON_PX = 256, 224
 CHROME_PATCH, PLINTH_PATCH = (4, 232, 24, 252), (232, 232, 252, 252)   # x0, y0, x1, y1 px
@@ -84,6 +86,7 @@ def key_backdrop(rgb):
 def load_icon(path):
     """(alpha [S, S] 0..1, linear colour [S, S, 3], how) of the emblem cropped to its box and padded square, or (None, why, None)."""
     im = Image.open(path); name = os.path.basename(path)
+    if im.width * im.height > MAX_PICTURE_PIXELS: return None, f'{name}: it is {im.width} x {im.height} px, over the {MAX_PICTURE_PIXELS / 1e6:.1f} million a badge may have: give a smaller picture', None
     a = np.asarray(im.convert('RGBA')).astype(np.float64) / 255.0; how = 'its own alpha'
     if 'A' not in im.getbands() or (a[..., 3] < 0.5).mean() < 0.02:
         alpha, how = key_backdrop(a[..., :3])

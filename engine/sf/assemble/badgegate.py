@@ -249,6 +249,9 @@ def selftest():
         busy = f'{d}/busy.png'; Image.fromarray((np.random.default_rng(1).random((96, 96, 3)) * 255).astype(np.uint8), 'RGB').save(busy)
         _, r = stage('busy', '--badge', busy, want=1); okb = r.returncode == 1 and 'flat colour' in r.stderr
         print(f"  {'ok  ' if okb else 'BAD '} a picture on a busy background stops the stage ({r.stderr.strip()[-90:]})"); bad += [] if okb else ['busy picture']
+        huge = f'{d}/huge.png'; im = Image.new('RGBA', (4097, 4097)); im.paste((200, 200, 200, 255), (1024, 1024, 3072, 3072)); im.save(huge)
+        _, r = stage('huge', '--badge', huge, want=1); okh = r.returncode == 1 and 'give a smaller picture' in r.stderr
+        print(f"  {'ok  ' if okh else 'BAD '} a picture too large to decode safely stops the stage ({r.stderr.strip()[-90:]})"); bad += [] if okh else ['huge picture']
         # faults from the stage's output
         from matmap import read_part
         _, _, bp = read_part(a, 'badge'); length = BOX[0] / 1000
