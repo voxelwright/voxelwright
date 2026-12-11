@@ -629,7 +629,12 @@
       "style": { "bg": "#0054a6", "ink": "#ffffff", "accent": "#e31837", "trim": "#003569", "font": "bold", "glow": true }
     }
   ],
-  "overrides": [],
+  "overrides": [
+    { "id": "auto-store-van-ness", "address": "901 Van Ness Ave", "lat": 37.78385, "lon": -122.42159, "radiusM": 45, "name": "Van Ness Auto Store", "short": "AUTO STORE", "tagline": "BUY OR TEST DRIVE", "style": { "bg": "#0b2c33", "ink": "#eafcff", "accent": "#12a5b8", "trim": "#061a1f", "font": "bold", "glow": true } },
+    { "id": "auto-store-valencia", "address": "412 Valencia Street", "lat": 37.76628, "lon": -122.42217, "radiusM": 12, "name": "Valencia Auto Store", "short": "AUTO STORE", "tagline": "BUY OR TEST DRIVE", "style": { "bg": "#0b2c33", "ink": "#eafcff", "accent": "#12a5b8", "trim": "#061a1f", "font": "bold", "glow": true } },
+    { "id": "auto-store-mission", "address": "3146 Mission Street", "lat": 37.74697, "lon": -122.41917, "radiusM": 12, "name": "Mission Auto Store", "short": "AUTO STORE", "tagline": "BUY OR TEST DRIVE", "style": { "bg": "#0b2c33", "ink": "#eafcff", "accent": "#12a5b8", "trim": "#061a1f", "font": "bold", "glow": true } },
+    { "id": "auto-store-bayview", "address": "5501 3rd St", "lat": 37.72733, "lon": -122.39276, "radiusM": 12, "name": "Bayview Auto Store", "short": "AUTO STORE", "tagline": "BUY OR TEST DRIVE", "style": { "bg": "#0b2c33", "ink": "#eafcff", "accent": "#12a5b8", "trim": "#061a1f", "font": "bold", "glow": true } }
+  ],
   "categories": {
     "pizza":        { "label": "PIZZERIA",       "bg": "#8f1d18", "ink": "#fff5df", "accent": "#e3b34c", "trim": "#52100d", "font": "retro", "glow": true,  "blade": true,  "prop": "patio" },
     "burger":       { "label": "BURGERS",        "bg": "#b62a1d", "ink": "#fff8e7", "accent": "#f6c142", "trim": "#6e170f", "font": "retro", "glow": true,  "blade": true,  "prop": "patio" },

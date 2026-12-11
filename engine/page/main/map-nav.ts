@@ -5,6 +5,7 @@ import type { CarPlayFeature } from '../features/carplay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { EntryController } from '../entry.ts'
 import type { First } from '../first.ts'
+import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { RacingFeature } from '../features/racing.ts'
@@ -62,6 +63,7 @@ export interface MapNavDeps {
   readonly getRacing: () => Pick<RacingFeature, 'mapLayer'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'mapLayer'> | null
   readonly getGaragesFeat: () => Pick<GaragesFeature, 'markers'> | null
+  readonly getStoresFeat: () => Pick<AutoStoresFeature, 'markers'> | null
   readonly getPaused: () => boolean
   readonly getCleave: () => Pick<Cleave, 'clear'> | null
   readonly getResetTeardown: () => Promise<void> | null
@@ -97,7 +99,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     device, gpu, controls, over, march, alive, me, pose, core,
     getInner, mover, getShadow, nearMain, jumpEye, first, seen,
     arrivalAsked, stageWorkbench, nearPicture, afterDissolve, watchers, features,
-    getRacing, getPoliceFeat, getGaragesFeat, getPaused, getCleave,
+    getRacing, getPoliceFeat, getGaragesFeat, getStoresFeat, getPaused, getCleave,
     getResetTeardown, getResetGen, getResetInProgress, getTelemetry,
     getInteriorSys, getWalkInSys, getLoaderDismissed, getEars, getHour,
     getPillars, getFlags, setFlags, onMapSys,
@@ -140,7 +142,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       mapSys = createMapSystem({
         device, format: gpu.format, input: controls, hud: over,
         layer: (ctx, map) => { getRacing()?.mapLayer(ctx, map); getPoliceFeat()?.mapLayer(ctx, map) },
-        markers: () => getGaragesFeat()?.markers() ?? [],
+        markers: () => [...(getGaragesFeat()?.markers() ?? []), ...(getStoresFeat()?.markers() ?? [])],
         day: () => march.day,
         engaged: () => first?.engaged ?? true,
         paused: () => getPaused(),
