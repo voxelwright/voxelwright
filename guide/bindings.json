@@ -688,6 +688,9 @@
   "guide/engine-page.md": {
     "engine/page/near-in-turn.ts": "file",
     "engine/test/car-entry-clips.mjs": "file",
+    "engine/test/car-entry.mjs": "file",
+    "engine/page/car-entry.ts": "file",
+    "engine/page/main/car-entry-runtime.ts": "file",
     "engine/page/character-borrow.ts": "file",
     "engine/page/characters.ts": "lines:return decline\\('clip-phone'\\)",
     "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_|^const FOOT_GROUND_IGNORE|^function sampleFootGround|^const hasFootSample =|sampleFootGround\\(wm,|^probe\\(|^const raw(L|R|Hip) =",
@@ -801,6 +804,8 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
+    "engine/page/main/car-entry-runtime.ts": "lines:code === 'Escape'|thing\\.controls !== 'drive'|if \\(!me\\.on \\|\\| !me\\.feet\\) return false",
     "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
     "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b|^testDrive\\(\\) \\{|host\\.drive\\(out, m, p\\)",
     "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
@@ -927,6 +932,8 @@
     "engine/kit/src/core/sound.js": "lines:^export async function auditionSwitchSound|^const switchImpacts"
   },
   "guide/living.md": {
+    "engine/page/car-entry.ts": "lines:startPhase\\('|activeTarget\\.hasOccupant\\(\\)|activeTarget\\.ejectOccupant|completeMount\\(\\)",
+    "engine/page/main/car-entry-runtime.ts": "lines:thing\\.controls !== 'drive'|alive\\.mount\\(thing",
     "engine/mind/think.mjs": "lines:^const (THOUGHT_MOST|TOGETHER_MOST|REMEMBERED) =",
     "engine/mind/form.mjs": "lines:^export const (LISTENING_MOST|WHO_MOST|NOTES_MOST|SAY_MOST)|^const ALIEN|^const SAY =",
     "engine/mind/door.mjs": "lines:^const (QUIET_MOST|NOBODY) =|if \\(out\\.get\\(b\\.n\\)\\?\\.key !== b\\.voice\\)",
@@ -1341,7 +1348,7 @@
   ".agents/skills/character-animation/SKILL.md": {
     "release/v1-vision.md": "lines:Real skeletal clips only",
     "engine/page/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips)",
-    "engine/page/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === playerAvatarId|m\\.borrow(For|Keys)|borrowClips\\(",
+    "engine/page/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === SF_PLAYER_SKIN|m\\.borrow(For|Keys)|borrowClips\\(",
     "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
     "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
     "tools/animation-colab/generate_motion.mjs": "options"

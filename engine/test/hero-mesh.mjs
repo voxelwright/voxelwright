@@ -1404,7 +1404,7 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 448 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform and windscreen frit bounds (zero legacy Deform structs)')
+  assert.equal(HERO_INSTANCE_BYTES, 464 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform, windscreen frit bounds, and driver door swing hinge (zero legacy Deform structs)')
   // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
   assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
   assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)

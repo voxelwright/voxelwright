@@ -503,6 +503,20 @@ export function chooseClipPlanForPerson(
     return { base: { clip: c >= 0 ? c : 0, loop: true, rate: 1 }, upper: null }
   }
 
+  // 1b. Physical car-entry skeletal sequence (#1279: real clips car_open / car_pull / car_enter, full-body)
+  if (p.carEntry) {
+    const ce = p.carEntry
+    const c =
+      ce.phase === 'open' ? pickAlias(asset, 'carOpen', 'idle') :
+      ce.phase === 'pull' ? pickAlias(asset, 'carPull', 'carOpen', 'idle') :
+      pickAlias(asset, 'carEnter', 'drive', 'sit', 'idle')
+    if (c >= 0) {
+      const rawDur = asset.clips[c].duration
+      const frac = Math.max(0, Math.min(1, ce.t / Math.max(0.05, ce.duration)))
+      return { base: { clip: c, loop: false, rate: 1, maxTime: rawDur, drivenTime: frac * rawDur }, upper: null }
+    }
+  }
+
   // 2. Low cover vault (full-body one-shot, XZ hips pinned so physics capsule controls displacement)
   if (p.vaulting && p.vaulting.t < p.vaulting.duration) {
     const c = pickAlias(asset, 'vaultLow', 'jump', 'idle')
@@ -540,6 +554,18 @@ export function chooseClipPlanForPerson(
 
   if (p.move?.move === NAMED.sit && asset.clipAliases.sit !== undefined) {
     return { base: { clip: asset.clipAliases.sit, loop: true, rate: 1 }, upper: null }
+  }
+  if (p.move?.move === NAMED.car_open && asset.clipAliases.carOpen !== undefined) {
+    const c = asset.clipAliases.carOpen
+    return { base: { clip: c, loop: false, rate: 1, maxTime: asset.clips[c].duration, drivenTime: Math.min(asset.clips[c].duration, Math.max(0, p.move.t)) }, upper: null }
+  }
+  if (p.move?.move === NAMED.car_pull && asset.clipAliases.carPull !== undefined) {
+    const c = asset.clipAliases.carPull
+    return { base: { clip: c, loop: false, rate: 1, maxTime: asset.clips[c].duration, drivenTime: Math.min(asset.clips[c].duration, Math.max(0, p.move.t)) }, upper: null }
+  }
+  if (p.move?.move === NAMED.car_enter && asset.clipAliases.carEnter !== undefined) {
+    const c = asset.clipAliases.carEnter
+    return { base: { clip: c, loop: false, rate: 1, maxTime: asset.clips[c].duration, drivenTime: Math.min(asset.clips[c].duration, Math.max(0, p.move.t)) }, upper: null }
   }
   if ((p.reading ?? 0) > 0.05 && asset.clipAliases.phoneRead !== undefined) {
     return { base: { clip: asset.clipAliases.phoneRead, loop: true, rate: 1 }, upper: null }
@@ -931,16 +957,20 @@ export function writeCharacterModelMatrix(
     r02 = c2[0]; r12 = c2[1]; r22 = c2[2]
   }
 
-  // Scaled about the feet: a crowd's own heights (`crowdVariety`), except in a car, where the body is fitted to the cabin.
+  // Scaled about the feet: a crowd's own heights (`crowdVariety`), except in a car (or sliding into the seat
+  // during `car_enter`, #1279), where the body is fitted to the cabin.
   let scale = heightScale
   let yLift = 0
-  if (p.inCar) {
+  const seatBlend = p.inCar ? 1 : (p.carEntry?.phase === 'enter' ? Math.max(0, Math.min(1, p.carEntry.seatBlend ?? 0)) : 0)
+  if (seatBlend > 0) {
     const cabinH = p.cabinHeight ?? 10.2
     const cabinHalfW = p.cabinHalfW ?? 3.4
     const hScale = Math.max(0.62, Math.min(0.95, (cabinH - 0.8) / Math.max(8, bounds.heightCells * 0.68)))
     const wScale = Math.max(0.65, Math.min(1, (cabinHalfW - 0.25) / Math.max(2.2, bounds.radiusCells * 0.72)))
-    scale = Math.min(hScale, wScale)
-    yLift = -bounds.seatHipYCells * scale * 0.42
+    const carScale = Math.min(hScale, wScale)
+    const carLift = -bounds.seatHipYCells * carScale * 0.42
+    scale = heightScale + (carScale - heightScale) * seatBlend
+    yLift = carLift * seatBlend
   }
 
   out[0] = r00 * scale; out[1] = r10 * scale; out[2] = r20 * scale; out[3] = 0
@@ -1125,7 +1155,7 @@ function adjustPose(
   teleported: boolean,
 ): void {
   const asset = inst.asset
-  if (override?.clip || p.inCar || p.ragdollPose?.limbs?.length || p.vaulting || p.gettingUp || (p.down ?? 0) > 0.05) {
+  if (override?.clip || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.vaulting || p.gettingUp || (p.down ?? 0) > 0.05) {
     inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
     return
   }
@@ -1605,7 +1635,7 @@ export function stepCharacterAnim(
   // a vault or a jump across the map set it at once (the aim and the held weapon follow the drawn body).
   const wa = p.weaponAnim
   const aiming = Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
-  if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.vaulting || aiming) inst.facing = targetYaw
+  if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.vaulting || aiming) inst.facing = targetYaw
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (armed ? TURN_RATE_ARMED : TURN_RATE))))
   inst.hasFacing = true
   // The legs' turn toward the way they go, relative to the drawn facing.
