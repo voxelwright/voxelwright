@@ -74,12 +74,19 @@ jobs:
           AUDIO_MCP_TOKEN: ${{ secrets.AUDIO_MCP_TOKEN }}
           AUDIO_ACCESS_CLIENT_ID: ${{ secrets.AUDIO_ACCESS_CLIENT_ID }}
           AUDIO_ACCESS_CLIENT_SECRET: ${{ secrets.AUDIO_ACCESS_CLIENT_SECRET }}
+          # dev.voxels.world sits behind Cloudflare Access; staging's service token lets the live check through.
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           if [[ "$TARGET" == dev ]]; then
             worker=voxelwright-studio-dev mode=studio-dev origin=https://dev.voxels.world
           else
             worker=voxelwright-studio-paths mode=studio origin=https://voxels.world
+          fi
+          curl_auth=()
+          if [[ "$TARGET" == dev && -n "${CF_ACCESS_CLIENT_ID:-}" && -n "${CF_ACCESS_CLIENT_SECRET:-}" ]]; then
+            curl_auth=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
           fi
           deployed=false
           finish() {
@@ -94,7 +101,7 @@ jobs:
           latest=$(node -p "'/studio/b/' + require('./dist-studio/studio/index.json').latest.slice(0, 12) + '/'")
           for page in / /studio/ /studio/index.json /studio/podium/ /studio/finish/ /studio/ui-kit /studio/audio/ /studio/audio/api/library "$latest" "${latest}build.json"; do
             for attempt in $(seq 1 15); do
-              status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$origin$page" || true)
+              status=$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "${curl_auth[@]}" -H 'Cache-Control: no-cache' "$origin$page" || true)
               [[ "$status" == 200 ]] && break
               sleep 3
             done
