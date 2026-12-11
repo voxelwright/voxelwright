@@ -181,6 +181,8 @@ let checks = [
   ['far', 'node', ['test/far.mjs'], true],
   ['city-glass', 'node', ['test/city-glass.mjs'], false],
   ['far-ground', 'node', ['test/far-ground.mjs'], false],
+  ['far-bay-horizon', 'node', ['test/far-bay-horizon.mjs'], false, here, { noCore: true }],
+  ['far-bay-horizon-frame', 'node', ['test/far-bay-horizon.mjs', '--gpu'], true, here, { noCore: true }],
   ['tile-sharing', 'node', ['test/tile-sharing.mjs'], false],
   ['landmark-audit', 'node', ['sf/landmark-audit.mjs'], false],
   ['shared', 'node', ['test/shared.mjs'], true],

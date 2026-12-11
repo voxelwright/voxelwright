@@ -100,6 +100,12 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 
 `release.py` refuses a far listing unless `version` is 1, `size` is 5000 and `bands` is `[4, 1, 0]`, and it checks each object's path, length and hash. A first-view cut's tiles must be keys the far listing has.
 
+**The Bay horizon.** The ray march intersects the sea only inside its level boxes. The far pass fills the missing view with a sea-level plane and a smooth 500 m terrain mesh from the Bay bake's cached Mapterhorn elevation data. The mesh includes the East Bay shoreline and foothills, and the backdrop also provides relief wherever Marin extends beyond the level boxes. Both surfaces fill unresolved background pixels and are depth-tested against streamed far faces. They share the realm's sunlight, sky reflection and haze. The backdrop needs no release objects or additional tile requests.
+
+The distant mesh describes broad relief. Marin's streamed terrain resolution and the lidar tree shapes on Twin Peaks come from the release assets. Improving Twin Peaks for a postcard requires rebaking the affected crown and terrain data and restocking the far tiles. The full Bay bake is needed only if the upstream near-tree representation changes across the city.
+
+Run `node engine/test/far-bay-horizon.mjs` to check the terrain rays without a GPU. On a GPU host, run `node engine/test/far-bay-horizon.mjs --gpu --dist PATH --shots DIR` against a current SF build. The frame check uses 8 levels and an 8 × 8 × 8 grid to reproduce the sea cutoff. It reads the water and shore at noon and midnight from (53200, 400, 66600) metres, yaw 70°, pitch −5°, roll 0°, and vertical field of view 22°. Point `--dist` at a build from before the change to check the regression detector.
+
 ## What a reader checks
 
 `released` in [bay.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/bay.ts) reads a release this way:
