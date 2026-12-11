@@ -1224,6 +1224,13 @@ pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
     heroes::owns(sort, u, 0.0, w) as i32
 }
 
+/// The Golden Gate's own geometry for its drive check (heroes.rs `gg_probe`, test/golden-gate.mjs, #1120): what
+/// `which` names, at (u, w) in its frame, metres.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_gg(which: u32, u: f32, w: f32) -> f32 {
+    heroes::gg_probe(which, u, w)
+}
+
 /// Only tree faces inside a measured Conservatory palm crown are replaced by its fronds.
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
