@@ -719,6 +719,17 @@ impl Ground {
         self.boxes.iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]))
     }
 
+    /// Vertical reach of retained edits indexed in this sector column. Nav derives its scan bounds
+    /// here even if no tile was cached when the edits arrived, or if the cached tile was evicted.
+    pub(crate) fn column_edit_y(&self, sx: i32, sz: i32) -> Option<(i32, i32)> {
+        self.col_edits.get(&[sx, sz])?.iter()
+            .map(|&i| {
+                let (lo, hi) = self.boxes[i as usize];
+                (lo[1], hi[1])
+            })
+            .reduce(|(lo, hi), (y0, y1)| (lo.min(y0), hi.max(y1)))
+    }
+
     #[cfg(test)]
     pub(crate) fn kept_count(&self) -> usize {
         self.kept.len()
@@ -758,9 +769,14 @@ impl Ground {
         if !self.scratch.cells.iter().any(|&k| k != 0) {
             return Sector::Air;
         }
-        let mut bits = Box::new([0u64; CELLS / 64]);
-        let mut fuel = Box::new([0u64; CELLS / 64]);
-        let mut coarse = Coarse::new(0);
+        if self.bits_pool.is_empty() {
+            let limit = self.sector_bits_limit();
+            let bits_live = self.slots.iter().filter(|s| matches!(s, Sector::Bits(_, _, _))).count();
+            if bits_live >= limit {
+                self.evict_sectors_to(limit.saturating_sub(1), Some(key));
+            }
+        }
+        let (mut bits, mut fuel, mut coarse) = self.take_bits_buf(0, 0);
         let (mut any, mut all, mut built) = (false, true, false);
         for (i, &kind) in self.scratch.cells.iter().enumerate() {
             if kind != 0 {
@@ -787,7 +803,15 @@ impl Ground {
         // A sector that is all ground is under the ground: nothing there burns. One solid with something built (the
         // inside of a big building filled to its walls) is kept as it is, or every question asked in blocks would take
         // it for earth, and a cut through the building would leave its top held by its own middle.
-        if !any { Sector::Air } else if all && !built { Sector::Solid } else { Sector::Bits(bits, fuel, coarse) }
+        if !any {
+            self.recycle_sector(Sector::Bits(bits, fuel, coarse));
+            Sector::Air
+        } else if all && !built {
+            self.recycle_sector(Sector::Bits(bits, fuel, coarse));
+            Sector::Solid
+        } else {
+            Sector::Bits(bits, fuel, coarse)
+        }
     }
 
     /// Where a sector is kept, made if it is not yet.

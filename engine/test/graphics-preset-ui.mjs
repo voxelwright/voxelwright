@@ -259,7 +259,7 @@ try {
       const sky = document.querySelector('#realm .sky'), panes = sky.querySelector('.esc-panes')
       if (panes) panes.scrollTop = panes.scrollHeight
       sky.scrollTop = sky.scrollHeight
-      const keys = [...sky.querySelectorAll('.foot > .vx-button')].filter((el) => el.checkVisibility()).map((el) => ({ name: el.textContent.trim(), bottom: Math.round(el.getBoundingClientRect().bottom), top: Math.round(el.getBoundingClientRect().top) }))
+      const keys = [...sky.querySelectorAll('.part.acts .foot > :is(.vx-button, .vx-hw-key)')].filter((el) => el.checkVisibility()).map((el) => ({ name: el.textContent.trim(), bottom: Math.round(el.getBoundingClientRect().bottom), top: Math.round(el.getBoundingClientRect().top) }))
       return { keys, h: innerHeight }
     })
     check(foot.keys.length >= 2 && foot.keys.every((k) => k.bottom <= foot.h && k.top >= 0) && foot.keys.some((k) => k.name === 'Credits') && foot.keys.some((k) => /reset world/i.test(k.name)), `${size}: foot actions visible after scroll`)

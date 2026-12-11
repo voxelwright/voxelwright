@@ -2,7 +2,7 @@
 // starts tyre rubber and racing mix, lazily loads the Race Tuner (F9), and in Bay free-roam
 // wires the Quick Race feature (F6 menu, grid/reset placement, checkpoint beacons, and race always-keys).
 import { actions } from '../actions.ts'
-import { ON as BAY_ON } from '../bay.ts'
+import { ON as BAY_ON, withGroundAt } from '../bay.ts'
 import { boxes as boxEdit, type Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
 import type { RaceTunerFeature } from '../features/race-tuner.ts'
@@ -60,7 +60,6 @@ export interface RacingBootDeps {
   }
   readonly pose: { x: number; y: number; z: number }
   readonly mover: { postMessage(ask: Ask): void }
-  readonly nearMain: (c: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly getInner: () => object
   readonly getShadow: () => { postMessage(msg: unknown): void } | null
   readonly getPillars: () => Pick<PillarsLoop, 'onTireSkid'> | null
@@ -85,7 +84,7 @@ export interface RacingBootHandle {
 export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHandle> {
   const {
     features, alive, me, march, pacing, controls, over, world, marine,
-    device, sceneFormat, studioWanted, far, core, pose, mover, nearMain,
+    device, sceneFormat, studioWanted, far, core, pose, mover,
     getInner, getShadow, getPillars, getEars, getStreetLife, getPoliceFeat,
     getHour, setHour, make, registerStudio, onRaceTuner, onRacing,
   } = deps
@@ -156,10 +155,15 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
       // (Before, the countdown began over the old place and the start was made round the car as it counted.)
       if (ridden) {
         mover.postMessage({ bay: [x, z] } as never); getShadow()?.postMessage({ bay: [x, z] } as never)
-        await Promise.race([nearMain(getInner(), x, z), new Promise((r) => setTimeout(r, 8000))])
-        const g0 = core.ground_at(x, z)
-        if (!(g0 > -25) || !ridden.alive) return false
-        placeCar(ridden, x, g0 + 8, z, heading)
+        const inner = getInner()
+        const placed = await withGroundAt(inner, [{ x, z }], 64, 8000, ([ready]) => {
+          if (!ready || getInner() !== inner || !ridden.alive) return false
+          const g0 = core.ground_at(x, z)
+          if (!(g0 > -25)) return false
+          placeCar(ridden, x, g0 + 8, z, heading)
+          return true
+        })
+        if (!placed) return false
         for (const until = performance.now() + 8000; performance.now() < until && Math.hypot(pose.x - xM, pose.z - zM) > 40;) await new Promise((r) => setTimeout(r, 50))
         // (The eye never came: the count would run over the old place. Better said than raced there.)
         if (Math.hypot(pose.x - xM, pose.z - zM) > 40) return false

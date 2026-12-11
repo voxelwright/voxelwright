@@ -1,7 +1,6 @@
 // The sign painter supplies enamel and lettering to the mesh's front faces.
 export const atlasSize = [1024, 1792];
 export const areas = {
-  voxel: [0, 0, 1024, 288],
   station: [0, 304, 1024, 548],
   settings: [0, 872, 1024, 896],
 };
@@ -48,42 +47,6 @@ function enamel(c, w, h) {
       disc(c, x - 1, y - 2, 3, "#d8dac0");
       line(c, x - 2, y + 2, x + 2, y - 2, "#394842");
     }
-}
-function cube(c, x, y, r) {
-  const poly = (points, colour) => {
-    c.fillStyle = colour;
-    c.beginPath();
-    points.forEach(([a, b], i) => (i ? c.lineTo(x + a * r, y + b * r) : c.moveTo(x + a * r, y + b * r)));
-    c.closePath();
-    c.fill();
-  };
-  poly(
-    [
-      [0, -1],
-      [1, -0.47],
-      [0, 0.07],
-      [-1, -0.47],
-    ],
-    "#ffda85",
-  );
-  poly(
-    [
-      [-1, -0.47],
-      [0, 0.07],
-      [0, 1.15],
-      [-1, 0.62],
-    ],
-    "#e4973f",
-  );
-  poly(
-    [
-      [0, 0.07],
-      [1, -0.47],
-      [1, 0.62],
-      [0, 1.15],
-    ],
-    "#faaf4c",
-  );
 }
 function symbol(c, id, x, y, r, ink, state) {
   c.save();
@@ -217,18 +180,6 @@ export function paintBoards(atlas, state) {
     paintFace(ctx, 1024, height);
     ctx.restore();
   }
-  paint("voxel", 300, (c, w, h) => {
-    const active = [state.hover, state.focus].includes("voxel");
-    c.fillStyle = active ? "#205678" : "#173a58";
-    c.fillRect(0, 0, w, h);
-    c.strokeStyle = active ? "#ffe399" : "#a5c8c4";
-    c.lineWidth = 5;
-    c.strokeRect(14, 14, w - 28, h - 28);
-    cube(c, 138, 142, 81);
-    line(c, 253, 37, 253, 263, "#6c9b9e", 3);
-    label(c, "VOXEL", 291, 91, 135, { weight: 850, max: 680 });
-    label(c, "MORPHISM", 291, 215, 124, { weight: 850, max: 680 });
-  });
   paint("station", (1024 * state.cabinet.body.h) / state.cabinet.body.w, (c, w, h) => {
     enamel(c, w, h);
     // The billboard's header names what is playing.
@@ -250,7 +201,6 @@ export function paintBoards(atlas, state) {
       sound: state.sound ? "Mute" : "Sound",
       view: state.open ? "Close" : "View",
       "local-blog": state.broken ? "LOG" : "Blog",
-      "local-voxel": "Voxelmorphism",
       "about-still": "About",
       "support-still": "Support",
       "plain-still": "Plain page",

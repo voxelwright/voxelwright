@@ -141,7 +141,7 @@ export async function buildFrontAssets(outDir, base) {
   }
 }
 
-// Before first paint: carry over any Day/Night or instrument finish chosen on /blog/ or the Signal Desk.
+// Before first paint: carry over any Day/Night choice made on /blog/.
 // Reduced motion keeps the voxels visible and still (SPEC.md, "Less motion"), so only forced colours,
 // Save-Data, ?view=2d, or an explicit saved plain preference force data-vx-plain.
 const EARLY_FRONT = `<script>
@@ -150,7 +150,6 @@ const EARLY_FRONT = `<script>
   let t = null, p = null;
   try { t = localStorage.getItem("vx-sky") === "sf" ? ${SF_NIGHT} : localStorage.getItem("vx-theme"); p = localStorage.getItem("vx-plain"); } catch {}
   if (t === "dark" || t === "light") r.dataset.theme = t;
-  try { const b = JSON.parse(sessionStorage.getItem("vx-instrument-build")); for (const k of ["shell", "caps", "profile", "rail"]) if (/^[a-z]+$/.test(b?.[k] ?? "")) r.dataset[k] = b[k]; } catch {}
   const plain = matchMedia("(forced-colors: active)").matches || navigator.connection?.saveData;
   if (p === "1" || q === "2d" || (q !== "3d" && plain)) r.setAttribute("data-vx-plain", "");
 }

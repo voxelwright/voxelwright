@@ -308,6 +308,13 @@ console.log('HUD')
   // #704 (the lead's look at the finish): the race stops calling `update` at the line, so the plates of its last frame
   // (the "12 m" arrow, the speed, the split) stayed up behind the card; a sprint showed "Best lap --".
   const plateNames = ['where', 'split', 'drive', 'heat', 'guide', 'countdown']
+  {
+    const speedo = () => hud.root.find((n) => n.hasClass?.('speedo'))
+    hud.update({ ...racing(), showSpeedo: false })
+    check(speedo().hidden === true, 'Show speedometer off: the race speedometer is put away')
+    hud.update(racing())
+    check(speedo().hidden === false, 'and a state that says nothing of it shows it')
+  }
   hud.update({ ...racing(), racers: 5, circuit: false, unit: 'kmh', checkpoint: { bearing: 0.1, distance: 12 } })
   check(plateNames.every((c) => !plate(c).hidden || c === 'countdown') && text('dist') === '12 m', 'racing, 12 m from the last gate: its plates and arrow are up')
   hud.finish({ position: 1, racers: 5, totalTime: 292.03, bestLap: null, copsWrecked: 0 })
