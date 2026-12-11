@@ -576,6 +576,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   slots.getRewind = () => combatSpells?.rewind ?? null
   slots.getCombat = () => combatSpells?.combat ?? null
+  folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
   slots.getRubble = () => combatSpells?.rubble ?? null
   slots.getGrass = () => combatSpells?.grass ?? null
   slots.getCleave = () => combatSpells?.cleave ?? null
