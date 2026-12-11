@@ -200,7 +200,18 @@ try {
   check(visitedTabs.size === 5, `ArrowRight + Enter navigates all 5 DoorSmash tabs (${[...visitedTabs].join(',')})`)
 
   // Switch to Cargo tab and navigate cargo grid cells with arrows
-  while ((await activeInfo()).tab !== 'cargo') await page.keyboard.press('ArrowRight')
+  // Back to the tab bar from wherever focus is (the last ArrowRight left the row for the foot), then along it. Bounded:
+  // an unbounded ArrowRight loop here hung the whole run once focus had left the tab row.
+  const gotoTab = async (id) => {
+    for (let i = 0; i < 16 && !(await activeInfo()).tab; i++) await page.keyboard.press((await activeInfo()).inPhone && (await page.evaluate(() => !!document.activeElement?.closest('.ph-foot, .ph-homebar'))) ? 'ArrowUp' : 'ArrowDown')
+    const order = ['orders', 'route', 'cargo', 'chat', 'upgrades']
+    for (let i = 0; i < 6; i++) {
+      const at = (await activeInfo()).tab
+      if (at === id || !at) break
+      await page.keyboard.press(order.indexOf(at) < order.indexOf(id) ? 'ArrowRight' : 'ArrowLeft')
+    }
+  }
+  await gotoTab('cargo')
   await page.keyboard.press('Enter')
   await page.keyboard.press('ArrowUp')
   cur = await activeInfo()
@@ -213,7 +224,7 @@ try {
   }
 
   // Switch to Chat tab, focus input, type, Escape blurs without closing phone
-  while ((await activeInfo()).tab !== 'chat') await page.keyboard.press('ArrowRight')
+  await gotoTab('chat')
   await page.keyboard.press('Enter')
   for (let i = 0; i < 12 && (await activeInfo()).tag !== 'INPUT'; i++) await page.keyboard.press('ArrowUp')
   cur = await activeInfo()
