@@ -939,7 +939,7 @@ try {
             const awpOn = await page.evaluate(() => ({ zoomStage: globalThis.engine.shooter.zoomStage, scoped: document.documentElement.classList.contains('scoped') }))
             check(awpOn.zoomStage === 1 && awpOn.scoped, `AWP Aim opens 2.2x ADS scope (${JSON.stringify(awpOn)})`)
             // Switch to non-weapon tool (Charge) and confirm Use returns in the bottom-right corner.
-            await page.evaluate(() => globalThis.engine.pickTool(7))
+            await page.evaluate(() => globalThis.engine.pickTool(8))
             await page.waitForFunction(() => globalThis.engine.tool === 'Charge' && !document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
             const nonWeaponUse = await seen('#realm .act .use')
             check(!!nonWeaponUse?.on && nonWeaponUse.right > vw - safe.right - 40, `non-weapon tool restores Use in the right corner (${JSON.stringify(nonWeaponUse)})`)

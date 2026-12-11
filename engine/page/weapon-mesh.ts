@@ -26,6 +26,8 @@ export interface WeaponGlbMaterial {
   readonly metallicFactor: number
   readonly roughnessFactor: number
   readonly emissiveFactor: readonly [number, number, number]
+  readonly alphaMode: 'OPAQUE' | 'MASK' | 'BLEND'
+  readonly alphaCutoff: number
   readonly baseColorImage: number
   readonly metallicRoughnessImage: number
   readonly doubleSided: boolean
@@ -51,10 +53,23 @@ export interface WeaponMesh {
   readonly id: WeaponToolName
   /** URL of the normalized `.glb` served at `/weapons/<id>.glb`, or `null` for retired/procedural entries. */
   readonly glbUrl: string | null
-  /** Muzzle / emitter anchor in `handR`-local 10 cm cells (matches `engine/sf/weapons/manifest.json`). */
-  readonly muzzle: V3
+  /** Muzzle / emitter anchor in `handR`-local 10 cm cells (updated in place if a local `.glb` override supplies a different `Muzzle` node). */
+  readonly muzzle: [number, number, number]
   /** Optional legacy vertex-colored fallback buffer (empty for `.glb`-backed weapons). */
   readonly vertices: Float32Array<ArrayBuffer>
+}
+
+/** Synchronizes a descriptor's live `muzzle` anchor with the loaded `.glb`'s `Muzzle` node so local overrides stay aligned with combat. */
+export function syncWeaponMuzzle(mesh: WeaponMesh, parsedMuzzle: V3 | null): void {
+  if (!parsedMuzzle) return
+  if (
+    !Number.isFinite(parsedMuzzle[0]) ||
+    !Number.isFinite(parsedMuzzle[1]) ||
+    !Number.isFinite(parsedMuzzle[2])
+  ) return
+  mesh.muzzle[0] = parsedMuzzle[0]
+  mesh.muzzle[1] = parsedMuzzle[1]
+  mesh.muzzle[2] = parsedMuzzle[2]
 }
 
 export interface WeaponMount {
@@ -79,14 +94,14 @@ const EMPTY_VERTS = new Float32Array(0)
 const glbWeapon = (id: ActiveWeaponToolName, file: string, muzzle: V3): WeaponMesh => ({
   id,
   glbUrl: `/weapons/${file}`,
-  muzzle,
+  muzzle: [muzzle[0], muzzle[1], muzzle[2]],
   vertices: EMPTY_VERTS,
 })
 
 const retiredWeapon = (id: 'grapple' | 'tennis', muzzle: V3): WeaponMesh => ({
   id,
   glbUrl: null,
-  muzzle,
+  muzzle: [muzzle[0], muzzle[1], muzzle[2]],
   vertices: EMPTY_VERTS,
 })
 
@@ -138,7 +153,12 @@ interface GltfBufferView {
 
 interface GltfMaterial {
   doubleSided?: boolean
+  alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND'
+  alphaCutoff?: number
   emissiveFactor?: number[]
+  extensions?: {
+    KHR_materials_emissive_strength?: { emissiveStrength?: number }
+  }
   pbrMetallicRoughness?: {
     baseColorFactor?: number[]
     baseColorTexture?: { index: number }
@@ -409,6 +429,11 @@ export function parseWeaponGlb(buffer: ArrayBuffer | Uint8Array): WeaponGlbAsset
         for (let i = 0; i < vCount; i++) indices[i] = i
       }
       if (indices.length < 3) continue
+      for (let i = 0; i < indices.length; i++) {
+        if (indices[i] >= vCount) {
+          throw new Error(`Weapon GLB primitive index[${i}]=${indices[i]} out of bounds (vertexCount=${vCount})`)
+        }
+      }
       if (mirrored) {
         for (let i = 0; i + 2 < indices.length; i += 3) {
           const tmp = indices[i + 1]
@@ -480,6 +505,15 @@ export function parseWeaponGlb(buffer: ArrayBuffer | Uint8Array): WeaponGlbAsset
       const pbr = mat?.pbrMetallicRoughness
       const bcf = pbr?.baseColorFactor ?? [1, 1, 1, 1]
       const ef = mat?.emissiveFactor ?? [0, 0, 0]
+      const emissiveStrengthRaw = mat?.extensions?.KHR_materials_emissive_strength?.emissiveStrength
+      const emissiveStrength =
+        typeof emissiveStrengthRaw === 'number' && Number.isFinite(emissiveStrengthRaw) && emissiveStrengthRaw >= 0
+          ? emissiveStrengthRaw
+          : 1
+      const rawAlphaMode = mat?.alphaMode
+      const alphaMode: 'OPAQUE' | 'MASK' | 'BLEND' =
+        rawAlphaMode === 'BLEND' || rawAlphaMode === 'MASK' ? rawAlphaMode : 'OPAQUE'
+      const alphaCutoff = alphaMode === 'MASK' ? (mat?.alphaCutoff ?? 0.5) : 0
       const texSrc = (texIdx?: number) => {
         if (texIdx === undefined) return -1
         const src = gltf!.textures?.[texIdx]?.source
@@ -489,7 +523,13 @@ export function parseWeaponGlb(buffer: ArrayBuffer | Uint8Array): WeaponGlbAsset
         baseColorFactor: [bcf[0] ?? 1, bcf[1] ?? 1, bcf[2] ?? 1, bcf[3] ?? 1],
         metallicFactor: pbr?.metallicFactor ?? 1,
         roughnessFactor: pbr?.roughnessFactor ?? 1,
-        emissiveFactor: [ef[0] ?? 0, ef[1] ?? 0, ef[2] ?? 0],
+        emissiveFactor: [
+          (ef[0] ?? 0) * emissiveStrength,
+          (ef[1] ?? 0) * emissiveStrength,
+          (ef[2] ?? 0) * emissiveStrength,
+        ],
+        alphaMode,
+        alphaCutoff,
         baseColorImage: texSrc(pbr?.baseColorTexture?.index),
         metallicRoughnessImage: texSrc(pbr?.metallicRoughnessTexture?.index),
         doubleSided: Boolean(mat?.doubleSided),

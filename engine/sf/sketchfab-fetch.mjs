@@ -15,7 +15,7 @@
 //   node engine/sf/sketchfab-fetch.mjs --list
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -283,6 +283,8 @@ async function downloadModel(uid, auth, workDir, { preferGltf = false } = {}) {
 
 /** Invokes local headless Blender to normalize orientation/scale/grip/muzzle and pack a clean `.glb`. */
 function runBlenderNormalize(inputPath, outPath, weaponId, meta, opts) {
+  const rosterEntry = WEAPON_ROSTER.find((w) => w.id === weaponId)
+  const targetLength = opts.length ?? rosterEntry?.targetLengthM
   const args = [
     '--background',
     '--python', NORMALIZE_SCRIPT,
@@ -297,7 +299,7 @@ function runBlenderNormalize(inputPath, outPath, weaponId, meta, opts) {
     '--meta-license', `${opts.licenseCheck.label} (${opts.licenseCheck.url})`,
     '--meta-source', meta.viewerUrl || `https://sketchfab.com/3d-models/${meta.uid}`,
   ]
-  if (opts.length != null) args.push('--length', String(opts.length))
+  if (targetLength != null) args.push('--length', String(targetLength))
   if (opts.forward) args.push('--forward', opts.forward)
   if (opts.up) args.push('--up', opts.up)
   if (opts.flipForward) args.push('--flip-forward')
@@ -663,12 +665,14 @@ async function cmdFetch(target, auth, opts) {
     mkdirSync(opts.outDir, { recursive: true })
     const outFile = `${weaponId}.glb`
     const outPath = join(opts.outDir, outFile)
+    const stagedGlb = join(workDir, `${weaponId}.normalized.glb`)
 
     console.log('Normalizing orientation, scale, grip & muzzle via Blender...')
-    const report = runBlenderNormalize(dl.inputPath, outPath, weaponId, meta, {
+    const report = runBlenderNormalize(dl.inputPath, stagedGlb, weaponId, meta, {
       ...opts,
       licenseCheck,
     })
+    copyFileSync(stagedGlb, outPath)
 
     const manifest = readWeaponsManifest(opts.outDir)
     manifest.weapons[weaponId] = {

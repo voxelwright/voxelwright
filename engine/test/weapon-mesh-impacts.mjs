@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createCombatTools, PRIM_FLOATS, TOOLS } from '../page/combat-tools.ts'
 import { packWeaponFrame, people as peoplePass } from '../page/people.ts'
 import { BONE } from '../page/ragdoll-bridge.ts'
 import { resolveShotImpact } from '../page/ragdoll-live.ts'
 import { intersectRayObb, MAT, traceFirearmImpact } from '../page/ray-hit.ts'
-import { ACTIVE_WEAPONS, parseWeaponGlb, WEAPON_GLB_VERTEX_FLOATS, WEAPON_MESHES } from '../page/weapon-mesh.ts'
+import { ACTIVE_WEAPONS, parseWeaponGlb, syncWeaponMuzzle, WEAPON_GLB_VERTEX_FLOATS, WEAPON_MESHES } from '../page/weapon-mesh.ts'
 
 let passed = 0
 function check(message) {
@@ -23,7 +24,7 @@ const delta = (a, b) => a.map((n, i) => n - b[i])
 const scale = (v, k) => v.map((n) => n * k)
 const dot = (a, b) => a.reduce((sum, n, i) => sum + n * b[i], 0)
 
-const weaponsDir = new URL('../sf/weapons/', import.meta.url).pathname
+const weaponsDir = fileURLToPath(new URL('../sf/weapons/', import.meta.url))
 const seen = new Set()
 assert.equal(WEAPON_MESHES.rifle, WEAPON_MESHES.ak47)
 check('legacy rifle shares the AK47 GLB descriptor and muzzle')
@@ -43,7 +44,11 @@ for (const id of ACTIVE_WEAPONS) {
   let minY = Infinity, maxY = -Infinity
   for (const prim of parsed.primitives) {
     assert.ok(prim.vertices.length % WEAPON_GLB_VERTEX_FLOATS === 0 && prim.vertices.every(Number.isFinite), `${id} finite GLB vertices`)
+    const vCount = prim.vertices.length / WEAPON_GLB_VERTEX_FLOATS
     assert.ok(prim.indices.length >= 3 && prim.indices.length % 3 === 0, `${id} valid triangle indices`)
+    for (let k = 0; k < prim.indices.length; k++) {
+      assert.ok(prim.indices[k] < vCount, `${id} index[${k}]=${prim.indices[k]} < vertexCount(${vCount})`)
+    }
     for (let i = 0; i < prim.vertices.length; i += WEAPON_GLB_VERTEX_FLOATS) {
       const y = prim.vertices[i + 1]
       if (y < minY) minY = y
@@ -53,6 +58,12 @@ for (const id of ACTIVE_WEAPONS) {
     }
     hash.update(Buffer.from(prim.vertices.buffer, prim.vertices.byteOffset, prim.vertices.byteLength))
   }
+  if (id === 'saber') {
+    assert.ok(parsed.primitives.some((p) => p.material.emissiveFactor.some((v) => v > 1.5)), 'saber preserves KHR_materials_emissive_strength')
+  }
+  if (id === 'laser') {
+    assert.ok(parsed.primitives.some((p) => p.material.alphaMode === 'BLEND'), 'laser preserves BLEND alphaMode for transparent shell')
+  }
   const digest = hash.digest('hex')
   assert.ok(!seen.has(digest), `${id} has distinct GLB geometry`)
   seen.add(digest)
@@ -61,6 +72,12 @@ for (const id of ACTIVE_WEAPONS) {
 }
 for (const retired of ['grapple', 'tennis']) {
   assert.ok(TOOLS.includes(retired) && WEAPON_MESHES[retired].glbUrl === null, `${retired} retired from GLB roster`)
+}
+{
+  const dummy = { id: 'sixSeven', glbUrl: '/weapons/sixSeven.glb', muzzle: [0, -2.184, -1.0511], vertices: new Float32Array(0) }
+  syncWeaponMuzzle(dummy, [0, -3.0, -1.05])
+  assert.deepEqual(dummy.muzzle, [0, -3.0, -1.05])
+  check('syncWeaponMuzzle updates descriptor muzzle in place for local GLB overrides')
 }
 
 const eye = [0, 16, 8]

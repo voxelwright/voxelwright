@@ -48,7 +48,7 @@ WEAPON_SPECS = {
         "grip_frac_y": 0.28,
     },
     "mac10": {
-        "length_m": 0.42,
+        "length_m": 0.54,
         "archetype": "smg",
         "muzzle_profile": "narrow",
         "grip_frac_z": 0.72,
@@ -76,7 +76,7 @@ WEAPON_SPECS = {
         "grip_frac_y": 0.18,
     },
     "laser": {
-        "length_m": 0.86,
+        "length_m": 0.48,
         "archetype": "rifle",
         "muzzle_profile": "narrow",
         "grip_frac_z": 0.72,
@@ -226,6 +226,8 @@ def remove_excluded(exclude_mesh_re, exclude_mat_re):
                 i for i, m in enumerate(obj.data.materials) if m and exclude_mat_re.search(m.name)
             }
             if mat_indices:
+                if obj.data.users > 1:
+                    obj.data = obj.data.copy()
                 bm = bmesh.new()
                 bm.from_mesh(obj.data)
                 del_faces = [f for f in bm.faces if f.material_index in mat_indices]
@@ -390,6 +392,8 @@ def prune_floating_islands(meshes):
         })
 
     for obj, vset in del_by_obj.items():
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
         bm = bmesh.new()
         bm.from_mesh(obj.data)
         bm.verts.ensure_lookup_table()
@@ -626,17 +630,27 @@ def downscale_textures(max_tex: int):
 def decimate_if_needed(meshes, max_tris: int):
     if max_tris <= 0:
         return False
-    total = sum(sum(max(0, len(p.vertices) - 2) for p in o.data.polygons) for o in meshes if is_exported_mesh(o))
+    count_tris = lambda: sum(
+        sum(max(0, len(p.vertices) - 2) for p in o.data.polygons)
+        for o in meshes
+        if is_exported_mesh(o)
+    )
+    total = count_tris()
     if total <= max_tris:
         return False
-    ratio = max(0.05, float(max_tris) / float(total))
+    ratio = max(1e-4, float(max_tris) / float(total))
     for o in meshes:
         if not is_exported_mesh(o):
             continue
+        if o.data.users > 1:
+            o.data = o.data.copy()
         mod = o.modifiers.new(name="AutoDecimate", type="DECIMATE")
         mod.ratio = ratio
         bpy.context.view_layer.objects.active = o
         bpy.ops.object.modifier_apply(modifier=mod.name)
+    after = count_tris()
+    if after > int(max_tris * 1.25):
+        raise RuntimeError(f"Decimation left {after} triangles, exceeding budget {max_tris}")
     return True
 
 
@@ -691,6 +705,8 @@ def apply_mesh_transforms(specs: list[str]):
         )
         M_b = G_TO_B @ M_g @ B_TO_G
         for o in matched:
+            if o.data.users > 1:
+                o.data = o.data.copy()
             mw_inv = o.matrix_world.inverted()
             o.data.transform(mw_inv @ M_b @ o.matrix_world)
             o.data.update()
