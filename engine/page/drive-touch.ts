@@ -730,7 +730,7 @@ ${seg('size', 'Key size', [['0.85', 'Small'], ['1', 'Medium'], ['1.2', 'Large']]
       if (!shown) return ''
       if (settings.steer === 'tilt' && tilt === 'ask') return 'Tap for tilt'
       if (settings.steer === 'tilt' && tilt === 'waiting') return 'Tilt: waiting'
-      if (settings.gas === 'auto' && !autoGo) return 'Tap to drive'
+      if (settings.gas === 'auto' && !autoGo) return 'Tap to go'
       return ''
     },
     get tilt() { return tilt },

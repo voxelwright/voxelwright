@@ -50,6 +50,8 @@ export interface Scene {
   who?(id: string): readonly [number, number, number] | 'here' | null
   /** Whether something is being made for whoever is at this page. */
   making(): boolean
+  /** Whether the player is in the world: loading is over and they have gone in. Until then the world is not heard (#1271). Left out, they are in. */
+  entered?(): boolean
   /** What a cell is (the core's `world_kind`). */
   kind(x: number, y: number, z: number): number
   /** Whether the person at this page is currently riding a vehicle (suppresses walking footsteps). */
@@ -170,13 +172,15 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   /** How far the world is hushed for the Cleave's instant and for a blast's landing (each with how long it holds before it eases back), how dull a blast has left the ears, and how much the hills send back. */
   let cutHush = 0, cutFor = 0, blastHush = 0, blastFor = 0, deaf = 0, hills = 0, simPaused = false
   let drawing = 0, time: 'live' | 'frozen' | 'rewinding' = 'live', wound = 1, tockIn = 0, tockAlt = false
+  /** Behind the loader and on the first view (`Scene.entered`): the world's bus is shut. The radio is on its own bus and plays. */
+  let shut = scene.entered?.() === false
   const inHead = (p: Patch, how: Play = {}) => voice.play(p, { ...how, bus: BUS.head })
   /** How hard the seam's held tone is begun, and how loud the synthesiser then makes it (dsp.ts `hold`: half the patch's gain times its force to the power 1.2). */
   const DRAWN = 0.8, DRAW_BEGAN = 0.5 * WORLD.cleaveDraw.gain * DRAWN ** 1.2
   const stopDrawing = () => { if (drawing) voice.release(drawing); drawing = 0 }
   /** How hushed the world's bus is now, and how dull (Hz), and what the hills send back: told to the synthesiser. */
   const tellWorldBus = () => {
-    const hush = simPaused ? 1 : Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
+    const hush = shut || simPaused ? 1 : Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
     voice.set(SET.worldHush, hush < 0.004 ? 0 : hush)
     voice.set(SET.earMuffle, Math.min(time === 'live' ? 20000 : 380, 20000 * (700 / 20000) ** deaf))
     voice.set(SET.hillGain, hills < 0.004 ? 0 : hills)
@@ -687,6 +691,21 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       if (!things && scene.seam) try { const s = scene.seam(); things = played(voice, s.things, s.hud, s.input); radio.attachHud(s.hud) } catch { /* the page has not made them yet */ }
       things?.frame(eye)
       clock += dt
+      const waiting = scene.entered?.() === false
+      if (waiting !== shut) { shut = waiting; if (shut) environment.quiet() }
+      if (shut) {
+        // No ambience, no weather, no city: only what the visitor chose to play. (The eye is kept, so that walking in
+        // is not read as the speed of a jump from wherever it last was.)
+        last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
+        // What was over the ears goes too: left from a dive, it muffled the radio all through the first view.
+        voice.set(SET.under, 0)
+        voice.set(SET.muffle, 20000)
+        voice.set(SET.cover, 0)
+        radio.frame(eye, yaw, dt, 0, scene.kind)
+        tellWorldBus()
+        voice.listen(eye, yaw)
+        return
+      }
       const under = scene.under(), ground = scene.ground(Math.round(eye[0]), Math.round(eye[2])), high = Math.max(0, (eye[1] - Math.max(ground, 0)) / M)
       const speed = Math.hypot(eye[0] - last[0], eye[1] - last[1], eye[2] - last[2]) / M / Math.max(dt, 1e-3)
       const driving = scene.driving?.()

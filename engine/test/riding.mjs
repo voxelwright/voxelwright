@@ -9,6 +9,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildDeliveryScooter, defaultUpgrades } from '../page/delivery-vehicles.ts'
+import { hasEntered } from '../page/hud-enter.ts'
 import { link } from '../page/link.ts'
 import * as live from '../page/living.ts'
 import * as wheels from '../page/wheels.ts'
@@ -38,7 +39,7 @@ const element = () => {
     hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '',
     style: { setProperty() {}, removeProperty() {} },
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},
+    append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, checkVisibility: () => true,
     querySelector: () => element(), querySelectorAll: () => Array.from({ length: 12 }, element), firstChild: { data: '' },
   }
   return el
@@ -55,11 +56,11 @@ const said = (spawned) => ({ age: 0, words: new Int32Array(0), bodies: 1, burnin
 const filled = (kinds) => { let n = 0; for (const k of kinds) if (k) n++; return n }
 
 /** A living() on a flat road at `road` metres, with `walls` (cells) standing; the looks it is asked for are kept. */
-const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
+const harness = ({ road = 15.6, walls = () => false, world = null, body = () => null } = {}) => {
   const pieces = new Map(), looks = [], notices = [], sent = [], modes = []
   const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const opts = {
-    body: () => null,
+    body,
     kind: (x, y, z) => (walls(x, y, z) ? 6 : y < road * M ? 6 : 0),
     send: (ask) => sent.push(ask), wake: () => {},
     piece: (id) => pieces.get(id),
@@ -503,6 +504,51 @@ console.log('11. Repair reaches the mover and clears the paint on acknowledgemen
   check(h.alive.damage(worn)?.impactCount === 1, 'the look waits for the repair acknowledgement')
   h.alive.heard({ ...said(), repaired: worn.id }, told)
   check(h.alive.damage(worn)?.impactCount === 0, 'the repair acknowledgement clears the impact')
+}
+
+// 12. The line that names the key is put away only once the player is in (#1277): not by a seat the world refuses,
+// nor by one the game put them in itself.
+console.log('12. a first entry is a seat the player asked for and got')
+{
+  const seat = async (answer, opts) => {
+    const world = { ride: () => Promise.resolve(answer), drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
+    const h = harness({ world })
+    const making = makeAwdCar(low())
+    const thing = await h.spawn(making, making.size.map((v) => v / 2), [x0 + 10, road * M + 6, z0 + 5])
+    thing.ref ??= 'kart-1'
+    world.on = true
+    h.alive.mount(thing, opts)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  for (const answer of ['full', 'gone', 'down', 'unheard']) {
+    await seat(answer, { byPlayer: true })
+    check(!hasEntered(), `the world says ${answer}: not counted`)
+  }
+  await seat('ok', undefined)
+  check(!hasEntered(), 'a seat the game gave unasked: not counted')
+  await seat('ok', { byPlayer: true })
+  check(hasEntered(), 'a seat asked for and given: counted')
+}
+
+// 13. Reach is measured from the vehicle's box, wherever its middle of mass is (#1277).
+console.log('13. a vehicle is in reach by its body, not its middle of mass')
+{
+  const stood = [0, road * M, 0]
+  const h = harness({ body: () => stood })
+  const making = makeAwdCar(low())
+  const [w, , d] = making.size, alongX = making.motor.front < 2
+  const com = making.size.map((v) => v / 2)
+  com[alongX ? 0 : 2] -= 4
+  const at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+  const thing = await h.spawn(making, com, at)
+  // 18 cells off the end of the box that is away from the mass, looking back at it: 22 from a box set about the mass.
+  const mid = [x0 + w / 2, road * M, z0 + d / 2]
+  stood[0] = alongX ? mid[0] + w / 2 + 18 : mid[0]
+  stood[2] = alongX ? mid[2] : mid[2] + d / 2 + 18
+  h.pose.x = stood[0] / M; h.pose.y = road + 1.7; h.pose.z = stood[2] / M
+  h.pose.yaw = alongX ? -Math.PI / 2 : 0
+  h.alive.frame(1 / 60)
+  check(h.alive.near === thing, `18 cells from its far end it can be got into (near: ${h.alive.near ? 'yes' : 'no'})`)
 }
 
 if (failures.length) {

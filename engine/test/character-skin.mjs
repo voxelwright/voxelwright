@@ -528,8 +528,10 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.ok(dotSpine > 0.999, `upper-body spine keeps exact Rifle Aim world facing while walking (dot=${dotSpine.toFixed(4)})`)
 
   // Hit reaction, Vault (with XZ hips pinned & end-clamped), Prone hold, and Get Up Prone
+  // A push is reeled procedurally (#1131): the hit clip, which threw both hands before the face, is not played for it.
   const hitPlan = chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, struck: { t: 0.15, way: [0, 0, 1] } })
-  assert.equal(nameOf(hitPlan.base.clip), 'Hit Reaction Armed')
+  assert.equal(nameOf(hitPlan.base.clip), 'Idle')
+  assert.equal(hitPlan.upper, null)
 
   const vaultPlan = chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, vaulting: { t: 0.5, duration: 1.15 } })
   assert.equal(nameOf(vaultPlan.base.clip), 'Vault Low Cover')
@@ -1015,6 +1017,22 @@ if (existsSync(shippedManifest)) {
   const again = bakeCharacterAo(asset)
   assert.deepEqual(again, asset.ao.subarray(0, asset.vertexCount), `${packs[0]}: re-baking gives the shipped bytes`)
   ok(`all ${packs.length} shipped packs carry a bind-pose ambient occlusion bake with folds and open surfaces, and the bake is deterministic`)
+}
+
+// ── #1066: skinned people take their ambient light from the voxel GI, and the strong night fill is gone where it is live ──
+{
+  const { CHAR_WGSL, CHAR_GI_PROBE_WGSL, GI_PROBE_FACES } = await import('../page/characters.ts')
+  // The probe pass writes the buffer the colour pass reads: same faces per body, same binding.
+  assert.match(CHAR_GI_PROBE_WGSL, /@compute @workgroup_size\(64\) fn cs_probe/, 'the GI probe pass has its compute entry')
+  assert.match(CHAR_GI_PROBE_WGSL, /var<storage, read_write> probes: array<vec4f>/, 'the GI probe pass writes one vec4f per face')
+  assert.match(CHAR_WGSL, /@group\(1\) @binding\(7\) var<storage, read> giProbes: array<vec4f>/, 'the colour pass reads the probes at group 1 binding 7')
+  assert.ok(CHAR_WGSL.includes(`in.slot * ${GI_PROBE_FACES}u`) && CHAR_GI_PROBE_WGSL.includes(`pu.count * ${GI_PROBE_FACES}u`), 'both passes lay out GI_PROBE_FACES faces per body')
+  // The GI goes through the march's own ambient rule, and only on frames whose probes were traced.
+  assert.match(CHAR_WGSL, /if \(u\.giOn > 0\.5\) \{[^}]*giOverride = vec4f\(/s, 'the GI ambient is set through giOverride, gated on giOn')
+  // The night fill that made a body glow against a black wall (0.14 to 0.18 against about 0, #1066) is off with the GI.
+  const fill = CHAR_WGSL.split('\n').find((l) => l.includes('NIGHT_FILL *'))
+  assert.ok(fill && fill.includes('(1.0 - u.giOn)'), 'the strong night fill is multiplied out where the GI ambient is live')
+  ok('GI ambient: probe and colour passes agree on the probe layout, the GI goes through giOverride, and the night fill is off with it')
 }
 
 // ── #1135: the clock that animation reads stands still while a menu holds the game ──
