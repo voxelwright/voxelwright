@@ -262,6 +262,24 @@ check('the multiplier is bright at every tier: a tier\'s dark ink goes with its 
   assert.match(body, /background:\s*none/)
   assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-stunt-ink/)
 })
+check('opal with Reduced Transparency: the solid strips are light enough for opal\'s dark inks (4.5:1)', () => {
+  const body = ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"])')
+  const back = /background:\s*(#[0-9a-f]{6})/i.exec(body)?.[1]
+  assert.ok(back, 'no solid background')
+  const kit = read('kit/css/hardware-v2.css')
+  const opal = kit.slice(0, kit.indexOf('--vx-hw-stunt-ink: #086b4a') + 40)
+  const last = (name) => [...opal.matchAll(new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'gi'))].at(-1)?.[1]
+  const light = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
+  for (const name of ['--vx-hw-ink', '--vx-hw-stunt-ink', '--vx-hw-accent-ink']) {
+    const ink = last(name)
+    assert.ok(ink, `opal has no ${name}`)
+    const [hi, lo] = [light(back), light(ink)].sort((a, b) => b - a)
+    const ratio = (hi + 0.05) / (lo + 0.05)
+    assert.ok(ratio >= 4.5, `${name} ${ink} on ${back} is ${ratio.toFixed(2)}:1`)
+  }
+})
 check('a notice is told to stand clear under the combo while both are up', () => {
   // (hud.ts moves a live notice below any `data-hud-clear` panel; page-anomaly-clusters.mjs measures it in a browser.)
   assert.match(read('page/stunts.ts'), /panel\.dataset\.hudClear = ''/)

@@ -401,6 +401,8 @@
     html [data-panel="stunts"][data-state="busted"] :is(.st-label, .st-score) { color: var(--vx-hw-accent-ink, #ff6a2e); }
     html [data-panel="stunts"] .st-chain { display: none; }
     html [data-panel="stunts"] .st-bar { left: 12px; right: 12px; bottom: 3px; height: 2px; }
+    /* Opal's inks are dark: with Reduced Transparency on, its strips go solid light, not the shared solid dark. */
+    html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"]) { background: #e1eaf0; }
     html [data-panel="stunts"] .st-bar > i { background: linear-gradient(90deg, var(--vx-stunt-green, #3ee8a0), var(--vx-nav-teal, #5eead4)); box-shadow: 0 0 6px var(--vx-stunt-green, #3ee8a0); }
   }
   /* Radio trigger is hidden on desktop gameplay HUD (keyboard R or Phone OS opens Radio — zero desktop dock clutter, #812). */
