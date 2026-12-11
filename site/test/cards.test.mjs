@@ -48,7 +48,7 @@ test("every page has full Open Graph and Twitter tags with absolute URLs", async
     assert.equal(post.get("twitter:card"), "summary_large_image");
     assert.equal(post.get("twitter:image"), post.get("og:image"));
 
-    for (const [route, card] of [["/blog/", "blog"], ["/blog/tags/", "tags"], ["/blog/voxelmorphism/", "voxelmorphism"]]) {
+    for (const [route, card] of [["/blog/", "blog"], ["/blog/tags/", "tags"]]) {
       assert.equal(s.meta(route).get("og:url"), `${origin}${route}`, route);
       assert.equal(s.meta(route).get("og:image"), `${origin}/blog/og/${card}.png`, route);
     }
@@ -70,7 +70,7 @@ test("the whole origin has the home page and its card", async () => {
     assert.equal(home.get("og:url"), `${origin}/`);
     assert.equal(home.get("og:image"), `${origin}/og/home.png`);
     assert.equal(s.meta("/blog/published/").get("og:image"), `${origin}/og/blog/published.png`);
-    for (const [route, card] of [["/blog/", "blog"], ["/tags/", "tags"], ["/voxelmorphism/", "voxelmorphism"]]) {
+    for (const [route, card] of [["/blog/", "blog"], ["/tags/", "tags"]]) {
       assert.equal(s.meta(route).get("og:image"), `${origin}/og/${card}.png`, route);
     }
   } finally {
@@ -88,7 +88,7 @@ test("pages without their own card fall back to the home card; drafts never get 
     assert.equal(s.meta("/blog/unfinished/").get("og:image"), home);
     // npm run cards paints from the whole origin, so the home card stays painted when mounted
     const files = cardJobs(whole.pages, whole.site).map((job) => job.file).sort();
-    assert.deepEqual(files, ["blog.png", "blog/published.png", "home.png", "tags.png", "voxelmorphism.png"]);
+    assert.deepEqual(files, ["blog.png", "blog/published.png", "home.png", "tags.png"]);
     assert.equal(shareCard({ kind: "feature", path: "/x/" }), null);
   } finally {
     s.done();

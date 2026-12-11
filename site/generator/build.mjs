@@ -8,7 +8,6 @@ import { loadPosts } from "./posts.mjs";
 import { renderPost, ContentError } from "./markdown.mjs";
 import { homePage } from "./landing.mjs";
 import { personalHomeOn, buildFrontAssets, frontPage } from "./front.mjs";
-import { voxelmorphismPage } from "./voxelmorphism.mjs";
 import { layout, blogPage, tagsPage, tagPage, postPage, notFoundPage } from "./pages.mjs";
 import { llmsTxt, atomFeed, sitemap, robotsTxt } from "./feeds.mjs";
 import { markdownTwin, postPath, slugify, normalizeBase, isMounted, sitePath, mountHeaders, HOME, LITE, frontTwin } from "../lib/paths.mjs";
@@ -77,7 +76,6 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   const pages = [
     // mounted below its origin, the site has no home page: "/" belongs to the app mounted there
     ...(mounted ? [] : [homePage(site, posts, !!eggOverlay)]),
-    voxelmorphismPage(site),
     blogPage(site, posts),
     tagsPage(site, tags),
     ...[...tags.values()].map((t) => tagPage(site, t)),

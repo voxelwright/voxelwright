@@ -46,6 +46,9 @@ export interface Core {
   bay_bridge_y?(x: number, z: number, layer: number): number
   bay_tunnel_y?(x: number, z: number): number
   world_edit(after: number): void
+  world_edit_transient?(after: number, group: number): void
+  world_retire_edits?(groupCount: number): void
+  world_set_focus?(x: number, z: number): void
   world_forget(): void
   world_podium?(on: number): void
   world_memory_budget?(keeps: number): void

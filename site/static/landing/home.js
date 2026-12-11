@@ -397,7 +397,7 @@ window.addEventListener("offline", online);
 
 // Sound is off until the visitor turns it on. A saved choice waits for their
 // first press or key on the page before anything plays.
-// It is the site's one sound choice (static/site.js), shared with the Signal Desk and the keys.
+// It is the site's one sound choice (static/site.js), shared with the keys.
 let audio,
   wantSound = soundOn(),
   // While a video egg plays its own sound, the city's waits (see hush).

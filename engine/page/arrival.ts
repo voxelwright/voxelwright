@@ -36,6 +36,8 @@ export const LENS = { wide: 58, upright: 80 }
 /** How far apart places are, cells; how many lanes they are dealt in (people who join together, at most, who never meet). */
 export const STEP = 30, LANES = 8
 const WATER = 5, HEAD = 20, LEVEL = 30, APART = 25, AHEAD = 200, LOOK = 160, FOOT = 4, RINGS = 9
+/** Every column stand can read, including from the far corner of its search grid. */
+export const STAND_REACH = Math.ceil(Math.SQRT2 * RINGS * STEP) + AHEAD + FOOT
 /** A column a release could hold, cells (the core takes 32-bit whole numbers). */
 const FAR = 1 << 27
 const num = (v: unknown, most: number): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= most
@@ -105,11 +107,11 @@ function clear(g: Ground, x: number, f: number, z: number, yaw: number, far: num
  * realm's own (`own`); in the lane of their door's number (`spot`), clear of everyone `others` says stands (feet, cells),
  * looking at something. Null if nowhere round either will do.
  */
-export function stand(o: { host: Place | null; own: Place; spot: number; ground: Ground; others: readonly (readonly number[])[] }): Stood | null {
+export function stand(o: { host: Place | null; own: Place | null; spot: number; ground: Ground; others: readonly (readonly number[])[] }): Stood | null {
   const g = o.ground, lane = Number.isInteger(o.spot) && o.spot >= 0 ? o.spot % LANES : 0
   const middles: [Place, Stood['round']][] = []
   if (o.host && footing(g, o.host.x, o.host.z) !== null) middles.push([o.host, 'host'])
-  middles.push([o.own, 'own'])
+  if (o.own) middles.push([o.own, 'own'])
   for (const [m, round] of middles) {
     const level = footing(g, m.x, m.z) ?? g.feet(m.x, m.z), GRID = around(m.yaw)
     if (!num(level, FAR)) continue

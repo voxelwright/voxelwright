@@ -18,6 +18,8 @@ export interface CoreEditSink {
   readonly memory: WebAssembly.Memory
   edits_room(words: number): number
   world_edit(after: number): void
+  world_edit_transient?(after: number, group: number): void
+  world_retire_edits?(groupCount: number): void
 }
 
 /**
@@ -25,10 +27,19 @@ export interface CoreEditSink {
  * Calls `edits_room` before reading `core.memory.buffer` (via `wasmView`) so WASM memory growth
  * cannot leave a detached `ArrayBuffer` behind (#129, #515).
  */
-export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1): void {
+export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1, group?: number): void {
   const room = core.edits_room(words.length)
   wasmView(Int32Array, core.memory, room, words.length).set(words)
-  core.world_edit(after)
+  if (group !== undefined && core.world_edit_transient && core.world_retire_edits) core.world_edit_transient(after, group)
+  else core.world_edit(after)
+}
+
+/** Both slices of words are sorted, first group IDs, then original mover serials. */
+export function retireCoreEdits(core: CoreEditSink, words: Int32Array, groupCount: number): void {
+  if (!core.world_retire_edits || !words.length) return
+  const room = core.edits_room(words.length)
+  wasmView(Int32Array, core.memory, room, words.length).set(words)
+  core.world_retire_edits(groupCount)
 }
 
 interface TransferableArrayBuffer extends ArrayBuffer {

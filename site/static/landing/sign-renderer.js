@@ -29,7 +29,7 @@ struct Camera {
   up: vec3f, near: f32, forward: vec3f, far: f32
 }
 @group(0) @binding(3) var<uniform> v: Camera;
-// Mains for the Blog marquee, the Voxelmorphism lightbox and the park directory.
+// Mains for the Blog marquee and the park directory.
 @group(0) @binding(5) var<uniform> mains: vec4f;
 struct Out {
   @builtin(position) clip: vec4f, @location(0) rgb: vec3f, @location(1) uv:vec2f,
@@ -42,7 +42,7 @@ struct Out {
   var o:Out;
   o.clip=vec4f(dot(rel,v.right)/(v.tanHalf*v.aspect),dot(rel,v.up)/v.tanHalf,
                v.far/(v.far-v.near)*(d-v.near),d);
-  o.rgb=colour; o.uv=uv; o.normal=n; o.glow=glow; o.power=mains[min(u32(fixture),3u)];
+  o.rgb=colour; o.uv=uv; o.normal=n; o.glow=glow; o.power=mains[min(u32(fixture),2u)];
   return o;
 }
 @fragment fn fs(vtx:Out)->@location(0) vec4f {
@@ -192,9 +192,9 @@ export async function signPass(device, format, global, view, anchor, scene) {
     buffer,
     bulbs,
     count;
-  // Fixture 1 is the marquee, 2 the lightbox and 3 the directory; slot 0 is unused.
-  function power(blog, voxel, station) {
-    device.queue.writeBuffer(mains, 0, new Float32Array([1, blog, voxel, station]));
+  // Fixture 1 is the marquee and 2 the directory; slots 0 and 3 are unused.
+  function power(blog, station) {
+    device.queue.writeBuffer(mains, 0, new Float32Array([1, blog, station, 1]));
   }
   function solids(pass) {
     if (revision !== scene.revision) {

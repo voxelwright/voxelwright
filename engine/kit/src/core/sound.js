@@ -1,7 +1,12 @@
-// Mechanical press/release recordings; other cues are synthesized with Web Audio.
+// Mechanical press/release recordings for the original kit, with synthesized switches for hardware builds.
 // The output context opens on user activation. Restored consent can warm the recordings silently. Sounds are short, a little different each time, and quieter than speech.
 
+import { hardwareSwitchSound, isSwitchSound } from './hardware-theme.js';
+
 let ctx = null, master = null, switchFilter = null, on = false, listening = false, visListening = false;
+let previewOutput = null;
+let preview = [];
+let previewRevision = 0;
 let treble = 0;
 let gainScale = 1;
 
@@ -57,15 +62,68 @@ function touched(e) {
   const el = e.target instanceof Element ? e.target.closest(CONTROL) ?? e.target : null;
   contact = el && { el, at: performance.now() };
 }
-function massOf(opts) {
+function contactTarget() {
+  return contact && performance.now() - contact.at < 1500 ? contact.el : document.activeElement;
+}
+function massOf(el, opts) {
   if (opts && typeof opts.mass === 'number') return opts.mass;
-  const el = contact && performance.now() - contact.at < 1500 ? contact.el : document.activeElement;
   if (!el || el === document.body || !el.isConnected) return MASS;
   return (el.offsetWidth * el.offsetHeight) / 16 || MASS;
 }
 
-function mechanical(name, at, mass) {
-  const buffer = samples.get(name);
+// Stroke contacts: time in seconds, resonance in Hz, decay in seconds, and impact/texture levels.
+const switchImpacts = {
+  'tactile-brown': {
+    press: [[0, 850, .004, .16, .09], [.009, 240, .010, .32, .10]],
+    release: [[0, 480, .006, .22, .09]],
+  },
+  'linear-red': {
+    press: [[0, 310, .008, .30, .075]],
+    release: [[0, 435, .007, .19, .06]],
+  },
+  'clicky-blue': {
+    press: [[0, 2650, .005, .27, .24], [.012, 325, .009, .25, .08]],
+    release: [[0, 1930, .004, .21, .17], [.007, 610, .006, .15, .07]],
+  },
+  'silent-thock': {
+    press: [[0, 160, .012, .15, .017]],
+    release: [[0, 235, .009, .09, .012]],
+  },
+};
+
+/** Render the same dry stroke played by the kit. Unknown profiles use Tactile Brown. */
+export function synthesizeSwitchStroke(profile, stroke, sampleRate, random = Math.random) {
+  const impacts = switchImpacts[isSwitchSound(profile) ? profile : 'tactile-brown'];
+  const pcm = new Float32Array(Math.ceil(sampleRate * .075));
+  for (const [delay, frequency, decay, impact, texture] of impacts[stroke === 'release' ? 'release' : 'press']) {
+    const start = Math.round(sampleRate * delay);
+    const phaseStep = 2 * Math.PI * frequency / sampleRate;
+    let noise = 0;
+    for (let i = start; i < pcm.length; i++) {
+      const t = (i - start) / sampleRate;
+      const phase = (i - start) * phaseStep;
+      noise += (.13 + Math.min(.7, frequency / 5000)) * ((2 * random() - 1) - noise);
+      const envelope = Math.min(1, t / .00045) * Math.exp(-t / decay) * Math.min(1, (pcm.length - 1 - i) / (sampleRate * .006));
+      pcm[i] += envelope * (impact * (.8 * Math.sin(phase) + .2 * Math.sin(phase * 1.63)) + texture * noise);
+    }
+  }
+  return pcm;
+}
+
+const synthesized = new Map();
+function switchBuffer(profile, stroke) {
+  const key = profile + ':' + stroke;
+  if (!synthesized.has(key)) {
+    const pcm = synthesizeSwitchStroke(profile, stroke, ctx.sampleRate);
+    const buffer = ctx.createBuffer(1, pcm.length, ctx.sampleRate);
+    buffer.copyToChannel(pcm, 0);
+    synthesized.set(key, buffer);
+  }
+  return synthesized.get(key);
+}
+
+function mechanical(name, at, mass, profile, output = switchFilter) {
+  const buffer = isSwitchSound(profile) ? switchBuffer(profile, name) : samples.get(name);
   const { rate, gain } = voice(mass);
   if (!buffer) {
     // Contact is immediate even during a cold load. Never replay it when the buffer arrives.
@@ -76,9 +134,10 @@ function mechanical(name, at, mass) {
   source.buffer = buffer;
   source.playbackRate.value = rate;
   level.gain.value = gain;
-  source.connect(level).connect(switchFilter);
+  source.connect(level).connect(output);
   source.onended = () => { source.disconnect(); level.disconnect(); };
   source.start(at);
+  return source;
 }
 
 function ensure() {
@@ -99,15 +158,26 @@ function ensure() {
     const syncVis = () => {
       if (!ctx) return;
       if (document.hidden) {
-        if (ctx.state === 'running') void ctx.suspend().catch(() => {});
+        pauseOutput();
       } else if (on && gainScale > 0 && ctx.state === 'suspended' && (navigator.userActivation?.hasBeenActive ?? false)) {
         resuming = ctx.resume().catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', syncVis);
-    addEventListener('pagehide', () => { if (ctx?.state === 'running') void ctx.suspend().catch(() => {}); });
+    addEventListener('pagehide', pauseOutput);
   }
   return ctx;
+}
+
+function stopPreview() {
+  for (const source of preview) source.stop();
+  preview = [];
+}
+
+function pauseOutput() {
+  previewRevision++;
+  stopPreview();
+  if (ctx?.state === 'running') void ctx.suspend().catch(() => {});
 }
 
 // one block knocking on another
@@ -134,8 +204,8 @@ function grit(at, dur = 0.12, gain = 0.2) {
 }
 
 const CUES = {
-  press: (t, mass) => mechanical('press', t, mass),
-  release: (t, mass) => mechanical('release', t, mass),
+  press: (t, mass, profile) => mechanical('press', t, mass, profile),
+  release: (t, mass, profile) => mechanical('release', t, mass, profile),
   slide: (t) => { tock(t, 240, 0.05, 0.35, 0.7); tock(t + 0.11, 330, 0.05, 0.3, 0.8); },
   tick: (t) => tock(t, 760, 0.025, 0.14, 0.9),
   // a detent is a small, light stop: always the same light mass, still never twice the same
@@ -152,6 +222,7 @@ export function volume(scale) {
   if (scale === undefined) return gainScale;
   if (typeof scale === 'number' && Number.isFinite(scale)) gainScale = Math.max(0, Math.min(1, scale));
   if (master && ctx) master.gain.setValueAtTime(on ? 0.32 * gainScale : 0, ctx.currentTime);
+  if (previewOutput) previewOutput.gain.setValueAtTime(0.32 * gainScale, ctx.currentTime);
   return gainScale;
 }
 
@@ -175,20 +246,41 @@ export function sound(enable) {
   return on;
 }
 
+/** Audition a press and release from an explicit user gesture, without changing click consent. */
+export async function auditionSwitchSound(profile) {
+  if (!isSwitchSound(profile) || !gainScale || typeof document === 'undefined' || document.hidden || !ensure()) return false;
+  const revision = ++previewRevision;
+  if (ctx.state === 'suspended') {
+    try { await ctx.resume(); } catch { return false; }
+  }
+  if (revision !== previewRevision || ctx.state !== 'running' || document.hidden || !gainScale) return false;
+  if (!previewOutput) {
+    previewOutput = ctx.createGain();
+    previewOutput.connect(ctx.destination);
+  }
+  previewOutput.gain.value = .32 * gainScale;
+  stopPreview();
+  const at = ctx.currentTime + .001;
+  preview = [mechanical('press', at, MASS, profile, previewOutput), mechanical('release', at + .12, MASS, profile, previewOutput)];
+  return true;
+}
+
 /**
  * Play a cue: press, release, slide, tick, build, break, poke, done, failed. Silent unless on.
- * A press or release is voiced for the cap the hand touched; { mass } (square voxels) says it.
+ * A press or release is voiced for the touched cap. Override it with { target, mass } (square voxels).
  */
 export function cue(name, opts) {
   const fn = CUES[name];
   if (!on || !ctx || !fn || document.hidden) return;
-  const mass = name === 'press' || name === 'release' ? massOf(opts) : undefined;
-  if (ctx.state === 'running') return fn(ctx.currentTime + 0.001, mass);
+  const target = name === 'press' || name === 'release' ? opts?.target ?? contactTarget() : null;
+  const mass = target ? massOf(target, opts) : opts?.mass;
+  const profile = opts?.switchSound ?? hardwareSwitchSound(target);
+  if (ctx.state === 'running') { fn(ctx.currentTime + 0.001, mass, profile); return; }
   if (ctx.state !== 'suspended' || !resuming) return;
   // WebKit can unlock output just after dispatching the first tap.
   const contact = performance.now(), revision = muteRevision;
   resuming.then(() => {
     if (ctx.state === 'running' && on && revision === muteRevision && !document.hidden && performance.now() - contact < 120)
-      fn(ctx.currentTime + 0.001, mass);
+      fn(ctx.currentTime + 0.001, mass, profile);
   });
 }

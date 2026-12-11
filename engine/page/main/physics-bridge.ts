@@ -4,11 +4,12 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, STREAM, lists, share, silent } from '../bay.ts'
+import { BAY, STREAM, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
-import type { Edit, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn, stream as streamFn } from '../edits.ts'
+import { replayEdits } from '../edits.ts'
+import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../edits.ts'
 import type { Far } from '../far.ts'
 import type { EngineFrame } from '../feature-registry.ts'
 import type { PoliceFeature } from '../features/police.ts'
@@ -42,7 +43,7 @@ import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
-import { releaseBuffer, writeCoreEdits } from '../wasm.ts'
+import { releaseBuffer, retireCoreEdits, writeCoreEdits } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
 import type { World } from '../world.ts'
@@ -130,9 +131,9 @@ export interface MoverBridgeDeps {
   readonly joined: Door | null
   readonly moverBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
-  readonly getInner: () => object
-  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats'>
+  readonly getInner: () => Core
+  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -239,7 +240,7 @@ export interface MoverBridge {
   readonly cleftWaiters: (() => void)[]
   readonly streaks: ReturnType<typeof shotsFn>
   hue(kind: number): Float32Array
-  tellCore(words: Int32Array): void
+  tellCore(words: Int32Array, group?: number): void
   change(edit: Edit, farToo?: boolean): void
   clearPutting(): void
   put(): void
@@ -374,10 +375,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let moverPatience = 10_000
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
+  const manageTransient = !far && moverBudget.tier === 2
+  let nextTransientId = 1
   let lastMoverFailure: MoverFailure | null = null
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../mover.ts${BAY}`, import.meta.url), { type: 'module' }))
-    w.postMessage({ budget: moverBudget })
+    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
@@ -416,6 +419,19 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
+  if (manageTransient) world.onRetireTransient = (groups, edits) => {
+    const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
+    retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
+    // A restarted mover has the replayed group IDs. Only its own serials refer to live releases.
+    const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
+    mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+    for (const { box } of edits) {
+      spoiled.push({ box })
+      getRubble()?.refresh(box)
+      farModel.edited(box)
+    }
+    markGiEditPending()
+  }
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
   // The Bay in tiles (#373): this page's core and the one that moves things hold what is round the eye, asked again as it moves.
@@ -427,7 +443,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!getDissolved() && !eagerNear) return
       const ahead = getAhead()
       const x = Math.round(ahead ? ahead[0] : pose.x * M), z = Math.round(ahead ? ahead[2] : pose.z * M), vel: [number, number] | undefined = ahead ? undefined : [engineFrame.eyeVelocity[0], engineFrame.eyeVelocity[1]]
-      void nearMain(getInner(), x, z, vel); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
+      const inner = getInner()
+      inner.world_set_focus?.(x, z)
+      world.setEditFocus(x, z)
+      void nearMain(inner, x, z, vel, true); mover.postMessage({ bay: [x, z], ...(vel ? { vel } : {}) } as never)
     }
     tell()
     if (!eagerNear) void afterDissolve.then(tell)
@@ -478,7 +497,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
-  const tellCore = (words: Int32Array): void => writeCoreEdits(core, words)
+  const tellCore = (words: Int32Array, group?: number): void => writeCoreEdits(getInner(), words, -1, group)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
     if (!adopted) world.edit(edit)
@@ -486,13 +505,21 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (farToo) farModel.edited(edit.box)
-    tellCore(edit.words)
+    tellCore(edit.words, edit.transient?.id)
     staff.changed(edit, true)
     getMe().edit(edit.words)
     getRubble()?.refresh(edit.box)
   }
+  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number): void => {
+    const transient: TransientEditGroup | undefined = manageTransient ? {
+      id: nextTransientId++, age: moverAge, serials, box,
+      bytes: Math.max(rawBytes, edits.reduce((sum, edit) => sum + edit.words.byteLength, 0)),
+    } : undefined
+    for (const edit of edits) change(transient ? { ...edit, transient } : edit)
+    if (transient) world.pruneTransientEdits()
+  }
   /** Cells that bodies have become, waiting to be put in the world together. */
-  let putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box'] }[] = [], putSince = 0
+  let putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box']; serial: number }[] = [], putSince = 0
   const clearPutting = (): void => { for (const p of putting) releaseBuffer(p.runs.buffer); putting = [] }
   const put = (): void => {
     if (!putting.length) return
@@ -501,6 +528,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     putting = []
     for (const cluster of clusterBoxes(batch)) {
       const box = cluster.box
+      const serials = cluster.items.map((p) => p.serial)
+      const rawBytes = cluster.items.reduce((sum, p) => sum + p.runs.byteLength + 8, 0)
       const rowEdits = cluster.items.map((p) => rows(p.runs, p.box))
       let all: Edit
       try {
@@ -509,7 +538,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const r of rowEdits) releaseBuffer(r.words.buffer)
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
       }
-      change(all)
+      changeTransient([all], box, serials, rawBytes)
     }
   }
   /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
@@ -582,17 +611,18 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           const be = boxEdit(runs, box)
           releaseBuffer(runs.buffer)
           put()
-          change(be)
+          changeTransient([be], box, [heard], be.words.byteLength)
           continue
         }
         if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
         // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
         // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
-        if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
+        if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box, serial: heard }); continue }
         const split = splitWideRemovals(runs, box)
+        const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
         put()
-        for (const edit of split) change(edit)
+        changeTransient(split, box, [heard], rawBytes)
       }
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
       const lapBorn = told.born.length && streamOn() ? performance.now() : 0
@@ -1007,7 +1037,6 @@ export interface PersonShadowDeps {
   readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly core: Pick<Core, 'world_kind' | 'feet_at'>
   readonly getInner: () => object
-  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'done' | 'onCoreReverted'>
   readonly folk: People
   readonly takenOff: Set<number>
@@ -1032,7 +1061,6 @@ export interface PersonShadowDeps {
   readonly presence: typeof presenceFn
   readonly seedOf: typeof seedOfFn
   readonly named: typeof NAMED
-  readonly stream: typeof streamFn
   readonly read: typeof readFn
   readonly rehireDelay: typeof rehireDelayFn
 }
@@ -1069,7 +1097,6 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     mainBudget,
     core,
     getInner,
-    nearMain,
     world,
     folk,
     takenOff,
@@ -1093,7 +1120,6 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     presence,
     seedOf,
     named,
-    stream,
     read,
     rehireDelay,
   } = deps
@@ -1171,8 +1197,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
       if (shadow || isLost()) return
       const hired = shadow = hireShadow()
       if (STREAM) hired.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-      const done = world.done()
-      if (done.length) hired.postMessage({ edit: stream(done), after: -1, age: shadowAge } satisfies Ask)
+      for (const batch of replayEdits(world.done())) hired.postMessage({ ...batch, age: shadowAge } satisfies Ask)
       if (wasOn) me.walk(true)
     }, rehireDelay(shadowLosses))
   }
@@ -1219,7 +1244,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   const openedAt = [pose.x, pose.y, pose.z], moved = () => Math.hypot(pose.x - openedAt[0], pose.y - openedAt[1], pose.z - openedAt[2]) > 0.05
   const settle = async (told: unknown): Promise<void> => {
     settling = true
-    const [{ LENS, said, stand }, within] = await Promise.all([import('../arrival.ts'), lists()])
+    const [{ LENS, STAND_REACH, said, stand }, within] = await Promise.all([import('../arrival.ts'), lists()])
     const host = said(told), own = said(LOCAL?.meet ?? LOCAL?.arrive)
     if (!own) return arrived('eye')
     // A host that names no place sends the realm's own arrival (serve.mjs `groundWord`): the first view's eye, no place to stand.
@@ -1227,14 +1252,28 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]
     for (const m of middles) { mover.postMessage({ bay: [m.x, m.z] } as never); shadow?.postMessage({ bay: [m.x, m.z] } as never) }
-    await Promise.race([Promise.all(middles.map((m) => nearMain(getInner(), m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
     // A moment for where everyone already here stands to be heard; and the first view, if it is up, left.
     await new Promise((r) => setTimeout(r, 800))
     while (first && !first.engaged && arrival.state === 'waiting') await new Promise((r) => setTimeout(r, 200))
     if (arrival.state !== 'waiting') return
     if (moved()) return arrived('moved')
-    const found = stand({ host: named, own, spot: joined!.spot, others: others?.standing() ?? [], ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) } })
-    if (!found) return arrived('eye')
+    const inner = getInner()
+    const placement = await withGroundAt(inner, middles, STAND_REACH, 20_000, (ready) => {
+      if (getInner() !== inner || moved()) return null
+      const found = stand({
+        host: named && ready[0] ? named : null,
+        own: ready[ready.length - 1] ? own : null,
+        spot: joined!.spot, others: others?.standing() ?? [],
+        ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
+      })
+      if (!found) return null
+      const [x, , z] = found.at
+      const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100
+      return { found, ax, az, ay: core.feet_at(Math.round(ax), Math.round(az)) }
+    })
+    if (moved()) return arrived('moved')
+    if (!placement) return arrived('eye')
+    const { found, ax, ay, az } = placement
     const [x, f, z] = found.at
     shadow?.postMessage({ bay: [x, z] } as never)
     jumpEye({ x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
@@ -1251,7 +1290,6 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     // Where it rides turns on the look itself (person.ts `behindAt`), so the two are found together, from the feet;
     // not from where the eye is this frame, which may be on its way there still (the look then fell 10.4 or 11.4 m
     // ahead by which frame it was).
-    const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100, ay = core.feet_at(Math.round(ax), Math.round(az))
     if (Number.isFinite(ay)) {
       let pitch = found.pitch
       for (let i = 0; i < 8; i++) { const eye = behindAt([x, f, z], found.yaw, pitch); pitch = Math.max(-0.6, Math.min(0.05, Math.atan2(ay - eye[1], Math.hypot(ax - eye[0], az - eye[2])))) }

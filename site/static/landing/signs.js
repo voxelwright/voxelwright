@@ -14,9 +14,8 @@ function mount(e, n, h, angle) {
     base[2] + cellsPerMetre * (s * x + c * z),
   ];
 }
-// The west roofline on DataSF building 3174 and the flat roof on 1374.
+// The west roofline on DataSF building 3174.
 const blogRoof = mount(552006.66, 4183455.89, 64.6, 80.53);
-const voxelRoof = mount(551798.7, 4183480.5, 59.0, 170.53);
 const park = mount(551658.15, 4183592.61, 80.15, 107);
 const width = 2.12,
   sill = 4.52,
@@ -97,7 +96,7 @@ function builder() {
       0,
       area,
     );
-    if (area !== "voxel") hit(area + "-face", x, y, w, h, z);
+    hit(area + "-face", x, y, w, h, z);
     for (const [id, u, v, du, dv] of controls) hit(id, x + u * w, y + (1 - v - dv) * h, du * w, dv * h, z);
   }
   return {
@@ -148,24 +147,6 @@ function blogSign(m, state) {
     });
   }
   m.hit("blog", -span / 2, baseline - 0.45, span + 1, 12, 1.1);
-}
-
-function voxelSign(m, state) {
-  m.mount(voxelRoof);
-  const w = 23.4,
-    h = 6.9,
-    y = 2.85;
-  m.trestle(16.5, y + 0.55, 0.19, 0.65);
-  m.box(-w / 2 - 0.18, y - 0.22, 0, w + 0.36, h + 0.44, 1.12, "#152f45", "#e0bb72");
-  m.box(-w / 2, y, 0.15, w, h, 0.2, "#174965");
-  m.panel("voxel", -w / 2, y, 0.17, w, h, [["voxel", 0, 0, 1, 1]]);
-  // Enamel floodlights and the service ledge stand proud of the face.
-  m.box(-w / 2 - 0.45, y - 0.34, 0.88, w + 0.9, 0.17, 1.9, metal, zinc);
-  for (const x of [-w * 0.29, w * 0.29]) {
-    m.box(x - 0.075, y + h + 0.15, 0.1, 0.15, 0.45, 1.0, zinc);
-    m.box(x - 0.47, y + h + 0.48, 0.8, 0.94, 0.24, 0.64, metal, ivory, 0.6);
-    m.lamp(x, y + h + 0.6, 0.88, 1.05, 0.75);
-  }
 }
 
 // Two hinges let the display open alongside the directory in a short window.
@@ -277,7 +258,7 @@ export function signScene(index, title) {
     };
     const height = state.cabinet.body.h;
     state.stationRows = [
-      ...(state.compact ? row(["local-blog", "local-voxel"], 0.44 / height, extra / height) : []),
+      ...(state.compact ? row(["local-blog"], 0.44 / height, extra / height) : []),
       ...row(
         state.live && state.billboard === "matrix"
           ? ["matrix-exit"]
@@ -297,15 +278,14 @@ export function signScene(index, title) {
       ...row(["plain"], 0.865, 0.12),
       ...(state.offline ? [["car", 0.55, 0.02, 0.42, 0.115]] : []),
     ];
-    // A postcard is taken without the directory (fixture 3) and with no sign lit by a pointer
+    // A postcard is taken without the directory (fixture 2) and with no sign lit by a pointer
     // or focus. Its hits, cabinet and crop stay, so the camera and the native controls hold still.
     const look = state.postcard ? { ...state, hover: "", focus: "", pressed: "" } : state;
     const mesh = builder();
     blogSign(mesh, look);
-    voxelSign(mesh, look);
     station(mesh, look);
     ({ faces, hits, lamps } = mesh);
-    if (state.postcard) faces = faces.filter((face) => face.fixture !== 3);
+    if (state.postcard) faces = faces.filter((face) => face.fixture !== 2);
     paintBoards(atlas, look);
     revision++;
   }

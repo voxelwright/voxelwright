@@ -6,7 +6,18 @@
 /** One thing done: the numbers that tell it, and the box of the finest cells it can change (high corner exclusive). */
 export interface Edit {
   words: Int32Array
+  /** Settled rubble or cuts produced by the local solver. */
+  transient?: TransientEditGroup
   box: readonly [number, number, number, number, number, number]
+}
+
+/** A batch of page edits and the original solver edits that produced it. */
+export interface TransientEditGroup {
+  readonly id: number
+  readonly age: number
+  readonly serials: readonly number[]
+  readonly bytes: number
+  readonly box: Edit['box']
 }
 
 /** How far from its centre a ball can change a cell. A blast reaches glass 44 sixteenths of its radius away (kinds.rs). */
@@ -38,6 +49,19 @@ export function stream(edits: readonly Edit[]): Int32Array {
   let at = 0
   for (const e of edits) { out.set(e.words, at); at += e.words.length }
   return out
+}
+
+/** Replays packed edits in order while keeping the solver's transient ground policy. */
+export function* replayEdits(edits: readonly Edit[]) {
+  let start = 0
+  while (start < edits.length) {
+    const editGroup = edits[start].transient?.id
+    let end = start + 1
+    while (end < edits.length && edits[end].transient?.id === editGroup) end++
+    const batch = edits.slice(start, end).filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
+    if (batch.length) yield { edit: stream(batch), editGroup, after: -1 }
+    start = end
+  }
 }
 
 /**

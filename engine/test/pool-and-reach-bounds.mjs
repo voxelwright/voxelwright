@@ -6,9 +6,9 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { BUDGETS } from '../page/bay.ts'
-import { ball, boxes, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { ball, boxes, clusterBoxes, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
 import { sortFaces } from '../page/pieces.ts'
-import { releaseBuffer, wasmView } from '../page/wasm.ts'
+import { releaseBuffer, retireCoreEdits, wasmView, writeCoreEdits } from '../page/wasm.ts'
 
 const failures = []
 const check = async (name, fn) => {
@@ -62,6 +62,7 @@ async function withMockWorld(opts, fn) {
     levels: opts.levels ?? 2,
     poolWords: opts.poolWords ?? 65_536,
     workers: opts.workers ?? 1,
+    maxEditsBytes: opts.maxEditsBytes,
     merge: opts.merge ?? (() => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] })),
   })
   try {
@@ -732,6 +733,110 @@ await check('#544e: World enforces maxEditsBytes, swap([]) tombstone boxes, and 
     } finally {
       for (const w of bounded.workers) w.worker.terminate()
     }
+  })
+})
+
+await check('#544: out-of-range solver edits retire from rendered columns and replay as transient while active', async () => {
+  await withMockWorld({ maxEditsBytes: 3 << 20, levels: 1 }, ({ world }) => {
+    world.update([32, 32, 32])
+    world.setEditFocus(32, 32)
+    const authored = ball(34, 34, 32, 2, 8)
+    const rubble = rows([32, 33, 32, 32, 8], [32, 32, 32, 33, 33, 33])
+    rubble.transient = { id: 1, age: 0, serials: [1], bytes: rubble.words.byteLength, box: rubble.box }
+    world.edit(authored)
+    world.edit(rubble)
+    assert.deepEqual(world.reaching(0, 0), [authored, rubble])
+    const replay = [...replayEdits(world.done())]
+    assert.deepEqual(replay.map(({ editGroup }) => editGroup), [undefined, 1])
+    world.setEditFocus(3200, 32)
+    assert.deepEqual(world.reaching(0, 0), [authored])
+    assert.equal(world.done().length, 2, 'stable edit positions survive retirement')
+    assert.deepEqual([...replayEdits(world.done())].map(({ edit }) => edit), [authored.words])
+  })
+})
+
+await check('#544: a clustered solver edit and every original record retire together at the 512-group cap', async () => {
+  const [legacy, mover, page, restarted] = await Promise.all(Array.from({ length: 4 }, loadCore))
+  for (const core of [legacy, mover, page, restarted]) {
+    core.world_podium(1)
+    core.world_budget(2, 8, 48, 1200)
+    core.world_set_focus(0, 0)
+  }
+  mover.world_page_retires_edits()
+  restarted.world_page_retires_edits()
+  const merge = makeCoreMerge(page)
+  await withMockWorld({ levels: 1, maxEditsBytes: 3 << 20, merge }, ({ world }) => {
+    const y = 64, front = 12
+    const baseline = rows([0, 32, y, front, 8], [0, y, front, 32, y + 1, front + 1])
+    world.edit(baseline)
+    for (const core of [legacy, mover, page]) writeCoreEdits(core, baseline.words)
+    world.setEditFocus(0, 0)
+
+    let serial = 0, groupId = 0
+    const retirements = []
+    world.onRetireTransient = (groups) => {
+      const ids = groups.map(({ id }) => id)
+      const serials = groups.flatMap(({ serials }) => serials)
+      retirements.push(...ids)
+      for (const core of [page, restarted]) retireCoreEdits(core, Int32Array.from(ids), ids.length)
+      retireCoreEdits(mover, Int32Array.from(ids.concat(serials)), ids.length)
+    }
+    const release = (core, x, z) => {
+      const room = core.edits_room(1)
+      wasmView(Int32Array, core.memory, room, 1)[0] = 8
+      const n = core.living_spawn(1, 1, 1, x, y, z, 1)
+      const words = wasmView(Int32Array, core.memory, core.bodies_words(), n)
+      assert.equal(words[0], 1, 'solver emitted a real ground edit')
+      const edit = rows(words.subarray(8, 2 + words[1]), [x, y, z, x + 1, y + 1, z + 1])
+      core.living_vanish(core.living_last())
+      return edit
+    }
+    const cluster = (cells, compareLegacy = false) => {
+      const pieces = cells.map(([x, z]) => {
+        if (compareLegacy) release(legacy, x, z)
+        return { ...release(mover, x, z), serial: ++serial }
+      })
+      const [group, ...otherGroups] = clusterBoxes(pieces)
+      assert.equal(otherGroups.length, 0)
+      const { box, items } = group
+      const edit = merge(items, 0, box[0], box[3], box[2], box[5])
+      edit.transient = {
+        id: ++groupId, age: 0, serials: items.map((item) => item.serial), box,
+        bytes: items.reduce((sum, item) => sum + item.words.byteLength, 0),
+      }
+      world.edit(edit)
+      writeCoreEdits(page, edit.words, -1, edit.transient.id)
+      world.pruneTransientEdits()
+    }
+    const first = [[1, front], [2, front]]
+    cluster(first, true)
+    // 513 original records, yet only two drawing clusters. Repeated releases hit the same adjacent cells.
+    cluster(Array.from({ length: 511 }, () => [8, front]), true)
+    assert.equal(legacy.world_kind(1, y, front), 8, 'the old mover cap restores the first cell early')
+    assert.equal(page.world_kind(1, y, front), 0, 'the cleared cell is still drawn')
+    assert.equal(mover.world_kind(1, y, front), 0, 'the managed mover retains the entire cluster')
+    assert.deepEqual(retirements, [])
+
+    for (let i = 2; i < 512; i++) cluster([[8, front]])
+    assert.equal(mover.core_mem_stat(16), 1024, '512 groups still retain every original solver record')
+    for (const { edit, editGroup, after } of replayEdits(world.done())) writeCoreEdits(restarted, edit, after, editGroup)
+    cluster([[8, front]])
+    assert.deepEqual(retirements, [1])
+    assert.equal(world.reaching(0, 0).some((edit) => edit.transient?.id === 1), false)
+    for (const core of [mover, page, restarted]) {
+      for (const [x, z] of first) assert.equal(core.world_kind(x, y, z), 8, 'the whole first group retires')
+      assert.equal(core.world_kind(8, y, front), 0, 'newer groups still apply')
+    }
+    // A sub-threshold nudge plus another edit used to trigger distance pruning only in the mover.
+    for (const x of [-1550, -1620]) {
+      mover.world_set_focus(x, 0)
+      page.world_set_focus(x, 0)
+      world.setEditFocus(x, 0)
+    }
+    assert.equal(mover.world_kind(8, y, front), 0)
+    cluster([[-1400, front]])
+    assert.deepEqual(world.reaching(0, 0), [baseline])
+    for (const core of [mover, page, restarted]) assert.equal(core.world_kind(8, y, front), 8)
   })
 })
 

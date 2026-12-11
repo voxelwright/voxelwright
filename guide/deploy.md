@@ -293,7 +293,7 @@ All four are `301` and keep the query string. The realm's first view at zahynail
 
 ## Studio
 
-studio.voxelwright.world is static: a landing page with two doors (Car Podium and Audio Studio) and the latest showroom at `/podium/`, with the engine and car bakes from the same release ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
+studio.voxelwright.world serves a static landing page with Car Podium and Audio Studio · AW-03 showcases. The landing page copies an existing in-game Richter K3 render and counts models from the latest showroom build. Its audio cue count comes from the bundled effects, ambience and place music. The studio serves the latest showroom at `/podium/`, with the engine and car bakes from the same release ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
 
 Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
 
