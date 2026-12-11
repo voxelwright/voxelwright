@@ -713,7 +713,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Downtown memory & QA scenarios | `engine/page/scenarios.ts`, `engine/test/scenarios.mjs` | `engine/test/scenarios.mjs --all` (`sf-scenarios`) |
 | Native T3 Studio & Game-Use MCP | `engine/studio/*`, `engine/page/studio/*` | `engine/test/studio.mjs` |
 | Tennis & rollback physics | `engine/page/sports-court.ts`, `engine/core/src/sports.rs`, `engine/page/sound/combat.ts` | `engine/test/sports-rollback.mjs` |
-| Smartphone OS, DoorSmash delivery & modular interiors | `engine/page/phone.ts`, `engine/page/delivery.ts`, `engine/page/delivery-ui.ts`, `engine/page/delivery-cargo.ts`, `engine/page/delivery-vehicles.ts`, `engine/page/delivery-sound.ts`, `engine/page/interiors.ts`, `engine/page/interior-modules.ts` | `engine/test/delivery.mjs`, `engine/test/doorsmash-ui.mjs`, `engine/test/phone-keyboard.mjs` |
+| Smartphone OS, DoorSmash delivery & modular interiors | `engine/page/phone.ts`, `engine/page/delivery.ts`, `engine/page/delivery-ui.ts`, `engine/page/delivery-cargo.ts`, `engine/page/delivery-vehicles.ts`, `engine/page/delivery-sound.ts`, `engine/page/interiors.ts`, `engine/page/interior-modules.ts`, `engine/page/sf-resident-roster.ts` | `engine/test/delivery.mjs`, `engine/test/doorsmash-ui.mjs`, `engine/test/phone-keyboard.mjs`, `engine/test/specialist-npcs.mjs` |
 
 One module owns every key, pointer and touch: `engine/page/input.ts`. It keeps a stack of **modes**. A key goes to the top mode first and on down until one takes it. A `solid` mode stops it there, which is how a car takes C, L, X, H and N from the page while it is driven. A `text` mode (the ask bar) swallows letters. The first view is a `still` mode that turns the page's keys and pointer lock off.
 

@@ -347,6 +347,7 @@ let checks = [
   ['car-rear', 'node', ['test/car-rear.mjs'], true],
   ['street', 'node', ['test/street.mjs'], true, here, { maxMs: 4500_000, timeoutSec: 4200 }],
   ['neighborhood', 'node', ['test/neighborhood.mjs'], false],
+  ['specialist-npcs', 'node', ['test/specialist-npcs.mjs'], false, here, { noCore: true }],
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
   ['driver-headroom', 'node', ['test/driver-headroom.mjs'], false],
   ['coupe-liner', 'node', ['test/coupe-liner.mjs'], false],

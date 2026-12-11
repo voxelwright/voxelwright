@@ -17,7 +17,7 @@ import { createHeroFaceCoverer, hasHeroCockpit, hasHeroEngineBay, releaseWornHer
 import type { CrashOpening } from './crash-opening.ts'
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import {
-  buildCrashField, CRASH_SHADING_WGSL, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
+  buildCrashField, CRASH_SHADING_WGSL, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
   type CrashGridShown, type DeformState,
 } from './crash-field.ts'
 import { createIndirectCuller, writeFrustumPlanesFromCamera, type GpuCamera, type IndirectCuller } from './gpu-particles.ts'
@@ -1605,24 +1605,12 @@ const LAMP_MASK_AT = CRACKS_AT + 16, TEX_OFF_CHAR_AT = LAMP_MASK_AT + 4, DETAIL_
 const TEMPORAL_AT = DETAIL_SPAN_AT + 4, TEMPORAL_BYTES = 32 * 4
 const UNIFORMS = OWN + CRASH_INFO_BYTES + CRACKS_BYTES + 48 + TEMPORAL_BYTES // 448 bytes (fits uniformStride=512)
 
-/**
- * Whether a cached `piece.bent` mesh must be rebuilt: while `piece.hero` is active and handling the vehicle
- * visual, collisions only update the hero crash-field/deform uniforms, so skip rebuilding `bent.mesh` on
- * `state`/`revision` changes unless voxel fallback (`hero === undefined`) is active (#929).
- */
-/**
- * Frames between two sorts of one voxel car's bent faces for new blows (#958). Its first dent is sorted on the frame
- * it comes; the blows after it (a dozen in as many frames in a chase's crash) are gathered into one sort at most this
- * many drawn frames on, and its last bent faces draw meanwhile. On a ROG Ally each sort was 2.9 to 11.3 ms.
- */
+/** Drawn frames between publication of a bent mesh and the next sort for new blows (#958). */
 export const BENT_GAP = 4
-/**
- * Units of a hero piece's face sort done a frame (#958, `sortFacesJob`): a row and one for each of its cells. About
- * 55,000 a millisecond warm on an M1 Pro, so 0.45 ms here and about 1.1 on a ROG Ally, where a hero piece's whole sort
- * was 5 to 12 ms in one frame. One hero piece is sorted at a time.
- */
-export const HERO_SORT_UNITS = 24_000
+/** Work per sort slice: one unit per row and one per cell in it. */
+const FACE_SORT_UNITS = 24_000
 
+/** Hero visuals handle new blows in their crash field and skip rebuilding the voxel mesh (#929). */
 export function bentMeshStale(
   bent: { readonly state?: DeformState; readonly revision?: number; readonly hero?: WornHero; readonly nose?: CrashOpening },
   hero: WornHero | undefined,
@@ -1997,6 +1985,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     bent?: {
       state?: DeformState
       revision?: number
+      repairEpoch?: number
       hero?: WornHero
       nose?: CrashOpening
       mesh: Faces
@@ -2088,6 +2077,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     faces: Uint32Array<ArrayBuffer>
     smooth: Uint32Array<ArrayBuffer> | undefined
     res: SortedFaces | null
+    sort?: SortFacesJob
     users: number
   }
   const refitLooks = new Map<Uint32Array, RefitLook>()
@@ -2096,7 +2086,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     let look = refitLooks.get(faces)
     if (!look || look.smooth !== smooth) refitLooks.set(faces, look = { faces, smooth, res: null, users: 0 })
     // Words that are not one sorted copy of these faces (an older worker, a detached buffer) are not used: sorted here.
-    if (!look.res && sorted && sorted.count * 2 === faces.length && sorted.sorted.length === sorted.count * 6 && sorted.glass <= sorted.count) look.res = sorted
+    if (!look.res && sorted && sorted.count * 2 === faces.length && sorted.sorted.length === sorted.count * 6 && sorted.glass <= sorted.count) {
+      look.res = sorted
+      look.sort = undefined
+    }
     look.users++
     return look
   }
@@ -2117,8 +2110,13 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     at: number
   }
   const refitting: Refitting[] = []
-  /** Bytes of refitted faces written to the GPU a frame, all pieces together: 2 MB in one call held the page 40 to 48 ms on a busy GPU. */
-  const REFIT_BYTES_PER_FRAME = DEVICE === 'phone' ? 49_152 : 196_608
+  /** Shared by crash rebuilds and refits. A 2 MB face write held the page 40–48 ms on a busy GPU (#958). */
+  const FACE_BYTES_PER_FRAME = DEVICE === 'phone' ? 49_152 : 196_608
+  const writeFaceSlab = (buffer: GPUBuffer, at: number, sorted: Uint32Array<ArrayBuffer>, budget: number): number => {
+    const bytes = Math.min(sorted.byteLength - at, budget)
+    if (bytes > 0) device.queue.writeBuffer(buffer, at, sorted, at / 4, bytes / 4)
+    return bytes
+  }
   const dropRefit = (r: Refitting) => {
     const buffer = r.buffer
     if (buffer) queueMicrotask(() => deferDestroy(buffer))
@@ -2132,11 +2130,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     refitting.splice(i, 1)
   }
   /**
-   * Writes up to the frame's bytes of the refits owed, and swaps in each that is whole. A look the worker did not sort
-   * (an older worker, a look refitted from this thread) is sorted here, one a frame: a car's took 128 ms on an Ally.
+   * Writes up to the remaining frame budget and swaps in each refit that is whole. When the worker did not
+   * provide sorted words, advance one sort slice before writing anything for that look.
    */
-  const pumpRefits = () => {
-    let budget = REFIT_BYTES_PER_FRAME
+  const pumpRefits = (budget: number) => {
     let sortedNow = false
     while (budget > 0 && refitting.length) {
       const r = refitting[0]
@@ -2145,16 +2142,16 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       if (!look.res) {
         if (sortedNow) break
         sortedNow = true
-        look.res = sortFaces(look, undefined, [])
+        look.sort ??= sortFacesJob(look, undefined, [])
+        look.res = look.sort.step(FACE_SORT_UNITS)
+        if (!look.res) break
+        look.sort = undefined
       }
       const res = look.res
       if (!r.buffer) r.buffer = device.createBuffer({ label: 'piece faces', size: Math.max(24, res.sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-      const left = res.sorted.byteLength - r.at
-      const n = Math.min(left, budget)
-      if (n > 0) {
-        device.queue.writeBuffer(r.buffer, r.at, res.sorted, r.at >>> 2, n >>> 2)
-        r.at += n; budget -= n
-      }
+      const written = writeFaceSlab(r.buffer, r.at, res.sorted, budget)
+      r.at += written
+      budget -= written
       if (r.at < res.sorted.byteLength) break
       refitting.shift()
       const piece = r.piece
@@ -2196,89 +2193,93 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
   }
   /** Frames drawn (`prepare` with `advanceHistory`): the clock `BENT_GAP` goes by. */
   let drawnFrame = 0
-  /** The hero piece whose voxel faces are being sorted, a slice a frame (`HERO_SORT_UNITS`, #958). */
-  let heroSort: {
+  /** One replacement mesh at a time. Keep the previous visible mesh until the last byte has been written. */
+  let bentJob: {
     readonly piece: Held
-    readonly hero: WornHero
+    readonly hero?: WornHero
     readonly faces: Uint32Array
-    readonly nose: CrashOpening | undefined
-    readonly key: string | null
-    readonly map: Map<string, Shared> | null
-    readonly job: SortFacesJob
+    readonly state?: DeformState
+    readonly revision?: number
+    readonly repairEpoch?: number
+    readonly nose?: CrashOpening
+    readonly sharing?: { key: string; map: Map<string, Shared> }
+    sort: SortFacesJob | null
+    res: SortedFaces | null
+    buffer: GPUBuffer | null
+    at: number
   } | null = null
-  /** The sort under way is still wanted: its piece is live, wears the same hero and faces, and has none yet. */
-  const heroSortGoing = () => {
-    const job = heroSort
-    if (job && (!live.has(job.piece) || job.piece.hero !== job.hero || job.piece.born.faces !== job.faces || job.piece.bent)) heroSort = null
-    return heroSort !== null
+  const cancelBentJob = () => {
+    const buffer = bentJob?.buffer
+    if (buffer) queueMicrotask(() => deferDestroy(buffer))
+    if (bentJob?.res) releaseBuffer(bentJob.res.sorted.buffer)
+    bentJob = null
   }
-  /** One slice of the hero sort under way; the last puts the faces on the GPU and gives them to its piece. */
-  const pumpHeroSort = (nowMs: number) => {
-    if (!heroSortGoing()) return
-    const job = heroSort!
-    const res = job.job.step(HERO_SORT_UNITS)
-    if (!res) return
-    heroSort = null
-    let mesh: Faces
-    try { mesh = toGpu(res, job.nose !== undefined) } finally { releaseBuffer(res.sorted.buffer) }
-    const { piece, hero, nose, key, map } = job, state = piece.deform
-    if (key !== null && map) {
-      const held: Shared = { ...mesh, users: 1 }
-      map.set(key, held)
-      piece.bent = { state, revision: state?.revision, hero, nose, mesh: held, sharedHero: { map, key, held }, usedAt: nowMs, sorted: drawnFrame }
-    } else {
-      piece.bent = { state, revision: state?.revision, hero, nose, mesh, usedAt: nowMs, sorted: drawnFrame }
+  const pumpBent = (nowMs: number): number => {
+    const job = bentJob
+    if (!job) return FACE_BYTES_PER_FRAME
+    const { piece, hero, state, revision, repairEpoch, nose, sharing } = job
+    if (!live.has(piece) || !piece.cell || piece.meshDrawn || piece.hero !== hero || piece.born.faces !== job.faces
+      || (!hero && (piece.deform !== state || state?.repairEpoch !== repairEpoch || !state?.impactCount))
+      || ((piece.deform?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined) !== nose) {
+      cancelBentJob()
+      return FACE_BYTES_PER_FRAME
     }
+    if (job.sort) {
+      job.res = job.sort.step(FACE_SORT_UNITS)
+      if (!job.res) return FACE_BYTES_PER_FRAME
+      job.sort = null
+    }
+    const res = job.res!
+    job.buffer ??= device.createBuffer({ label: nose ? 'torn body mesh' : 'piece faces', size: Math.max(24, res.sorted.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+    const written = writeFaceSlab(job.buffer, job.at, res.sorted, FACE_BYTES_PER_FRAME)
+    job.at += written
+    if (job.at === res.sorted.byteLength) {
+      releaseBent(piece)
+      const mesh: Shared = { faces: job.buffer, first: 0, count: res.count, glass: res.glass, hasLamp: res.hasLamp, users: 1 }
+      const sharedHero = sharing && { ...sharing, held: mesh }
+      sharedHero?.map.set(sharedHero.key, mesh)
+      piece.bent = { state, revision, repairEpoch, hero, nose, mesh, sharedHero, usedAt: nowMs, sorted: drawnFrame }
+      releaseBuffer(res.sorted.buffer)
+      bentJob = null
+    }
+    return FACE_BYTES_PER_FRAME - written
   }
-  /** The faces a piece is drawn from now: rows overlapping active dents or torn openings are split to 1 cell, undamaged rows stay merged. */
-  const facesOf = (piece: Held, allowUpload = true, nowMs = performance.now(), budget?: { remaining: number }): Faces => {
-    // Mesh-owned pieces carry zero voxel faces and never build or sort voxel `bent` buffers (#1141).
-    if (piece.meshDrawn || piece.born.faces.length === 0) {
-      if (piece.bent) releaseBent(piece)
-      return piece
-    }
-    const state = piece.deform
-    if (!state?.impactCount && !piece.hero) {
+  /** Use the current faces in all views. Only the main draw requests new work. */
+  const facesOf = (piece: Held, request = false, nowMs = performance.now()): Faces => {
+    const state = piece.deform, hero = piece.hero
+    if (piece.meshDrawn || piece.born.faces.length === 0 || (!state?.impactCount && !hero)) {
       if (piece.bent) releaseBent(piece)
       return piece
     }
     const nose = (state?.hoodDamage ?? 0) >= 0.35 ? piece.opening : undefined
+    if (piece.bent && (piece.bent.hero !== hero
+      || (!hero && (piece.bent.state !== state || piece.bent.repairEpoch !== state?.repairEpoch)))) releaseBent(piece)
     const bent = piece.bent
-    if (bent && bentMeshStale(bent, piece.hero, state, nose)) {
-      // Only new blows on a voxel car (#958): its last bent faces draw until this frame may sort them, and until the
-      // frame's upload is its own, never its unbent faces in between.
-      const newBlows = !piece.hero && !bent.hero && bent.state === state && bent.nose === nose
-      if (newBlows && (!allowUpload || drawnFrame - bent.sorted < BENT_GAP || (budget && budget.remaining <= 0))) {
-        if (allowUpload) bent.usedAt = nowMs
-        return bent.mesh
+    if ((!bent || (bentMeshStale(bent, hero, state, nose) && drawnFrame - bent.sorted >= BENT_GAP)) && request) {
+      const key = hero && !nose ? heroShareKey(piece, hero) : null
+      const map = hero && key !== null ? heroShareMap(hero.original.kinds, piece.born.faces) : null
+      const shared = key !== null ? map?.get(key) : undefined
+      if (shared && map && key !== null) {
+        shared.users++
+        piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map, key, held: shared }, usedAt: nowMs, sorted: drawnFrame }
+        return shared
       }
-      releaseBent(piece)
-    }
-    if (!piece.bent) {
-      const hero = piece.hero
-      if (hero) {
-        const key = nose ? null : heroShareKey(piece, hero)
-        const map = key !== null ? heroShareMap(hero.original.kinds, piece.born.faces) : null
-        const shared = key !== null ? map!.get(key) : undefined
-        if (shared) {
-          shared.users++
-          piece.bent = { state, revision: state?.revision, hero, nose, mesh: shared, sharedHero: { map: map!, key: key!, held: shared }, usedAt: nowMs, sorted: drawnFrame }
-          return shared
+      if (!bentJob) {
+        // The displayed grid can lag fresh impacts. Keep the revision of the bounds this sort actually uses.
+        const revision = crashGridShown(state)?.revision ?? state?.revision
+        bentJob = {
+          piece, hero, state, revision, repairEpoch: state?.repairEpoch, nose, faces: piece.born.faces,
+          sharing: key !== null && map ? { key, map } : undefined,
+          sort: sortFacesJob(piece.born, key !== null ? undefined : state, nose ? [nose] : [], hero ? createHeroFaceCoverer(piece) : undefined),
+          res: null, buffer: null, at: 0,
         }
-        // Its voxel faces are sorted a slice a frame (`pumpHeroSort`), one hero piece at a time; it draws none until then.
-        if (allowUpload && !heroSortGoing()) {
-          heroSort = { piece, hero, faces: piece.born.faces, nose, key, map,
-            job: sortFacesJob(piece.born, key !== null ? undefined : state, nose ? [nose] : [], createHeroFaceCoverer(piece)) }
-        }
-        return { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false }
       }
-      if (!allowUpload || (budget && budget.remaining <= 0)) return piece
-      if (budget) budget.remaining--
-      piece.bent = { state, revision: state?.revision, hero, nose, mesh: upload(piece.born, state, nose ? [nose] : []), usedAt: nowMs, sorted: drawnFrame }
-    } else if (allowUpload) {
-      piece.bent.usedAt = nowMs
     }
-    return piece.bent.mesh
+    if (bent) {
+      if (request) bent.usedAt = nowMs
+      return bent.mesh
+    }
+    return hero ? { faces: piece.faces, first: 0, count: 0, glass: 0, hasLamp: false } : piece
   }
 
   /** Minimum live piece count before auto-staging/dispatching the GPU indirect culler during `prepare()` / `draw()`. */
@@ -2431,6 +2432,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
           }
           piece.slot = -1
           cancelRefit(piece)
+          if (bentJob?.piece === piece) cancelBentJob()
           releaseWornHero(piece.hero)
           piece.hero = undefined
           piece.skin = undefined
@@ -2451,6 +2453,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const piece = p as Held
       if (!live.has(piece) || piece.held.users !== 1 || common.get(piece.born.faces) === piece.held) return
       if (piece.bent) releaseBent(piece)
+      if (bentJob?.piece === piece) cancelBentJob()
       piece.born.faces = faces
       piece.born.smooth = smooth
       // The new faces are written to a buffer of their own a slab a frame (`pumpRefits`, #958); the old ones keep
@@ -2522,8 +2525,10 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     warm,
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true) {
       const t0 = performance.now()
-      if (advanceHistory) { drawnFrame++; pumpHeroSort(t0) }
-      pumpRefits()
+      if (advanceHistory) {
+        drawnFrame++
+        pumpRefits(pumpBent(t0))
+      }
       if ((drawnFrame & 63) === 0 && pieceCrashGrids.size) {
         for (const [st, entry] of pieceCrashGrids) {
           if (drawnFrame - entry.seen < 600) continue
@@ -2601,7 +2606,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let glassPieces = 0
 
       const sweepBent = DEVICE === 'phone' && minYCells === undefined
-      const uploadBudget = { remaining: 1 }
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
@@ -2727,7 +2731,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         f[tOff + 12] = pm02; f[tOff + 13] = pm12; f[tOff + 14] = pm22; f[tOff + 15] = hasPrevCam ? 1 : 0
         if (prevVP) f.set(prevVP, tOff + 16)
         else f.fill(0, tOff + 16, tOff + 32)
-        const faces = facesOf(piece, true, t0, uploadBudget)
+        const faces = facesOf(piece, advanceHistory, t0)
         // Far coarse voxel pieces (near edge > 26 m, matching HERO_LOD1_DIST = 260, cell >= 1, non-ghost) draw glass
         // faces opaque in the single solid pass (#957) instead of 3 separate transparent glass passes, matching distant
         // hero cars' `opaqueGlass` rule while keeping smooth curved fine windows (#262) on the unculled glass pipeline.

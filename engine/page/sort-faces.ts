@@ -27,7 +27,10 @@ export interface SortFacesScratch {
 }
 
 export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
-  const all = born.faces, smooth = born.smooth, total = all.length / 2
+  return sortFaceRows(born, faceSplitBoxes(deform, openings), openings, scratch, coverer)
+}
+
+function faceSplitBoxes(deform: DeformState | undefined, openings: readonly CrashOpening[]): number[] {
   const boxes: number[] = []
   const support = crashSupportBox(deform)
   if (support) boxes.push(...support)
@@ -42,6 +45,11 @@ export function sortFaces(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformSt
     }
     boxes.push(x0, y0, z0, x1, y1, z1)
   }
+  return boxes
+}
+
+function sortFaceRows(born: Pick<Born, 'faces' | 'smooth'>, boxes: readonly number[], openings: readonly CrashOpening[], scratch?: SortFacesScratch, coverer?: HeroFaceCoverer): SortedFaces {
+  const all = born.faces, smooth = born.smooth, total = all.length / 2
   if (coverer?.allCovered && openings.length === 0) {
     return { sorted: new Uint32Array(0), count: 0, glass: 0, hasLamp: false }
   }
@@ -154,6 +162,8 @@ export interface SortFacesJob {
  */
 export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: DeformState | undefined, openings: readonly CrashOpening[], coverer?: HeroFaceCoverer): SortFacesJob {
   const all = born.faces, smooth = born.smooth, total = all.length / 2
+  // A blow can change the shown grid between slices. Every row in this job uses the same bounds.
+  const boxes = faceSplitBoxes(deform, openings)
   const wallFaces = openings.reduce((sum, opening) => sum + opening.walls.length / 2, 0)
   let words = new Uint32Array(0), mask = new Uint8Array(0)
   const scratch: SortFacesScratch = {
@@ -172,7 +182,7 @@ export function sortFacesJob(born: Pick<Born, 'faces' | 'smooth'>, deform: Defor
       if (result) return result
       let end = row, used = 0
       while (end < total && (end === row || used < units)) { used += 1 + ((all[end * 2 + 1] & 255) || 1); end++ }
-      const part = sortFaces({ faces: all.subarray(row * 2, end * 2), smooth: smooth?.subarray(row * 4, end * 4) }, deform, openings, scratch, coverer)
+      const part = sortFaceRows({ faces: all.subarray(row * 2, end * 2), smooth: smooth?.subarray(row * 4, end * 4) }, boxes, openings, scratch, coverer)
       const solidFaces = part.count - part.glass - (part.count ? wallFaces : 0)
       solid = append(solid, solidLen, part.sorted.subarray(0, solidFaces * 6)); solidLen += solidFaces * 6
       walls ??= part.sorted.slice(solidFaces * 6, (part.count - part.glass) * 6)
