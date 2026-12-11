@@ -17,16 +17,574 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { all, copyRadioIcons } from '../engine/podium/build.mjs'
-import { finishHtml, landingHtml } from './finish-page.mjs'
+import { finishHtml } from './finish-page.mjs'
 import { studioStyle } from './finish-style.mjs'
+import { scopePaths, studioShortcut } from './finish-controls.mjs'
 import { assembleAudio } from './assemble-audio.mjs'
 import { AUDIO_PREFIX, STUDIO_PREFIX } from './public-routes.mjs'
-
-export { landingHtml }
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
 const podiumPreview = 'richter-k3.webp'
+const hubPath = `${STUDIO_PREFIX}/hub`
+const sfMapPath = '/bay/map.bin?featured=1&police=1'
+
+const finishes = [
+  ['walnut-bronze', 'Walnut'], ['purple-poly', 'Atomic Purple'], ['glazed-ceramic', 'Ceramic'], ['forged-carbon', 'Carbon'],
+]
+const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vx-button vws-key" data-shortcut="${shortcut}" href="${href}" aria-keyshortcuts="${shortcut.toUpperCase()}"${shortcut === 'p' ? ' data-vx-kind="main"' : ''}>
+  <kbd aria-hidden="true">${shortcut.toUpperCase()}</kbd><span class="vx-label"><span>${label}</span>${touchLabel === label ? '' : `<span>${touchLabel}</span>`}</span></a>`
+
+function audioPreview() {
+  const bars = Array.from({ length: 91 }, (_, i) => {
+    const height = 1 + (1 + Math.sin(i * .61)) * (4 + 23 * Math.sin(i * .123) ** 8) * Math.abs(Math.cos(i * 1.33))
+    return `M${i * 3 + 2} ${(40 - height).toFixed(1)}v${(height * 2).toFixed(1)}`
+  }).join('')
+  return `<svg class="audio-wave" viewBox="0 0 274 80" preserveAspectRatio="none" aria-hidden="true"><path d="${bars}"/></svg>
+    <div class="vws-scale" aria-hidden="true"><span>−24</span><span>−18</span><span>−12</span><span>−6</span><span>0 dB</span></div>`
+}
+
+function finishPreview() {
+  const traces = scopePaths(1, 46, 0).map(d => `<path d="${d}"/>`).join('')
+  const samples = finishes.map(([id, label]) => `<div><span class="socket"><i data-sample="${id}"></i></span><span>${label}</span></div>`).join('')
+  return `<div class="vws-signal" aria-hidden="true"><strong>Signal Desk</strong><div class="vws-instrument">
+    <svg class="vx-craft-display" viewBox="0 9 300 49" preserveAspectRatio="none">${traces}</svg><span class="vx-craft-knob"></span></div>
+    <div class="vx-craft-range"><span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></div>
+    <div class="vws-samples">${samples}</div></div>`
+}
+
+export function landingHtml(kitCss) {
+  const pushbutton = (id, label) => `<button class="vws-toggle" type="button" data-${id} aria-pressed="false" disabled>
+    <span class="vws-lens" aria-hidden="true"></span>${label}</button>`
+  const bay = (id, title, copy, shortCopy, preview, actions) => `<article class="vws-bay vws-${id}"><i class="screws" aria-hidden="true"></i>
+    <div class="vws-window">${preview}</div><div class="vws-bay-copy"><h2>${title}</h2><p>${copy}</p><p>${shortCopy}</p></div>
+    <div class="vws-cavity">${actions}</div></article>`
+  const escape = value => String(value).replace(/[&<>"]/g, char => `&#${char.charCodeAt(0)};`)
+  return `<!doctype html><html lang="en" data-theme="dark" data-vx-plain><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Studio · voxels.world</title><link rel="icon" href="${STUDIO_PREFIX}/icons/icon-192.png">
+<link rel="stylesheet" href="${escape(kitCss)}"><link rel="stylesheet" href="${STUDIO_PREFIX}/hardware.css">
+<link rel="stylesheet" href="${hubPath}/deck.css"><script type="module" src="${hubPath}/deck.js"></script>
+</head><body class="vws" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck"><div class="vws-face vx-craft-plate">
+  <header class="vws-head"><div class="vws-brand"><span class="vws-oled"><img src="./icons/icon-192.png" width="34" height="34" alt=""></span><h1>Studio</h1></div>
+  <div class="vws-controls">${pushbutton('gpu', 'WebGPU')}${pushbutton('audio', 'Audio')}
+    <label class="vws-dial"><span class="vx-craft-range vx-craft-dial">
+      <input type="range" min="0" max="100" value="80" data-light aria-label="Light brightness">
+      <span class="vx-craft-dial-face"></span><span class="vx-craft-dial-well"><span class="vx-craft-knob"></span></span>
+    </span>Light</label></div></header>
+  <main class="vws-content">
+    <section class="vws-hero" aria-label="San Francisco">
+      <div class="vws-map" data-map aria-label="San Francisco map" role="region" aria-describedby="vws-map-help">
+        <span id="vws-map-help" class="vws-visually-hidden">Use arrow keys to pan, plus or minus to zoom, and Home to recenter.</span>
+        <canvas data-map-lite aria-hidden="true"></canvas><canvas data-map-gpu aria-hidden="true" hidden></canvas>
+        <i class="vws-beacon" data-beacon aria-hidden="true" hidden></i><span class="vws-coordinates" data-coordinates hidden></span>
+        <span class="vws-map-status" role="status" data-map-status></span>
+      </div>
+      <div class="vws-hero-controls"><div class="vws-world"><img src="./hub/wordmark.png" alt="voxels.world">
+        <p>Open world sandbox in San Francisco with cars, guns, and fully destructible environment</p></div>
+        <div class="vws-cavity">${hubKey('/', 'p', 'Start')}</div></div>
+    </section>
+    <div class="vws-bays">
+      ${bay('podium', 'Car Podium', 'Explore cars on a lit stage. Pick a model, repaint it, or change the lights.', 'Inspect, repaint &amp; light cars.',
+        `<img src="./${podiumPreview}" width="600" height="273" alt="Red Richter K3 under studio lights">`, hubKey(`${STUDIO_PREFIX}/podium`, '1', 'Open the podium', 'Open podium'))}
+      ${bay('audio', 'Audio Studio', 'Browse the game’s sounds, songs and radio stations. Listen to each one and see how it was made.', 'Browse &amp; audition sounds.',
+        audioPreview(), hubKey(AUDIO_PREFIX, '2', 'Open the audio studio', 'Open audio'))}
+      ${bay('finish', 'Finish &amp; Fittings', 'Customize enclosures, keycaps, lighting and desk mats. Every studio follows your build.', 'Customize enclosures, keycaps, lighting &amp; mats.',
+        finishPreview(), hubKey(`${STUDIO_PREFIX}/finish`, '3', 'Customize hardware') + hubKey(`${STUDIO_PREFIX}/ui-kit`, '4', 'UI Kit'))}
+    </div>
+  </main><div class="vws-bezel"><span>VWS-01</span></div>
+</div></div></div></body></html>`
+}
+
+export const hubStyle = `
+.vws { --vws-vermilion: #ff4726; --vws-gutter: clamp(12px, 2.1vw, 33px); }
+.vws .vws-mat {
+  display: grid; align-items: center; padding: clamp(12px, 3.4vh, 48px) clamp(14px, 3.3vw, 65px); border-radius: 0;
+  min-height: calc(100svh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  outline: 1px dashed var(--vx-craft-stitch); outline-offset: -9px;
+}
+.vws-deck {
+  width: min(100%, 108rem); margin-inline: auto; min-width: 0; padding-inline: clamp(9px, 2vw, 30px);
+  border-radius: 9px; background: linear-gradient(90deg,#1b100dbb,transparent 1.5% 98.5%,#170c09bd), var(--vx-craft-walnut);
+  box-shadow: inset 0 2px 2px #ffe4ca7a, inset 0 -3px 4px #090503a6, 0 8px 21px #000a;
+}
+.vws .vws-face {
+  border-radius: 3px; border: 1px solid #000b; border-block-end: 2px solid var(--vx-craft-light);
+  background: var(--vx-craft-plate, linear-gradient(#333337,#18191b));
+  box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -10px 17px -14px var(--vx-craft-light), 0 2px 4px #000a;
+}
+.vws-head, .vws-brand, .vws-controls { display: flex; align-items: center; }
+.vws-head { justify-content: space-between; gap: 8px; padding: 7px var(--vws-gutter); border-bottom: 1px solid #000b; box-shadow: 0 1px var(--vx-craft-bevel); }
+.vws-brand { gap: clamp(6px, 1vw, 15px); }
+.vws-brand h1 { font: 720 clamp(1.12rem, 2.25vw, 2rem)/1.1 system-ui, sans-serif; }
+.vws-oled {
+  display: grid; place-items: center; width: clamp(35px, 4.2vw, 58px); aspect-ratio: 1; border-radius: 8px;
+  background: radial-gradient(ellipse at 50% 66%, #1b272a, #080a0a 75%); box-shadow: inset 0 2px 4px #000, 0 1px var(--vx-craft-bevel);
+}
+.vws-oled img { width: 78%; height: auto; display: block; }
+.vws-controls { gap: clamp(2px, 1.1vw, 18px); }
+.vws-toggle, .vws-dial {
+  display: grid; justify-items: center; gap: 1px; min-width: 44px; padding: 0;
+  border: 0; background: none; color: inherit; font: 500 clamp(.64rem, 1.13vw, .9rem)/1.25 system-ui, sans-serif;
+}
+.vws-toggle:disabled { cursor: default; }
+.vws-lens {
+  display: grid; place-items: center; width: clamp(38px, 3.7vw, 50px); aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle, #18241e 51%, #0c1010 54% 65%, #48514b 68%, #151718 73%);
+  box-shadow: inset 0 2px 4px #000a, 0 1px var(--vx-craft-bevel);
+}
+.vws-lens::before {
+  content: ''; width: 71%; aspect-ratio: 1; border-radius: inherit;
+  background: radial-gradient(circle at 42% 35%, #53615b, #313b35 55%, #171e1a 78%);
+  box-shadow: inset 0 1px 2px #fff4, 0 1px 3px #000; transition: transform 120ms ease-out;
+}
+.vws-toggle[aria-pressed="true"] .vws-lens::before {
+  background: radial-gradient(circle at 45% 42%, #e0fff2 15%, #a7e3c9 56%, #4c9b7d 80%);
+  box-shadow: inset 0 1px 4px #fff9, 0 0 9px #57db9d8f; transform: scale(.93);
+}
+.vws-toggle:active:not(:disabled) .vws-lens::before { transform: scale(.86); }
+.vws .vws-dial .vx-craft-range { min-block-size: 44px; min-inline-size: 44px; }
+.vws .vws-dial .vx-craft-dial-face { inline-size: clamp(40px, 4.05vw, 52px); }
+.vws .vws-dial .vx-craft-dial-well { inline-size: clamp(34px, 3.3vw, 42px); }
+.vws .vws-dial .vx-craft-knob { inline-size: clamp(26px, 2.67vw, 34px); --vx-craft-metal: linear-gradient(116deg,#6b4d2a,#efd198 34%,#ad864a 56%,#594022); }
+.vws-content { display: grid; gap: clamp(10px, 1.4vw, 22px); padding: clamp(10px, 1.5vw, 24px) var(--vws-gutter) 0; }
+.vws-hero { position: relative; min-width: 0; }
+.vws-map, .vws-window {
+  position: relative; isolation: isolate; min-width: 0; overflow: hidden; border: 2px solid #090c0e; border-radius: 8px;
+  background: #10191e; box-shadow: inset 0 1px 5px #000c, 0 1px #ffffff36;
+}
+.vws-map {
+  height: clamp(190px, 16vw, 308px); cursor: grab; touch-action: pan-y;
+  background: repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px), #0c171d;
+}
+.vws-map:active { cursor: grabbing; }
+.vws-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vws-map [data-map-gpu] { filter: grayscale(.75) sepia(.32) hue-rotate(150deg) saturate(1.6) brightness(.7); }
+.vws-map::after, .vws-window::after {
+  content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: linear-gradient(160deg,#d7edff1b, #a8cbe205 31%, transparent 31.2%); box-shadow: inset 0 0 0 1px #afc3c34d, inset 0 0 18px #0008;
+}
+.vws-map::after { background: linear-gradient(160deg,#d7edff18, #a8cbe205 33%, transparent 33.2%), linear-gradient(transparent 48%,#0a1119bb),
+  repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px); }
+.vws-beacon, .vws-coordinates { position: absolute; pointer-events: none; z-index: 2; }
+.vws-beacon { width: 10px; height: 10px; border-radius: 50%; translate: -50% -50%; background: #ffba8a; box-shadow: 0 0 0 2px var(--vws-vermilion), 0 0 12px 5px #ff472690; }
+.vws-beacon::before { content: ''; position: absolute; inset: -5px; border: 1px solid #ff7456; border-radius: 50%; animation: vws-pulse 2.3s ease-out infinite; }
+@keyframes vws-pulse { 0% { scale: .8; opacity: .95; } 75%, 100% { scale: 2.65; opacity: 0; } }
+.vws-coordinates { translate: 0 -50%; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 2px;
+  padding: 2px 4px; background: #11181df2; color: #ffa786; font: 600 clamp(.55rem, .85vw, .75rem)/1.3 ui-monospace, monospace; text-transform: uppercase; }
+.vws-coordinates[data-left] { translate: -100% -50%; }
+.vws-map-status:not(:empty) { position: absolute; inset: 10% 10% auto; text-align: center; color: #dfebef; }
+.vws-hero-controls { position: absolute; inset: auto 0 0; z-index: 3; pointer-events: none; display: grid; align-items: end;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 15%); gap: 12px; padding: 13px 16px; }
+.vws-hero-controls .vws-cavity { pointer-events: auto; }
+.vws-world img { display: block; width: min(100%, 350px); height: auto; }
+.vws-world p { color: #f0f2f3; font: 500 clamp(.8rem, 1.15vw, 1rem)/1.28 system-ui, sans-serif; }
+.vws-bays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(9px, 1.6vw, 25px); }
+.vws-bay {
+  position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: clamp(6px, .8vw, 12px); min-width: 0;
+  padding: clamp(12px, 1.35vw, 24px); border: 1px solid #0d0e10; border-radius: 8px;
+  background: linear-gradient(140deg,#ffffff0c,#0a0c101c), var(--vx-craft-plate); color: var(--vx-craft-ink);
+  box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -1px #0008, 0 1px #0008;
+}
+.vws-bay .screws { inset: 3px; opacity: .8; }
+.vws-window { aspect-ratio: 3.2; }
+.vws-podium .vws-window { background: radial-gradient(ellipse at 50% 85%,#414348,#141618 76%); }
+.vws-podium img { display: block; width: auto; max-width: 100%; height: 100%; margin-inline: auto; object-fit: contain;
+  mask-image: linear-gradient(90deg, transparent, #000 11% 89%, transparent); }
+.vws-audio .vws-window { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 1px; padding: 3% 5%;
+  background: repeating-linear-gradient(90deg,#72949a38 0 1px,transparent 1px 9%), repeating-linear-gradient(#72949a30 0 1px,transparent 1px 32%),#0b171d; }
+.vws-scale { display: flex; justify-content: space-between; gap: 3px; color: #a8c4c8; font: 500 clamp(.5rem,.8vw,.7rem)/1 ui-monospace, monospace; }
+.vws-finish .vws-window { display: grid; place-items: center; background: radial-gradient(ellipse at 42% 0,#3b3e43,#131519 72%); }
+.vws-signal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 2px; width: min(79%, 340px); height: 90%; min-height: 0; padding: 3px 6px; border: 1px solid #0e0f12; border-radius: 5px;
+  background: linear-gradient(156deg,#39383d,#222325 42%,#18191d); box-shadow: inset 0 1px #fff4, 0 2px 4px #0008; color: #dedbd3; font: 500 clamp(.47rem,.75vw,.66rem)/1.1 ui-monospace, monospace; }
+.vws-signal > strong { font-weight: 500; }
+.vws-instrument { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
+.vws-instrument svg { display: block; width: 100%; height: 100%; min-height: 0; fill: none; stroke: #70d2e0; stroke-width: .8; }
+.vws-instrument .vx-craft-knob { inline-size: clamp(12px, 1.5vw, 24px); }
+.vws .vws-signal .vx-craft-range { min-block-size: 8px; --vx-craft-thumb: 8px; --vx-craft-position: .46; }
+.vws .vws-signal .vx-craft-track { block-size: 4px; }
+.vws-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
+.vws .vws-samples .socket { height: clamp(14px, 2.15vw, 29px); padding: 2px; border-radius: 4px; }
+.vws-samples span + span { display: none; margin-top: 3px; }
+.vws-bay h2 { font: 690 clamp(.96rem,1.7vw,1.45rem)/1.18 system-ui,sans-serif; letter-spacing: -.028em; }
+.vws-bay p { margin-top: 3px; font: 450 clamp(.72rem,1.12vw,.96rem)/1.25 system-ui,sans-serif; }
+.vws-bay p + p, .vws-key .vx-label > span + span, .vws-key kbd { display: none; }
+.vws-cavity { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; padding: 2px;
+  background: #0d0e10; border: 1px solid #060709; border-radius: 6px; box-shadow: inset 0 3px 4px #000c, 0 1px #ffffff3a; }
+.vws-finish .vws-cavity { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
+.vws .vws-key { --vx: 3px; --_on: #fff7ef; --vws-key-face: linear-gradient(165deg,#55575b,#303137 57%,#242428); --vws-key-skirt: #131416;
+  width: 100%; min-inline-size: 0; min-block-size: 44px; padding: 3px 7px 5px; border-radius: 4px; font: 640 clamp(.73rem, 1.2vw, 1rem)/1.08 system-ui,sans-serif;
+  white-space: normal; text-align: center; color: #fff7ef; }
+.vws .vws-key[data-vx-kind="main"] { --vws-key-face: linear-gradient(164deg,#ff8268,var(--vws-vermilion) 32%,#c72d14 98%); --vws-key-skirt: #741b0d; font-size: 1.06rem; }
+.vws .vws-key:not([data-vx-live]) { background: var(--vws-key-face); box-shadow: inset 0 1px #ffffff58, inset 1px 0 #fff2, inset -2px -5px var(--vws-key-skirt); transform: none; }
+.vws .vws-key:not([data-vx-live])::before { content: none; }
+.vws .vws-key:not([data-vx-live]):active { transform: translateY(2px); }
+.vws .vws-key .vx-label { margin: 0; max-width: 100%; }
+.vws-key kbd { position: absolute; z-index: 2; inset: 5px auto auto 6px; font: 600 .65rem/1 ui-monospace, monospace; color: #fff7efaa; text-shadow: 0 1px #000b; pointer-events: none; }
+.vws-bezel { display: flex; justify-content: end; padding: 8px var(--vws-gutter) 16px; }
+.vws-bezel span { color: color-mix(in srgb, var(--vx-craft-ink) 22%, #333339); opacity: .88; text-shadow: 0 -1px #000, 0 1px var(--vx-craft-bevel); font: 800 clamp(.76rem,1.6vw,1.33rem)/1 system-ui,sans-serif; }
+.vws-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) and (min-width: 601px) { .vws-key kbd { display: block; } .vws .vws-key { padding-inline: 16px 7px; } }
+@media (max-width: 900px) and (orientation: landscape) {
+  .vws .vws-mat { padding: 6px; } .vws-window { aspect-ratio: 3.2; }
+  .vws-head { padding-block: 3px; }
+  .vws-map { height: clamp(112px, 31svh, 178px); }
+  .vws-coordinates, .vws-coordinates[data-left] { inset: 5px 5px auto auto !important; translate: none; }
+  .vws-world img { max-width: 240px; }
+  .vws-bay { padding: 8px; }
+  .vws-bay p:first-of-type, .vws-key .vx-label:has(>span + span) > span:first-child { display: none; }
+  .vws-bay p + p, .vws-key .vx-label > span + span { display: block; }
+}
+@media (max-width: 600px) {
+  .vws { --vws-gutter: clamp(6px, 2.4vw, 14px); }
+  .vws .vws-mat { padding: 0; outline: 0; align-items: start; }
+  .vws .vws-deck { padding-inline: clamp(6px, 2.4vw, 13px); }
+  .vws-content { gap: 8px; }
+  .vws-hero { padding: clamp(7px, 2.2vw, 14px); border: 1px solid #0d0e10; border-radius: 8px; box-shadow: inset 0 1px var(--vx-craft-bevel), 0 1px #0009; }
+  .vws-map { height: clamp(128px, 37vw, 220px); }
+  .vws-map::after { background: linear-gradient(160deg,#d7edff20, transparent 40%),
+    repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px); }
+  .vws-coordinates, .vws-coordinates[data-left] { inset: auto 5px 4px auto !important; max-width: calc(100% - 10px) !important; translate: none; }
+  .vws-hero-controls { position: static; grid-template-columns: minmax(0, 1fr); gap: 9px; pointer-events: auto; padding: 10px 0 0; text-align: center; }
+  .vws-world img { width: min(100%, 255px); margin: 0 auto 5px; }
+  .vws[data-vx-enclosure="glazed-ceramic"] .vws-world img { padding: 4px 8px; border-radius: 4px; background: #242629; }
+  .vws-world p { color: var(--vx-craft-ink); font-size: clamp(.76rem, 2.8vw, .95rem); }
+  .vws-bays { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .vws-bay { padding: clamp(7px, 2.05vw, 14px); }
+  .vws-window { aspect-ratio: 2.25; }
+  .vws-finish { grid-column: 1 / -1; }
+  .vws-finish .vws-bay-copy { grid-row: 1; }
+  .vws-finish .vws-window { aspect-ratio: auto; }
+  .vws-finish .vws-signal { display: contents; }
+  .vws-signal > :not(.vws-samples) { display: none; }
+  .vws-samples { width: 100%; padding: 5px; }
+  .vws-samples span + span { display: block; }
+  .vws .vws-samples .socket { height: clamp(25px, 7vw, 40px); }
+  .vws-bay p:first-of-type, .vws-key .vx-label:has(>span + span) > span:first-child { display: none; }
+  .vws-bay p + p, .vws-key .vx-label > span + span { display: block; }
+  .vws-bezel { padding-bottom: 18px; }
+}
+@media (prefers-reduced-motion: reduce) { .vws-beacon::before { animation: none; } .vws-lens::before { transition: none; } }
+`
+
+// These browser functions are also called by the deploy tests. Bundle them with their browser-only imports below.
+export function mountHubControls(doc, win, { hardware, kit, renderer, shortcut, onRenderer }) {
+  const root = doc.documentElement
+  const gpu = doc.querySelector('[data-gpu]'), audio = doc.querySelector('[data-audio]'), light = doc.querySelector('[data-light]')
+  const keys = [...doc.querySelectorAll('[data-shortcut]')]
+  const bays = new Map(keys.map(link => [link.dataset.shortcut, link.href]))
+  bays.set('P', bays.get('p'))
+  const { applyHardwareBuild, bindHardwareRange, HARDWARE_BUILD_KEY, loadHardwareBuild, saveHardwareBuild } = hardware
+  const soundKey = 'vw.studioMuted', liteKey = 'vw.studioLite'
+  const stored = key => { try { return win.localStorage.getItem(key) === '1' } catch { return false } }
+  const keep = (key, on) => { try { win.localStorage.setItem(key, on ? '1' : '0') } catch { /* keep this visit */ } }
+  const pressed = (button, on) => button.setAttribute('aria-pressed', String(on))
+  const range = bindHardwareRange(light)
+  let build = loadHardwareBuild(), native = null, enabled = false, waiting = false
+  const audioAvailable = Boolean(win.AudioContext || win.webkitAudioContext)
+  let audioOn = audioAvailable && !stored(soundKey)
+
+  function showBuild() {
+    applyHardwareBuild(doc.body, build)
+    light.value = String(Math.round(build.lightingBrightness * 100))
+    light.setAttribute('aria-valuetext', light.value + '%')
+    range.sync()
+  }
+  light.addEventListener('input', () => {
+    build = saveHardwareBuild({ ...loadHardwareBuild(), lightingBrightness: light.valueAsNumber / 100 })
+    showBuild()
+  })
+  const restoreBuild = () => { build = loadHardwareBuild(); showBuild() }
+  win.addEventListener('storage', e => { if (e.key === HARDWARE_BUILD_KEY || e.key === null) restoreBuild() })
+  win.addEventListener('pageshow', e => { if (e.persisted) restoreBuild() })
+  showBuild()
+
+  audio.disabled = !audioAvailable
+  pressed(audio, audioOn)
+  const startSound = () => { if (audioOn && !kit.sound()) kit.sound(true) }
+  win.addEventListener('pointerdown', startSound, { capture: true, passive: true })
+  win.addEventListener('keydown', startSound, { capture: true })
+  audio.addEventListener('click', () => {
+    audioOn = !audioOn
+    kit.sound(audioOn)
+    keep(soundKey, !audioOn)
+    pressed(audio, audioOn)
+    if (audioOn) kit.cue('press', { target: audio })
+  })
+  for (const key of keys) key.addEventListener('click', () => {
+    if (!key.hasAttribute('data-vx-live')) kit.cue('press', { target: key })
+  })
+  win.addEventListener('keydown', event => shortcut(event, { bays, navigate: href => win.location.assign(href) }))
+
+  function useLite() {
+    enabled = false
+    kit.release(doc.body)
+    root.setAttribute('data-vx-plain', '')
+    pressed(gpu, false)
+    onRenderer(null)
+  }
+  function unavailable() {
+    useLite()
+    native = null
+    gpu.disabled = true
+    gpu.title = 'WebGPU is unavailable. Lite mode is active.'
+  }
+  async function useWebGpu() {
+    waiting = true
+    gpu.disabled = true
+    try {
+      if (!native) {
+        native = await renderer()
+        if (!native) return unavailable()
+        await kit.use(native)
+      }
+      root.removeAttribute('data-vx-plain')
+      if (!kit.adopt(doc.body)) return unavailable()
+      enabled = true
+      pressed(gpu, true)
+      gpu.disabled = false
+      onRenderer(native)
+    } catch { unavailable() }
+    finally { waiting = false }
+  }
+  doc.addEventListener('vx-plain', unavailable)
+  gpu.addEventListener('click', () => {
+    if (waiting || gpu.disabled) return
+    kit.cue('press', { target: gpu })
+    keep(liteKey, enabled)
+    if (enabled) useLite()
+    else void useWebGpu()
+  })
+  if (!win.navigator.gpu) unavailable()
+  else if (stored(liteKey)) gpu.disabled = false
+  else return useWebGpu()
+}
+
+export function studioMapLocation(map, rawSave, { parseSave, latLon, place }) {
+  const save = parseSave(rawSave)
+  const entry = save.kind === 'ok' ? save.blob.records.place : null
+  const pose = entry && !entry.gone ? entry.value : null
+  const saved = pose?.realm === 'sf' && pose.x / 10 >= map.x0 && pose.x / 10 <= map.x0 + map.spanX &&
+    pose.z / 10 >= map.z0 && pose.z / 10 <= map.z0 + map.spanZ
+  const cells = saved ? pose : place(37.800, -122.410)
+  const x = cells.x / 10, z = cells.z / 10
+  const { lat, lon } = latLon(cells.x, cells.z, '10n4250')
+  let name = saved ? 'San Francisco' : 'North Beach', nearest = 1200 ** 2
+  if (saved) for (const hood of map.places) {
+    if (hood.kind !== 'hood') continue
+    const distance = (hood.x - x) ** 2 + (hood.z - z) ** 2
+    if (distance < nearest) { nearest = distance; name = hood.name }
+  }
+  return { x, z, label: `${Math.abs(lat).toFixed(3)}° ${lat < 0 ? 'S' : 'N'} · ${Math.abs(lon).toFixed(3)}° ${lon < 0 ? 'W' : 'E'} · ${name}` }
+}
+
+function liteMapPicture(doc, map) {
+  const { rw, rh, raster, nEdges, edgeA, edgeB, edgeFlags, nodes } = map
+  const terrain = doc.createElement('canvas')
+  terrain.width = rw; terrain.height = rh
+  const ctx = terrain.getContext('2d')
+  const pixels = ctx.createImageData(rw, rh)
+  const water = [10, 23, 31], shore = [28, 75, 94], park = [22, 42, 44], land = [22, 38, 49]
+  for (let i = 0; i < rw * rh; i++) {
+    const ground = raster[i * 2] & 15, elevation = raster[i * 2 + 1]
+    const tone = !ground ? ((raster[i * 2] >> 4) <= 1 ? shore : water) : ground === 2 ? park : land
+    const contour = ground && i >= rw && Math.floor(elevation / 8) !== Math.floor(raster[(i - rw) * 2 + 1] / 8) ? 9 : 0
+    for (let c = 0; c < 3; c++) pixels.data[i * 4 + c] = tone[c] + contour
+    pixels.data[i * 4 + 3] = 255
+  }
+  ctx.putImageData(pixels, 0, 0)
+  const streets = new Path2D(), highways = new Path2D()
+  for (let i = 0; i < nEdges; i++) {
+    const path = edgeFlags[i] & 12 ? highways : streets, a = edgeA[i] * 2, b = edgeB[i] * 2
+    path.moveTo(nodes[a], nodes[a + 1]); path.lineTo(nodes[b], nodes[b + 1])
+  }
+  return (canvas, w, h, cam) => {
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
+    const output = canvas.getContext('2d'), scale = h / (2 * cam.span)
+    output.resetTransform()
+    output.fillStyle = '#0a171f'
+    output.fillRect(0, 0, w, h)
+    output.setTransform(scale, 0, 0, scale, w / 2 - cam.cx * scale, h / 2 - cam.cz * scale)
+    output.drawImage(terrain, map.x0, map.z0, map.spanX, map.spanZ)
+    output.strokeStyle = '#74b4ca90'; output.lineWidth = .78 / scale; output.stroke(streets)
+    output.strokeStyle = '#96d7e1b0'; output.lineWidth = 1.2 / scale; output.stroke(highways)
+  }
+}
+
+export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoint, locationOf, paintLite, saveKey }) {
+  const viewport = doc.querySelector('[data-map]'), beacon = doc.querySelector('[data-beacon]'), coordinates = doc.querySelector('[data-coordinates]')
+  const status = doc.querySelector('[data-map-status]'), lite = doc.querySelector('[data-map-lite]'), canvas = doc.querySelector('[data-map-gpu]')
+  let map, anchor, paint, native, observed, gpu, device, drawRequest, zoom = 1, cx, cz
+  const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
+  const pointers = new Map()
+  const span = () => zoom * Math.max(1550, 4000 * viewport.clientHeight / viewport.clientWidth)
+  function queueDraw() { drawRequest ??= win.requestAnimationFrame(draw) }
+  function recenter() {
+    zoom = 1
+    cx = anchor.x - Math.min(900, span() * viewport.clientWidth / viewport.clientHeight * .22)
+    cz = anchor.z - span() * .12
+    queueDraw()
+  }
+  function readPosition() {
+    if (!map) return
+    let raw = null
+    try { raw = win.localStorage.getItem(saveKey) } catch { /* no saved location */ }
+    const next = locationOf(map, raw)
+    if (next.x === anchor?.x && next.z === anchor.z) return
+    anchor = next
+    coordinates.textContent = anchor.label
+    recenter()
+  }
+  function connectMap() {
+    if (!native || !map) return
+    try {
+      const current = native.stage.device
+      if (current === device) return
+      device = current
+      gpu = new MapGpu(current, win.navigator.gpu.getPreferredCanvasFormat())
+      // This is a north-up street map. The building buffers are useful in the game's tilted views.
+      gpu.setMap({ ...map, nBldgs: 0 })
+      void gpu.warm().then(queueDraw)
+      void device.lost.then(() => {
+        if (device !== current) return
+        gpu?.release(canvas)
+        device = gpu = null
+        queueDraw()
+      })
+    } catch { device = gpu = null }
+  }
+  function draw() {
+    drawRequest = undefined
+    const w = viewport.clientWidth, h = viewport.clientHeight
+    if (!map || !w || !h) return
+    const cam = { cx, cz, yaw: 0, tilt: 0, span: span(), style: 0, extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
+      routeAlong: 0, routeFadeLen: 0, time: 0, destActive: false, destX: 0, destZ: 0, night: 1 }
+    const dpr = Math.min(win.devicePixelRatio || 1, 2), pw = Math.round(w * dpr), ph = Math.round(h * dpr)
+    let vp = null
+    if (native && gpu) {
+      try { vp = gpu.render(canvas, pw, ph, cam) }
+      catch { gpu.release(canvas); gpu = null }
+    }
+    canvas.hidden = !vp
+    lite.hidden = Boolean(vp)
+    if (!vp) paint(lite, pw, ph, cam)
+    const at = vp ? projectMapPoint(vp, anchor.x, 0, anchor.z, w, h) : [w / 2 + (anchor.x - cx) * h / (2 * cam.span), h / 2 + (anchor.z - cz) * h / (2 * cam.span)]
+    const visible = at && at[0] >= 10 && at[0] <= w - 10 && at[1] >= 10 && at[1] <= h - 10
+    beacon.hidden = coordinates.hidden = !visible
+    if (!visible) return
+    const [x, y] = at, left = x > w * .68
+    beacon.style.left = x + 'px'; beacon.style.top = y + 'px'
+    coordinates.toggleAttribute('data-left', left)
+    coordinates.style.left = x + (left ? -14 : 14) + 'px'
+    coordinates.style.top = y + 'px'
+    coordinates.style.maxWidth = `${Math.max(left ? x - 20 : w - x - 20, w * .4)}px`
+  }
+  function move(dx, dy) {
+    const metres = 2 * span() / viewport.clientHeight
+    cx = clamp(cx - dx * metres, map.x0, map.x0 + map.spanX)
+    cz = clamp(cz - dy * metres, map.z0, map.z0 + map.spanZ)
+    queueDraw()
+  }
+  function magnify(factor) { zoom = clamp(zoom * factor, .18, 2.7); queueDraw() }
+  viewport.addEventListener('pointerdown', e => {
+    if (!map || e.button !== 0) return
+    viewport.setPointerCapture(e.pointerId)
+    pointers.set(e.pointerId, e)
+  })
+  viewport.addEventListener('pointermove', e => {
+    const from = pointers.get(e.pointerId)
+    if (!from) return
+    pointers.set(e.pointerId, e)
+    if (pointers.size === 1) move(e.clientX - from.clientX, e.clientY - from.clientY)
+    else if (pointers.size === 2) {
+      const other = [...pointers.values()].find(p => p.pointerId !== e.pointerId)
+      const distance = p => Math.hypot(p.clientX - other.clientX, p.clientY - other.clientY)
+      magnify(distance(from) / Math.max(1, distance(e)))
+    }
+  })
+  viewport.addEventListener('lostpointercapture', e => pointers.delete(e.pointerId))
+  viewport.addEventListener('wheel', e => {
+    if (!map || doc.activeElement !== viewport || e.ctrlKey) return
+    e.preventDefault()
+    magnify(e.deltaY > 0 ? 1.15 : 1 / 1.15)
+  }, { passive: false })
+  viewport.addEventListener('dblclick', () => { if (map) magnify(1 / 1.35) })
+  viewport.addEventListener('keydown', e => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return
+    switch (e.key) {
+      case 'ArrowLeft': move(48, 0); break
+      case 'ArrowRight': move(-48, 0); break
+      case 'ArrowUp': move(0, 48); break
+      case 'ArrowDown': move(0, -48); break
+      case '+': case '=': magnify(.8); break
+      case '-': magnify(1.25); break
+      case 'Home': recenter(); break
+      default: return
+    }
+    e.preventDefault()
+  })
+  new win.ResizeObserver(() => { if (map) queueDraw() }).observe(viewport)
+  win.addEventListener('storage', e => { if (e.key === saveKey || e.key === null) readPosition() })
+  win.addEventListener('pageshow', e => { if (e.persisted) readPosition() })
+
+  const ready = (async () => {
+    try {
+      const response = await win.fetch(mapUrl, { signal: AbortSignal.timeout(30_000) })
+      if (!response.ok) throw new Error(`Map response ${response.status}`)
+      const parsed = parseMap(await response.arrayBuffer())
+      if (!parsed?.nEdges || !parsed.rw || !parsed.rh) throw new Error('No SF map data')
+      paint = paintLite(doc, parsed)
+      map = parsed
+      readPosition()
+      connectMap()
+      viewport.tabIndex = 0
+    } catch { status.textContent = 'San Francisco map unavailable.' }
+  })()
+  return { ready, setRenderer(next) {
+    if (!next) gpu?.release(canvas)
+    else if (observed !== next) {
+      observed = next
+      const restoreHardware = next.onrestore
+      next.onrestore = () => { restoreHardware?.(); if (native === next) connectMap() }
+    }
+    native = next
+    connectMap()
+    queueDraw()
+  } }
+}
+
+async function writeHub(studio, kitCss, build) {
+  const hub = join(studio, 'hub')
+  mkdirSync(join(hub, 'audio'), { recursive: true })
+  copyFileSync(join(here, 'logo-world.png'), join(hub, 'wordmark.png'))
+  copyFileSync(join(repo, 'engine/page/valet/suv-Red.webp'), join(studio, podiumPreview))
+  for (const stroke of ['press', 'release']) {
+    copyFileSync(join(repo, `engine/kit/src/core/audio/${stroke}.wav`), join(hub, `audio/${stroke}.wav`))
+  }
+  await build({ stdin: { resolveDir: here, sourcefile: 'studio-hub-entry.mjs', contents: `
+    import { adopt, release, use, LOOKS, theme, cue, sound, bindHardwareRange } from '../engine/kit/src/index.js'
+    import * as hardware from '../engine/kit/src/core/hardware-theme.js'
+    import { renderer } from '../engine/kit/src/engine.js'
+    import { latLon, place } from '../engine/page/bay.ts'
+    import { MapGpu, projectMapPoint } from '../engine/page/map-gpu.ts'
+    import { parseMap } from '../engine/page/nav-data.ts'
+    import { parseSave, SAVE_KEY } from '../engine/page/save.ts'
+
+    LOOKS.lit.materials.key = { day: '#36373c', night: '#36373c', jitter: .006 }
+    theme({ light: { day: '#787981', night: '#5b5c64' }, cap: { day: '#ff4726', night: '#ff4726' }, link: { day: '#90311f', night: '#ffac92' }, legend: '#fff7ef' })
+    const map = (${mountHubMap})(document, window, {
+      mapUrl: ${JSON.stringify(sfMapPath)}, parseMap, MapGpu, projectMapPoint, saveKey: SAVE_KEY,
+      locationOf: (data, raw) => (${studioMapLocation})(data, raw, { parseSave, latLon, place }), paintLite: ${liteMapPicture},
+    })
+    void (${mountHubControls})(document, window, {
+      hardware: { ...hardware, bindHardwareRange }, kit: { adopt, release, use, cue, sound }, renderer,
+      shortcut: ${studioShortcut}, onRenderer: map.setRenderer,
+    })
+  ` }, outfile: join(hub, 'deck.js'), bundle: true, format: 'esm', minify: true })
+  writeFileSync(join(hub, 'deck.css'), hubStyle)
+  writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`))
+}
 
 export const AUDIO_STUDIO = `${AUDIO_PREFIX}/`
 /** The asset a studio release carries. */
@@ -80,6 +638,8 @@ export function studioHeaders() {
     `${STUDIO_PREFIX}/podium/*`,
     '  Cache-Control: no-cache',
     `${STUDIO_PREFIX}/finish/*`,
+    '  Cache-Control: no-cache',
+    `${hubPath}/*`,
     '  Cache-Control: no-cache',
     `${STUDIO_PREFIX}/${podiumPreview}`,
     '  Cache-Control: no-cache',
@@ -144,8 +704,7 @@ export async function writeSite(out, builds, audioOptions) {
   writeFileSync(join(studio, 'hardware.css'), craft + studioStyle)
   mkdirSync(join(studio, 'finish'))
   writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
-  copyFileSync(join(repo, 'engine/page/valet/suv-Red.webp'), join(studio, podiumPreview))
-  writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`, { cueCount: audio.cues }))
+  await writeHub(studio, kitCss, build)
   writeFileSync(join(out, '_headers'), studioHeaders() + audio.headers)
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.

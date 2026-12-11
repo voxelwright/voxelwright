@@ -11,8 +11,13 @@ import world from './world-worker.mjs'
 import { finishHtml } from './finish-page.mjs'
 import { studioStyle } from './finish-style.mjs'
 import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
-import { applyHardwareBuild, HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } from '../engine/kit/src/core/hardware-theme.js'
-import { checkBuild, isStudioTag, landingHtml, studioCsp, studioHeaders, tagOf, writeSite } from './studio.mjs'
+import * as hardwareTheme from '../engine/kit/src/core/hardware-theme.js'
+import { latLon, place } from '../engine/page/bay.ts'
+import { parseMap } from '../engine/page/nav-data.ts'
+import { parseSave, SAVE_KEY } from '../engine/page/save.ts'
+import { checkBuild, hubStyle, isStudioTag, landingHtml, mountHubControls, mountHubMap, studioCsp, studioHeaders, studioMapLocation, tagOf, writeSite } from './studio.mjs'
+
+const { applyHardwareBuild, HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } = hardwareTheme
 
 const sha = (c) => c.repeat(40).slice(0, 40)
 const raw = (commit, branch, builtAt, extra = {}) => ({ commit, branch, subject: `work on ${branch}`, date: '2026-12-05T08:00:00Z', carName: 'Richter K3', car: 'car/suv.json', builtAt, ...extra })
@@ -38,50 +43,222 @@ test('the studio policy permits its packaged assets and revalidates the latest s
   assert.match(headers, /^\/studio\/podium\/\*\n  Cache-Control: no-cache$/m)
 })
 
-test('VW-00 presents three same-origin bays and a live light dial', () => {
-  const html = landingHtml('./kit/test.css', { cueCount: 12 })
-  assert.match(html, /<h1>VOXELWRIGHT STUDIO<\/h1>/)
-  assert.match(html, /STUDIO HUB · VW-00/)
-  assert.match(html, /Where the game's cars and sound are made, open to look at and listen to\./)
+test('VWS-01 has a playable hero, three recessed tool bays and five canonical destinations', () => {
+  const html = landingHtml('./kit/test.css')
+  assert.match(html, /<h1>Studio<\/h1>/)
+  assert.match(html, /src="\.\/hub\/wordmark\.png" alt="voxels\.world"/)
+  assert.match(html, /Open world sandbox in San Francisco with cars, guns, and fully destructible environment/)
+  assert.match(html, /data-map[\s\S]+data-map-lite[\s\S]+data-map-gpu[\s\S]+data-beacon[\s\S]+data-coordinates/)
   assert.equal((html.match(/<article /g) || []).length, 3)
+  assert.equal((html.match(/class="vws-window"/g) || []).length, 3)
+  const links = [...html.matchAll(/data-shortcut="(.)" href="([^"]+)"[^>]*>\s*<kbd aria-hidden="true">(.)<\/kbd>/g)]
+  assert.deepEqual(links.map(([, key, href, legend]) => [key, href, legend]), [
+    ['p', '/', 'P'], ['1', '/studio/podium', '1'], ['2', '/studio/audio', '2'], ['3', '/studio/finish', '3'], ['4', '/studio/ui-kit', '4'],
+  ])
   const bays = [
-    ['podium', 'Podium-01 · WEBGPU', 'Open the podium'],
-    ['audio', 'Audio-03 · 12 CUES', 'Open the audio studio'],
-    ['finish', 'FF-03 · HARDWARE KIT', 'Customize hardware'],
+    ['Car Podium', 'Open the podium', 'Open podium'],
+    ['Audio Studio', 'Open the audio studio', 'Open audio'],
+    ['Finish &amp; Fittings', 'Customize hardware', 'UI Kit'],
   ]
-  for (const [i, [slug, badge, action]] of bays.entries()) {
+  for (const [i, contents] of bays.entries()) {
     const article = html.split('<article ')[i + 1].split('</article>')[0]
-    for (const text of [badge, action, `voxels.world/studio/${slug}`, `href="/studio/${slug}"`,
-      `data-shortcut="${i + 1}"`, `<kbd class="vx-craft-kbd">${i + 1}</kbd>`]) assert.ok(article.includes(text), text)
+    for (const word of contents) assert.ok(article.includes(word), word)
   }
-  const header = html.split('<header')[1].split('</header>')[0]
-  assert.match(header, /vx-craft-dial/)
-  assert.match(header, /data-light/)
-  assert.match(header, /data-capability="gpu">WebGPU/)
-  assert.match(header, /data-capability="audio">Audio/)
-  assert.doesNotMatch(header, /data-preset|theme-picker|data-sample/)
+  assert.match(html, /class="vws-cavity">(?:(?!<\/div>)[\s\S])*href="\/studio\/finish"(?:(?!<\/div>)[\s\S])*href="\/studio\/ui-kit"/)
+  assert.equal((html.match(/data-vx-kind="main"/g) || []).length, 1)
+  assert.match(html, /data-vx-kind="main">[\s\S]*?<span>Start<\/span>/)
+  assert.match(html, /data-gpu aria-pressed="false" disabled>[\s\S]*?WebGPU<\/button>/)
+  assert.match(html, /data-audio aria-pressed="false" disabled>[\s\S]*?Audio<\/button>/)
+  assert.match(html, /type="range"[^>]*data-light[^>]*aria-label="Light brightness"/)
   assert.match(html, /alt="Red Richter K3 under studio lights"/)
-  assert.match(html, /class="vx-craft-vu"/)
-  assert.match(html, /SIGNAL DESK · SD-01/)
+  assert.match(html, /class="audio-wave"/)
+  assert.match(html, /Signal Desk/)
   assert.equal([...html.matchAll(/data-sample=/g)].length, 4)
-  assert.match(html, /The podium needs a browser with WebGPU\./)
+  assert.match(html, /Walnut[\s\S]+Atomic Purple[\s\S]+Ceramic[\s\S]+Carbon/)
+  assert.match(html, /class="vws-bezel"><span>VWS-01<\/span>/)
+  assert.doesNotMatch(html, /<footer|A part of|EARLY BUILD|PLAYABLE|OPEN WORLD ·|CP-01|AW-02|FF-03|VW-00|\d+ CUES|HARDWARE KIT/)
 })
 
 test('hardware shortcuts follow each rendered destination and respect native controls', () => {
   const html = landingHtml('./kit/test.css')
-  const bays = new Map([...html.matchAll(/data-shortcut="(\d)"[^>]+href="([^"]+)"/g)].map(([, key, href]) => [key, href]))
+  const bays = new Map([...html.matchAll(/data-shortcut="(.)" href="([^"]+)"/g)].map(([, key, href]) => [key, href]))
   const calls = []
   const handlers = { bays, navigate: href => calls.push(href), turn: step => calls.push(step), scan: () => calls.push('scan') }
   const press = (key, overrides = {}) => studioShortcut({ key, target: {}, preventDefault() {}, ...overrides }, handlers)
-  for (const key of ['1', '2', '3', '4']) press(key)
+  for (const key of ['p', '1', '2', '3', '4']) press(key)
   press('2', { ctrlKey: true })
   press('1', { target: { isContentEditable: true } })
   press('3', { target: { closest: () => true } })
-  assert.deepEqual(calls, ['/studio/podium', '/studio/audio', '/studio/finish'])
+  press('4', { repeat: true })
+  press('p', { isComposing: true })
+  assert.deepEqual(calls, ['/', '/studio/podium', '/studio/audio', '/studio/finish', '/studio/ui-kit'])
   bays.clear()
   for (const key of ['ArrowLeft', 'ArrowRight', ' ']) press(key)
   press(' ', { target: { closest: selector => selector === 'button, a' } })
-  assert.deepEqual(calls.slice(3), [-1, 1, 'scan'])
+  assert.deepEqual(calls.slice(5), [-1, 1, 'scan'])
+})
+
+class HubElement extends EventTarget {
+  attributes = new Map()
+  dataset = {}
+  style = { setProperty() {} }
+  setAttribute(name, value) { this.attributes.set(name, value) }
+  getAttribute(name) { return this.attributes.get(name) ?? null }
+  hasAttribute(name) { return this.attributes.has(name) }
+  removeAttribute(name) { this.attributes.delete(name) }
+  toggleAttribute(name, on) { if (on) this.setAttribute(name, ''); else this.removeAttribute(name) }
+  dispatch(type, props) { return this.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), props)) }
+}
+
+function hubFixture(selectors) {
+  const elements = new Map(selectors.map(selector => [selector, new HubElement()]))
+  const doc = new HubElement(), win = new HubElement(), stored = new Map()
+  doc.querySelector = selector => elements.get(selector)
+  doc.documentElement = new HubElement()
+  doc.body = new HubElement()
+  win.localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) }
+  return { doc, win, stored, find: doc.querySelector }
+}
+
+test('the Hub applies all seven stored finishes and keeps the Light dial in sync across tabs', () => {
+  const { doc, win, find } = hubFixture(['[data-gpu]', '[data-audio]', '[data-light]'])
+  doc.body.setAttribute('data-vx-surface', 'hardware')
+  doc.body.closest = () => null
+  doc.querySelectorAll = () => [{ dataset: { shortcut: 'p' }, href: '/', addEventListener() {} }]
+  win.navigator = {}
+  const hardware = {
+    ...hardwareTheme, loadHardwareBuild: () => loadHardwareBuild(win.localStorage),
+    saveHardwareBuild: build => hardwareTheme.saveHardwareBuild(build, win.localStorage),
+    bindHardwareRange: () => ({ sync() {} }),
+  }
+  mountHubControls(doc, win, { hardware, kit: { release() {} }, shortcut: studioShortcut, onRenderer() {} })
+  const light = find('[data-light]')
+  for (const { build } of Object.values(HARDWARE_PRESETS)) {
+    hardware.saveHardwareBuild(build)
+    win.dispatch('storage', { key: hardware.HARDWARE_BUILD_KEY })
+    assert.equal(doc.body.getAttribute('data-vx-enclosure'), build.enclosure)
+    assert.equal(light.getAttribute('aria-valuetext'), `${Math.round(build.lightingBrightness * 100)}%`)
+  }
+  light.valueAsNumber = 31
+  light.dispatch('input')
+  assert.equal(hardware.loadHardwareBuild().lightingBrightness, .31)
+  assert.equal(light.getAttribute('aria-valuetext'), '31%')
+  assert.equal(find('[data-gpu]').disabled, true)
+  assert.equal(find('[data-gpu]').getAttribute('aria-pressed'), 'false')
+})
+
+test('WebGPU and Audio buttons control the renderer and sound, including Lite startup and adapter failure', async () => {
+  const { doc, win, stored, find } = hubFixture(['[data-gpu]', '[data-audio]', '[data-light]'])
+  doc.querySelectorAll = () => [{ dataset: { shortcut: 'p' }, href: '/', addEventListener() {} }]
+  win.navigator = { gpu: {} }
+  win.AudioContext = class {}
+  stored.set('vw.studioLite', '1')
+  const hardware = { ...hardwareTheme, bindHardwareRange: () => ({ sync() {} }) }
+  let on = false, opens = 0
+  const kit = { sound(enable) { if (enable !== undefined) on = enable; return on }, cue() {},
+    adopt: () => ({}), release() {}, async use() {} }
+  const active = [], native = {}
+  const gpu = find('[data-gpu]'), audio = find('[data-audio]')
+  function mount(renderer) { return mountHubControls(doc, win, { hardware, kit, renderer, shortcut: studioShortcut, onRenderer: r => active.push(r) }) }
+  await mount(async () => { opens++; return native })
+  assert.equal(opens, 0)
+  assert.equal(gpu.disabled, false)
+  gpu.dispatch('click')
+  await Promise.resolve(); await Promise.resolve()
+  assert.deepEqual(active, [native])
+  assert.equal(gpu.getAttribute('aria-pressed'), 'true')
+  assert.equal(doc.documentElement.hasAttribute('data-vx-plain'), false)
+  gpu.dispatch('click')
+  assert.deepEqual(active, [native, null])
+  assert.equal(doc.documentElement.hasAttribute('data-vx-plain'), true)
+  assert.equal(gpu.getAttribute('aria-pressed'), 'false')
+  assert.equal(stored.get('vw.studioLite'), '1')
+  gpu.dispatch('click')
+  assert.equal(opens, 1)
+  assert.equal(gpu.getAttribute('aria-pressed'), 'true')
+  doc.dispatch('vx-plain')
+  assert.equal(gpu.disabled, true)
+  assert.equal(gpu.getAttribute('aria-pressed'), 'false')
+  assert.equal(audio.getAttribute('aria-pressed'), 'true')
+  audio.dispatch('click')
+  assert.equal(audio.getAttribute('aria-pressed'), 'false')
+  assert.equal(stored.get('vw.studioMuted'), '1')
+  audio.dispatch('click')
+  assert.equal(on, true)
+  assert.equal(audio.getAttribute('aria-pressed'), 'true')
+  await mount(async () => null)
+  assert.equal(gpu.disabled, true)
+  assert.equal(gpu.getAttribute('aria-pressed'), 'false')
+})
+
+function mapFixture() {
+  const hood = JSON.stringify([{ kind: 'hood', name: 'Russian Hill', ...place(37.801, -122.419) }])
+  const bytes = Buffer.alloc(88 + Math.ceil(Buffer.byteLength(hood) / 4) * 4)
+  const values = [0x3150414d, 1, 412000, 600000, 170000, 180000, 2, 2, 2, 1]
+  values.forEach((value, i) => bytes.writeUInt32LE(value, i * 4))
+  bytes.writeUInt32LE(Buffer.byteLength(hood), 60)
+  bytes.set([1, 0, 0, 0, 1, 0, 0, 0], 64)
+  const endpointsAndEdge = [32768, 24576, 40960, 28672, 0, 1, 65535]
+  endpointsAndEdge.forEach((value, i) => bytes.writeUInt16LE(value, 72 + i * 2))
+  bytes.write(hood, 88)
+  return new Uint8Array(bytes).buffer
+}
+
+const sfPose = { ...place(37.801, -122.419), y: 100, yaw: 0, realm: 'sf', release: null }
+const savedPlace = value => JSON.stringify({ v: 1, records: { place: { at: 1, value } } })
+const locationOf = (map, raw) => studioMapLocation(map, raw, { parseSave, latLon, place })
+
+test('the map selects a validated same-realm save in bounds and falls back to North Beach', () => {
+  const map = parseMap(mapFixture())
+  const fallback = locationOf(map, null)
+  assert.equal(fallback.label, '37.800° N · 122.410° W · North Beach')
+  assert.deepEqual(locationOf(map, savedPlace(sfPose)), { x: sfPose.x / 10, z: sfPose.z / 10, label: '37.801° N · 122.419° W · Russian Hill' })
+  for (const bad of ['{}', 'broken', savedPlace({ ...sfPose, realm: 'town' }), savedPlace({ ...sfPose, x: 0 }),
+    JSON.stringify({ v: 1, records: { place: { at: 1, gone: true, value: sfPose } } })]) {
+    assert.deepEqual(locationOf(map, bad), fallback)
+  }
+})
+
+test('the hero draws the real map format in Lite, supports pan and zoom, and updates the beacon when the save changes', async () => {
+  const { doc, win, stored, find } = hubFixture(['[data-map]', '[data-beacon]', '[data-coordinates]', '[data-map-status]', '[data-map-lite]', '[data-map-gpu]'])
+  const viewport = find('[data-map]'), paints = []
+  viewport.clientWidth = 360; viewport.clientHeight = 150
+  win.ResizeObserver = class { observe() {} }
+  let next
+  win.requestAnimationFrame = fn => { next = fn; return 1 }
+  win.fetch = async url => {
+    assert.equal(url, '/bay/map.bin?featured=1&police=1')
+    return new Response(mapFixture())
+  }
+  const mount = () => mountHubMap(doc, win, { mapUrl: '/bay/map.bin?featured=1&police=1', parseMap, saveKey: SAVE_KEY, locationOf,
+    paintLite: (_, map) => {
+      assert.equal(map.nEdges, 1)
+      return (_canvas, w, h, cam) => paints.push({ w, h, ...cam })
+    },
+  })
+  await mount().ready
+  next()
+  assert.equal(viewport.tabIndex, 0)
+  assert.equal(find('[data-beacon]').hidden, false)
+  assert.equal(find('[data-map-gpu]').hidden, true)
+  assert.match(find('[data-coordinates]').textContent, /North Beach/)
+  assert.equal(viewport.dispatch('keydown', { key: 'ArrowRight' }), false)
+  next()
+  assert.ok(paints[1].cx > paints[0].cx)
+  viewport.dispatch('keydown', { key: '+' })
+  next()
+  assert.ok(paints[2].span < paints[1].span)
+  viewport.dispatch('keydown', { key: 'Home' })
+  next()
+  assert.deepEqual(paints[3], paints[0])
+  stored.set(SAVE_KEY, savedPlace(sfPose))
+  win.dispatch('storage', { key: SAVE_KEY })
+  next()
+  assert.equal(paints[4].playerX, sfPose.x / 10)
+  assert.match(find('[data-coordinates]').textContent, /Russian Hill/)
+  win.fetch = async () => new Response('missing', { status: 404 })
+  await mount().ready
+  assert.equal(find('[data-map-status]').textContent, 'San Francisco map unavailable.')
 })
 
 test('FF-03 exposes all seven presets, nine build controls and SD-01 fittings', () => {
@@ -137,31 +314,38 @@ for (const [id, { build }] of Object.entries(HARDWARE_PRESETS)) {
   })
 }
 
-test('both pages fit safe areas and expose keyboard hints only for fine pointers', () => {
+test('the Hub has three desktop bays, a two-column portrait Bento and clearance for the bezel', () => {
+  assert.match(hubStyle, /\.vws-bays \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/)
+  assert.match(hubStyle, /\.vws-cavity \{[^}]*grid-auto-columns: minmax\(0, 1fr\); grid-auto-flow: column/)
+  assert.match(hubStyle, /\.vws-key \{[^}]*min-block-size: 44px/)
+  assert.match(hubStyle, /\.vws-key kbd \{ display: none/)
+  assert.match(hubStyle, /@media \(hover: hover\) and \(pointer: fine\) and \(min-width: 601px\) \{ \.vws-key kbd \{ display: block/)
+  const landscape = hubStyle.split('@media (max-width: 900px) and (orientation: landscape)')[1].split('@media (max-width: 600px)')[0]
+  assert.match(landscape, /\.vws-coordinates\[data-left\] \{ inset: 5px 5px auto auto !important/)
+  const portrait = hubStyle.split('@media (max-width: 600px)')[1]
+  assert.match(portrait, /\.vws-bays \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/)
+  assert.match(portrait, /\.vws-finish \{ grid-column: 1 \/ -1/)
+  assert.match(portrait, /\.vws-bezel \{ padding-bottom: 18px/)
+  assert.match(portrait, /\.vws-hero-controls \{ position: static; grid-template-columns: minmax\(0, 1fr\)/)
+  assert.match(portrait, /data-vx-enclosure="glazed-ceramic"\] \.vws-world img \{[^}]*background: #242629/)
+  assert.match(portrait, /\.vws-samples span \+ span \{ display: block/)
+  assert.match(hubStyle, /\.vws-podium img \{[^}]*object-fit: contain/)
+  assert.match(hubStyle, /\.vws-signal \{[^}]*grid-template-rows: auto minmax\(0, 1fr\) auto auto/)
+  assert.match(hubStyle, /@media \(prefers-reduced-motion: reduce\) \{ \.vws-beacon::before \{ animation: none/)
+})
+
+test('Finish & Fittings keeps safe areas, keyboard hints and touch-sized selects', () => {
   for (const inset of ['top', 'right', 'bottom', 'left']) assert.ok(studioStyle.includes(`env(safe-area-inset-${inset}`))
-  assert.match(studioStyle, /\.bays \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/)
   assert.match(studioStyle, /\.builder \{[^}]*minmax\(0, 62fr\) minmax\(0, 38fr\)/)
   assert.match(studioStyle, /\.sockets \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/)
   assert.match(studioStyle, /\.presets \{[^}]*flex-wrap: wrap/)
   assert.match(studioStyle, /\.hints, \.open kbd.vx-craft-kbd \{ display: none;/)
   assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.hints \{ display: block;/)
   const mobile = studioStyle.split('@media (max-width: 760px)')[1]
-  assert.match(mobile, /\.bays \{ grid-template-columns: minmax\(0, 1fr\)/)
   assert.match(mobile, /\.stage \{ position: sticky; top: 0;/)
   assert.match(mobile, /@media \(max-height: 520px\)[^{]*\{\s*\.stage \{ position: static;/)
-})
-
-test('Studio previews retain the full miniature and one-line meter, with touch-sized selects', () => {
-  const html = landingHtml('./kit/test.css')
-  assert.match(html, /class="mini"[\s\S]*?CONTOUR[\s\S]*?Amber[\s\S]*?Tide[\s\S]*?Lilac[\s\S]*?Ember/)
-  assert.match(html, /<small>−24 · dBFS · 0<\/small>/)
-  assert.match(studioStyle, /\.finish-preview \{[^}]*aspect-ratio: auto/)
-  assert.match(studioStyle, /\.finish-preview::before, \.finish-preview > \* \{ grid-area: 1 \/ 1;/)
-  assert.doesNotMatch(studioStyle, /\.mini \.fader[^{}]*\{[^}]*display: none/)
-  assert.match(studioStyle, /\.meter small \{[^}]*white-space: nowrap/)
   assert.match(studioStyle, /\.apply-bar select \{[^}]*min-block-size: 44px/)
   assert.match(studioStyle, /\.lenses, \.mats \{[^}]*repeat\(auto-fit, minmax\(/)
-  assert.match(studioStyle, /\[data-vx-keycap-material="frosted-jade"\][^{]*\[data-vx-kind="main"\][^{]*::before \{ content: none;/)
 })
 
 test('preview and apply round-trip nine choices and preserve edits from another same-origin surface', () => {
@@ -254,7 +438,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.throws(() => readFileSync(join(studio, 'b', 'a1a1a1a1a1a1', 'car', 'suv.json')), /ENOENT/)
     const html = readFileSync(join(studio, 'index.html'), 'utf8')
     assert.match(html, /href="\.\/kit\/voxelmorphism-12345678\.css"/)
-    assert.match(html, /Audio-03 · [1-9][0-9]* CUES/)
+    assert.match(html, /VWS-01/)
     assert.match(html, /src="\.\/richter-k3\.webp"/)
     const preview = readFileSync(join(studio, 'richter-k3.webp'))
     assert.equal(preview.toString('ascii', 8, 12), 'WEBP')
@@ -299,7 +483,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     }
     for (const origin of [WORLD_ORIGIN, DEV_WORLD_ORIGIN]) {
       assert.equal(await (await get('/', {}, origin)).text(), 'San Francisco')
-      assert.match(await (await get('/studio/', {}, origin)).text(), /VOXELWRIGHT STUDIO/)
+      assert.match(await (await get('/studio/', {}, origin)).text(), /<h1>Studio<\/h1>/)
       assert.equal((await get('/studio/audio/api/auth/me', {}, origin)).status, 200)
     }
     for (const file of ['index.html', 'releases', 'bay', 'page']) {
@@ -310,7 +494,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       assert.equal(moved.status, 307, path)
       assert.equal(moved.headers.get('Location'), `${path}/?from=studio%20hub`)
     }
-    for (const [path, heading] of [['/studio/', 'VOXELWRIGHT STUDIO'], ['/studio/podium/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
+    for (const [path, heading] of [['/studio/', '<h1>Studio</h1>'], ['/studio/podium/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
       const res = await get(path)
       assert.equal(res.status, 200, path)
       assert.ok((await res.text()).includes(heading), path)
@@ -331,6 +515,18 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       assert.match(response.headers.get('Content-Type'), contentType)
       assert.ok((await response.text()).length > 100)
     }
+    for (const [asset, contentType] of [['deck.js', /javascript/], ['deck.css', /css/], ['wordmark.png', /image\/png/], ['audio/press.wav', /audio\//], ['audio/release.wav', /audio\//]]) {
+      const response = await get(`/studio/hub/${asset}`)
+      assert.equal(response.status, 200, asset)
+      assert.match(response.headers.get('Content-Type'), contentType)
+      assert.equal(response.headers.get('Cache-Control'), 'no-cache')
+      assert.ok((await response.arrayBuffer()).byteLength > 100)
+    }
+    const hub = readFileSync(join(studio, 'hub/deck.js'), 'utf8')
+    assert.match(hub, /\/bay\/map\.bin\?featured=1&police=1/)
+    assert.match(hub, /map-terrain/)
+    assert.match(hub, /voxelwright\.save/)
+    assert.deepEqual(readFileSync(join(studio, 'hub/wordmark.png')), readFileSync(new URL('./logo-world.png', import.meta.url)))
 
     const audioPage = await get('/studio/audio/')
     assert.equal(audioPage.status, 200)
