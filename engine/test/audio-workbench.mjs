@@ -446,7 +446,7 @@ try {
         js.includes('row-play-socket') &&
         js.includes('row-mini-wave') &&
         js.includes("pb.volWrap?.addEventListener('wheel'") &&
-        /@media\s*\(pointer:\s*coarse\)\s*,\s*\(hover:\s*none\)\s*,\s*\(max-width:\s*760px\)\s*\{[\s\S]*?kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
+        /@media\s*\(pointer:\s*coarse\)\s*,\s*\(hover:\s*none\)\s*,\s*\(max-width:\s*760px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{[\s\S]*?:root\[data-vx-surface="hardware"\]\s+kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
       'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, and touch/mobile hidden 3D <kbd> present',
     )
 
@@ -486,7 +486,7 @@ try {
       /\.mode-well\s*\{[^}]*order:\s*2;\s*flex:\s*1\s+0\s+100%/.test(wrapBlock) &&
         /\.mode-bank\s+\.vx-craft-cap\s*\{[^}]*min-width:\s*0/.test(cleanCss) &&
         /\.workspace\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(mobilePaneBlock) &&
-        /\.mobile-back\s*\{\s*display:\s*inline-grid/.test(mobilePaneBlock) &&
+        /\.vx-craft-key\.mobile-back\s*\{\s*display:\s*inline-grid/.test(mobilePaneBlock) &&
         /\.sidebar-head:has\(\.search-row\)/.test(landscapeBlock) &&
         !/grid-template-columns:\s*minmax\(224px/.test(landscapeBlock),
       '<= 950px / landscape phone CSS wraps .mode-well cleanly, prevents .vx-craft-cap overflow, and uses clean mobile list/detail layout',
@@ -1010,6 +1010,22 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk
               const yOverlap = Math.min(cr.bottom, pr.bottom) - Math.max(cr.top, pr.top)
               const xOverlap = Math.min(cr.right, pr.right) - Math.max(cr.left, pr.left)
               if (yOverlap > 2 && xOverlap > 1) bad.push(`mode cap "${cap.textContent.trim()}" overlaps provider pill by ${Math.round(xOverlap)}px`)
+            }
+          }
+        }
+        if ((innerWidth === 390 && innerHeight === 844) || (innerWidth === 844 && innerHeight === 390)) {
+          for (const kbd of document.querySelectorAll('kbd.vx-craft-kbd')) {
+            if (kbd.offsetParent !== null) {
+              bad.push(`kbd.vx-craft-kbd "${kbd.textContent.trim()}" visible on ${innerWidth}x${innerHeight}`)
+              break
+            }
+          }
+        }
+        if (innerWidth === 1440 && innerHeight === 900) {
+          for (const backBtn of document.querySelectorAll('.mobile-back')) {
+            if (backBtn.offsetParent !== null) {
+              bad.push(`.mobile-back "${backBtn.textContent.trim()}" visible on desktop ${innerWidth}x${innerHeight}`)
+              break
             }
           }
         }

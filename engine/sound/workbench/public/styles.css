@@ -656,7 +656,7 @@ a.vx-craft-key { color: inherit; }
 .inspector-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 #btn-regenerate { min-inline-size: 116px; }
 .back-key { justify-self: start; }
-.mobile-back { display: none; }
+.vx-craft-key.mobile-back { display: none; }
 
 .audition { display: grid; min-width: 0; gap: 9px; }
 .scope-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(248px, 1fr); gap: 10px; align-items: stretch; }
@@ -990,9 +990,9 @@ a.vx-craft-key { color: inherit; }
 }
 .vol .dial-label output { color: var(--vx-craft-ink); }
 
-/* Hide raised 3D <kbd> hints on touch / coarse pointers and narrow mobile widths */
-@media (pointer: coarse), (hover: none), (max-width: 760px) {
-  kbd.vx-craft-kbd,
+/* Hide raised 3D <kbd> hints on touch / coarse pointers, narrow mobile widths, and landscape phones */
+@media (pointer: coarse), (hover: none), (max-width: 760px), (max-height: 520px) and (orientation: landscape) and (max-width: 960px) {
+  :root[data-vx-surface="hardware"] kbd.vx-craft-kbd,
   .kbd-hint { display: none; }
 }
 
@@ -1033,7 +1033,7 @@ a.vx-craft-key { color: inherit; }
   .split.vx-groove { display: none; }
   .workspace .detail, .workspace.mobile-detail .sidebar { display: none; }
   .workspace.mobile-detail .detail { display: grid; }
-  .mobile-back { display: inline-grid; }
+  .vx-craft-key.mobile-back { display: inline-grid; }
 
   .sidebar { padding-inline: 0; }
   .sidebar-head { padding-inline: var(--pad-l) var(--pad-r); }
