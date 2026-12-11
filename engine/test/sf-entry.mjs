@@ -167,7 +167,7 @@ try {
   await page.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).click()
   await page.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
   check(await page.evaluate(() => globalThis.engine.map.searchState.categoryId === 'coffee'), 'coffee category shows search pins on the spawn map')
-  await page.locator('#world-map .wm-search-close').click()
+  await page.locator('#world-map .wm-search-clear').click()
   const clearedSearch = await page.evaluate(() => globalThis.engine.map.searchState)
   check(!clearedSearch.categoryId && clearedSearch.clusters === 0, 'closing the search clears the coffee pins')
 
@@ -313,7 +313,7 @@ try {
   await phone.locator('#world-map .wm-search-input').tap()
   await phone.locator('#world-map .wm-cat-pill', { hasText: 'Coffee Shops' }).tap()
   await phone.waitForFunction(() => globalThis.engine.map.searchState.clusters > 0)
-  await phone.locator('#world-map .wm-search-close').tap()
+  await phone.locator('#world-map .wm-search-clear').tap()
   check(await phone.evaluate(() => globalThis.engine.map.searchState.clusters === 0 && document.activeElement?.matches('.wm-visit')), 'phone search reveals category filters and returns focus to Play here on close')
 
   await phone.locator('#world-map .wm-visit').tap()

@@ -94,6 +94,19 @@ const HARNESS = `<!doctype html>
     interior: () => ({ widthM: 12, depthM: 14, playerX: 6, playerZ: 3, playerYaw: 0, storeName: 'Corner Market', fixtures: [{ x: 4, z: 6, hw: 1, hd: 2, kind: 'aisle' }], targets: [], exitX: 6, exitZ: 0 }),
   })
   map.setMapData(town)
+  map.setPlacesData({
+    version: 1,
+    frame: 'town',
+    styles: [],
+    plazas: [],
+    shops: [
+      { n: 'Pacific Auto Repair', c: 'service', t: 'BODY SHOP & RESPRAY', x: 140, z: 120, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '1200 South Van Ness Ave' },
+      { n: 'Mission Collision Center', c: 'service', t: 'AUTO BODY', x: -180, z: 160, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '2140 Mission St' },
+      { n: 'Bayview Body Works', c: 'service', t: 'COLLISION', x: 220, z: -140, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '4500 3rd St' },
+      { n: 'Golden Gate Auto Care', c: 'service', t: 'MECHANIC', x: -240, z: -180, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '1900 Lombard St' },
+      { n: 'Sunset Tire & Brake', c: 'service', t: 'AUTO SERVICE', x: -290, z: 120, nx: 0, nz: 1, w: 8, sw: 4, h: 3, s: 0, p: 'b', bl: 0, a: '2310 Irving St' },
+    ],
+  })
   window.__ready = true
 </script></body></html>`
 
@@ -288,6 +301,18 @@ try {
     // A result picked from a kept list on a desk keeps its card and Fast Travel on screen.
     await p.evaluate(() => { window.__map.clearDestination(); window.__map.search('', { categoryId: 'landmarks' }) })
     await p.waitForTimeout(150)
+    const deskSearchBtns = await p.evaluate(() => {
+      const clearEl = document.querySelector('#world-map .wm-search-clear')
+      const closeEl = document.querySelector('#world-map .wm-search-close')
+      const visCount = [...document.querySelectorAll('#world-map .wm-search-clear, #world-map .wm-search-close')].filter((el) => el.checkVisibility()).length
+      return {
+        clearVis: Boolean(clearEl?.checkVisibility()),
+        closeVis: Boolean(closeEl?.checkVisibility()),
+        visCount,
+      }
+    })
+    check(deskSearchBtns.visCount === 1 && !(deskSearchBtns.clearVis && deskSearchBtns.closeVis),
+      `desktop active search shows exactly one × clear button, never both clear & close (${JSON.stringify(deskSearchBtns)})`)
     const rows = p.locator('#world-map .wm-search-body .wm-row')
     if (await rows.count()) {
       await rows.first().click()
@@ -296,6 +321,16 @@ try {
       check(picked.shown && picked.buttons.includes('FAST TRAVEL') && picked.box[1] + picked.box[3] <= 720,
         `a result picked from the list shows FAST TRAVEL on screen (shown=${picked.shown}, box=${JSON.stringify(picked.box)})`)
     } else check(false, 'the landmarks list has a result to pick')
+    // Clicking the single × clear button clears the active category and closes the search dropdown cleanly.
+    await p.locator('#world-map .wm-search-clear').click()
+    await p.waitForTimeout(150)
+    const afterSingleClear = await p.evaluate(() => ({
+      open: window.__map.searchState.open,
+      val: document.querySelector('#world-map .wm-search-input').value,
+      bodyVis: document.querySelector('#world-map .wm-search-body').checkVisibility(),
+    }))
+    check(!afterSingleClear.open && afterSingleClear.val === '' && !afterSingleClear.bodyVis,
+      `single × button clears active category and closes dropdown cleanly (${JSON.stringify(afterSingleClear)})`)
 
     await p.context().close()
   }
@@ -405,6 +440,89 @@ try {
     const afterKbd = await cardState(p)
     check(!afterKbd.kbdOpen && afterKbd.toolsShown, 'restoring visualViewport brings back map control capsule cleanly')
 
+    // Regression 1 & 3 (mobile portrait): tapping Garages chip -> single × button alongside Close; tapping result clears .search-open and shows FAST TRAVEL
+    await p.evaluate(() => window.__map.clearDestination())
+    await p.waitForTimeout(150)
+    await p.locator('#world-map .wm-cat-pill[data-cat="garages"]').click()
+    await p.waitForTimeout(200)
+    const mobSearchBtns = await p.evaluate(() => {
+      const clearEl = document.querySelector('#world-map .wm-search-clear')
+      const closeEl = document.querySelector('#world-map .wm-search-close')
+      const visCount = [...document.querySelectorAll('#world-map .wm-search-clear, #world-map .wm-search-close')].filter((el) => el.checkVisibility()).length
+      return {
+        clearVis: Boolean(clearEl?.checkVisibility()),
+        closeVis: Boolean(closeEl?.checkVisibility()),
+        barCloseVis: Boolean(document.querySelector('#world-map .wm-bar-close')?.checkVisibility()),
+        visCount,
+      }
+    })
+    check(mobSearchBtns.visCount === 1 && !(mobSearchBtns.clearVis && mobSearchBtns.closeVis) && mobSearchBtns.barCloseVis,
+      `mobile portrait active category search shows exactly one × button plus Close (${JSON.stringify(mobSearchBtns)})`)
+    await p.locator('#world-map .wm-search-body .wm-row', { hasText: 'Pacific Auto Repair' }).first().click()
+    await p.waitForTimeout(220)
+    const mobPicked = await p.evaluate(() => {
+      const wm = document.querySelector('#world-map')
+      const card = document.querySelector('#world-map .wm-route-card')
+      const visit = document.querySelector('#world-map .wm-visit')
+      const cr = card.getBoundingClientRect()
+      const vr = visit.getBoundingClientRect()
+      return {
+        searchOpenClass: wm.classList.contains('search-open'),
+        searchOpen: window.__map.searchState.open,
+        sheet: card.dataset.sheet,
+        cardVis: card.checkVisibility(),
+        cardW: Math.round(cr.width),
+        cardH: Math.round(cr.height),
+        visitVis: visit.checkVisibility(),
+        visitW: Math.round(vr.width),
+        visitH: Math.round(vr.height),
+        dest: window.__map.destination?.name ?? '',
+      }
+    })
+    check(
+      !mobPicked.searchOpenClass && !mobPicked.searchOpen && mobPicked.cardVis && mobPicked.sheet === 'peek' &&
+      mobPicked.visitVis && mobPicked.visitW > 0 && mobPicked.visitH > 0 && mobPicked.dest === 'Pacific Auto Repair',
+      `mobile portrait picking a category result clears .search-open and shows peek sheet + FAST TRAVEL (${JSON.stringify(mobPicked)})`,
+    )
+
+    // Regression 4 (mobile portrait 390x844 with 59px iPhone top safe area): zero overlap between .wm-tools and sheet="half"
+    // Ensure search is closed before testing the half-sheet layout independently of Regression 1.
+    if (mobPicked.searchOpenClass) {
+      await p.keyboard.press('Escape')
+      await p.waitForTimeout(150)
+    }
+    const cdpP = await p.context().newCDPSession(p)
+    await cdpP.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34, left: 0, right: 0 } })
+    await p.evaluate(() => window.__map.setSheetState('half'))
+    await p.waitForTimeout(260)
+    const safeHalf = await p.evaluate(() => {
+      const tools = document.querySelector('#world-map .wm-tools')
+      const card = document.querySelector('#world-map .wm-route-card')
+      const tr = tools.getBoundingClientRect()
+      const cr = card.getBoundingClientRect()
+      const toolsVis = tools.checkVisibility()
+      const cardVis = card.checkVisibility()
+      const overlaps = toolsVis && cardVis && tr.width > 0 && tr.height > 0 && cr.width > 0 && cr.height > 0 &&
+        tr.left < cr.right && tr.right > cr.left && tr.top < cr.bottom && tr.bottom > cr.top
+      const clearance = toolsVis && cardVis ? Math.round((cr.top - tr.bottom) * 10) / 10 : null
+      return {
+        toolsVis,
+        cardVis,
+        sheet: card.dataset.sheet,
+        toolsTop: Math.round(tr.top * 10) / 10,
+        toolsBottom: Math.round(tr.bottom * 10) / 10,
+        cardTop: Math.round(cr.top * 10) / 10,
+        overlaps,
+        clearance,
+      }
+    })
+    check(safeHalf.cardVis && !safeHalf.overlaps && (!safeHalf.toolsVis || (safeHalf.clearance ?? 0) >= 8),
+      `portrait 390x844 with 59px top safe area has zero overlap between .wm-tools and half-sheet (${JSON.stringify(safeHalf)})`)
+    await p.evaluate(() => window.__map.setSheetState('peek'))
+    await p.waitForTimeout(200)
+    const safePeek = await cardState(p)
+    check(safePeek.toolsShown && safePeek.sheet === 'peek', 'returning from half-sheet to peek restores .wm-tools cleanly')
+
     await p.context().close()
   }
 
@@ -434,6 +552,62 @@ try {
     check(land.barCloseVis && land.dest && land.cardVisible, 'landscape mobile shows unified Close bar and instant routed peek sheet')
     check(land.toolsTop >= land.chipsBottom && land.toolsBottom <= 390 && land.cardRight < land.toolsLeft,
       `landscape right-edge capsule fits inside 390 px height without overlapping chips or sheet (${JSON.stringify(land)})`)
+
+    // Regression 2 (landscape 844x390): "Search here" pill must not overlap search drawer when .search-open is active
+    await p.evaluate(() => window.__map.clearDestination())
+    await p.waitForTimeout(150)
+    await p.locator('#world-map .wm-cat-pill[data-cat="garages"]').click()
+    await p.waitForTimeout(200)
+    // Pan map far away during active category search to trigger "Search here" logic.
+    await p.keyboard.down('KeyD')
+    await p.evaluate(async () => {
+      for (let i = 0; i < 40; i++) { window.__map.frame(0.1); await new Promise((r) => setTimeout(r, 5)) }
+    })
+    await p.keyboard.up('KeyD')
+    await p.waitForTimeout(100)
+    const landSearchHere = await p.evaluate(() => {
+      const btn = document.querySelector('#world-map .wm-search-here')
+      const drawer = document.querySelector('#world-map .wm-search')
+      const br = btn.getBoundingClientRect()
+      const dr = drawer.getBoundingClientRect()
+      const vis = btn.checkVisibility()
+      const overlaps = vis && br.width > 0 && br.height > 0 &&
+        br.left < dr.right && br.right > dr.left && br.top < dr.bottom && br.bottom > dr.top
+      return {
+        vis,
+        overlaps,
+        btn: [Math.round(br.left), Math.round(br.top), Math.round(br.right), Math.round(br.bottom)],
+        drawer: [Math.round(dr.left), Math.round(dr.top), Math.round(dr.right), Math.round(dr.bottom)],
+      }
+    })
+    check(!landSearchHere.overlaps,
+      `landscape 844x390 "Search here" pill does not overlap search drawer while .search-open (${JSON.stringify(landSearchHere)})`)
+
+    // Regression 1 (landscape 844x390): picking a category result clears .search-open and shows peek sheet + FAST TRAVEL
+    await p.locator('#world-map .wm-search-body .wm-row', { hasText: 'Pacific Auto Repair' }).first().click()
+    await p.waitForTimeout(220)
+    const landPicked = await p.evaluate(() => {
+      const wm = document.querySelector('#world-map')
+      const card = document.querySelector('#world-map .wm-route-card')
+      const visit = document.querySelector('#world-map .wm-visit')
+      const vr = visit.getBoundingClientRect()
+      return {
+        searchOpenClass: wm.classList.contains('search-open'),
+        searchOpen: window.__map.searchState.open,
+        sheet: card.dataset.sheet,
+        cardVis: card.checkVisibility(),
+        visitVis: visit.checkVisibility(),
+        visitW: Math.round(vr.width),
+        visitH: Math.round(vr.height),
+        dest: window.__map.destination?.name ?? '',
+      }
+    })
+    check(
+      !landPicked.searchOpenClass && !landPicked.searchOpen && landPicked.cardVis && landPicked.sheet === 'peek' &&
+      landPicked.visitVis && landPicked.visitW > 0 && landPicked.visitH > 0 && landPicked.dest === 'Pacific Auto Repair',
+      `landscape 844x390 picking a category result clears .search-open and shows peek sheet + FAST TRAVEL (${JSON.stringify(landPicked)})`,
+    )
+
     await p.context().close()
   }
 

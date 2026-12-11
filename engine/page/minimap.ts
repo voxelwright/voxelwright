@@ -747,37 +747,21 @@ html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #l
 #world-map .wm-search.has-text .wm-search-kbd { display: none; }
 #world-map .wm-search-clear {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  border: 0;
-  background: rgba(244, 241, 234, 0.20);
-  color: #121215;
-  font: 700 13px/1 system-ui, sans-serif;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  transition: background-color 0.14s ease-out;
-}
-#world-map .wm-search-clear[hidden] { display: none; }
-#world-map .wm-search-close {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
   border: 1px solid var(--wm-border);
-  background: rgba(244, 241, 234, 0.07);
+  background: rgba(244, 241, 234, 0.12);
   color: var(--wm-ink);
-  font: 500 17px/1 system-ui, sans-serif;
+  font: 600 15px/1 system-ui, sans-serif;
   cursor: pointer;
   display: grid;
   place-items: center;
   padding: 0;
   transition: background-color 0.14s ease-out, border-color 0.14s ease-out, transform 0.12s var(--wm-ease);
 }
-#world-map .wm-search-close:active { transform: scale(0.94); }
-#world-map .wm-search-close[hidden] { display: none; }
+#world-map .wm-search-clear:active { transform: scale(0.94); }
+#world-map .wm-search-clear[hidden] { display: none; }
 /* Integrated right-aligned Close button inside unified top search bar (shown on mobile, hidden on desktop). */
 #world-map .wm-bar-sep,
 #world-map .wm-bar-close { display: none; }
@@ -1713,8 +1697,7 @@ html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #l
 
 /* Fine-pointer hover states strictly gated */
 @media (hover: hover) and (pointer: fine) {
-  #world-map .wm-search-clear:hover { background: rgba(244, 241, 234, 0.38); }
-  #world-map .wm-search-close:hover { background: rgba(244, 241, 234, 0.16); border-color: var(--wm-border-hi); }
+  #world-map .wm-search-clear:hover { background: rgba(244, 241, 234, 0.22); border-color: var(--wm-border-hi); }
   #world-map .wm-cat-pill:hover { background: rgba(34, 34, 40, 0.94); border-color: var(--wm-border-hi); }
   #world-map .wm-cat-pill.on:hover { background: var(--wm-accent-hi); border-color: transparent; }
   #world-map .wm-filter-pill:hover { background: rgba(40, 40, 46, 0.94); color: var(--wm-ink); }
@@ -1946,6 +1929,16 @@ html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #l
     max-height: 76dvh;
   }
   #world-map.search-open.search-results:not(.kbd-open) .wm-search-body { max-height: calc(76dvh - 82px); }
+}
+
+/* Compact-height / landscape mobile: hide floating "Search here" pill while search drawer is open so it never overlaps results. */
+@media (max-height: 460px) {
+  #world-map.search-open .wm-search-here { display: none; }
+}
+
+/* Portrait / full-width mobile bottom sheet: hide right-edge control capsule while half-sheet is open so safe-area insets never overlap it. */
+@media (max-width: 559px), (max-width: 680px) and (min-height: 461px) {
+  #world-map.sheet-half:not(.entry-pick) .wm-tools { display: none; }
 }
 
 /* Keyboard-Aware Mobile Search: when visualViewport shrinks on mobile search focus, hide bottom sheet & map controls */
@@ -2333,9 +2326,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             </span>
             <input class="wm-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search San Francisco…" aria-label="Search places, categories, or streets" />
             <span class="wm-search-kbd" aria-hidden="true">/</span>
-            <button class="wm-search-clear vx-hit-44" type="button" aria-label="Clear query" hidden>&times;</button>
+            <button class="wm-search-clear vx-hit-44" type="button" aria-label="Clear search" hidden>&times;</button>
           </div>
-          <button class="wm-search-close vx-hit-44" type="button" aria-label="Close search" hidden>&times;</button>
           <span class="wm-bar-sep" aria-hidden="true"></span>
           <button class="wm-bar-close vx-hit-44" type="button" aria-label="Close map">Close</button>
         </div>
@@ -2406,7 +2398,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const wmSearchGrab = wmRoot.querySelector<HTMLButtonElement>('.wm-search-grab')!
   const wmSearchInput = wmRoot.querySelector<HTMLInputElement>('.wm-search-input')!
   const wmSearchClear = wmRoot.querySelector<HTMLButtonElement>('.wm-search-clear')!
-  const wmSearchClose = wmRoot.querySelector<HTMLButtonElement>('.wm-search-close')!
   const wmBarClose = wmRoot.querySelector<HTMLButtonElement>('.wm-bar-close')!
   const wmCatStrip = wmRoot.querySelector<HTMLElement>('.wm-cat-strip')!
   const wmSearchBody = wmRoot.querySelector<HTMLElement>('.wm-search-body')!
@@ -2694,6 +2685,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmQjPill.hidden = true
       wmRouteCard.dataset.sheet = 'peek'
       wmRouteCard.removeAttribute('data-no-dest')
+      wmRoot.classList.remove('sheet-half')
       return
     }
     const hasDest = Boolean(destination && route)
@@ -2713,6 +2705,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       wmRouteCard.hidden = true
       wmQjPill.hidden = !isOpen || searchOpen || searchCommitted || featuredPlaces.length === 0
     }
+    wmRoot.classList.toggle('sheet-half', sheetState === 'half' && !wmRouteCard.hidden)
   }
 
   const setSheetState = (next: SheetSnap) => {
@@ -3559,6 +3552,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (document.activeElement !== wmSearchInput) baseViewportH = Math.max(innerHeight, window.visualViewport?.height ?? innerHeight)
     syncVirtualKeyboard()
     syncSheetVisibility()
+    updateSearchHereVisibility()
   }, { passive: true })
 
   // ── Apple Maps-style Quick POI Search & Category Suggestions ──
@@ -3598,7 +3592,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const updateSearchHereVisibility = () => {
     const ref = searchCamAnchor ?? searchAnchor
-    if (!searchCommitted || !ref || !isOpen) {
+    const compactHeight = typeof innerHeight === 'number' && innerHeight <= 460
+    if (!searchCommitted || !ref || !isOpen || compactHeight) {
       wmSearchHereBtn.hidden = true
       return
     }
@@ -3664,13 +3659,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       })
       if (fromList) frameRouteOrPoint(poi.x, poi.z)
     }
-    // If the user picked an autocomplete suggestion (not a multi-result category view), collapse the sheet cleanly so the route stands clear!
-    if (!searchCommitted) {
-      searchOpen = false
-      wmSearchInput.blur()
-      syncSearchUi()
+    // On mobile (narrow portrait or compact landscape) or when picking an autocomplete suggestion,
+    // collapse search cleanly so the routed sheet (`sheet="peek"`) and FAST TRAVEL CTA appear immediately.
+    if (!searchCommitted || isMobileLayout()) {
+      closeSearch(isMobileLayout())
     } else {
-      // On portrait mobile, ensure results sheet stays compact so user sees the selected pin & route clearly.
+      // On desktop, keep the committed results list open beside the selected location card.
       wmRoot.classList.remove('search-tall')
       renderSearchList()
     }
@@ -3950,9 +3944,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
                 } else {
                   if (entrySession) selectEntrySpot({ x: rec.x, z: rec.z, name: rec.label, subtitle: rec.subtitle }, true)
                   else { setDestination(rec.x, rec.z, rec.label); frameRouteOrPoint(rec.x, rec.z) }
-                  searchOpen = false
-                  wmSearchInput.blur()
-                  syncSearchUi()
+                  closeSearch(isMobileLayout())
                 }
               } else {
                 runSearch(rec.query, { useMapCenter: false, frame: true })
@@ -4001,12 +3993,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const syncSearchUi = () => {
     const active = searchOpen || searchCommitted
+    const hasText = wmSearchInput.value.length > 0
     wmRoot.classList.toggle('search-open', active)
     wmRoot.classList.toggle('search-results', searchCommitted)
     wmSearchCard.classList.toggle('open', active)
-    wmSearchCard.classList.toggle('has-text', wmSearchInput.value.length > 0)
-    wmSearchClear.hidden = wmSearchInput.value.length === 0
-    wmSearchClose.hidden = !active
+    wmSearchCard.classList.toggle('has-text', hasText)
+    wmSearchClear.hidden = !active && !hasText
+    wmSearchClear.setAttribute('aria-label', hasText ? 'Clear search' : 'Close search')
     wmSearchBody.hidden = !active
     // Show category pills when idle or typing/empty; tuck them while browsing committed results (like Apple Maps IMG_6797)
     wmCatStrip.hidden = searchCommitted
@@ -4109,8 +4102,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     syncSearchUi()
   }
 
-  const closeSearch = (clearResults = true) => {
-    const restorePlayFocus = isOpen && entrySession && wmSearchCard.contains(document.activeElement)
+  const closeSearch = (clearResults = true, fromSearchUi = false) => {
+    const restorePlayFocus = isOpen && entrySession && (fromSearchUi || wmSearchCard.contains(document.activeElement))
     searchOpen = false
     wmRoot.classList.remove('search-tall')
     wmSearchInput.blur()
@@ -4216,21 +4209,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   })
   wmSearchClear.addEventListener('click', (e) => {
     e.stopPropagation()
-    searchQuery = ''
-    wmSearchInput.value = ''
-    searchCommitted = false
-    searchCategoryId = null
-    searchResults = []
-    searchTotal = 0
-    renderedClusters = []
-    searchOpen = true
-    activeRowIndex = -1
-    syncSearchUi()
-    wmSearchInput.focus()
-  })
-  wmSearchClose.addEventListener('click', (e) => {
-    e.stopPropagation()
-    closeSearch(true)
+    closeSearch(true, true)
   })
   wmFilterNear.addEventListener('click', (e) => {
     e.stopPropagation()
