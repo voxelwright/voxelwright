@@ -60,7 +60,9 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   let position = needleAt(target), boost = .8, held = null, sweepUntil = 0, wanted = 3
   let healthLevel = 8, animatedStep = -1
 
-  function cue() { if (audioOn) void playSound(build.switchSound) }
+  // A key click is cosmetic: if the browser cannot play it, the control still works and nothing is reported.
+  const dropFailedCue = () => {}
+  function cue() { if (audioOn) Promise.resolve(playSound(build.switchSound)).catch(dropFailedCue) }
   function schedule(ms = 350) {
     if (signal?.aborted) return
     refreshUntil = Math.max(refreshUntil, win.performance.now() + ms)
