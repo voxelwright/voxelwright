@@ -277,10 +277,13 @@ try {
     const zoomed = (await settledSpan()) / spanBefore
     check(Math.abs(zoomed - 0.78) < 0.03, `one press of + zooms one step (span x${zoomed.toFixed(3)})`)
 
-    // Another destination never wears the last one's details.
+    // Another destination never wears the last one's details. (A chip hands its category over with the place.)
+    const sub = () => p.evaluate(() => document.querySelector('#world-map .wm-route-sub').textContent)
+    await p.evaluate(() => document.querySelector('#world-map .wm-chip[data-name="Washington Square"]').click())
+    const parkSub = await sub()
     await p.evaluate(() => window.__map.setDestination(-120, 90, 'Corner Spot'))
-    const next = await cardState(p)
-    check(!/Respray/.test(next.words), `a new destination drops the garage's details (${JSON.stringify(next.words)})`)
+    const nextSub = await sub()
+    check(/Public Park/.test(parkSub) && !/Public Park/.test(nextSub), `a new destination drops the park's details (${JSON.stringify(parkSub)} -> ${JSON.stringify(nextSub)})`)
 
     // A result picked from a kept list on a desk keeps its card and Fast Travel on screen.
     await p.evaluate(() => { window.__map.clearDestination(); window.__map.search('', { categoryId: 'landmarks' }) })
