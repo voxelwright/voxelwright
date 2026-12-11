@@ -1,4 +1,4 @@
-// The hosted Car Podium (studio.voxels.world): what podium/build.mjs takes of a baked car, the folder it writes,
+// The hosted Car Podium (voxels.world/studio): what podium/build.mjs takes of a baked car, the folder it writes,
 // how Settings orders branches and commits (page/podium-ui.ts), and that the scenes a visitor sees are the garage rigs
 // named as a nod. Node only: the page itself is opened by hand or on a GPU host (guide/studio.md).
 import assert from 'node:assert/strict'

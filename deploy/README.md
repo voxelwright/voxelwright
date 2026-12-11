@@ -20,7 +20,7 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 | `publish.sh` | CI's deploy, live check and rollback (`dev` for `voxelwright-dev` or `production` for `voxelwright` + `zahynailo`). Actions only. |
 | `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
-| `studio.mjs` | studio.voxels.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |
+| `studio.mjs` | `https://voxels.world/studio/`. `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |
 
 ## Test
 
@@ -112,16 +112,16 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 `deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxels.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
 
-## Studio (`studio.voxels.world`)
+## Studio (`https://voxels.world/studio/`)
 
 `node deploy/studio.mjs assemble` writes the unified `deploy/dist-studio` tree. Install the pinned tools with `npm --prefix deploy ci`. Assemble from GitHub releases or pass `--local <folder of unpacked builds>` to use local files.
 
 | Public path | Assembled files |
 | --- | --- |
-| `/` | Studio Hub with links to Car Podium and Audio Studio |
-| `/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/b/<commit>/` still works. |
-| `/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
-| `/finish/` | Reserved Finish & Fittings page. The configurator can replace `deploy/finish/index.html` and add its assets alongside it. |
+| `/studio/` | Studio Hub with links to Car Podium, Audio Studio and Finish & Fittings |
+| `/studio/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/studio/b/<commit>/` still works. |
+| `/studio/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
+| `/studio/finish/` | Reserved Finish & Fittings page. The configurator can replace `deploy/finish/index.html` and add its assets alongside it. |
 
 Publish the podium from the machine that has the car bakes. The commit must already be on GitHub. Use `--dry-run` to build without uploading.
 
@@ -129,26 +129,28 @@ Publish the podium from the machine that has the car bakes. The commit must alre
 node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
 ```
 
-The `studio` workflow assembles the newest published showroom and deploys `voxelwright-studio` with `npx cf deploy --mode studio`. It is gated by `STUDIO_SITE=on`. Trigger it manually to pick up an audio-only change. The site shares one browser origin across all four paths.
+Publishing requests the `dev` target of the `studio` workflow. It serves the same paths on `dev.voxels.world` with its own Worker. Both targets are manual dispatches gated by `STUDIO_SITE=on`. For production, supply the staged release tag and SHA-256. Merges leave existing Studio and Audio Worker bindings in place.
+
+`node deploy/studio-edge.mjs <studio|studio-dev|redirects> --dry-run` runs the same Wrangler build used for a deploy. The script passes the routes to Wrangler because the experimental `cloudflare.config.ts` schema accepts Custom Domains only. The Studio path Workers serve the assembled assets independently of the game release.
 
 ### Audio Studio
 
-Visitors can browse music, effects and radio stations, inspect prompts and waveforms, and listen without signing in. The Studio Worker handles `/audio/api/*`, `/audio/auth/*`, `/audio/audio/*` (previews), `/audio/staging/*` and `/audio/mcp`. The other Studio paths serve static assets. Audio has its own content security policy.
+Visitors can browse music, effects and radio stations, inspect prompts and waveforms, and listen without signing in. The Studio Worker handles `api/*`, `auth/*`, `audio/*` (previews), `staging/*` and `mcp` under `/studio/audio/`. The other Studio paths serve static assets. Audio has its own content security policy.
 
-- **Sign-in and edits**. Access protects `/audio/auth/login`. The Worker verifies the JWT, issues a signed host-only session cookie, and requires the Studio origin on browser writes. Staging, drafts and event streams require owner credentials.
-- **Remote MCP**. Send Streamable HTTP requests directly to `https://studio.voxels.world/audio/mcp` with an authorized Access service token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`. Update clients to use this address directly since a cross-origin 301 can drop the POST body or credentials.
-- **Origin**. The Worker strips the outer `/audio` mount when proxying to the VPS. The localhost service and Caddy's `/vw-audio/*` route keep their existing API paths. Set `AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://studio.voxels.world` on the VPS. The edge fallback serves public reads and audio when the VPS is unavailable. See [audio-server/README.md](audio-server/README.md).
+- **Sign-in and edits**. Access protects `/studio/audio/auth/login`. The Worker verifies the JWT, issues a signed host-only session cookie, and requires the Studio origin on browser writes. Staging, drafts and event streams require owner credentials.
+- **Remote MCP**. Send Streamable HTTP requests directly to `https://voxels.world/studio/audio/mcp` with an authorized Access service token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`. Update clients to use this address directly since a cross-origin 301 can drop the POST body or credentials.
+- **Origin**. The Worker strips the `/studio/audio` mount when proxying to the VPS. The localhost service and Caddy's `/vw-audio/*` route keep their existing API paths. Set `AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://voxels.world` on the VPS. The edge fallback serves public reads and audio when the VPS is unavailable. See [audio-server/README.md](audio-server/README.md).
 - **Local workbench**. `node engine/sound/workbench/server.mjs` still serves the UI at `/` and MCP at `/mcp`. `node deploy/assemble-audio.mjs --no-waveforms` assembles just the Studio audio asset subtree into `deploy/dist-audio`.
 
 ## Redirects
 
-The `voxelwright-redirects` Worker (`npx cf deploy --mode redirects`) has no static assets. Its eight custom domains return `301` and keep the path and query string.
+The `voxelwright-redirects` Worker uses nine overlay Routes and has no static assets. `node deploy/studio-edge.mjs redirects` activates the `301` redirects with their path and query intact. Run it after the save transfer window and canonical checks.
 
 | Old custom domains | Destination prefix |
 | --- | --- |
 | `voxelwright.com`, `www.voxelwright.com`, `voxelwright.world`, `www.voxelwright.world` | `https://voxels.world` |
-| `studio.voxelwright.com`, `studio.voxelwright.world` | `https://studio.voxels.world` |
-| `audio.voxelwright.com`, `audio.voxelwright.world` | `https://studio.voxels.world/audio` |
+| `studio.voxels.world`, `studio.voxelwright.com`, `studio.voxelwright.world` | `https://voxels.world/studio` |
+| `audio.voxelwright.com`, `audio.voxelwright.world` | `https://voxels.world/studio/audio` |
 
 Cloudflare Single Redirects still send `/blog` and its descendants from `voxels.world` and `www.voxels.world` to zahynailo.dev (`world-blog-rule.json`). On zahynailo.dev, the two `zahynailo-realm-rule-*.json` rules forward old realm query links directly to `https://voxels.world/`. See the [owner cutover checklist](../guide/deploy.md#cloudflare-cutover) for the zone, Access, custom domain and VPS changes.
 

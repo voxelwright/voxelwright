@@ -109,7 +109,7 @@ The factory listens on this machine only. Requests must name one of its own host
 
 ## Not yet
 
-- No hosted door at studio.voxels.world. The factory runs where Blender and the venv are.
+- No hosted door at voxels.world/studio. The factory runs where Blender and the venv are.
 - Generated badges are kept with the brand and the car. They are not yet stamped on the car.
 - A car added here reaches the workbench's `?husk=` and the street's `build.mjs --husk`. The release route for generated cars is not built.
 - Subscription image models (Codex, Nano Banana through Antigravity) come in by **Drop in a file**. No provider runs them yet.

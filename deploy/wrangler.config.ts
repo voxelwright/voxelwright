@@ -6,6 +6,6 @@ export default defineWranglerConfig(({ mode }) => mode === "redirects" ? {} : ({
   assetsDirectory:
     mode === "world" ? "dist-world"
     : mode === "world-dev" ? "dist-world-dev"
-    : mode === "studio" ? "dist-studio"
+    : mode === "studio" || mode === "studio-dev" ? "dist-studio"
     : "dist",
 }));

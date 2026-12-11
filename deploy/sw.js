@@ -356,6 +356,8 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
 
   const { pathname } = url
+  // Studio has its own deploy and offline behavior. Never replace a Studio visit with the cached game.
+  if (pathname === '/studio' || pathname.startsWith('/studio/')) return
   // Never intercept or cache the service worker itself, nor large media clips.
   if (pathname === '/sw.js' || /\.(?:mp4|m4a)$/i.test(pathname)) return
 

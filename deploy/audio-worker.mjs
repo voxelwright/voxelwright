@@ -1,4 +1,4 @@
-// Audio Studio on studio.voxels.world/audio/. The Worker strips the mount only
+// Audio Studio on voxels.world/studio/audio/. The Worker strips the mount only
 // when forwarding to the VPS, whose API and media routes match the local workbench.
 // Public reads can fall back to the assembled catalog and audio. The Worker
 // verifies owner credentials before proxying edits, drafts, staging, SSE or MCP.
@@ -34,7 +34,7 @@ export function audioCsp(hashes = []) {
     "media-src 'self' blob:",
     "connect-src 'self'",
     "object-src 'none'",
-    "base-uri 'self'",
+    "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'none'",
   ].join('; ')
@@ -367,7 +367,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
         try {
           const upstream = await proxyToOrigin(request, env, pathAndQuery, owner, { fetchImpl, timeoutMs: ORIGIN_API_TIMEOUT_MS })
           if (upstream && (upstream.ok || upstream.status === 206 || upstream.status === 304 || upstream.status === 404)) {
-            const extra = path.startsWith('/audio/') ? {} : { 'Cache-Control': 'no-store' }
+            const extra = path.startsWith('/audio/') ? {} : { 'Cache-Control': 'no-store', 'X-VW-Audio-Origin': 'live' }
             return withSecurity(upstream, extra)
           }
         } catch {

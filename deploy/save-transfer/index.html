@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Move your saved game · Voxelwright</title>
+</head>
+<body>
+  <main>
+    <h1>Move your saved game</h1>
+    <p>Close other Voxelwright tabs before moving your save. The file stays on your device.</p>
+    <section id="export" hidden>
+      <button type="button">Download this browser’s save</button>
+      <p>Then <a href="https://voxels.world/save-transfer/">import it on voxels.world</a>.</p>
+    </section>
+    <section id="import" hidden>
+      <p>Import before playing on voxels.world. If this browser already has a save here, it will be kept.</p>
+      <label>Choose your save file <input type="file" accept=".json,application/json"></label>
+      <p><a href="/">Return to the game</a></p>
+    </section>
+    <p role="status"></p>
+  </main>
+  <script type="module" src="./transfer.mjs"></script>
+</body>
+</html>

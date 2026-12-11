@@ -15,7 +15,7 @@ Environment=AUDIO_WORKBENCH_PORT=8796
 Environment=AUDIO_WORKBENCH_OUT=/var/lib/voxelwright-audio/ai
 Environment=AUDIO_WORKBENCH_CATALOG=/var/lib/voxelwright-audio/catalog.json
 Environment=AUDIO_WORKBENCH_STAGING=/var/lib/voxelwright-audio/staging
-Environment=AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://studio.voxels.world
+Environment=AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://voxels.world
 ExecStart=/opt/voxelwright-audio/node/bin/node /opt/voxelwright-audio/app/engine/sound/workbench/server.mjs --mode hosted
 Restart=on-failure
 RestartSec=3

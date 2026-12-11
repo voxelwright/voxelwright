@@ -1,22 +1,23 @@
-// studio.voxels.world: a landing page with two doors (Car Podium, Audio Studio) and the latest podium build,
+// voxels.world/studio: the hub and the latest podium build,
 // each the engine's page from its own commit with that commit's car bake (engine/podium/build.mjs).
 //
 //   node deploy/studio.mjs publish --car <baked car json> [--allow-dirty] [--allow-unpushed] [--replace] [--no-deploy] [--dry-run]
-//   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--cache <dir>] [--local <folder of builds>] [--no-waveforms]
+//   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--cache <dir>] [--local <builds> | --release <tag> --sha256 <digest>] [--no-waveforms]
 //
 // The car is baked on the machine that has its sources (the workbench, ~/.village), never in CI, so a build is
 // published from there: `publish` builds this checkout's podium with the car beside it, packs it, and uploads it as the
 // GitHub prerelease `studio-<12 hex>` (never Latest, so the realm's releases keep that), then asks the `studio`
 // workflow to deploy. Assembly mounts the showroom, Audio Studio and Finish & Fittings in one asset tree.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, cpSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { all, copyRadioIcons } from '../engine/podium/build.mjs'
 import { assembleAudio } from './assemble-audio.mjs'
-import { AUDIO_PREFIX } from './public-routes.mjs'
+import { AUDIO_PREFIX, STUDIO_PREFIX } from './public-routes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
@@ -41,7 +42,7 @@ function publishedTime(raw, publishedAt = raw.builtAt) {
   return time
 }
 
-/** studio.voxels.world's Content-Security-Policy: the engine's page needs wasm and workers, nothing off the site. */
+/** Studio's Content-Security-Policy. The Podium needs Wasm and workers. */
 export function studioCsp() {
   return [
     "default-src 'self'",
@@ -62,22 +63,22 @@ export function studioCsp() {
 
 export function studioHeaders() {
   return [
-    '# studio.voxels.world (deploy/studio.mjs)',
-    '/*',
+    '# voxels.world/studio (deploy/studio.mjs)',
+    `${STUDIO_PREFIX}/*`,
     '  X-Content-Type-Options: nosniff',
     '  Referrer-Policy: strict-origin-when-cross-origin',
     '  Strict-Transport-Security: max-age=31536000; includeSubDomains',
     '  Permissions-Policy: camera=(), microphone=(), geolocation=()',
     `  Content-Security-Policy: ${studioCsp()}`,
-    '/index.json',
+    `${STUDIO_PREFIX}/index.json`,
     '  Cache-Control: no-cache',
-    '/podium/*',
+    `${STUDIO_PREFIX}/podium/*`,
     '  Cache-Control: no-cache',
-    '/finish/*',
+    `${STUDIO_PREFIX}/finish/*`,
     '  Cache-Control: no-cache',
-    `/${podiumPreview}`,
+    `${STUDIO_PREFIX}/${podiumPreview}`,
     '  Cache-Control: no-cache',
-    '/',
+    `${STUDIO_PREFIX}/`,
     '  Cache-Control: no-cache',
     '',
   ].join('\n')
@@ -341,12 +342,12 @@ export function landingHtml(kitCss, { modelCount, cueCount } = {}) {
     <article class="studio-module" aria-labelledby="podium-title">
       <h2 class="studio-label" id="podium-title">01 // CAR PODIUM</h2>
       <figure class="studio-preview studio-podium">
-        <img src="/${podiumPreview}" width="600" height="273" alt="Red Richter K3 under studio lights">
+        <img src="./${podiumPreview}" width="600" height="273" alt="Red Richter K3 under studio lights">
         <figcaption class="studio-caption">RICHTER K3 // CAR PODIUM <span class="studio-orbit">3D <span aria-hidden="true">↻</span></span></figcaption>
       </figure>
       <p class="studio-description">Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.</p>
       <p class="studio-meta">WebGPU${countLabel(modelCount, 'model')}</p>
-      <a class="studio-cta studio-cta-primary" href="/podium/">OPEN THE PODIUM →</a>
+      <a class="studio-cta studio-cta-primary" href="./podium/">OPEN THE PODIUM →</a>
     </article>
     <article class="studio-module" aria-labelledby="audio-title">
       <h2 class="studio-label" id="audio-title">02 // AUDIO STUDIO · AW-03</h2>
@@ -365,7 +366,7 @@ export function landingHtml(kitCss, { modelCount, cueCount } = {}) {
       <a class="studio-cta" href="${AUDIO_STUDIO}">OPEN AUDIO STUDIO →</a>
     </article>
   </main>
-  <footer class="studio-footer"><div><p class="studio-width">A part of <a href="https://voxels.world/">Voxelwright</a> · Car Podium requires WebGPU</p></div></footer>
+  <footer class="studio-footer"><div><p class="studio-width">A part of <a href="/">Voxelwright</a> · <a href="./finish/">Finish &amp; Fittings</a> · Car Podium requires WebGPU</p></div></footer>
 </body>
 </html>
 `
@@ -402,26 +403,34 @@ export async function writeSite(out, builds, audioOptions) {
   const latest = builds.toSorted((a, b) => b.time - a.time)[0]
   if (!latest) throw new Error('no podium builds to publish')
   rmSync(out, { recursive: true, force: true })
-  mkdirSync(out, { recursive: true })
-  const newest = join(out, 'podium')
+  const studio = join(out, STUDIO_PREFIX.slice(1))
+  mkdirSync(studio, { recursive: true })
+  const newest = join(studio, 'podium')
   cpSync(latest.dir, newest, { recursive: true })
-  copyRadioIcons(out)
-  cpSync(join(newest, 'kit'), join(out, 'kit'), { recursive: true })
-  const kitCss = readdirSync(join(out, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
+  // Published Podium bundles still carry the original navigation markup. Update the copy we serve.
+  const oldLinks = '<a href="/">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a>'
+  const links = `<a href="${STUDIO_PREFIX}/">Studio</a><a href="${AUDIO_STUDIO}">Audio Studio</a>`
+  for (const file of files(newest).filter((path) => /\.(?:js|html)$/.test(path))) {
+    const text = readFileSync(file, 'utf8')
+    if (text.includes(oldLinks)) writeFileSync(file, text.replaceAll(oldLinks, links))
+  }
+  copyRadioIcons(studio)
+  cpSync(join(newest, 'kit'), join(studio, 'kit'), { recursive: true })
+  const kitCss = readdirSync(join(studio, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
   if (!kitCss) throw new Error('the newest build has no kit stylesheet')
   const { cars } = JSON.parse(readFileSync(join(newest, 'build.json'), 'utf8'))
   const audio = await assembleAudio(join(out, AUDIO_PREFIX.slice(1)), audioOptions)
-  cpSync(join(here, 'finish'), join(out, 'finish'), { recursive: true })
-  copyFileSync(join(repo, 'engine/page/valet/suv-Red.webp'), join(out, podiumPreview))
-  writeFileSync(join(out, 'index.html'), landingHtml(`/kit/${kitCss}`, { modelCount: cars?.length || 1, cueCount: audio.cues }))
+  cpSync(join(here, 'finish'), join(studio, 'finish'), { recursive: true })
+  copyFileSync(join(repo, 'engine/page/valet/suv-Red.webp'), join(studio, podiumPreview))
+  writeFileSync(join(studio, 'index.html'), landingHtml(`./kit/${kitCss}`, { modelCount: cars?.length || 1, cueCount: audio.cues }))
   writeFileSync(join(out, '_headers'), studioHeaders() + audio.headers)
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.
-  const buildPrefix = `/b/${latest.commit.slice(0, 12)}/`
-  writeFileSync(join(out, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
-  writeFileSync(join(out, '_redirects'), `${buildPrefix}* /podium/:splat 200\n/b/:commit/ /podium/ 302\n/b/:commit /podium/ 302\n`)
-  writeFileSync(join(out, '404.html'), '<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="/">Voxelwright Studio</a></p>\n')
-  writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\nDisallow: /audio/auth/\nDisallow: /audio/staging/\nDisallow: /audio/mcp\n')
+  const buildsPath = `${STUDIO_PREFIX}/b`
+  const podiumPath = `${STUDIO_PREFIX}/podium/`
+  writeFileSync(join(studio, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
+  writeFileSync(join(out, '_redirects'), `${buildsPath}/${latest.commit.slice(0, 12)}/* ${podiumPath}:splat 200\n${buildsPath}/:commit/ ${podiumPath} 302\n${buildsPath}/:commit ${podiumPath} 302\n`)
+  writeFileSync(join(studio, '404.html'), `<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="${STUDIO_PREFIX}/">Voxelwright Studio</a></p>\n`)
   const all = files(out)
   if (all.length > MAX_FILES) throw new Error(`${all.length} files, over the host's ${MAX_FILES}`)
   let bytes = 0
@@ -463,8 +472,8 @@ async function publish() {
       ['tar', ['-czf', join(work, PACK), '-C', out, '.']],
       ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']]] : []),
       ['gh', ['release', 'create', tag, join(work, PACK), join(out, 'build.json'), '--target', commit, '--prerelease', '--latest=false',
-        '--title', `Car Podium ${commit.slice(0, 7)} (${branch})`, '--notes', `The Car Podium as built from ${commit} on ${branch}, for studio.voxels.world. Made by deploy/studio.mjs.`]],
-      ...(flag('no-deploy') ? [] : [['gh', ['workflow', 'run', 'studio.yml', '--ref', 'main']]]),
+        '--title', `Car Podium ${commit.slice(0, 7)} (${branch})`, '--notes', `The Car Podium as built from ${commit} on ${branch}, for voxels.world/studio. Made by deploy/studio.mjs.`]],
+      ...(flag('no-deploy') ? [] : [['gh', ['workflow', 'run', 'studio.yml', '--ref', 'main', '-f', 'target=dev']]]),
     ]
     for (const [cmd, args] of steps) {
       console.log(`${dry ? '[dry-run] ' : ''}${cmd} ${args.join(' ')}`)
@@ -473,7 +482,7 @@ async function publish() {
       if (r.status !== 0) throw new Error(`${cmd} failed (${r.status})`)
     }
     if (dry) console.log(`built ${out}; nothing uploaded`)
-    else console.log(`published ${tag}${flag('no-deploy') ? '' : '; the studio workflow will deploy it'}`)
+    else console.log(`published ${tag}${flag('no-deploy') ? '' : '; requested a Studio staging deploy'}`)
   } finally {
     if (!dry) rmSync(work, { recursive: true, force: true })
   }
@@ -494,17 +503,29 @@ async function assemble() {
     }
   } else {
     const cache = resolve(arg('cache', join(homedir(), '.cache', 'vw-studio')))
+    const release = arg('release', null), expectedDigest = arg('sha256', null)
+    if ((release || expectedDigest) && (!isStudioTag(release) || !/^[0-9a-f]{64}$/.test(expectedDigest))) {
+      throw new Error('pin both --release studio-<12 hex> and --sha256 <64 hex>')
+    }
     const listed = JSON.parse(run('gh', ['release', 'list', '--limit', '1000', '--json', 'tagName,publishedAt,isPrerelease']))
-    const tags = listed.filter((r) => isStudioTag(r.tagName)).sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1)).slice(0, 1)
+    const tags = listed.filter((r) => r.isPrerelease && (release ? r.tagName === release : isStudioTag(r.tagName)))
+      .sort((a, b) => (a.publishedAt < b.publishedAt ? 1 : -1)).slice(0, 1)
     for (const { tagName, publishedAt } of tags) {
-      // A folder per tag and publish time: a replaced release is fetched again.
+      // Cache the archive, then verify and extract it afresh for each deployment.
       const dir = join(cache, `${tagName}-${Date.parse(publishedAt)}`), unpacked = join(dir, 'build')
-      if (!existsSync(join(unpacked, 'build.json'))) {
-        rmSync(dir, { recursive: true, force: true })
-        mkdirSync(unpacked, { recursive: true })
+      const archive = join(dir, PACK)
+      if (!existsSync(archive)) {
+        mkdirSync(dir, { recursive: true })
         run('gh', ['release', 'download', tagName, '--pattern', PACK, '--dir', dir])
-        run('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', join(dir, PACK), '-C', unpacked])
       }
+      const hash = createHash('sha256')
+      for await (const chunk of createReadStream(archive)) hash.update(chunk)
+      const digest = hash.digest('hex')
+      if (expectedDigest && digest !== expectedDigest) throw new Error(`Podium archive SHA-256 does not match the approved ${tagName} build`)
+      console.log(`Podium archive ${tagName} SHA-256 ${digest}`)
+      rmSync(unpacked, { recursive: true, force: true })
+      mkdirSync(unpacked, { recursive: true })
+      run('tar', ['--no-same-owner', '--no-same-permissions', '-xzf', archive, '-C', unpacked])
       const raw = JSON.parse(readFileSync(join(unpacked, 'build.json'), 'utf8'))
       if (tagOf(raw.commit) !== tagName) throw new Error(`${tagName} holds a build of ${raw.commit}`)
       checkBuild(unpacked, raw.commit)

@@ -9,8 +9,7 @@
 import { adopt, defineLook, getStage, release, refresh, SLIM_FINISHES, toast as vxToast } from '/kit/src/index.js'
 
 // Resolve workbench-relative routes from the page, even when this module is bundled in assets/.
-const workbenchBase = new URL('.', location.href).pathname.slice(0, -1)
-const workbenchPath = (path) => workbenchBase + path
+const workbenchPath = (path) => `.${path}`
 
 // ── AW-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
 const AW03_BRAND = Object.freeze({
@@ -2279,8 +2278,8 @@ $('#btn-mcp-info').addEventListener('click', () => {
   const dlg = $('#mcp-dialog')
   const section = (title, body) => el('div', { class: 'mcp-section' }, el('h3', {}, title), body)
   const httpHint = isAccessMode()
-    ? `POST ${location.origin}${workbenchPath('/mcp')}\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
-    : `POST ${location.origin}${workbenchPath('/mcp')}  (MCP 2025-03-26, JSON-RPC 2.0)`
+    ? `POST ${new URL('./mcp', location.href)}\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
+    : `POST ${new URL('./mcp', location.href)}  (MCP 2025-03-26, JSON-RPC 2.0)`
   mount($('#mcp-body'),
     el('p', {}, 'AI agents (Claude Code, Codex, Antigravity, Cursor) can read prompts, regenerate sounds, import files and links, save drafts and run the FM stations through the ', el('code', {}, 'voxelwright-audio'), ' MCP server.'),
     section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.mjs'] } } }, null, 2))),

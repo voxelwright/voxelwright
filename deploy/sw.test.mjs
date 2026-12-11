@@ -104,6 +104,13 @@ function loadSw({ version = 'abc123def456', precache = ['/', '/manifest.webmanif
   return { stores, caches, dispatchLifecycle, dispatchFetch, dispatchMessage, state: () => ({ skipped, claimed }) }
 }
 
+test('game service worker leaves Studio navigation and Audio requests to the network', async () => {
+  const sw = loadSw({ fetchImpl: () => { throw new Error('Studio must bypass this worker') } })
+  for (const path of ['/studio?from=game', '/studio/podium/', '/studio/audio/api/status']) {
+    assert.equal((await sw.dispatchFetch(`https://voxels.world${path}`, {}, { mode: 'navigate' })).handled, false)
+  }
+})
+
 test('install precaches shell files and activate prunes older shell caches without touching releases', async () => {
   const fetched = []
   const sw = loadSw({

@@ -1,6 +1,6 @@
 # podium
 
-The hosted Car Podium for [studio.voxels.world](https://studio.voxels.world/): the engine's page from this
+The hosted Car Podium for [voxels.world/studio](https://voxels.world/studio/): the engine's page from this
 checkout on the workbench stage, with the selected car bakes beside it and the visitor's controls (`page/podium-ui.ts`) in place
 of the workshop's Studio.
 

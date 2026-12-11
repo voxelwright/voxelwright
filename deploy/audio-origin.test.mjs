@@ -86,7 +86,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       mode: 'hosted',
       originSecret,
       ownerEmail,
-      publicOrigin: 'https://studio.voxels.world',
+      publicOrigin: 'https://voxels.world',
       outDir,
       catalogPath,
       stagingDir,

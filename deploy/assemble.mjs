@@ -17,6 +17,7 @@ import { constants as fsConstants, copyFileSync, cpSync, existsSync, linkSync, m
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { landingFiles, landingFront, LANDING_HEADERS } from './landing.mjs'
+import { AUDIO_PREFIX, DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
 import { withPublicLaunch } from './world-launch.mjs'
 import { BAY_CACHE, RELEASE_CACHE, securityHeaders } from './worker.mjs'
 
@@ -56,6 +57,9 @@ for (const file of files(realm)) {
 placeWorld(join(here, 'og-world.png'), 'og.png')
 placeWorld(join(here, 'logo-world.png'), 'logo.png')
 placeWorld(join(here, 'manifest.webmanifest'), 'manifest.webmanifest')
+for (const file of ['index.html', 'transfer.mjs']) {
+  placeWorld(join(here, 'save-transfer', file), `save-transfer/${file}`)
+}
 for (const icon of ['favicon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
   placeWorld(join(here, 'icons', icon), `icons/${icon}`)
 }
@@ -84,7 +88,7 @@ ${LANDING_HEADERS}`
 } else console.log(`assemble: no landing in ${relative(repo, realm)}: zahynailo.dev's / is the plain front page (node engine/sf/build.mjs)`)
 
 const personal = 'https://zahynailo.dev'
-const worldOrigin = dev ? 'https://dev.voxels.world' : 'https://voxels.world'
+const worldOrigin = dev ? DEV_WORLD_ORIGIN : WORLD_ORIGIN
 const FAVICON = '<link rel="icon" href="/icons/favicon.png" sizes="32x32" type="image/png">'
 const TITLE = dev ? 'Voxelwright (Dev) — San Francisco' : 'voxels.world — San Francisco'
 const DESCRIPTION = 'Walk or drive through a full-scale San Francisco made of 10 cm voxels. Play in your browser at voxels.world.'
@@ -176,7 +180,8 @@ function assemble(folder, entries, headers, world) {
 
   if (world) {
     page('404.html', NOT_FOUND)
-    writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nAllow: /\n')
+    const audioRules = ['auth/', 'staging/', 'mcp'].map((path) => `Disallow: ${AUDIO_PREFIX}/${path}`).join('\n')
+    writeFileSync(join(out, 'robots.txt'), dev ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\n${audioRules}\n`)
     // Build the PWA service worker with a deterministic shell version and precache list from the assembled output.
     const isCoreShell = (p) => (
       p === 'manifest.webmanifest' ||

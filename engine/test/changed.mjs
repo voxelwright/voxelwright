@@ -63,7 +63,7 @@ export const RULES = [
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],
   [/^engine\/landing\//, 'the landing', ['types']],
   [/^engine\/studio\//, 'the in-game T3 Studio Bridge & Game-Use MCP server', ['studio', 'asset-workbench', 'buffer-qa']],
-  [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (studio.voxels.world)', ['types', 'podium']],
+  [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],
   [/^engine\/page\/workbench(-vehicle|-camera)?\.ts$/, 'generalized Asset Workbench & vehicle adapter', ['types', 'asset-workbench', 'studio', 'workbench-determinism']],
   [/^engine\/page\/studio\/cutaway\.ts$/, "the cutaway review cameras and contact sheet", ['types', 'maker-qa']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio', 'asset-workbench']],

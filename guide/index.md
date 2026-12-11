@@ -20,7 +20,7 @@ flowchart LR
   end
   subgraph Cloudflare["deploy/: Cloudflare Workers"]
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
-    StudioW["voxelwright-studio<br/>hub, podium, audio and hardware"]
+    StudioW["voxelwright-studio-paths<br/>/studio hub, podium, audio and hardware"]
     RedirectW["voxelwright-redirects<br/>legacy host redirects"]
     SiteW["zahynailo<br/>static site and blog"]
   end

@@ -1,6 +1,6 @@
 # Voxelwright Audio Workbench Origin Backend (`voxelwright-audio.service`)
 
-Hardened Node.js origin service for `https://studio.voxels.world/audio`.
+Hardened Node.js origin service for `https://voxels.world/studio/audio`.
 
 Cloudflare Workers Static Assets (`voxelwright-studio`, built by `node deploy/studio.mjs assemble`) serves the slim Voxelmorphism web UI, CSS, fonts, bundled JS, and static fallback catalog/audio directly from the edge. This origin service handles only what Workers cannot run natively:
 
@@ -23,7 +23,7 @@ Cloudflare Workers Static Assets (`voxelwright-studio`, built by `node deploy/st
 AUDIO_WORKBENCH_ORIGIN_SECRET=<32+ byte random secret shared with Worker>
 # Replace with the owner's email, the one the Worker's OWNER_EMAIL holds.
 AUDIO_WORKBENCH_OWNER_EMAIL=owner@example.com
-# The systemd unit sets AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://studio.voxels.world.
+# The systemd unit sets AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://voxels.world.
 # Optional: set to enable live AI regeneration from the hosted workbench
 # FAL_KEY=...
 # GEMINI_API_KEY=...

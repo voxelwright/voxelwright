@@ -11,8 +11,20 @@ import { gzipSync } from 'node:zlib'
 import cloudflareConfig from './cloudflare.config.ts'
 import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
+import { importSave } from './save-transfer/transfer.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+
+test('save transfer copies a versioned save to an empty browser store only', () => {
+  const values = new Map()
+  const storage = { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
+  const raw = JSON.stringify({ v: 1, records: { loader: { at: 1, value: { id: 'synthetic' } } } })
+  assert.match(importSave(storage, '{"records":[]}'), /Choose a Voxelwright save/)
+  assert.equal(values.size, 0)
+  assert.match(importSave(storage, raw), /Save imported/)
+  assert.match(importSave(storage, '{"v":1,"records":{}}'), /was kept/)
+  assert.equal(values.get('voxelwright.save'), raw)
+})
 
 test('assemble separates the personal site from the public realm', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
@@ -55,6 +67,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
+  assert.match(read('dist-world/save-transfer/index.html'), /Move your saved game/)
+  assert.match(read('dist-world/save-transfer/transfer.mjs'), /voxelwright\.save/)
+  assert.match(read('dist-world/robots.txt'), /Disallow: \/studio\/audio\/auth\//)
 
   // deploy/dist: site alone, no realm files, no alpha notice
   assert.equal(read('dist/index.html'), '<html><body>Personal</body></html>')
@@ -227,7 +242,7 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     assert.equal(personal.assets.runWorkerFirst, undefined)
     assert.equal(personal.assets.notFoundHandling, '404-page')
     assert.equal(world.name, 'voxelwright')
-    assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world'])
+    assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
     assert.equal(world.entrypoint, './world-worker.mjs')
     assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '!/releases/*.br', '!/bay/*.br', '/weather', '/api/feedback', '/api/admin/*'])
     assert.equal(world.env.ASSETS.type, 'assets')
