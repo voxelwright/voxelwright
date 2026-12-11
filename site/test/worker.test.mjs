@@ -111,7 +111,7 @@ test("runWorkerFirst matches every page route and no asset", async () => {
     const pages = files.filter((f) => f.endsWith("/index.html")).map((f) => f.slice(0, -"index.html".length));
     const assetsOnly = files.filter((f) => !f.endsWith("/index.html"));
     assert.ok(!pages.includes("/"), "mounted under /blog/, the site builds no page at /");
-    for (const route of ["/blog/", "/blog/voxelmorphism/", "/blog/tags/", "/blog/kitchen-sink/"]) {
+    for (const route of ["/blog/", "/blog/tags/", "/blog/kitchen-sink/"]) {
       assert.ok(pages.includes(route), `missing page ${route}`);
       assert.ok(assetsOnly.includes(markdownTwin(route, "/blog/")), `missing Markdown twin for ${route}`);
     }

@@ -75,7 +75,7 @@ test("a feature whose flag is on adds its page, its files and its tags on every 
     assert.match(fs.readFileSync(path.join(out, "blog/hello/index.html"), "utf8"), /<h1>Hello<\/h1>/);
     assert.equal(fs.readFileSync(path.join(out, "blog/hello.md"), "utf8"), "# Hello\n");
     assert.equal(fs.readFileSync(path.join(out, "blog/hello/hello.js"), "utf8"), "console.log('hello there');");
-    for (const file of ["blog/index.html", "blog/voxelmorphism/index.html", "blog/hello/index.html", "404.html"]) {
+    for (const file of ["blog/index.html", "blog/tags/index.html", "blog/hello/index.html", "404.html"]) {
       const html = fs.readFileSync(path.join(out, file), "utf8");
       assert.match(html, /<meta name="hello" content="1"><\/head>/, file);
       assert.match(html, /<script src="\/blog\/hello\/hello\.js" data-on="[a-z-]+"><\/script><\/body>/, file);
@@ -115,11 +115,11 @@ test("SITE_FLAGS turns a feature on in a dev build only", async () => {
 });
 
 test("a feature cannot replace a page through another spelling of its address", async () => {
-  for (const route of ["/voxelmorphism//", "/nested/../voxelmorphism/", "/Voxelmorphism/"]) {
+  for (const route of ["/tags//", "/nested/../tags/", "/Tags/"]) {
     const root = fixture({ "features/grab/feature.mjs": `export default { pages: () => [{ path: ${JSON.stringify(route)}, title: "Mine", html: "<h1>Mine</h1>", markdown: "# Mine\\n" }] };` });
     try {
-      // "/Voxelmorphism/" only collides where the file system ignores case; elsewhere it is simply another page
-      const sensitive = route === "/Voxelmorphism/" && !fs.existsSync(root.toUpperCase());
+      // "/Tags/" only collides where the file system ignores case; elsewhere it is simply another page
+      const sensitive = route === "/Tags/" && !fs.existsSync(root.toUpperCase());
       if (sensitive) continue;
       await assert.rejects(run(root, { grab: true }), (e) => e instanceof ContentError && /written twice|already exists/.test(e.message), route);
     } finally {

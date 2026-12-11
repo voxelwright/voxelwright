@@ -16,6 +16,18 @@
   in wood, metal or translucent plastic.
   <!-- 2026-11-18: “changing light scheme on LED keyboards and changing keycaps (materials and shape)” -->
 
+- **UI v1 hardware builds (#1351).** Studio and hardware menus use the kit's composable build.
+  A fixed top plate and its lip hide the lower skirt as a cap descends. A latched key rises back
+  to rest while its own fitting stays lit. Show the dark fitting on every inactive tab, list
+  row, switch and VU pinhole. Light stays in the fitting and on its immediate walls.
+- Match the optics to the material. Opaque caps keep light at the socket or shine-through legend.
+  Frosted caps diffuse internal light across a faint stem silhouette. Clear caps show the switch
+  inside with the emitter at the north or south edge, clear of the white legend. Glazed plates
+  catch a brighter reflection and matte plates absorb it at the lip. VU lamps always use
+  emerald, amber and Vermilion for signal level.
+- Keep scroll content behind fixed aperture lips. Seat the scrollbar thumb and roller in their
+  own slots and keep the mixer scrub strip dark underneath its segments, including on ceramic.
+  Shortcut labels sit on raised caps.
 - Prove one working specimen for every new physical control family. Verify its shape on the
   shared voxel renderer, then operate it beside its siblings at normal size. The close-up reveals
   how it is built. The bank reveals whether it belongs on the device.
@@ -51,7 +63,8 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   3D WebGPU with local emissive groove bounce and a zero-shift CSS fallback — never flat generic boxes
   or rounded glass pills. The **in-game smartphone OS, phone apps, and full-screen SF Map** are the
   intentional exception: clean, refined in-world software (warm charcoal/cream and dark slate) rather
-  than chunky voxel hardware.
+  than chunky voxel hardware. BayOS and the full-screen World Map stay outside the hardware build
+  scope, including when mounted inside a hardware wrapper.
   <!-- 2026-12-06: Phone apps & full-screen map are clean software inside the world; hardware UI uses 3D voxel craft with local groove lighting. -->
 
 - **Frequency-gated motion & direct manipulation.** Keyboard-initiated and high-frequency actions

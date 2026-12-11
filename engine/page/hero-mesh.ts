@@ -14,8 +14,8 @@ import type { DynamicShadows } from './dynamic-shadows.ts'
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, CRASH_SHADING_WGSL, crashCpuCounts, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, sampleCrashGrid, showCrashGrid, type CrashGridShown, type DeformState, type DeformVec3 } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
 
-export const HERO_INSTANCE_BYTES = 832
-export const HERO_SHADOW_BYTES = 624
+export const HERO_INSTANCE_BYTES = 848
+export const HERO_SHADOW_BYTES = 640
 export const HERO_VIEW_BYTES = 272
 export const HERO_CUT_CORE = 7
 import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
@@ -445,6 +445,53 @@ function windscreenFritOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegati
   let frit = table[key]
   if (frit === undefined) { frit = heroWindscreenFrit(mesh, size, frontZ, frontNegative); table[key] = frit }
   return frit
+}
+
+/**
+ * Rest-space front hinge pivot `[x, y, z]` of the driver's front-left door (`HERO_PART_ID.DOOR_FL`, #1279),
+ * computed once per mesh from its `DOOR_FL` vertex bounds along the vehicle's forward and outer lateral edges.
+ * Returns `null` when the mesh carries no `DOOR_FL` vertices (e.g. sub-meshes or coarse LOD1 shells).
+ */
+export function heroDoorFLHinge(mesh: Pick<MeshData, 'vertices'>, size: V3, frontZ: boolean, frontNegative: boolean): V3 | null {
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const count = mesh.vertices.byteLength / VERTEX_BYTES
+  let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity
+  let hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity
+  let n = 0
+  for (let i = 0; i < count; i++) {
+    const o = i * VERTEX_BYTES
+    if (v.getUint8(o + 19) !== HERO_PART_ID.DOOR_FL) continue
+    const x = readHalf(v.getUint16(o, true))
+    const y = readHalf(v.getUint16(o + 2, true))
+    const z = readHalf(v.getUint16(o + 4, true))
+    if (x < lo0) lo0 = x; if (x > hi0) hi0 = x
+    if (y < lo1) lo1 = y; if (y > hi1) hi1 = y
+    if (z < lo2) lo2 = z; if (z > hi2) hi2 = z
+    n++
+  }
+  if (n < 8) return null
+  const lo = [lo0, lo1, lo2], hi = [hi0, hi1, hi2]
+  const axis = frontZ ? 2 : 0
+  const across = 2 - axis
+  const sign = frontNegative ? -1 : 1
+  const span = Math.max(0, hi[axis] - lo[axis])
+  const inset = Math.min(1.5, span * 0.06)
+  const hingeAlong = sign > 0 ? hi[axis] - inset : lo[axis] + inset
+  const doorMidAcross = 0.5 * (lo[across] + hi[across])
+  const hingeAcross = doorMidAcross < size[across] * 0.5 ? lo[across] : hi[across]
+  const out: [number, number, number] = [0, 0.5 * (lo1 + hi1), 0]
+  out[axis] = hingeAlong
+  out[across] = hingeAcross
+  return out
+}
+const doorFLHinges = new WeakMap<MeshData, (V3 | null | undefined)[]>()
+function doorFLHingeOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean): V3 | null {
+  const key = (frontZ ? 2 : 0) | (frontNegative ? 1 : 0)
+  let table = doorFLHinges.get(mesh)
+  if (!table) { table = [undefined, undefined, undefined, undefined]; doorFLHinges.set(mesh, table) }
+  let hinge = table[key]
+  if (hinge === undefined) { hinge = heroDoorFLHinge(mesh, size, frontZ, frontNegative); table[key] = hinge }
+  return hinge
 }
 /**
  * How each car's live occupancy texture was written (#958): `whole` (made and packed whole, or with no box), `box` (a
@@ -1959,6 +2006,8 @@ struct Instance {
   restSize: vec4f, occOrigin: vec4f, occScale: vec4f,
   // #1137: per-mesh measured windscreen frit perimeter: (yFoot, yHeader, halfWFoot, halfWHeader) and (alongMin, alongMax, rake, 0).
   windscreen0: vec4f, windscreen1: vec4f,
+  // #1279: driver front-left door hinge pivot in rest cells (xyz) and swing-open angle in radians (w >= 0).
+  doorFL: vec4f,
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> tubeLights: TubeLights;
@@ -2027,6 +2076,13 @@ fn crashDetail() -> bool {
 fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: vec3f, bakedAO: f32) -> SurfaceVertex {
   var bent = DeformResult(p, n, 0.0, 0.0);
   if (crashActive()) { bent = crashMove(p, n, tags); }
+  if (tags.w == ${HERO_PART_ID.DOOR_FL}u && obj.doorFL.w > 0.005) {
+    let c = cos(-obj.doorFL.w);
+    let s = sin(-obj.doorFL.w);
+    let rel = bent.pos - obj.doorFL.xyz;
+    bent.pos = obj.doorFL.xyz + vec3f(rel.x * c + rel.z * s, rel.y, -rel.x * s + rel.z * c);
+    bent.norm = normalize(vec3f(bent.norm.x * c + bent.norm.z * s, bent.norm.y, -bent.norm.x * s + bent.norm.z * c));
+  }
   let world = obj.worldMat * vec4f(bent.pos, 1);
   let cur = view.vp * world;
   var prev = vec4f(0);
@@ -2072,8 +2128,8 @@ fn crashOpened(in: SurfaceVertex) -> bool {
 // Whenever a Cleave plane, coarse carve, or detached body panel opens the shell, retain interior backfaces
 // and shade them as primed stamped steel so openings never show empty road through the hull.
 fn shellOpened() -> bool {
-  return obj.occOrigin.w > 0.5 && (obj.crop.w > 0 || (obj.sizeMode.w & 1u) != 0u
-    || (obj.parts.x & ${HERO_BODY_PANEL_MASK}u) != ${HERO_BODY_PANEL_MASK}u);
+  return obj.doorFL.w > 0.005 || (obj.occOrigin.w > 0.5 && (obj.crop.w > 0 || (obj.sizeMode.w & 1u) != 0u
+    || (obj.parts.x & ${HERO_BODY_PANEL_MASK}u) != ${HERO_BODY_PANEL_MASK}u));
 }
 fn faceRimMask(v: u32) -> u32 {
   return select(0u, v >> 2u, (v & 3u) == 2u);
@@ -4778,6 +4834,7 @@ struct HeroShadowObj {
   liveDirtyHi: vec4f,
   occOrigin: vec4f,
   occScale: vec4f,
+  doorFL: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> dynShadow: DynShadowUniforms;
@@ -4792,10 +4849,17 @@ const CRASH_POS_ONLY: bool = true;
 ${HERO_CRASH_MOVE_WGSL}
 
 fn shadowMovePos(p: vec3f, tags: vec4u) -> vec3f {
+  var moved = p;
   if (crashActive()) {
-    return crashMove(p, vec3f(0.0, 1.0, 0.0), tags).pos;
+    moved = crashMove(p, vec3f(0.0, 1.0, 0.0), tags).pos;
   }
-  return p;
+  if (tags.w == ${HERO_PART_ID.DOOR_FL}u && obj.doorFL.w > 0.005) {
+    let c = cos(-obj.doorFL.w);
+    let s = sin(-obj.doorFL.w);
+    let rel = moved - obj.doorFL.xyz;
+    moved = obj.doorFL.xyz + vec3f(rel.x * c + rel.z * s, rel.y, -rel.x * s + rel.z * c);
+  }
+  return moved;
 }
 
 fn shadowProjectClip(localWorldPos: vec3f) -> vec4f {
@@ -4968,6 +5032,8 @@ export interface HeroInstance {
   readonly liveryOn?: boolean
   /** The car's drawn lamp signature (`packLamps`); none draws the look every hero had before. */
   readonly lamps?: HeroLamps
+  /** Front-left (driver) door swing-open angle in radians (`0` closed, #1279). */
+  readonly doorFLOpen?: number
 }
 export interface HeroView {
   /** Main camera light grid offset from this view (also used by the mirrored podium camera). */
@@ -5130,6 +5196,8 @@ export interface HeroShadowCaster {
   readonly deformScale?: number
   readonly deformOrigin?: V3
   readonly frontZ?: boolean
+  readonly frontNegative?: boolean
+  readonly doorFLOpen?: number
   readonly partMask?: number
   readonly ejected?: boolean
   readonly planes?: readonly HeroPlane[]
@@ -6383,13 +6451,22 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           words[base+194] = live ? live.origin[2] : 0
           words[base+195] = occScaleVal < 0.99 ? 1 : 0
           words[base+196] = occScaleVal; words[base+197] = occScaleVal; words[base+198] = occScaleVal; words[base+199] = asset.gridPer || 1
-          const ws = windscreenFritOf(asset.mesh, asset.size, Boolean(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2)), Boolean(instance.frontNegative))
+          const frontZFlag = Boolean(instance.frontZ ?? ((instance.deform?.front ?? 0) >= 2))
+          const frontNegFlag = Boolean(instance.frontNegative)
+          const ws = windscreenFritOf(asset.mesh, asset.size, frontZFlag, frontNegFlag)
           if (ws) {
             words[base+200] = ws.yFoot; words[base+201] = ws.yHeader; words[base+202] = ws.halfWFoot; words[base+203] = ws.halfWHeader
             words[base+204] = ws.alongMin; words[base+205] = ws.alongMax; words[base+206] = ws.rake; words[base+207] = 0
           } else {
             words[base+200] = 0; words[base+201] = 0; words[base+202] = 0; words[base+203] = 0
             words[base+204] = 0; words[base+205] = 0; words[base+206] = 0; words[base+207] = 0
+          }
+          const doorOpen = instance.doorFLOpen ?? 0
+          const doorHinge = doorOpen > 0.005 ? doorFLHingeOf(asset.mesh, asset.size, frontZFlag, frontNegFlag) : null
+          if (doorHinge) {
+            words[base+208] = doorHinge[0]; words[base+209] = doorHinge[1]; words[base+210] = doorHinge[2]; words[base+211] = doorOpen
+          } else {
+            words[base+208] = 0; words[base+209] = 0; words[base+210] = 0; words[base+211] = 0
           }
           poses.set(instance.skin,{ world: words.slice(base,base+16),
             origin: [origin[0], origin[1], origin[2]], lamps: [lamps[0], lamps[1], lamps[2], lamps[3]] })
@@ -6411,7 +6488,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           )
           const hasClipPlane = (view.clipBelowY ?? -1e9) > -1e8
           const carved = Boolean(live || allPlanes.length > 0 || hasClipPlane)
-          const shellOpened = asset.gridPer > 1 && ((parts[0] & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK)
+          const shellOpened = (asset.gridPer > 1 && ((parts[0] & HERO_BODY_PANEL_MASK) !== HERO_BODY_PANEL_MASK)) || Boolean(doorHinge)
           draws.push({ asset, skin: instance.skin, assetGroup: assetGroup(asset),
             objectGroup, offset, cap: cap?.value ?? null, opaqueGlass: !!instance.opaqueGlass,
             carved, ejected: !!instance.ejected, crashActive: Boolean(crash?.gpu), shellOpened })
@@ -6751,6 +6828,21 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         shadowWordsF32[base + 153] = occScaleVal
         shadowWordsF32[base + 154] = occScaleVal
         shadowWordsF32[base + 155] = asset.gridPer || 1
+        const shadowDoorOpen = caster.doorFLOpen ?? 0
+        const shadowDoorHinge = shadowDoorOpen > 0.005
+          ? doorFLHingeOf(asset.mesh, asset.size, Boolean(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2)), Boolean(caster.frontNegative))
+          : null
+        if (shadowDoorHinge) {
+          shadowWordsF32[base + 156] = shadowDoorHinge[0]
+          shadowWordsF32[base + 157] = shadowDoorHinge[1]
+          shadowWordsF32[base + 158] = shadowDoorHinge[2]
+          shadowWordsF32[base + 159] = shadowDoorOpen
+        } else {
+          shadowWordsF32[base + 156] = 0
+          shadowWordsF32[base + 157] = 0
+          shadowWordsF32[base + 158] = 0
+          shadowWordsF32[base + 159] = 0
+        }
 
         const objGroup = shadowObjectGroupFor(sg, state, shadowUniformBuf, occupancy?.view ?? dummyOccView, crash?.view ?? dummyCrashView)
         // Retain GPU resources bound into the shadow pass so a later `prepare()` rebuild in the same frame

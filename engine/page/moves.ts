@@ -62,6 +62,11 @@ export const NAMED: Record<string, Move> = {
   // arms down as sitting (forward to the wheel, from the chase camera they stood up beside the headrest). Upright as on a
   // bench, a tall driver's head stood 1 cm out of a 1.28 m roof (#255).
   drive: { hold: true, keys: [{ t: 0.5, sit: 1, lean: -0.42, nod: 0.38, liftL: 0.55, bendL: 0.75, outL: 0, liftR: 0.55, bendR: 0.75, outR: 0 }] },
+  // Physical car entry moves (#1279): skinned avatars always play the real `car_open`, `car_pull`, `car_enter` clips from `style-c.chr`;
+  // these named descriptors give rules and voxel-figure fallbacks matching timing.
+  car_open: { keys: [{ t: 0.35, liftR: 1.35, bendR: 0.45, lean: 0.08, twist: -0.14 }, { t: 1.0, liftR: 1.15, bendR: 1.05, lean: -0.05, twist: 0.25 }, { t: 1.37, liftR: 0.2, bendR: 0.2, lean: 0, twist: 0 }] },
+  car_pull: { keys: [{ t: 0.42, liftL: 1.5, liftR: 1.5, bendL: 0.45, bendR: 0.45, lean: 0.25, crouch: 0.14 }, { t: 1.1, liftL: 1.0, liftR: 1.0, bendL: 1.35, bendR: 1.35, lean: -0.18, twist: -0.45 }, { t: 1.67, liftL: 0.2, liftR: 0.2, bendL: 0.2, bendR: 0.2, lean: 0, twist: 0, crouch: 0 }] },
+  car_enter: { hold: true, keys: [{ t: 0.45, lean: 0.18, crouch: 0.25, swingR: 0.7, kneeR: 0.9 }, { t: 1.2, sit: 0.85, lean: -0.25, nod: 0.2, liftL: 0.5, bendL: 0.7, liftR: 0.5, bendR: 0.7 }, { t: 1.77, sit: 1, lean: -0.42, nod: 0.38, liftL: 0.55, bendL: 0.75, liftR: 0.55, bendR: 0.75 }] },
   jump: { keys: [{ t: 0.14, crouch: 0.55, liftL: -0.5, liftR: -0.5, lean: 0.25 }, { t: 0.34, rise: 6, crouch: 0, liftL: 2.3, liftR: 2.3, lean: 0 }, { t: 0.58, rise: 0, crouch: 0.45, liftL: 0.6, liftR: 0.6 }, { t: 0.8, crouch: 0, liftL: 0, liftR: 0 }] },
   // Up onto something with the hands.
   climb: { keys: [{ t: 0.12, liftL: 2.7, liftR: 2.7, bendL: 0.5, bendR: 0.5, crouch: 0.35, lean: 0.2 }, { t: 0.36, liftL: 1.3, liftR: 1.3, bendL: 1.2, bendR: 1.2, swingR: 1.25, kneeR: 1.5, lean: 0.55, crouch: 0.2 }, { t: 0.62, liftL: 0.3, liftR: 0.3, bendL: 0.3, bendR: 0.3, swingR: 0.2, kneeR: 0.3, lean: 0.15, crouch: 0.1 }] },

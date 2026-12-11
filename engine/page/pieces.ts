@@ -1412,6 +1412,8 @@ export interface Piece {
   croppedDetail?: boolean
   /** Charred soot factor in `0..1` for burned vehicle hulks (#584). */
   charred?: number
+  /** Front-left (driver) door swing angle in radians (`0` closed, positive = swung outward, #1279). */
+  doorFL?: number
   destroy(): void
 }
 

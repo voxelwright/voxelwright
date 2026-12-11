@@ -73,6 +73,7 @@ export interface Core {
 export interface PlayHooks {
   readonly alive: ReturnType<typeof import('../living.ts').living>
   readonly me: ReturnType<typeof import('../person.ts').person>
+  readonly carEntry?: { readonly active: boolean; frame(dt: number): boolean }
   readonly stuntHud: ReturnType<typeof import('../stunts.ts').stunts>
   readonly gathering: ReturnType<typeof import('../gather.ts').gather>
   readonly grip: ReturnType<typeof import('../hands.ts').hands>

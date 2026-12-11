@@ -1529,7 +1529,7 @@ export function createCharacterRenderer(
 
   /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
   function stepBorrow(): void {
-    if (residentRoster.length === 0 && specialistRoster.size === 0) return
+    if (residentRoster.length === 0 && specialistRoster.size === 0 && models.size <= 1) return
     const slugs = donorSlugs()
     const donors: CharacterAsset[] = []
     for (const slug of slugs) {
@@ -1539,7 +1539,8 @@ export function createCharacterRenderer(
     }
     if (!donors.length) return
     for (const m of models.values()) {
-      if (m.id === playerAvatarId) continue
+      // The default skin borrows only while someone else is the player (it lacks `sit`, which others lend it).
+      if (m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN) continue
       if (m.borrowFor !== donors.length) {
         m.borrowFor = donors.length
         m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined)

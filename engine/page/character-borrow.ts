@@ -19,7 +19,7 @@ import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
-  'getUpProne', 'hitArmed', 'hit', 'drive', 'sit', 'phoneRead', 'jump', 'walk', 'run', 'sprint',
+  'getUpProne', 'hitArmed', 'hit', 'drive', 'sit', 'phoneRead', 'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
 ]
 
 const BAKE_FPS = 30

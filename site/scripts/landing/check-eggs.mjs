@@ -317,17 +317,18 @@ try {
   await mobilePark.shot("touch-log");
   await touchContext.close();
 
-  // The city and both destinations also fill a phone when there is no GPU.
+  // The city and its destination also fill a phone when there is no GPU.
   const stillPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const fetched = [];
   stillPage.on("request", r => fetched.push(new URL(r.url()).pathname));
   await stillPage.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));
   await stillPage.goto(base);
-  await stillPage.locator('.overlook[data-scene] [data-sign="local-voxel"][data-hit]').waitFor();
+  await stillPage.locator('.overlook[data-scene] [data-sign="local-blog"][data-hit]').waitFor();
+  assert.equal(await stillPage.locator('a[href*="voxelmorphism/"], [data-sign$="voxel"]').count(), 0, "no sign leads to the removed page");
   assert.deepEqual(await stillPage.locator(".park-still").boundingBox(), { x: 0, y: 0, width: 390, height: 844 });
   assert.ok(!fetched.includes("/landing/ina.faces.gz"));
-  await stillPage.locator('[data-sign="local-voxel"]').click();
-  await stillPage.waitForURL("**/voxelmorphism/");
+  await stillPage.locator('[data-sign="local-blog"]').click();
+  await stillPage.waitForURL("**/blog/");
   await stillPage.close();
 
   assert.deepEqual(errors, []);

@@ -62,6 +62,9 @@ export type CanonicalClipKey =
   | 'pistolToRifle'
   | 'vaultLow'
   | 'getUpProne'
+  | 'carOpen'
+  | 'carPull'
+  | 'carEnter'
 
 export interface CharacterImage {
   readonly mimeType: string
@@ -505,6 +508,10 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['hit', [/^hit$/i, /hit.*reaction/i, /impact/i, /flinch/i]],
   ['vaultLow', [/vault.*low/i, /\bvault\b/i]],
   ['getUpProne', [/get.*up.*prone/i, /get[- ]?up/i, /stand.*up/i]],
+  // Physical car entry sequence (#1279)
+  ['carOpen', [/^car[_ -]?open$/i, /open.*car.*door/i]],
+  ['carPull', [/^car[_ -]?pull$/i, /pull.*driver/i, /car.*yank/i]],
+  ['carEnter', [/^car[_ -]?enter$/i, /enter.*car/i]],
   ['aim', [/^aim$/i, /pistol.*aim/i, /rifle.*aim/i]],
 ]
 
