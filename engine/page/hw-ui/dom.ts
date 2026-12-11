@@ -1,0 +1,402 @@
+// Layer 2 of the hardware UI (#1360): the thin DOM adapter. Every screen is authored once as semantic HTML on a
+// #1351 hardware root (`data-vx-surface="hardware"`), painted by the CSS fallback (hardware-craft.css,
+// hardware-v2.css) with no script at all. Where the WebGPU pass runs, this adapter reads each part's layout rect and
+// live state (pressed, selected, value, scroll) right before the frame is submitted, hands Layer 1 the primitive
+// list, and sets `data-vx-gpu="1"` on the roots it draws so hardware-gpu.css strips the painted chrome and leaves the
+// DOM's own text, inputs, focus and accessibility on top.
+//
+// A part is found by `data-vx-hw="<role>"` or, with none, by its #1351 craft class (`CRAFT_ROLES`), so a surface
+// already marked up for the kit needs no change. `data-vx-hw="none"` leaves a part to the CSS. A software surface
+// (`data-vx-surface="software"`: BayOS, the full-screen World Map) is never drawn, nor anything inside it, the same
+// rule `applyHardwareBuild` keeps.
+//
+// A root opts in with `data-vx-gpu-ready` once its own chrome is known to step aside under hardware-gpu.css. The
+// DOM sits over the canvas, so a root that keeps an opaque plate of its own (the settings console's case and
+// `.esc-plate`) would hide every part the pass draws under it while the CSS strips those parts' paint.
+
+import { loadHardwareBuild } from '../../kit/src/core/hardware-theme.js'
+import { HW_FINISH, HW_FLAG, type HwFinish, type HwKind, type HwPrimitive } from './primitives.ts'
+import { resolveBuild, type HwBuild } from './theme.ts'
+
+/** The attribute a hardware root sets to be drawn by the pass (see the note above). */
+export const GPU_READY_ATTR = 'data-vx-gpu-ready'
+
+/** `data-vx-hw` values and the primitive each draws. */
+export const HW_ROLES: Readonly<Record<string, HwKind>> = Object.freeze({
+  panel: 'panel',
+  cavity: 'cavity',
+  keycap: 'keycap',
+  'groove-led': 'grooveLed',
+  'pinhole-led': 'pinholeLed',
+  knob: 'knob',
+  toggle: 'metalToggle',
+  fader: 'fader',
+  roller: 'roller',
+  'paint-chip': 'paintChip',
+  aperture: 'aperture',
+})
+
+/**
+ * Kit classes read as roles when a part has no `data-vx-hw`: the #1351 craft parts (hardware-craft.css), the UI v1
+ * machined parts (hardware-v2.css) and the shared paint selector's swatches and keys. `led` is a groove or a pinhole
+ * by its shape. The first match wins.
+ */
+export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze([
+  ['.vx-craft-plate', 'panel'],
+  ['.vx-machined', 'panel'],
+  ['.vx-plate', 'panel'],
+  ['.vx-craft-key', 'keycap'],
+  ['.vx-hw-key', 'keycap'],
+  ['.paint-key', 'keycap'],
+  ['.vx-key-socket', 'cavity'],
+  ['.vx-craft-led', 'led'],
+  ['.vx-groove', 'groove-led'],
+  ['.vx-led-pip', 'pinhole-led'],
+  ['.vx-craft-dial-well', 'knob'],
+  ['.vx-craft-toggle-slot', 'toggle'],
+  ['.vx-slide-toggle', 'toggle'],
+  ['.vx-craft-roller > .vx-craft-track', 'roller'],
+  ['.vx-craft-range:not(.vx-craft-dial):not(.vx-craft-roller) > .vx-craft-track', 'fader'],
+  ['.vx-fader', 'fader'],
+  ['.vx-craft-aperture', 'aperture'],
+  ['.vx-craft-display', 'aperture'],
+  ['.vx-oled', 'aperture'],
+  ['.vx-swatch', 'paint-chip'],
+  ['.paint-swatch', 'paint-chip'],
+] as const)
+
+const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
+const STATE_HOLDER = '.vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
+const CLIP_HOLDER = '[data-vx-hw-clip], [data-vx-hw="roller"], .vx-craft-aperture, .vx-scroll'
+
+/** The role of one element, or null when it is not a part (or opts out with `data-vx-hw="none"`). */
+export function roleOf(el: Element, aspect = 1): HwKind | null {
+  const named = el.getAttribute('data-vx-hw')
+  if (named !== null) return HW_ROLES[named] ?? null
+  for (const [sel, role] of CRAFT_ROLES) {
+    if (!el.matches(sel)) continue
+    if (role === 'led') return aspect > 2.5 || aspect < 0.4 ? 'grooveLed' : 'pinholeLed'
+    return HW_ROLES[role] ?? null
+  }
+  return null
+}
+
+/** Inside a software surface (or is one): never drawn by the hardware pass. */
+export function inSoftware(el: Element): boolean {
+  return el.closest('[data-vx-surface="software"]') !== null
+}
+
+export interface HwGpuEnv {
+  /** A device and its pass exist and have not failed or been lost. */
+  webgpu: boolean
+  /** `prefers-reduced-transparency: reduce`. */
+  reducedTransparency: boolean
+  /** `forced-colors: active`: the system's colours, which only the CSS honours. */
+  forcedColors?: boolean
+  /** The hardware UI switch (`hwUiSwitch`). */
+  switchedOn: boolean
+  /** The graphics tier asked for the least GPU work. */
+  lowGpu?: boolean
+}
+
+/** Whether the WebGPU pass draws the hardware, and if not why: the CSS fallback is then what shows. */
+export function hwGpuDecision(env: HwGpuEnv): { gpu: boolean; reason: string } {
+  if (!env.switchedOn) return { gpu: false, reason: 'switched off' }
+  if (!env.webgpu) return { gpu: false, reason: 'no WebGPU' }
+  if (env.reducedTransparency) return { gpu: false, reason: 'reduced transparency' }
+  if (env.forcedColors) return { gpu: false, reason: 'forced colors' }
+  if (env.lowGpu) return { gpu: false, reason: 'low GPU tier' }
+  return { gpu: true, reason: 'webgpu' }
+}
+
+/**
+ * The switch while the pass is unproven on players' GPUs: `?hwui=1` turns it on, `?hwui=0` off, otherwise the
+ * stored `vw.hwui` ('1' on). Off by default.
+ */
+export function hwUiSwitch(search: string, storage?: Pick<Storage, 'getItem'> | null): boolean {
+  const asked = new URLSearchParams(search).get('hwui')
+  if (asked === '1') return true
+  if (asked === '0') return false
+  try { return storage?.getItem('vw.hwui') === '1' } catch { return false }
+}
+
+/** `#rrggbb` or `rgb(r, g, b)` to linear light; null when it is neither. */
+export function cssColorToLinear(value: string | null | undefined): [number, number, number] | null {
+  if (!value) return null
+  const v = value.trim()
+  let rgb: number[] | null = null
+  const hex = /^#([0-9a-f]{6})$/i.exec(v)
+  if (hex) { const n = parseInt(hex[1], 16); rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255] }
+  const fn = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+)(%?))?/i.exec(v)
+  // A transparent colour (a stripped swatch's background) is no paint.
+  if (fn && fn[4] !== undefined && Number(fn[4]) === 0) return null
+  if (!rgb && fn) rgb = [Number(fn[1]), Number(fn[2]), Number(fn[3])]
+  if (!rgb || rgb.some(c => !Number.isFinite(c))) return null
+  const lin = (c: number) => { const s = Math.min(255, Math.max(0, c)) / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 }
+  return [lin(rgb[0]), lin(rgb[1]), lin(rgb[2])]
+}
+
+const BUILD_ATTRS = ['enclosure', 'keycap-material', 'lighting-mode', 'lighting-color', 'lighting-brightness', 'hardware-finish', 'desk-mat'] as const
+
+/** The build a root wears (the attributes `applyHardwareBuild` wrote), or the saved one. */
+export function buildOf(root: Element | null): HwBuild {
+  if (!root || !root.hasAttribute('data-vx-enclosure')) return loadHardwareBuild() as HwBuild
+  const choices: Record<string, unknown> = {}
+  for (const name of BUILD_ATTRS) {
+    const value = root.getAttribute(`data-vx-${name}`)
+    if (value === null) continue
+    const key = name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
+    choices[key] = key === 'lightingBrightness' ? Number(value) : value
+  }
+  return resolveBuild(choices)
+}
+
+/** A swatch's paint: `--paint` (the shared paint selector), `--vx-chip`, or its background colour. */
+function chipColor(el: Element, style: CSSStyleDeclaration | null): [number, number, number] | null {
+  const inner = el.querySelector('i')
+  const innerStyle = inner && typeof getComputedStyle === 'function' ? getComputedStyle(inner) : null
+  return cssColorToLinear(style?.getPropertyValue('--paint'))
+    ?? cssColorToLinear(innerStyle?.getPropertyValue('--paint'))
+    ?? cssColorToLinear(style?.getPropertyValue('--vx-chip'))
+    ?? cssColorToLinear(style?.backgroundColor)
+}
+
+interface Part {
+  el: Element
+  root: Element
+  kind: HwKind
+  stateEl: Element | null
+  input: HTMLInputElement | null
+  clipEl: Element | null
+  radius: number
+  chamfer: number
+  depth: number | undefined
+  color: [number, number, number] | null
+  finish: HwFinish
+  primary: boolean
+  vertical: boolean
+}
+
+const EMPTY: ReadonlySet<Element> = new Set()
+
+const num = (v: string | null | undefined) => {
+  const n = v == null ? NaN : parseFloat(v)
+  return Number.isFinite(n) ? n : 0
+}
+
+function isOn(el: Element | null): boolean {
+  if (!el) return false
+  if (el.classList?.contains('is-on')) return true
+  for (const a of ['aria-selected', 'aria-pressed', 'aria-checked']) if (el.getAttribute(a) === 'true') return true
+  const current = el.getAttribute('aria-current')
+  if (current !== null && current !== 'false') return true
+  const input = el.querySelector?.('input[type="checkbox"], input[type="radio"]') as HTMLInputElement | null
+  return input?.checked === true
+}
+
+function valueOf(part: Part): number {
+  const own = part.el.getAttribute('data-vx-value')
+  if (own !== null) return num(own)
+  const input = part.input
+  if (input) {
+    if (input.type === 'checkbox' || input.type === 'radio') return input.checked ? 1 : 0
+    const lo = num(input.min), hi = input.max === '' ? 100 : num(input.max), v = num(input.value)
+    return hi > lo ? (v - lo) / (hi - lo) : 0
+  }
+  const holder = part.el.closest('[aria-valuenow]')
+  if (holder) {
+    const lo = num(holder.getAttribute('aria-valuemin')), hi = num(holder.getAttribute('aria-valuemax') ?? '100'), v = num(holder.getAttribute('aria-valuenow'))
+    return hi > lo ? (v - lo) / (hi - lo) : 0
+  }
+  if (part.kind === 'metalToggle') return isOn(part.stateEl) ? 1 : 0
+  if (part.kind === 'roller' && part.clipEl && 'scrollTop' in part.clipEl) {
+    const s = part.clipEl as Element & { scrollTop: number; scrollHeight: number; clientHeight: number }
+    const room = s.scrollHeight - s.clientHeight
+    return room > 0 ? s.scrollTop / room : 0
+  }
+  return 0
+}
+
+function ledOf(part: Part): number {
+  const own = part.el.getAttribute('data-vx-led')
+  if (own === 'on') return 1
+  if (own === 'off') return 0
+  if (own !== null) return Math.min(1, Math.max(0, num(own)))
+  return isOn(part.stateEl ?? part.el) ? 1 : 0
+}
+
+function pressOf(part: Part): number {
+  if (part.kind !== 'keycap') return 0
+  const el = part.el
+  if (el.matches(':active')) return 1
+  // A latched key (pressed, selected) rests part of the way down.
+  return isOn(el) ? 0.35 : 0
+}
+
+export interface HwAdapter {
+  /** Measures every part and returns this frame's list (reused between calls). */
+  sync(): HwPrimitive[]
+  /** The build of the first drawn root. */
+  build(): HwBuild
+  /** Marks (or unmarks) the drawn roots with `data-vx-gpu="1"`; off on every root otherwise. */
+  setActive(on: boolean): void
+  /** CSS px to target px, as of the last `sync`. */
+  scale(): number
+  destroy(): void
+}
+
+export interface HwAdapterOptions {
+  /** The canvas the pass draws into; rects are mapped through its box and its drawing-buffer size. */
+  canvas: HTMLCanvasElement
+  doc?: Document
+}
+
+export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdapterOptions): HwAdapter {
+  let parts: Part[] = []
+  let roots: Element[] = []
+  let dirty = true
+  /** A class or state attribute changed somewhere: looked at again at most every `STALE_MS`. */
+  let stale = false
+  let collectedAt = -Infinity
+  let lastScale = 1
+  const out: HwPrimitive[] = []
+  const pool: HwPrimitive[] = []
+  /** Roots that put at least one part in this frame's list, and roots with a part the canvas does not wholly hold. */
+  const drawnRoots = new Set<Element>()
+  const partialRoots = new Set<Element>()
+  /** Roots wearing `data-vx-gpu` now. */
+  let markedRoots = new Set<Element>()
+  /** A swatch's last readable paint: once its chrome is stripped, its computed background is transparent. */
+  const lastColor = new WeakMap<Element, [number, number, number]>()
+  const STALE_MS = 250
+
+  // Parts coming and going, or a surface changing sides, are read at once. A class toggled on some HUD element is
+  // common (every frame on some screens), so those are read again a few times a second, not every frame.
+  const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.type === 'childList' || r.attributeName === 'data-vx-hw' || r.attributeName === 'data-vx-surface') { dirty = true; return }
+    }
+    stale = true
+  })
+  observer?.observe(doc.body ?? doc.documentElement, {
+    subtree: true, childList: true, attributes: true,
+    attributeFilter: ['data-vx-hw', 'data-vx-surface', 'class', 'hidden', 'data-vx-color', 'data-vx-kind', 'data-vx-chamfer', 'data-vx-depth', 'data-vx-paint-finish'],
+  })
+
+  const colorOf = (el: Element, kind: HwKind, style: CSSStyleDeclaration | null) => {
+    const found = cssColorToLinear(el.getAttribute('data-vx-color')) ?? (kind === 'paintChip' ? chipColor(el, style) : null)
+    if (found) lastColor.set(el, found)
+    return found ?? lastColor.get(el) ?? null
+  }
+
+  const collect = () => {
+    dirty = false
+    stale = false
+    collectedAt = performance.now()
+    const seen = new Set<Element>()
+    parts = []
+    roots = [...doc.querySelectorAll('[data-vx-surface="hardware"]')].filter(r => r.hasAttribute(GPU_READY_ATTR) && !inSoftware(r))
+    for (const root of roots) {
+      const candidates = [root, ...root.querySelectorAll(PART_SELECTOR)]
+      for (const el of candidates) {
+        if (seen.has(el) || inSoftware(el)) continue
+        if (!el.matches(PART_SELECTOR)) continue
+        // A part belongs to its nearest hardware root.
+        if (el.closest('[data-vx-surface="hardware"]') !== root && el !== root) continue
+        const r = el.getBoundingClientRect()
+        const kind = roleOf(el, r.height > 0 ? r.width / r.height : 1)
+        if (!kind) continue
+        seen.add(el)
+        const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
+        const clipEl = el.parentElement?.closest(CLIP_HOLDER) ?? null
+        parts.push({
+          el, root, kind,
+          stateEl: el.closest(STATE_HOLDER),
+          input: el.closest('.vx-craft-range, .vx-craft-toggle, label')?.querySelector('input') ?? (el.querySelector('input') as HTMLInputElement | null),
+          clipEl: clipEl && root.contains(clipEl) ? clipEl : null,
+          radius: num(style?.borderTopLeftRadius),
+          // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
+          chamfer: num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue('--_c')),
+          depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : undefined,
+          color: colorOf(el, kind, style),
+          finish: (HW_FINISH as readonly string[]).includes(el.getAttribute('data-vx-paint-finish') ?? '') ? el.getAttribute('data-vx-paint-finish') as HwFinish : 'gloss',
+          primary: el.getAttribute('data-vx-kind') === 'main',
+          vertical: el.getAttribute('aria-orientation') === 'vertical' || el.closest('[aria-orientation="vertical"]') !== null,
+        })
+      }
+    }
+  }
+
+  const map = (r: DOMRect, box: DOMRect, sx: number, sy: number) =>
+    [(r.left - box.left) * sx, (r.top - box.top) * sy, r.width * sx, r.height * sy] as const
+
+  return {
+    sync() {
+      if (dirty || (stale && performance.now() - collectedAt > STALE_MS)) collect()
+      out.length = 0
+      const box = canvas.getBoundingClientRect()
+      if (!(box.width > 0 && box.height > 0)) return out
+      const sx = canvas.width / box.width, sy = canvas.height / box.height
+      lastScale = (sx + sy) * 0.5
+      // A root is drawn only when the canvas holds all of its box: a rail beside the canvas (the podium's, on a
+      // desktop) or one cut by its edge keeps its CSS whole rather than half of each.
+      drawnRoots.clear(); partialRoots.clear()
+      for (const root of roots) {
+        const r = root.getBoundingClientRect()
+        if (r.width > 0 && r.height > 0 && (r.left < box.left - 0.5 || r.top < box.top - 0.5 || r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5)) partialRoots.add(root)
+      }
+      let i = 0
+      for (const part of parts) {
+        if (!part.el.isConnected) { dirty = true; continue }
+        if (partialRoots.has(part.root)) continue
+        const r = part.el.getBoundingClientRect()
+        if (!(r.width > 0 && r.height > 0)) continue
+        // A part moved off the canvas (a closed drawer, a hidden popover) is skipped; its root still draws.
+        if (r.right < box.left || r.bottom < box.top || r.left > box.right || r.top > box.bottom) continue
+        drawnRoots.add(part.root)
+        const [x, y, w, h] = map(r, box, sx, sy)
+        const p = pool[i] ?? (pool[i] = { kind: part.kind, x: 0, y: 0, w: 0, h: 0 })
+        i++
+        p.kind = part.kind; p.x = x; p.y = y; p.w = w; p.h = h
+        p.radius = part.radius * lastScale
+        p.chamfer = part.chamfer * lastScale
+        p.depth = part.depth
+        p.press = pressOf(part)
+        p.value = valueOf(part)
+        p.led = ledOf(part)
+        p.color = part.color ?? undefined
+        p.finish = part.finish
+        const on = isOn(part.stateEl ?? part.el)
+        p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
+          | (part.el.matches(':focus-visible') ? HW_FLAG.focus : 0)
+        if (part.clipEl) {
+          const c = part.clipEl.getBoundingClientRect()
+          const [cx, cy, cw, ch] = map(c, box, sx, sy)
+          p.clip = [cx, cy, cx + cw, cy + ch]
+        } else {
+          p.clip = undefined
+        }
+        out.push(p)
+      }
+      return out
+    },
+    build: () => buildOf(parts[0]?.root ?? roots[0] ?? null),
+    setActive(on) {
+      const want = on ? drawnRoots : EMPTY
+      let same = want.size === markedRoots.size
+      if (same) for (const r of want) if (!markedRoots.has(r)) { same = false; break }
+      if (same) return
+      for (const root of markedRoots) if (!want.has(root)) root.removeAttribute('data-vx-gpu')
+      for (const root of want) if (!markedRoots.has(root)) root.setAttribute('data-vx-gpu', '1')
+      markedRoots = new Set(want)
+    },
+    scale: () => lastScale,
+    destroy() {
+      observer?.disconnect()
+      for (const root of markedRoots) root.removeAttribute('data-vx-gpu')
+      markedRoots = new Set()
+      parts = []
+      roots = []
+    },
+  }
+}

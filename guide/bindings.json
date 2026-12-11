@@ -688,6 +688,7 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/page/glow.ts": "lines:^export const DISPLAY_TRANSFORM_WGSL|exposure: \\(\\) => lastExposure",
     "engine/page/save.ts": "lines:^const (SATIN_FINISH|keepRespray)",
     "engine/page/workbench.ts": "lines:HUSK_PAINT_FINISHES\\.matteWrap",
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|matte: r\\.finish",
@@ -767,7 +768,7 @@
     "engine/page/main/frame-scene.ts": "lines:pushHeroShadowCaster|castShadows\\(dynShadows|recordShadow\\(|folkRef\\.prepare\\(",
     "engine/page/play-clock.ts": "file",
     "engine/page/person.ts": "lines:playClock\\.",
-    "engine/page/main/frame-loop.ts": "lines:^const MENU_MODES =|^const isMenuPaused =|playClock\\.hold\\(",
+    "engine/page/main/frame-loop.ts": "lines:^const MENU_MODES =|^const isMenuPaused =|playClock\\.hold\\(|getHwUi|hwUi\\.encode",
     "engine/page/hero-mesh.ts": "lines:^export interface HeroShadowCaster|^const HERO_SHADOW_WGSL =|HERO_CRASH_MOVE_WGSL|^export function (heroCrashMovePos|heroPickMove|heroWindscreenFrit)|^function (buildCarvedOccupancy|makeCarveCaps)\\(|^fn (carvedRimDist|applyCarvedRim)\\(|HERO_LAYER_ID\\.GLASS|forwardN <= 0\\.12|return \\{ yFoot, yHeader|^export const HERO_INSTANCE_BYTES =|let wsMask =",
     "engine/page/hero-vehicle.ts": "lines:^function heroHasStructuralCarve\\(|^export function heroSubMeshInstances\\(",
     "engine/page/wheels.ts": "lines:^export const WHEEL_LOD_SEGS|^lod[01](Out|In)Px:|^export function (selectWheelLod|buildWheelMeshIndexed|wheelCrashBend)|primitive: \\{ topology: 'triangle-list', frontFace:|pass\\.drawIndexed\\(",
@@ -912,6 +913,12 @@
     ]
   },
   "guide/kit.md": {
+    "engine/page/hw-ui/primitives.ts": "lines:^export const (HW_KIND|PRIM_BYTES|MAX_PRIMS)|^  [a-zA-Z]+: \\d+,$",
+    "engine/page/hw-ui/theme.ts": "lines:^  '[a-z-]+': \\{|^export const (CENTER_THICKNESS|WALL_THICKNESS|LED_GAIN)",
+    "engine/page/hw-ui/dom.ts": "lines:^export (const|function) |^  \\['\\.|reason: '",
+    "engine/page/hw-ui/mount.ts": "lines:^export ",
+    "engine/page/hw-ui/gpu.ts": "lines:label: '|^export function pyramidSize|Math\\.min\\(6,",
+    "engine/kit/css/hardware-gpu.css": "file",
     "engine/page/podium-ui.ts": "lines:addEventListener\\('storage'|applyHardwareBuild\\(|data-vx-surface|^export const PODIUM_BUILDS",
     "engine/kit/package.json": [
       "name",
@@ -1105,6 +1112,7 @@
     "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
+    "engine/page/hw-ui/mount.ts": "lines:^export ",
     "engine/kit/src/core/hardware-theme.js": "lines:^export (const HARDWARE|function (load|save)HardwareBuild)|^'[a-z-]+': preset\\(|localStorage|storage\\.(get|set)Item|^const defaultBuild",
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",
     "engine/page/valet/suv-Red.webp": "file",

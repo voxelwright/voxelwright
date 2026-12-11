@@ -1260,7 +1260,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   // A machined metal toggle bat in a recessed collar; its bezel ring is dark at rest and lights emerald when ON (#1359).
   const toggleHtml = (cls: string, id: string, label: string) => /* html */ `
     <button type="button" role="switch" aria-checked="false" aria-labelledby="${id}" class="pod-toggle vx-hit-44 ${cls}">
-      <span class="pod-toggle-collar" aria-hidden="true"><span class="pod-toggle-ring"></span><span class="pod-toggle-bat"></span></span>
+      <span class="pod-toggle-collar" data-vx-hw="toggle" aria-hidden="true"><span class="pod-toggle-ring"></span><span class="pod-toggle-bat"></span></span>
       <span class="pod-toggle-text"><span class="pod-toggle-lbl" id="${id}">${esc(label)}</span><span class="pod-toggle-state" data-off aria-hidden="true">OFF</span><span class="pod-toggle-state" data-on aria-hidden="true">ON</span></span>
     </button>`
   root.innerHTML = /* html */ `
@@ -1379,7 +1379,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── #1351 hardware build: every podium surface opts in and wears the build saved on this origin (vw.hwBuild) ──
   const surfaces: HTMLElement[] = [cheeks, header, camRail, gear, root]
-  for (const el of surfaces) el.setAttribute('data-vx-surface', 'hardware')
+  // data-vx-gpu-ready: every podium root's own chrome steps aside under hardware-gpu.css, so the #1360 pass may draw it.
+  for (const el of surfaces) { el.setAttribute('data-vx-surface', 'hardware'); el.setAttribute('data-vx-gpu-ready', '') }
   const wearBuild = (next: HardwareBuild) => {
     build = next
     for (const el of surfaces) applyHardwareBuild(el, build)

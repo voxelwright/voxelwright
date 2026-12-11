@@ -123,6 +123,13 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   (`alloy`, `opal`, `walnut` with brass trim, `smoke`) carry it. The primitives and tokens live in
   `engine/kit/css/hardware-v2.css` ([kit spec](engine/kit/SPEC.md#machined-smoked-glass-look-ui-v1)).
   <!-- 2026-12-10: #1328 foundation for #1329–#1335. -->
+- **WebGPU hardware is the same markup (#1360).** The engine's hardware pass (`engine/page/hw-ui/`)
+  draws hardware surfaces with real cavities, sinking keycaps, groove LEDs and refracting resin. It reads
+  the same semantic HTML and #1351 build the CSS paints, and its `data-vx-gpu="1"` mark removes paint
+  only, never layout. Author every screen once, as CSS hardware that is complete with no script. Never
+  build a surface that only looks right with the pass. A root is drawn only once it sets
+  `data-vx-gpu-ready`, which says its own chrome steps aside under the strip rules. The DOM sits over the
+  canvas, so a root that keeps an opaque plate of its own would hide everything the pass draws.
 
 - **One accent: Golden Gate Vermilion `#FF4F24`.** Primary keys (Resume, Spray), active LEDs and tabs,
   fader fills, the redline, wanted stars and mission headlines use `--vx-vermilion`. Mint-teal and ice-cyan

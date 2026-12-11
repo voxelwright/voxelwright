@@ -223,7 +223,8 @@
       "gates": [
         "node engine/test/ui-gates.mjs",
         "node engine/test/intro-hud.mjs",
-        "node engine/test/police-hud.mjs"
+        "node engine/test/police-hud.mjs",
+        "node engine/test/hw-ui-gpu.mjs"
       ],
       "watchedPaths": [
         "engine/page/input.ts",
@@ -233,7 +234,11 @@
         "engine/page/hud.ts",
         "engine/page/play-hud.ts",
         "engine/page/hud-shell.ts",
-        "engine/kit/css/hardware-v2.css"
+        "engine/kit/css/hardware-v2.css",
+        "engine/kit/css/hardware-gpu.css",
+        "engine/page/hw-ui/gpu.ts",
+        "engine/page/hw-ui/wgsl.ts",
+        "engine/page/hw-ui/dom.ts"
       ],
       "subchecks": [
         { "id": "ux-kb-mouse", "text": "Keyboard + mouse controls, glyphs & pointer-lock recovery verified", "done": false },
@@ -242,6 +247,7 @@
         { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false },
         { "id": "ux-hud-scale", "text": "Desktop HUD scales with screen height (minimap a seventh to a fifth of screen height at 1080p+, readable on a TV); ultrawide 16:9 frame option", "done": false },
         { "id": "ux-v1-hardware", "text": "HUD, radial wheel, Settings, Garage and Podium share the machined smoked-glass hardware with Golden Gate Vermilion #FF4F24 as the one action accent (teal only for navigation and N2O), ~50% tighter screen-edge margins", "done": false },
+        { "id": "ux-hw-gpu", "text": "WebGPU hardware UI pass (#1360) on by default: scene-lit liquid glass (Atomic Jade/Purple, Prism Poly) and grazing rim light on opaque builds verified on a GPU host, pass at most 0.6 ms a frame at 1080p, CSS fallback clean with no WebGPU and under reduced transparency", "done": false },
         { "id": "ux-contextual-hud", "text": "Contextual HUD: peaceful on-foot shows only the minimap; health on damage and 10 s after, wanted stars only while wanted, weapon pod only while armed; speedometer in mph by default with km/h and show/hide in Settings", "done": false }
       ],
       "signoffs": []
