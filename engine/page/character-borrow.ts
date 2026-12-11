@@ -1,15 +1,19 @@
 // Lends a character the clips it lacks from another character's pack (#1059), so a person whose own pack has no
 // lying-down, driving or phone clip is still drawn skinned in those states instead of as the voxel figure.
 //
-// Both packs are Mixamo rigs that bind in a T-pose but with their own proportions and bone axes, so local turns are not
+// Both packs are Mixamo rigs, but with their own proportions, bone axes and bind poses, so local turns are not
 // copied. The donor's clip is sampled at 30 frames a second, each bone's change from its bind is taken in model space
 // (`world * bindWorld^-1`, both characters normalized to stand facing -Z) and put on the target's bind, then turned
 // back into the target's local turns; the hips' path is scaled by the ratio of standing hip heights. The result is
 // an ordinary linear clip on the target, baked once per pack.
 //
+// No retarget can pose an arm whose joints are not inside it. The bodega clerk's elbows and hands are rigged across its
+// chest while its mesh arms hang at its sides (#1293; re-rigging it is #1319), so it is not lent the phone clip: its own idle, which hardly
+// turns the arms, plays instead.
+//
 // Pure TypeScript with no GPU imports, so `engine/test/character-skin.mjs` runs it in Node on the shipped packs.
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from './character-format.ts'
-import { buildClipNameLookup } from './character-format.ts'
+import { buildClipNameLookup, CHR_STATIC_FLOATS } from './character-format.ts'
 import { sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
@@ -19,6 +23,14 @@ export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
 ]
 
 const BAKE_FPS = 30
+
+/** Slots that hold the hands up to the body, where hand joints outside the hands' skin show at once. */
+const NEEDS_HANDS: ReadonlySet<CanonicalClipKey> = new Set(['phoneRead'])
+/**
+ * The furthest the middle of a hand's skin may be from its wrist joint, in forearm lengths. A hand is shorter than a
+ * forearm, so a well rigged one is far inside this (the shipped packs reach 0.21; the clerk is at 2.7).
+ */
+const HAND_SKIN_MAX = 0.5
 
 function normName(name: string): string {
   return name.toLowerCase().replace(/^.*mixamorig:?/, '').replace(/[^a-z0-9]/g, '')
@@ -71,6 +83,51 @@ function bindLocals(asset: CharacterAsset): { t: Float32Array; r: Float32Array; 
   const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3)
   asset.nodes.forEach((nd, i) => { t.set(nd.translation, i * 3); r.set(nd.rotation, i * 4); s.set(nd.scale, i * 3) })
   return { t, r, s }
+}
+
+/** Where a joint sits in the mesh's own space: the origin its inverse bind matrix takes to zero. */
+function jointInMesh(asset: CharacterAsset, joint: number): [number, number, number] {
+  const m = asset.inverseBindMatrices.subarray(joint * 16, joint * 16 + 16)
+  const s2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] || 1
+  const along = (c: number) => -(m[c * 4] * m[12] + m[c * 4 + 1] * m[13] + m[c * 4 + 2] * m[14]) / s2
+  return [along(0), along(1), along(2)]
+}
+
+const handsChecked = new WeakMap<Float32Array, boolean>()
+
+/**
+ * Whether each wrist joint is inside the hand it moves: the middle of the vertices it mostly owns is near it. A side
+ * with no such joint or vertices is not judged.
+ */
+export function handsInSkin(asset: CharacterAsset): boolean {
+  const known = handsChecked.get(asset.staticVertices)
+  if (known !== undefined) return known
+  let inside = true
+  for (const side of ['left', 'right']) {
+    const joint = (part: string) => asset.jointNodes.findIndex((n) => normName(asset.nodes[n].name) === side + part)
+    const hand = joint('hand'), elbow = joint('forearm')
+    if (hand < 0 || elbow < 0) continue
+    let x = 0, y = 0, z = 0, n = 0
+    for (let v = 0; v < asset.vertexCount; v++) {
+      let weight = 0
+      for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === hand) weight += asset.skinWeights[v * 4 + i]
+      if (weight < 0x8000) continue
+      const o = v * CHR_STATIC_FLOATS
+      x += asset.staticVertices[o]; y += asset.staticVertices[o + 1]; z += asset.staticVertices[o + 2]
+      n++
+    }
+    if (!n) continue
+    const w = jointInMesh(asset, hand), e = jointInMesh(asset, elbow)
+    const off = Math.hypot(x / n - w[0], y / n - w[1], z / n - w[2])
+    if (off > HAND_SKIN_MAX * Math.hypot(w[0] - e[0], w[1] - e[1], w[2] - e[2])) inside = false
+  }
+  handsChecked.set(asset.staticVertices, inside)
+  return inside
+}
+
+/** Whether `target`'s rig can wear a lent `key`. A slot it cannot is left empty for good. */
+export function canBorrow(target: CharacterAsset, key: CanonicalClipKey): boolean {
+  return !NEEDS_HANDS.has(key) || handsInSkin(target)
 }
 
 /** Bakes `donor.clips[clipIdx]` onto `target`'s rig. Returns `null` when the two share no hips. */
@@ -164,7 +221,8 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
 
 /**
  * Returns `target` with every slot in `keys` it lacks baked from the first donor that has it (the same object when
- * nothing was missing or no donor had it). The new clips are appended, so existing clip indices stay valid.
+ * nothing was missing or no donor had it). The new clips are appended, so existing clip indices stay valid. A slot the
+ * rig cannot wear (`canBorrow`) stays empty.
  */
 export function borrowClips(
   target: CharacterAsset,
@@ -176,7 +234,7 @@ export function borrowClips(
   const baked = new Map<string, number>()
   let lent = false
   for (const key of keys) {
-    if (aliases[key] !== undefined) continue
+    if (aliases[key] !== undefined || !canBorrow(target, key)) continue
     for (const donor of donors) {
       if (donor === target) continue
       const idx = donor.clipAliases[key]

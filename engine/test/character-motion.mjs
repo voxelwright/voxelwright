@@ -76,6 +76,35 @@ function bindJoints(asset) {
   return J
 }
 
+/** The furthest the middle of a drawn hand may be from its wrist, in cells: a hand is about 19 cm long. */
+const HAND_REACH = 2
+
+/** The vertices a joint mostly moves. */
+function skinOf(asset, joint) {
+  const out = []
+  for (let v = 0; v < asset.vertexCount; v++) {
+    let w = 0
+    for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === joint) w += asset.skinWeights[v * 4 + i]
+    if (w >= 0x8000) out.push(v)
+  }
+  return out
+}
+
+/** The middle of those vertices as drawn by a joint palette (model space, cells). */
+function skinnedMiddle(asset, J, vertices) {
+  const V = asset.staticVertices, mid = [0, 0, 0]
+  for (const v of vertices) {
+    const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
+    for (let i = 0; i < 4; i++) {
+      const w = asset.skinWeights[v * 4 + i] / 65535
+      if (!w) continue
+      const j = asset.skinJoints[v * 4 + i] * 16
+      for (let k = 0; k < 3; k++) mid[k] += (w * (J[j + k] * x + J[j + 4 + k] * y + J[j + 8 + k] * z + J[j + 12 + k])) / vertices.length
+    }
+  }
+  return mid
+}
+
 /**
  * Drives a standing person as the street does (no override) until their loop has gone right round, in steps under the
  * animator's cap of 0.1 s a frame (longer ones are cut short, and the end of a long clip was never looked at).
@@ -366,15 +395,16 @@ check(() => {
 check(() => {
   // On the phone, the hands hold it before the belly: in front of the body, between the hips and the chest, and
   // closer together than the lent clip had them (each about 29 cm out at the hip).
-  // The bodega clerk is left out: the phone clip lent to its skeleton holds the hands behind the back (a retargeting
-  // fault of its own, filed from this check). No clerk reads a phone on the street or in a shop today.
-  const LENT_PHONE_BROKEN = new Set(['npc-s06-bodega-clerk'])
+  // The wrist joints alone passed a rig whose joints are not in its arms (#1293), so the drawn hands are read too: the
+  // middle of the skin each wrist moves is in front of the hips and near that wrist.
   let worstFront = -Infinity, worstApart = 0, worstLow = Infinity, worstHigh = -Infinity, n = 0
+  let worstSkin = -Infinity, worstAway = 0, awayAt = ''
   for (const asset of packs) {
     const rig = limbRigFor(asset)
-    if (!rig.armL || !rig.armR || asset.clipAliases.phoneRead === undefined || LENT_PHONE_BROKEN.has(asset.name)) continue
+    if (!rig.armL || !rig.armR || asset.clipAliases.phoneRead === undefined) continue
     const chest = rig.spine[rig.spine.length - 1]
     const inst = createAnimInstance(asset)
+    const hands = [rig.armL[2], rig.armR[2]].map((node) => ({ node, skin: skinOf(asset, asset.jointNodes.indexOf(node)) }))
     wholeLoop(inst, { at: [0, 0, 0], yaw: 0, seed: 1, reading: 0.9 }, () => {
       const hips = local(inst, rig.hips), top = local(inst, chest)
       const l = local(inst, rig.armL[2]), r = local(inst, rig.armR[2])
@@ -382,13 +412,22 @@ check(() => {
       worstApart = Math.max(worstApart, Math.abs(l[0] - r[0]))
       worstLow = Math.min(worstLow, l[1] - hips[1], r[1] - hips[1])
       worstHigh = Math.max(worstHigh, l[1] - top[1], r[1] - top[1])
+      for (const { node, skin } of hands) {
+        if (!skin.length) continue
+        const drawn = skinnedMiddle(asset, inst.currJoints, skin), wrist = local(inst, node)
+        worstSkin = Math.max(worstSkin, drawn[2] - hips[2])
+        const away = Math.hypot(...sub(drawn, wrist))
+        if (away > worstAway) { worstAway = away; awayAt = asset.name }
+      }
       n++
     })
   }
   assert.ok(worstFront < -1, `on the phone, a hand is only ${(-worstFront).toFixed(1)} cells in front of the hips`)
   assert.ok(worstApart < 4, `on the phone, the hands are ${(worstApart * 10).toFixed(0)} cm apart`)
   assert.ok(worstLow > 0 && worstHigh < 0, `on the phone, a hand is outside hips to chest (${worstLow.toFixed(1)}, ${worstHigh.toFixed(1)} cells)`)
-  ok(`#1130 on the phone the hands hold it before the belly, at most ${(worstApart * 10).toFixed(0)} cm apart (${n} poses)`)
+  assert.ok(worstAway < HAND_REACH, `on the phone, the drawn hand of ${awayAt} is ${(worstAway * 10).toFixed(0)} cm from its wrist`)
+  assert.ok(worstSkin < 0, `on the phone, a drawn hand is ${(worstSkin * 10).toFixed(0)} cm behind the hips`)
+  ok(`#1130 on the phone the hands hold it before the belly, at most ${(worstApart * 10).toFixed(0)} cm apart, wrists and drawn skin both (${n} poses)`)
 })
 check(() => {
   // Eight shoppers in one shop (interiors.ts seeds: one base, +100 + 17 s), standing for two minutes: when each comes

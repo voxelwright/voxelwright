@@ -33,7 +33,7 @@ import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
-import { BORROWED_CLIPS, borrowClips } from './character-borrow.ts'
+import { BORROWED_CLIPS, borrowClips, canBorrow } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
@@ -1581,7 +1581,8 @@ export function createCharacterRenderer(
         const clips = model.asset.clipAliases
         if (p.inCar && clips.drive === undefined) return decline('clip-drive')
         if (p.move?.move === NAMED.sit && clips.sit === undefined) return decline('clip-sit')
-        if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined) return decline('clip-phone')
+        // A rig that can never wear the phone clip stays skinned, standing idle; one still waiting for it does not.
+        if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined && canBorrow(model.asset, 'phoneRead')) return decline('clip-phone')
         if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
       }
       let inst = animInstances.get(p.seed)
