@@ -190,6 +190,8 @@ def selftest():
         opaque = f'{d}/opaque.png'; Image.new('RGB', (64, 64), (128, 128, 128)).save(opaque); o = stage('opaque', '--badge', opaque)
         r = json.load(open(f'{d}/opaque.json')); ok = not r['present'] and 'alpha' in r['why'] and open(o, 'rb').read() == open(car, 'rb').read()
         print(f"  {'ok  ' if ok else 'BAD '} a picture with no alpha passes the car through and says why ({r['why'][:70]})"); bad += [] if ok else ['opaque badge picture']
+        g = judge(o, car, wells, True, r['why']); ok = not g['PASS'] and 'alpha' in g['rows']['sites']['why']   # a brand whose picture cannot be stamped: the row fails and says why
+        print(f"  {'ok  ' if ok else 'BAD '} badge gate: a brand whose picture has no alpha: {'PASS' if g['PASS'] else 'FAIL'} ({g['rows']['sites']['why'][:90]})"); bad += [] if ok else ['gate on an opaque badge picture']
         st = rep['sites']; okp = all(st[e]['placed'] and abs(st[e]['centre_mm'][2]) < 1 for e in ('front', 'rear'))
         print(f"  {'ok  ' if okp else 'BAD '} the stage placed both badges on the centreline: front {st['front'].get('centre_mm')}, rear {st['rear'].get('centre_mm')}"); bad += [] if okp else ['placement']
     finally: shutil.rmtree(d, ignore_errors=True)

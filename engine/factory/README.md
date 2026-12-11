@@ -110,6 +110,6 @@ The factory listens on this machine only. Requests must name one of its own host
 ## Not yet
 
 - No hosted door at studio.voxelwright.world. The factory runs where Blender and the venv are.
-- The assembler stamps the brand's badge on the nose and the boot lid as chrome in the body's own maps (#1373; `VW_BADGE`, [engine/sf/assemble](../sf/assemble/README.md#badge)). A shipped brand uses its flat icon and a new brand its uploaded picture, when that picture has a transparent background. A drawn badge sits on grey, so it is kept with the brand and the car but not stamped yet: cutting it out is the next step.
+- The assembler stamps the brand's badge on the nose and the boot lid as chrome in the body's own maps (#1373; `VW_BADGE`, [engine/sf/assemble](../sf/assemble/README.md#badge)). A shipped brand uses its flat icon and a new brand its uploaded picture, when that picture has a transparent background; an uploaded picture without one is not stamped, and the car's badge row fails and says why. A drawn badge sits on grey, so it is kept with the brand and the car but not stamped yet: cutting it out is the next step.
 - A car added here reaches the workbench's `?husk=` and the street's `build.mjs --husk`. The release route for generated cars is not built.
 - Subscription image models (Codex, Nano Banana through Antigravity) come in by **Drop in a file**. No provider runs them yet.
