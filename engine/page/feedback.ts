@@ -1146,6 +1146,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   shotWrap.addEventListener('click', (e) => {
     if (isKbd()) {
       textIn.blur()
+      // No resize follows if no software keyboard was up (a shortened window read as one): fit again so it is not stuck.
+      fit()
       return
     }
     const r = shotFrame.getBoundingClientRect()
