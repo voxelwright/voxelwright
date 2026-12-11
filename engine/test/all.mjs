@@ -47,6 +47,7 @@ let checks = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
   ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
+  ['brand-ui', 'node', ['test/brand-ui.mjs'], false, here, { noCore: true }],
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', 'test/main-structure.mjs'], false, here, { noCore: true }],
   ['street-mounds-options', 'node', ['--test', 'test/street-mounds-options.mjs'], false, here, { noCore: true }],

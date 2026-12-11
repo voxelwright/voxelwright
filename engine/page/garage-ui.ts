@@ -3,6 +3,8 @@
 // #FF4F24 accents, real physical finishes only, and the shared curated Paint & Finish selector from paint.ts), and the city-wide tip.
 // Kit cards and keys (DESIGN.md, game-ux): one primary Vermilion action at a time, keyboard/touch/gamepad parity,
 // zero low-contrast labels, and clean desktop + mobile portrait/landscape safe-area fit.
+import { brandForVehicle, setBrandMark } from './brands.ts'
+import type { Making } from './living.ts'
 import { paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
 import type { Phase } from './garages.ts'
 
@@ -51,6 +53,11 @@ export const GARAGE_STYLE = /* css */ `
   text-transform: uppercase;
   color: var(--vx-hw-ink, #f4f7fa);
 }
+#garage-card .garage-car {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 0; font-weight: 600; overflow-wrap: anywhere;
+}
+#garage-card .garage-car[hidden] { display: none; }
 #garage-card .where {
   margin: 0;
   font: 600 10.5px/1.2 var(--vx-font, system-ui, sans-serif);
@@ -239,7 +246,7 @@ export interface GarageUi {
   /** The goal line (null hides it). */
   goal(g: { title: string; sub: string } | null): void
   /** The card for a step of the work at this garage (null closes it); `delivered` says it is the K3's delivery. */
-  show(phase: Phase, at: { name: string; street: string } | null, through: number, o?: { delivered?: boolean; paint?: Respray | null }): void
+  show(phase: Phase, at: { name: string; street: string } | null, through: number, o?: { delivered?: boolean; paint?: Respray | null; vehicle?: Pick<Making, 'name' | 'modelId'> | null }): void
   /** The tip that garages across the city do this too, with a way to see them on the map. */
   tip(seeMap: () => void): void
   readonly tipShown: boolean
@@ -263,6 +270,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
     <header>
       <h2></h2>
       <p class="where"></p>
+      <p class="garage-car" hidden><img class="car-brand-mark" alt="" width="18" height="18" hidden><span></span></p>
       <span class="garage-led-bar" aria-hidden="true"></span>
     </header>
     <hr class="vx-groove" aria-hidden="true">
@@ -295,6 +303,8 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   doc.body.append(card, goalEl, tipEl)
   const $ = <T extends Element>(sel: string) => card.querySelector(sel) as T
   const h2 = $<HTMLHeadingElement>('h2'), where = $<HTMLParagraphElement>('.where')
+  const car = $<HTMLParagraphElement>('.garage-car'), carIcon = $<HTMLImageElement>('.garage-car img')
+  const carName = $<HTMLSpanElement>('.garage-car span')
   const statusBox = $<HTMLDivElement>('.garage-status'), line = $<HTMLParagraphElement>('.line'), note = $<HTMLParagraphElement>('.note')
   const work = $<HTMLDivElement>('.work'), bar = $<HTMLElement>('.bar > i')
   const paintBox = $<HTMLDivElement>('.paint-box'), footGroove = $<HTMLHRElement>('.foot-groove'), keys = $<HTMLDivElement>('.keys')
@@ -442,10 +452,13 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
         line.textContent = phase === 'arriving' ? (o.delivered ? 'K3 delivered, and it’s yours to keep. First, a fix and a fresh coat.' : 'Welcome in.') : title
         note.textContent = words
         const inPaint = phase === 'paint'
+        car.hidden = !inPaint || !o.vehicle?.name
         statusBox.hidden = inPaint
         work.hidden = !(phase === 'arriving' || phase === 'repair' || phase === 'spraying' || phase === 'finishing')
         paintBox.hidden = footGroove.hidden = keys.hidden = !inPaint
         if (inPaint) {
+          carName.textContent = o.vehicle?.name ?? ''
+          setBrandMark(carIcon, o.vehicle ? brandForVehicle(o.vehicle)?.iconUrl : undefined)
           if (o.paint !== undefined) picker.set(o.paint)
           if (!doc.activeElement || !card.contains(doc.activeElement)) {
             const first = card.querySelector<HTMLElement>('.paint-swatch input:checked') ?? controlsInCard()[0]

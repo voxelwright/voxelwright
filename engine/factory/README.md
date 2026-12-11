@@ -28,6 +28,8 @@ Jobs keep running when the page is closed. A restart picks up where the last pro
 - **Workflows.** Every step's provider, model, prompt and settings, editable. Each save is a new version with a note. Older versions can be viewed. **Fork** makes a copy under a new name to try other prompts or models.
 - **Garage.** The cars added to the game, with the job each came from.
 
+The Brand field previews the metallic badge for a shipped brand or the saved badge picture for a custom brand.
+
 ## The MCP tools
 
 `voxelwright-factory` (`node engine/factory/mcp.mjs`, stdio) is registered in `.mcp.json`, `.claude/settings.json` and `.codex/config.toml`. If the factory is not running, the tools start it: from the main checkout when that has the factory, otherwise from the agent's own checkout.

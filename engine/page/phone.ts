@@ -837,7 +837,7 @@ html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
   box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.55);
   padding: 6px 12px 2px;
 }
-[data-panel="phone"] .ph-app-root .garage-model span { font: 600 10px/1.4 -apple-system, system-ui, sans-serif; letter-spacing: 0.1em; color: var(--ph-muted); }
+[data-panel="phone"] .ph-app-root .garage-model > span:first-child { font: 600 10px/1.4 -apple-system, system-ui, sans-serif; letter-spacing: 0.1em; color: var(--ph-muted); }
 [data-panel="phone"] .ph-app-root .garage-model select { color: var(--ph-ink); background: transparent; font: 650 17px/1.2 -apple-system, system-ui, sans-serif; min-height: 36px; padding: 0 28px 2px 0; }
 [data-panel="phone"] .ph-app-root .garage-model select option { background: var(--ph-surface); color: var(--ph-ink); }
 [data-panel="phone"] .ph-app-root .garage-model::after { border-color: var(--ph-muted); right: 14px; bottom: 20px; }
@@ -1757,6 +1757,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     )
     if (isNativeTextOrSelect) {
       if (isOpen && e.code === 'Escape') {
+        // Let the browser close an open customizable picker and return focus to the select.
+        if (target.tagName === 'SELECT' && CSS.supports('selector(:open)') && target.matches(':open')) return
         target.blur()
         e.preventDefault()
         e.stopImmediatePropagation()

@@ -265,7 +265,11 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
     const car = o.riding(), at = car ? o.where(car)?.at : null
     if (at) o.sound(CLANK_SOUND, at, 0.7)
   }
-  ui?.show(phase, bay ? { name: bay.site.name, street: bay.site.street } : null, through, { delivered: deliveredNow, paint: phase === 'paint' ? paintShown : undefined })
+  ui?.show(phase, bay ? { name: bay.site.name, street: bay.site.street } : null, through, {
+    delivered: deliveredNow,
+    paint: phase === 'paint' ? paintShown : undefined,
+    vehicle: phase === 'paint' ? o.riding() : undefined,
+  })
 }
 
 export const garagesFeature: GaragesFeature = {

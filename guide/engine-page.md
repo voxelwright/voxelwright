@@ -244,6 +244,8 @@ In solo play, open the in-game phone with ↑ or the phone button, then open **V
 
 ## Paint finishes
 
+Fictional makes use the flat icons and metallic badges in `engine/page/brands/`. Valet shows the selected make's icon beside the model and its badge over the portrait. The open model list also shows icons in browsers that support rich select options. The Respray panel, vehicle-entry notice and Auto Store model cards use the flat icon. The four Auto Stores share the same catalog, so their map pins identify the store with a price tag. `node engine/test/brand-ui.mjs` checks the fleet mapping, WebP dimensions, legibility at display size and Factory responses using Node and FFmpeg (`ffmpeg` and `ffprobe`).
+
 A respray's finish is a hero-mesh OEM material id (`OEM_MATERIALS` in `engine/page/hero-mesh.ts`), listed once in `FINISHES` (`engine/page/paint.ts`): Gloss 4, Metallic 0, Pearl 1, Satin 2, Matte 10 and Brushed 3. Matte (#1359) is its own entry at the end of the table, with no clearcoat, no metal, roughness 0.78, and a flop colour equal to its base so a picked tint carries through. The WGSL `OEM_MATERIALS` array takes its length from the table, the podium's `setPaint` takes any id in `FINISHES`, the husk path maps 10 to `HUSK_PAINT_FINISHES.matteWrap`, and a car drawn in cells does not shine in Satin, Matte or Brushed (`coatOf`). The save (`engine/page/save.ts`) keeps Matte as Satin with a `matte` mark, so a build from before Matte reads the record instead of putting it aside. The Garage Respray panel, Auto Stores and the Car Podium pick these with one selector (`paintPicker`); `node engine/test/podium-craft.mjs` holds it.
 
 ## Vehicle damage
