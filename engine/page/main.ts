@@ -18,6 +18,7 @@ import type { Grass } from './grass.ts'
 import { embedded, hear } from './host.ts'
 import { hud } from './hud.ts'
 import { input } from './input.ts'
+import { createKeyGate } from './key-gate.ts'
 import type { InteriorSystem } from './interiors.ts'
 import { loading } from './loading.ts'
 import { behind } from './main/behind-loader.ts'
@@ -78,6 +79,8 @@ setCrashTier(phone)
 const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? (phone ? 3 : 6)) || 0)
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 
+// The window's first key listener, ahead of the controls', so the app shell can keep keys from the game (#1367).
+const keys = createKeyGate(window)
 const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom') })
 const over = hud(controls)
 const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })
@@ -440,20 +443,24 @@ async function main() {
 
   // The app shell (#1367, app-shell.ts): Game ↔ Studio without a page load, behind `?appshell=1` or `vw.appShell` until
   // the Studio's own modes are built into this page (#1371) and `/studio` is served beside it (#1354). Off, nothing
-  // of it loads and the settings console keeps no Studio key. The game's mode only pauses it (a paused frame loop also
-  // pauses the world's sound; `silenceAudio` is not used, as it ends sound for the session): the SF world stays in
-  // memory, because this page boots it once and cannot boot it again.
+  // of it loads (only the key gate above, which stays open) and the settings console keeps no Studio key. Leaving the
+  // game closes its overlays and pauses it (a paused frame loop also pauses the world's sound; `silenceAudio` is not
+  // used, as it ends sound for the session): the SF world stays in memory, because this page boots it once and cannot
+  // boot it again.
   if (!stageWorkbench && (location.search.includes('appshell') || hwUiStore?.getItem('vw.appShell') != null)) {
     void Promise.all([import('./app-shell.ts'), import('./settings-console.ts')]).then(([shellMod, { setSettingsNavigator }]) => {
       if (!shellMod.appShellAsked(location.search, hwUiStore)) return
       shellMod.installAppShell({
         win: window, doc: document, telemetry: shellMod.shellTelemetryOn(query), setNavigator: setSettingsNavigator,
-        slow: new URLSearchParams(location.search).get('appshell') === 'slow',
-        game: {
-          mount() { frameLoop.paused = false; canvas.style.removeProperty('visibility') },
-          unmount() { frameLoop.paused = true; canvas.style.visibility = 'hidden' },
-          disposeGpuResources() {},
-        },
+        slow: shellMod.appShellSlow(location.search), keys,
+        game: shellMod.gamePageMode({
+          doc: document, map: () => slots.getMapSys(), phone: () => slots.getPhoneOs(),
+          run(running) {
+            frameLoop.paused = !running
+            if (running) canvas.style.removeProperty('visibility')
+            else canvas.style.visibility = 'hidden'
+          },
+        }),
       })
     }, (e) => console.warn('app shell did not start', e))
   }

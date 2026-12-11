@@ -21,6 +21,7 @@
 // The module touches no `document`, `window` or `location` at import time. Everything it reads is injected, so
 // `node test/app-shell.mjs` drives it in plain Node. Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import type { KeyGate } from './key-gate.ts'
 
 // ── Routes ──
 
@@ -895,9 +896,57 @@ export function appShellAsked(search: string, storage?: Pick<Storage, 'getItem'>
   try { return storage?.getItem('vw.appShell') === '1' } catch { return false }
 }
 
+/** Whether each pack is slowed so a person can watch the strip: any `appshell=slow`, as in `?appshell=1&appshell=slow`. */
+export function appShellSlow(search: string): boolean {
+  return new URLSearchParams(search).getAll('appshell').includes('slow')
+}
+
 /** Whether the strip shows the pack telemetry: only the Debug telemetry switch (`?debug=1` on pages that keep it). */
 export function shellTelemetryOn(query: Pick<URLSearchParams, 'get'>): boolean {
   return query.get('debug') === '1'
+}
+
+// ── The game as a mode ──
+
+/** The parts of the page that putting the game's overlays away uses. */
+export interface OverlayDoc {
+  querySelector(selector: string): unknown
+  querySelectorAll(selector: string): Iterable<unknown>
+  readonly activeElement?: unknown
+}
+
+export interface GameOverlays {
+  doc: OverlayDoc
+  /** The world map and the phone, null until the game has loaded them. */
+  map(): { readonly open: boolean; toggle(open?: boolean): void } | null
+  phone(): { readonly open: boolean; closePhone(): void } | null
+}
+
+/**
+ * Puts away whatever the game has open over its picture: the world map, the phone, a modal dialog (not the card that
+ * says the game failed), a popover and Settings (`#realm-sky`, by its own close key, which also lets go of its input
+ * mode). Then it takes the focus off the game's control that had it, so Enter in the Studio does not press it unseen.
+ */
+export function closeGameOverlays(o: GameOverlays): void {
+  const step = (what: string, fn: () => void) => { try { fn() } catch (e) { console.warn(`app-shell: closing ${what} failed`, e) } }
+  step('the map', () => { const map = o.map(); if (map?.open) map.toggle(false) })
+  step('the phone', () => { const phone = o.phone(); if (phone?.open) phone.closePhone() })
+  step('a dialog', () => { for (const d of o.doc.querySelectorAll('dialog:modal:not(.vw-fail)')) (d as { close(): void }).close() })
+  step('a popover', () => { for (const p of o.doc.querySelectorAll('[popover]:popover-open')) (p as { hidePopover(): void }).hidePopover() })
+  step('Settings', () => { (o.doc.querySelector('#realm-sky:not([hidden]) .esc-close') as { click(): void } | null)?.click() })
+  step('the focus', () => { (o.doc.activeElement as { blur?(): void } | null)?.blur?.() })
+}
+
+/**
+ * The game page as a mode. Leaving it closes its overlays, so coming back lands in play, and stops it running.
+ * It holds on to the SF world: this page cannot boot it twice.
+ */
+export function gamePageMode(o: GameOverlays & { run(running: boolean): void }): AppMode {
+  return {
+    mount() { o.run(true) },
+    unmount() { closeGameOverlays(o); o.run(false) },
+    disposeGpuResources() {},
+  }
 }
 
 // ── A stand-in Studio mode for QA, until the Studio's own modes join the game page (#1371, #1385) ──
@@ -985,10 +1034,13 @@ export function slowLoader(ms = 1500, steps = 10): PackLoader {
 
 /**
  * Runs the shell on the game page: the game as its first mode, a stand-in for each Studio route, the transition strip,
- * and the settings console's Studio key. main.ts calls it only when {@link appShellAsked}.
+ * and the settings console's Studio key. While the game is away `keys` is shut, so no key reaches it; the strip and
+ * the Studio's modes hear keys through the gate. main.ts calls it only when {@link appShellAsked}.
  */
 export function installAppShell(o: {
   game: AppMode
+  /** Made before any of the game's own key listeners (key-gate.ts). */
+  keys: KeyGate
   win: Window
   doc: Document
   telemetry: boolean
@@ -1012,13 +1064,17 @@ export function installAppShell(o: {
     onStatus: (s) => strip?.update(s),
   })
   strip = createTransitionStrip({
-    doc: o.doc as unknown as StripDoc, win, storage,
+    doc: o.doc as unknown as StripDoc, win: o.keys, storage,
     cancel: () => shell.cancel(), telemetry: () => o.telemetry, touch: () => coarse?.matches ?? false,
   })
-  shell.register('game', () => o.game)
+  shell.register('game', () => ({
+    mount: (scope) => { o.keys.setShut(false); return o.game.mount(scope) },
+    unmount: () => { o.keys.setShut(true); o.game.unmount() },
+    disposeGpuResources: () => o.game.disposeGpuResources(),
+  }))
   for (const r of SHELL_ROUTES) {
     if (r.mode === 'game') continue
-    shell.register(r.mode, () => studioStandInMode({ doc: o.doc as unknown as StubDoc, win, mode: r.mode, navigate: (p) => { void shell.navigate(p) } }))
+    shell.register(r.mode, () => studioStandInMode({ doc: o.doc as unknown as StubDoc, win: o.keys, mode: r.mode, navigate: (p) => { void shell.navigate(p) } }))
   }
   void shell.adopt('game')
   connectSettings(shell, o.setNavigator)

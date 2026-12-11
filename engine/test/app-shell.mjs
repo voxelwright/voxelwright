@@ -13,12 +13,19 @@
 //     frame callback, listener or second rAF loop behind, and never mount two modes at once;
 //   - the transition strip: chevrons, the segmented bar and the amber percentage, a Cancel key with a carved ESC on
 //     desktop and none on touch, the pack telemetry only with Debug on, and Esc caught before the page's own handlers;
-//   - the settings console's Studio key is handed to the shell only when the shell can mount the Studio Hub.
+//   - the settings console's Studio key is handed to the shell only when the shell can mount the Studio Hub;
+//   - leaving the game closes Settings, the world map, the phone, modal dialogs and popovers (not the failure card), so
+//     Back lands in play;
+//   - while the game is away no `keydown` reaches its listeners, in either phase (page/key-gate.ts), while the
+//     stand-in's P and the strip's Esc still work;
+//   - `?appshell=slow` is found beside `?appshell=1`, and main.ts is wired to all three.
 //
 //   node test/app-shell.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createKeyGate } from '../page/key-gate.ts'
 import {
-  appShellAsked, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
+  appShellAsked, appShellSlow, closeGameOverlays, gamePageMode, installAppShell, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
   PACKS, planDelta, routeForPath, SHELL_ROUTES, SHELL_STRIP_CSS, shellTelemetryOn, STRIP_SEGMENTS, stripMarkup, stripView, studioStandInMode,
 } from '../page/app-shell.ts'
 import { navigateSettings, setSettingsNavigator, STUDIO_ROUTE, studioReachable } from '../page/settings-console.ts'
@@ -622,6 +629,164 @@ await check('the switch: ?appshell=1 or vw.appShell, ?appshell=0 wins, off by de
   assert.equal(appShellAsked('?appshell', null), true)
   assert.equal(appShellAsked('', store('1')), true)
   assert.equal(appShellAsked('?appshell=0', store('1')), false)
+})
+
+await check('?appshell=slow is found beside ?appshell=1, in either order', () => {
+  assert.equal(appShellSlow('?appshell=slow'), true)
+  assert.equal(appShellSlow('?appshell=1&appshell=slow'), true)
+  assert.equal(appShellSlow('?appshell=slow&appshell=1'), true)
+  assert.equal(appShellSlow('?appshell=1'), false)
+  assert.equal(appShellSlow(''), false)
+  assert.equal(appShellAsked('?appshell=1&appshell=slow', null), true)
+})
+
+/** The window's `keydown` as a browser runs it for a key pressed in the page: every capture listener, then the bubbling ones. */
+function keyWindow() {
+  const ls = []
+  const captures = (o) => o === true || o?.capture === true
+  return {
+    addEventListener: (type, f, o) => ls.push({ type, f, capture: captures(o) }),
+    removeEventListener: (type, f, o) => {
+      const i = ls.findIndex((l) => l.type === type && l.f === f && l.capture === captures(o))
+      if (i >= 0) ls.splice(i, 1)
+    },
+    press(key, code = key) {
+      let stopped = false, now = false
+      const e = {
+        key, code, repeat: false, defaultPrevented: false,
+        get cancelBubble() { return stopped },
+        preventDefault() { e.defaultPrevented = true },
+        stopPropagation() { stopped = true },
+        stopImmediatePropagation() { stopped = true; now = true },
+      }
+      const keys = ls.filter((l) => l.type === 'keydown')
+      for (const l of keys.filter((l) => l.capture)) { if (now) break; l.f(e) }
+      if (!stopped) for (const l of keys.filter((l) => !l.capture)) { if (now) break; l.f(e) }
+      return e
+    },
+  }
+}
+
+/** The game's overlays: Settings, the world map, the phone, a modal dialog, a popover, the failure card, the focus. */
+function gameOverlays() {
+  const open = { settings: false, map: false, phone: false, dialog: false, popover: false, fail: true, focus: false }
+  const openAll = () => Object.assign(open, { settings: true, map: true, phone: true, dialog: true, popover: true, focus: true })
+  const doc = {
+    ...fakeDoc(),
+    querySelector: (s) => (s === '#realm-sky:not([hidden]) .esc-close' && open.settings ? { click() { open.settings = false } } : null),
+    querySelectorAll: (s) => {
+      if (s.startsWith('dialog')) {
+        const found = open.dialog ? [{ close() { open.dialog = false } }] : []
+        if (open.fail && !s.includes(':not(.vw-fail)')) found.push({ close() { open.fail = false } })
+        return found
+      }
+      return s === '[popover]:popover-open' && open.popover ? [{ hidePopover() { open.popover = false } }] : []
+    },
+    get activeElement() { return open.focus ? { blur() { open.focus = false } } : null },
+  }
+  const map = () => ({ get open() { return open.map }, toggle(next) { open.map = next ?? !open.map } })
+  const phone = () => ({ get open() { return open.phone }, closePhone() { open.phone = false } })
+  return { open, openAll, doc, map, phone }
+}
+
+const closed = { settings: false, map: false, phone: false, dialog: false, popover: false, fail: true, focus: false }
+
+/** The shell as main.ts installs it, over a game that hears keys in both phases, as the real one does. */
+function gamePage({ slow = false } = {}) {
+  const b = browser('/')
+  const w = keyWindow()
+  const win = {
+    history: b.history, location: b.location,
+    addEventListener: (t, f, o) => (t === 'popstate' ? b.win : w).addEventListener(t, f, o),
+    removeEventListener: (t, f, o) => (t === 'popstate' ? b.win : w).removeEventListener(t, f, o),
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+  }
+  const keys = createKeyGate(win)
+  const ui = gameOverlays()
+  const heard = []
+  win.addEventListener('keydown', (e) => heard.push(`capture ${e.code}`), true) // the phone's, the boards'
+  win.addEventListener('keydown', (e) => { // the controls', Settings' and the world map's
+    heard.push(`bubble ${e.code}`)
+    if (e.code === 'Escape') ui.open.settings = true
+    if (e.code === 'KeyM') ui.open.map = true
+  })
+  let running = true
+  const shell = installAppShell({
+    win, doc: ui.doc, keys, slow, telemetry: false, setNavigator: () => {},
+    game: gamePageMode({ doc: ui.doc, map: ui.map, phone: ui.phone, run: (on) => { running = on } }),
+  })
+  return { b, w, shell, ui, heard, running: () => running }
+}
+
+await check('leaving the game closes Settings, the map and every modal, so Back lands in play', async () => {
+  const p = gamePage()
+  await settle()
+  p.ui.openAll()
+  assert.equal(await p.shell.navigate('/studio'), 'done')
+  assert.deepEqual(p.ui.open, closed)
+  assert.equal(p.running(), false)
+  p.b.back()
+  await settle(20)
+  assert.equal(p.shell.current(), 'game')
+  assert.equal(p.running(), true)
+  assert.deepEqual(p.ui.open, closed)
+})
+
+await check('closing the overlays with nothing open does nothing, and one that throws does not keep the rest open', () => {
+  const ui = gameOverlays()
+  closeGameOverlays({ doc: ui.doc, map: () => null, phone: () => null })
+  assert.deepEqual(ui.open, closed)
+  ui.openAll()
+  const warn = console.warn
+  console.warn = () => {}
+  try { closeGameOverlays({ doc: ui.doc, map: () => { throw new Error('no map') }, phone: ui.phone }) } finally { console.warn = warn }
+  assert.deepEqual(ui.open, { ...closed, map: true })
+})
+
+await check("in the Studio no key reaches the game's listeners; P still starts, and back in the game keys work", async () => {
+  const p = gamePage()
+  await settle()
+  p.w.press('Shift', 'ShiftLeft')
+  assert.deepEqual(p.heard.splice(0), ['capture ShiftLeft', 'bubble ShiftLeft'])
+  await p.shell.navigate('/studio')
+  p.w.press('Escape')
+  p.w.press('m', 'KeyM')
+  p.w.press('ArrowUp')
+  assert.deepEqual(p.heard, [])
+  assert.deepEqual(p.ui.open, closed, 'nothing opened under the Studio')
+  await p.shell.navigate('/studio/finish')
+  p.w.press('m', 'KeyM')
+  assert.deepEqual(p.heard, [], 'still shut in another Studio mode')
+  p.w.press('p', 'KeyP')
+  await settle(20)
+  assert.equal(p.shell.current(), 'game')
+  assert.deepEqual(p.heard, [], 'the P that left the Studio is not the game\'s too')
+  p.w.press('m', 'KeyM')
+  assert.deepEqual(p.heard, ['capture KeyM', 'bubble KeyM'])
+  assert.equal(p.ui.open.map, true)
+})
+
+await check('Esc still cancels a transition between two places away from the game, and the game hears none of it', async () => {
+  const p = gamePage({ slow: true })
+  await settle()
+  assert.equal(await p.shell.navigate('/studio'), 'done')
+  const going = p.shell.navigate('/studio/podium')
+  await settle()
+  assert.equal(p.shell.status().to, 'podium')
+  assert.equal(p.shell.status().phase, 'streaming', 'the slow loader holds the transition')
+  const e = p.w.press('Escape')
+  assert.equal(e.defaultPrevented, true)
+  assert.equal(await going, 'cancelled')
+  assert.equal(p.shell.current(), 'studio-hub')
+  assert.deepEqual(p.heard, [])
+})
+
+await check('main.ts makes the key gate before the controls and hands the shell the gate, the slow switch and the game', () => {
+  const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const gate = main.indexOf('createKeyGate(window)'), controls = main.indexOf('= input(canvas')
+  assert.ok(gate > 0 && controls > gate, 'the gate is the first keydown listener')
+  assert.match(main, /slow: shellMod\.appShellSlow\(location\.search\), keys,/)
+  assert.match(main, /game: shellMod\.gamePageMode\(\{\s*doc: document, map: \(\) => slots\.getMapSys\(\), phone: \(\) => slots\.getPhoneOs\(\),/)
 })
 
 if (failures.length) {
