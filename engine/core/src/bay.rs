@@ -1059,7 +1059,9 @@ pub fn load() -> i32 {
     let Some(pack) = pack else { return -1 };
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
-        p.retain(|q| (q.gx0, q.gz0, q.gstep) != (pack.gx0, pack.gz0, pack.gstep));
+        if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
+            recycle_pack(p.remove(at));
+        }
         let added_key = (pack.gx0, pack.gz0, pack.gstep);
         let wide = (pack.gw - 1) * pack.gstep;
         CAME.set(Some(([pack.gx0, pack.gz0], [pack.gx0 + wide, pack.gz0 + wide], pack.gstep)));

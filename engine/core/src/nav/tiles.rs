@@ -830,6 +830,7 @@ impl TileCache {
         for key in old {
             self.evict_tile(key);
         }
+        self.shrink_tables();
     }
 
     /// Eviction removes queued work as well as cached tiles and their portal links.
@@ -857,6 +858,19 @@ impl TileCache {
         }
         if !self.dirty_queue.is_empty() {
             self.dirty_queue.retain(|k| self.dirty_set.contains(k));
+        }
+        self.shrink_tables();
+    }
+
+    fn shrink_tables(&mut self) {
+        if self.tiles.capacity() > self.tiles.len().saturating_mul(4).max(128) {
+            self.tiles.shrink_to(self.tiles.len().max(64));
+        }
+        if self.dirty_set.capacity() > self.dirty_set.len().saturating_mul(4).max(64) {
+            self.dirty_set.shrink_to(self.dirty_set.len().max(32));
+        }
+        if self.dirty_queue.capacity() > self.dirty_queue.len().saturating_mul(4).max(64) {
+            self.dirty_queue.shrink_to(self.dirty_queue.len().max(32));
         }
     }
 

@@ -11,6 +11,7 @@ import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
+import { setBrotliIdleMs } from './brotli.ts'
 import { fetchStored, WIRE_HEADER } from './stored.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
@@ -838,6 +839,7 @@ export function setBudgetTier(tier: BudgetTier): Budget {
   TIER_CODE = tier === 'phone' ? 2 : tier === 'tablet' ? 1 : 0
   DEVICE = tier === 'phone' ? 'phone' : 'desktop'
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+  setBrotliIdleMs(tier === 'phone' ? 3000 : 0)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
   HOLD.bytes = BUDGET.bytes

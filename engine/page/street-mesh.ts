@@ -7,6 +7,7 @@
 // colour passes (`Piece.meshDrawn`), for shadows, lamps and whatever reads the street's pieces.
 //
 // Behind a switch: `?streetMesh=1` or `engine.streetMesh = true`. Lengths are the world's finest cells (10 cm).
+import { DEVICE } from './bay.ts'
 import type { HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { vehicleHero, type HeroPosed, type VehicleHero, type WornHero } from './hero-vehicle.ts'
 import type { Motor } from './living.ts'
@@ -23,6 +24,8 @@ export const STREET_MESH_CONSTRAINED_DIST = 1000
 export const STREET_MESH_HYSTERESIS = 1.15
 /** Wheel ids for sleeping cars, clear of living things' and chunks' ids (wheels.ts keys its state by id). */
 export const STREET_WHEEL_ID = 1 << 30
+/** Maximum cached sleeping street-mesh model types on phones before evicting idle models' GPU assets (#544). */
+export const PHONE_MAX_STREET_MESH_TYPES = 5
 
 /** The switch. Off by default: main stays as it was. */
 let on = false
@@ -50,6 +53,8 @@ interface TypeReady {
   readonly kinds: Uint16Array
   readonly wheels?: WheelProfile
   readonly front: number
+  lastUsed: number
+  activeCars: number
 }
 type TypeState = { status: 'loading' } | { status: 'failed'; error: string } | TypeReady
 interface PaintState { status: 'loading' | 'failed' | 'ready'; hero?: VehicleHero }
@@ -104,12 +109,45 @@ export function createStreetMesh(o: {
   cells: (m: StreetMeshModel, paint: number, i: number) => Promise<{ cells: Uint16Array; wheelProfile?: WheelProfile } | Uint16Array>
   /** Optional 10 cm coarse body provider (#1141): avoids decoding 2.5 cm fine skins for sleeping mesh cars. */
   body?: (m: StreetMeshModel, paint: number) => Uint16Array | Int32Array
+  /** Optional cap on cached model types before evicting idle types (defaults to `PHONE_MAX_STREET_MESH_TYPES` on phone, `Infinity` on desktop, #544). */
+  maxTypes?: number
 }) {
   const types = new Map<StreetMeshModel, TypeState>()
   const paints = new Map<string, PaintState>()
   const cars = new Map<number, StreetMeshCar>()
+  const carModels = new Map<number, StreetMeshModel>()
   let generation = 0
+  let useTick = 0
   let renderer: HeroRenderer | undefined
+  const maxTypesCap = () => o.maxTypes ?? (DEVICE === 'phone' ? PHONE_MAX_STREET_MESH_TYPES : Infinity)
+
+  const releaseType = (m: StreetMeshModel, state: TypeReady) => {
+    types.delete(m)
+    state.root.release()
+    state.lod1?.release()
+    for (const { root } of state.subs) root.release()
+    const prefix = `${m.id}/`
+    for (const k of [...paints.keys()]) if (k.startsWith(prefix)) paints.delete(k)
+  }
+
+  /** Evicts least-recently-used idle car model types (0 active sleeping cars) past `maxTypesCap()` so phone VRAM plateaus (#544). */
+  const evictIdleTypes = (protect?: StreetMeshModel) => {
+    const cap = maxTypesCap()
+    if (!Number.isFinite(cap)) return
+    let readyCount = 0
+    for (const st of types.values()) if (st.status === 'ready') readyCount++
+    while (readyCount > cap) {
+      let victimM: StreetMeshModel | null = null
+      let victimSt: TypeReady | null = null
+      for (const [m, st] of types) {
+        if (m === protect || st.status !== 'ready' || st.activeCars > 0) continue
+        if (!victimSt || st.lastUsed < victimSt.lastUsed) { victimM = m; victimSt = st }
+      }
+      if (!victimM || !victimSt) break
+      releaseType(victimM, victimSt)
+      readyCount--
+    }
+  }
 
   const loadType = (m: StreetMeshModel, paint: number) => {
     types.set(m, { status: 'loading' })
@@ -166,8 +204,10 @@ export function createStreetMesh(o: {
         const lod1 = hero.lod1 ? loaded.pop() : undefined
         const [root, ...subRoots] = loaded
         types.set(m, { status: 'ready', root, ...(lod1 ? { lod1 } : {}), subs: subConfigs.map((sub, k) => ({ sub, root: subRoots[k] })),
-          look: { size: [...look.size], per: look.per, low: [...look.low] }, kinds, ...(wheels ? { wheels } : {}), front: motor.front & 3 })
+          look: { size: [...look.size], per: look.per, low: [...look.low] }, kinds, ...(wheels ? { wheels } : {}), front: motor.front & 3,
+          lastUsed: ++useTick, activeCars: 0 })
         paints.set(`${m.id}/${paint}`, { status: 'ready', hero })
+        evictIdleTypes(m)
       } catch (error) {
         types.set(m, { status: 'failed', error: String(error) })
         console.warn(`street mesh ${m.id}: ${String(error)}`)
@@ -203,9 +243,18 @@ export function createStreetMesh(o: {
     const car = cars.get(key)
     if (!car) return
     cars.delete(key)
+    const m = carModels.get(key)
+    carModels.delete(key)
     car.hero.skin.release()
     car.hero.lod1?.release()
     for (const { skin } of car.hero.subs ?? []) skin.release()
+    if (m) {
+      const st = types.get(m)
+      if (st?.status === 'ready') {
+        st.activeCars = Math.max(0, st.activeCars - 1)
+        if (st.activeCars === 0) evictIdleTypes()
+      }
+    }
   }
   return {
     /** Starts loading a model's mesh skins and optional paint appearance ahead of entry so cars never flash voxels. */
@@ -213,14 +262,15 @@ export function createStreetMesh(o: {
       if (!m.heroMesh || !m.motor) return
       const state = types.get(m)
       if (!state) { loadType(m, paint); return }
-      if (state.status === 'ready') paintOf(m, paint)
+      if (state.status === 'ready') { state.lastUsed = ++useTick; paintOf(m, paint) }
     },
     /** The model's skins once loaded (and starts loading them); undefined while loading or when it has none. */
     type(m: StreetMeshModel, paint: number): TypeReady | undefined {
       if (!m.heroMesh || !m.motor) return undefined
       const state = types.get(m)
       if (!state) { loadType(m, paint); return undefined }
-      return state.status === 'ready' ? state : undefined
+      if (state.status === 'ready') { state.lastUsed = ++useTick; return state }
+      return undefined
     },
     /**
      * This frame's pose of a sleeping car drawn as its mesh, forking its skins the first time. `at` is the middle of its
@@ -242,7 +292,10 @@ export function createStreetMesh(o: {
           lamps: appearance.lamps, planes: [] }
         car = { key, hero, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1 / t.look.per, born: { com: [0, 0, 0], size: t.look.size } }
         cars.set(key, car)
+        carModels.set(key, m)
+        t.activeCars++
       }
+      t.lastUsed = ++useTick
       car.pos = streetMeshPose(at, rot, m.size, t.look)
       car.rot = rot
       car.lamps = lamps
@@ -253,7 +306,9 @@ export function createStreetMesh(o: {
     release,
     /** Every sleeping car's skins forked now, for a count. */
     get count() { return cars.size },
-    clear() { for (const key of [...cars.keys()]) release(key) },
+    /** Cached sleeping car model types currently holding GPU skins. */
+    get typeCount() { return types.size },
+    clear() { for (const key of [...cars.keys()]) release(key); evictIdleTypes() },
   }
 }
 export type StreetMesh = ReturnType<typeof createStreetMesh>

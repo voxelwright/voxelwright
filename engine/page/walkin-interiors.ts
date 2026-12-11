@@ -59,7 +59,7 @@ export const SHELL_CELLS_PER_FRAME = 120_000
 const FURNITURE_BYTES_PER_FRAME = 96 * 1024
 const FURNITURE_MODULES_PER_FRAME = 8
 // Built shells kept to lay again without building (an angled shell is about 0.6 MB of runs).
-const SHELL_CACHE_BYTES = (DEVICE === 'phone' ? 8 : 24) * 1024 * 1024
+const SHELL_CACHE_BYTES = (DEVICE === 'phone' ? 2 : 24) * 1024 * 1024
 
 export interface WalkInPlacement {
   /** World-metre center of the storefront doorway on the outer facade plane. */

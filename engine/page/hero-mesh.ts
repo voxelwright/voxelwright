@@ -1283,9 +1283,9 @@ async function prepareAssetPaced(
   const gridOrigin: V3 = baseline.origin ? [baseline.origin[0], baseline.origin[1], baseline.origin[2]] : [0, 0, 0]
   const step1 = await scheduleHeroSlice(() => {
     checkLive()
-    const mesh = decodeMesh(payload)
+    const rawMesh = decodeMesh(payload)
     if (extent(device, gridSize) !== baseline.kinds.length) throw new RangeError('Invalid hero baseline grid')
-    const { draws, rects } = resolveDrawCharts(mesh, charts)
+    const { draws, rects } = resolveDrawCharts(rawMesh, charts)
     const backing = heroBaselineOccupancy(baseline)
     // Mark only non-glass solid cells (`(kind & 15) !== 11`) for crater rim detection so shattering a window never paints soot around paint/trim (#1141).
     const solidMask = new Uint8Array(baseline.kinds.length)
@@ -1293,7 +1293,18 @@ async function prepareAssetPaced(
       const k = baseline.kinds[i]
       if (k !== 0 && (k & 15) !== 11) solidMask[i] = 1
     }
-    return { mesh, draws, rects, backing, solidMask }
+    // Copy only compact vertices + indices out of the raw HMS1 payload so the raw HMS1 `ArrayBuffer` (including
+    // `atlas` bytes) is NOT pinned in JS heap after GPU upload (every CPU consumer only reads vertices/indices/ranges, #544).
+    const mesh: MeshData = {
+      vertices: rawMesh.vertices.slice(),
+      indices: rawMesh.indices.slice(),
+      atlas: new Uint8Array(0),
+      atlasSide: rawMesh.atlasSide,
+      ranges: rawMesh.ranges,
+      hasEngineBay: rawMesh.hasEngineBay,
+      hasAlbedoAtlas: rawMesh.hasAlbedoAtlas,
+    }
+    return { mesh, rawAtlas: rawMesh.atlas, draws, rects, backing, solidMask }
   })
   // The crash rig and windscreen frit bounds are found here, a slice of their own, not in the first frame (#958, #1137).
   await scheduleHeroSlice(() => {
@@ -1318,12 +1329,12 @@ async function prepareAssetPaced(
     : null
   const atlasMips = await scheduleHeroSlice(() => {
     checkLive()
-    const mips = Math.log2(step1.mesh.atlasSide) + 1
+    const totalMips = Math.log2(step1.mesh.atlasSide) + 1
     const levels: Uint8Array<ArrayBuffer>[] = []
-    let mip = step1.mesh.atlas
-    for (let level = 0; level < mips; level++) {
-      levels.push(mip)
+    let mip = step1.rawAtlas
+    for (let level = 0; level < totalMips; level++) {
       const side = step1.mesh.atlasSide >> level
+      levels.push(mip)
       if (side > 1) mip = atlasMip(mip, side, step1.mesh.hasAlbedoAtlas)
     }
     return levels

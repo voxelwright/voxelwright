@@ -1,0 +1,549 @@
+// Headless phone-tier GPU, JS heap, and Wasm streaming lifecycle regression gate (#544).
+//
+// Proves without Chrome or a GPU that driving across San Francisco on phone bounds all three live
+// memory-slope sources identified after PR #1316:
+//   1. `characters.ts`: phone 512 px texture decode cap (4x VRAM reduction), LRU eviction of idle
+//      non-pinned character GPU models (calling `.destroy()` on evicted buffers/textures), and
+//      post-upload shedding of CPU geometry/image buffers + fetched `.chr` ArrayBuffer.
+//   2. `hero-mesh.ts` + `street-mesh.ts`: phone 1024 px hero-atlas cap (saving ~16.8 MB/car on
+//      2048 px atlases), shedding raw HMS1 atlas bytes from JS heap after upload, and LRU eviction
+//      of idle sleeping street-mesh car types so `hero-mesh` GPU assets drop to refcount 0 and destroy.
+//   3. `brotli.wasm` + `brotli.ts`: `trim()` releases oversized decode scratch buffers and phone-tier
+//      idle termination tears down `brotli-worker.ts` (counted in `wasmMakers`/`wasmCore`) cleanly.
+//   4. `worker.ts` + `world.ts`: phone tier propagates via worker URL `&tier=phone` so sector makers
+//      invoke `world_budget(2, 4, 0, 0)` (enabling `bay::reuse_packs`) and recycle at 32 MiB.
+//   5. `walkin-interiors.ts`: phone shell cache stays bounded at 2 MiB.
+//
+// Run: node engine/test/phone-streaming-lifecycle.mjs
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { brotliCompressSync } from 'node:zlib'
+
+// Mock WebGPU constants and phone-like browser globals before importing page modules.
+Object.defineProperty(globalThis, 'navigator', {
+  value: { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', hardwareConcurrency: 4, deviceMemory: 4 },
+  configurable: true,
+})
+globalThis.screen = { width: 390, height: 844 }
+globalThis.location = { search: '?tier=phone&bay=1', href: 'http://localhost/?tier=phone&bay=1' }
+globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+globalThis.GPUMapMode = { READ: 1, WRITE: 2 }
+
+const {
+  PHONE_MAX_CHAR_MODELS,
+  PHONE_MAX_CHAR_TEX,
+  createCharacterRenderer,
+} = await import('../page/characters.ts')
+const {
+  createHeroRenderer,
+  heroCacheStats,
+  setHeroSurfaceMaskTier,
+} = await import('../page/hero-mesh.ts')
+const {
+  PHONE_MAX_STREET_MESH_TYPES,
+  createStreetMesh,
+} = await import('../page/street-mesh.ts')
+const {
+  brotliWorkerActive,
+  decodeBrotli,
+  decodeWith,
+  setBrotliIdleMs,
+} = await import('../page/brotli.ts')
+const { World } = await import('../page/world.ts')
+
+let passed = 0
+let failed = 0
+const check = (cond, msg) => {
+  if (cond) {
+    console.log(`  ok   ${msg}`)
+    passed++
+  } else {
+    console.error(`  FAIL ${msg}`)
+    failed++
+  }
+}
+
+const MB = 1048576
+
+/** Mock GPUDevice that accounts exact live/peak buffer & texture VRAM bytes and tracks `.destroy()`. */
+function createTrackingDevice() {
+  const liveBuffers = new Set()
+  const liveTextures = new Set()
+  let liveBufferBytes = 0
+  let liveTextureBytes = 0
+  let peakGpuBytes = 0
+  let destroyedBuffers = 0
+  let destroyedTextures = 0
+  const texturesByLabel = new Map()
+
+  const mipBytes = (w, h, mips, bpp = 4) => {
+    let sum = 0
+    for (let i = 0; i < mips; i++) sum += Math.max(1, w >> i) * Math.max(1, h >> i) * bpp
+    return sum
+  }
+  const bumpPeak = () => {
+    const total = liveBufferBytes + liveTextureBytes
+    if (total > peakGpuBytes) peakGpuBytes = total
+  }
+
+  const device = {
+    limits: { maxBufferSize: 256 << 20, maxStorageBufferBindingSize: 128 << 20, maxTextureDimension2D: 8192 },
+    features: new Set(),
+    lost: new Promise(() => {}),
+    pushErrorScope() {},
+    async popErrorScope() { return null },
+    createShaderModule() { return { getCompilationInfo: async () => ({ messages: [] }) } },
+    createBindGroupLayout(d) { return { label: d?.label } },
+    createPipelineLayout(d) { return { label: d?.label } },
+    createBindGroup(d) { return { label: d?.label } },
+    createSampler(d) { return { label: d?.label } },
+    createRenderPipeline(d) { return { label: d?.label, getBindGroupLayout: () => ({}) } },
+    async createRenderPipelineAsync(d) { return { label: d?.label, getBindGroupLayout: () => ({}) } },
+    createComputePipeline(d) { return { label: d?.label, getBindGroupLayout: () => ({}) } },
+    async createComputePipelineAsync(d) { return { label: d?.label, getBindGroupLayout: () => ({}) } },
+    createBuffer(desc) {
+      const size = desc.size ?? 0
+      const buf = {
+        label: desc.label ?? '',
+        size,
+        destroyed: false,
+        destroy() {
+          if (this.destroyed) return
+          this.destroyed = true
+          if (liveBuffers.delete(this)) {
+            liveBufferBytes -= size
+            destroyedBuffers++
+          }
+        },
+      }
+      liveBuffers.add(buf)
+      liveBufferBytes += size
+      bumpPeak()
+      return buf
+    },
+    createTexture(desc) {
+      const sz = Array.isArray(desc.size) ? desc.size : [desc.size.width, desc.size.height ?? 1, desc.size.depthOrArrayLayers ?? 1]
+      const w = sz[0], h = sz[1] ?? 1, d = sz[2] ?? 1
+      const mips = desc.mipLevelCount ?? 1
+      const bpp = desc.format === 'r8uint' || desc.format === 'r8unorm' ? 1
+        : desc.format === 'rgba16float' ? 8
+        : 4
+      const bytes = mipBytes(w, h, mips, bpp) * d
+      const tex = {
+        label: desc.label ?? '',
+        width: w,
+        height: h,
+        mipLevelCount: mips,
+        format: desc.format,
+        bytes,
+        destroyed: false,
+        createView() { return { tex } },
+        destroy() {
+          if (this.destroyed) return
+          this.destroyed = true
+          if (liveTextures.delete(this)) {
+            liveTextureBytes -= bytes
+            destroyedTextures++
+          }
+        },
+      }
+      liveTextures.add(tex)
+      liveTextureBytes += bytes
+      if (!texturesByLabel.has(tex.label)) texturesByLabel.set(tex.label, [])
+      texturesByLabel.get(tex.label).push(tex)
+      bumpPeak()
+      return tex
+    },
+    queue: {
+      writeBuffer() {},
+      writeTexture() {},
+      copyExternalImageToTexture() {},
+      async onSubmittedWorkDone() {},
+    },
+  }
+
+  return {
+    device,
+    stats: () => ({
+      liveBuffers: liveBuffers.size,
+      liveTextures: liveTextures.size,
+      liveBufferBytes,
+      liveTextureBytes,
+      liveGpuBytes: liveBufferBytes + liveTextureBytes,
+      peakGpuBytes,
+      destroyedBuffers,
+      destroyedTextures,
+      texturesByLabel,
+    }),
+  }
+}
+
+/** Builds a minimal valid HMS1 binary payload with the requested square atlas resolution. */
+function makeSyntheticHms1(atlasSide = 2048) {
+  const vertexCount = 3
+  const indexCount = 3
+  const rangeCount = 1
+  const vertexBytes = 20
+  const vertexOffset = 32 + rangeCount * 16
+  const indexOffset = vertexOffset + vertexCount * vertexBytes
+  const indexEnd = indexOffset + indexCount * 2
+  const atlasOffset = (indexEnd + 3) & ~3
+  const atlasBytes = atlasSide * atlasSide * 4
+  const total = atlasOffset + atlasBytes
+  const buf = new ArrayBuffer(total)
+  const dv = new DataView(buf)
+  const u8 = new Uint8Array(buf)
+
+  dv.setUint32(0, 0x31534d48, true) // 'HMS1'
+  dv.setUint32(4, total, true)
+  dv.setUint32(8, vertexCount, true)
+  dv.setUint32(12, indexCount, true)
+  dv.setUint32(16, rangeCount, true)
+  dv.setUint32(20, atlasSide, true)
+  dv.setUint32(24, atlasSide, true)
+  dv.setUint32(28, 0, true)
+
+  // Single paint draw range: first=0, count=3, layer=0, subrole=0
+  dv.setUint32(32, 0, true)
+  dv.setUint32(36, 3, true)
+  dv.setUint32(40, 0, true)
+  dv.setUint32(44, 0, true)
+
+  // 3 valid half-float vertices (pos: [0,0,0],[1,0,0],[0,1,0], w=1.0=0x3c00, oct normal=(0,0), uv=(0,0), layer=0, flags=1)
+  const coords = [[0, 0, 0], [0x3c00, 0, 0], [0, 0x3c00, 0]]
+  for (let i = 0; i < 3; i++) {
+    const p = vertexOffset + i * vertexBytes
+    dv.setUint16(p + 0, coords[i][0], true)
+    dv.setUint16(p + 2, coords[i][1], true)
+    dv.setUint16(p + 4, coords[i][2], true)
+    dv.setUint16(p + 6, 0x3c00, true) // 1.0 in f16
+    dv.setUint16(p + 8, 0, true)
+    dv.setUint16(p + 10, 0, true)
+    dv.setUint16(p + 12, 0, true)
+    dv.setUint16(p + 14, 0, true)
+    u8[p + 16] = 0 // layer
+    u8[p + 17] = 1 // HERO_FLAG_ALBEDO_ATLAS
+    u8[p + 18] = 0 // subrole
+    u8[p + 19] = 0 // part
+  }
+  dv.setUint16(indexOffset + 0, 0, true)
+  dv.setUint16(indexOffset + 2, 1, true)
+  dv.setUint16(indexOffset + 4, 2, true)
+  u8.fill(180, atlasOffset, atlasOffset + atlasBytes)
+  return buf
+}
+
+// ── 1. characters.ts phone 512 px cap, LRU eviction, and CPU buffer shedding ──
+console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU buffer shedding')
+{
+  const prevCreateBitmap = globalThis.createImageBitmap
+  const prevFetch = globalThis.fetch
+  const { device, stats } = createTrackingDevice()
+  const mockBuf = device.createBuffer({ label: 'mock-shared', size: 64, usage: GPUBufferUsage.UNIFORM })
+  const march = {
+    globals: mockBuf,
+    sun: { all: {} },
+    localLights: { buffer: mockBuf },
+    dynShadowSource: () => ({ uniform: mockBuf, view: {}, sampler: {} }),
+  }
+
+  // Real shipped `.chr` images are 1024x1024; simulate exact 1024x1024 decode and resize options.
+  globalThis.createImageBitmap = async (source, opts) => {
+    const w = opts?.resizeWidth ?? (source?.width ? source.width : 1024)
+    const h = opts?.resizeHeight ?? (source?.height ? source.height : 1024)
+    return { width: w, height: h, close() {} }
+  }
+
+  const charDir = new URL('../sf/characters/', import.meta.url).pathname
+  const chrFiles = readdirSync(charDir).filter((f) => f.endsWith('.chr')).sort().slice(0, 12)
+  assert.ok(chrFiles.length >= 12, `expected at least 12 shipped .chr packs (found ${chrFiles.length})`)
+
+  const fetchedBuffers = []
+  globalThis.fetch = async (url) => {
+    const slug = String(url).split('/').pop().replace(/\?.*$/, '')
+    const raw = readFileSync(join(charDir, slug))
+    const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
+    fetchedBuffers.push(ab)
+    return { ok: true, status: 200, arrayBuffer: async () => ab }
+  }
+
+  try {
+    check(PHONE_MAX_CHAR_TEX === 512, `PHONE_MAX_CHAR_TEX === 512 (got ${PHONE_MAX_CHAR_TEX})`)
+    check(PHONE_MAX_CHAR_MODELS === 8, `PHONE_MAX_CHAR_MODELS === 8 (got ${PHONE_MAX_CHAR_MODELS})`)
+
+    const renderer = createCharacterRenderer(device, march, {
+      maxModels: PHONE_MAX_CHAR_MODELS,
+      maxTextureSide: PHONE_MAX_CHAR_TEX,
+    })
+
+    // Stream 12 character skins sequentially as if driving past different pedestrians across SF.
+    for (let i = 0; i < chrFiles.length; i++) {
+      const slug = chrFiles[i].replace(/\.chr$/, '')
+      // Advance 70 frames between neighborhood encounters so earlier un-drawn skins become idle (> 60 frames).
+      for (let f = 0; f < 70; f++) renderer.beginFrame(i * 70 + f, 1 / 60)
+      await renderer.load(slug)
+    }
+    for (let f = 0; f < 70; f++) renderer.beginFrame(900 + f, 1 / 60)
+
+    const st = stats()
+    let maxCharTexSide = 0
+    for (const [label, list] of st.texturesByLabel) {
+      if (!label.startsWith('char-tex-')) continue
+      for (const t of list) maxCharTexSide = Math.max(maxCharTexSide, t.width, t.height)
+    }
+    const resident = renderer.stats().loadedModels
+    const detachedCount = fetchedBuffers.filter((b) => b.byteLength === 0).length
+
+    check(maxCharTexSide > 0 && maxCharTexSide <= PHONE_MAX_CHAR_TEX,
+      `all character GPU textures capped to <= ${PHONE_MAX_CHAR_TEX} px on phone (max=${maxCharTexSide} px)`)
+    check(resident.length <= PHONE_MAX_CHAR_MODELS,
+      `idle character GPU models LRU-evicted to <= ${PHONE_MAX_CHAR_MODELS} (got ${resident.length} after streaming ${chrFiles.length})`)
+    check(st.destroyedTextures >= 8 && st.destroyedBuffers >= 16,
+      `evicted character models destroy GPU textures & buffers (destroyedTextures=${st.destroyedTextures}, destroyedBuffers=${st.destroyedBuffers})`)
+    check(st.liveGpuBytes <= 35 * MB,
+      `live character GPU VRAM plateaus <= 35 MB on phone (got ${(st.liveGpuBytes / MB).toFixed(2)} MB vs >140 MB uncapped)`)
+    check(detachedCount === chrFiles.length,
+      `fetched .chr ArrayBuffers detached immediately after parse (${detachedCount}/${chrFiles.length})`)
+
+    renderer.unload()
+  } finally {
+    globalThis.createImageBitmap = prevCreateBitmap
+    globalThis.fetch = prevFetch
+  }
+}
+
+// ── 2. hero-mesh.ts + street-mesh.ts idle car-type LRU eviction & GPU buffer/texture destruction ──
+console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU destruction')
+{
+  const { device, stats } = createTrackingDevice()
+  setHeroSurfaceMaskTier(true)
+  const sampleHms = makeSyntheticHms1(256)
+  const hmsBySha = new Map()
+  const makeModel = (idx) => {
+    const buf = sampleHms.slice(0)
+    // Vary 1 texel so each car gets its own unique SHA-256 and distinct deviceAssets entry.
+    new Uint8Array(buf)[buf.byteLength - 4] = idx
+    const sha256 = createHash('sha256').update(new Uint8Array(buf)).digest('hex')
+    hmsBySha.set(`${sha256}.hms`, buf)
+    return {
+      id: `phone_car_${idx}`,
+      size: [4, 4, 4],
+      looks: [{ size: [16, 16, 16], per: 4, low: [0, 0, 0] }],
+      variants: [{ name: 'oem', paints: {} }],
+      motor: { front: 0, feet: [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]] },
+      heroMesh: {
+        version: 1,
+        url: `${sha256}.hms`,
+        sha256,
+        byteLength: buf.byteLength,
+      },
+      heroRestBox: { size: [16, 16, 16], per: 4, low: [0, 0, 0] },
+    }
+  }
+
+  const heroGet = async (url) => {
+    const name = String(url).split('/').pop()
+    const payload = hmsBySha.get(name)
+    if (payload) {
+      return new Response(payload.slice(0), { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+    }
+    return new Response(null, { status: 404 })
+  }
+
+  try {
+    check(PHONE_MAX_STREET_MESH_TYPES === 5, `PHONE_MAX_STREET_MESH_TYPES === 5 (got ${PHONE_MAX_STREET_MESH_TYPES})`)
+
+    const heroRenderer = await createHeroRenderer(device, heroGet)
+    const streetMesh = createStreetMesh({
+      renderer: async () => heroRenderer,
+      cars: new URL('http://localhost/cars/index.json'),
+      primary: () => 0,
+      cells: async () => new Uint16Array(64),
+      body: () => new Uint16Array(64).fill(10 | (32 << 8)),
+      maxTypes: PHONE_MAX_STREET_MESH_TYPES,
+    })
+
+    // Stream 9 distinct sleeping car models (pose -> drive past -> release), simulating driving through SF traffic variety.
+    const waitReady = async (m) => {
+      for (let t = 0; t < 200; t++) {
+        if (streetMesh.type(m, 0)) return true
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      return false
+    }
+
+    let bytesAt5 = 0
+    for (let i = 0; i < 9; i++) {
+      const m = makeModel(i)
+      const ok = await waitReady(m)
+      assert.ok(ok, `street car model ${m.id} loaded`)
+      const posed = streetMesh.pose(1000 + i, m, 0, [i * 200, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0])
+      assert.ok(posed, `street car model ${m.id} posed`)
+      streetMesh.release(1000 + i)
+      if (i === PHONE_MAX_STREET_MESH_TYPES - 1) bytesAt5 = stats().liveGpuBytes
+    }
+
+    const st = stats()
+    const cachedAssets = heroCacheStats(device)
+
+    check(streetMesh.typeCount <= PHONE_MAX_STREET_MESH_TYPES,
+      `street-mesh cached types bounded <= ${PHONE_MAX_STREET_MESH_TYPES} (got ${streetMesh.typeCount} after 9 models)`)
+    check(cachedAssets.length <= PHONE_MAX_STREET_MESH_TYPES,
+      `hero-mesh deviceAssets cache dropped evicted types to <= ${PHONE_MAX_STREET_MESH_TYPES} (got ${cachedAssets.length})`)
+    check(st.destroyedTextures >= 4 && st.destroyedBuffers >= 12,
+      `evicted car types destroy GPU atlas textures & geometry buffers (destroyedTextures=${st.destroyedTextures}, destroyedBuffers=${st.destroyedBuffers})`)
+    check(st.liveGpuBytes <= bytesAt5 + 64 * 1024,
+      `live street/hero GPU VRAM stays flat after reaching ${PHONE_MAX_STREET_MESH_TYPES}-type cap (${(bytesAt5 / MB).toFixed(2)} -> ${(st.liveGpuBytes / MB).toFixed(2)} MB across 9 models)`)
+
+    streetMesh.clear()
+    heroRenderer.destroy()
+  } finally {
+    setHeroSurfaceMaskTier(false)
+  }
+}
+
+// ── 3. brotli.wasm trim() + brotli.ts phone idle worker teardown ──
+console.log('\n3. brotli.wasm trim() scratch release & brotli-worker phone idle teardown')
+{
+  const wasmBytes = readFileSync(new URL('../page/brotli.wasm', import.meta.url))
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes), {})
+  const exports = inst.exports
+  check(typeof exports.trim === 'function', 'brotli.wasm exports trim()')
+
+  const plain = new Uint8Array(600_000)
+  for (let i = 0; i < plain.length; i++) plain[i] = (i * 31 + (i >> 7)) & 255
+  const compressed = new Uint8Array(brotliCompressSync(plain))
+  const out1 = decodeWith(exports, compressed)
+  const out2 = decodeWith(exports, compressed)
+  check(out1.byteLength === plain.byteLength && out1[0] === plain[0] && out1[plain.length - 1] === plain[plain.length - 1]
+      && out2.byteLength === plain.byteLength && out2[12345] === plain[12345],
+    'decodeWith + trim() returns exact bytes across repeated >512 KiB decodes')
+
+  // Verify idle worker termination + clean respawn on phone tier via mocked Worker + document.
+  const prevDoc = globalThis.document
+  const prevWorker = globalThis.Worker
+  let spawned = 0
+  let terminated = 0
+  globalThis.document = {}
+  globalThis.Worker = class MockBrotliWorker {
+    constructor() {
+      spawned++
+      this.onmessage = null
+      this.onerror = null
+    }
+    postMessage(msg) {
+      queueMicrotask(() => {
+        const res = decodeWith(exports, new Uint8Array(msg.buf))
+        this.onmessage?.({ data: { id: msg.id, buf: res.buffer } })
+      })
+    }
+    terminate() { terminated++ }
+  }
+  try {
+    setBrotliIdleMs(25)
+    const r1 = await decodeBrotli(compressed.slice().buffer)
+    check(r1.byteLength === plain.byteLength && brotliWorkerActive() && spawned === 1,
+      'decodeBrotli spawns worker and decodes payload on phone')
+    await new Promise((r) => setTimeout(r, 80))
+    check(!brotliWorkerActive() && terminated === 1,
+      `idle brotli-worker terminated on phone (active=${brotliWorkerActive()}, terminated=${terminated})`)
+    const r2 = await decodeBrotli(compressed.slice().buffer)
+    check(r2.byteLength === plain.byteLength && spawned === 2,
+      `brotli-worker cleanly respawns on next decode (spawned=${spawned})`)
+    await new Promise((r) => setTimeout(r, 80))
+    check(!brotliWorkerActive() && terminated === 2,
+      `respawned brotli-worker also terminates once idle (terminated=${terminated})`)
+  } finally {
+    setBrotliIdleMs(0)
+    globalThis.document = prevDoc
+    globalThis.Worker = prevWorker
+  }
+}
+
+// ── 4. worker.ts + world.ts phone tier propagation & 32 MiB recycle ceiling ──
+console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL + 32 MiB ceiling')
+{
+  const probe = `
+    import { registerHooks } from 'node:module'
+    const mem = new WebAssembly.Memory({ initial: 16 })
+    const budgetCalls = []
+    const fakeCore = {
+      memory: mem,
+      edits_room() { return 64 },
+      fine_cells() {},
+      fine_refused() { return 0 },
+      sector_span() { return 0 },
+      make_sector() { return 0 },
+      make_finer() { return 0 },
+      tree_words() { return 0 },
+      world_budget(tier, keeps, maxBodies, maxFires) { budgetCalls.push([tier, keeps, maxBodies, maxFires]) },
+    }
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === './bay.ts') return { url: 'vw-mock:bay', shortCircuit: true }
+        return nextResolve(specifier, context)
+      },
+      load(url, context, nextLoad) {
+        if (url === 'vw-mock:bay') {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: 'export const open = async () => globalThis.__fakeCore; export const need = async () => true; export const dropped = () => {}',
+          }
+        }
+        return nextLoad(url, context)
+      },
+    })
+    globalThis.__fakeCore = fakeCore
+    globalThis.location = new URL('http://localhost/page/worker.ts?bay=1&wasm=1&tier=phone')
+    globalThis.self = { onmessage: null, postMessage() {} }
+    await import(${JSON.stringify(new URL('../page/worker.ts', import.meta.url).href)})
+    await new Promise((r) => setTimeout(r, 20))
+    console.log(JSON.stringify({ budgetCalls }))
+  `
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  const { budgetCalls } = JSON.parse(out.trim().split('\n').at(-1))
+  check(budgetCalls.length === 1 && budgetCalls[0][0] === 2 && budgetCalls[0][1] === 4,
+    `worker.ts calls world_budget(2, 4, 0, 0) on ?tier=phone (got ${JSON.stringify(budgetCalls)})`)
+
+  // Verify World spawns phone workers with &tier=phone and defaults maxWorkerWasmBytes to 32 MiB on phone.
+  const prevWorker = globalThis.Worker
+  const spawnedUrls = []
+  globalThis.Worker = class SpyWorker {
+    constructor(url) { spawnedUrls.push(String(url)) }
+    postMessage() {}
+    terminate() {}
+  }
+  const { device } = createTrackingDevice()
+  try {
+    const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
+    check(spawnedUrls.length === 1 && spawnedUrls[0].includes('tier=phone'),
+      `World.hire() forwards &tier=phone to sector worker URL (${spawnedUrls[0]})`)
+    check(world.maxWorkerWasmBytes === (32 << 20),
+      `World phone maxWorkerWasmBytes tightened to 32 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
+    world.close?.()
+  } finally {
+    globalThis.Worker = prevWorker
+  }
+}
+
+// ── 5. walkin-interiors.ts phone shell cache cap ──
+console.log('\n5. walkin-interiors.ts phone shell cache cap')
+{
+  const src = readFileSync(new URL('../page/walkin-interiors.ts', import.meta.url), 'utf8')
+  const match = src.match(/const SHELL_CACHE_BYTES\s*=\s*\(DEVICE === 'phone'\s*\?\s*(\d+)\s*:\s*\d+\)\s*\*\s*1024\s*\*\s*1024/)
+  check(Boolean(match) && Number(match[1]) <= 2,
+    `walkin-interiors phone SHELL_CACHE_BYTES <= 2 MiB (got ${match ? `${match[1]} MiB` : 'unmatched'})`)
+}
+
+console.log(`\nphone-streaming-lifecycle: ${passed} passed, ${failed} failed`)
+process.exit(failed ? 1 : 0)

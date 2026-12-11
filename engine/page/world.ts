@@ -22,7 +22,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, end, lookaheadOf, share, silent, TIER } from './bay.ts'
+import { BAY, end, lookaheadOf, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -489,7 +489,7 @@ export class World {
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 4 << 20 : 64 << 20)
-    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 40 << 20 : Infinity)
+    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 32 << 20 : Infinity)
     this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
@@ -505,7 +505,8 @@ export class World {
 
   /** A maker of sectors (worker.ts). One that fails is let go and another hired: what it was making is asked again. */
   private hire(): Maker {
-    const worker = share(new Worker(new URL(`./worker.ts${BAY}`, import.meta.url), { type: 'module' }))
+    const tierQuery = TIER_CODE > 0 ? `&tier=${TIER}` : ''
+    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }))
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
     if (this.core) worker.postMessage(this.coreModule ? { core: this.core, module: this.coreModule } : { core: this.core })
     if (this.podium) worker.postMessage({ podium: true })

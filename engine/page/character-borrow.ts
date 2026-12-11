@@ -97,14 +97,14 @@ function jointInMesh(asset: CharacterAsset, joint: number): [number, number, num
   return [-det3(12, 4, 8) / det, -det3(0, 12, 8) / det, -det3(0, 4, 12) / det]
 }
 
-const handsChecked = new WeakMap<Float32Array, boolean>()
+const handsChecked = new WeakMap<CharacterAsset['nodes'], boolean>()
 
 /**
  * Whether each wrist joint is inside the hand it moves: the middle of the vertices it mostly owns is near it. A side
  * with no such joint or vertices is not judged.
  */
 export function handsInSkin(asset: CharacterAsset): boolean {
-  const known = handsChecked.get(asset.staticVertices)
+  const known = handsChecked.get(asset.nodes)
   if (known !== undefined) return known
   let inside = true
   for (const side of ['left', 'right']) {
@@ -125,7 +125,7 @@ export function handsInSkin(asset: CharacterAsset): boolean {
     const off = Math.hypot(x / n - w[0], y / n - w[1], z / n - w[2])
     if (off > HAND_SKIN_MAX * Math.hypot(w[0] - e[0], w[1] - e[1], w[2] - e[2])) inside = false
   }
-  handsChecked.set(asset.staticVertices, inside)
+  handsChecked.set(asset.nodes, inside)
   return inside
 }
 
