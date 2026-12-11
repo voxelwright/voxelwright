@@ -941,6 +941,8 @@ async function loadLibrary({ keepSelection = true } = {}) {
   state.stations = data.stations
   state.drafts = data.drafts
   state.cacheBust = Date.now()
+  // A save can put new audio under the same name, so rows fall back until their peaks are read again.
+  miniPeakCache.clear()
   updateTopBar()
 
   if (state.tab === 'radio') {

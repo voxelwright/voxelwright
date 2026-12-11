@@ -396,7 +396,7 @@ try {
         /#ff4f24/i.test(js) &&
         css.includes('--cheek:') &&
         /\.app::before,\s*\.app::after\s*\{[^}]*background:\s*var\(--cheek\)/.test(cleanCss) &&
-        !/\btransition\s*:\s*all\b/i.test(cleanCss) &&
+        !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
       'styles.css and app.js enforce walnut cheeks, warm obsidian, Golden Gate Vermilion #FF4F24, zero transition:all, zero legacy pink/cyan',
@@ -420,13 +420,15 @@ try {
     // 4) Desktop bottom transport clearance & >=16px mobile inputs
     const workspaceRule = /\.workspace\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
     const detailRule = /\.detail\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
-    const detailPadBottom = /padding\s*:[^;]*?\b(\d+)px\s+[\d.a-z()-]+;/i.exec(detailRule)
+    // The bottom value of the shorthand: third of three or four, else the first (top and bottom alike).
+    const detailPad = /(?:^|;)\s*padding\s*:\s*([^;]+)/i.exec(detailRule)?.[1].trim().split(/\s+(?![^(]*\))/) ?? []
+    const detailPadBottom = parseFloat((detailPad.length >= 3 ? detailPad[2] : detailPad[0]) ?? '0')
     const detailScrollPad = /scroll-padding-bottom\s*:\s*(\d+)px/i.exec(detailRule)
     const inputRule = /input:not\([^)]+\),\s*textarea\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
     check(
       /min-height:\s*0/.test(workspaceRule) &&
         /overflow:\s*hidden/.test(workspaceRule) &&
-        Number(detailPadBottom?.[1] ?? 0) >= 24 &&
+        detailPadBottom >= 24 &&
         Number(detailScrollPad?.[1] ?? 0) >= 24 &&
         /font-size:\s*16px\s*!important/.test(inputRule),
       'desktop .workspace/.detail enforce bottom clearance above docked transport and unconditional 16px text/search inputs',
@@ -443,7 +445,12 @@ try {
         /\.brand-copy\s*\{\s*flex-direction:\s*column-reverse/.test(mobileBlock) &&
         /#btn-drafts-pill[\s\S]*?\.finish-bank\s*\{\s*display:\s*none/.test(mobileBlock) &&
         /grid-template-areas:\s*"play readout loop vol"\s*"play seek loop vol"/.test(mobileTransportRule),
-      '390px mobile portrait rules preserve walnut side cheeks, collapse header without collision, and keep compact docked transport',
+      '390px mobile portrait CSS declares walnut side cheeks, a one-line header and the compact docked transport (layout itself is not rendered here)',
+    )
+
+    check(
+      /async function loadLibrary[\s\S]*?miniPeakCache\.clear\(\)[\s\S]*?renderSidebar\(\)/.test(js),
+      'a library reload drops cached row waveforms before the list is drawn again',
     )
 
     // 6) Pure helper unit tests (extracted directly from app.js)
@@ -541,7 +548,7 @@ const matchSelector = (el, sel, scope = null) => {
       if (c === ')' || c === ']') { cur += c; d--; continue }
       if (d === 0 && (c === '>' || /\\s/.test(c))) {
         if (cur) { toks.push(cur); cur = '' }
-        if (c === '>') toks.push('>')
+        if (c === '>') { if (toks.at(-1) === ' ') toks.pop(); toks.push('>') }
         else if (toks.at(-1) !== '>' && toks.at(-1) !== ' ') toks.push(' ')
       } else cur += c
     }
@@ -727,10 +734,11 @@ doc.querySelectorAll('.item-row')[2].click(); await new Promise((r) => setTimeou
 doc.querySelector('.sub-tab[data-value="ai"]').click(); await new Promise((r) => setTimeout(r, 30))
 const cv1 = canvases()
 const tipCanvasOk = ['tip-fal', 'tip-gemini', 'tip-drafts', 'tip-mcp'].every((id) => doc.getElementById(id).querySelector('canvas.vx-canvas') !== null)
+const tipNodes = ['tip-fal', 'tip-gemini', 'tip-drafts'].map((id) => doc.getElementById(id).querySelector('canvas.vx-canvas'))
 libState = { falKeyPresent: true, geminiKeyPresent: true, drafts: 1 }
 globalThis.__lastEventSource?.onmessage?.({ data: JSON.stringify({ type: 'radio-updated', action: 'test' }) })
 await new Promise((r) => setTimeout(r, 30))
-const tipFlipOk = ['tip-fal', 'tip-gemini', 'tip-drafts'].every((id) => doc.getElementById(id).querySelector('canvas.vx-canvas') !== null)
+const tipFlipOk = ['tip-fal', 'tip-gemini', 'tip-drafts'].every((id, i) => tipNodes[i]?.isConnected && doc.getElementById(id).querySelector('canvas.vx-canvas') === tipNodes[i])
 const tipTexts = ['tip-fal', 'tip-gemini', 'tip-drafts'].map((id) => doc.getElementById(id).textContent)
 console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
 `,
