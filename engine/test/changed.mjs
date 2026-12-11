@@ -53,6 +53,7 @@ export const RULES = [
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],
   [/^engine\/factory\//, 'the Car Factory: its queue, workflows, page and MCP tools (#1028)', ['factory']],
+  [/^engine\/sf\/(sketchfab-fetch\.mjs|weapons\/)/, 'Sketchfab weapon importer, normalizer, and normalized GLB weapon packs (#1084)', ['sketchfab-fetch']],
   [/^engine\/sf\/source-fair\.mjs$/, "source fairing, which the factory's fair step and the hero gates run", ['factory', 'source-gate', 'hero-modules', 'workbench-tooling']],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
