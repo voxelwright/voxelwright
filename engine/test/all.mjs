@@ -408,6 +408,8 @@ let checks = [
   ['doorway-walkin', 'node', ['test/doorway-walkin.mjs'], false, here, { noCore: true }],
   ['walkin-offframe', 'node', ['test/walkin-offframe.mjs'], false, here, { noCore: true }],
   ['combat-spells-regressions', 'node', ['test/combat-spells-regressions.mjs'], false, here, { noCore: true }],
+  ['combat-tools-headless', 'node', ['test/combat-tools.mjs', '--headless'], false],
+  ['weapon-mesh-impacts', 'node', ['test/weapon-mesh-impacts.mjs'], false, here, { noCore: true }],
   ['weapon-roster-recoil', 'node', ['test/weapon-roster-recoil.mjs'], false],
   ['bullet-carve-decals', 'node', ['test/bullet-carve-decals.mjs'], false],
   ['ray-hit-entities', 'node', ['test/ray-hit-entities.mjs'], false, here, { noCore: true }],

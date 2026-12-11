@@ -9,7 +9,10 @@
 import { FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import type { View } from './march.ts'
 import type { BulletImpactMaterial, CombatSound, FirearmId } from './sound/combat.ts'
-import { SABER_GRIP_LOCAL, WEAPON_MUZZLE, type WeaponAction } from './weapon-pose.ts'
+import { SABER_GRIP_LOCAL, type WeaponAction } from './weapon-pose.ts'
+import { WEAPON_MESHES, type WeaponMount, type WeaponToolName } from './weapon-mesh.ts'
+import { MAT } from './ray-hit.ts'
+import type { BoneId } from './ragdoll-bridge.ts'
 import type { ShooterTelemetry, ZoomStage } from './hud-shell.ts'
 import {
   BALL_RADIUS_CELLS,
@@ -30,7 +33,7 @@ type V3 = [number, number, number]
 type Q = [number, number, number, number]
 
 export const FIREARM_IDS: readonly FirearmId[] = ['sixSeven', 'deagle', 'mac10', 'ak47', 'awp']
-export type ToolName = 'saber' | 'rifle' | FirearmId | 'rocket' | 'laser' | 'grapple' | 'tennis'
+export type ToolName = WeaponToolName
 export const TOOLS: readonly ToolName[] = ['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'rocket', 'laser', 'grapple', 'tennis']
 
 /** Speed fraction below which moving inaccuracy drops to zero (~34% of weapon max mobility speed). */
@@ -103,7 +106,7 @@ export interface WeaponDef {
 
 /**
  * Extensible data-driven firearm registry (#863).
- * Adding a new firearm requires only adding a `WeaponDef` entry here (or via `registerWeapon`) and its carry silhouette.
+ * Adding a new firearm requires only adding a `WeaponDef` entry here (or via `registerWeapon`) and its carried mesh.
  */
 export const WEAPONS: Record<FirearmId, WeaponDef> = {
   sixSeven: {
@@ -651,10 +654,13 @@ export interface RayHit {
   bodyId?: number
   /** Glass or a mirror: a laser reflects off it. */
   mirror?: boolean
-  /** Steel, stone or glass: a grazing bullet ricochets off it. */
+  /** Hard enough for a grazing bullet to ricochet, as with steel or stone. */
   hard?: boolean
   /** Seed of an NPC (`folkSeen`) if the ray met a pedestrian. */
   npcSeed?: number
+  /** Exact bone known for firearm impacts along the muzzle ray. */
+  npcBone?: BoneId
+  npcAlreadyRagdoll?: boolean
   /** Street vehicle metadata if the ray met a vehicle in `streetLife`. */
   car?: { id: number; kind: 'parked' | 'traffic' | 'cable' | 'tram'; living: boolean; emergency?: 'police' | 'ambulance' }
   /** Core material id (0..15) or semantic impact material for per-material hit audio (#861). */
@@ -687,6 +693,8 @@ export interface WeaponHolder {
 export interface CombatToolCallbacks {
   /** Third-person holder when the player's character figure is drawn; null in first-person or flying mode. */
   holder?(): WeaponHolder | null
+  /** The page can draw saber and racket meshes in the explicit on-foot first-person view. */
+  viewWeaponMesh?(): boolean
   /** The core instance that hosts the melee arena (the page's or a worker's). Without it the saber is drawn but cuts nothing. */
   melee?: MeleeWasm | MeleeExports | WebAssembly.Instance | null
   /** Where the arena's blades meet the world (default `world`: the solver's cells in that instance). `plane` asks `groundAt`. */
@@ -697,6 +705,8 @@ export interface CombatToolCallbacks {
   emitSparks?(at: Vec3, dir: Vec3, count: number, color: Vec3): void
   /** First thing along a ray within `maxDist` cells. Without it shots fly to their range and lasers go straight. */
   raycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
+  /** Firearm impact query with exact bone hits and cover occlusion. Defaults to the ordinary raycast. */
+  firearmRaycast?(origin: Vec3, dir: Vec3, maxDist: number): RayHit | null
   /** Height of the ground's top (cells) at a column, for `meleeGround: 'plane'` and the tennis court. */
   groundAt?(x: number, z: number): number
   /** Cells a blade carved out of the world (x, y, z triplets): the page edits them out. */
@@ -704,8 +714,8 @@ export interface CombatToolCallbacks {
   /** The swept blade this frame, for loose bodies it passes through (core `bodies_carve_capsule`). */
   carveCapsule?(a: Vec3, b: Vec3, radius: number): void
   igniteCell?(cell: Vec3): void
-  /** core `ballistics_fire`: caliber 0 9 mm, 1 5.56 mm, 2 .50, 3 shrapnel, 4 rocket. Returns its projectile id. */
-  ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3): number
+  /** Launches the physical round and hands the host the same contact used for tracer and impact foley. */
+  ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3, hit: RayHit | null): number
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
   /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */
@@ -781,6 +791,8 @@ export interface CombatTools {
   update(dt: number, eye: Vec3, dir: Vec3): void
   /** What would be drawn now: `count` primitives of `PRIM_FLOATS` each, relative to `eye`. */
   drawList(eye: Vec3, forward: Vec3): { data: Float32Array; count: number }
+  /** Preview the eye-relative prop at the next combat step without advancing simulation. */
+  viewWeapon(eye: Vec3, forward: Vec3, dt: number): WeaponMount | null
   /** Uploads instance/uniform data; returns true when primitives are ready for `record(pass)`. */
   prepare(to: Target, view: View, time?: number): boolean
   /** Records prepared combat tool primitives into an active colour-only render pass. */
@@ -881,7 +893,8 @@ const HOT: Vec3 = [1.0, 0.36, 0.06]
 
 interface Tracer { a: V3; b: V3; born: number; speed: number; life: number; ricochet: boolean }
 interface Rocket { origin: V3; pos: V3; dir: V3; born: number; hitAt: number; hit: RayHit | null; trail: V3[] }
-interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3 }
+type ImpactParticle = 'spark' | 'flesh' | 'dust'
+interface Spark { pos: V3; vel: V3; born: number; life: number; color: V3; kind: ImpactParticle }
 interface Flash { at: V3; born: number; life: number; radius: number; color: Vec3 }
 interface Cable { a: CableAnchor; b: CableAnchor; id: number; rest: number; winch: number }
 
@@ -1008,13 +1021,13 @@ export async function createCombatTools(
   let tickAcc = 0
   let farReturnAt = -1
 
-  const sparksOf = (at: Vec3, dir: Vec3, count: number, color: Vec3, speed = 60) => {
-    cb.emitSparks?.(at, dir, count, color)
+  const sparksOf = (at: Vec3, dir: Vec3, count: number, color: Vec3, speed = 60, kind: ImpactParticle = 'spark') => {
+    if (kind === 'spark') cb.emitSparks?.(at, dir, count, color)
     const n = Math.min(count, 24)
     for (let i = 0; i < n; i++) {
       const r: V3 = [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * 2 - 1]
       const v = unit(add(mul(unit(dir, [0, 1, 0]), 1.2), r))
-      sparks.push({ pos: [at[0], at[1], at[2]], vel: mul(v, speed * (0.4 + Math.random())), born: now, life: 0.18 + Math.random() * 0.25, color: [color[0], color[1], color[2]] })
+      sparks.push({ pos: [at[0], at[1], at[2]], vel: mul(v, speed * (0.4 + Math.random())), born: now, life: 0.18 + Math.random() * 0.25, color: [color[0], color[1], color[2]], kind })
     }
     if (sparks.length > 512) sparks.splice(0, sparks.length - 512)
   }
@@ -1027,13 +1040,13 @@ export async function createCombatTools(
   ]
   const handFwd = (h: WeaponHolder): V3 => unit([-h.handUp[0], -h.handUp[1], -h.handUp[2]])
   /** Resolves the crosshair aim point along `(from, d)`, skipping any hit behind a third-person character. */
-  const resolveAim = (from: Vec3, d: V3, maxDist: number, h: WeaponHolder | null): { target: V3; hit: RayHit | null } => {
-    let hit = cb.raycast?.(from, d, maxDist) ?? null
+  const resolveAim = (from: Vec3, d: V3, maxDist: number, h: WeaponHolder | null, raycast = cb.raycast): { target: V3; hit: RayHit | null } => {
+    let hit = raycast?.(from, d, maxDist) ?? null
     if (h && hit) {
       const minAhead = Math.max(0, dot(sub(h.handPos, from), d) + 2)
       if (hit.dist < minAhead && minAhead < maxDist) {
         const start = add(from, mul(d, minAhead))
-        hit = cb.raycast?.(start, d, maxDist - minAhead) ?? null
+        hit = raycast?.(start, d, maxDist - minAhead) ?? null
       }
     }
     return { target: hit ? [...hit.pos] as V3 : add(from, mul(d, maxDist)), hit }
@@ -1060,29 +1073,15 @@ export async function createCombatTools(
     lastTipPos = null
   }
 
-  /** Where the hand holds the hilt and which way the blade points: character's right hand in third-person, or eye-relative in first-person. */
-  const saberPose = (): { pos: V3; rot: Q; bladeDir: V3 } => {
-    const h = holder()
-    if (h) {
-      if (swingAt >= 0 && now - swingAt >= SWING_TIME + RECOVER_TIME) {
-        swingAt = -1
-        swingSide = -swingSide
-      }
-      const bladeDir = handFwd(h)
-      const delta = lastBladeDir ? sub(bladeDir, lastBladeDir) : [0, 0, 0] as V3
-      const edge = len(delta) > 1e-4 ? unit(delta) : mul(h.handRight, -swingSide)
-      lastBladeDir = bladeDir
-      const pos = worldFromHand(h, SABER_GRIP_LOCAL)
-      return { pos, rot: quatFromYZ(bladeDir, edge), bladeDir }
-    }
-    const { fwd, right, up } = eyeFrame(aim)
+  const viewSaberPose = (at: Vec3, dir: Vec3, time: number) => {
+    const { fwd, right, up } = eyeFrame(dir)
     const s = swingSide
     const ready = unit(add(add(mul(up, 0.85), mul(fwd, 0.45)), mul(right, 0.25 * s)))
     let bladeDir = ready
     let edge = fwd
-    let hand = add(add(add(eye, mul(fwd, 4)), mul(right, 2.4 * s)), mul(up, -3))
+    let hand = add(add(add(at, mul(fwd, 4)), mul(right, 2.4 * s)), mul(up, -3))
     if (swingAt >= 0) {
-      const t = now - swingAt
+      const t = time - swingAt
       // Ready (high, one side) → along the aim → low on the other side, then back to ready.
       const from = unit(add(add(mul(up, 0.75), mul(right, 0.6 * s)), mul(fwd, 0.3)))
       const mid = unit(add(fwd, mul(up, -0.08)))
@@ -1102,14 +1101,29 @@ export async function createCombatTools(
       bladeDir = unit(lerp(q1, q2, p))
       const ahead = unit(lerp(lerp(a, b, Math.min(1, p + 0.05)), lerp(b, c, Math.min(1, p + 0.05)), Math.min(1, p + 0.05)))
       edge = len(sub(ahead, bladeDir)) > 1e-4 ? unit(sub(ahead, bladeDir)) : fwd
-      hand = add(add(add(eye, mul(fwd, 4.5)), mul(right, (t < SWING_TIME ? 1.6 - 3.2 * p : -1.6 + 4 * p) * s)), mul(up, -2.4))
-      if (t >= SWING_TIME + RECOVER_TIME) {
-        swingAt = -1
-        swingSide = -swingSide
-      }
+      hand = add(add(add(at, mul(fwd, 4.5)), mul(right, (t < SWING_TIME ? 1.6 - 3.2 * p : -1.6 + 4 * p) * s)), mul(up, -2.4))
     }
-    lastBladeDir = bladeDir
     return { pos: hand, rot: quatFromYZ(bladeDir, edge), bladeDir }
+  }
+
+  /** The physical grip transform, using either the animated hand or the eye-relative swing. */
+  const saberPose = (): { pos: V3; rot: Q; bladeDir: V3 } => {
+    const h = holder()
+    let pose
+    if (h) {
+      const bladeDir = handFwd(h)
+      const delta = lastBladeDir ? sub(bladeDir, lastBladeDir) : [0, 0, 0] as V3
+      const edge = len(delta) > 1e-4 ? unit(delta) : mul(h.handRight, -swingSide)
+      pose = { pos: worldFromHand(h, SABER_GRIP_LOCAL), rot: quatFromYZ(bladeDir, edge), bladeDir }
+    } else {
+      pose = viewSaberPose(eye, aim, now)
+    }
+    if (swingAt >= 0 && now - swingAt >= SWING_TIME + RECOVER_TIME) {
+      swingAt = -1
+      swingSide = -swingSide
+    }
+    lastBladeDir = pose.bladeDir
+    return pose
   }
 
   const handleMelee = (events: MeleeEvent[]) => {
@@ -1183,15 +1197,18 @@ export async function createCombatTools(
       }
       if (blade && blade.lit) {
         if (h) {
-          // Lock the visual blade base to the character's voxel hilt emitter (no air gap when sprinting or
+          // Lock the visual blade base to the character's hilt emitter (no air gap when sprinting or
           // slashing) while keeping physical tip direction and extension from the melee solver.
-          const hiltEmitter = worldFromHand(h, WEAPON_MUZZLE.saber)
+          const hiltEmitter = worldFromHand(h, WEAPON_MESHES.saber.muzzle)
           const physLen = len(sub(blade.tip, blade.emitter))
           const toPhysTip = sub(blade.tip, hiltEmitter)
           const visualTip = len(toPhysTip) > 0.5
             ? add(hiltEmitter, mul(unit(toPhysTip), physLen))
             : add(hiltEmitter, mul(bladeDir, physLen))
           lastBlade = { emitter: hiltEmitter, tip: visualTip, radius: blade.radius }
+        } else if (cb.viewWeaponMesh?.()) {
+          const emitter = add(pos, mul(bladeDir, 0.5))
+          lastBlade = { emitter, tip: add(emitter, mul(bladeDir, len(sub(blade.tip, blade.emitter)))), radius: blade.radius }
         } else {
           lastBlade = { emitter: blade.emitter, tip: blade.tip, radius: blade.radius }
         }
@@ -1203,7 +1220,7 @@ export async function createCombatTools(
       // No core: the blade is drawn where the hand holds it, and touches nothing.
       const target = saberIgnited ? 1 : 0
       saberExt = target > saberExt ? Math.min(1, saberExt + 4 * dt) : Math.max(0, saberExt - 4 * dt)
-      const emitter = h ? worldFromHand(h, WEAPON_MUZZLE.saber) : add(pos, mul(bladeDir, 0.5))
+      const emitter = h ? worldFromHand(h, WEAPON_MESHES.saber.muzzle) : add(pos, mul(bladeDir, 0.5))
       const tip = add(emitter, mul(bladeDir, 10 * saberExt))
       saberTip = lastTipPos && dt > 0 ? len(sub(tip, lastTipPos)) / dt : 0
       lastTipPos = tip
@@ -1214,7 +1231,7 @@ export async function createCombatTools(
 
   // ── Ranged & Tactical Firearms (#863) ──
   const muzzleOf = (from: Vec3, dir: Vec3, kind: ToolName, h: WeaponHolder | null = holder()): V3 => {
-    if (h) return worldFromHand(h, WEAPON_MUZZLE[kind])
+    if (h) return worldFromHand(h, WEAPON_MESHES[kind].muzzle)
     const { fwd, right, up } = eyeFrame(dir)
     return add(add(add(from, mul(fwd, 2.5)), mul(right, 1.2)), mul(up, -1.0))
   }
@@ -1357,23 +1374,34 @@ export async function createCombatTools(
     lastFireTool = activeKind
     lastFireAt = now
 
-    // The eye's ray (with angular recoil & spread applied) finds where the round lands; the bullet
-    // flies from the character's voxel muzzle straight to that world point.
-    const aimRes = resolveAim(from, aimOffsetDir, spec.range, h)
-    const shotDir = h ? unit(sub(aimRes.target, muzzle), aimOffsetDir) : aimOffsetDir
-    const muzzleHit = h ? (cb.raycast?.(muzzle, shotDir, len(sub(aimRes.target, muzzle)) + 1) ?? aimRes.hit) : aimRes.hit
-    const end = muzzleHit ? [...muzzleHit.pos] as V3 : aimRes.target
+    // Sight picks a direction. Only the barrel ray can confirm a hit. If a wall intersects the
+    // barrel, start the round on the near side so it cannot skip the cover or hit its far side.
+    const raycast = cb.firearmRaycast ?? cb.raycast
+    const sight = resolveAim(from, aimOffsetDir, spec.range, h, raycast)
+    const grip = h?.handPos ?? from
+    const barrel = sub(muzzle, grip)
+    const barrelLength = len(barrel)
+    const barrelDir = unit(barrel, aimOffsetDir)
+    const obstruction = raycast?.(grip, barrelDir, barrelLength) ?? null
+    const blocked = obstruction !== null && obstruction.dist <= barrelLength
+    const origin = blocked ? grip : muzzle
+    const toSight = sub(sight.target, muzzle)
+    const converges = (sight.hit || h) && dot(toSight, aimOffsetDir) > 0
+    const shotDir = blocked ? barrelDir : converges ? unit(toSight, aimOffsetDir) : aimOffsetDir
+    const shotReach = spec.range
+    const muzzleHit = blocked ? obstruction : (raycast?.(origin, shotDir, shotReach) ?? null)
+    const end = muzzleHit?.pos ?? add(origin, mul(shotDir, shotReach))
 
-    cb.ballisticsFire?.(spec.ballisticCaliber, muzzle, shotDir)
+    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit)
     if (activeKind === 'rifle') {
-      audio?.bulletCrack?.({ at: muzzle, speed: spec.muzzleSpeed / 10 })
-      audio?.ak47?.({ at: muzzle, crack: false })
+      audio?.bulletCrack?.({ at: origin, speed: spec.muzzleSpeed / 10 })
+      audio?.ak47?.({ at: origin, crack: false })
     } else {
-      audio?.[spec.soundCue]?.({ at: muzzle })
+      audio?.[spec.soundCue]?.({ at: origin })
     }
-    flashes.push({ at: muzzle, born: now, life: 0.045, radius: spec.flashRadius, color: spec.flashColor })
-    const path = sub(end, muzzle)
-    tracers.push({ a: muzzle, b: end, born: now, speed: spec.muzzleSpeed, life: len(path) / spec.muzzleSpeed + 0.09, ricochet: false })
+    flashes.push({ at: [...origin], born: now, life: 0.045, radius: spec.flashRadius, color: spec.flashColor })
+    const path = sub(end, origin)
+    tracers.push({ a: [...origin], b: [...end], born: now, speed: spec.muzzleSpeed, life: len(path) / spec.muzzleSpeed + 0.09, ricochet: false })
 
     // Advance recoil table & bloom for the next shot.
     const nextIdx = Math.min(spec.sprayPattern.length - 1, shotIdx + 1)
@@ -1397,13 +1425,21 @@ export async function createCombatTools(
     }
 
     if (!muzzleHit) return true
-    sparksOf(muzzleHit.pos, muzzleHit.normal, spec.impactCaliber >= 2 ? 16 : 10, [1, 0.75, 0.4], 50)
-    if (muzzleHit.npcSeed === undefined || !cb.ballisticsFire) {
-      audio?.bulletImpact?.(
-        muzzleHit.material ?? (muzzleHit.npcSeed !== undefined ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
-        { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
-      )
+    const flesh = muzzleHit.npcSeed !== undefined
+    const hard = muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS
+    const bits = spec.impactCaliber >= 2 ? 16 : 10
+    if (flesh) {
+      sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [0.36, 0.035, 0.06], 36, 'flesh')
+    } else if (hard) {
+      sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [1, 0.75, 0.4], 50)
+    } else {
+      const dust: V3 = muzzleHit.material === MAT.BRICK ? [0.60, 0.29, 0.18] : [0.58, 0.51, 0.42]
+      sparksOf(muzzleHit.pos, muzzleHit.normal, bits, dust, 28, 'dust')
     }
+    audio?.bulletImpact?.(
+      muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
+      { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
+    )
     const along = unit(path)
     const grazing = Math.abs(dot(along, muzzleHit.normal)) < 0.35
     if (muzzleHit.hard && grazing) {
@@ -2217,6 +2253,46 @@ export async function createCombatTools(
   }
   const sprite = (at: Vec3, r: number, rgb: Vec3, alpha: number, core: number, falloff: number) => prim(at, at, r, r, rgb, alpha, core, falloff)
 
+  const viewMount: WeaponMount = { weaponMesh: WEAPON_MESHES.saber, handR: new Float64Array(12) }
+  const racketProgress = (time: number): number => {
+    if (!visualRacket) return -1
+    const age = time - visualRacket.born
+    if (age < 0 || age > visualRacket.life) return -1
+    return visualRacket.awaitingHit ? 0 : age / visualRacket.life
+  }
+  const racketEase = (t: number) => 1 - (1 - t) * (1 - t)
+  const viewWeapon = (at: Vec3, dir: Vec3, dt: number): WeaponMount | null => {
+    if (tool !== 'saber' && tool !== 'tennis') return null
+    const time = now + clamp(Number.isFinite(dt) ? dt : 0, 0, 0.1)
+    const model = WEAPON_MESHES[tool]
+    const h = viewMount.handR
+    viewMount.weaponMesh = model
+    if (tool === 'saber') {
+      const { pos, rot, bladeDir } = viewSaberPose(at, dir, time)
+      h.set(quatTurn(rot, [1, 0, 0]), 0)
+      h.set(mul(bladeDir, -1), 3)
+      h.set(quatTurn(rot, [0, 0, -1]), 6)
+      h.set(add(pos, mul(bladeDir, SABER_GRIP_LOCAL[1])), 9)
+    } else {
+      const t = racketProgress(time)
+      if (visualRacket && t >= 0) {
+        const rn = visualRacket.normal, ru = visualRacket.up
+        const c = lerp(visualRacket.start, visualRacket.end, racketEase(t))
+        h.set(unit(cross(ru, rn), [1, 0, 0]), 0)
+        h.set(mul(ru, -1), 3)
+        h.set(mul(rn, -1), 6)
+        h.set(add(c, mul(ru, model.muzzle[1])), 9)
+      } else {
+        const { right, up, fwd } = eyeFrame(dir)
+        h.set(right, 0)
+        h.set(mul(fwd, -1), 3)
+        h.set(mul(up, -1), 6)
+        h.set(add(add(add(at, mul(fwd, 4)), mul(right, 2.7)), mul(up, -2.8)), 9)
+      }
+    }
+    return viewMount
+  }
+
   const drawList = (at: Vec3, forward: Vec3) => {
     count = 0
     base = [at[0], at[1], at[2]]
@@ -2228,8 +2304,8 @@ export async function createCombatTools(
       const c = saberColor
       prim(emitter, tip, radius * 2.4, radius * 2.0, mul(c, 1.1), 0, 0, 2.4, 0.3)
       prim(emitter, tip, radius * 1.0, radius * 0.85, mul(c, 4), 0, 5, 0.9, 0.2)
-      if (h) {
-        // In third-person the character's right hand carries the voxel hilt; add a crisp emitter flare where the blade exits it.
+      if (h || cb.viewWeaponMesh?.()) {
+        // Both view meshes meet the blade at its emitter.
         sprite(emitter, radius * 1.45, mul(c, 2.6), 0, 2.5, 2.2)
       } else {
         const hilt = sub(emitter, mul(unit(sub(tip, emitter)), 2.7))
@@ -2277,7 +2353,13 @@ export async function createCombatTools(
     for (const s of sparks) {
       const k = 1 - (now - s.born) / s.life
       const tail = sub(s.pos, mul(s.vel, 0.012))
-      prim(tail, s.pos, 0.04, 0.07, mul(s.color, 6 * k), 0, 1.5 * k, 1, 0.2)
+      if (s.kind === 'spark') {
+        prim(tail, s.pos, 0.04, 0.07, mul(s.color, 6 * k), 0, 1.5 * k, 1, 0.2)
+      } else {
+        const alpha = k * (s.kind === 'flesh' ? 0.72 : 0.32)
+        const size = s.kind === 'flesh' ? 0.12 : 0.18 + (1 - k) * 0.22
+        prim(tail, s.pos, size * 0.5, size, mul(s.color, alpha), alpha, 0, 1.1, 0.3)
+      }
     }
     for (const f of flashes) {
       const k = 1 - (now - f.born) / f.life
@@ -2306,7 +2388,7 @@ export async function createCombatTools(
     if (pending) {
       sprite(pending.pos, 0.6, [2.2, 1.6, 0.3], 0, 1, 1.5)
       if (tool === 'grapple') {
-        const handEnd = h ? worldFromHand(h, WEAPON_MUZZLE.grapple) : add(base, mul(aim, 12))
+        const handEnd = h ? worldFromHand(h, WEAPON_MESHES.grapple.muzzle) : add(base, mul(aim, 12))
         prim(pending.pos, handEnd, 0.05, 0.05, [0.5, 0.45, 0.3], 0, 0, 1, 0.2)
       }
     }
@@ -2339,17 +2421,15 @@ export async function createCombatTools(
       }
       // Visual-only racket swing anchored at contact and sweeping through follow-through (never pushes the ball).
       if (visualRacket) {
-        const rawAge = now - visualRacket.born
-        if (rawAge >= 0 && rawAge <= visualRacket.life) {
-          const age = visualRacket.awaitingHit ? 0 : rawAge
-          const t = clamp(age / visualRacket.life, 0, 1)
-          const ease = 1 - (1 - t) * (1 - t)
+        const t = racketProgress(now)
+        if (t >= 0) {
+          const ease = racketEase(t)
           const fade = 1 - t * t
           const cPos = lerp(visualRacket.start, visualRacket.end, ease)
           const trailPos = ease < 0.35
             ? lerp(visualRacket.backswing, visualRacket.start, ease / 0.35)
             : lerp(visualRacket.start, visualRacket.end, ease - 0.35)
-          if (!h) {
+          if (!h && !cb.viewWeaponMesh?.()) {
             const rn = visualRacket.normal
             const ru = visualRacket.up
             const rr = unit(cross(ru, rn), [1, 0, 0])
@@ -2548,6 +2628,7 @@ export async function createCombatTools(
     tennisClick,
     update,
     drawList,
+    viewWeapon,
     prepare(to, view, time) {
       void time
       if (!renderer) return false
