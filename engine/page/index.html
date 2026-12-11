@@ -404,6 +404,8 @@
     /* Opal's inks are dark: with Reduced Transparency on, its strips go solid light, not the shared solid dark. */
     html[data-vx-solid="1"][data-vx-finish="opal"] :is(#notices p, [data-panel="stunts"]) { background: #e1eaf0; }
     html [data-panel="stunts"] .st-bar > i { background: linear-gradient(90deg, var(--vx-stunt-green, #3ee8a0), var(--vx-nav-teal, #5eead4)); box-shadow: 0 0 6px var(--vx-stunt-green, #3ee8a0); }
+    html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar { background: rgb(23 35 45 / 0.14); }
+    html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar > i { background: #086b4a; box-shadow: none; }
   }
   /* Radio trigger is hidden on desktop gameplay HUD (keyboard R or Phone OS opens Radio — zero desktop dock clutter, #812). */
   [data-panel="radio-trigger"] { position: fixed; top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); right: calc(max(14px, env(safe-area-inset-right, 0px) + 12px) + 46px); z-index: 8; pointer-events: auto; display: flex; align-items: center; }

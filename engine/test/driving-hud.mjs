@@ -279,6 +279,11 @@ check('opal with Reduced Transparency: the solid strips are light enough for opa
     const ratio = (hi + 0.05) / (lo + 0.05)
     assert.ok(ratio >= 4.5, `${name} ${ink} on ${back} is ${ratio.toFixed(2)}:1`)
   }
+  // The timer is a shape, not text: 3:1.
+  const fill = /background:\s*(#[0-9a-f]{6})/i.exec(ruleOf('html[data-vx-solid="1"][data-vx-finish="opal"] [data-panel="stunts"] .st-bar > i'))?.[1]
+  assert.ok(fill, 'the timer keeps the bright fill')
+  const [hi, lo] = [light(back), light(fill)].sort((a, b) => b - a)
+  assert.ok((hi + 0.05) / (lo + 0.05) >= 3, `the timer ${fill} on ${back}`)
 })
 check('a notice is told to stand clear under the combo while both are up', () => {
   // (hud.ts moves a live notice below any `data-hud-clear` panel; page-anomaly-clusters.mjs measures it in a browser.)
