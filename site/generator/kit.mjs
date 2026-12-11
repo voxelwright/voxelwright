@@ -12,10 +12,8 @@ const root = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxel
 // by the name its definition is exported as. test/kit.test.mjs checks each is named in the
 // site's source, so a part nobody uses does not ride along.
 export const PARTS = {
-  // the instrument and its controls (the Signal Desk, settings, the park's controls)
-  button: ["button", null], lampKey: ["lamp-key", null], toggle: ["toggle", null], slider: ["slider", null],
-  rotary: ["rotary", "rotary"], backplane: ["backplane", null], select: ["select", "select"],
-  toggleGroup: ["toggle-group", "toggle-group"], toggleButton: ["toggle-button", "toggle-button"],
+  // controls (the bar's keys, settings, the park's controls)
+  button: ["button", null], toggle: ["toggle", null], toggleButton: ["toggle-button", "toggle-button"],
   // surfaces, grooves, wells and lamps (lit.js and the core sheet)
   card: ["card", null], groove: [null, null], recess: [null, null], lamp: [null, null], lettering: ["lettering", null],
   // a site: the page, its bar, its links
@@ -52,16 +50,13 @@ export async function buildKit(out) {
     fs.writeFileSync(path.join(work, "api.js"), "export { adopt, use, release, ready, live, refresh, getStage, fitInstrument, toast, LIGHTS, sound } from './kit/src/index.js';");
     await build({
       absWorkingDir: work,
-      entryPoints: { "kit/src/index": "api.js", "kit/showcase/desk-controls": "kit/showcase/desk-controls.js", "blocks/renderer": "blocks/renderer.js" },
+      entryPoints: { "kit/src/index": "api.js", "blocks/renderer": "blocks/renderer.js" },
       outdir: out, bundle: true, splitting: true, format: "esm", target: "es2022",
       chunkNames: "kit/shared/[name]-[hash]", minify: true, legalComments: "none",
     });
     const copy = (from, to) => fs.cpSync(from, path.join(kit, to), { recursive: true });
     const moduleFile = (rel) => path.join(work, "kit", rel);
     for (const file of ["press.wav", "release.wav", "LICENSE"]) copy(moduleFile("src/core/audio/" + file), "shared/audio/" + file);
-    copy(moduleFile("showcase/materials"), "showcase/materials");
-    const desk = fs.readFileSync(moduleFile("showcase/desk.css"), "utf8");
-    fs.writeFileSync(path.join(kit, "showcase/desk.css"), "@scope (.signal-desk) {\n" + desk + "\n}\n");
     for (const file of ["LICENSE", "NOTICE"]) copy(path.join(root, file), file);
 
     const sheet = (name) => fs.readFileSync(path.join(root, "css", name + ".css"), "utf8");

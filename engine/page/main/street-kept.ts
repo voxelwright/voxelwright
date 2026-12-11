@@ -41,6 +41,7 @@ import type { Signs } from '../signs.ts'
 import type { Patch } from '../sound/patch.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Street } from '../street.ts'
+import type { CarEntryTarget } from '../car-entry.ts'
 import type { Born } from '../told.ts'
 import { SIDE, type World } from '../world.ts'
 import type { FaceAnswer } from './smoother.ts'
@@ -157,6 +158,8 @@ export interface StreetKeptDeps {
   readonly put: () => void
   readonly change: (edit: Edit, farToo?: boolean) => void
   readonly mover: { postMessage(ask: Ask): void }
+  readonly onEnterStreet?: (target: CarEntryTarget) => boolean
+  readonly suppressEnter?: () => boolean
 }
 
 export interface StreetKeptController {
@@ -443,6 +446,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
           deps.getRacing()?.nearMiss()
         },
         onPlayerCollision: deps.onPlayerCollision,
+        onEnter: deps.onEnterStreet,
+        suppressEnter: deps.suppressEnter,
         onCrash: (info) => {
           debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })
           smoke.glint(info.at, 4 + info.force * 6)

@@ -226,7 +226,7 @@ export function createStreetMesh(o: {
      * This frame's pose of a sleeping car drawn as its mesh, forking its skins the first time. `at` is the middle of its
      * foot, `rot` its turn and `lamps` its piece's lamps. Undefined while its type or paint is still loading.
      */
-    pose(key: number, m: StreetMeshModel, paint: number, at: readonly number[], rot: Q, lamps: [number, number, number, number] | undefined, opts?: { parked?: boolean; strobes?: boolean }): StreetMeshCar | undefined {
+    pose(key: number, m: StreetMeshModel, paint: number, at: readonly number[], rot: Q, lamps: [number, number, number, number] | undefined, opts?: { parked?: boolean; strobes?: boolean; doorFL?: number }): StreetMeshCar | undefined {
       const t = this.type(m, paint)
       const appearance = t && paintOf(m, paint)
       if (!t || !appearance || !renderer) return undefined
@@ -248,6 +248,7 @@ export function createStreetMesh(o: {
       car.lamps = lamps
       car.parked = opts?.parked
       car.strobes = opts?.strobes
+      car.doorFL = opts?.doorFL
       return car
     },
     release,

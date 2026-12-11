@@ -418,7 +418,7 @@ export interface CabinFit {
   halfW: number
 }
 
-export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.mjs` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Prefix count of `durableDamage.impacts` already reconciled (#1151). */ appliedSnapImpacts?: number; /** Live impacts applied via transient `STRUCK`/`hit` not yet matched to a durable snapshot entry (#1151). */ unmatchedLiveImpacts?: { at: [number, number, number]; speed: number }[] }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.mjs` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Prefix count of `durableDamage.impacts` already reconciled (#1151). */ appliedSnapImpacts?: number; /** Live impacts applied via transient `STRUCK`/`hit` not yet matched to a durable snapshot entry (#1151). */ unmatchedLiveImpacts?: { at: [number, number, number]; speed: number }[]; /** Front-left (driver) door swing angle in radians (`0` closed, #1279). */ doorFL?: number }
 
 /**
  * The Race Tuner's handling and camera knobs (race-tuner.ts `KNOBS`) as the driven car takes them. The defaults change
@@ -541,6 +541,8 @@ export interface Living {
   readonly struck: Struck[]
   /** Where a thing is: its middle of mass (cells), how it is turned, and which way its front points along the ground. */
   where(thing: Thing): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number]; com?: readonly [number, number, number]; size?: readonly [number, number, number] } | null
+  /** Transforms a local point in a thing's own `[0..size]` cell box into world cells, or null if not yet placed. */
+  placeLocal?(thing: Thing, local: readonly [number, number, number]): [number, number, number] | null
   /** The eight corners of a thing's own box where they are now (cells), or null: what the controls keep off while it is ridden (play-hud.ts). */
   corners(thing: Thing): [number, number, number][] | null
   /** The Race Tuner's handling and chase-camera knobs (race-tuner.ts), read live; the defaults change nothing. */
@@ -917,6 +919,10 @@ export function living(o: {
   body?: () => [number, number, number] | null
   /** Whether a solver body id belongs to a person's figure on foot (never dents cars or throws metal crash sparks). */
   person?: (id: number) => boolean
+  /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
+  onEnter?: (thing: Thing) => boolean
+  /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
+  suppressEnter?: () => boolean
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye that rides out of what stands. */
   kind?: (x: number, y: number, z: number) => number
   /** In a shared world: the page's line to it, and the made things it knows. The world's own process moves every living thing; this page only says what a rider asks. */
@@ -1176,12 +1182,17 @@ export function living(o: {
   // Beside a thing, F gets on it: a mode that is there only while one can be got into, and takes that one key. What
   // says so on screen (the thumb key by touch, the line at a desk) is hud-enter.ts's.
   let beside: (() => void) | null = null
+  const enterThing = (thing: Thing) => {
+    if (riding || !thing.alive) return
+    if (o.onEnter?.(thing)) { reach(null); return }
+    mount(thing, { byPlayer: true })
+  }
   const reach = (thing: Thing | null) => {
-    if (thing && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near, { byPlayer: true }); return true } })
+    if (thing && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; enterThing(near); return true } })
     else if (!thing && beside) { beside(); beside = null }
     if (thing === reached) return
     reached = thing
-    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => { if (!riding && thing.alive) mount(thing, { byPlayer: true }) } })
+    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => enterThing(thing) })
   }
   const where: Living['where'] = (thing) => {
     const piece = o.piece(thing.id)
@@ -2843,7 +2854,7 @@ export function living(o: {
       const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
-        if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
+        if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn; w.piece.doorFL = thing.doorFL }
         if (thing.lookHeld || farFine || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
@@ -3213,7 +3224,7 @@ export function living(o: {
   }
 
   return {
-    things, struck, where, mount, view, setSeat,
+    things, struck, where, placeLocal: placeOf, mount, view, setSeat,
     get seatEnabled() { return seatEnabled },
     carved: isCarved,
     corners: (thing) => {
@@ -4149,6 +4160,11 @@ export function living(o: {
         }
       }
       if (!riding) {
+        if (o.suppressEnter?.()) {
+          near = null
+          reach(null)
+          return false
+        }
         // The nearest thing to get into. On foot that is one within two metres of the body and looked at (#1277); with
         // the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
         const body = o.body?.() ?? null
