@@ -208,8 +208,8 @@ try {
   assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).lengthMm, 4600, 'programs get CAR_MM')
   // #1373: the drawn badge is kept for the brand, not in the job's inputs (fixed when the job was made); the assembler still gets it.
   assert.equal(job.inputs.brand.badge, null)
-  assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).badge, factory.store.brand('acme-motors').badge, 'the assembler gets the drawn badge')
-  ok('a dropped-in file runs the rest; review carries 2 gate rows (1 failing, first) and the renders; the assembler gets the brand\'s drawn badge')
+  assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).badge, join(factory.runner.nodeDir(job, 'badge'), 'badge.png'), 'the assembler gets the drawn badge')
+  ok('a dropped-in file runs the rest; review carries 2 gate rows (1 failing, first) and the renders; the assembler gets the job\'s drawn badge')
 
   // Sent back unchanged: every step is reused and nothing is paid for again.
   const before = fal.submits.length
@@ -383,12 +383,21 @@ try {
     assert.ok(r.badge && r.badge === factory.store.brand(r.job.inputs.brand.id).badge && existsSync(r.badge), `${name}: the uploaded picture goes as a path`)
   }
   assert.equal((await badgeRun(null)).badge, '', 'no brand: no badge')
+  // A file dropped in on the finished badge step replaces the drawn one for this job, although the brand keeps the first picture.
+  const drawn = await badgeRun({ name: 'Redrawn Motors' })
+  const kept = factory.store.brand('redrawn-motors').badge
+  const replacement = Buffer.concat([PNG, Buffer.from('cut-out')])
+  factory.runner.importStep(drawn.job.id, 'badge', factory.store.saveUpload(replacement).id, { by: 'test' })
+  const redone = await until(drawn.job.id, 'review')
+  const handed = JSON.parse(readFileSync(join(factory.runner.nodeDir(redone, 'assemble'), 'out/car.json'), 'utf8')).badge
+  assert.deepEqual(readFileSync(handed), replacement, 'the assembler runs again with the replacement badge, not the brand\'s stored one')
+  assert.notDeepEqual(readFileSync(kept), replacement)
   const ghost = factory.store.addBrand({ name: 'Ghost Motors', badgeFile: (() => { const f = join(data, 'ghost.png'); writeFileSync(f, PNG); return f })() })
   rmSync(ghost.badge)
   const lost = await badgeRun({ id: 'ghost-motors' }, 'failed')
   assert.equal(lost.badge, undefined, 'the assembler did not run')
   assert.match(lost.job.nodes.assemble.error, /the brand Ghost Motors has no badge picture to build on the car/)
-  ok('a shipped brand goes by id, an uploaded PNG or JPEG by its path, none without a brand; a brand whose picture is gone fails the assembler with the reason')
+  ok('a shipped brand goes by id, an uploaded PNG or JPEG by its path, none without a brand; a replaced badge step wins over the stored picture; a brand whose picture is gone fails the assembler with the reason')
 
   // The podium: the pack goes where the workbench's ?husk= reads it, before Add.
   // Before it sends anyone there it asks the engine server whether the podium can show the car.

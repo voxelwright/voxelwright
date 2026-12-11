@@ -142,10 +142,10 @@ def finish(rows):
 BOX = (4400.0, 1400.0, 1800.0)   # length, height, width (mm; the GLB is in metres)
 
 
-def box_car(d):
+def box_car(d, blind_rear=False):
     """A box car in metres: each face a 24 x 24 grid with its own atlas cell (2 x 3 cells over a 512 px map), a white colour map, a flat 16-bit
     normal map, a mask map with glass on the upper third of the front and rear faces, head lamps on the front face and tail lamps on the rear one
-    at 0.55 of the height; wells front_is x>0. And a 64 px icon: a ring with a bar."""
+    at 0.55 of the height; wells front_is x>0. And a 64 px icon: a ring with a bar. blind_rear: the whole rear face is glass, so it has no mount."""
     import cutlamps as CL, glbw, png16, lampmask as LM
     from PIL import Image, ImageDraw
     Lm, Hm, Wm = (v / 1000 for v in BOX); g = 24; P, Nn, U, I = [], [], [], []
@@ -175,7 +175,8 @@ def box_car(d):
     J['materials'][0]['normalTexture'] = {'index': add(png16.write(nm), 'outside_normal')}
     ids = LM.raster_ids(U.astype(np.float64), I.astype(np.int64), 256); yy, xx, tri, pt, nr = LM.texel_points(P.astype(np.float64), Nn.astype(np.float64), U.astype(np.float64), I.astype(np.int64), ids, 256)
     mk = np.zeros((256, 256, 4), np.uint8); h = pt[:, 1] / Hm; end = np.abs(nr[:, 0]) > 0.9; zz = np.abs(pt[:, 2]) / (Wm / 2)
-    mk[yy[end & (h > 0.7)], xx[end & (h > 0.7)], 0] = 255
+    glass = end & ((h > 0.7) | (blind_rear & (nr[:, 0] < 0)))
+    mk[yy[glass], xx[glass], 0] = 255
     lamp = end & (np.abs(h - 0.55) < 0.04) & (zz > 0.6)
     mk[yy[lamp & (nr[:, 0] > 0)], xx[lamp & (nr[:, 0] > 0)], 1] = 255; mk[yy[lamp & (nr[:, 0] < 0)], xx[lamp & (nr[:, 0] < 0)], 2] = 255
     bb = io.BytesIO(); Image.fromarray(mk, 'RGBA').save(bb, 'PNG')
@@ -207,16 +208,17 @@ def edit_badge(src, dst, fn):
 def selftest():
     """The box car through the badge stage: a car with no brand passes through byte for byte and passes the gate, a brand without a badge
     fails, the stage's badges pass every row (twice the same bytes), and a picture on a flat backdrop is keyed and stamped while a busy one stops
-    the stage. Faults made from the stage's output each fail their row: a repaintable badge, one sunk into the body, one lifted off it, one off
+    the stage. So does an end with no mount (unless --place turned it off). A long thin picture is loaded without its length squared in
+    memory, a hollow ring passes every row, and a rim with no outline to walk is a failed row, not a crash. Faults made from the stage's output each fail their row: a repaintable badge, one sunk into the body, one lifted off it, one off
     the centreline, one tilted to face the sky (view: frontal), and one with a bite out of its rim (view: rim)."""
     import tempfile, shutil, subprocess, hashlib, glbw
-    from PIL import Image
+    from PIL import Image, ImageDraw
     d = tempfile.mkdtemp(prefix='vw-badge-'); bad = []
     try:
         car, wells, icon = box_car(d)
         env = {**os.environ, 'CAR_MM': str(BOX[0])}; here = os.path.dirname(os.path.abspath(__file__)); os.environ['CAR_MM'] = str(BOX[0])
-        def stage(out, *extra, want=0):
-            r = subprocess.run([sys.executable, '-I', '-B', f'{here}/badge.py', car, wells, f'{d}/{out}.glb', f'{d}/{out}.json', *extra], capture_output=True, text=True, env=env)
+        def stage(out, *extra, want=0, on=car):
+            r = subprocess.run([sys.executable, '-I', '-B', f'{here}/badge.py', on, wells, f'{d}/{out}.glb', f'{d}/{out}.json', *extra], capture_output=True, text=True, env=env)
             if (r.returncode != 0) != bool(want): bad.append(f'badge.py {out} exited {r.returncode}: {r.stderr.strip()[-300:]}')
             return f'{d}/{out}.glb', r
         def verdict(glb, expect, label, want, row=None, arg=icon):
@@ -252,6 +254,40 @@ def selftest():
         huge = f'{d}/huge.png'; im = Image.new('RGBA', (4097, 4097)); im.paste((200, 200, 200, 255), (1024, 1024, 3072, 3072)); im.save(huge)
         _, r = stage('huge', '--badge', huge, want=1); okh = r.returncode == 1 and 'give a smaller picture' in r.stderr
         print(f"  {'ok  ' if okh else 'BAD '} a picture too large to decode safely stops the stage ({r.stderr.strip()[-90:]})"); bad += [] if okh else ['huge picture']
+        def check(ok, label, fault):
+            print(f"  {'ok  ' if ok else 'BAD '} {label}"); bad.extend([] if ok else [fault])
+        # an end with no mount stops the stage; an end turned off does not
+        os.mkdir(f'{d}/blind'); blind = box_car(f'{d}/blind', blind_rear=True)[0]
+        o, r = stage('blind', '--badge', icon, want=1, on=blind)
+        check(r.returncode == 1 and 'no mount for the badge at the rear' in r.stderr and not os.path.exists(o),
+              f"a car with no mount at the rear stops the stage and writes no car ({r.stderr.strip()[-90:]})", 'missing rear mount')
+        json.dump({'rear': False}, open(f'{d}/front-only-place.json', 'w'))
+        o, r = stage('frontonly', '--badge', icon, '--place', f'{d}/front-only-place.json', on=blind)
+        sites = json.load(open(f'{d}/frontonly.json'))['sites']
+        check(r.returncode == 0 and os.path.exists(o) and sites['front']['placed'] and not sites['rear']['placed'],
+              'the same car with the rear turned off (--place) gets its front badge', 'rear turned off')
+        # a long thin picture: its padded square would be 4655 px a side (1.4 GB in float64, twice)
+        import badge as BD, tracemalloc, badgeview
+        def strip_of(rows):
+            p = f'{d}/strip{rows}.png'; im = Image.new('RGBA', (4096, 32)); im.paste((200, 200, 200, 255), (0, 0, 4096, rows)); im.save(p); return p
+        wide = strip_of(16); tracemalloc.start(); al, _, _ = BD.load_icon(wide); peak = tracemalloc.get_traced_memory()[1]; tracemalloc.stop()
+        check(al is not None and peak < 300e6, f'a 4096 x 32 px picture loads in {peak / 1e6:.0f} MB (want under 300)', 'thin picture memory')
+        al, why, _ = BD.load_icon(strip_of(1))
+        check(al is None and 'too thin' in why, f'a stroke that vanishes in the resize is refused ({why})', 'vanished emblem')
+        # a hollow emblem: nothing of it at the badge's centre
+        hollow = f'{d}/hollow.png'; im = Image.new('RGBA', (128, 128), (0, 0, 0, 0))
+        ImageDraw.Draw(im).ellipse((12, 12, 115, 115), outline=(200, 205, 210, 255), width=20); im.save(hollow)
+        o, _ = stage('hollow', '--badge', hollow)
+        try: verdict(o, True, 'a hollow ring badge', True, arg=hollow)
+        except KeyError as e: check(False, f'a hollow ring badge: the gate crashed with KeyError {e}', 'hollow badge')
+        real = badgeview.rim; badgeview.rim = lambda pic, alpha: dict(pass_=False, why='no badge at the plane picture\'s centre')
+        try:
+            for pics in (None, f'{d}/pics'):
+                if pics: os.mkdir(pics)
+                try: v = badgeview.judge(a, wells, icon, pics=pics); ok = not v['PASS'] and 'plane picture' in v['why']
+                except KeyError: ok = False
+                check(ok, f"a rim with no outline is a failed row{' with pictures asked for' if pics else ''}, not a crash", 'rim without outline')
+        finally: badgeview.rim = real
         # faults from the stage's output
         from matmap import read_part
         _, _, bp = read_part(a, 'badge'); length = BOX[0] / 1000

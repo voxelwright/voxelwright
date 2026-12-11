@@ -110,15 +110,15 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return isValidWheelId(candidate) ? candidate : `wheel_${suffix}`
   }
 
-  /** The picture of the job's brand badge (#1373), or null: the one the brand came with, else the one kept for the brand since the job
-   *  began (the drawn badge is saved to the brand, not to the job's inputs, which are fixed when the job is made), else this job's own
-   *  drawn one. */
+  /** The picture of the job's brand badge (#1373), or null: this job's own badge step's picture once that step is done (drawn, or a
+   *  file dropped in to replace it), else the one the brand came with, else the one kept for the brand since the job began. The job's
+   *  own comes first because the brand keeps the first picture it was given, so a replacement lives only in the step. */
   function brandBadgeOf(job) {
     const b = job.inputs.brand
     if (!b) return null
     const drawn = job.snapshot.nodes.find((n) => n.saves === 'brandBadge')
     const own = drawn && job.nodes[drawn.id]?.status === 'done' ? join(nodeDir(job, drawn.id), drawn.out.image) : null
-    return [b.badge, b.id ? store.brand(b.id)?.badge : null, own].find((p) => p && existsSync(p)) ?? null
+    return [own, b.badge, b.id ? store.brand(b.id)?.badge : null].find((p) => p && existsSync(p)) ?? null
   }
   /** The badge the assembler builds on the car's nose and tail (#1373, engine/sf/assemble/badge.py), passed as VW_BADGE: a shipped
    *  brand by its id (the stage takes its flat icon, engine/page/brands/<id>-icon.webp), another brand's picture (an upload or the

@@ -117,11 +117,12 @@ def rim(pic, alpha):
     import badge as BD
     E = pic['badge']; lab, k = ndi.label(ndi.binary_closing(E, np.ones((5, 5), bool)))
     if not k: return dict(pass_=False, why='no badge in the plane picture')
-    c = np.array(E.shape) // 2; ids, cnt = np.unique(lab[max(c[0] - 40, 0):c[0] + 40, max(c[1] - 40, 0):c[1] + 40], return_counts=True)
-    cnt = cnt[ids > 0]; ids = ids[ids > 0]
-    if not len(ids): return dict(pass_=False, why='no badge at the plane picture\'s centre')
-    # every blob within the centre blob's reach (a badge of separate strokes is several blobs)
-    rows, cols = np.nonzero(lab == ids[np.argmax(cnt)]); keep = np.zeros_like(E)
+    # the largest blob whose box reaches the centre (a ring's middle is a hole: its box covers the centre, its pixels do not)
+    cy, cx = np.array(E.shape) // 2; area = np.bincount(lab.ravel())
+    around = [j for j, (by, bx) in enumerate(ndi.find_objects(lab), 1) if by.start < cy + 40 and by.stop > cy - 40 and bx.start < cx + 40 and bx.stop > cx - 40]
+    if not around: return dict(pass_=False, why='no badge at the plane picture\'s centre')
+    # every blob within that blob's reach (a badge of separate strokes is several blobs)
+    rows, cols = np.nonzero(lab == max(around, key=lambda j: area[j])); keep = np.zeros_like(E)
     for j in range(1, k + 1):
         rr, cc = np.nonzero(lab == j)
         if rr.min() > rows.max() + 200 or rr.max() < rows.min() - 200 or cc.min() > cols.max() + 200 or cc.max() < cols.min() - 200: continue
@@ -193,8 +194,8 @@ def judge(car, wells, badge_arg, expect=True, pics=None):
                          why=f'seen head-on: faces {fr["facing_deg"]:.0f} deg off the end, {span:.0f} mm across, height over width {squash:.2f} of the icon\'s'
                          + ('' if okf else f' (want at most {FACING_DEG:.0f} deg, at least {SPAN_MM:.0f} mm and {SQUASH})'))
         pic = plane_picture(S, fr['centre_mm'], fr['normal'], 1.5 * span)
-        rr = rim(pic, alpha); E, bad, X, Y = rr.pop('_pics')
-        if pics: save_rim(f'{pics}/{name}-rim.png', E, bad, X, Y)
+        rr = rim(pic, alpha); walked = rr.pop('_pics', None)   # none when there was no outline to walk: the row still fails with its reason
+        if pics and walked: save_rim(f'{pics}/{name}-rim.png', *walked)
         rows[name] = dict(pass_=bool(okf and rr['pass_']), frontal=front_row, rim={k: v for k, v in rr.items() if k != 'pass_'} | dict(pass_=rr['pass_']),
                           why='; '.join(x['why'] for x in (front_row, rr) if not x['pass_']) or 'reads head-on with a whole rim')
     out = {k: strip(v) for k, v in rows.items()}

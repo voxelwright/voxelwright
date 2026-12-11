@@ -2,7 +2,8 @@
 # a plinth, with its own 256 px colour and material maps. The outside's mesh and maps are not touched; the badge is one more node, `badge`.
 #   python -I -B badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--place <json>]
 # Without --badge (or with an empty one) the car passes through unchanged and badge.json says why (a car with no brand). With one, a
-# picture that cannot be made into an emblem stops the stage (exit 1): a branded car never passes as an unbranded one.
+# picture that cannot be made into an emblem stops the stage (exit 1): a branded car never passes as an unbranded one. So does an end
+# with no mount, unless --place turned that end off: a car never ships with one badge by accident.
 #
 # Why a mesh and not a decal in the outside's maps (December 11, 2026; matched renders and badgeview.py on the Rove in PR #1382):
 # - the decal's edge was drawn in 3.5 mm colour texels on a 4600 mm car, so it stepped, and a UV chart seam through the site cut the rim;
@@ -16,8 +17,8 @@
 # The picture (load_icon): a brand id resolves to its shipped flat icon (engine/page/brands/<id>-icon.webp). Any picture is used by its
 # alpha; one without a transparent background (an uploaded JPEG, a drawn badge on a flat grey) has its backdrop keyed out: the border's
 # colour, flood-filled from the border within a tolerance, so grey inside the emblem stays. A busy border stops the stage. The emblem
-# is then cropped to its box and padded square (PAD of the side), at ICON_SIDE px. A picture over MAX_PICTURE_PIXELS stops the stage
-# before it is decoded.
+# is then cropped to its box and padded square (PAD of the side), at ICON_SIDE px; a square over SQUARE_PX is shrunk before it is
+# padded. A picture over MAX_PICTURE_PIXELS stops the stage before it is decoded, and one whose strokes vanish at ICON_SIDE stops it.
 #
 # Geometry, in the badge's plane (a right, b up as a viewer facing the end sees it, mm; the icon square SIZE mm on a side): the icon's
 # alpha edge (signed distance from its 0.5 level, upsampled 4x) gives rings of points at d = 0, BEVEL/2 and BEVEL inside the edge and a
@@ -45,6 +46,7 @@ Image.MAX_IMAGE_PIXELS = None
 ICONS = os.path.normpath(os.path.join(HERE, '..', '..', 'page', 'brands'))   # <brand>-icon.webp: flat colour, alpha (import-brand-assets.mjs)
 ICON_SIDE, PAD = 256, 0.06
 MAX_PICTURE_PIXELS = 4096 * 4096   # a small file can decode to gigabytes: a picture's size is read from its header and checked first
+SQUARE_PX = 2048                   # the padded square's largest side before the resize: a long thin picture's square is its length squared
 KEY_SPREAD, KEY_TOL = 0.12, 0.06   # a backdrop's border may vary by 0.12 (sRGB, any channel); pixels within tolerance of it are backdrop
 ATLAS, ICON_PX = 256, 224
 CHROME_PATCH, PLINTH_PATCH = (4, 232, 24, 252), (232, 232, 252, 252)   # x0, y0, x1, y1 px
@@ -96,12 +98,20 @@ def load_icon(path):
     if not (0.02 <= fg.mean() <= 0.97): return None, f'{name}: the emblem covers {fg.mean():.0%} of the picture (want 2% to 97%)', None
     ys, xs = np.nonzero(fg); y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
     side = int(round(max(y1 - y0, x1 - x0) / (1 - 2 * PAD))); cy, cx = (y0 + y1) // 2, (x0 + x1) // 2
-    sq = np.zeros((side, side, 4)); oy, ox = cy - side // 2, cx - side // 2
+    oy, ox = cy - side // 2, cx - side // 2
     sy0, sx0 = max(oy, 0), max(ox, 0); sy1, sx1 = min(oy + side, a.shape[0]), min(ox + side, a.shape[1])
-    sq[sy0 - oy:sy1 - oy, sx0 - ox:sx1 - ox] = a[sy0:sy1, sx0:sx1]
-    pre = np.dstack([sq[..., :3] * sq[..., 3:], sq[..., 3:]])   # premultiplied, so resizing never pulls the backdrop's colour in
-    chans = [np.asarray(Image.fromarray(pre[..., k].astype(np.float32), 'F').resize((ICON_SIDE, ICON_SIDE), Image.LANCZOS)) for k in range(4)]
+    win = a[sy0:sy1, sx0:sx1]   # the part of the picture inside the square; the rest of the square is clear
+    s = min(1.0, SQUARE_PX / side); n = int(round(side * s))   # a larger square is shrunk before it is padded, never allocated
+    h, w = (max(1, min(n, int(round(v * s)))) for v in win.shape[:2])
+    y, x = (max(0, min(n - v, int(round(o * s)))) for o, v in ((sy0 - oy, h), (sx0 - ox, w)))
+    def square(k):
+        c = Image.fromarray((win[..., k] * win[..., 3] if k < 3 else win[..., 3]).astype(np.float32), 'F')   # premultiplied, so resizing never pulls the backdrop's colour in
+        if s < 1: c = c.resize((w, h), Image.LANCZOS)
+        sq = np.zeros((n, n), np.float32); sq[y:y + h, x:x + w] = np.asarray(c)
+        return np.asarray(Image.fromarray(sq, 'F').resize((ICON_SIDE, ICON_SIDE), Image.LANCZOS))
+    chans = [square(k) for k in range(4)]
     al = np.clip(chans[3], 0, 1); col = np.clip(np.dstack(chans[:3]) / np.maximum(al, 1e-4)[..., None], 0, 1)
+    if not (al > 0.5).any(): return None, f'{name}: nothing of the emblem is left at {ICON_SIDE} px: its strokes are too thin', None
     return al, lin(col), how
 
 
@@ -397,13 +407,17 @@ def main(argv):
     frame = frame_of(P, length); Pmm = to_mm(P, frame)
     mask = np.asarray(Image.open(io.BytesIO(view_bytes(J, B, views['mask']))).convert('RGBA'))
     S = Surface(Pmm, idx, uv, mask); width = float(np.ptp(Pmm[:, 2])); eh = wells.get('end_heights_mm', {})
-    sites = {}
+    sites = {}; unmounted = []
     for name, end in (('front', fs), ('rear', -fs)):
         st, why = place(S, end, name, width, float(eh.get('x>0' if end > 0 else 'x<0', np.ptp(Pmm[:, 1]))), override.get(name))
-        if st is None: rep['sites'][name] = dict(placed=False, why=why); continue
+        if st is None:
+            rep['sites'][name] = dict(placed=False, why=why)
+            if override.get(name) is not False: unmounted.append(name)   # asked for and not mounted, not turned off
+            continue
         sites[name] = st
-    if not sites:
-        rep['why'] = 'no end has a mount for the badge: ' + '; '.join(f'{k}: {v["why"]}' for k, v in rep['sites'].items()); write()
+    if unmounted or not sites:
+        rep['why'] = f'no mount for the badge at the {" or the ".join(unmounted)}: ' if unmounted else 'no end has a mount for the badge: '
+        rep['why'] += '; '.join(f'{k}: {v["why"]}' for k, v in rep['sites'].items()); write()
         sys.exit(f'badge: {rep["why"]}')
     colour8, mat8, coat8, metal_share = maps(alpha, colour)
     Vs, Ns, UVs, Fs = [], [], [], []; nv = 0; built = {}
