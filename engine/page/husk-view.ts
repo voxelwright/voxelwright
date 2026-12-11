@@ -30,7 +30,7 @@ const HUSK_VEHICLE_ID = -961
 
 interface PartMeta {
   name: string
-  kind: 'paint' | 'cabin' | 'glass'
+  kind: 'paint' | 'badge' | 'cabin' | 'glass'
   vertexCount: number
   indexCount: number
   triangles: number
