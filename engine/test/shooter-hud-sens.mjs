@@ -349,11 +349,15 @@ try {
       fovDeg: 70,
     })
     const snappedGap = h.shooterState.gapPx
-    return { hudMode: h.hudMode, tightGap, wideGap, snappedGap, pipShadow, pipDisplay, ammoVisible, ammoText, ammoMag, akText, akMag, akLow }
+    // (On a desk with the wheel the weapon pod carries the magazine, and this read-out is put away, #1329.)
+    const deskWheel = matchMedia('(pointer: fine)').matches && document.documentElement.dataset.hud === 'wheel'
+    const pod = document.querySelector('#realm .held')
+    const podShown = !!pod && getComputedStyle(pod).display !== 'none'
+    return { deskWheel, podShown, hudMode: h.hudMode, tightGap, wideGap, snappedGap, pipShadow, pipDisplay, ammoVisible, ammoText, ammoMag, akText, akMag, akLow }
   })
   check(
     shooterChecks.hudMode === 'shooter' &&
-      shooterChecks.ammoVisible &&
+      (shooterChecks.deskWheel ? !shooterChecks.ammoVisible && shooterChecks.podShown : shooterChecks.ammoVisible) &&
       shooterChecks.pipDisplay === 'block' &&
       shooterChecks.pipShadow !== 'none' &&
       shooterChecks.ammoText === 'RIFLE' &&
@@ -531,9 +535,9 @@ try {
     `opt-in hitmarkers flash distinct color on headshots once enabled (${JSON.stringify(hmOn)})`,
   )
 
-  // Verify radial wheel Digit0 reaches slot 10 (index 9+ in slotted layout)
+  // 1 to 8 equip a slot straight away (#1330): 1 is Longarm I, which holds the Rifle here.
   await page.evaluate(() => { window.__hud.setShooter(null); window.__hud.choose(true) })
-  await page.keyboard.press('Digit5') // selects wedge 5 (Guns -> Rifle at index 8)
+  await page.keyboard.press('Digit1') // Longarm I: the Rifle, index 8
   const wheelPicked = await page.evaluate(() => ({ choosing: window.__hud.choosing, tool: window.__tool() }))
   check(!wheelPicked.choosing && wheelPicked.tool >= 0, `radial wheel digit hotkey picks cleanly (${JSON.stringify(wheelPicked)})`)
 

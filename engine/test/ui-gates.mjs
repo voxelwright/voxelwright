@@ -9,8 +9,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
 import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
-import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
+import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
+import { FISTS_SLOT, handleWheelKey, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../page/play-hud.ts'
+import { WHEEL_TIME_SCALE, wheelTimeScale } from '../page/radial.ts'
+import { generalStreet, gpsHeaderView, nextTurn, TURN_CALL_M, turnDistance } from '../page/hud-shell.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -817,6 +820,195 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
   assert.match(css, /\.vx-event-banner\[data-tone="stunt"\]/)
   assert.match(css, /\.vx-event-banner\[data-fill\]::after\s*\{[^}]*scaleX\(var\(--vx-banner-fill\)\)/)
   assert.match(rootBlock(hwCss), /--vx-banner-h:\s*30px/)
+})
+
+// ── 7. UI v1 on-foot HUD and weapon wheel (#1329, #1330) ──
+console.log('\n7. UI v1 on-foot HUD (#1329) and the eight-slot weapon wheel (#1330)')
+
+const ROSTER = ['6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP', 'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave', 'Torch']
+check('the wheel has eight slots in order from twelve o\'clock, fists fifth', () => {
+  assert.deepEqual([...WEAPON_SLOTS], ['Longarm I', 'Longarm II', 'Sidearm I', 'Sidearm II', 'Fists', 'Melee', 'Throw', 'Fun'])
+  assert.equal(WEAPON_SLOTS[FISTS_SLOT], 'Fists')
+})
+check('every weapon in the roster has a slot, and the slots read as their names say', () => {
+  const at = (name) => WEAPON_SLOTS[weaponSlotOf(name)]
+  assert.equal(at('AK47'), 'Longarm I')
+  assert.equal(at('AWP'), 'Longarm II')
+  assert.equal(at('6.7 Pistol'), 'Sidearm I')
+  assert.equal(at('Deagle .50'), 'Sidearm I')
+  assert.equal(at('Mac-10'), 'Sidearm II')
+  assert.equal(at('Lightsaber'), 'Melee')
+  assert.equal(at('Charge'), 'Throw')
+  assert.equal(at('Fireball'), 'Fun')
+  assert.equal(at('Something new'), 'Fun', 'an unknown tool lands in Fun, never nowhere')
+  const groups = slotGroups(ROSTER)
+  assert.equal(groups.length, 8)
+  assert.deepEqual(groups[FISTS_SLOT], [-1], 'fists are the holster, tool -1')
+  assert.equal(groups.flat().filter((i) => i >= 0).length, ROSTER.length, 'every tool sits in exactly one slot')
+  assert.deepEqual(slotGroups(ROSTER, (i) => ROSTER[i] !== 'Torch').flat().includes(ROSTER.indexOf('Torch')), false, 'a tool not allowed is left out')
+})
+check('slow motion while the wheel is open: 0.15x alone, 1x shared, closed, paused or dead', () => {
+  assert.equal(WHEEL_TIME_SCALE, 0.15)
+  assert.equal(wheelTimeScale({ open: true, shared: false }), 0.15)
+  assert.equal(wheelTimeScale({ open: false, shared: false }), 1)
+  assert.equal(wheelTimeScale({ open: true, shared: true }), 1, 'never in a shared world: others keep their time')
+  assert.equal(wheelTimeScale({ open: true, shared: false, paused: true }), 1)
+  assert.equal(wheelTimeScale({ open: true, shared: false, dead: true }), 1)
+  assert.equal(wheelTimeScale({ open: true, shared: false }, 5), 0.2, 'a tuned scale is held to 0.1..0.2')
+  assert.equal(wheelTimeScale({ open: true, shared: false }, Number.NaN), 0.15)
+})
+check('the world pace multiplies in the wheel, and every way out closes it', () => {
+  const spells = read('page/main/combat-spells.ts')
+  assert.match(spells, /const wheelPace = \(\) => wheelTimeScale\(\{ open: Boolean\(getPlayedHud\(\)\?\.choosing\), shared: far !== null, dead: deps\.isPlayerDead\?\.\(\) \}\)/, 'the wheel is told of a death')
+  assert.match(spells, /const worldPace = \(\) => \(isMenuPaused\(\) \? 0 : [^\n]*\* wheelPace\(\)\)/)
+  assert.match(read('page/main/tier2.ts'), /isPlayerDead: \(\) => playerHealth\.health === 0/)
+  assert.match(read('page/main/tier2.ts'), /new PlayerHealth\(\(death\) => \{[^}]*playedHud\?\.choose\(false\)[^}]*recovery\?\.onDeath\(death\)/, 'death closes the wheel')
+  const play = read('page/play-hud.ts')
+  assert.match(play, /addEventListener\('blur', \(\) => \{[^\n]*\bif \(open\) choose\(false\) \}\)/, 'window blur closes the wheel, whatever else holds')
+  assert.match(play, /visibilitychange[^\n]*choose\(false\)/, 'a hidden tab closes the wheel')
+  assert.match(play, /if \(open && !o\.input\.live\('choosing'\)\) choose\(false\)/, 'a pause or menu over the wheel closes it')
+})
+check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the folk\'s and the ragdolls\')', () => {
+  const spells = read('page/main/combat-spells.ts')
+  assert.match(spells, /rewind\.record\(dt \* tempo\.rate \* rate \* wheelPace\(\),/)
+  assert.match(spells, /const simStep = dt \* tempo\.rate \* rate \* wheelPace\(\)/)
+})
+check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
+  const play = read('page/play-hud.ts')
+  assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
+  assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
+  const cycled = []
+  const stepped = []
+  let ensured = 0
+  const ev = { repeat: false, shiftKey: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
+  const ops = (isPad) => ({
+    byHold: false,
+    isPad,
+    count: 8,
+    hasSlot: () => true,
+    ensureMarked: () => { ensured++ },
+    point: () => {},
+    step: (d) => stepped.push(d),
+    cycle: (d) => cycled.push(d),
+    close: () => {},
+  })
+  assert.equal(handleWheelKey('ArrowRight', ev, ops(true)), true)
+  assert.deepEqual(cycled, [1], 'pad d-pad right cycles within the slot')
+  assert.equal(ensured, 1)
+  assert.deepEqual(stepped, [])
+  assert.equal(handleWheelKey('ArrowRight', ev, ops(false)), true)
+  assert.deepEqual(stepped, [1], 'keyboard ArrowRight steps to the next slot')
+})
+check('Escape closing the open radial wheel marks the event handled so Settings does not open', () => {
+  const closed = []
+  const ev = {
+    code: 'Escape',
+    key: 'Escape',
+    repeat: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true },
+  }
+  const handled = handleWheelKey('Escape', ev, {
+    byHold: true,
+    isPad: false,
+    count: 8,
+    hasSlot: () => true,
+    ensureMarked: () => {},
+    point: () => {},
+    step: () => {},
+    cycle: () => {},
+    close: (pick = false) => closed.push(pick),
+  })
+  assert.equal(handled, true, 'choosing mode consumes Escape')
+  assert.deepEqual(closed, [false], 'Escape closes the wheel without picking a new slot')
+  assert.equal(ev.defaultPrevented, true, 'Escape calls preventDefault() so realm-ui.ts does not open Settings')
+  const play = read('page/play-hud.ts')
+  assert.match(play, /name:\s*'choosing'[\s\S]*?key:\s*\(code,\s*e\)\s*=>\s*handleWheelKey\(code,\s*e,/)
+  const rui = read('page/realm-ui.ts')
+  assert.match(rui, /\(e\.key === 'Escape' \|\| e\.code === 'Escape'\) && !e\.repeat && !e\.defaultPrevented/)
+})
+check('the street line over the map goes only while the map and its header are up', () => {
+  assert.match(stripCssComments(read('page/minimap.ts')), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)
+})
+check('the weapon pod has no [TAB] key and no ACC readout, and hides when holstered', () => {
+  const play = read('page/play-hud.ts')
+  assert.doesNotMatch(play, /['"`]ACC['"`]|av-state[^\n]*ACC/, 'no ACC state word')
+  assert.doesNotMatch(play, /className = 'kbd'[^\n]*held|held\.append\([^)]*kbd/, 'no key badge in the pod')
+  assert.match(play, /html\.classList\.toggle\('holstered', t < 0\)/)
+  assert.match(stripCssComments(play), /\.holstered[^{]*#realm \.held[^{]*\{[^}]*display:\s*none/)
+})
+check('the scope hides every banner, cue, title and toast above its mask', () => {
+  const html = read('page/index.html')
+  const rule = /html\.scoped[^{]*:is\(([^)]*(?:\([^)]*\))*[^)]*)\)\s*\{\s*visibility:\s*hidden !important;/.exec(html)
+  assert.ok(rule, 'an html.scoped hide rule')
+  assert.match(rule[0], /:not\(:has\(#ask\.open\)\) :is\(/, 'with Ask open the mask is gone, so its notices show')
+  for (const sel of ['#minimap .mm-head', '#notices', '#entry-title', '#cues', '#realm .cues', '#where', '#card', '[data-panel="phone-toast"]', '[data-panel="radio-toast"]', '[data-panel="stunts"]']) assert.ok(rule[1].includes(sel), `the scope hides ${sel}`)
+})
+check('the desk notice is one line, cut with an ellipsis, under the kit banner\'s 30 px', () => {
+  const css = stripCssComments(read('page/index.html'))
+  const p = /html:not\(\.plain\) #notices p \{([^}]*)\}/.exec(css)?.[1] ?? ''
+  assert.match(p, /white-space:\s*nowrap/)
+  assert.match(p, /text-overflow:\s*ellipsis/)
+  assert.match(p, /overflow:\s*hidden/)
+  assert.match(p, /height:\s*calc\(var\(--vx-banner-h, 30px\) \* 0\.8\)/, 'a fifth slimmer than the kit banner')
+})
+check('the health pod is wired to show only on damage', () => {
+  const police = read('page/police-ui.ts')
+  assert.match(police, /import \{ createHealthVisibility \} from '\.\/hud-shell\.ts'/)
+  assert.match(police, /healthShown\.hurt\(now\)/)
+  assert.match(police, /v\.showHealth && healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
+  assert.doesNotMatch(stripCssComments(read('page/minimap.ts')), /ph-health/, 'nothing lifts the minimap for a health bar that is no longer under it')
+})
+check('the next turn: north then east is a right, then a left, a U-turn, and none on a straight', () => {
+  const cum = new Float32Array([0, 100, 200])
+  assert.deepEqual(nextTurn(new Float32Array([0, 0, 0, -100, 100, -100]), cum, 10), { dir: 'right', inM: 90 })
+  assert.deepEqual(nextTurn(new Float32Array([0, 0, 0, -100, -100, -100]), cum, 10), { dir: 'left', inM: 90 })
+  assert.equal(nextTurn(new Float32Array([0, 0, 0, -100, 0.5, 0]), cum, 10)?.dir, 'uturn')
+  assert.equal(nextTurn(new Float32Array([0, 0, 0, -100, 0, -200]), cum, 10), null)
+  assert.equal(nextTurn(new Float32Array([0, 0, 0, -100, 100, -100]), cum, 150), null, 'a turn behind is not next')
+  // A gentle bend drawn as many short pieces is not a turn.
+  const pts = [], c = []
+  for (let i = 0; i <= 40; i++) { const a = (i / 40) * (20 * Math.PI / 180); pts.push(Math.sin(a) * 300, -Math.cos(a) * 300 + 300); c.push(i * (300 * (20 * Math.PI / 180)) / 40) }
+  assert.equal(nextTurn(new Float32Array(pts), new Float32Array(c), 0), null)
+})
+check('the header calls a turn under 500 ft while driving, else the street in general and its neighbourhood', () => {
+  assert.ok(Math.abs(TURN_CALL_M - 152.4) < 1e-9)
+  assert.deepEqual(gpsHeaderView({ street: 'x', hood: null, driving: true, turn: { dir: 'right', inM: 90 }, unit: 'mph' }), { kind: 'turn', dir: 'right', words: 'Turn Right', distance: '300 ft' })
+  assert.equal(gpsHeaderView({ street: 'x', hood: null, driving: true, turn: { dir: 'uturn', inM: 40 }, unit: 'kmh' }).distance, '40 m')
+  assert.equal(gpsHeaderView({ street: 'Valencia St', hood: 'Mission', driving: true, turn: { dir: 'left', inM: 200 }, unit: 'mph' }).kind, 'place', 'a turn 650 ft away is not called yet')
+  assert.equal(gpsHeaderView({ street: 'Valencia St', hood: 'Mission', driving: false, turn: { dir: 'left', inM: 40 }, unit: 'mph' }).kind, 'place', 'on foot the header never calls turns')
+  assert.deepEqual(gpsHeaderView({ street: 'Valencia St · 742 Valencia St', hood: 'Mission', driving: false, turn: null, unit: 'mph' }), { kind: 'place', words: 'Valencia St · Mission' })
+  assert.equal(generalStreet('1450 Market St'), 'Market St')
+  assert.equal(generalStreet('24th St · 3200 24th St'), '24th St', 'a numbered street keeps its number, the address goes')
+  assert.equal(turnDistance(152, 'mph'), '500 ft')
+  assert.deepEqual(gpsHeaderView({ street: '', hood: null, driving: false, turn: null, unit: 'mph' }), { kind: 'none' })
+})
+
+// A Tab tap holsters through pickTool(-1), which pops `fighting`: a mode without keepHeld lets go of W mid-walk (#1330).
+check('drawing and holstering a weapon keeps W held', () => {
+  // The mode is a local of tools-api, so its flag is read from the source and given to a real input().
+  const fighting = /const fighting: Mode = \{([\s\S]*?)\n {2}\}/.exec(read('page/main/tools-api.ts'))?.[1]
+  assert.ok(fighting, 'the fighting mode is in tools-api.ts')
+  const keepHeld = /^ {4}keepHeld: true,/m.test(fighting)
+  const globals = {
+    addEventListener: () => {},
+    document: { documentElement: { dataset: {} }, addEventListener: () => {}, hidden: false },
+    navigator: { getGamepads: () => [] },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  }
+  const saved = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])
+  try {
+    for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true })
+    const controls = input({ addEventListener: () => {} }, { storage: null })
+    controls.hold('KeyW', true)
+    const holster = controls.push({ name: 'fighting', keepHeld })
+    assert.ok(controls.held('KeyW'), 'W is let go as the weapon is drawn')
+    holster()
+    assert.ok(controls.held('KeyW'), 'W is let go as the weapon is put away')
+  } finally {
+    for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k] }
+  }
 })
 
 if (failures.length) {

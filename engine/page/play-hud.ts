@@ -4,14 +4,17 @@
 // removed in #255: nobody kept it up, and its keys lay on one another) gets the wheel too.
 // The rules they follow, and where each came from, are in .agents/skills/game-hud.
 //
-//   wheel     At rest: the held tool's key and, by touch, the thumb's keys. Tab held opens a pie over the middle of
-//             the picture (radial.ts) and letting go picks the wedge the mouse points at. On a desk kin tools share a
-//             wedge (`KIN`): Q / E or the mouse's wheel go through them in place. A tap of Tab swaps back to the tool
-//             held before (among those a right click on a wedge pinned, when any are), without opening the pie. The
-//             held tool's key, clicked or Enter, opens it for the numbers, the arrows, Tab and Enter; Escape leaves it
-//             as it was. A pad's LB opens and picks. By touch a tap on the tool's key opens it for a tap on a wedge, and a slide from
-//             the key onto a wedge picks where it is let go. While the picture holds the pointer the corner keys
-//             step away; by touch the thumb's keys dim when no thumb has been down for five seconds.
+//   wheel     At rest on a desk: the weapon pod top right (the tool in hand, its magazine and picture; gone when
+//             holstered) and, by touch, the thumb's keys. Tab held opens the eight-slot wheel over the middle of the
+//             picture (radial.ts, #1330: `WEAPON_SLOTS`, a tool's slot by `SLOT_OF`) and letting go picks the slot the
+//             mouse points at. Tools of one slot are gone through in place with Q / E, the mouse's wheel, a pad's
+//             d-pad or the hub's arrows. 1 to 8 take a slot's tool straight away (again: its next). A tap of Tab
+//             holsters or draws again, without opening the wheel. The pod, clicked or Enter, opens it for the numbers,
+//             the arrows, Tab and Enter; Escape leaves it as it was. A pad's LB opens and picks. By touch a tap on the
+//             tool's key opens it for a tap on a slot, and a slide from the key onto a slot picks where it is let go.
+//             While it is open the world behind it blurs and a single-player world slows (`wheelTimeScale`). While the
+//             picture holds the pointer the corner keys step away; by touch the thumb's keys dim when no thumb has been
+//             down for five seconds.
 //   context   At rest: what can be done now. On a desk the tools stand in a column down the right edge, and Tab and the
 //             mouse's wheel go to the next; by touch the tool's key does. Nothing hides itself.
 //   quiet     At rest: nothing but the picture. While the pointer is held by the picture every control is put away;
@@ -29,8 +32,9 @@ import { PAD, type Input } from './input.ts'
 import type { Offer } from './link.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
-import { radial, TOOL_ICONS } from './radial.ts'
+import { radial, TOOL_ICONS, toolIcon } from './radial.ts'
 import { save } from './save.ts'
+import { cue as kitCue } from '../kit/src/core/sound.js'
 import { placeEnterKey } from './hud-enter.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
@@ -41,6 +45,52 @@ const TAB_HOLD_MS = 180
 export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Wand', 'Torch'])
 /** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
 export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
+
+/** Handles a keydown while the radial weapon wheel's `choosing` mode is on top of the input stack. */
+export function handleWheelKey(
+  code: string,
+  e: Pick<KeyboardEvent, 'preventDefault' | 'repeat' | 'shiftKey'>,
+  ops: {
+    readonly byHold: boolean
+    readonly isPad: boolean
+    readonly count: number
+    readonly hasSlot: (slot: number) => boolean
+    readonly ensureMarked: () => void
+    readonly point: (slot: number) => void
+    readonly step: (delta: number) => void
+    readonly cycle: (delta: number) => void
+    readonly close: (pick?: boolean) => void
+  },
+): boolean {
+  // (Opened by the keys, toolWheel goes round the wedges and stays in the wheel: the one focused is always the one marked,
+  // which Enter picks. Held open by toolWheel, toolWheel is the hold's: its letting go picks.)
+  if (actions.matches('toolWheel', code)) {
+    e.preventDefault()
+    if (!e.repeat && !ops.byHold) ops.step(e.shiftKey ? -1 : 1)
+    return true
+  }
+  if (e.repeat) return true
+  // 1 to 8: the slot of that number (an empty one is no choice).
+  const d = /^Digit([1-8])$/.exec(code)
+  const pickSlot = d ? Number(d[1]) - 1 : -1
+  if (pickSlot >= 0 && pickSlot < ops.count && ops.hasSlot(pickSlot)) { ops.point(pickSlot); ops.close(true); return true }
+  // A pad's d-pad is the arrows here (input.ts `nav`): left and right go through the marked slot's tools, up
+  // and down through the slots.
+  if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
+  if (code === 'ArrowRight' || code === 'ArrowDown') { ops.step(1); return true }
+  if (code === 'ArrowLeft' || code === 'ArrowUp') { ops.step(-1); return true }
+  // interact / wand go through the tools of the wedge marked, in place.
+  if (actions.matches('interact', code) || actions.matches('wand', code)) { ops.cycle(actions.matches('interact', code) ? 1 : -1); return true }
+  // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
+  if (code === TOOL_WHEEL) { ops.close(true); return true }
+  if (actions.matches('jump', code)) { e.preventDefault(); return true }
+  // (Not Jump: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
+  // with nothing marked it puts the wheel away as it was.
+  if (code === 'Enter') { e.preventDefault(); ops.close(true); return true }
+  // Mark Escape handled so the window listener in realm-ui.ts does not also open the Settings console (#1330).
+  if (code === 'Escape') { e.preventDefault(); ops.close(false); return true }
+  return true
+}
 
 /** True when the player's equipped state needs a center targeting reticle (weapon, wand, or screen-center aimed spell). */
 export function hasAimReticle(opts: {
@@ -56,29 +106,42 @@ export function hasAimReticle(opts: {
     (opts.toolName && AIMED_SPELL_TOOLS.has(opts.toolName)),
   )
 }
-/** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
-const KIN: Readonly<Record<string, string>> = {
-  // 1. Pistols
-  '6.7 Pistol': 'pistols',
-  'Deagle .50': 'pistols',
-  // 2. SMGs
-  'Mac-10': 'smgs',
-  // 3. Assault Rifles
-  AK47: 'rifles',
-  AWP: 'rifles',
-  // 4. Melee
-  Lightsaber: 'melee',
-  // 5. Explosives & Heavy
-  Rocket: 'explosives',
-  Laser: 'explosives',
-  Charge: 'explosives',
-  'Big charge': 'explosives',
-  // 6. Spells
-  Fireball: 'spells',
-  Cleave: 'spells',
-  // 7. Experimental (opt-in)
-  Wand: 'experimental',
-  Torch: 'experimental',
+/**
+ * The weapon wheel's eight slots (#1330, owner-locked December 10, 2026), clockwise from 12:00 in four arcs: heavy
+ * primaries on top, sidearms right, close quarters at the bottom, utility and toys left. Numbered 1 to 8 for direct equip.
+ */
+export const WEAPON_SLOTS = ['Longarm I', 'Longarm II', 'Sidearm I', 'Sidearm II', 'Fists', 'Melee', 'Throw', 'Fun'] as const
+/** The slot of bare hands: choosing it holsters what is in hand. */
+export const FISTS_SLOT = 4
+/** A slot with nothing in it (no tool of the realm's goes there). */
+const NONE = -2
+/** Which slot each tool goes in (0-based). A tool not named here goes in Fun; within a slot tools keep the realm's order. */
+const SLOT_OF: Readonly<Record<string, number>> = {
+  // 1. Longarm I: rifles and shotguns.
+  AK47: 0, Rifle: 0,
+  // 2. Longarm II: the sniper and the heavy tubes.
+  AWP: 1, Rocket: 1, Cannon: 1,
+  // 3. Sidearm I: pistols and the laser.
+  '6.7 Pistol': 2, 'Deagle .50': 2, Laser: 2,
+  // 4. Sidearm II: the one-handed SMG.
+  'Mac-10': 3,
+  // 6. Melee: blades, the Cleave and the hammer.
+  Lightsaber: 5, Cleave: 5, Cutter: 5, Hammer: 5,
+  // 7. Throw: charges, bricks and the hook.
+  Charge: 6, 'Big charge': 6, Brick: 6, Grapple: 6,
+  // 8. Fun: spells and sandbox toys (the Experimental Wand and Torch too).
+  Fireball: 7, Torch: 7, Wand: 7, Tennis: 7,
+}
+/** The slot (0-based) a tool goes in. */
+export function weaponSlotOf(name: string): number {
+  return SLOT_OF[name] ?? WEAPON_SLOTS.length - 1
+}
+/** The wheel's slots as lists of tool indices (`allowed` leaves out tools the player has not switched on); Fists holds -1, holstered. */
+export function slotGroups(tools: readonly string[], allowed: (i: number) => boolean = () => true): number[][] {
+  const groups = WEAPON_SLOTS.map(() => [] as number[])
+  groups[FISTS_SLOT].push(-1)
+  tools.forEach((t, i) => { if (allowed(i)) groups[weaponSlotOf(t)].push(i) })
+  return groups
 }
 
 export const HUDS = ['wheel', 'context', 'quiet'] as const
@@ -267,8 +330,8 @@ html[data-hud] #realm .fold {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  top: max(14px, env(safe-area-inset-top));
-  right: max(14px, env(safe-area-inset-right));
+  top: var(--vx-hud-edge-top, max(14px, env(safe-area-inset-top)));
+  right: var(--vx-hud-edge-right, max(14px, env(safe-area-inset-right)));
   inline-size: 32px;
   block-size: 32px;
   min-inline-size: 32px;
@@ -391,29 +454,56 @@ html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; 
 
 /* ── wheel ── */
 #realm[data-hud="wheel"] .tools { display: none; }
+/* The weapon pod (#1329): a compact machined smoked-glass housing top right, the magazine large over the tool's name
+   and its voxel silhouette beside them. No key badge (the wheel's key is said in its title and to a reader) and no
+   accuracy word (the crosshair shows spread). Gone while holstered, so a peaceful walk shows only the minimap. It
+   stands left of the Settings gear while the gear shows, and in the corner while play holds the pointer. */
+html[data-hud] { --wp-right: calc(var(--vx-hud-edge-right, 9px) + 38px); --wp-top: var(--vx-hud-edge-top, 9px); }
+html:is([data-hud="quiet"], [data-hud="wheel"]).away { --wp-right: var(--vx-hud-edge-right, 9px); }
+html:not(.away):has([data-panel="phone-trigger"].has-unread) { --wp-top: calc(var(--vx-hud-edge-top, 9px) + 44px); }
 html:not(.first)[data-hud="wheel"] #realm .held {
-  display: inline-flex;
-  align-items: center;
   position: absolute;
-  right: max(14px, env(safe-area-inset-right));
-  bottom: max(14px, env(safe-area-inset-bottom));
-  block-size: 32px;
-  min-block-size: 32px;
-  padding: 0 10px 0 7px;
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  top: var(--wp-top);
+  right: var(--wp-right);
+  display: inline-grid;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 40px;
+  min-inline-size: 0;
+  padding: 5px 12px 5px 12px;
+  border: 0;
+  margin: 0;
+  cursor: pointer;
+  font: 700 9.5px/1.1 var(--hud-font);
+  letter-spacing: 0.07em;
   text-transform: uppercase;
+  text-align: left;
+  color: var(--vx-hw-ink, #e2ebf0);
+  text-shadow: none;
+  pointer-events: auto;
 }
-html:not(.first)[data-hud="wheel"] #realm .held .vx-label { gap: 6px; }
-html:not(.first)[data-hud="wheel"].away #realm .held { opacity: 0.72; }
-#realm .held .vx-kbd {
-  --vx: 2px;
-  min-inline-size: 18px;
-  min-block-size: 18px;
-  padding: 0 4px;
-  font: 600 10px/1 var(--vx-mono);
-  color: var(--vx-hw-cyan, #6ef7e6);
-}
+html:not(.first)[data-hud="wheel"].holstered #realm .held,
+html:not(.first)[data-hud="wheel"].choosing #realm .held { display: none !important; }
+#realm .held .wp-read { display: grid; gap: 3px; min-inline-size: 0; }
+#realm .held .wp-ammo { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+#realm .held:not(.ammo) .wp-ammo { display: none; }
+#realm .held .wp-mag { font: 700 21px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: #f6f8fa; }
+#realm .held .wp-res { font: 600 12px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
+#realm .held.low .wp-mag { color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 8px rgb(255 79 36 / 0.45); }
+#realm .held.reloading .wp-mag { opacity: 0.5; }
+#realm .held .name { max-inline-size: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.72)); }
+#realm .held:not(.ammo) .name { font-size: 11.5px; color: var(--vx-hw-ink, #e2ebf0); }
+#realm .held .ic { display: grid; place-items: center; }
+#realm .held .ic .tool-ic { inline-size: 58px; block-size: 29px; fill: #eef2f5; opacity: 0.92; }
+#realm .held .ic .tool-glyph { inline-size: 22px; block-size: 22px; }
+#realm .held .vx-bolt.tl { top: 3px; left: 3px; }
+#realm .held .vx-bolt.tr { top: 3px; right: 3px; }
+#realm .held .vx-bolt.bl { bottom: 3px; left: 3px; }
+#realm .held .vx-bolt.br { bottom: 3px; right: 3px; }
+#realm .held:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+/* On a desk the pod carries the magazine: the shooter's separate read-out is for touch and the other HUD styles. */
+@media (pointer: fine) { html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; } }
 #realm .toolkey { touch-action: none; }
 html.in-interior #realm :is(.held, .tools) { display: none !important; }
 html.in-interior #where { display: none !important; }
@@ -528,9 +618,6 @@ html.shooter-hud [data-panel="radio-toast"] {
   text-transform: uppercase;
   color: rgba(212, 226, 236, 0.72);
 }
-#realm [data-panel="ammo-vitals"].acc .av-state {
-  color: #5cff6a;
-}
 #realm [data-panel="ammo-vitals"].reloading .av-state {
   color: var(--vx-hw-amber, #ffbe66);
 }
@@ -633,9 +720,7 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
   html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
-  html:not(.first):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #where { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 32px + var(--mm-h, 108px)) !important; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px)); left: max(14px, env(safe-area-inset-left)); }
-  html[data-hud]:has(.police-hud:not([hidden]) .ph-health:not([hidden])) [data-panel="wand-take"] { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 58px + var(--mm-h, 108px)); }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(14px, env(safe-area-inset-left)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
@@ -1458,12 +1543,19 @@ export function playHud(o: {
   // ── The tool's key: on a desk (wheel) the held tool and its key; by touch, among the thumb's keys ──
   const initialWheelKey = actions.glyph('toolWheel', 'keyboard')
   const initialRewindKey = actions.glyph('rewind', 'keyboard')
-  const held = Object.assign(document.createElement('button'), { className: 'vx-button held', type: 'button', innerHTML: '<kbd class="vx-kbd"></kbd><span class="ic"></span><span class="name"></span>' })
+  // (On a desk, the weapon pod (#1329): a machined housing, not a voxel key, so the kit does not build it.)
+  const held = Object.assign(document.createElement('button'), {
+    className: 'vx-machined sm held',
+    type: 'button',
+    innerHTML: '<span class="wp-read"><span class="wp-ammo"><b class="wp-mag"></b><span class="wp-res"></span></span><span class="name"></span></span><span class="ic"></span><i class="vx-bolt tl"></i><i class="vx-bolt tr"></i><i class="vx-bolt bl"></i><i class="vx-bolt br"></i>',
+  })
   held.title = `${initialWheelKey} (hold) · Choose tool   ${initialWheelKey} (tap) · Swap back   ${initialRewindKey} · Rewind time`
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
-  const heldKbd = held.querySelector<HTMLElement>('.vx-kbd')!
-  heldKbd.textContent = initialWheelKey
+  for (const bolt of held.querySelectorAll('.vx-bolt')) bolt.setAttribute('aria-hidden', 'true')
+  const wpMag = held.querySelector<HTMLElement>('.wp-mag')!, wpRes = held.querySelector<HTMLElement>('.wp-res')!
+  // (Kept text nodes: written every shot, a replaced node would restyle other panels, #974.)
+  const wpMagText = wpMag.appendChild(document.createTextNode('')), wpResText = wpRes.appendChild(document.createTextNode(''))
   root.append(held)
   const toolkey = Object.assign(document.createElement('button'), { className: 'vx-button toolkey', type: 'button', innerHTML: '<span class="ic"></span><span class="name"></span>' })
   root.querySelector('.act')?.append(toolkey)
@@ -1610,6 +1702,8 @@ export function playHud(o: {
       toolName: selectedToolName(),
     })
 
+  /** Tells the wheel's hub the magazine of the tool in hand (set once the wheel is built, below). */
+  let wheelAmmo: (text: string | null) => void = () => {}
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
     const active = Boolean(t?.active)
@@ -1686,12 +1780,19 @@ export function playHud(o: {
         ammoPanel.classList.remove('low')
       }
       ammoPanel.classList.toggle('reloading', Boolean(t.reloading))
-      ammoPanel.classList.toggle('acc', Boolean(t.accurate && !t.reloading))
-      if (t.reloading) avState.textContent = 'RELOAD'
-      else if (scoped) avState.textContent = `${scopeZoomFactor(zoomStage).toFixed(1)}×`
-      else if (ads) avState.textContent = 'ADS'
-      else if (t.mag !== null && t.mag <= (t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3)) avState.textContent = 'LOW'
-      else avState.textContent = t.accurate ? 'ACC' : 'SPREAD'
+      // (No accuracy word, #1329: the crosshair's gap already shows spread. A state shows only when it asks something.)
+      const lowNow = t.mag !== null && t.mag !== undefined && t.mag <= (t.magSize ? Math.max(1, Math.floor(t.magSize * 0.25)) : 3)
+      const stateWord = t.reloading ? 'RELOAD' : scoped ? `${scopeZoomFactor(zoomStage).toFixed(1)}×` : ads ? 'ADS' : lowNow ? 'LOW' : ''
+      if (avState.textContent !== stateWord) avState.textContent = stateWord
+      // The weapon pod's magazine (desk, wheel): the count over the reserve, which is unlimited.
+      const magText = t.mag !== null && t.mag !== undefined ? String(t.mag) : '∞'
+      const resText = t.mag !== null && t.mag !== undefined ? `/ ${t.reserve !== null && t.reserve !== undefined && Number.isFinite(t.reserve) ? t.reserve : '∞'}` : ''
+      if (wpMagText.data !== magText) wpMagText.data = magText
+      if (wpResText.data !== resText) wpResText.data = resText
+      held.classList.add('ammo')
+      held.classList.toggle('low', lowNow)
+      held.classList.toggle('reloading', Boolean(t.reloading))
+      wheelAmmo(t.mag !== null && t.mag !== undefined ? `${magText} ${resText}` : null)
       if (scoped) {
         avBadge.textContent = `S${zoomStage}`
         avBadge.hidden = false
@@ -1705,6 +1806,8 @@ export function playHud(o: {
       currentGapPx = 5
       html.classList.remove('aim-accurate')
       crosshairEl?.style.removeProperty('--aim-gap')
+      held.classList.remove('ammo', 'low', 'reloading')
+      wheelAmmo(null)
     }
     currentHudMode = activeHudMode({
       interior: html.classList.contains('in-interior'),
@@ -1738,7 +1841,6 @@ export function playHud(o: {
       }, reduce ? 16 : 150)
     }, reduce ? 80 : 45)
   }
-  adoptOne(held)
   adoptOne(toolkey)
   let experimentalEnabled = o.experimental ?? loadExperimentalTools()
   const activeToolIndices = () => o.tools.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(o.tools[i]))
@@ -1754,7 +1856,7 @@ export function playHud(o: {
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
   const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand']
   const current = () => (WAND >= 0 && o.wand!.held ? WAND : o.tool())
-  const take = (i: number) => { if (i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
+  const take = (i: number) => { if (WAND >= 0 && i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
   const name = (i: number) => choices[i] ?? ''
 
   // ── Sleek SVG icon decoration for touch action keys (.use, .up, .down, .walks) ──
@@ -1791,49 +1893,59 @@ export function playHud(o: {
     if (el.getAttribute('aria-pressed') !== on) el.setAttribute('aria-pressed', on)
   }
 
-  // ── The wheel: a pie over the middle of the picture (radial.ts) ──
-  // Opened by E (or a click on the held key, or by touch the tool's key). A tap leaves it open until a wedge is clicked
-  // (or Escape, or E again); held, letting go picks the wedge pointed at, and a click while held picks too. A direction
-  // points: the mouse's own on a desk (or, while the picture holds the pointer, how far it has moved since the wheel
-  // came, shown by a dot), and by touch the finger's over the disc.
-  // Two layouts of it: one wedge a tool (by touch, where there is no Q, E or mouse wheel to go through a slot), and on a
-  // desk kin tools in one wedge (`KIN`), what each wedge shows kept (`pickIn`). Which is had is settled as it opens.
-  const layout = (groups: number[][]) => {
-    const pickIn = groups.map((g) => g[0]), pie = radial(pickIn.map(name), 'Choose a tool')
+  // ── The wheel: eight slots over the middle of the picture (radial.ts, #1330) ──
+  // Opened by Tab held (or a click on the weapon pod, or by touch the tool's key). A tap leaves it open until a slot is
+  // clicked (or Escape, or Tab again); held, letting go picks the slot pointed at, and a click while held picks too. A
+  // direction points: the mouse's own on a desk (or, while the picture holds the pointer, how far it has moved since the
+  // wheel came, shown by a dot), and by touch the finger's over the disc. The slots are fixed (`WEAPON_SLOTS`): where a
+  // tool is never follows the realm's order, an empty slot stays a dark socket, and Fists holsters. Each slot shows the
+  // tool it is on (`pickIn`); Q / E, the mouse's wheel, a pad's d-pad or the hub's arrows go through its tools in place.
+  const showName = (t: number) => t === -1 ? 'Unarmed' : name(t)
+  const layout = () => {
+    const groups = slotGroups(choices, (i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const pickIn = groups.map((g) => g[0] ?? NONE)
+    const pie = radial(groups.map((g) => (g.length ? showName(g[0]) : '')), 'Choose a weapon', {
+      tags: WEAPON_SLOTS,
+      // (The hub's arrows: the marked slot's tools, or with none marked the slot of the tool in hand.)
+      onCycle: (by) => { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } cycle(by) },
+    })
     pie.el.classList.add('wheel')
     root.append(pie.el)
     return { pie, groups, pickIn }
   }
-  const buildLayouts = () => {
-    const active = choices.map((_, i) => i).filter((i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
-    const kin: number[][] = [], kinOf = new Map<string, number>()
-    active.forEach((i) => { const c = choices[i], k = KIN[c] ?? c; let g = kinOf.get(k); if (g === undefined) { g = kin.length; kinOf.set(k, g); kin.push([]) } kin[g].push(i) })
-    const nextFlat = layout(active.map((i) => [i]))
-    const nextSlotted = kin.length < active.length ? layout(kin) : nextFlat
-    return { flat: nextFlat, slotted: nextSlotted }
-  }
-  let { flat, slotted } = buildLayouts()
-  // (The layout had carries `had`, so a check finds its wedges.)
-  let L = coarse.matches ? flat : slotted, pie = L.pie, wheel = pie.el, slots = pie.slots
+  // (The layout had carries `had`, so a check finds its slots.)
+  let L = layout(), pie = L.pie, wheel = pie.el, slots = pie.slots
   wheel.classList.add('had')
   const count = () => L.groups.length
-  /** The wedge a tool is on, in the layout had. */
+  /** The slot a tool is in (Fists for -1, holstered). */
   const entryOf = (tool: number) => L.groups.findIndex((g) => g.includes(tool))
   // The quick swap's tools (a right click on a wedge pins what it shows), kept by name in this browser.
   const PINS = 'vw.toolPins.v1'
   const pins = new Set<number>()
   try { for (const nm of JSON.parse(save.prefs.getItem(PINS) ?? '[]') as string[]) { const i = choices.indexOf(nm); if (i >= 0) pins.add(i) } } catch { /* nothing kept */ }
-  const paint = (l: typeof L, e: number) => {
-    const g = l.groups[e], k = g.indexOf(l.pickIn[e])
-    l.pie.set(e, name(l.pickIn[e]), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
-    l.pie.pinned(e, pins.has(l.pickIn[e]))
+  /** The magazine of the tool in hand, as the hub shows it (`20 / ∞`), or null where the game does not know one. */
+  let handAmmo: string | null = null
+  const paint = (e: number) => {
+    const g = L.groups[e], t = L.pickIn[e], k = g.indexOf(t)
+    L.pie.empty(e, g.length === 0)
+    if (!g.length) return
+    L.pie.set(e, showName(t), g.length > 1 ? `${k + 1}/${g.length}` : undefined)
+    L.pie.pinned(e, pins.has(t))
+    L.pie.ammo(e, t === current() ? handAmmo : null)
   }
-  for (const l of new Set([flat, slotted])) l.groups.forEach((_, e) => paint(l, e))
+  L.groups.forEach((_, e) => paint(e))
+  wheelAmmo = (text) => {
+    if (text === handAmmo) return
+    handAmmo = text
+    const e = entryOf(current())
+    if (e >= 0) L.pie.ammo(e, L.pickIn[e] === current() ? handAmmo : null)
+  }
   const pin = (e: number) => {
     const t = L.pickIn[e]
+    if (t < 0) return
     if (!pins.delete(t)) pins.add(t)
     try { save.prefs.setItem(PINS, JSON.stringify([...pins].map(name))) } catch { /* not kept */ }
-    for (const l of new Set([flat, slotted])) l.groups.forEach((_, i) => paint(l, i))
+    L.groups.forEach((_, i) => paint(i))
   }
   /** Goes through the tools of the wedge marked, in place: what letting go then takes. */
   const cycle = (by: number) => {
@@ -1841,7 +1953,7 @@ export function playHud(o: {
     const g = L.groups[at]
     if (g.length < 2) return
     L.pickIn[at] = g[(g.indexOf(L.pickIn[at]) + by + g.length) % g.length]
-    paint(L, at)
+    paint(at)
   }
   // The tools held, newest first, for restoring when unholstering.
   const recent: number[] = []
@@ -1872,14 +1984,30 @@ export function playHud(o: {
     if (far > DEAD * 0.4) { pie.dot([(aim[0] / REACH) * 0.94, (aim[1] / REACH) * 0.94]); const i = pie.towards(aim[0], aim[1], DEAD); if (i !== at) point(i) }
   }
   const point = (i: number) => { at = i; pie.mark(i); if (i >= 0 && wheel.contains(document.activeElement)) slots[i].focus() }
-  const step = (by: number) => { const n = count(); point((((at < 0 ? entryOf(current()) : at) + by) % n + n) % n) }
+  /** The next slot round (by is 1 or -1), past empty ones. */
+  const step = (by: number) => {
+    const n = count()
+    let i = at < 0 ? Math.max(0, entryOf(current())) : at
+    for (let k = 0; k < n; k++) { i = ((i + by) % n + n) % n; if (L.groups[i].length) break }
+    point(i)
+  }
+  /** Takes a slot's tool without opening the wheel (1 to 8): the one it shows, or, with one of its tools in hand already, its next. */
+  const takeSlot = (e: number) => {
+    const g = L.groups[e]
+    if (!g?.length) return
+    const now = current(), k = g.indexOf(now)
+    const t = k >= 0 && g.length > 1 ? g[(k + 1) % g.length] : k >= 0 ? now : L.pickIn[e]
+    L.pickIn[e] = t
+    paint(e)
+    if (t !== now) take(t)
+  }
   const choose = (on: boolean, pick = false) => {
     if (on === open) return
     // (By touch the sky's panel open hides the tool's key: no wheel until it is folded.)
     if (on && coarse.matches && root.classList.contains('open')) return
     if (on && quickOpen) setQuickMenu(false)
     if (!on) {
-      if (pick && at >= 0) take(L.pickIn[at])
+      if (pick && at >= 0 && L.groups[at].length && L.pickIn[at] !== NONE) take(L.pickIn[at])
       // (The focus was on a tool of the wheel, which is now hidden: it goes back to the key that opened it.)
       const focused = wheel.contains(document.activeElement)
       open = false; pie.show(false); at = -1; root.classList.remove('choosing'); html.classList.remove('choosing'); leave?.(); leave = null; held.setAttribute('aria-expanded', 'false')
@@ -1889,43 +2017,31 @@ export function playHud(o: {
       byKeys = false
       return
     }
-    // (The layout is the pointer's now: a desk's slots, or by touch a wedge a tool. What is in hand shows on its wedge.)
-    const want = coarse.matches ? flat : slotted
-    if (want !== L) { wheel.classList.remove('had'); L = want; pie = L.pie; wheel = pie.el; slots = pie.slots; wheel.classList.add('had') }
+    // (What is in hand shows on its slot, with its magazine in the hub.)
     const mine = entryOf(current())
-    if (mine >= 0) { L.pickIn[mine] = current(); paint(L, mine) }
+    if (mine >= 0) L.pickIn[mine] = current()
+    L.groups.forEach((_, e) => paint(e))
     open = true; aim = [0, 0]; from = null; moved = false; at = -1
     pie.held(mine); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
+    // (One crisp mechanical click as it opens, #1330: the kit's recorded switch at a light cap's mass, silent unless the
+    // player's click sounds are on.)
+    kitCue('detent')
     // While it is open the keys and the mouse are its own: the body stands, and the mouse points at a tool.
     leave = o.input.push({
       // Every key is its own while it is open (`every`: Enter, B, Q and the rest mean nothing else meanwhile), and a key
       // held down that repeats is not pressed again: holding E to aim must not pick on its first repeat.
       name: 'choosing', solid: true, every: true,
-      key(code, e) {
-        // (Opened by the keys, toolWheel goes round the wedges and stays in the wheel: the one focused is always the one marked,
-        // which Enter picks. Held open by toolWheel, toolWheel is the hold's: its letting go picks.)
-        if (actions.matches('toolWheel', code)) {
-          e.preventDefault()
-          if (!e.repeat && !byHold) step(e.shiftKey ? -1 : 1)
-          return true
-        }
-        if (e.repeat) return true
-        const d = /^Digit([1-9])$/.exec(code)
-        const pickSlot = d ? Number(d[1]) - 1 : code === 'Digit0' ? 9 : code === 'Minus' ? 10 : code === 'Equal' ? 11 : -1
-        if (pickSlot >= 0 && pickSlot < count()) { point(pickSlot); choose(false, true); return true }
-        if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
-        if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
-        // interact / wand go through the tools of the wedge marked, in place.
-        if (actions.matches('interact', code) || actions.matches('wand', code)) { cycle(actions.matches('interact', code) ? 1 : -1); return true }
-        // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
-        if (code === TOOL_WHEEL) { choose(false, true); return true }
-        if (actions.matches('jump', code)) { e.preventDefault(); return true }
-        // (Not Jump: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
-        // with nothing marked it puts the wheel away as it was.
-        if (code === 'Enter') { e.preventDefault(); choose(false, true); return true }
-        if (code === 'Escape') { choose(false); return true }
-        return true
-      },
+      key: (code, e) => handleWheelKey(code, e, {
+        byHold,
+        isPad: o.input.device === 'pad',
+        count: count(),
+        hasSlot: (slot) => Boolean(L.groups[slot]?.length),
+        ensureMarked: () => { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } },
+        point,
+        step,
+        cycle,
+        close: (pick = false) => choose(false, pick),
+      }),
       // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or Tab let go).
       use() { if (at >= 0) choose(false, true); return true },
       // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.
@@ -1957,6 +2073,8 @@ export function playHud(o: {
     // (The free mouse's right click on a wedge pins it, as the held pointer's does.)
     disc.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!open) return; const i = pie.at(e.clientX, e.clientY, true); if (i >= 0) { point(i); pin(i) } })
     disc.addEventListener('pointerdown', (e) => {
+      // (The hub's arrows are buttons of their own: their tap is theirs, not a slot's.)
+      if ((e.target as Element | null)?.closest?.('.hub-arrow')) { pressed = -1; return }
       pressed = pie.at(e.clientX, e.clientY, true)
       if (e.pointerType === 'touch') {
         e.preventDefault()
@@ -1995,7 +2113,7 @@ export function playHud(o: {
     })
     l.pie.slots.forEach((s, i) => s.addEventListener('click', (e) => { if (e.detail === 0 && l === L) { point(i); choose(false, true) } }))
   }
-  for (const l of new Set([flat, slotted])) bindLayout(l)
+  bindLayout(L)
   const setExperimental = (enabled: boolean) => {
     const nextEnabled = Boolean(enabled)
     if (nextEnabled === experimentalEnabled) return
@@ -2005,19 +2123,14 @@ export function playHud(o: {
       const firstSafe = activeToolIndices()[0] ?? 0
       take(firstSafe)
     }
-    for (const l of new Set([flat, slotted])) l.pie.el.remove()
-    const rebuilt = buildLayouts()
-    flat = rebuilt.flat
-    slotted = rebuilt.slotted
-    for (const l of new Set([flat, slotted])) {
-      l.groups.forEach((_, e) => paint(l, e))
-      bindLayout(l)
-    }
-    L = coarse.matches ? flat : slotted
+    L.pie.el.remove()
+    L = layout()
     pie = L.pie
     wheel = pie.el
     slots = pie.slots
     wheel.classList.add('had')
+    L.groups.forEach((_, e) => paint(e))
+    bindLayout(L)
   }
   // By touch, a tap away from the disc (not a thumb that steers: a short touch that stays where it was) puts it away as it was.
   const taps = new Map<number, { x: number; y: number; t: number }>()
@@ -2036,8 +2149,10 @@ export function playHud(o: {
     if (at >= 0) choose(false, true)
     else choose(false)
   })
-  // (A window left never hears toolWheel come up: a pie it held open goes as it was.)
-  addEventListener('blur', () => { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } if (open && byHold) choose(false) })
+  // (A window left never hears toolWheel come up: the wheel goes as it was, however it was opened, and with it the slow
+  // motion, #1330. A hidden page too.)
+  addEventListener('blur', () => { if (tabTimer) { clearTimeout(tabTimer); tabTimer = 0 } if (open) choose(false) })
+  document.addEventListener('visibilitychange', () => { if (document.hidden && open) choose(false) })
 
   // ── GTA-style Quick World / Sandbox Menu (KeyK / D-pad ->): hidden at rest, slim top-left hardware plate when open ──
   let quickActions: QuickMenuActions = o.quickActions ? { ...o.quickActions } : {}
@@ -2451,6 +2566,13 @@ export function playHud(o: {
     key(code, e) {
       if (!o.engaged()) return false
       if (code === TOOL_WHEEL) { if (mode === 'wheel') { byHold = false; choose(!open) } else { next(1); flash() } return true }
+      // 1 to 8 take the wheel's slot of that number (#1330), as printed on it; the realm's own numbers past 8 are not the
+      // wheel's, so they take nothing here. (The wand's own numbers, while it is held, are its.)
+      if (mode === 'wheel' && !o.wand?.held && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const d = /^Digit([1-8])$/.exec(code)
+        if (d) { if (!e.repeat) takeSlot(Number(d[1]) - 1); return true }
+        if (/^(Digit9|Digit0|Minus|Equal)$/.test(code)) return true
+      }
       if (!actions.matches('toolWheel', code) || e.altKey || e.ctrlKey || e.metaKey) return false
       e.preventDefault()
       if (e.repeat || tabTimer) return true
@@ -2518,7 +2640,7 @@ export function playHud(o: {
   const idle = (now: number) => down.size === 0 && now - touched > 5000 && !root.classList.contains('open')
 
   // ── Every frame ──
-  let shownTool = -1, b: Box | null = null, inside = false, stickOver = false, panelWas = false
+  let shownTool = -2, b: Box | null = null, inside = false, stickOver = false, panelWas = false
   let looked = false, floatShown = false, askWasOpen = false, lastTouch = coarse.matches
   const CUES_PREF = 'vw.cuesRetired.v1'
   const did = { chute: 0, flew: false, landed: 0 }
@@ -2548,6 +2670,8 @@ export function playHud(o: {
   const place = (el: HTMLElement, x: number, y: number) => { const z = hudZoom(el), v = `${Math.round(x / z)}px ${Math.round(y / z)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
   o.watch((gap) => {
     flushKit()
+    // (The wheel's keys are gone from under it, a menu or a death pushed over it: it goes too, and the world's pace with it.)
+    if (open && !o.input.live('choosing')) choose(false)
     const eng = o.engaged()
     if (o.ui.kit && !looked) {
       looked = true
@@ -2665,8 +2789,10 @@ export function playHud(o: {
     if (t !== shownTool) {
       shownTool = t
       const label = t < 0 ? 'Holstered' : name(t), ic = toolSvg(label)
-      held.querySelector('.ic')!.innerHTML = ic
+      // (The pod: the tool's crisp voxel silhouette and its whole name; nothing at all while holstered, #1329.)
+      held.querySelector('.ic')!.innerHTML = toolIcon(label) || ic
       held.querySelector('.name')!.textContent = label
+      html.classList.toggle('holstered', t < 0)
       const wheelGlyph = o.input.device === 'pad' ? PAD.lb : actions.glyph('toolWheel', 'keyboard')
       held.setAttribute('aria-label', t < 0 ? `Holstered. Tap ${wheelGlyph} to draw or hold ${wheelGlyph} to choose a tool` : `Tool: ${label}. Tap ${wheelGlyph} to holster or hold ${wheelGlyph} to choose another`)
       toolkey.querySelector('.ic')!.innerHTML = ic
@@ -2674,10 +2800,7 @@ export function playHud(o: {
       toolkey.setAttribute('aria-label', mode === 'wheel' ? `Tool: ${label}. Hold and slide to choose another` : `Tool: ${label}. Tap for the next`)
       const useIc = root.querySelector<HTMLElement>('.act .use .ic')
       if (useIc) useIc.innerHTML = ic
-      if (o.ui.kit) {
-        if (held.offsetWidth) o.ui.kit.refresh?.(held)
-        if (toolkey.offsetWidth) o.ui.kit.refresh?.(toolkey)
-      }
+      if (o.ui.kit && toolkey.offsetWidth) o.ui.kit.refresh?.(toolkey)
     }
     // Ensure Use icon is populated once decorated even if tool did not change this frame.
     if (touch) {
@@ -2719,8 +2842,6 @@ export function playHud(o: {
     const rewindKey = actions.glyph('rewind', pad ? 'pad' : 'keyboard')
     if (heldKey !== lastHeldKey) {
       lastHeldKey = heldKey
-      const heldLbl = heldKbd.querySelector<HTMLElement>(':scope > .vx-label') ?? heldKbd
-      if (heldLbl.textContent !== heldKey) { heldLbl.textContent = heldKey; if (o.ui.kit) o.ui.kit.refresh?.(held) }
       held.title = pad ? `LB · Choose tool   ${rewindKey} · Stop or start time` : `${heldKey} (hold) · Choose tool   ${heldKey} (tap) · Swap back   ${rewindKey} · Rewind time`
       held.setAttribute('aria-label', t < 0 ? `Holstered. Tap ${heldKey} to draw or hold ${heldKey} to choose a tool` : `Tool: ${name(t)}. Tap ${heldKey} to holster or hold ${heldKey} to choose another`)
     }
