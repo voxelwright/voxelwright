@@ -800,7 +800,10 @@ fn horizon(in: HorizonOut) -> HorizonSample {
   }
   let dist = length(seen);
   if (depth <= 0.0 || depth > 1.0 || dist < 5000.0) { discard; }
-  return HorizonSample(vec4f(air(colour, rd, dist), 1.0), depth, seen);
+  var lit = air(colour, rd, dist);
+  // The weather's fog, as over the far faces in shadeFar: the march drew before this, so its own cannot reach here.
+  if (g.fog.x > 0.0) { lit = inFog(lit, rd, dist); }
+  return HorizonSample(vec4f(lit, 1.0), depth, seen);
 }
 @fragment fn fsHorizon(in: HorizonOut) -> SeedOut {
   let hit = horizon(in);

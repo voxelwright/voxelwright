@@ -57,6 +57,8 @@ async function headless() {
     assert.ok(shore >= 8500 && shore <= 19000, `East Bay foothills behind open water at bearing ${yaw}: ${shore} m`)
     assert.equal(meshHit(mesh, yaw, skyPitch), Infinity, `visible sky above the East Bay ridge at bearing ${yaw}`)
   }
+  const horizon = FAR_WGSL.slice(FAR_WGSL.indexOf('fn horizon('), FAR_WGSL.indexOf('@fragment fn fsHorizon('))
+  assert.match(horizon, /g\.fog\.x > 0\.0\)[^}]*inFog\(/, 'the horizon takes the weather fog the far faces take')
   // Compile the real interpolated shader when a static validator is available.
   const naga = arg('naga', null)
   if (naga) {
