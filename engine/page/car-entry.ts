@@ -351,7 +351,8 @@ export function planApproachWaypoint(
   })
 
   // Already cleanly on the driver's side of the vehicle: head straight to the door anchor.
-  if (pLat <= -halfWide - 1.2) {
+  // (Close beside that flank too: rounding the car from there would walk through the body.)
+  if (pLat <= -halfWide - 1.2 || (pLat <= -halfWide && Math.abs(pAlong) < halfLong)) {
     return toWorld(doorAlong, doorLat, true)
   }
 

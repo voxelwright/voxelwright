@@ -660,6 +660,32 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       assert.equal(rtPhases.includes('pull'), false, `autonomous robotaxi skips pull (${rtPhases.join(' -> ')})`)
       ok('integrated street(): autonomous PayMo robotaxi skips pull cleanly')
     }
+
+    // Knocked down during `pull`, before the driver is out: the driver stays in the seat and is pulled next time.
+    mountedThing = null
+    const again = st.spawnRacer({ at: [820, 100], heading: 0, road: '100/1/2', lane: 0, s: 720, model: 'saloon', speed: 0 })
+    assert.ok(again, 'spawned a second occupied traffic car')
+    st.frame(0.05, view)
+    const snap = st.snapshot(820, 100, 600).find((c) => c.id === again.id)
+    feetPos = [snap.x, snap.y, snap.z + 16]
+    const againLook = { eye: [snap.x, snap.y + 15, snap.z + 16], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+    st.frame(0.05, againLook)
+    const againTake = inputHandlers.findLast((h) => h.name === 'take')
+    assert.equal(againTake.key(actions.codeOf('vehicle')), true)
+    for (let step = 0; step < 200 && !(streetCtrl.phase === 'pull' && streetCtrl.phaseTime > 0.3); step++) {
+      simSec += 0.03
+      streetCtrl.step({ dt: 0.03, groundAt: () => 40 })
+      st.frame(0.03, againLook)
+      await new Promise((res) => setTimeout(res, 1))
+    }
+    assert.equal(streetCtrl.phase, 'pull')
+    assert.equal(streetCtrl.occupantEjected, false)
+    const held = streetCtrl.target
+    assert.equal(streetCtrl.step({ dt: 0.03, playerDown: true }).aborted, 'player_down')
+    st.frame(0.03, againLook)
+    assert.equal(held.hasOccupant(), true, 'the car still reports its driver')
+    assert.ok(st.folk(againLook, simSec).some((p) => p.seed === trafficDriverSeed(again.id) && p.inCar === true), 'the driver is still drawn in the seat')
+    ok('integrated street(): an abort before the ejection leaves the driver seated')
   } finally {
     globalThis.document = origDoc
     globalThis.window = origWin
@@ -667,6 +693,13 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     globalThis.Worker = origWorker
     globalThis.fetch = origFetch
   }
+}
+
+{
+  // Close beside the driver's flank, mid-car: straight to the door, never round the far side through the body.
+  const wp = planApproachWaypoint(0, -10.5, 0, 0, 1, 0, 23, 10, 3, 4)
+  assert.equal(wp.isFinalDoor, true)
+  ok('a start just outside the driver flank goes straight to the door')
 }
 
 console.log('\n4. Every interruption path leaves zero stuck flags and closes ajar doors')

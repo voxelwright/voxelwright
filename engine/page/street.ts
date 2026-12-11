@@ -267,6 +267,8 @@ interface Car {
   entryHold?: boolean
   /** True once the seated NPC driver has been physically pulled out onto the street (#1279). */
   driverEjected?: boolean
+  /** The NPC still sits in a car that nothing drives: an entry was aborted before pulling them out (#1279). */
+  seated?: boolean
 }
 /** A piece of a bus route in these squares: its roads in order, and its stops as [road index, cells along that road]. */
 interface BusPiece { keys: string[]; stops: [number, number][]; seed: number; apart: number; kind: 'bus' | 'trolley'; hours: [number, number]; ref: string }
@@ -4304,7 +4306,7 @@ export function street(o: {
     }
     for (let ti = 0; ti < traffic.length; ti++) emitCarDriver(traffic[ti])
     for (const c of living) {
-      if (!c.driven || c.thrown || !c.thing?.alive) continue
+      if (!(c.driven || c.seated) || c.thrown || !c.thing?.alive) continue
       emitCarDriver(c)
     }
     for (let ei = 0; ei < ejectedDrivers.length; ei++) {
@@ -8395,6 +8397,7 @@ export function street(o: {
     if (car.driverEjected || car.model.kind === 'robotaxi' || car.model.kind === 'cable' || car.model.kind === 'tram') return false
     car.driverEjected = true
     car.driven = false
+    car.seated = false
     const seed = trafficDriverSeed(car.id)
     for (let i = ejectedDrivers.length - 1; i >= 0; i--) if (ejectedDrivers[i].seed === seed) ejectedDrivers.splice(i, 1)
     const ol = Math.hypot(outDir[0], outDir[2]) || 1
@@ -8458,7 +8461,7 @@ export function street(o: {
     const cab = driverCabinOf(car.model)
     const m = car.model
     const front = m.motor?.front ?? m.front
-    const hadOccupant = !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || Boolean(car.driven))
+    const hadOccupant = !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || Boolean(car.driven || car.seated))
     /** This entry set `driven` on a car that traffic drove, so an abort must give it up. */
     let tookWheel = false
     const ensureAwake = () => {
@@ -8521,12 +8524,16 @@ export function street(o: {
         }
       },
       hasOccupant() {
-        return !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (hadOccupant || Boolean(car.driven))
+        return !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (hadOccupant || Boolean(car.driven || car.seated))
       },
       setHold(hold) {
         car.entryHold = hold
-        // Released with nobody pulled out: with no driver controller it must be free to sleep again.
-        if (!hold && tookWheel) { tookWheel = false; car.driven = false }
+        // Released with nobody pulled out: with no driver controller the car must be free to sleep again,
+        // and the driver is still in it.
+        if (!hold && tookWheel) {
+          tookWheel = false
+          if (car.driven) { car.driven = false; car.seated = !car.driverEjected }
+        }
       },
       setDoorAngle(rad) {
         car.doorFL = rad > 0.001 ? rad : 0
@@ -8543,6 +8550,7 @@ export function street(o: {
           car.doorFL = 0
           car.thing.doorFL = 0
           car.driven = false
+          car.seated = false
           o.alive.mount(car.thing, { byPlayer: true })
           return 'mounted'
         }
@@ -9971,7 +9979,7 @@ export function street(o: {
     entryTargetForThing(thing) {
       const c = carByThing.get(thing)
       if (!c || c.thing !== thing) return null
-      return makeEntryTarget(c, c.driven ? 'traffic' : 'parked')
+      return makeEntryTarget(c, c.driven || c.seated ? 'traffic' : 'parked')
     },
     raycast(from, dir, maxDist) {
       if (!on || !Number.isFinite(maxDist) || maxDist <= 0) return null

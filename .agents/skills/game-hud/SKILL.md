@@ -112,6 +112,17 @@ world's (doors, cars, things) and never opens the wheel. A pad's LB opens it and
 tool a wedge (no Q, E or mouse wheel there). The realms' wheel moved to Shift+Tab. While it is open it is over the body: rules 1 and 2 hold for everything
 else, and `sf-hud` reports the wheel as a menu.
 
+**Direction (owner, December 10, #1328):** UI v1. HUD chrome is machined smoked glass (thin anodized housings, fine
+chamfers, recessed bolts, milled grooves: `css/hardware-v2.css`, kit SPEC "Machined smoked-glass look") with one action
+accent, Golden Gate Vermilion `#FF4F24`; mint-teal is for navigation and N2O only. Pieces stand `--vx-hud-edge` from the
+edges (9 px of HUD layout, about half the old 14–18 px, ~13 px at 1080p), never inside the safe area. A piece shows
+only while it matters (rule 8): health on a hit, below full and 10 s after (`createHealthVisibility`), wanted stars
+while wanted, the weapon pod while armed (no `[TAB]`, no `ACC`). Missions, dispatch and stunts share the top-centre
+`slot:event` banner (`eventBannerView`, `renderEventBanner`, `.vx-event-banner`). The speedometer reads `vw.speedUnit`
+(`mph` by default) and `vw.showSpeedo` through `loadSpeedUnit` / `loadShowSpeedo`. The wheel grows to eight numbered
+slots with the world blurred and single-player time slowed while it is open. `test/ui-gates.mjs` holds the tokens and
+helpers.
+
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a
 source for it. Don't treat an unverified claim as a rule. Measure it in the realm.
