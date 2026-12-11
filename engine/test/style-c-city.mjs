@@ -32,9 +32,12 @@
 // window rows on has next to none; max 2 %.
 // towerBandContrast: on the same face, in strips 24 px wide, the luma of each pixel row averaged across the strip (so
 // vertical streaks cancel), less its average over the 4 rows either side; the RMS of that, median over the strips. It
-// is how strongly the storeys read as bands. The towers of day plate C-00b (watermarked_img_13973737451996373173.jpg,
-// scaled so a storey is about 5 px as on this tower) give 4.5 to 8.2; the blank slab of #1157 gave 0.9, and the face
-// before it (streaks, no floors) 2.2. Min 3.
+// is how strongly the storeys read as bands. The distant towers of day plate watermarked_img_13973737451996373173.jpg
+// (the C-02/DR-03 anchors' second plate, scaled so a storey is about 5 px as on this tower) give 4.5 to 8.2; the blank
+// slab of #1157 gave 0.9, and the face before it (streaks, no floors) 2.2. Min 3. Strips narrower than 24 px let the
+// ends of pale streaks pass as bands (the face before #1157 scored 5.1 at 6 px); 24 px also reads a little under a
+// face's own rows where they slant (the neighbouring tower: 6.0 against 10.5 a column), so a face that reads well may
+// score only 4 or so.
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { decodePng } from './sf-towers.mjs'
