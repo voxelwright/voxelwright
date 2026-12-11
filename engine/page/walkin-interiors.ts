@@ -833,6 +833,43 @@ interface HydratedShop {
   signSpecs: SignSpec[]
 }
 
+/**
+ * Lower score = higher priority (#1298): prioritizes storefronts facing the player's street and lying
+ * ahead of the player's heading so dense blocks prepare visible entrances before shops behind the player
+ * or facing away onto a parallel street, while keeping immediate neighbors (<= 12 m) always top priority.
+ */
+export const shopPriority = (
+  doorX: number,
+  doorZ: number,
+  rawNx: number,
+  rawNz: number,
+  px: number,
+  pz: number,
+  fwdX: number,
+  fwdZ: number,
+  sticky: boolean,
+  isPriority: boolean,
+): number => {
+  const dx = doorX - px
+  const dz = doorZ - pz
+  const dist = Math.hypot(dx, dz)
+  const inv = dist > 1e-3 ? 1 / dist : 0
+  const nLen = Math.hypot(rawNx, rawNz)
+  const nx = nLen > 1e-3 ? rawNx / nLen : 0
+  const nz = nLen > 1e-3 ? rawNz / nLen : 0
+  const frontDot = (-dx * nx - dz * nz) * inv
+  const aheadDot = (dx * fwdX + dz * fwdZ) * inv
+  let score = dist
+  // No bonus a farther shop can earn outranks a neighbor, and only the active pickup outranks both.
+  if (dist <= 12) score -= 100
+  if (frontDot < -0.15 && dist > 14) score += 18
+  if (aheadDot < -0.15 && dist > 12) score += 16 * Math.min(1, (dist - 12) / 10)
+  else if (aheadDot > 0.25 && frontDot > -0.15) score -= Math.min(6, aheadDot * 6)
+  if (sticky) score -= 3
+  if (isPriority) score -= 200
+  return score
+}
+
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
@@ -1058,40 +1095,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const playerForward = (yaw: number): [number, number] => {
     const y = Number.isFinite(yaw) ? yaw : 0
     return [Math.sin(y), -Math.cos(y)]
-  }
-  /**
-   * Lower score = higher priority (#1298): prioritizes storefronts facing the player's street and lying
-   * ahead of the player's heading so dense blocks prepare visible entrances before shops behind the player
-   * or facing away onto a parallel street, while keeping immediate neighbors (<= 12 m) always top priority.
-   */
-  const shopPriority = (
-    doorX: number,
-    doorZ: number,
-    rawNx: number,
-    rawNz: number,
-    px: number,
-    pz: number,
-    fwdX: number,
-    fwdZ: number,
-    sticky: boolean,
-    isPriority: boolean,
-  ): number => {
-    const dx = doorX - px
-    const dz = doorZ - pz
-    const dist = Math.hypot(dx, dz)
-    const inv = dist > 1e-3 ? 1 / dist : 0
-    const nLen = Math.hypot(rawNx, rawNz)
-    const nx = nLen > 1e-3 ? rawNx / nLen : 0
-    const nz = nLen > 1e-3 ? rawNz / nLen : 0
-    const frontDot = (-dx * nx - dz * nz) * inv
-    const aheadDot = (dx * fwdX + dz * fwdZ) * inv
-    let score = dist
-    if (frontDot < -0.15 && dist > 14) score += 18
-    if (aheadDot < -0.15 && dist > 12) score += 16 * Math.min(1, (dist - 12) / 10)
-    else if (aheadDot > 0.25 && frontDot > -0.15) score -= Math.min(6, aheadDot * 6)
-    if (sticky) score -= 3
-    if (isPriority) score -= 24
-    return score
   }
   /** Whether a slot can be found for another room, the lowest-priority other room giving up its own. */
   const evictFor = (keep: ReadonlySet<string> | undefined, dryRun: boolean): boolean => {
@@ -1347,6 +1350,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         if (currentInside) selected.add(currentInside.place.id)
         for (const { place } of nearest) {
           if (selected.size >= MAX_HYDRATED) break
+          // A room whose ground is not in yet cannot be started, so it does not push out one being made.
+          if (!hydrated.has(place.id) && !measured.has(place.id) && opts.terrainReady && !opts.terrainReady(place)) continue
           selected.add(place.id)
         }
         // Drop a pending room that left the top MAX_HYDRATED set so higher-priority ahead storefronts start immediately.
@@ -1393,6 +1398,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     if (nowInside !== currentInside) {
       currentInside = nowInside
+      // The occupied shop's signs come first, also when the atlas was full without them.
+      syncAllSigns()
       clearCue()
       if (!currentInside) clearMarkers()
       opts.onInsideChanged?.(currentInside?.place ?? null)

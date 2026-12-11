@@ -38,8 +38,8 @@ import { borrowClips } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
 import { NAMED } from '../page/moves.ts'
 import { createPlayClock } from '../page/play-clock.ts'
-import { EACH, createWeaponAnimTracker, drawHandCarry } from '../page/people.ts'
-import { WEAPON_CARRY } from '../page/weapon-pose.ts'
+import { createWeaponAnimTracker, packWeaponFrame } from '../page/people.ts'
+import { WEAPON_MESHES } from '../page/weapon-mesh.ts'
 import { plain } from '../player/serve.mjs'
 import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../sf/character-pack.mjs'
 import { bakeFacetNormalMap, shadingNormalField } from '../sf/character-facets.mjs'
@@ -553,39 +553,25 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('all 28 combat/weapon/vault/get-up aliases, transitions, and upper-body layered blending')
 }
 
-// ── 6. Skinned character hand-carried weapon boxes (`drawHandCarry`) & handR right-handed basis ──
+// ── 6. Skinned character weapon transforms & handR right-handed basis ──
 {
-  const out = new Float32Array(EACH * 32)
+  const out = new Float32Array(12)
   const handR = new Float64Array([1, 0, 0, 0, 0, 1, 0, -1, 0, 100, 12, 200])
   const p = {
-    at: [100, 0, 200], yaw: 0, seed: 9, handR,
-    look: { carry: WEAPON_CARRY.ak47 },
+    at: [100, 0, 200], yaw: 0, seed: 9, handR, weaponMesh: WEAPON_MESHES.ak47,
     weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity, transition: null },
   }
-  const nArmed = drawHandCarry(p, out, 0, [64, 0, 192])
-  assert.equal(nArmed / EACH, WEAPON_CARRY.ak47.length, 'emits all AK47 carry boxes on skinned character handR')
-
-  // Hidden early during Draw (< 28%) and late during Holster (>= 62%)
-  const nEarlyDraw = drawHandCarry({
-    ...p,
-    weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity, transition: { kind: 'rifleDraw', t: 0.1, duration: 1.0, prevTool: null } },
-  }, out, 0, [64, 0, 192])
-  assert.equal(nEarlyDraw, 0, 'hides weapon while hand reaches for sling on early draw')
-
-  const nMidDraw = drawHandCarry({
-    ...p,
-    weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity, transition: { kind: 'rifleDraw', t: 0.4, duration: 1.0, prevTool: null } },
-  }, out, 0, [64, 0, 192])
-  assert.equal(nMidDraw / EACH, WEAPON_CARRY.ak47.length, 'shows weapon once drawn past 28%')
-
-  const nLateHolster = drawHandCarry({
-    ...p,
-    weaponAnim: { tool: null, ads: false, fireAge: Infinity, transition: { kind: 'rifleHolster', t: 0.7, duration: 1.0, prevTool: 'ak47' } },
-  }, out, 0, [64, 0, 192])
-  assert.equal(nLateHolster, 0, 'hides weapon once stowed past 62% of holster')
-
-  const nInCar = drawHandCarry({ ...p, inCar: true }, out, 0, [64, 0, 192])
-  assert.equal(nInCar, 0, 'suppresses carried weapon boxes while seated in car')
+  const anchor = [64, 0, 192]
+  assert.equal(packWeaponFrame(p, out, 0, anchor), true, 'packs held mesh for armed character')
+  assert.deepEqual([...out], [1, 0, 0, 36, 0, 0, 1, 12, 0, -1, 0, 8], 'uses live hand frame and camera-relative translation')
+  const drawing = { kind: 'rifleDraw', t: 0.1, duration: 1, prevTool: null }
+  const draw = { ...p, weaponAnim: { ...p.weaponAnim, transition: drawing } }
+  assert.equal(packWeaponFrame(draw, out, 0, anchor), false, 'hides weapon while hand reaches for sling on early draw')
+  drawing.t = 0.4
+  assert.equal(packWeaponFrame(draw, out, 0, anchor), true, 'shows weapon once drawn past 28%')
+  draw.weaponAnim.transition = { kind: 'rifleHolster', t: 0.7, duration: 1, prevTool: 'ak47' }
+  assert.equal(packWeaponFrame(draw, out, 0, anchor), false, 'hides weapon once stowed past 62% of holster')
+  assert.equal(packWeaponFrame({ ...p, inCar: true }, out, 0, anchor), false, 'suppresses carried mesh while seated in car')
 
   // Verify extracted handR from stepCharacterAnim is right-handed orthonormal (det ≈ +1)
   const glb = buildSyntheticCharacterGlb({ clipYawOffsetRad: 0, rawHeight: 1.0 })
@@ -600,7 +586,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
     h[2] * (h[3] * h[7] - h[4] * h[6])
   assert.ok(Math.abs(det - 1) < 1e-4, `handR basis is right-handed orthonormal (det=${det})`)
 
-  ok('drawHandCarry weapon rendering, draw/holster visibility timing, and handR orthonormal basis')
+  ok('weapon mesh hand transform, draw/holster visibility timing, and handR orthonormal basis')
 }
 
 // ── 7. Regression tests for Bug 1 (re-equipping last-fired weapon) & Regression 5 (voxel holster gating) ──

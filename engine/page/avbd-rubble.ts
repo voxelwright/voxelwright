@@ -1097,7 +1097,7 @@ fn rubbleHash(c: vec3i) -> f32 {
   return out;
 }
 
-@fragment fn fs(in: RubbleOut) -> @location(0) vec4f {
+fn shadeRubble(in: RubbleOut) -> vec4f {
   let rd = normalize(in.worldRel);
   // Quantize into 4x4x4 sub-voxels, brick mortar courses, and fine surface grain so rubble reads as voxel masonry chunks.
   let sub = vec3i(clamp(floor((in.localUvw * 0.5 + 0.5) * 4.0), vec3f(0.0), vec3f(3.0)));
@@ -1148,6 +1148,20 @@ fn rubbleHash(c: vec3i) -> f32 {
     col += emberCol * (in.ember * (0.28 + 0.72 * edgeGlow));
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
+}
+
+@fragment fn fs(in: RubbleOut) -> @location(0) vec4f {
+  return shadeRubble(in);
+}
+
+struct RubbleVelOut {
+  @location(0) colour: vec4f,
+  @location(1) vel: vec2f,
+}
+
+// Writes (2.0, 2.0) "no history" velocity sentinel for dynamic rubble boxes (#1181).
+@fragment fn fsVel(in: RubbleOut) -> RubbleVelOut {
+  return RubbleVelOut(shadeRubble(in), vec2f(2.0, 2.0));
 }
 `
 
@@ -1220,9 +1234,9 @@ export interface AvbdRubble {
    *  stops it; slowed, it steps once 1/240 s is owed. */
   step(encoder: GPUCommandEncoder, dt: number): void
   /** Records zero-copy instanced rubble boxes into an active `(to.color, to.depth)` render pass. */
-  draw(pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number): void
-  /** Convenience helper: opens a load/store render pass on `(to.color, to.depth)` and draws rubble. */
-  drawTo(encoder: GPUCommandEncoder, to: Target, view: View, sunBindGroup?: GPUBindGroup): void
+  draw(pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number, writeVelocity?: boolean): void
+  /** Convenience helper: opens a load/store render pass on `(to.color, to.depth)` (plus optional `velocity`) and draws rubble. */
+  drawTo(encoder: GPUCommandEncoder, to: Target, view: View, sunBindGroup?: GPUBindGroup, velocity?: GPUTextureView | null): void
   /** Updates fallback viewport aspect ratio when `draw()` is called without explicit `aspect`. */
   setViewport(width: number, height: number): void
   /** Updates fallback sun direction and daylight factor. */
@@ -1294,7 +1308,19 @@ export async function createAvbdRubble(
   })
   const rendPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [rendLayout0, sunLayout] })
 
-  const [predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe] = await Promise.all([
+  const renderVertexState: GPUVertexState = {
+    module: rendMod,
+    entryPoint: 'vs',
+    buffers: [{
+      arrayStride: 24,
+      stepMode: 'vertex',
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      ],
+    }],
+  }
+  const [predictPipe, clearPipe, insertPipe, neighPipe, solvePipe, finalizePipe, renderPipe, renderVelPipe] = await Promise.all([
     device.createComputePipelineAsync({ label: 'avbd-predict', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'predictPass' } }),
     device.createComputePipelineAsync({ label: 'avbd-bp-clear', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseClear' } }),
     device.createComputePipelineAsync({ label: 'avbd-bp-insert', layout: compPipeLayout, compute: { module: compMod, entryPoint: 'broadphaseInsert' } }),
@@ -1304,19 +1330,16 @@ export async function createAvbdRubble(
     device.createRenderPipelineAsync({
       label: 'avbd-rubble-draw',
       layout: rendPipeLayout,
-      vertex: {
-        module: rendMod,
-        entryPoint: 'vs',
-        buffers: [{
-          arrayStride: 24,
-          stepMode: 'vertex',
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: 'float32x3' },
-            { shaderLocation: 1, offset: 12, format: 'float32x3' },
-          ],
-        }],
-      },
+      vertex: renderVertexState,
       fragment: { module: rendMod, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list', cullMode: 'back' },
+      depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'avbd-rubble-draw-vel',
+      layout: rendPipeLayout,
+      vertex: renderVertexState,
+      fragment: { module: rendMod, entryPoint: 'fsVel', targets: [{ format }, { format: 'rg16float' }] },
       primitive: { topology: 'triangle-list', cullMode: 'back' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
     }),
@@ -1490,7 +1513,7 @@ export async function createAvbdRubble(
 
   const uploadScratch = new Float32Array(new ArrayBuffer(MAX_RUBBLE_BODIES * AVBD_BODY_BYTES))
 
-  const draw = (pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number) => {
+  const draw = (pass: GPURenderPassEncoder, view: View, sunBindGroup?: GPUBindGroup, aspect?: number, writeVelocity = false) => {
     if (highWater === 0) return
     const anchorX = Math.floor(view.eye[0] / 64) * 64
     const anchorY = Math.floor(view.eye[1] / 64) * 64
@@ -1498,17 +1521,15 @@ export async function createAvbdRubble(
     const { group: sunGroup, hasWorld } = resolveSun(sunBindGroup)
     const useAspect = aspect ?? defaultAspect
 
-    drawF32.set([
-      view.eye[0] - anchorX, view.eye[1] - anchorY, view.eye[2] - anchorZ, view.tanHalf,
-      view.right[0], view.right[1], view.right[2], useAspect,
-      view.up[0], view.up[1], view.up[2], dayLevel,
-      view.forward[0], view.forward[1], view.forward[2], hasWorld,
-      sunDir[0], sunDir[1], sunDir[2], anchorX,
-      anchorY, anchorZ, 0, 0,
-    ], 0)
+    drawF32[0] = view.eye[0] - anchorX; drawF32[1] = view.eye[1] - anchorY; drawF32[2] = view.eye[2] - anchorZ; drawF32[3] = view.tanHalf
+    drawF32[4] = view.right[0]; drawF32[5] = view.right[1]; drawF32[6] = view.right[2]; drawF32[7] = useAspect
+    drawF32[8] = view.up[0]; drawF32[9] = view.up[1]; drawF32[10] = view.up[2]; drawF32[11] = dayLevel
+    drawF32[12] = view.forward[0]; drawF32[13] = view.forward[1]; drawF32[14] = view.forward[2]; drawF32[15] = hasWorld
+    drawF32[16] = sunDir[0]; drawF32[17] = sunDir[1]; drawF32[18] = sunDir[2]; drawF32[19] = anchorX
+    drawF32[20] = anchorY; drawF32[21] = anchorZ; drawF32[22] = 0; drawF32[23] = 0
     device.queue.writeBuffer(drawUniformBuf, 0, drawF32)
 
-    pass.setPipeline(renderPipe)
+    pass.setPipeline(writeVelocity ? renderVelPipe : renderPipe)
     pass.setBindGroup(0, drawBind)
     pass.setBindGroup(1, sunGroup)
     pass.setVertexBuffer(0, cubeVB)
@@ -1739,16 +1760,19 @@ export async function createAvbdRubble(
       settleHighWater()
     },
     draw,
-    drawTo(encoder, to, view, sunBindGroup) {
+    drawTo(encoder, to, view, sunBindGroup, velocity = null) {
       if (highWater === 0) return
+      const hasVel = Boolean(velocity)
       const pass = encoder.beginRenderPass({
         label: 'avbd-rubble-draw',
-        colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+        colorAttachments: hasVel
+          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocity!, loadOp: 'load', storeOp: 'store' }]
+          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      draw(pass, view, sunBindGroup, to.size[0] / to.size[1])
+      draw(pass, view, sunBindGroup, to.size[0] / to.size[1], hasVel)
       pass.end()
     },
     dispose() {

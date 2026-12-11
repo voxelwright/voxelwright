@@ -699,6 +699,9 @@
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
     "engine/page/police.ts": "lines:outcomeOrigin|^private enterBusted",
+    "engine/page/people.ts": "lines:^fn weaponLight|^@(vertex|fragment) fn weapon|^var col = shade\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|^pass\\.draw\\(mesh\\.vertices",
+    "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
+    "engine/page/combat-tools.ts": "lines:^const (barrel|obstruction|blocked|origin|shotDir|muzzleHit) =|cb\\.ballisticsFire\\?\\.\\(|bulletImpact",
     "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
     "engine/page/main/street-kept.ts": "lines:me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car",
     "engine/page/neighborhood.ts": "file",
@@ -760,7 +763,8 @@
     "engine/page/main.ts": "lines:^const off = new Set",
     "engine/page/main/boot.ts": "lines:^world\\.update\\(",
     "engine/page/main/camera.ts": "lines:^world\\.update\\(",
-    "engine/page/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)",
+    "engine/page/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)|glowRcasSharp",
+    "engine/page/glow.ts": "lines:^override (RCAS|RAIN):",
     "engine/page/main/frame-overlays.ts": "lines:^if \\(!off\\.has\\('|pluginDraws\\.draw\\(encoder, to, v",
     "engine/page/main/frame-scene.ts": "lines:^march\\.draw\\(|farModel\\.draw\\(encoder|portalDraw\\?\\.\\(encoder",
     "engine/page/main/physics-bridge.ts": "lines:^if \\(!off\\.has\\('",
@@ -777,6 +781,8 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
+    "engine/page/ray-hit.ts": "lines:^export function traceFirearmImpact|^const solid = traceWorldRay\\(from, dir, reach|^const npc = raycastFolkBones\\(|^if \\(!npc\\) return solid|^material: npc\\.bone|^npc(Seed|Bone|AlreadyRagdoll): npc\\.",
     "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
     "engine/page/main/recovery.ts": "file",
     "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",

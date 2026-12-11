@@ -338,5 +338,34 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   check(denseAdded > beforeStep, `stepping out of a car starts staging immediately without waiting for the scan timer (+${denseAdded - beforeStep} pieces in 2 frames)`)
 }
 
+// A neighbor behind the player outranks every farther storefront, however well that one is placed.
+{
+  const score = (x, z, sticky) => walkIn.shopPriority(x, z, 0, z > 0 ? -1 : 1, 0, 0, 1, 0, sticky, false)
+  const neighbor = score(-10, 4, false)
+  const farther = Math.min(score(12, 4, true), score(12, -4, true), score(18, 4, true), score(30, 4, true))
+  check(neighbor < farther, `a neighbor behind outranks better-placed farther shops (${neighbor.toFixed(1)} < ${farther.toFixed(1)})`)
+}
+
+// Nearer shops whose ground is not in yet do not keep cancelling the one that can be made.
+{
+  const waiting = Array.from({ length: walkIn.MAX_HYDRATED }, (_, i) => ({ ...shops[0], id: `waiting-${i}`, x: shops[0].x + nx * 13, z: shops[0].z + nz * 13 }))
+  const mgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land,
+    lay: () => 0,
+    shellRetained: () => true,
+    terrainReady: (place) => !place.id.startsWith('waiting-'),
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const at = out(shops[0], 20)
+  for (let f = 0; f < 200 && !mgr.isWalkInReady(shops[0].id); f++) {
+    mgr.frame(0.1, { x: at.x, y: 40.2, z: at.z, yaw: 0, onFoot: true, driving: false }, [...waiting, shops[0]], null)
+  }
+  check(mgr.isWalkInReady(shops[0].id), 'a room opens while higher-ranked shops still wait for their ground')
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')

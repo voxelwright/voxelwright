@@ -10,12 +10,31 @@ import { start } from './kit.mjs'
 import { MeleeWasm, RALLY_SPEED, createCombatTools, decodeMeleeEvents, eyeFrame, quatTurn } from '../page/combat-tools.ts'
 import { figure, EACH } from '../page/people.ts'
 import { ITF_COURT, SportsWasm } from '../page/sports-court.ts'
-import { WEAPON_CARRY, WEAPON_MUZZLE, weaponPose } from '../page/weapon-pose.ts'
+import { weaponPose } from '../page/weapon-pose.ts'
+import { WEAPON_MESHES } from '../page/weapon-mesh.ts'
 
 const bytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
 const fresh = async () => (await WebAssembly.instantiate(bytes, {})).instance
 
-const { url, page: openPage, check, failures, finish } = await start()
+// --headless runs the real Wasm and combat assertions without launching a browser.
+const headless = process.argv.includes('--headless')
+const localFailures = []
+const harness = headless ? {
+  failures: localFailures,
+  check(ok, what) { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) localFailures.push(what) },
+  finish(name) {
+    if (localFailures.length) {
+      console.error(localFailures.join('\n'))
+      process.exitCode = 1
+    } else console.log(`${name}: headless checks passed`)
+  },
+} : await start()
+const { url, page: openPage, failures, finish } = harness
+let passed = 0
+const check = (ok, what) => {
+  harness.check(ok, what)
+  if (ok) passed++
+}
 const near = (a, b, eps) => Math.abs(a - b) <= eps
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const unit = (v) => { const l = Math.hypot(...v); return v.map((c) => c / l) }
@@ -415,7 +434,7 @@ try {
     const syncAndStep = (dt, aim = camDir, target = [100, 18.5, wallZ], heldFor = 0.5) => {
       const act = tools.action(dt)
       const wp = weaponPose(act, feet, 0, aim, target, heldFor)
-      const p = { at: feet, yaw: 0, seed: 7, own: true, handR, look: wp ? { carry: wp.carry } : undefined, move: wp?.move }
+      const p = { at: feet, yaw: 0, seed: 7, own: true, handR, weaponMesh: wp?.model, move: wp?.move }
       figure(p, scratch, 0, [0, 0, 0], 0)
       activeHolder = {
         feet,
@@ -432,7 +451,7 @@ try {
     // Lightsaber: hilt carried in character's hand, blade anchored to character (NOT near camera), sweeps across during swing.
     tools.select('saber')
     const wpRetracted = syncAndStep(1 / 60)
-    check(wpRetracted && wpRetracted.carry === WEAPON_CARRY.saber && wpRetracted.strafe === true, '3p saber: character carries hilt model and strafes facing aim')
+    check(wpRetracted && wpRetracted.model === WEAPON_MESHES.saber && wpRetracted.strafe === true, '3p saber: character carries hilt model and strafes facing aim')
     tools.primary(camEye, camDir, true)
     const tipXs = []
     let maxHandGap = 0, minCamDist = Infinity
@@ -444,9 +463,9 @@ try {
         const ex = camEye[0] + dl.data[0], ey = camEye[1] + dl.data[1], ez = camEye[2] + dl.data[2]
         const tx = camEye[0] + dl.data[4]
         const expectedEmitter = [
-          activeHolder.handPos[0] + activeHolder.handUp[0] * WEAPON_MUZZLE.saber[1],
-          activeHolder.handPos[1] + activeHolder.handUp[1] * WEAPON_MUZZLE.saber[1],
-          activeHolder.handPos[2] + activeHolder.handUp[2] * WEAPON_MUZZLE.saber[1],
+          activeHolder.handPos[0] + activeHolder.handUp[0] * WEAPON_MESHES.saber.muzzle[1],
+          activeHolder.handPos[1] + activeHolder.handUp[1] * WEAPON_MESHES.saber.muzzle[1],
+          activeHolder.handPos[2] + activeHolder.handUp[2] * WEAPON_MESHES.saber.muzzle[1],
         ]
         maxHandGap = Math.max(maxHandGap, Math.hypot(ex - expectedEmitter[0], ey - expectedEmitter[1], ez - expectedEmitter[2]))
         minCamDist = Math.min(minCamDist, Math.hypot(ex - camEye[0], ey - camEye[1], ez - camEye[2]))
@@ -461,7 +480,7 @@ try {
     // Rifle: shoots from the character's rifle muzzle toward the crosshair target on the wall.
     tools.select('rifle')
     const wpRifle = syncAndStep(1 / 60)
-    check(wpRifle && wpRifle.carry === WEAPON_CARRY.rifle && !!wpRifle.move.aim, '3p rifle: character holds rifle and aims at target')
+    check(wpRifle && wpRifle.model === WEAPON_MESHES.rifle && !!wpRifle.move.aim, '3p rifle: character holds rifle and aims at target')
     tools.primary(camEye, camDir, true)
     const rifleCall = world.calls.ballisticsFire?.[0]
     const rifleOriginDistToChar = rifleCall ? Math.hypot(rifleCall[1][0] - feet[0], rifleCall[1][2] - feet[2]) : Infinity
@@ -524,6 +543,14 @@ try {
     tools.destroy()
   }
 
+  if (!headless) await checkDrawing()
+} catch (e) {
+  failures.push(String(e?.stack ?? e))
+}
+
+await finish(`combat-tools (${passed} checks)`)
+
+async function checkDrawing() {
   // ── 3. The WebGPU pass in headless Chrome ──
   const page = await openPage({ size: [640, 360], dpr: 1 })
   await page.route('**/probe-combat-tools', (r) => r.fulfill({ contentType: 'text/html', body: '<!doctype html><html><body></body></html>' }))
@@ -624,8 +651,4 @@ struct WallU { wallZ: f32, nearZ: f32, farZ: f32, pad: f32 }
   check(gpu.before.bad === 0 && gpu.behind.bad === 0, 'no NaN or Inf in the picture')
   check(gpu.busyPrims > 10, `tracer, laser, sparks and marker drawn (${gpu.busyPrims} primitives)`)
   check(gpu.faults.length === 0, `no GPU faults${gpu.faults.length ? `: ${gpu.faults.join('; ')}` : ''}`)
-} catch (e) {
-  failures.push(String(e?.stack ?? e))
 }
-
-await finish('combat-tools')
