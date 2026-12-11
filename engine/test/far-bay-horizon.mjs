@@ -21,6 +21,16 @@ const SCENARIOS = [
   { time: 'fog', hour: 12, fog: 0.55 },
 ]
 
+// Runs in the page: Playwright sends only this function's source, so it can use nothing else from this module.
+function standAt({ x, y, z, yaw, pitch, fov }) {
+  const radians = (n) => n * Math.PI / 180
+  const e = globalThis.engine
+  e.me?.walk(false)
+  Object.assign(e.pose, { x, y, z, yaw: radians(yaw), pitch: radians(pitch) })
+  e.fov = fov
+  e.scale = 1
+}
+
 function rayAt(yaw, pitch) {
   const az = radians(yaw), el = radians(pitch)
   return [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)]
@@ -51,6 +61,10 @@ function meshHit(mesh, yaw, pitch) {
 }
 
 async function headless() {
+  // Rebuild the page callback from its source, outside this module's scope, as the browser gets it.
+  const engine = { pose: {} }
+  new Function('globalThis', 'camera', `(${standAt})(camera)`)({ engine }, CAMERA)
+  assert.deepEqual(engine.pose, { x: CAMERA.x, y: CAMERA.y, z: CAMERA.z, yaw: radians(CAMERA.yaw), pitch: radians(CAMERA.pitch) }, 'the --gpu camera callback stands on its own')
   const { bayHorizonMesh, FAR_WGSL } = await import('../page/far.ts')
   const mesh = bayHorizonMesh()
   assert.equal(mesh.indices.byteLength % 4, 0, 'index upload is aligned')
@@ -139,13 +153,7 @@ async function gpu() {
       throw new Error('engine.menuPaused remained true after dismissing settings/menu')
     }
     await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important; }' })
-    await page.evaluate(({ x, y, z, yaw, pitch, fov }) => {
-      const e = globalThis.engine
-      e.me?.walk(false)
-      Object.assign(e.pose, { x, y, z, yaw: radians(yaw), pitch: radians(pitch) })
-      e.fov = fov
-      e.scale = 1
-    }, CAMERA)
+    await page.evaluate(standAt, CAMERA)
     await page.waitForFunction(() => {
       const e = globalThis.engine, s = e.world.stats
       return !e.settling && s.wanted === 0 && s.stale === 0 && s.made > 0 && e.far.whole
