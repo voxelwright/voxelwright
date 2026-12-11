@@ -1040,7 +1040,7 @@ try {
         // (Read while Tab is still held: letting it go is a choice, below.)
         const after = await page.evaluate(() => { const all = [...document.querySelectorAll('#realm .wheel.had .slot')]; return { tool: globalThis.engine.wand?.held ? 'Wand' : globalThis.engine.tool, choosing: globalThis.engine.playHud.choosing, slots: all.filter((s) => s.checkVisibility()).length, expected: all.length } })
         if (!phone) await page.keyboard.up('Tab')
-        if (wheel) check(after.choosing && after.expected >= (phone ? 11 : 6) && after.slots === after.expected, `the wheel is open with all its ${phone ? 'tools' : 'slots'} (${after.slots}/${after.expected} seen)`)
+        if (wheel) check(after.choosing && after.expected === 8 && after.slots === after.expected, `the wheel is open with all its eight slots (${after.slots}/${after.expected} seen)`)
         else check(after.tool !== before, `the next tool is taken (${before} to ${after.tool})`)
         await page.waitForTimeout(200)
         // The ways to choose on a desk, each read back: let go of Tab after holding it, a tap (the quick swap), the arrows
