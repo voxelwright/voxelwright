@@ -328,6 +328,13 @@ impl Coarse {
     fn new(kind: Kind) -> Box<Coarse> {
         Box::new(Coarse { sort: [[0; CELLS / 64]; 2], built: [0; CELLS / 64], kind: [kind; BLOCKS], count: [0; BLOCKS] })
     }
+    fn reset(&mut self, kind: Kind) {
+        self.sort[0].fill(0);
+        self.sort[1].fill(0);
+        self.built.fill(0);
+        self.kind.fill(kind);
+        self.count.fill(0);
+    }
     #[inline]
     fn block(i: usize) -> usize {
         let (x, y, z) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE);
@@ -466,8 +473,11 @@ pub struct Ground {
     /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
-    /// Which edits this solver made itself (pieces taken out, bodies put down), and the box each edit reaches.
-    ours: Vec<bool>,
+    /// Nonzero, one-based serials for this solver's own edits. Compaction never renumbers them.
+    // Solver serials, or page retirement IDs tagged with PAGE_GROUP_BIT. Zero is neither.
+    own_edits: Vec<usize>,
+    own_count: usize,
+    transient_edits: Vec<bool>,
     boxes: Vec<([i32; 3], [i32; 3])>,
     /// Parallel `(y, z)` run-lookup index for each entry in `self.edits`.
     run_index: Vec<RunIndex>,
@@ -492,6 +502,10 @@ pub struct Ground {
     /// the world is copied out of them and not made again from every edit there has been. Made so, a box 5 m across
     /// took up to 293 ms once a street had burnt and fallen (tens of thousands of edits).
     kept: Map<[i32; 3], (Kept, u32)>,
+    /// Recycled 512 KB `Kept::Cells` buffers (`live + pool <= keep_limit`) to eliminate `dlmalloc` fragmentation (#544).
+    kept_pool: Vec<Box<[Kind]>>,
+    /// Recycled 172 KB `Sector::Bits` triples (`live + pool <= sector_bits_limit()`) to eliminate `dlmalloc` fragmentation (#544).
+    bits_pool: Vec<(Box<[u64; CELLS / 64]>, Box<[u64; CELLS / 64]>, Box<Coarse>)>,
     keep_limit: usize,
     asked: u32,
     /// How many times a sector's cells were made again from its edits to be kept whole (`keep`): what a cache too
@@ -1396,7 +1410,7 @@ struct Lifting {
     /// Once all is gathered, the parts still to be let go (the last first); and how many edits the world had when
     /// they were gathered (a part an edit has reached since is asked of the world again).
     ready: Vec<Vec<([i32; 3], Kind)>>,
-    edits_at: usize,
+    edit_gen: u64,
     /// The middle of what of it lies on the cut: all its parts turn about it as one when let go.
     pivot: Option<V>,
 }

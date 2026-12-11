@@ -4,7 +4,7 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { stream, streamForColumn, type Edit } from './edits.ts'
+import { stream, streamForColumn, type Edit, type TransientEditGroup } from './edits.ts'
 import { maxMergeWordsOf, planTidy } from './tidy.ts'
 import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
 import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
@@ -365,6 +365,7 @@ interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map
 
 /** Shared zero-run words buffer replacing pruned distant `Runs`/`Rows` edits on phone while preserving each tombstone's `box` so `world.swap([])` and `sun.spoil()` still invalidate every resident GPU sector and shadow tile (#544). */
 const PRUNED_WORDS = Int32Array.of(2, 0)
+const RETIRED_EDIT: Edit = { words: PRUNED_WORDS, box: [0, 0, 0, 0, 0, 0] }
 
 /** Synthesized `Edit`s created by `tidy()`/`merge()` (not shared by reference with `this.edits`): only these own extra `ArrayBuffer` memory in `World.reach` (#544). */
 const mergedEdits = new WeakSet<Edit>()
@@ -403,6 +404,12 @@ export class World {
   onPillarEvents: ((events: DrainedPillarEvents) => void) | null = null
   private edits: Edit[] = []
   private editsBytes = 0
+  /** One retirement decision covers all drawing records for the group. */
+  private transientEdits = new Map<TransientEditGroup, number[]>()
+  private transientBytes = 0
+  onRetireTransient: ((groups: readonly TransientEditGroup[], edits: readonly Edit[]) => void) | null = null
+  private editFocus: [number, number] | null = null
+  private prunedEditFocus: [number, number] | null = null
   /**
    * For each box, the edits that reach each column of its sectors, in order: a column made again is told only of those.
    * Out-of-box or LRU-evicted columns drop their cached/merged `Edit[]` arrays to a `null` sentinel and reconstruct
@@ -482,7 +489,7 @@ export class World {
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 3 << 20 : Infinity)
     this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 4 << 20 : 64 << 20)
-    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 50 << 20 : Infinity)
+    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 40 << 20 : Infinity)
     this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
@@ -758,8 +765,21 @@ export class World {
 
   /** Something was done to the world. Every sector it reaches is made again; the old one is shown until then. */
   edit(e: Edit) {
+    if (e === RETIRED_EDIT) {
+      this.edits.push(e)
+      return
+    }
     // The first edit of finer cells (tags 3 and 4) turns the switch on, before the sectors it reaches are made again with it.
     if (holdsFiner(e.words)) this.finer()
+    if (e.transient) {
+      let members = this.transientEdits.get(e.transient)
+      if (!members) {
+        members = []
+        this.transientEdits.set(e.transient, members)
+        this.transientBytes += e.transient.bytes
+      }
+      members.push(this.edits.length)
+    }
     this.edits.push(e)
     this.editsBytes += e.words.byteLength
     this.touch(e, true)
@@ -786,6 +806,9 @@ export class World {
     for (const columns of this.reach) if (columns) for (const list of columns.values()) releaseMerged(list)
     this.edits = []
     this.editsBytes = 0
+    this.transientEdits.clear()
+    this.transientBytes = 0
+    this.prunedEditFocus = null
     this.reach = []
     this.reachSizes = []
     this.reachBytes = 0
@@ -794,7 +817,7 @@ export class World {
     this.lackingCols.clear()
     this.poolFullKeys.clear()
     this.evictedKeys.clear()
-    for (const e of old) this.touch(e, false)
+    for (const e of old) if (e !== RETIRED_EDIT) this.touch(e, false)
     for (const e of edits) this.edit(e)
     return old
   }
@@ -809,7 +832,7 @@ export class World {
     other.dropPendingTakes()
     this.flush()
     other.flush()
-    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -948,6 +971,45 @@ export class World {
     }
   }
 
+  /** The active player position governs transient destruction on the phone. */
+  setEditFocus(x: number, z: number) {
+    if (!Number.isFinite(this.maxEditsBytes)) return
+    this.editFocus = [x, z]
+    const prior = this.prunedEditFocus
+    if (prior && (x - prior[0]) ** 2 + (z - prior[1]) ** 2 < 640 ** 2) return
+    this.prunedEditFocus = this.editFocus
+    this.pruneTransientEdits()
+  }
+
+  private editIsFar(b: Edit['box'], [x, z]: readonly [number, number]): boolean {
+    const dx = Math.max(b[0] - x, x - b[3], 0)
+    const dz = Math.max(b[2] - z, z - b[5], 0)
+    return dx * dx + dz * dz > 1600 ** 2
+  }
+
+  /** Called after a whole solver group is applied, or when focus moves. */
+  pruneTransientEdits() {
+    const groups: TransientEditGroup[] = []
+    const retired: Edit[] = []
+    const trimBytes = this.transientBytes > (1536 << 10)
+    for (const [group, members] of this.transientEdits) {
+      const far = this.editFocus && this.editIsFar(group.box, this.editFocus)
+      if (!far && this.transientEdits.size <= 512 && !(trimBytes && this.transientBytes > (1 << 20))) continue
+      this.transientEdits.delete(group)
+      this.transientBytes -= group.bytes
+      groups.push(group)
+      for (const at of members) {
+        const edit = this.edits[at]
+        this.editsBytes -= edit.words.byteLength
+        this.edits[at] = RETIRED_EDIT
+        // Cached merged rows can contain the retired cells too. Rebuild from the remaining history.
+        this.touch(edit, false, true)
+        retired.push(edit)
+      }
+    }
+    if (groups.length) this.onRetireTransient?.(groups, retired)
+  }
+
   /**
    * Enforces `maxEditsBytes` on phone tier by retiring oldest distant `Runs`/`Rows` edits (> 160 m from the eye),
    * while preserving all `Ball` craters, `Boxes` clearings, `Fine` edits, nearby rubble, and exact tombstone boxes (#544).
@@ -962,7 +1024,7 @@ export class World {
     const pruned: Edit[] = []
     const prunedIndices: number[] = []
     const isPrunable = (e: Edit) => {
-      if (e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) return false
+      if (e.transient || e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) return false
       const tag = e.words[0]
       if (tag !== 1 && tag !== 2) return false
       const n = e.words[1]
@@ -1076,7 +1138,7 @@ export class World {
   }
 
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
-  private touch(e: Edit, keep: boolean) {
+  private touch(e: Edit, keep: boolean, retired = false) {
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
     for (const level of this.levels) {
@@ -1084,9 +1146,11 @@ export class World {
       const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor((e.box[1] * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
       const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor((e.box[4] * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
       const columns = this.reach[level.index] ??= new Map()
-      if (keep) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
+      if (keep || retired) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         const key = column(sx, sz), list = columns.get(key)
-        if (list) {
+        if (retired) {
+          if (list) this.setReach(level.index, key, null)
+        } else if (list) {
           list.push(e)
           columns.delete(key)
           columns.set(key, list)
