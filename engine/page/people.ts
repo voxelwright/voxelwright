@@ -17,7 +17,13 @@ import { chance, residents, type Land, type Resident, type Shock } from './resid
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './characters.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
-import { WEAPON_VERTEX_FLOATS, type WeaponMesh, type WeaponMount } from './weapon-mesh.ts'
+import {
+  WEAPON_GLB_VERTEX_FLOATS,
+  WEAPON_VERTEX_FLOATS,
+  parseWeaponGlb,
+  type WeaponMesh,
+  type WeaponMount,
+} from './weapon-mesh.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -653,6 +659,99 @@ fn evalShadow(in: Shade) -> vec4f {
 `
 
 /** A name and what is said, over a head: letters drawn once on a sheet, shown on a board that faces the eye. */
+// Textured PBR GLB weapon shader sharing camera/lighting groups 0 & 1 and material bindings in group 2.
+const WEAPON_GLB_CODE = /* wgsl */ `
+struct U {
+  eye: vec3f, tanHalf: f32,
+  right: vec3f, aspect: f32,
+  up: vec3f, lamps: f32,
+  forward: vec3f, pad1: f32,
+  block: vec2f, ndcJitter: vec2f,
+  hasPrevCam: f32, pad2: f32, pad3: f32, pad4: f32,
+  prevViewProj: mat4x4f,
+}
+@group(0) @binding(0) var<uniform> u: U;
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
+@group(1) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+@group(1) @binding(2) var panes: texture_2d<f32>;
+@group(1) @binding(3) var<uniform> localLights: LocalLights;
+struct WeaponMat {
+  baseColor: vec4f,
+  pbr: vec4f,      // x=metallic, y=roughness, z=hasMRTex, w=unused
+  emissive: vec4f, // rgb=emissiveFactor
+}
+@group(2) @binding(0) var<uniform> wm: WeaponMat;
+@group(2) @binding(1) var baseTex: texture_2d<f32>;
+@group(2) @binding(2) var mrTex: texture_2d<f32>;
+@group(2) @binding(3) var matSamp: sampler;
+${SUNLIT}
+${LIGHT}
+${localLightsEval()}
+const NEAR = 1.0;
+const FAR = 100000.0;
+fn project(world: vec3f) -> vec4f {
+  let d = dot(world, u.forward);
+  return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+}
+const PEOPLE_NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
+const PEOPLE_NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
+${PEOPLE_LAMPLIGHT_WGSL}
+struct WeaponGlbOut {
+  @builtin(position) pos: vec4f,
+  @location(0) seen: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+}
+@vertex fn weaponGlbVs(
+  @location(0) local: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
+  @location(3) x: vec4f, @location(4) y: vec4f, @location(5) z: vec4f,
+) -> WeaponGlbOut {
+  let axes = mat3x3f(x.xyz, y.xyz, z.xyz);
+  let seen = axes * local + vec3f(x.w, y.w, z.w) - u.eye;
+  let clip = project(seen);
+  return WeaponGlbOut(vec4f(clip.xy - u.ndcJitter * clip.w, clip.zw), seen, normalize(axes * normal), uv);
+}
+fn weaponGlbLight(in: WeaponGlbOut, ff: bool) -> vec4f {
+  let at = in.seen + u.eye;
+  let n0 = normalize(in.normal);
+  let n = select(-n0, n0, ff);
+  let rd = normalize(in.seen);
+  let texCol = textureSample(baseTex, matSamp, in.uv);
+  let mrSample = textureSample(mrTex, matSamp, in.uv);
+  let albedo = texCol.rgb * wm.baseColor.rgb;
+  let rough = clamp(wm.pbr.y * select(1.0, mrSample.g, wm.pbr.z > 0.5), 0.08, 0.98);
+  let metal = clamp(wm.pbr.x * select(1.0, mrSample.b, wm.pbr.z > 0.5), 0.0, 1.0);
+  var direct = max(dot(n, g.sun), 0.0);
+  if (direct > 0.0) {
+    let sunny = sunlit(at, n, 0u);
+    if (sunny >= 0.0) { direct *= sunny; }
+  }
+  let open = 0.78 + 0.18 * n.y;
+  var col = shadePbr(albedo, n, rd, g.sun, direct, open, rough, 0.0, metal) + wm.emissive.rgb;
+  if (localLights.info.x > 0u) {
+    col += evalLocalLights(at, n, rd, albedo, rough, metal, 0.0);
+  }
+  if (g.weather.z > 0.0 && u.lamps > 0.0) {
+    col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(at, n, at.y - 10.0), 1.3) * g.weather.z * 1.5;
+  }
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  let toEye = max(dot(n, -rd), 0.0);
+  col += albedo * PEOPLE_NIGHT_FILL * (0.13 + 0.24 * toEye) * night;
+  col += PEOPLE_NIGHT_EDGE * pow(1.0 - toEye, 2.0) * night;
+  let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
+  return vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(in.seen) > pane.a), 1.0);
+}
+@fragment fn weaponGlbFs(in: WeaponGlbOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  return weaponGlbLight(in, ff);
+}
+struct WeaponGlbVel { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn weaponGlbFsVel(in: WeaponGlbOut, @builtin(front_facing) ff: bool) -> WeaponGlbVel {
+  return WeaponGlbVel(weaponGlbLight(in, ff), vec2f(2.0));
+}
+`
+
 const SIGN = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
@@ -1632,15 +1731,133 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     ] },
     { arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0).map((a) => ({ ...a, shaderLocation: a.shaderLocation + 3 })) },
   ]
+  const weaponGlbBuffers: GPUVertexBufferLayout[] = [
+    { arrayStride: WEAPON_GLB_VERTEX_FLOATS * 4, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x2' },
+    ] },
+    { arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0).map((a) => ({ ...a, shaderLocation: a.shaderLocation + 3 })) },
+  ]
+  const bglWeaponMat = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+    ],
+  })
+  const weaponGlbLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1, bglWeaponMat] })
   // The local player plus the on-foot police response easily fit within 64 visible weapon instances.
   const weaponFrames = new Float32Array(64 * 12)
   const drawnWeapons: WeaponMesh[] = []
   const weaponsVbo = new WeakMap<WeaponMesh, GPUBuffer>()
+  interface GpuWeaponPrim {
+    readonly vbo: GPUBuffer
+    readonly ibo: GPUBuffer
+    readonly indexCount: number
+    readonly bindGroup: GPUBindGroup
+  }
+  const weaponGlbCache = new Map<string, { readonly primitives: readonly GpuWeaponPrim[] } | 'loading' | 'failed'>()
+  let weaponMatDefaults: { srgbView: GPUTextureView; linView: GPUTextureView; sampler: GPUSampler } | null = null
+  const getWeaponMatDefaults = () => {
+    if (weaponMatDefaults) return weaponMatDefaults
+    const make1x1 = (fmt: GPUTextureFormat) => {
+      const tex = device.createTexture({
+        label: `weapon-fallback-${fmt}`,
+        size: [1, 1, 1],
+        format: fmt,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture: tex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1, 1])
+      return tex.createView()
+    }
+    weaponMatDefaults = {
+      srgbView: make1x1('rgba8unorm-srgb'),
+      linView: make1x1('rgba8unorm'),
+      sampler: device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' }),
+    }
+    return weaponMatDefaults
+  }
+  const ensureWeaponGlb = (url: string) => {
+    if (weaponGlbCache.has(url)) return
+    if (typeof fetch !== 'function' || typeof createImageBitmap !== 'function' || typeof Blob !== 'function') {
+      weaponGlbCache.set(url, 'failed')
+      return
+    }
+    weaponGlbCache.set(url, 'loading')
+    void (async () => {
+      try {
+        const res = await fetch(url)
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`)
+        const asset = parseWeaponGlb(await res.arrayBuffer())
+        const defaults = getWeaponMatDefaults()
+        const texViews = new Map<string, GPUTextureView>()
+        const uploadImage = async (imgIdx: number, srgb: boolean): Promise<GPUTextureView> => {
+          if (imgIdx < 0 || imgIdx >= asset.images.length) return srgb ? defaults.srgbView : defaults.linView
+          const key = `${imgIdx}:${srgb ? 's' : 'l'}`
+          const existing = texViews.get(key)
+          if (existing) return existing
+          const img = asset.images[imgIdx]
+          if (!img || img.bytes.byteLength === 0) return srgb ? defaults.srgbView : defaults.linView
+          const bitmap = await createImageBitmap(new Blob([img.bytes], { type: img.mimeType }))
+          try {
+            const tex = device.createTexture({
+              label: `weapon-tex-${url}-${key}`,
+              size: [bitmap.width, bitmap.height, 1],
+              format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+            })
+            device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex }, [bitmap.width, bitmap.height])
+            const view = tex.createView()
+            texViews.set(key, view)
+            return view
+          } finally {
+            bitmap.close()
+          }
+        }
+        const indexUsage = (globalThis.GPUBufferUsage?.INDEX ?? 16) | GPUBufferUsage.COPY_DST
+        const primitives: GpuWeaponPrim[] = []
+        for (const prim of asset.primitives) {
+          const vbo = device.createBuffer({ label: `weapon-vbo-${url}`, size: prim.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+          device.queue.writeBuffer(vbo, 0, prim.vertices)
+          const ibo = device.createBuffer({ label: `weapon-ibo-${url}`, size: prim.indices.byteLength, usage: indexUsage })
+          device.queue.writeBuffer(ibo, 0, prim.indices)
+          const matBuf = device.createBuffer({ label: `weapon-mat-${url}`, size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+          const m = prim.material
+          const hasMr = m.metallicRoughnessImage >= 0 ? 1 : 0
+          device.queue.writeBuffer(matBuf, 0, new Float32Array([
+            m.baseColorFactor[0], m.baseColorFactor[1], m.baseColorFactor[2], m.baseColorFactor[3],
+            m.metallicFactor, m.roughnessFactor, hasMr, 0,
+            m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2], 0,
+          ]))
+          const baseView = await uploadImage(m.baseColorImage, true)
+          const mrView = hasMr ? await uploadImage(m.metallicRoughnessImage, false) : defaults.linView
+          const bindGroup = device.createBindGroup({
+            layout: bglWeaponMat,
+            entries: [
+              { binding: 0, resource: { buffer: matBuf } },
+              { binding: 1, resource: baseView },
+              { binding: 2, resource: mrView },
+              { binding: 3, resource: defaults.sampler },
+            ],
+          })
+          primitives.push({ vbo, ibo, indexCount: prim.indices.length, bindGroup })
+        }
+        weaponGlbCache.set(url, { primitives })
+      } catch (e) {
+        weaponGlbCache.set(url, 'failed')
+        console.warn(`weapon GLB load failed (${url}):`, e)
+      }
+    })()
+  }
   const weaponInstanceBuffer = device.createBuffer({ label: 'weapon hand frames', size: weaponFrames.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const prepareWeapon = (p: Person | WeaponMount, anchor: V3) => {
     const mesh = p.weaponMesh
     if (!mesh || drawnWeapons.length >= weaponFrames.length / 12 || !packWeaponFrame(p, weaponFrames, drawnWeapons.length * 12, anchor)) return
-    if (!weaponsVbo.has(mesh)) {
+    if (mesh.glbUrl) {
+      ensureWeaponGlb(mesh.glbUrl)
+    } else if (mesh.vertices.byteLength > 0 && !weaponsVbo.has(mesh)) {
       const buffer = device.createBuffer({ label: 'weapon mesh', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(buffer, 0, mesh.vertices)
       weaponsVbo.set(mesh, buffer)
@@ -1661,6 +1878,8 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   let bodiesVel: GPURenderPipeline | null = null
   let weapons: GPURenderPipeline | null = null
   let weaponsVel: GPURenderPipeline | null = null
+  let weaponsGlb: GPURenderPipeline | null = null
+  let weaponsGlbVel: GPURenderPipeline | null = null
   let shadows: GPURenderPipeline | null = null
   let shadowsVel: GPURenderPipeline | null = null
   let signed: GPURenderPipeline | null = null
@@ -1739,9 +1958,28 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           }),
         ])
       }),
+      shader(device, 'held weapon glb', WEAPON_GLB_CODE).then((glbMod) => {
+        const glbVertex: GPUVertexState = { module: glbMod, entryPoint: 'weaponGlbVs', buffers: weaponGlbBuffers }
+        return Promise.all([
+          weaponPipeline({
+            label: 'held weapon glb', layout: weaponGlbLayout,
+            vertex: glbVertex,
+            fragment: { module: glbMod, entryPoint: 'weaponGlbFs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          weaponPipeline({
+            label: 'held weapon glb-vel', layout: weaponGlbLayout,
+            vertex: glbVertex,
+            fragment: { module: glbMod, entryPoint: 'weaponGlbFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+        ])
+      }).catch((e) => { console.error('weapon glb shader failed; people draw without GLB weapons', e); return [null, null] as [null, null] }),
     ]).then(
-      ([[b, bv, w, wv, sh, shv], [sg, sgv]]) => {
-        bodies = b; bodiesVel = bv; weapons = w; weaponsVel = wv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
+      ([[b, bv, w, wv, sh, shv], [sg, sgv], [wg, wgv]]) => {
+        bodies = b; bodiesVel = bv; weapons = w; weaponsVel = wv; weaponsGlb = wg; weaponsGlbVel = wgv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
       },
       (e) => { warming = null; console.error('people pipeline failed', e) },
     ))
@@ -2025,13 +2263,35 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           pass.draw(36, preparedBoxes)
         }
         const weaponPass = preparedWriteVel ? weaponsVel : weapons
-        if (drawnWeapons.length && weaponPass) {
-          pass.setPipeline(weaponPass)
+        const weaponGlbPass = preparedWriteVel ? weaponsGlbVel : weaponsGlb
+        if (drawnWeapons.length && (weaponGlbPass || weaponPass)) {
           pass.setVertexBuffer(1, weaponInstanceBuffer)
+          let activePipe: GPURenderPipeline | null = null
           for (let i = 0; i < drawnWeapons.length; i++) {
             const mesh = drawnWeapons[i]
-            pass.setVertexBuffer(0, weaponsVbo.get(mesh)!)
-            pass.draw(mesh.vertices.length / WEAPON_VERTEX_FLOATS, 1, 0, i)
+            const glbEntry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
+            if (glbEntry && glbEntry !== 'loading' && glbEntry !== 'failed' && weaponGlbPass) {
+              if (activePipe !== weaponGlbPass) {
+                pass.setPipeline(weaponGlbPass)
+                activePipe = weaponGlbPass
+              }
+              for (const prim of glbEntry.primitives) {
+                pass.setBindGroup(2, prim.bindGroup)
+                pass.setVertexBuffer(0, prim.vbo)
+                pass.setIndexBuffer(prim.ibo, 'uint32')
+                pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
+              }
+            } else if (mesh.vertices.byteLength > 0 && weaponPass) {
+              const vbo = weaponsVbo.get(mesh)
+              if (vbo) {
+                if (activePipe !== weaponPass) {
+                  pass.setPipeline(weaponPass)
+                  activePipe = weaponPass
+                }
+                pass.setVertexBuffer(0, vbo)
+                pass.draw(mesh.vertices.length / WEAPON_VERTEX_FLOATS, 1, 0, i)
+              }
+            }
           }
         }
       }

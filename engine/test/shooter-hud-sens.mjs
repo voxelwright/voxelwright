@@ -120,7 +120,7 @@ const HARNESS = `<!doctype html>
 
   const controls = input(canvas)
   const watchers = new Set()
-  const tools = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick', 'Lightsaber', 'Rifle', 'Rocket', 'Laser', 'Grapple', 'Tennis']
+  const tools = ['Hammer', 'Charge', 'Big charge', 'Cannon', 'Torch', 'Cleave', 'Brick', 'Lightsaber', 'Rifle', 'Rocket', 'Laser']
   let tool = 1
   const actionsLog = { pressDown: 0, pressUp: 0, secondary: 0, reload: 0 }
   controls.push({
