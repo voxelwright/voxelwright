@@ -53,6 +53,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   let modeLeave: (() => void) | null = null
   let cancelPressed = false
   let freshMovePress = false
+  let jumpWas = false
+  let escapeLeave: (() => void) | null = null
   let camRoom = 1
   let camFocusY = 0
   let hasCamFocusY = false
@@ -60,6 +62,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const releaseMode = (): void => {
     modeLeave?.()
     modeLeave = null
+    escapeLeave?.()
+    escapeLeave = null
     cancelPressed = false
     freshMovePress = false
   }
@@ -68,6 +72,9 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     releaseMode()
     camRoom = 1
     hasCamFocusY = false
+    jumpWas = actions.held(input, 'jump')
+    // A browser may release the pointer on Escape without ever sending the key.
+    escapeLeave = input.onPointerEscape?.(() => { cancelPressed = true }) ?? null
     modeLeave = input.push({
       name: 'car-entry',
       keepHeld: true,
@@ -145,17 +152,24 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return { me, feet: me.feet }
   }
 
+  /**
+   * True when the request is the sequence's to accept or refuse, so the caller must not mount instantly.
+   * False only when there is no body on foot to animate (the free camera).
+   */
   const startTarget = (target: CarEntryTarget): boolean => {
+    const me = getMe()
+    if (!me.on || !me.feet) return false
     const ready = canStart()
-    if (!ready) return false
-    const started = ctrl.start(target, ready.feet.at, ready.feet.yaw)
-    if (!started) return false
-    attachMode()
-    ready.me.carEntryPose = ctrl.pose
+    if (ready && ctrl.start(target, ready.feet.at, ready.feet.yaw)) {
+      attachMode()
+      ready.me.carEntryPose = ctrl.pose
+    }
     return true
   }
 
   const startForLiving = (thing: Thing): boolean => {
+    // Flying, hovering and ridden things have no car door: they are mounted directly.
+    if (thing.controls && thing.controls !== 'drive') return false
     const streetTarget = getStreetLife()?.entryTargetForThing?.(thing) ?? null
     return startTarget(streetTarget ?? wrapLivingThing(thing))
   }
@@ -168,11 +182,12 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const safe = ctrl.safeExteriorAt
     const cur = me.feet
     if (safe && (!cur || Math.hypot(safe[0] - cur.at[0], safe[2] - cur.at[2]) > 2.0)) {
+      // `walk(false)` puts the eye back on the old body, so the safe spot is written after it.
+      me.walk(false)
       pose.x = safe[0] / M
       pose.y = (safe[1] + EYES_CELLS) / M
       pose.z = safe[2] / M
       pose.tilt = undefined
-      me.walk(false)
       me.walk(true)
     }
   }
@@ -235,6 +250,10 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const side = (actions.held(input, 'moveRight') ? 1 : 0) - (actions.held(input, 'moveLeft') ? 1 : 0)
     const moveMagnitude = Math.min(1, Math.hypot(go - input.stick[1], side + input.stick[0]))
     const activePowertrain = ctrl.target?.powertrain
+    // The touch Jump button only holds the key (`Input.hold`), so the mode's key handler never hears it.
+    const jump = actions.held(input, 'jump')
+    if (wasActive && jump && !jumpWas) cancelPressed = true
+    jumpWas = jump
 
     const res = ctrl.step({
       dt,

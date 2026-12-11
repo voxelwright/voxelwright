@@ -634,7 +634,8 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     // Also verify autonomous PayMo robotaxi skips pull and has zero drivers!
     mountedThing = null
     const spawnedRt = st.spawnRacer({ at: [620, 100], heading: 0, road: '100/1/2', lane: 0, s: 520, model: 'paymo', speed: 0 })
-    if (spawnedRt) {
+    assert.ok(spawnedRt, 'robotaxi fixture spawned')
+    {
       st.frame(0.05, view)
       const rtSnap = st.snapshot(620, 100, 600).find((c) => c.id === spawnedRt.id)
       assert.ok(rtSnap, 'robotaxi visible in snapshot')
@@ -669,6 +670,33 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
 }
 
 console.log('\n4. Every interruption path leaves zero stuck flags and closes ajar doors')
+{
+  // Waking takes a car out of traffic, so a cancel while the door opens must not have asked for it.
+  const ctrl = createCarEntryController()
+  const t = makeMockTarget({ occupied: true })
+  assert.equal(ctrl.start(t, t.sample().placeLocal(computeCarEntryAnchors(t.spec).doorStandLocal), 0), true)
+  for (let i = 0; i < 20; i++) ctrl.step({ dt: 0.03 })
+  assert.equal(ctrl.phase, 'open')
+  ctrl.step({ dt: 0.03, cancelPressed: true })
+  assert.equal(ctrl.active, false)
+  assert.equal(t.state.awakeCalls, 0, 'cancel during open leaves the car in traffic')
+  assert.equal(ctrl.start(t, t.sample().placeLocal(computeCarEntryAnchors(t.spec).doorStandLocal), 0), true)
+  for (let i = 0; i < 60 && ctrl.phase === 'open'; i++) ctrl.step({ dt: 0.03 })
+  assert.equal(ctrl.phase, 'pull')
+  assert.equal(t.state.awakeCalls, 1, 'the wake is asked for once the door is open')
+  ok('a traffic car is woken only after the last cancellable phase')
+
+  const stuck = makeMockTarget({ occupied: true })
+  stuck.ejectOccupant = () => false
+  const ctrl2 = createCarEntryController()
+  ctrl2.start(stuck, stuck.sample().placeLocal(computeCarEntryAnchors(stuck.spec).doorStandLocal), 0)
+  let res
+  for (let i = 0; i < 200 && ctrl2.active; i++) res = ctrl2.step({ dt: 0.03 })
+  assert.equal(res.aborted, 'eject_failed')
+  assert.equal(stuck.state.mountCalls, 0, 'never mounts over a driver still in the seat')
+  ok('a failed ejection stops the entry')
+}
+
 {
   const runAbortCase = (label, setup, tickFn, expectedReason) => {
     const ctrl = createCarEntryController()

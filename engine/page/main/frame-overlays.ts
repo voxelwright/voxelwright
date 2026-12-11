@@ -112,6 +112,7 @@ interface MutableHeroInstance {
   livery: HeroInstance['livery']
   liveryOn: HeroInstance['liveryOn']
   lamps: HeroInstance['lamps']
+  doorFLOpen: HeroInstance['doorFLOpen']
 }
 
 interface MutableHeroView {
@@ -288,6 +289,7 @@ function copyHeroInstanceOpaque(dst: MutableHeroInstance, src: HeroInstance): He
   dst.livery = src.livery
   dst.liveryOn = src.liveryOn
   dst.lamps = src.lamps
+  dst.doorFLOpen = src.doorFLOpen
   return dst
 }
 
@@ -685,6 +687,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         livery: src.livery,
         liveryOn: src.liveryOn,
         lamps: src.lamps,
+        doorFLOpen: src.doorFLOpen,
       }
       heroOpaqueOverridePool[idx] = slot
       return slot
@@ -971,7 +974,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           if (!instance) continue
           if (!reflected) { if (p.hero && instance.skin === p.hero.lod1) heroLodCount1++; else heroLodCount0++ }
           acquireEntry(instance, depth, cameraDistCells)
-          if (insideCabin || instance.wrecked || (instance.planes?.length ?? 0) > 0
+          if (insideCabin || instance.wrecked || (instance.doorFLOpen ?? 0) > 0.005 || (instance.planes?.length ?? 0) > 0
               || ((instance.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS) heroOpenCabins.add(instance)
           // Independent sub-mesh buffers (cockpit, engine bay, bolt-ons) ride the same pose and depth (#584).
           const subs = heroSubMeshInstances(p, heroOriginScratch, { eye: camera.eye, cameraDistCells, insideCabin })

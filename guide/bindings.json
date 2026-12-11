@@ -791,6 +791,8 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(",
+    "engine/page/main/car-entry-runtime.ts": "lines:code === 'Escape'|thing\\.controls !== 'drive'|if \\(!me\\.on \\|\\| !me\\.feet\\) return false",
     "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b|^testDrive\\(\\) \\{|host\\.drive\\(out, m, p\\)",
     "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
     "engine/page/ray-hit.ts": "lines:^export function traceFirearmImpact|^const solid = traceWorldRay\\(from, dir, reach|^const npc = raycastFolkBones\\(|^if \\(!npc\\) return solid|^material: npc\\.bone|^npc(Seed|Bone|AlreadyRagdoll): npc\\.",
@@ -913,6 +915,8 @@
     "engine/kit/src/core/stage.js": "lines:rootMargin"
   },
   "guide/living.md": {
+    "engine/page/car-entry.ts": "lines:startPhase\\('|activeTarget\\.hasOccupant\\(\\)|completeMount\\(\\)",
+    "engine/page/main/car-entry-runtime.ts": "lines:thing\\.controls !== 'drive'|alive\\.mount\\(thing",
     "engine/mind/think.mjs": "lines:^const (THOUGHT_MOST|TOGETHER_MOST|REMEMBERED) =",
     "engine/mind/form.mjs": "lines:^export const (LISTENING_MOST|WHO_MOST|NOTES_MOST|SAY_MOST)|^const ALIEN|^const SAY =",
     "engine/mind/door.mjs": "lines:^const (QUIET_MOST|NOBODY) =|if \\(out\\.get\\(b\\.n\\)\\?\\.key !== b\\.voice\\)",

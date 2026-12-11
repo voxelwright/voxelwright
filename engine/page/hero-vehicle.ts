@@ -801,10 +801,11 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   if (hero.ejected && (mask !== HERO_ALL_PARTS >>> 0 || hero.planes.length === 0)) return []
   const eye = lodState.eye
   const cameraDistCells = lodState.cameraDistCells ?? (eye ? heroEyeDist(piece, eye) : 0)
-  if (hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
+  // An open door keeps the full exterior (`heroInstance`), so it keeps the cabin behind it too.
+  const doorOpen = (piece.doorFL ?? 0) > 0.005
+  if (!doorOpen && hero.lod1 && selectHeroSkin(hero, { cameraDistCells, insideCabin: lodState.insideCabin, forceLod: lodState.forceLod }) === hero.lod1) return []
   const parent = heroInstance(piece, origin)
   if (!parent) return []
-  const doorOpen = (piece.doorFL ?? 0) > 0.005
   const lod: HeroSubMeshLod = {
     cameraDistCells,
     insideCabin: lodState.insideCabin ?? false,

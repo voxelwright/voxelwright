@@ -1413,7 +1413,8 @@ export function createCharacterRenderer(
     }
     if (!donors.length) return
     for (const m of models.values()) {
-      if (m.id === SF_PLAYER_SKIN) continue
+      // The default skin borrows only while someone else is the player (it lacks `sit`, which others lend it).
+      if (m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN) continue
       if (m.borrowFor !== donors.length) {
         m.borrowFor = donors.length
         m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined)

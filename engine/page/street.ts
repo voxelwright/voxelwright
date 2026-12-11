@@ -4235,6 +4235,7 @@ export function street(o: {
       const panicFlinch = panicRole === 'shelter' ? 0.75 * panicEnv : panicRole === 'glance' ? 0.65 * panicEnv : panicRole === 'flee' ? 0.35 * panicEnv : 0
       p.flinch = Math.max(flinch, hornFlinch, panicFlinch)
       p.down = Math.max(down, pr.shockDown)
+      p.struck = undefined
       p.glance = glance
       const q = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       q.waiting = ev.waiting; q.crossing = ev.crossing || undefined; q.sig = ev.sig; q.cdx = ev.cdx; q.cdz = ev.cdz
@@ -4294,6 +4295,7 @@ export function street(o: {
       p.flinch = 0
       p.down = 0
       p.glance = 0
+      p.struck = undefined
       const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
       qp.lod = undefined; qp.archetype = 'driver'; qp.activity = 'driving'; qp.phase = undefined
@@ -6548,6 +6550,7 @@ export function street(o: {
         const c = depotCars[i], d = c.depot!
         if (d.serviceId !== sid) continue
         c.lidarAngle = (c.lidarAngle ?? 0) + dt * (d.phase === 'charging' ? 1.2 : 4.6)
+        if (c.entryHold) { c.v = 0; continue }
         if (d.phase === 'charging') {
           c.v = 0
           if (now >= d.until && !hasExiting && !depotCars.some((o2) => o2 !== c && o2.depot?.serviceId === sid && o2.depot.phase === 'exiting')) {
@@ -8456,6 +8459,8 @@ export function street(o: {
     const m = car.model
     const front = m.motor?.front ?? m.front
     const hadOccupant = !car.driverEjected && m.kind !== 'robotaxi' && m.kind !== 'cable' && m.kind !== 'tram' && (source === 'traffic' || Boolean(car.driven))
+    /** This entry set `driven` on a car that traffic drove, so an abort must give it up. */
+    let tookWheel = false
     const ensureAwake = () => {
       if (car.evicted || car.thing?.alive || car.waking || pending.has(car)) return
       const ti = traffic.indexOf(car), di = depotCars.indexOf(car)
@@ -8465,7 +8470,7 @@ export function street(o: {
       car.depot = undefined
       car.rtStuck = undefined
       car.kind = 'parked'
-      if (hadOccupant && !car.driverEjected) car.driven = true
+      if (hadOccupant && !car.driverEjected && !car.driven) { car.driven = true; tookWheel = true }
       pending.set(car, { inside: true })
     }
     return {
@@ -8520,6 +8525,8 @@ export function street(o: {
       },
       setHold(hold) {
         car.entryHold = hold
+        // Released with nobody pulled out: with no driver controller it must be free to sleep again.
+        if (!hold && tookWheel) { tookWheel = false; car.driven = false }
       },
       setDoorAngle(rad) {
         car.doorFL = rad > 0.001 ? rad : 0

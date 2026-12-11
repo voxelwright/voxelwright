@@ -21,6 +21,7 @@ export type CarEntryAbortReason =
   | 'flipped'
   | 'player_down'
   | 'wake_failed'
+  | 'eject_failed'
   | 'reset'
 
 /** Local forward unit axes matching `living.ts` / `street.ts` `FRONTS`: 0:+X, 1:-X, 2:+Z, 3:-Z. */
@@ -370,7 +371,7 @@ export function planApproachWaypoint(
 }
 
 interface ClosingDoor {
-  readonly target: CarEntryTarget
+  target: CarEntryTarget
   angle: number
 }
 
@@ -444,8 +445,9 @@ export function createCarEntryController(): CarEntryController {
       t.setDoorAngle?.(0)
       return
     }
-    const existing = closingDoors.find((c) => c.target === t)
-    if (existing) existing.angle = angle
+    // By vehicle id: a retry gets a new target wrapper for the same car.
+    const existing = closingDoors.find((c) => c.target.id === t.id)
+    if (existing) { existing.target = t; existing.angle = angle }
     else closingDoors.push({ target: t, angle })
   }
 
@@ -504,14 +506,21 @@ export function createCarEntryController(): CarEntryController {
     wakeWaitTime = 0
   }
 
+  /** Waking takes a car out of traffic for good, so it waits until the player can no longer cancel. */
+  const requestWake = (t: CarEntryTarget): void => {
+    if (wakeRequested) return
+    wakeRequested = true
+    t.ensureAwake?.()
+  }
+
   const beginCommittedEntry = (t: CarEntryTarget, anc: CarEntryAnchors): void => {
     t.setHold?.(true)
-    if (!wakeRequested) {
-      wakeRequested = true
-      t.ensureAwake?.()
+    if (anc.hasDoor) {
+      startPhase('open', CAR_ENTRY_OPEN_DUR_S)
+    } else {
+      requestWake(t)
+      startPhase('enter', CAR_ENTRY_ENTER_DUR_S)
     }
-    if (anc.hasDoor) startPhase('open', CAR_ENTRY_OPEN_DUR_S)
-    else startPhase('enter', CAR_ENTRY_ENTER_DUR_S)
   }
 
   const buildPose = (
@@ -570,7 +579,7 @@ export function createCarEntryController(): CarEntryController {
     if (dist > CAR_ENTRY_MAX_APPROACH_DIST) return false
 
     // Remove target from any lingering closingDoors entry if re-entering the same car.
-    const ci = closingDoors.findIndex((c) => c.target === nextTarget)
+    const ci = closingDoors.findIndex((c) => c.target.id === nextTarget.id)
     if (ci >= 0) {
       doorAngle = closingDoors[ci].angle
       closingDoors.splice(ci, 1)
@@ -680,8 +689,9 @@ export function createCarEntryController(): CarEntryController {
         basis.fx, basis.fz,
         anc.halfLong, anc.halfWide, anc.doorAlong, anc.doorStandoff,
       )
-      const toX = wp.x - curAt[0]
-      const toZ = wp.z - curAt[2]
+      // The final leg aims at the rotated door point that the arrival test uses (they differ on a pitched car).
+      const toX = (wp.isFinalDoor ? doorWorld[0] : wp.x) - curAt[0]
+      const toZ = (wp.isFinalDoor ? doorWorld[2] : wp.z) - curAt[2]
       const wpDist = Math.hypot(toX, toZ)
       const slowT = smoothstep(DOOR_APPROACH_ARRIVE_CELLS, DOOR_APPROACH_SLOW_DIST, distToDoor)
       const targetSpeed = DOOR_APPROACH_WALK_SPEED + (DOOR_APPROACH_RUN_SPEED - DOOR_APPROACH_WALK_SPEED) * slowT
@@ -740,6 +750,7 @@ export function createCarEntryController(): CarEntryController {
       if (phaseTime >= phaseDuration) {
         doorAngle = DOOR_OPEN_MAX_RAD
         activeTarget.setDoorAngle?.(doorAngle)
+        requestWake(activeTarget)
         if (activeTarget.hasOccupant()) {
           startPhase('pull', CAR_ENTRY_PULL_DUR_S)
         } else {
@@ -762,11 +773,13 @@ export function createCarEntryController(): CarEntryController {
 
       const frac = clamp01(phaseTime / Math.max(0.05, phaseDuration))
       if (!occupantEjected && frac >= CAR_ENTRY_PULL_EJECT_FRAC) {
-        occupantEjected = true
         const ejectWorld = sample.placeLocal(anc.ejectLocal)
         const ejectY = groundY(ejectWorld[0], ejectWorld[2], doorY)
         const outDir: [number, number, number] = [-basis.rx, 0, -basis.rz]
         const didEject = activeTarget.ejectOccupant?.([ejectWorld[0], ejectY, ejectWorld[2]], outDir) ?? false
+        // Never climb in on top of a driver who is still in the seat.
+        if (!didEject && activeTarget.hasOccupant()) return abort('eject_failed', true)
+        occupantEjected = didEject
         occupantEjectedNow = didEject
       }
 
