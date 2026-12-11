@@ -1867,7 +1867,7 @@ export function realmControls(page: RealmPage) {
               ${page.radio || page.ai || page.servers || page.say || page.report || page.install ? `<div class="esc-field">
                 <div class="esc-field-hdr"><h2>Connections &amp; tools</h2></div>
                 <div class="sys-grid">
-                  ${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; connected music playlists (N to tune, Shift+N for picker)">Radio…</button>' : ''}
+                  ${page.radio ? '<button class="vx-button radio" type="button" aria-haspopup="dialog" title="Radio &amp; connected music playlists (N: tap for power, hold to tune; Shift+N for picker)">Radio…</button>' : ''}
                   ${page.ai ? '<button class="vx-button ai" type="button" aria-haspopup="dialog" title="Connect your own AI to make new things">Your AI…</button>' : ''}
                   ${page.servers ? '<button class="vx-button esc-servers" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers…</button>' : ''}
                   ${page.say ? '<button class="vx-button say" type="button" aria-keyshortcuts="Enter" title="Say something to the city (Enter)">Say…</button>' : ''}

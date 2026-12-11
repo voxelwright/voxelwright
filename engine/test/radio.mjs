@@ -238,7 +238,7 @@ try {
   bcheck(cardHasRadio, 'controls card advertises Q radio while driving')
   if (shotsDir) await page.screenshot({ path: join(shotsDir, 'radio-idle.png') })
 
-  // Pressing N or R while driving must NOT open or tune the radio; only Q opens the full radio UI.
+  // Pressing N or R while driving must NOT open or tune the radio; Q is the car's radio key.
   await page.keyboard.press('KeyN')
   await page.waitForTimeout(150)
   await page.keyboard.press('KeyR')
@@ -249,12 +249,24 @@ try {
   }))
   bcheck(ignoredKeys.station === 'off' && !ignoredKeys.pickerOpen, 'N and R do not trigger car radio while driving')
 
+  // A tap of Q is power, with nothing opened (#1383); a hold is the quick tuner, with the car still in hand.
+  const power = () => page.evaluate(() => ({ active: globalThis.engine.ears.radio.state.active, picker: !!document.querySelector('#radio-picker')?.open }))
   await page.keyboard.press('KeyQ')
-  await page.waitForFunction(() => !!document.querySelector('#radio-picker')?.open, null, { timeout: 3000 })
-  const qOpened = await page.evaluate(() => !!document.querySelector('#radio-picker')?.open)
-  bcheck(qOpened, 'pressing Q while driving opens the full radio UI')
-  await page.keyboard.press('Escape')
-  await page.waitForFunction(() => !document.querySelector('#radio-picker')?.open, null, { timeout: 3000 })
+  await page.waitForTimeout(350)
+  const qOn = await power()
+  await page.keyboard.press('KeyQ')
+  await page.waitForTimeout(350)
+  const qOff = await power()
+  bcheck(qOn.active && !qOff.active && !qOn.picker && !qOff.picker, 'a tap of Q while driving turns the radio on and off with no menu')
+  await page.keyboard.down('KeyQ')
+  await page.waitForSelector('.qr:not([hidden])', { timeout: 3000 })
+  const held = await page.evaluate(() => ({ mounted: globalThis.engine.input.live('mounted'), top: globalThis.engine.input.top }))
+  if (shotsDir) await page.screenshot({ path: join(shotsDir, 'radio-quick.png') })
+  await page.keyboard.up('KeyQ')
+  await page.waitForTimeout(150)
+  bcheck(held.mounted && held.top === 'quick-radio' && await page.evaluate(() => !!document.querySelector('.qr')?.hidden), 'holding Q opens the quick tuner over live driving, and letting go closes it')
+  await page.evaluate(() => globalThis.engine.ears.radio.tune('off', true))
+  await page.waitForTimeout(150)
 
   // Tune Bay Drive FM and verify toast + audio output.
   const tRadio = await clock()
@@ -337,11 +349,11 @@ try {
   const backState = await page.evaluate(() => globalThis.engine.ears.radio.state)
   bcheck(backState.driving && backState.active && backState.station.id === 'fillmore', `re-entering car continues last station seamlessly (${backState.station.name})`)
 
-  // Cycle once more -> Radio Off.
-  await page.keyboard.press('KeyN')
+  // A tap of Q turns it off again (the car is mounted).
+  await page.keyboard.press('KeyQ')
   await page.waitForTimeout(250)
   const offState = await page.evaluate(() => globalThis.engine.ears.radio.state)
-  bcheck(offState.station.id === 'off' && !offState.active, 'N cycles Fillmore Funk -> Radio Off')
+  bcheck(!offState.active, 'a tap turns Fillmore Funk off')
 
   // Dispatch voxelwright:nearmiss at 125 km/h on left side -> Doppler pass-by whoosh fires and pans left over the engine bed.
   const tMiss = await clock()

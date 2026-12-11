@@ -33,7 +33,7 @@ export function installQuickRadio({ controls, radio, wake }: QuickRadioWiring) {
 
   const context = (): QuickContext | null => {
     if (document.hidden) return null
-    for (const el of document.querySelectorAll('dialog[open], [aria-modal="true"]')) if (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true) return null
+    for (const el of document.querySelectorAll('dialog[open], [aria-modal="true"]')) if (!el.closest('[hidden], [inert]') && (el.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true)) return null
     return controls.live('mounted') ? 'drive' : controls.live('moving') ? 'foot' : null
   }
 

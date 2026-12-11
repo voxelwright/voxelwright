@@ -45,11 +45,11 @@ The letter keys the page owns are listed in `engine/page/keys.ts`, and `node tes
 | Holster the tool in hand, or draw it again | Tap Tab | - | - |
 | Mark a tool with a lit dot (pin) | Right click its slot in the wheel (again to unpin) | - | - |
 | Pick a slot | 1 to 8 (equip straight away, open wheel or not; again to step through the slot), or a wedge of the wheel | A wedge of the wheel | - |
-| Use the tool | Click | Use key | RT or RB; X / Square (when unarmed) |
+| Use the tool | Click | Use key | RT; X / Square (when unarmed) |
 | Aim / Scope | Right click (enters first-person hiding your character: optic bezel with peripheral view on regular weapons, full-screen mil-dot vignette `1×` → `2.2×` → `4.5×` on sniper rifles) | - | LT |
 | Reload firearm | R | Reload key | X / Square (firearm equipped) |
 | Draw a Cleave | Click to take the point out, then press, drag and let go; right click or Esc puts it away | Use key three times: point, begin, let go | - |
-| Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | D-pad left |
+| Stop time, wind it back | T (when nothing is held): tap to stop, hold to wind back, tap again to let go | - | RB |
 | Set what is ahead alight | ; | - | - |
 | Take the wand | Q | Wand on the wheel (Experimental) | - |
 
@@ -61,12 +61,14 @@ The weapon wheel has eight slots, clockwise from twelve o'clock (`WEAPON_SLOTS` 
 | Boost | Hold Shift | Hold Boost (under the steering thumb with Gas and Brake, or above Brake and Drift with auto gas) | B / Circle |
 | Burnout, then launch | Hold W and Space at a standstill, then let go of Space | Hold Gas and Drift at a standstill, then let go of Drift | RT and A, then let go of A |
 | Change how touch drives | - | Settings, Controls… | - |
-| Next camera | C | Cam (top-right utility rail) | RB or D-pad down |
+| Next camera | C | Cam (top-right utility rail) | D-pad down |
 | Look back | Hold X | - | Hold LB |
 | Headlights | L | - | - |
 | Horn | Hold H | Hold Horn (top-right utility rail) | L3 |
-| Next FM station | N | Radio key (landing corner, top-right on foot/driving) | - |
-| Open the radio picker | Shift+N on foot (Q while driving) | Radio key, Radio in Settings, or tap the station toast | X / Square (while driving) |
+| Radio on or off | Tap Q (driving) or N (on foot) | Tap the Radio key | Tap D-pad left |
+| [Quick radio tuner](#quick-radio) | Hold Q (driving) or N (on foot) | Hold the Radio key | Hold D-pad left |
+| Next or previous station | `.` and `,` | Swipe the tuner's tiles | Double-tap D-pad left (next); touchpad swipe where the browser has it |
+| Open the full radio | Shift+N on foot, or the phone's Radio app | The phone's Radio app, Radio in Settings, or tap the station toast | X / Square (while driving) |
 | Repair car | R | Repair (appears in top-right rail when damaged) | D-pad right |
 | Straight into the seat, and back (landscape, when enabled in Settings → Controls → Experimental) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 |
 | Get out | F | Exit (top-right utility rail) | Y / Triangle |
@@ -242,9 +244,21 @@ Inside, the picture's rain effect is at 45% and the outside sounds dull ([sound]
 
 ### Radio
 
+#### Quick radio
+
+Tap Q while driving or N on foot to turn the radio on or off. Hold it and a head unit drops into the upper middle of the screen while you keep driving or walking (`engine/page/quick-radio.ts`):
+
+- **Mouse:** the pointer comes free while the key is held. Click a station, FM or YouTube, `‹` `›`, or ⏻ RADIO.
+- **Keys:** the wheel or `,` `.` scrub stations, `↑` `↓` pick FM or YouTube. Letting go of Q or N locks the highlighted station.
+- **Pad:** hold D-pad left, steer with the right stick, confirm with A or X. The left stick and triggers keep driving.
+- **Touch:** hold the Radio key; let go over a station to lock it, or tap the deck with another finger.
+
+The groove under ⏻ RADIO is green when the radio is on and dark when it is off. Esc, leaving the window, a menu, or getting in or out of a car closes the deck and changes nothing. A saved hardware build restyles it.
+
+
 Open the radio picker to read the **City Scanner**. Each bulletin shows the headline, the district and how many witness hops the account has travelled.
 
-Radio works everywhere: on the main landing page, on foot, and while driving. On foot, N cycles through Radio Off, Bay Drive FM, Twin Peaks Chill, Fillmore Funk, and any custom stations; `,` and `.` skip tracks. Tap the Radio button (bottom-left/top-left on the landing page, top-right beside Phone on foot, top-right rail while driving), Radio in Settings, the station toast during its 2.5-second display, or press Shift+N on foot (Q while driving) to open the picker. Entering an NPC car starts a random station, and re-entering that car plays the last station used in it. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. The radio starts off for new players. Press N on foot or Play to start Bay Drive FM. `?radio=` picks the starting station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
+Radio works everywhere: on the main landing page, on foot, and while driving. `,` and `.` step through Bay Drive FM, Twin Peaks Chill, Fillmore Funk and any custom stations (or the YouTube playlists, when YouTube is on). Click the Radio button with a mouse, use Radio in Settings or the phone's Radio app, tap the station toast during its 2.5-second display, or press Shift+N on foot to open the full radio. Entering an NPC car starts a random station, and re-entering that car plays the last station used in it. Choose FM, a curated YouTube stream or a saved playlist. Playback continues seamlessly between the landing page, walking, and driving, and the page remembers the station you used last along with the exact track and timestamp where you stopped so Play, switching back, or reloading resumes from that moment. The radio starts off for new players. Tap N on foot, Q while driving, or Play to start Bay Drive FM. `?radio=` picks the starting station. Each station is composed as it plays or backed by AI tracks; [sound](/sound#in-a-car) explains how, and the pass-by whooshes heard at speed.
 
 ### Wheels
 
@@ -411,20 +425,20 @@ The road graph, places and landmarks come from `map.bin` (format `MAP1`), which 
 | RT, LT | Use the tool (RT), Aim / Scope (LT) | Throttle, brake and reverse |
 | A / Cross | Jump, canopy, fly up | Handbrake (analog) |
 | B / Circle | Crouch, fly down | Boost |
-| X / Square | Use the tool (or R reload when firearm equipped) | Car radio (Q), or roll hover |
+| X / Square | Use the tool (or R reload when firearm equipped) | Full radio, or roll hover |
 | Y / Triangle | F (enter car) | F (get out) |
 | LB | Tool wheel (press again to pick) | Look back |
-| RB | Use the tool | Next camera |
+| RB | Stop or start time (T) | Stop or start time (T) |
 | L3 | Run | Horn |
 | R3 | V (camera) | V (camera) |
 | D-pad up | Phone | Phone |
 | D-pad down | Walk or fly (B) | Next camera |
 | D-pad right | Quick Menu (K) | Repair car (R) |
 | View / Share | Map | Map |
-| D-pad left | Stop or start time (T) | Stop or start time (T) |
+| D-pad left | Radio: tap on/off, double-tap next, hold for the tuner | Radio: the same |
 | Menu / Options | Settings, and again to put them away | Settings |
 
-**Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving leaves them so. A question (`hud.choose`, such as Reset world's) asked by a press of the player's is a pad's menu at once, its first answer in focus. One that comes by itself (a Make that needs a place) takes no focus and leaves A and B to play: the pad's Menu takes it up. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`. Prompts read it: the Fly and Walk cues say D-pad ↓, the Parachute cue A, the tool's key LB and the stopped-time pill D-pad ←, and keys a pad has no button for (such as Interact's E or a witness's prompt) are not named to it.
+**Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving leaves them so. A question (`hud.choose`, such as Reset world's) asked by a press of the player's is a pad's menu at once, its first answer in focus. One that comes by itself (a Make that needs a place) takes no focus and leaves A and B to play: the pad's Menu takes it up. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`. Prompts read it: the Fly and Walk cues say D-pad ↓, the Parachute cue A, the tool's key LB and the stopped-time pill RB, and keys a pad has no button for (such as Interact's E or a witness's prompt) are not named to it.
 
 The left stick has a radial dead zone of 0.12 (`STICK_DEADZONE`), the triggers 0.04 (`TRIGGER_DEADZONE`). Steering follows a cubic curve for precision near the centre, and the triggers a gentle square curve. **Rumble** runs on pads that support dual-rumble: a continuous hum from revs, tyre slip and rough ground, and pulses for crashes, hard landings and gear shifts. Reduced motion turns it off.
 

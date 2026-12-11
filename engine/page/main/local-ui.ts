@@ -1562,7 +1562,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     radioTrig.setAttribute('aria-haspopup', 'dialog')
     const rk0 = actions.glyph('radioNext', 'keyboard')
     radioTrig.setAttribute('aria-label', `Open Radio (${rk0})`)
-    radioTrig.title = `Radio (${rk0} to tune, Shift+${rk0} for playlists)`
+    radioTrig.title = `Radio (${rk0}: tap for power, hold to tune; Shift+${rk0} for playlists)`
     radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd"></span><span class="rt-trig-dot" hidden></span>'
     const radioLabel = radioTrig.querySelector<HTMLElement>('.rt-trig-lbl')!
     const radioKbd = radioTrig.querySelector<HTMLElement>('.rt-trig-kbd')
@@ -1592,8 +1592,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       radioTrig.title = podiumHost
         ? 'Choose a radio station'
         : st.playing
-          ? `Radio · ${st.station.name} (${rk} to tune, Shift+${rk} for playlists)`
-          : `Radio (${rk} to tune, Shift+${rk} for playlists)`
+          ? `Radio · ${st.station.name} (${rk}: tap for power, hold to tune; Shift+${rk} for playlists)`
+          : `Radio (${rk}: tap for power, hold to tune; Shift+${rk} for playlists)`
       radioTrig.setAttribute('aria-label', st.playing ? `Radio: ${st.station.name}` : podiumHost ? 'Open radio' : `Open Radio (${rk})`)
     }
     syncRadioBinding = () => {
@@ -1602,7 +1602,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       const rk = actions.glyph('radioNext', 'keyboard')
       if (radioKbd && !podiumHost) radioKbd.textContent = rk
       if (!podiumHost) {
-        radioTrig.title = `Radio (${rk} to tune, Shift+${rk} for playlists)`
+        radioTrig.title = `Radio (${rk}: tap for power, hold to tune; Shift+${rk} for playlists)`
         radioTrig.setAttribute('aria-label', `Open Radio (${rk})`)
       }
     }
