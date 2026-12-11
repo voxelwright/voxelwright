@@ -38,7 +38,7 @@ export const TOOL_WHEEL = 'ToolWheel'
 /** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
 const TAB_HOLD_MS = 180
 /** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
-export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Wand', 'Torch'])
+export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Wand', 'Torch'])
 /** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
 export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
 
@@ -68,16 +68,15 @@ const KIN: Readonly<Record<string, string>> = {
   AWP: 'rifles',
   // 4. Melee
   Lightsaber: 'melee',
-  // 5. Explosives
+  // 5. Explosives & Heavy
   Rocket: 'explosives',
+  Laser: 'explosives',
   Charge: 'explosives',
   'Big charge': 'explosives',
   // 6. Spells
   Fireball: 'spells',
   Cleave: 'spells',
   // 7. Experimental (opt-in)
-  Tennis: 'experimental',
-  Grapple: 'experimental',
   Wand: 'experimental',
   Torch: 'experimental',
 }
@@ -116,7 +115,7 @@ export interface PlayHud {
   readonly quickMenuOpen: boolean
   quickMenu(open?: boolean): void
   setQuickMenuActions(next: QuickMenuActions): void
-  /** Enables or disables the opt-in Experimental weapon wheel slot (Tennis, Grapple, Wand, Torch). */
+  /** Enables or disables the opt-in Experimental weapon wheel slot (Wand, Torch). */
   setExperimental(enabled: boolean): void
   /** Whether the opt-in Experimental weapon wheel slot is currently enabled. */
   readonly experimentalEnabled: boolean

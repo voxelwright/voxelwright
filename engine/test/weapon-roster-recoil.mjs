@@ -108,8 +108,8 @@ console.log('1. Extensible WEAPONS registry & distinct firearm meshes')
       0.5,
     )
     check(
-      mesh.vertices.length > 36 * WEAPON_VERTEX_FLOATS && pose?.model === mesh && pose.strafe === true,
-      `${id}: mesh (${mesh.vertices.length / (3 * WEAPON_VERTEX_FLOATS)} triangles), muzzle [${muzzle?.join(', ')}], and aim pose`,
+      Boolean(mesh.glbUrl) && pose?.model === mesh && pose.strafe === true,
+      `${id}: GLB mesh (${mesh.glbUrl}), muzzle [${muzzle?.join(', ')}], and aim pose`,
     )
   }
   check(

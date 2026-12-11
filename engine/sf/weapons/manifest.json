@@ -1,0 +1,615 @@
+{
+  "convention": "gltf-yup-negz-fwd-meters-grip-origin",
+  "handRConversion": "handR_cells = [gltf.x * 10, gltf.z * 10, -gltf.y * 10]",
+  "weapons": {
+    "sixSeven": {
+      "weapon": "sixSeven",
+      "file": "sixSeven.glb",
+      "uid": "76627cc312cd4add9b2d6da974f059e5",
+      "title": "Five_seven",
+      "author": "STALKER",
+      "authorUsername": "STALKER72",
+      "authorUrl": "https://sketchfab.com/STALKER72",
+      "sourceUrl": "https://sketchfab.com/3d-models/five-seven-76627cc312cd4add9b2d6da974f059e5",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 6189,
+      "triangles": 2378,
+      "outputBytes": 1244140,
+      "lengthMeters": 0.28,
+      "scaleFactor": 0.011429,
+      "boundsMeters": {
+        "min": [
+          -0.02553,
+          -0.06758,
+          -0.2184
+        ],
+        "max": [
+          0.02185,
+          0.12423,
+          0.0616
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.2553,
+          -2.184,
+          -1.2423
+        ],
+        "max": [
+          0.2185,
+          0.616,
+          0.6758
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.10511,
+        -0.2184
+      ],
+      "muzzleCells": [
+        0,
+        -2.184,
+        -1.0511
+      ],
+      "prunedIslands": [
+        {
+          "object": "mtl_t6_wpn_pistol_fiveseven_camo1_mtl_t6_wpn_pistol_fiveseven_c",
+          "bone": null,
+          "vertices": 66,
+          "gapRatio": 2.2089
+        },
+        {
+          "object": "mtl_t6_attach_bullet_mtl_t6_attach_bullet_0",
+          "bone": null,
+          "vertices": 369,
+          "gapRatio": 2.2387
+        },
+        {
+          "object": "mtl_t6_wpn_pistol_fiveseven_camo1_mtl_t6_wpn_pistol_fiveseven_c",
+          "bone": null,
+          "vertices": 141,
+          "gapRatio": 2.305
+        },
+        {
+          "object": "mtl_t6_attach_bullet_mtl_t6_attach_bullet_0",
+          "bone": null,
+          "vertices": 173,
+          "gapRatio": 2.2609
+        },
+        {
+          "object": "mtl_t6_attach_bullet_mtl_t6_attach_bullet_0",
+          "bone": null,
+          "vertices": 171,
+          "gapRatio": 2.2609
+        }
+      ],
+      "provenanceWarnings": [
+        "mesh 'mtl_t6_wpn_pistol_fiveseven_camo1_mtl_t6_wpn_pistol_fiveseven_c' matches a game-rip naming prefix",
+        "material 'mtl_t6_wpn_pistol_fiveseven_camo1' matches a game-rip naming prefix",
+        "mesh 'mtl_t6_wpn_pistol_fiveseven_camo2_mtl_t6_wpn_pistol_fiveseven_c' matches a game-rip naming prefix",
+        "material 'mtl_t6_wpn_pistol_fiveseven_camo1_0' matches a game-rip naming prefix",
+        "mesh 'mtl_t6_wpn_pistol_fiveseven_camo3_mtl_t6_wpn_pistol_fiveseven_c' matches a game-rip naming prefix",
+        "material 'mtl_t6_wpn_pistol_fiveseven_camo1_1' matches a game-rip naming prefix"
+      ],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:22:45.752Z"
+    },
+    "deagle": {
+      "weapon": "deagle",
+      "file": "deagle.glb",
+      "uid": "a066f14fec6a4aa5878f47e47fc55c77",
+      "title": "Desert Eagle",
+      "author": "archiezerk",
+      "authorUsername": "archiezerk",
+      "authorUrl": "https://sketchfab.com/archiezerk",
+      "sourceUrl": "https://sketchfab.com/3d-models/desert-eagle-a066f14fec6a4aa5878f47e47fc55c77",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 7055,
+      "triangles": 6462,
+      "outputBytes": 3067624,
+      "lengthMeters": 0.35,
+      "scaleFactor": 0.113759,
+      "boundsMeters": {
+        "min": [
+          -0.03206,
+          -0.0686,
+          -0.273
+        ],
+        "max": [
+          0.02791,
+          0.13316,
+          0.077
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.3206,
+          -2.73,
+          -1.3316
+        ],
+        "max": [
+          0.2791,
+          0.77,
+          0.686
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.11148,
+        -0.273
+      ],
+      "muzzleCells": [
+        0,
+        -2.73,
+        -1.1148
+      ],
+      "prunedIslands": [
+        {
+          "object": "Empty_Magazine_UV_0",
+          "bone": null,
+          "vertices": 500,
+          "gapRatio": 0.1902
+        },
+        {
+          "object": "Bullet_UV_0",
+          "bone": null,
+          "vertices": 303,
+          "gapRatio": 0.2108
+        }
+      ],
+      "provenanceWarnings": [],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:22:42.337Z"
+    },
+    "mac10": {
+      "weapon": "mac10",
+      "file": "mac10.glb",
+      "uid": "b2f3091f493140ab9b26cc48ae0c4429",
+      "title": "SMG10 (MAC10)",
+      "author": "Shorty_Digitan",
+      "authorUsername": "Shorty_Digitan",
+      "authorUrl": "https://sketchfab.com/Shorty_Digitan",
+      "sourceUrl": "https://sketchfab.com/3d-models/smg10-mac10-b2f3091f493140ab9b26cc48ae0c4429",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 7725,
+      "triangles": 8693,
+      "outputBytes": 3099080,
+      "lengthMeters": 0.54,
+      "scaleFactor": 0.962093,
+      "boundsMeters": {
+        "min": [
+          -0.03061,
+          -0.18718,
+          -0.2538
+        ],
+        "max": [
+          0.02808,
+          0.14415,
+          0.2862
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.3061,
+          -2.538,
+          -1.4415
+        ],
+        "max": [
+          0.2808,
+          2.862,
+          1.8718
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.08528,
+        -0.2538
+      ],
+      "muzzleCells": [
+        0,
+        -2.538,
+        -0.8528
+      ],
+      "prunedIslands": [],
+      "provenanceWarnings": [],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:24:04.088Z"
+    },
+    "ak47": {
+      "weapon": "ak47",
+      "file": "ak47.glb",
+      "uid": "831519a097d84e079fd8bc4b15e5b57d",
+      "title": "Ak47",
+      "author": "wburton",
+      "authorUsername": "wburton95",
+      "authorUrl": "https://sketchfab.com/wburton95",
+      "sourceUrl": "https://sketchfab.com/3d-models/ak47-831519a097d84e079fd8bc4b15e5b57d",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": false,
+      "vertices": 2860,
+      "triangles": 2480,
+      "outputBytes": 3289676,
+      "lengthMeters": 0.96,
+      "scaleFactor": 0.001023,
+      "boundsMeters": {
+        "min": [
+          -0.0263,
+          -0.14363,
+          -0.6624
+        ],
+        "max": [
+          0.04663,
+          0.13811,
+          0.2976
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.263,
+          -6.624,
+          -1.3811
+        ],
+        "max": [
+          0.4663,
+          2.976,
+          1.4363
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.09677,
+        -0.6624
+      ],
+      "muzzleCells": [
+        0,
+        -6.624,
+        -0.9677
+      ],
+      "prunedIslands": [
+        {
+          "object": "0",
+          "bone": "Bone.002_01",
+          "vertices": 266,
+          "gapRatio": 0.1176
+        },
+        {
+          "object": "0",
+          "bone": "Bone.004_04",
+          "vertices": 372,
+          "gapRatio": 0.1076
+        },
+        {
+          "object": "0",
+          "bone": "Bone.005_05",
+          "vertices": 272,
+          "gapRatio": 0.1818
+        }
+      ],
+      "keptAnimations": [
+        "Armature.003|draw_0",
+        "Armature.003|draw_Object_5",
+        "Armature.003|reload alternatiave_0",
+        "Armature.003|reload alternatiave_Object_5",
+        "Armature.003|reload_0",
+        "Armature.003|reload_Object_5",
+        "Armature.003|shooting_0",
+        "Armature.003|shooting_Object_5"
+      ],
+      "droppedAnimations": [
+        "Armature.003|idle action 1_0",
+        "Armature.003|idle action 1_Object_5",
+        "Armature.003|idle action 2_0",
+        "Armature.003|idle action 2_Object_5",
+        "Armature.003|idle_0",
+        "Armature.003|idle_Object_5",
+        "Armature.003|run cycle_0",
+        "Armature.003|run cycle_Object_5",
+        "Armature.003|walk_0",
+        "Armature.003|walk_Object_5"
+      ],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:13:36.535Z"
+    },
+    "awp": {
+      "weapon": "awp",
+      "file": "awp.glb",
+      "uid": "5e2f001d6e6245bcacf2b1e2de8892f4",
+      "title": "Low-Poly L118A1",
+      "author": "TastyTony",
+      "authorUsername": "TastyTony",
+      "authorUrl": "https://sketchfab.com/TastyTony",
+      "sourceUrl": "https://sketchfab.com/3d-models/low-poly-l118a1-5e2f001d6e6245bcacf2b1e2de8892f4",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 18379,
+      "triangles": 7321,
+      "outputBytes": 612436,
+      "lengthMeters": 1.24,
+      "scaleFactor": 0.00264,
+      "boundsMeters": {
+        "min": [
+          -0.03342,
+          -0.05877,
+          -0.8804
+        ],
+        "max": [
+          0.04859,
+          0.18147,
+          0.3596
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.3342,
+          -8.804,
+          -1.8147
+        ],
+        "max": [
+          0.4859,
+          3.596,
+          0.5877
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.08416,
+        -0.8804
+      ],
+      "muzzleCells": [
+        0,
+        -8.804,
+        -0.8416
+      ],
+      "prunedIslands": [],
+      "provenanceWarnings": [],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:24:00.992Z"
+    },
+    "rocket": {
+      "weapon": "rocket",
+      "file": "rocket.glb",
+      "uid": "da0deb112e734dd5b00cbb69cfb5f271",
+      "title": "RPG-7",
+      "author": "Willy Decarpentrie",
+      "authorUsername": "skudgee",
+      "authorUrl": "https://sketchfab.com/skudgee",
+      "sourceUrl": "https://sketchfab.com/3d-models/rpg-7-da0deb112e734dd5b00cbb69cfb5f271",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 3087,
+      "triangles": 3094,
+      "outputBytes": 3750608,
+      "lengthMeters": 1.12,
+      "scaleFactor": 0.003524,
+      "boundsMeters": {
+        "min": [
+          -0.04698,
+          -0.03968,
+          -0.4944
+        ],
+        "max": [
+          0.04698,
+          0.18076,
+          0.6256
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.4698,
+          -4.944,
+          -1.8076
+        ],
+        "max": [
+          0.4698,
+          6.256,
+          0.3968
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.10263,
+        -0.4944
+      ],
+      "muzzleCells": [
+        0,
+        -4.944,
+        -1.0263
+      ],
+      "prunedIslands": [],
+      "provenanceWarnings": [],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:32:47.825Z"
+    },
+    "laser": {
+      "weapon": "laser",
+      "file": "laser.glb",
+      "uid": "40d21fa900cc42ee9393e4459e1d4e60",
+      "title": "Laser Gun",
+      "author": "Delincoter",
+      "authorUsername": "Delincoter",
+      "authorUrl": "https://sketchfab.com/Delincoter",
+      "sourceUrl": "https://sketchfab.com/3d-models/laser-gun-40d21fa900cc42ee9393e4459e1d4e60",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 3379,
+      "triangles": 3288,
+      "outputBytes": 2609968,
+      "lengthMeters": 0.48,
+      "scaleFactor": 6.525234,
+      "boundsMeters": {
+        "min": [
+          -0.03135,
+          -0.08985,
+          -0.4206
+        ],
+        "max": [
+          0.03135,
+          0.21874,
+          0.0594
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.3135,
+          -4.206,
+          -2.1874
+        ],
+        "max": [
+          0.3135,
+          0.594,
+          0.8985
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.0925,
+        -0.42
+      ],
+      "muzzleCells": [
+        0,
+        -4.2,
+        -0.925
+      ],
+      "prunedIslands": [],
+      "provenanceWarnings": [],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:32:51.066Z"
+    },
+    "saber": {
+      "weapon": "saber",
+      "file": "saber.glb",
+      "uid": "900e70f33acf409799eb19d11f78d60c",
+      "title": "Lightsaber (Retractable)",
+      "author": "Bim44",
+      "authorUsername": "Bim44",
+      "authorUrl": "https://sketchfab.com/Bim44",
+      "sourceUrl": "https://sketchfab.com/3d-models/lightsaber-retractable-900e70f33acf409799eb19d11f78d60c",
+      "license": "CC BY 4.0",
+      "licenseSlug": "by",
+      "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
+      "downloadFormat": "glb",
+      "bakedStatic": true,
+      "vertices": 5527,
+      "triangles": 5171,
+      "outputBytes": 227516,
+      "lengthMeters": 0.29,
+      "scaleFactor": 0.012403,
+      "boundsMeters": {
+        "min": [
+          -0.03166,
+          -0.03205,
+          -0.145
+        ],
+        "max": [
+          0.03166,
+          0.03205,
+          0.145
+        ]
+      },
+      "boundsCells": {
+        "min": [
+          -0.3166,
+          -1.45,
+          -0.3205
+        ],
+        "max": [
+          0.3166,
+          1.45,
+          0.3205
+        ]
+      },
+      "gripMeters": [
+        0,
+        0,
+        0
+      ],
+      "muzzleMeters": [
+        0,
+        0.00039,
+        -0.145
+      ],
+      "muzzleCells": [
+        0,
+        -1.45,
+        -0.0039
+      ],
+      "prunedIslands": [],
+      "provenanceWarnings": [],
+      "keptAnimations": [],
+      "droppedAnimations": [],
+      "resizedTextures": [],
+      "fetchedAt": "2026-12-11T00:33:14.045Z"
+    }
+  }
+}
