@@ -491,10 +491,11 @@ export interface ScrollPartLike {
  * Binds the aperture's milled scrollbar to its scroller both ways: scrolling (touch, wheel, keys, focus) moves the
  * knurled thumb; dragging the thumb, pressing the track, or turning the wheel over the bar scrolls the panes.
  * The thumb's place is written as `--esc-thumb-size` / `--esc-thumb-at` (px) on the track; `data-scrollable` hides a
- * bar with nothing to scroll.
+ * bar with nothing to scroll. `zoom` is the CSS zoom the bar is drawn at (the HUD scale): pointer and wheel distances
+ * arrive in screen pixels and the scroll geometry is in the element's own, so they are divided by it.
  */
-export function bindApertureScrollbar(o: { scroller: ScrollerLike; track: ScrollPartLike; thumb: ScrollPartLike }): { sync(): void } {
-  const { scroller, track, thumb } = o
+export function bindApertureScrollbar(o: { scroller: ScrollerLike; track: ScrollPartLike; thumb: ScrollPartLike; zoom?: () => number }): { sync(): void } {
+  const { scroller, track, thumb, zoom = () => 1 } = o
   const sync = () => {
     const t = apertureThumb(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
     track.style.setProperty('--esc-thumb-size', `${t.size.toFixed(1)}px`)
@@ -517,7 +518,7 @@ export function bindApertureScrollbar(o: { scroller: ScrollerLike; track: Scroll
   thumb.addEventListener('pointermove', (ev: Event) => {
     const e = ev as unknown as PointerLike
     if (!drag || e.pointerId !== drag.id) return
-    scrollTo(drag.at0 + (e.clientY - drag.y0))
+    scrollTo(drag.at0 + (e.clientY - drag.y0) / zoom())
   })
   const end = (ev: Event) => { const e = ev as unknown as PointerLike; if (drag && e.pointerId === drag.id) drag = null }
   thumb.addEventListener('pointerup', end)
@@ -528,17 +529,43 @@ export function bindApertureScrollbar(o: { scroller: ScrollerLike; track: Scroll
     e.preventDefault()
     const top = track.getBoundingClientRect?.().top ?? 0
     const t = apertureThumb(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
-    scrollTo(e.clientY - top - t.size / 2)
+    scrollTo((e.clientY - top) / zoom() - t.size / 2)
   })
   track.addEventListener('wheel', (ev: Event) => {
     const e = ev as unknown as WheelLike
     e.preventDefault()
-    const line = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1
+    const line = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1 / zoom()
     scroller.scrollTop = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + e.deltaY * line))
     sync()
   }, { passive: false })
   sync()
   return { sync }
+}
+
+// ── Radio banks without voxels ──
+
+/**
+ * The click cues of the console's radio banks. The kit's toggle group plays them only while it holds the bank, and the
+ * console is released to CSS (#1372), so the page plays the same two: `press` as a key goes down under a pointer or
+ * Space, `tick` when the choice moves. A choice set from code fires no `change`, so it stays silent.
+ */
+export function bindBankCues(root: { addEventListener(type: string, listener: (e: Event) => void): void }, cue: (name: 'press' | 'tick', opts?: { target: Element }) => void): void {
+  const radioIn = (seat: Element | null | undefined) => seat?.querySelector<HTMLInputElement>(':scope > input[type="radio"]')
+  const press = (t: EventTarget | null) => {
+    const seat = (t as Element | null)?.closest?.('.vx-toggle-group > label')
+    const radio = radioIn(seat)
+    if (seat && radio && !radio.matches(':disabled')) cue('press', { target: seat })
+  }
+  root.addEventListener('pointerdown', (e) => { if ((e as PointerEvent).button === 0) press(e.target) })
+  root.addEventListener('keydown', (e) => {
+    const k = e as KeyboardEvent
+    // A focused radio is the event's target, inside its seat.
+    if (k.key === ' ' && !k.repeat) press(k.target)
+  })
+  root.addEventListener('change', (e) => {
+    const t = e.target as HTMLInputElement | null
+    if (t?.type === 'radio' && t.closest('.vx-toggle-group')) cue('tick')
+  })
 }
 
 /** The enclosure of the build saved now (the header's first words, before {@link bindHardwareBuild} keeps them live). */

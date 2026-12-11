@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import {
-  apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindHardwareBuild, craftHeaderMarkup, createTabRail, FINISH_ROUTE,
+  apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindBankCues, bindHardwareBuild, craftHeaderMarkup, createTabRail, FINISH_ROUTE,
   HARDWARE_BADGES, HARDWARE_BUILD_EVENT, isStudioShortcut, isTextEntry, KBD_HINTS_MARKUP, navigateSettings, SETTINGS_CRAFT_CSS, SETTINGS_TABS,
   onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
 } from '../page/settings-console.ts'
@@ -428,6 +428,44 @@ check('scrollbar follows the scroll and drives it: scroll, thumb drag, track pre
   assert.equal(track.props.get('--esc-thumb-at'), '170.0px')
   scroller.scrollHeight = 400; bar.sync()
   assert.equal(track.attrs.get('data-scrollable'), 'false')
+})
+
+check('scrollbar at a HUD zoom of 1.25: drag, track press and pixel wheel are measured in the element\'s own pixels', () => {
+  const part = (h) => Object.assign(events(), { clientHeight: h, style: { setProperty() {} }, setAttribute() {}, setPointerCapture() {}, getBoundingClientRect: () => ({ top: 100 }) })
+  const scroller = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400, addEventListener() {} }
+  const track = part(300), thumb = part(100)
+  bindApertureScrollbar({ scroller, track, thumb, zoom: () => 1.25 })
+  const pe = (clientY, target = thumb) => ({ clientY, pointerId: 1, target, preventDefault() {} })
+  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(262.5))
+  assert.equal(scroller.scrollTop, 200, '62.5 screen px is 50 of the 200 px travel')
+  thumb.fire('pointerup', pe(262.5))
+  track.fire('pointerdown', pe(100 + 187.5, track))
+  assert.equal(scroller.scrollTop, 400, 'a press at the middle of the zoomed track goes to the middle')
+  track.fire('wheel', { deltaY: -125, deltaMode: 0, preventDefault() {} })
+  assert.equal(scroller.scrollTop, 300, 'a pixel wheel step is screen pixels too')
+  track.fire('wheel', { deltaY: 2, deltaMode: 1, preventDefault() {} })
+  assert.equal(scroller.scrollTop, 332, 'a line step is already in local pixels')
+  assert.match(readFileSync(join(here, 'page', 'realm-ui.ts'), 'utf8'), /bindApertureScrollbar\(\{[^\n]*zoom: \(\) => hudZoom\(/, 'the console passes its zoom')
+})
+
+check('radio banks keep their click cues once released from voxels: press on pointer or Space, tick on a moved choice', () => {
+  const root = events(), heard = []
+  bindBankCues(root, (name) => heard.push(name))
+  const radio = { type: 'radio', disabled: false, matches() { return this.disabled }, closest: (s) => (s.startsWith('.vx-toggle-group') ? seat : null) }
+  const seat = { querySelector: () => radio }
+  root.fire('pointerdown', { button: 0, target: radio })
+  root.fire('change', { target: radio })
+  root.fire('keydown', { key: ' ', repeat: false, target: radio })
+  assert.deepEqual(heard, ['press', 'tick', 'press'])
+  heard.length = 0
+  root.fire('pointerdown', { button: 2, target: radio })
+  root.fire('keydown', { key: ' ', repeat: true, target: radio })
+  root.fire('keydown', { key: 'a', repeat: false, target: radio })
+  root.fire('change', { target: { type: 'checkbox', closest: () => null } })
+  radio.disabled = true
+  root.fire('pointerdown', { button: 0, target: radio })
+  assert.deepEqual(heard, [], 'other buttons, repeats, switches and disabled keys are silent')
+  assert.match(readFileSync(join(here, 'page', 'realm-ui.ts'), 'utf8'), /k\.release\?\.\(panel\)[\s\S]{0,200}bindBankCues\(panel,/, 'bound where the console is released')
 })
 
 // ── 6. #1331: one lit tab, and it is the focused one ──

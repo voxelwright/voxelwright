@@ -16,8 +16,8 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { bindApertureScrollbar, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, onSettingsNavigator, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, studioReachable, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
-import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { bindApertureScrollbar, bindBankCues, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, onSettingsNavigator, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, studioReachable, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
+import { applyUiAccess, hudZoom, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
@@ -1520,6 +1520,7 @@ type KitApi = {
   applySlimFinish?(name: string, rootEl?: HTMLElement | null): string
   sound?(on: boolean): void
   soundVolume?(scale: number): void
+  cue?(name: string, opts?: { target: Element }): void
 }
 
 /** Puts the realm's controls and Settings console on the page. Returns what the checks reach through `engine.realmControls`. */
@@ -1950,7 +1951,7 @@ export function realmControls(page: RealmPage) {
   const tabPanes = new Map<TabId, HTMLElement>(TABS.map((t) => [t.id, $<HTMLElement>(`#esc-pane-${t.id}`)]))
   // ── Hardware craft (#1372, settings-console.ts): the player's Finish & Fittings build, the Studio and badge keys, the phone aperture ──
   const craft = bindHardwareBuild({ root: panel, win: window, doc: document })
-  const aperture = bindApertureScrollbar({ scroller: panesScroll, track: $<HTMLElement>('.esc-scrollbar'), thumb: $<HTMLElement>('.esc-scroll-thumb') })
+  const aperture = bindApertureScrollbar({ scroller: panesScroll, track: $<HTMLElement>('.esc-scrollbar'), thumb: $<HTMLElement>('.esc-scroll-thumb'), zoom: () => hudZoom(panel) })
   if (typeof ResizeObserver === 'function') {
     const watchSize = new ResizeObserver(() => aperture.sync())
     watchSize.observe(panesScroll)
@@ -3058,6 +3059,8 @@ export function realmControls(page: RealmPage) {
       // The console stays machined CSS (#1372): its grooves, cavities and the build's materials are drawn by the sheet,
       // and voxels would cover them.
       k.release?.(panel)
+      // The released radio banks lose the kit's click cues with their voxels.
+      bindBankCues(panel, (name, opts) => k.cue?.(name, opts))
       // entry.ts and explore.ts adopt the "Back to the view" key they put in the footer: give it back to the sheet too.
       new MutationObserver((records) => {
         for (const r of records) if (r.target instanceof Element && r.target.hasAttribute('data-vx-live')) k.release?.(r.target)
