@@ -78,6 +78,8 @@ const HARNESS = `<!doctype html>
   import { driveTouch } from '/page/drive-touch.ts'
   import { driveReadout } from '/page/living.ts'
   import { createPoliceHud } from '/page/police-ui.ts'
+  import { garageUi } from '/page/garage-ui.ts'
+  import { wrapLabel } from '/kit/src/components/util.js'
   // The police's read-outs as police-ui.ts builds them: two stars, and health at 40% (shown below half).
   const police = createPoliceHud(document.body)
   const snap = { phase: 'wanted', stars: 2, heat: 0.5, seen: true, health: 40, maxHealth: 100, barProgress: 0, barKind: 'none', vehicleSwappedUnseen: false, layingLowIndoors: false, fixerReady: false, fixerCooldown: 0, fixerDialing: false, cruisers: 1, officers: 2, officersDown: 0, cruisersWrecked: 0, lastKnown: [0, 0, 0], time: 0, hitFlash: 0, outcomeTimer: 0 }
@@ -86,6 +88,11 @@ const HARNESS = `<!doctype html>
   // The tachometer as living.ts builds it, at 74 mph in third with most of the boost left.
   const tach = driveReadout(document.querySelector('[data-panel="drive-hud"]'), { storage: null, events: null })
   tach.update(119, 3, 0.62, true, 0.7)
+  // The garage's goal line as features/garages.ts sets it for the K3's delivery.
+  const garage = garageUi({ pick() {}, spray() {}, finish() {} })
+  window.__goal = (g) => garage.goal(g)
+  // The live voxel kit taking keys up: its own wrapLabel moves every child but its canvas into .vx-label.
+  window.__wrap = (selector) => [...document.querySelectorAll(selector)].map((el) => { wrapLabel(el) }).length
   window.__beside = (on) => offerEnter('beside', on ? { verb: 'drive', name: 'Toro Furia', enter: () => {} } : null)
   const controls = input(document.getElementById('c'), { phone: true })
   const watchers = new Set()
@@ -139,7 +146,7 @@ const ARMED = { weaponName: 'Rifle', active: true, spreadRad: 0.002, moveSpeed: 
 const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
 const TOP = '#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig'
 const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"], #where'
-const DRIVE = '[data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
+const DRIVE = '#garage-goal, [data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
 
 /** What is shown of `selector`: name, box, whether it is a key (a lens is expected) and what its lens looks like. */
 const look = (page, selector) => page.evaluate((selector) => {
@@ -162,6 +169,22 @@ const look = (page, selector) => page.evaluate((selector) => {
       }
     })
 }, selector)
+
+/**
+ * The kit wraps every key's children (its lens and gear with them) into .vx-label, and the HUD's next passes (every
+ * 250 ms) must leave each key one lens, its first child again, and Settings one gear: counted over all descendants, as a
+ * copy left inside .vx-label is still painted.
+ */
+const wrapped = async (page, selector, what) => {
+  const n = await page.evaluate(async (s) => { const n = window.__wrap(s); await window.__tick(); return n }, selector)
+  const keys = await page.evaluate((s) => [...document.querySelectorAll(s)].map((el) => ({
+    name: el.dataset.act ?? [...el.classList].filter((c) => !c.startsWith('vx-'))[0] ?? el.tagName,
+    wrapped: !!el.querySelector(':scope > .vx-label'), lenses: el.querySelectorAll('.hud-lens').length,
+    first: !!el.firstElementChild?.classList.contains('hud-lens'), fold: el.matches('.fold'), gears: el.querySelectorAll('.ic-gear').length,
+  })), selector)
+  const bad = keys.filter((k) => !(k.wrapped && k.lenses === 1 && k.first && k.gears === (k.fold ? 1 : 0)))
+  check(n > 0 && keys.some((k) => k.fold) && bad.length === 0, `${what}: wrapped by the kit, each key still has one lens, first, and Settings one gear (${bad.map((k) => `${k.name} lenses ${k.lenses} gears ${k.gears} first ${k.first}`).join('; ') || `${keys.length} keys`})`)
+}
 
 /** A thumb held on `selector`'s middle (a real touch, not a state set by hand): what its lens shows meanwhile. */
 const thumbOn = async (page, cdp, selector) => {
@@ -266,6 +289,7 @@ try {
     // (Drifting, with the camera's name and a hint up under the dial: everything that stands round it at once.)
     await page.evaluate(async () => {
       window.__tool(2); window.__drive(true)
+      window.__goal({ title: 'Deliver the K3', sub: 'Avenue Body Shop, South Van Ness Avenue' })
       for (const [sel, words] of [['.dh-cam', 'Close chase'], ['.dh-note', 'Hold Gas to drive']]) { const el = document.querySelector(`[data-panel="drive-hud"] ${sel}`); el.textContent = words; el.hidden = false }
       await window.__tick()
     })
@@ -273,6 +297,8 @@ try {
     await shot('driving')
     layout(drive, 'driving')
     const at = (n) => drive.find((k) => k.name === n)
+    const goal = at('#garage-goal')
+    check(!!goal, `the delivery's goal line is up while driving (${goal ? `${Math.round(goal.left)},${Math.round(goal.top)} ${Math.round(goal.right - goal.left)}x${Math.round(goal.bottom - goal.top)}` : 'not shown'})`)
     const rail = ['[horn]', '[radio]', '[cam]', '[leave]', '.ph-trig', '.fold'].map(at)
     check(rail.every(Boolean), `the rail: Horn, Radio, Camera, Exit, Phone, Settings (${drive.map((k) => k.name).join(' ')})`)
     if (rail.every(Boolean)) {
@@ -291,7 +317,9 @@ try {
     for (const act of ['gas', 'brake', 'boost']) accents[act] = await thumbOn(page, cdp, `.dt-cluster [data-act="${act}"]`)
     check(/46 229 120/.test(accents.gas.accent) && /255 71 38/.test(accents.brake.accent) && /75 232 255/.test(accents.boost.accent) && Object.values(accents).every((a) => /matrix\(0\.96/.test(a.scale)),
       `held by a thumb, Gas blooms Emerald, Brake Vermilion, Boost Ice Cyan, each sunk to 0.96 (${JSON.stringify(accents)})`)
-    await page.evaluate(async () => { window.__drive(false); await window.__tick() })
+    await wrapped(page, `#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="living"] .vx-button`, 'driving')
+    await page.evaluate(async () => { window.__goal(null); window.__drive(false); await window.__tick() })
+    await wrapped(page, `${ARC}, ${TOP}`, 'on foot again')
     await ctx.close()
   }
 } finally {

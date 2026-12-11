@@ -1270,6 +1270,10 @@ html .hud-lens { display: none; }
     html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"].show { transform: none; }
     html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { top: calc(var(--m-top) + 52px); }
+    /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn, wrapping to fit: centred on
+       the screen it stood on Horn. (232 px in from the left clears the dial; the rail's Horn is 304 px in from the right.) */
+    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 10px 7px; text-wrap: balance; }
+    html[data-hud].driving #garage-goal b { letter-spacing: 0.08em; }
   }
 
   /* ── Driving: the thumb clusters (drive-touch.ts lays them out): the same lenses, with their accents ── */
@@ -2033,16 +2037,24 @@ export function playHud(o: {
   // its waveform. By touch these keys are not taken up by the voxel kit: the lens is their face. (drive-touch.ts builds
   // its keys with their lens; a key that loses it, as when its picture is put in, gets it back on the next pass.)
   const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, html.driving [data-panel="living"] .vx-button'
+  // (The kit's wrapLabel, where it does take a key up, moves its lens and gear into .vx-label: they are looked for among
+  // all descendants, or each pass puts another beside the one inside.)
   const lensUp = () => {
     for (const el of document.querySelectorAll<HTMLElement>(LENS_KEYS)) {
-      if (el.classList.contains('fold') && !el.querySelector(':scope > .ic-gear')) el.insertAdjacentHTML('beforeend', GEAR_SVG)
+      if (el.classList.contains('fold')) {
+        const [gear, ...extra] = el.querySelectorAll('.ic-gear')
+        for (const x of extra) x.remove()
+        if (!gear) el.insertAdjacentHTML('beforeend', GEAR_SVG)
+      }
       if (el.classList.contains('rt-trig') && !el.querySelector('.rt-wave')) el.insertAdjacentHTML('beforeend', RT_WAVE)
-      if (el.firstElementChild?.classList.contains('hud-lens')) continue
-      el.querySelector(':scope > .hud-lens')?.remove()
-      const lens = document.createElement('span')
-      lens.className = 'hud-lens'
-      lens.setAttribute('aria-hidden', 'true')
-      el.prepend(lens)
+      let [lens, ...extra] = el.querySelectorAll('.hud-lens')
+      for (const x of extra) x.remove()
+      if (!lens) {
+        lens = document.createElement('span')
+        lens.className = 'hud-lens'
+        lens.setAttribute('aria-hidden', 'true')
+      }
+      if (el.firstElementChild !== lens) el.prepend(lens)
     }
   }
   let lensAt = -1e9
