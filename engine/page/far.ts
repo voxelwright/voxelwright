@@ -202,7 +202,7 @@ const FAR_GLASS_STEP = '0.72'
  * rule twice: near from bay/bake.py (`[3, 3, 4, 2, 4, 3, 16, 14, 9, 22, 1, 5][seed % 12]`, a grey for one in five) and
  * far from landing/ina/looks.py (`LOW[seed % 12]`), both seeded by the crc of the city's id for it, so a far house's LOW
  * colour says which guess the near made (LOW's first two are one colour, and both guesses are hue 3). Under Style C
- * core.wasm's `style_c_boost` moves a guessed hue into the plates' family and gives it a mid tone by hue alone; the far
+ * core.wasm's `style_c_boost` moves a guessed hue onto the plates' spread of hues and gives it a mid tone; the far
  * house takes the same in hue and saturation at its own brightness, so it keeps its colour as it crosses into the cells.
  * Not matched (a pop at the far's edge, as before #1103): the near's one-in-five grey guesses, which the far cannot tell
  * from its data and draws in the slot's colour; the dusty pale third of the gold guesses, which the near draws coral by

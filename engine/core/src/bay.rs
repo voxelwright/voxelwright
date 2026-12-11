@@ -4184,7 +4184,7 @@ fn style_c_off_plate(hue: u8) -> bool {
     matches!(hue, 4 | 5 | 15..=22)
 }
 
-/// The hue a guessed wall is drawn in (#1103, owner 2026-12-09). The hues of the bake's guess that no plate paints
+/// The hue a guessed wall is drawn in (#1103). The hues of the bake's guess that no plate paints
 /// move onto the plates: royal blue (16) to bay blue (14), magenta (22, and 20 and 21) and lime (5) to strawberry pink
 /// (23), lemon (4) to cerulean (13); and the dusty pale third of the gold guesses (hue 3 in tone 7) to coral (1). The
 /// bake gives hue 3 to three of its twelve slots and lemon to two (`STYLE_C_GUESS_HUES`), so before this every other
@@ -4206,8 +4206,8 @@ fn style_c_in_family(hue: u8, tone: u8) -> u8 {
 /// Style C (#1057, #1103): a plaster wall is made more vivid. A pale painted tone (kinds.rs tones 0, 1, 2 and 7: cream,
 /// pastel, soft, dusty pale) becomes the mid one (3), or the soft one (2) in a loud hue (`style_c_loud`); the page
 /// draws both of those on plaster at the cream's value (march.ts `styleCWall`, far.ts `farStyleCWall`), so a wall gains
-/// colour without going darker. A `guessed` wall (the bake's guess, nothing known of it) also moves out of an
-/// off-plate hue (`style_c_in_family`); any other wall keeps its hue exactly. Mid, vivid, deep, dark and dusty tones
+/// colour without going darker. A `guessed` wall (the bake's guess, nothing known of it) also moves onto the plates'
+/// hues and is spread over them (`style_c_in_family`); any other wall keeps its hue exactly. Mid, vivid, deep, dark and dusty tones
 /// are left. Greys and white (a fifth of the guess: the plates' few neutral fronts), a material's own colour and every
 /// other material are returned as they are. It reads only the kind and the flag, and it is its own fixed point.
 fn style_c_wall(k: Kind, guessed: bool) -> Kind {
@@ -16242,7 +16242,7 @@ mod style_c_walls_tests {
     }
 
     /// The detector (#1057, #1103): Style C makes the city's own colours more vivid and never repaints them. A wall the
-    /// bake guessed moves out of an off-plate hue within its family (`style_c_in_family`), then at most two steps round
+    /// bake guessed moves onto the plates' spread of hues (`style_c_in_family`), then at most two steps round
     /// the wheel to keep a neighbour's colour apart, and never into an off-plate hue; any other wall keeps its hue
     /// exactly. None loses saturation (but in a loud hue, which is drawn soft, tone 2); a grey, white or the material's
     /// own colour is not changed; and none is darkened (a deep, dark or dusty dark tone is never chosen, nor taken from

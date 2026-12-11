@@ -301,9 +301,9 @@ function intFn(wgsl, name, consts) {
   return new Function(...Object.keys(consts), `return function ${name}(${params.join(', ')}) {${body}}`)(...Object.values(consts))
 }
 
-/** The most of a city's (or a street's) coloured plaster walls one hue may hold under Style C: the hill-day-car street
- * of Wave 7A-1 (#1103) read as one amber with gold at 34% of coloured walls on the 40 densest tiles; the plates show
- * no colour on more than about a fifth of their fronts. */
+/** The most of a city's (or a street's) coloured plaster walls one hue may hold under Style C: the lead's bound after
+ * Wave 7A-1 (#1103), where the hill-day-car street read as one amber with gold at 34% of coloured walls on the 40
+ * densest tiles. Not measured on the plates (their boxes are too few to give each hue a share). */
 export const MIX_MAX_SHARE = 0.22
 /** The families a street's guessed walls must span (hues of the 24-step wheel, kinds.rs): warm terracotta, coral,
  * orange and blush; coastal blue; warm ochre. */
@@ -426,6 +426,11 @@ async function check() {
     const k = guess.wall(s), out = (k >> 8) < 16 ? k : near.get(k)
     if ((out >> 8) < 16 || classify(drawn(out)).kind !== 'colour') neutral++
   }
+  // The mix of the guesses alone (no neighbours to nudge them): no hue over MIX_MAX_SHARE, none off the plates, warm,
+  // blue and ochre all there. Before #1103's spread, gold was half of the coloured guesses.
+  const mix = seeds.map((s) => guess.wall(s)).filter((k) => (k >> 8) >= 16).map((k) => hueOf(near.get(k)))
+  for (const f of judgeMix(mix, 'guessed walls over the city numbers', true)) fail(f)
+  { const c = new Array(24).fill(0); mix.forEach((h) => c[h]++); notes.push(`guessed walls over ${mix.length} city numbers by hue: ${c.map((n, h) => (n ? `${h}:${(100 * n / mix.length).toFixed(1)}%` : '')).filter(Boolean).join(' ')}`) }
   const share = neutral / N, slack = 3 * Math.sqrt((share * (1 - share)) / N), max = Math.max(BOUNDS.neutralMax, KEPT_GREYS)
   if (share > max + slack || share < BOUNDS.neutralMin - slack) fail(`${(share * 100).toFixed(1)}% of guessed walls white, grey or cream (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%, the kept greys ${(KEPT_GREYS * 100).toFixed(0)}%)`)
   notes.push(`neutral share of guessed walls ${(share * 100).toFixed(1)}% (plates ${(BOUNDS.neutralMin * 100).toFixed(1)} to ${(BOUNDS.neutralMax * 100).toFixed(1)}%)`)
