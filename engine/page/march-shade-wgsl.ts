@@ -855,9 +855,10 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let wC = 1.0 - smoothstep(0.5, 0.95, pxSpan);
   let pMidSpark = mix(0.5, sM, wM);
   let pNearSpark = mix(0.5, sA, wA) * 0.40 + mix(0.5, sB, wB) * 0.34 + mix(0.5, n5.x, wC) * 0.26;
-  // Peaks only: about the top tenth of each field, squared so a glint has a hard core and no soft halo.
-  let glintMid = pow(smoothstep(0.70, 0.86, pMidSpark), 2.0) * wM;
-  let glintNear = pow(smoothstep(0.63, 0.77, pNearSpark), 2.0) * max(wA, wB);
+  // Peaks only, squared so a glint has a hard core and no soft halo: about 3% of near water sparkles (the warped
+  // fields lit about 9% in broad hooks), measured by a CPU Monte Carlo of this function.
+  let glintMid = pow(smoothstep(0.65, 0.81, pMidSpark), 2.0) * wM;
+  let glintNear = pow(smoothstep(0.59, 0.73, pNearSpark), 2.0) * max(wA, wB);
   let crestTip = smoothstep(0.05, 0.34, v1 * 0.45 + v2 * 0.60 + v3 * 0.70 + v4 * 0.60);
   let sparkRaw = max(glintNear, glintMid * 0.85) * (0.35 + 0.65 * smoothstep(0.03, 0.16, nearSlope)) * (0.25 + 0.75 * crestTip);
 

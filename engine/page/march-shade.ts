@@ -2532,8 +2532,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             // Style C wet night (#1082): the overcast sky and haze a soaked road mirrors are dimmed against the open sky in
             // the same direction, the lights it mirrors are lifted, and its own lamp sheens are not buried under the
             // mirror. Same on every path (split, inline, sky only past the trace's 320 m), so nothing steps at a cutoff.
-            seen = asphWetSeen(seen, dot(sky(safe, reflectCloud), vec3f(0.2126, 0.7152, 0.0722)), wetNight);
-            add = own * asphWetOwn(mirror, wetNight) + seen * waveMod * mirror;
+            // A pixel with no traced hit (reflT < 0) shows sky, whichever sky function drew it (the split pass's
+            // reflSky is whitened and on the reflected exposure), so it is its own reference: always the sky's share.
+            let lumWet = vec3f(0.2126, 0.7152, 0.0722);
+            let wetSkyLum = select(dot(sky(safe, reflectCloud), lumWet), dot(seen, lumWet), reflT < 0.0);
+            seen = asphWetSeen(seen, wetSkyLum, wetNight);
+            add = own * asphWetOwn(mirror, wp.puddle, wetNight) + seen * waveMod * mirror;
           } else {
             add = mix(own, seen * waveMod, mirror);
           }
