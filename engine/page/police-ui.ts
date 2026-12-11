@@ -3,6 +3,7 @@
 // to the nearest respray garage.
 //
 // Strictly erasable TypeScript. Pure helpers (`drawPoliceMapLayer`, `derivePoliceHud`) run in Node without DOM.
+import { createHealthVisibility } from './hud-shell.ts'
 import type { PhoneApp } from './phone.ts'
 import { MAX_STARS, type PoliceMapSnapshot, type PoliceSnapshot } from './police.ts'
 import { COP_FLASH_HZ, copFlash, RACE_MAP_COLORS, type RaceMapContext, type RaceMapTransform } from './racing/race-minimap.ts'
@@ -278,32 +279,34 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   flex: none;
   width: 15px;
   height: 15px;
-  fill: rgba(255, 255, 255, 0.11);
+  /* An unlit star is a dark recessed socket; a lit one a glowing Golden Gate Vermilion LED (#1329). */
+  fill: #1d2127;
+  stroke: rgb(0 0 0 / 0.55);
+  stroke-width: 0.6px;
   transition: fill 0.14s ease, opacity 0.14s ease;
 }
 .police-hud .ph-star.on {
-  fill: #ff4d5e;
+  fill: var(--vx-vermilion, #ff4f24);
+  filter: drop-shadow(0 0 2.5px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)));
 }
-.police-hud .ph-wanted[data-tone="wanted"] .ph-star.on {
-  animation: ph-siren-star 0.55s steps(2) infinite;
-}
+/* (The state is said by how the lit stars behave, never by another colour: wanted holds steady, evading blinks,
+   searching breathes, busted flashes fast.) */
 .police-hud .ph-wanted[data-tone="evading"] .ph-star.on {
-  fill: #ffbe66;
   animation: ph-evade-star 0.85s ease-in-out infinite;
 }
 .police-hud .ph-wanted[data-tone="searching"] .ph-star.on {
-  fill: #6ab0ff;
   animation: ph-search-star 1.2s ease-in-out infinite;
 }
 .police-hud .ph-wanted[data-tone="busted"] .ph-star.on {
-  fill: #ff4d5e;
-  animation: ph-siren-star 0.26s steps(2) infinite;
+  animation: ph-evade-star 0.26s steps(2) infinite;
 }
 .police-hud .ph-wanted[data-tone="fixer"] .ph-star.on {
-  fill: var(--vx-hw-cyan, #6ef7e6);
+  fill: var(--vx-hw-amber, #ffbe66);
+  filter: drop-shadow(0 0 2.5px var(--vx-hw-amber-glow, rgb(255 179 71 / 0.5)));
 }
 
-/* ── Always-Displayed Machined Hardware Health Meter (docked cleanly under #minimap) ── */
+/* ── Health meter: shown only while it matters (#1329). By touch it docks under the minimap; on the desk it is the slim
+   top-left capsule set below. ── */
 .police-hud .ph-health {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
@@ -436,6 +439,49 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   }
 }
 
+/* ── Desk (#1329): health top left only while it matters; stars top right under the weapon pod, flush to the top
+   when no pod shows. Both machined smoked glass. (#over, their panel's root, already grows with --hud-scale, as #realm
+   and the pod do: their offsets share one scale.) ── */
+@media (pointer: fine) {
+  .police-hud :is(.ph-wanted, .ph-health) {
+    border: 0;
+    border-radius: 0;
+    background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));
+    backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+    -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
+    box-shadow:
+      0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset,
+      0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
+      0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset;
+  }
+  .police-hud .ph-health {
+    top: var(--vx-hud-edge-top, 9px);
+    left: var(--vx-hud-edge-left, 9px);
+    bottom: auto;
+    width: 172px;
+    height: 22px;
+    gap: 6px;
+    padding: 4px 6px 4px 7px;
+  }
+  /* (Under the servers key or a shared world's tag while they show.) */
+  html:not(.away):has(#realm .lobbies, #lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
+  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-hw-go, #36d977); filter: drop-shadow(0 0 3px rgb(54 217 119 / 0.6)); }
+  .police-hud .ph-health-ic svg { width: 10px; height: 10px; }
+  .police-hud .ph-health-track { gap: 3px; padding: 2px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
+  .police-hud .ph-health-seg { border-radius: 0; background: #15191d; box-shadow: 0 1px 1px rgb(0 0 0 / 0.7) inset; }
+  .police-hud .ph-health-seg > i { border-radius: 0; }
+  .police-hud .ph-wanted {
+    top: var(--wp-top, var(--vx-hud-edge-top, 9px));
+    right: var(--wp-right, var(--vx-hud-edge-right, 9px));
+    padding: 4px 6px;
+  }
+  /* The weapon pod shows (the wheel's HUD, a tool in hand): the stars stand under it. */
+  html[data-hud="wheel"]:not(.holstered):not(.in-interior):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + 50px); }
+  .police-hud .ph-stars { gap: 6px; padding: 3px 6px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
+  .police-hud .ph-star { width: 17px; height: 17px; }
+}
+
 .police-hud .ph-flash {
   position: fixed;
   inset: 0;
@@ -487,10 +533,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 0 0 1.5px rgba(77, 141, 255, 0.75), 0 8px 22px rgba(0, 0, 0, 0.5) !important;
 }
 
-@keyframes ph-siren-star {
-  0% { fill: #ff4d5e; }
-  50% { fill: #4d8dff; }
-}
 @keyframes ph-evade-star {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.42; }
@@ -639,6 +681,8 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
 
   let lastMmClass = ''
   let lastHp = -1
+  // Health shows only while it matters (#1329): on a hit, while below full, and for 10 s after the last of those.
+  const healthShown = createHealthVisibility()
 
   return {
     update(snap, suspended = false) {
@@ -681,8 +725,11 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
         }
       }
 
-      if (healthCard.hidden !== !v.showHealth) healthCard.hidden = !v.showHealth
-      if (v.showHealth) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (v.hitFlash > 0.02) healthShown.hurt(now)
+      const showHealth = v.showHealth && healthShown.update(snap.health, snap.maxHealth, now)
+      if (healthCard.hidden !== !showHealth) healthCard.hidden = !showHealth
+      if (showHealth) {
         healthCard.dataset.tone = v.healthTone
         if (v.healthPct !== lastHp) {
           lastHp = v.healthPct
@@ -720,81 +767,121 @@ export interface FixerAppHooks {
   surrender(): boolean
 }
 
+/** What the BayOS Fixer shows for a snapshot (#1336): pure, so Node checks it. */
+export interface FixerView {
+  wanted: boolean
+  /** Lit stars, 0..MAX_STARS. */
+  stars: number
+  /** The status LED: pulsing Vermilion while wanted, green when clear. */
+  led: 'wanted' | 'clear'
+  /** "3★ WANTED · 5 cruisers", or "0★ CLEAR · No active SFPD dispatch". */
+  line: string
+  clearLabel: string
+  clearDisabled: boolean
+  surrenderDisabled: boolean
+}
+
+export function fixerView(s: PoliceSnapshot): FixerView {
+  const wanted = s.stars > 0 && s.phase !== 'clear'
+  const stars = wanted ? Math.max(0, Math.min(MAX_STARS, s.stars)) : 0
+  const line = wanted
+    ? `${stars}★ ${s.phase === 'wanted' ? 'WANTED' : s.phase.toUpperCase()} · ${s.cruisers} cruiser${s.cruisers === 1 ? '' : 's'}`
+    : '0★ CLEAR · No active SFPD dispatch'
+  const clearLabel = s.fixerDialing
+    ? 'Clearing dispatch records…'
+    : s.fixerCooldown > 0
+      ? `Fixer busy (${s.fixerCooldown}s)`
+      : s.stars > 4
+        ? 'Too hot at 5★ (Respray or Evade)'
+        : 'Call Fixer · Clear Wanted'
+  return { wanted, stars, led: wanted ? 'wanted' : 'clear', line, clearLabel, clearDisabled: !s.fixerReady, surrenderDisabled: !wanted || s.phase === 'busted' }
+}
+
+const FX_STAR = '<svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><path d="m12 2.6 2.9 6 6.5.8-4.8 4.5 1.2 6.5L12 17.3l-5.8 3.1 1.2-6.5-4.8-4.5 6.5-.8Z"/></svg>'
+const FX_SHIELD = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2.6 19.5 5.6v5.8c0 4.7-3.2 8.6-7.5 10.2-4.3-1.6-7.5-5.5-7.5-10.2V5.6Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m12 7.8 1.3 2.7 3 .4-2.2 2 .6 3-2.7-1.5-2.7 1.5.6-3-2.2-2 3-.4Z" fill="currentColor"/></svg>'
+
 export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
   return {
     id: 'fixer',
     name: 'Fixer',
-    accent: 'linear-gradient(145deg,#1f2d42,#101621)',
+    accent: 'linear-gradient(160deg,#6e1716,#3a0a0c)',
     order: 25,
     iconSvg:
-      '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M16 4l9 4v7.5c0 5.6-3.8 10.2-9 12.5-5.2-2.3-9-6.9-9-12.5V8l9-4z" fill="#4d8dff"/><path d="M16 9.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L16 17.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z" fill="#eef5ff"/></svg>',
+      '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M16 4l9 4v7.5c0 5.6-3.8 10.2-9 12.5-5.2-2.3-9-6.9-9-12.5V8l9-4z" fill="#ff4f24"/><path d="M16 9.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L16 17.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z" fill="#3a0a0c"/></svg>',
     mount(container, ctx) {
       container.innerHTML = `
         <div class="fixer-app">
-          <header><i aria-hidden="true">★</i><h2>SFPD Fixer</h2></header>
+          <header>${FX_SHIELD}<h2>SFPD Fixer</h2></header>
           <main>
-            <section class="fx-card">
-              <div class="fx-label">Wanted status</div>
-              <div class="fx-stars" aria-live="polite">CLEAR</div>
-              <div class="fx-meta"></div>
+            <section class="fx-card" aria-label="Wanted status">
+              <div class="fx-card-top"><span class="fx-label">Wanted status</span><span class="fx-led" data-state="clear" aria-hidden="true"></span></div>
+              <div class="fx-stars" role="img" aria-label="Clear">${FX_STAR.repeat(MAX_STARS)}</div>
+              <div class="fx-meta" aria-live="polite"></div>
             </section>
-            <button type="button" class="fx-btn fx-primary" data-act="clear">
-              <span>Call Fixer · Clear Wanted</span><b>→</b>
-            </button>
-            <button type="button" class="fx-btn" data-act="garage">
-              <span>GPS to Nearest Garage (Respray)</span><b>→</b>
-            </button>
-            <button type="button" class="fx-btn fx-danger" data-act="surrender">
-              <span>Surrender to SFPD</span><b>×</b>
-            </button>
+            <div class="fx-actions">
+              <button type="button" class="fx-btn fx-primary" data-act="clear"><span>Call Fixer · Clear Wanted</span><b aria-hidden="true">→</b></button>
+              <button type="button" class="fx-btn" data-act="garage"><span>GPS to Nearest Garage</span><b aria-hidden="true">→</b></button>
+              <button type="button" class="fx-btn fx-danger" data-act="surrender"><span>Surrender to SFPD</span></button>
+            </div>
             <output class="fx-out" aria-live="polite"></output>
-            <p class="fx-note">Ways to lose heat: break line of sight until search ends, swap vehicles out of sight, respray at any garage, or call the Fixer (1★–4★).</p>
+            <p class="fx-note">Lose heat by staying out of sight until the search ends (swapping cars unseen speeds it up), or with a respray at any garage.</p>
           </main>
         </div>
         <style>
-          .fixer-app { flex:1; min-height:0; overflow:auto; color:#edf2f7; background:#121720; font:500 13px/1.35 system-ui,sans-serif; }
+          .fixer-app { --fx-accent: var(--vx-vermilion, #ff4f24); flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; color:#f4f1ec; background:#121316; font:500 13px/1.35 -apple-system,system-ui,sans-serif; }
           .fixer-app * { box-sizing:border-box; }
-          .fixer-app header { height:44px; display:flex; align-items:center; gap:9px; padding:0 16px; background:#0f141c; border-bottom:1px solid #263244; }
-          .fixer-app header i { color:#6ef7e6; font-style:normal; font-size:18px; }
-          .fixer-app h2 { margin:0; font:700 12px/1 system-ui,sans-serif; letter-spacing:.18em; text-transform:uppercase; }
-          .fixer-app main { padding:14px 16px; display:grid; gap:10px; }
-          .fx-card { padding:12px 14px; border-radius:8px; background:#18202c; border:1px solid #2b384c; display:grid; gap:4px; }
-          .fx-label { font:700 10px/1.2 system-ui,sans-serif; letter-spacing:.14em; text-transform:uppercase; color:#8fa4bc; }
-          .fx-stars { font:800 20px/1.2 system-ui,sans-serif; letter-spacing:.08em; color:#6ef7e6; }
-          .fx-stars.hot { color:#ff6b78; }
-          .fx-meta { font-size:12px; color:#b5c5d6; }
-          .fx-btn { width:100%; min-height:44px; border-radius:6px; border:1px solid #304056; background:#1b2432; color:#edf2f7; display:flex; align-items:center; justify-content:space-between; padding:0 13px; font:650 13px/1.1 system-ui,sans-serif; cursor:pointer; }
-          .fx-btn.fx-primary { background:linear-gradient(115deg,#356de0,#254ea8); border-color:#5b94ff; color:#ffffff; }
-          .fx-btn.fx-danger { background:#27191e; border-color:#68333e; color:#ff9aa4; }
+          .fixer-app header { height:52px; display:flex; align-items:center; gap:10px; padding:0 18px; background:#121316; border-bottom:1px solid rgb(255 255 255 / 0.09); color:#d8d3cb; }
+          .fixer-app h2 { margin:0; color:#f4f1ec; font:800 18px/1 -apple-system,system-ui,sans-serif; letter-spacing:.01em; text-transform:uppercase; white-space:nowrap; }
+          .fixer-app main { padding:16px; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+          .fx-card { padding:14px 16px 16px; border-radius:16px; background:linear-gradient(180deg,#1e1f24,#16171a); border:1px solid rgb(255 255 255 / 0.1); box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 0 rgb(0 0 0 / 0.45); display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:10px; }
+          .fx-card-top { display:flex; align-items:center; justify-content:space-between; }
+          .fx-label { font:700 11.5px/1.2 -apple-system,system-ui,sans-serif; letter-spacing:.06em; text-transform:uppercase; color:#a8a39b; white-space:nowrap; }
+          .fx-led { width:10px; height:10px; border-radius:50%; background:#34d17a; box-shadow:0 0 8px rgb(52 209 122 / 0.7); }
+          .fx-led[data-state="wanted"] { background:var(--fx-accent); box-shadow:0 0 10px rgb(255 79 36 / 0.8); animation:fx-led 1.1s ease-in-out infinite; }
+          @keyframes fx-led { 50% { opacity:.35; box-shadow:0 0 2px rgb(255 79 36 / 0.3); } }
+          .fx-stars { display:flex; align-items:center; gap:6px; }
+          .fx-stars svg { flex:0 1 34px; width:100%; max-width:34px; min-width:0; height:auto; aspect-ratio:1; fill:transparent; stroke:#55565c; stroke-width:1.3; stroke-linejoin:round; }
+          .fx-stars svg.on { fill:var(--fx-accent); stroke:var(--fx-accent); filter:drop-shadow(0 0 6px rgb(255 79 36 / 0.45)); }
+          .fx-meta { font:750 17px/1.2 -apple-system,system-ui,sans-serif; color:#f4f1ec; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+          .fx-actions { display:grid; gap:10px; }
+          .fx-btn { width:100%; min-height:48px; border-radius:12px; border:1px solid #3a3b41; background:#24252a; color:#f4f1ec; display:flex; align-items:center; justify-content:center; gap:8px; padding:6px 14px; font:650 15px/1.1 -apple-system,system-ui,sans-serif; text-align:center; cursor:pointer; transition:transform 90ms ease; }
+          .fx-btn:active:not(:disabled) { transform:translateY(1px) scale(.985); }
+          .fx-btn b { font-weight:500; }
+          .fx-btn.fx-primary { background:var(--fx-accent); border-color:var(--fx-accent); color:var(--vx-vermilion-ink, #1c0a05); }
+          .fx-btn.fx-danger { background:#3a1414; border-color:#6a2420; color:#ff7a66; }
           .fx-btn:disabled { opacity:.48; cursor:default; }
-          .fx-out { display:block; min-height:16px; font-size:12px; color:#8ceee2; }
-          .fx-note { margin:2px 0 0; font-size:11.5px; color:#8fa4bc; line-height:1.45; }
+          .fx-btn:focus-visible { outline:2px solid #f4f1ec; outline-offset:2px; }
+          .fx-out { display:block; min-height:16px; font-size:12.5px; color:#d8d3cb; text-align:center; }
+          .fx-note { margin:0; font-size:12px; color:#8e8a84; line-height:1.45; text-align:center; }
+          @media (prefers-reduced-motion: reduce) { .fx-led[data-state="wanted"] { animation:none; } .fx-btn { transition:none; } }
+          html[data-vx-motion="reduce"] .fx-led[data-state="wanted"] { animation:none; }
+          @media (prefers-contrast: more) { .fx-card, .fx-btn { border-color:#b9afa4; } .fx-label, .fx-note { color:#f4f1ec; } }
         </style>`
 
       const starsEl = container.querySelector<HTMLElement>('.fx-stars')!
+      const starEls = [...starsEl.querySelectorAll('svg')]
+      const ledEl = container.querySelector<HTMLElement>('.fx-led')!
       const metaEl = container.querySelector<HTMLElement>('.fx-meta')!
       const clearBtn = container.querySelector<HTMLButtonElement>('[data-act="clear"]')!
+      const clearLabel = clearBtn.querySelector('span')!
       const garageBtn = container.querySelector<HTMLButtonElement>('[data-act="garage"]')!
       const surrenderBtn = container.querySelector<HTMLButtonElement>('[data-act="surrender"]')!
       const outEl = container.querySelector<HTMLOutputElement>('.fx-out')!
 
+      // Every tick writes only what changed, in place: keyboard and pad focus stay on the key that has it.
+      let shownStars = -1
       const refresh = () => {
-        const s = hooks.snapshot()
-        const wanted = s.stars > 0 && s.phase !== 'clear'
-        starsEl.textContent = wanted ? '★'.repeat(s.stars) + '☆'.repeat(MAX_STARS - s.stars) : 'ALL CLEAR'
-        starsEl.classList.toggle('hot', wanted)
-        metaEl.textContent = wanted
-          ? `${s.phase.toUpperCase()} · ${s.cruisers} cruiser${s.cruisers === 1 ? '' : 's'} · ${s.officers} officer${s.officers === 1 ? '' : 's'}`
-          : 'No active SFPD dispatch'
-        clearBtn.disabled = !s.fixerReady
-        clearBtn.querySelector('span')!.textContent = s.fixerDialing
-          ? 'Clearing dispatch records…'
-          : s.fixerCooldown > 0
-            ? `Fixer busy (${s.fixerCooldown}s)`
-            : s.stars > 4
-              ? 'Too hot at 5★ (Respray or Evade)'
-              : 'Call Fixer · Clear Wanted'
-        surrenderBtn.disabled = !wanted || s.phase === 'busted'
+        const v = fixerView(hooks.snapshot())
+        if (v.stars !== shownStars) {
+          shownStars = v.stars
+          starEls.forEach((el, i) => el.classList.toggle('on', i < v.stars))
+          starsEl.setAttribute('aria-label', v.wanted ? `Wanted level ${v.stars} of ${MAX_STARS}` : 'Clear')
+        }
+        if (ledEl.dataset.state !== v.led) ledEl.dataset.state = v.led
+        if (metaEl.textContent !== v.line) metaEl.textContent = v.line
+        if (clearLabel.textContent !== v.clearLabel) clearLabel.textContent = v.clearLabel
+        if (clearBtn.disabled !== v.clearDisabled) clearBtn.disabled = v.clearDisabled
+        if (surrenderBtn.disabled !== v.surrenderDisabled) surrenderBtn.disabled = v.surrenderDisabled
       }
 
       clearBtn.onclick = () => {

@@ -43,6 +43,7 @@ import { farFetcher } from './far-fetch.ts'
 import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 import { STYLE_C } from './style.ts'
+import { palette } from './palette.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
 
@@ -196,10 +197,55 @@ const FAR_STOREY_TALL = 0.55
  * its storeys did not read (#1101); at these the bands differ by about a third and the face is a little lighter. */
 const FAR_WALL_FLOOR = '0.24'
 const FAR_GLASS_STEP = '0.72'
+/**
+ * Style C's guessed walls far off (#1103), as the near draws them. A house nothing is known of takes a wall colour by
+ * rule twice: near from bay/bake.py (`[3, 3, 4, 2, 4, 3, 16, 14, 9, 22, 1, 5][seed % 12]`, a grey for one in five) and
+ * far from landing/ina/looks.py (`LOW[seed % 12]`), both seeded by the crc of the city's id for it, so a far house's LOW
+ * colour says which guess the near made (LOW's first two are one colour, and both guesses are hue 3). Under Style C
+ * core.wasm's `style_c_boost` moves a guessed hue onto the plates' spread of hues and gives it a mid tone; the far
+ * house takes the same in hue and saturation at its own brightness, so it keeps its colour as it crosses into the cells.
+ * Not matched (a pop at the far's edge, as before #1103): the near's one-in-five grey guesses, which the far cannot tell
+ * from its data and draws in the slot's colour; the dusty pale third of the gold guesses, which the near draws coral by
+ * their tone (the far knows the slot, not the tone); a guess `style_c_nudge` moved off its neighbour's hue; and flats, whose
+ * LOW is seeded by `(seed >> 4) % 12` and whose near guess depends on a height the far's faces do not share.
+ * engine/test/style-c-walls.mjs holds these tables to looks.py, bake.py and core.wasm.
+ */
+export const FAR_GUESS_LOW: readonly (readonly [number, number, number])[] = [[236, 232, 222], [236, 232, 222], [230, 224, 208], [226, 218, 198], [214, 208, 198], [198, 194, 188], [220, 204, 178], [206, 186, 168], [190, 200, 204], [214, 214, 196], [232, 226, 214], [176, 170, 164]]
+/** The colour byte (kinds.rs: 16 + hue * 10 + tone) core.wasm's `style_c_boost` gives a pale guessed wall of each slot. */
+export const FAR_STYLE_C_WALL_BYTES: readonly number[] = [49, 49, 149, 39, 149, 49, 139, 159, 108, 249, 29, 249]
+/** The far's house window style (looks.py STYLES). */
+const FAR_HOUSE = 1
+const farGuessWgsl = (): string => {
+  const lin = palette()
+  const chroma = FAR_STYLE_C_WALL_BYTES.map((c) => {
+    const rgb = [lin[c * 4], lin[c * 4 + 1], lin[c * 4 + 2]], top = Math.max(...rgb)
+    return `vec3f(${rgb.map((v) => (v / top).toFixed(5)).join(', ')})`
+  })
+  return `const FAR_LOW = array<u32, 12>(${FAR_GUESS_LOW.map(([r, g, b]) => `${(r << 16) | (g << 8) | b}u`).join(', ')});
+const FAR_C_WALL = array<vec3f, 12>(${chroma.join(', ')});
+// Which of the bake's twelve guesses a far house of LOW colour \`c\` was given: its LOW slot, \`seed % 12\` (12 if none).
+fn farGuessSlot(c: u32) -> u32 {
+  var low = FAR_LOW;
+  var j = 12u;
+  for (var i = 0u; i < 12u; i++) { if (low[i] == c && j == 12u) { j = i; } }
+  return j;
+}
+// A far face's wall colour under Style C: a guessed house wall takes the near colour's hue and saturation at its own
+// brightness; anything else is as baked.
+fn farStyleCWall(rgbStyle: u32, n: vec3f) -> vec3f {
+  let rgb = farRgb(rgbStyle);
+  if (abs(n.y) >= 0.5 || (rgbStyle >> 24u) != ${FAR_HOUSE}u) { return rgb; }
+  let slot = farGuessSlot(rgbStyle & 0xffffffu);
+  if (slot >= 12u) { return rgb; }
+  var wall = FAR_C_WALL;
+  return wall[slot] * max(rgb.r, max(rgb.g, rgb.b));
+}`
+}
 /** The normal a far face is lit by: Style C's (a sliver's way, \`farWay\`), else the face's own. */
 const FAR_N = STYLE_C ? 'n' : 'in.n'
 const FAR_PAINT = STYLE_C ? /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
+${farGuessWgsl()}
 // Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
 // is red or blue. (Some towers' glass was baked greenish too, and has windows.)
 fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
@@ -492,7 +538,7 @@ fn motionAt(pixel: vec2f, seen: vec3f) -> vec2f {
 }
 fn shadeFar(in: Out) -> vec4f {
   let style = in.rgbStyle >> 24u;
-  let rgb = farRgb(in.rgbStyle);
+  let rgb = ${STYLE_C ? 'farStyleCWall(in.rgbStyle, in.n)' : 'farRgb(in.rgbStyle)'};
   // Windows: a pane in each bay of each storey. Where a bay is less than two pixels wide the wall is the two mixed.
   let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
@@ -778,7 +824,7 @@ fn neonFar(in: Out) -> vec4f {
   let dark = clamp(g.weather.z * 3.0, 0.0, 1.0);
   if (dark <= 0.0) { return vec4f(0.0); }
   let style = in.rgbStyle >> 24u;
-  let rgb = farRgb(in.rgbStyle);
+  let rgb = ${STYLE_C ? 'farStyleCWall(in.rgbStyle, in.n)' : 'farRgb(in.rgbStyle)'};
   let st = styles.s[min(style, 15u)];
   let fx = in.along / max(st.size.y, 0.01);
   let fy = in.high * 0.1 / max(st.size.x, 0.01);

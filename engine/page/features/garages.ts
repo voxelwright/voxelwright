@@ -46,6 +46,8 @@ export interface GaragesInit {
   remake(car: Thing, at: { x: number; y: number; z: number; yaw: number }, paint: Respray | null): Promise<Thing | null>
   /** The paint a car wears (null: its own). */
   paint(car: Thing): Respray | null
+  /** Optional live preview of a picked colour/finish on the car in the bay before committing with `spray`. */
+  preview?(car: Thing, paint: Respray | null): void
   /** The work on a car is done: it leaves in this paint. */
   done(car: Thing, paint: Respray | null): void
   /** A phase of the work has begun (the flight recorder's crash box keeps them, #707). */
@@ -289,6 +291,7 @@ export const garagesFeature: GaragesFeature = {
         return o.remake(car, at, paint)
       },
       paint: (car) => o.paint(car),
+      preview: (car, paint) => o.preview?.(car, paint),
       step: (phase, bay, through) => step(o, phase, bay, through),
       done: (car, _bay, paint) => o.done(car, paint),
     })

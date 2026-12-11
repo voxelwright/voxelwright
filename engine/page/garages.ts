@@ -369,6 +369,8 @@ export interface ServiceNeeds<T> {
   remake(car: T, bay: Bay, paint: Respray | null, out: boolean): Promise<T | null>
   /** The paint the car wears now (null: its own). */
   paint(car: T): Respray | null
+  /** Optional live preview of a picked colour/finish on the car in the bay before committing with `spray`. */
+  preview?(car: T, paint: Respray | null): void
   /** Each step as it begins, with its bay, and how far through a timed one is (0 to 1) each frame. */
   step(phase: Phase, bay: Bay | null, through: number): void
   /** The work is done: the car (made again) leaves this bay in this paint. */
@@ -404,7 +406,8 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
   /** The car's paint as it came in, whether the car was made again since the paint last changed, and whether it was made facing out. */
   let wore: Respray | null = null, fresh = false, busy = false, out = false
   const go = (p: Phase) => { phase = p; t = 0; n.step(p, bay, 0) }
-  const stop = () => { n.hold(false); go('leaving') }
+  // Whatever ends the work, the car leaves in the coat it really wears, a failed spray's preview included.
+  const stop = () => { if (car && (phase === 'paint' || phase === 'spraying' || phase === 'finishing')) n.preview?.(car, wore); n.hold(false); go('leaving') }
   const remake = (paint: Respray | null, then: 'paint' | 'leaving') => {
     if (!car || !bay || busy) return
     busy = true
@@ -425,10 +428,11 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
     get phase() { return phase },
     get bay() { return bay },
     get picked() { return picked },
-    pick(paint) { if (phase === 'paint') picked = paint },
+    pick(paint) { if (phase === 'paint') { picked = paint; if (car) n.preview?.(car, paint) } },
     spray() { if (phase === 'paint') { fresh = false; go('spraying') } },
     finish() {
       if (phase !== 'paint' || !car || !bay) return
+      n.preview?.(car, wore)
       go('finishing')
       // (Made again facing out, in the paint it wears, unless it already is.)
       if (out) { n.hold(false); n.done(car, bay, wore); go('leaving') } else remake(wore, 'leaving')

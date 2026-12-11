@@ -27,7 +27,7 @@ import { plain } from '../player/serve.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = has('shots') ? arg('shots', join(homedir(), '.village', 'engine', 'sf', 'race-hud')) : null
 const failures = []
-/** What a race leaves over the picture besides its own HUD: the corner map (with the route), Radio, and the Settings gear. */
+/** What a race may leave over the picture besides its own HUD: the corner map (with the route), Radio, and the Settings gear (by touch only since #1332). */
 const RACE_SHOWS = ['#minimap', '[data-panel="radio-trigger"]', '#realm > .fold']
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {

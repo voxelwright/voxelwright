@@ -1,6 +1,7 @@
 // The Car Podium's controls for a visitor (studio.voxelwright.world, page/podium.ts): the car, the camera, the scene and
-// its lights, styled in slim Voxelmorphism 2.0 hardware (#812). The workshop's tools (bake, mask
-// patching, pick and provenance, shader views, raw status) stay in the local Studio (studio/workbench-ext.ts).
+// its lights, aligned with the locked UI v1 machined anodized-graphite + Golden Gate Vermilion hardware system
+// (#812, #1328, #1335). The workshop's tools (bake, mask patching, pick and provenance, shader views, raw status) stay
+// in the local Studio (studio/workbench-ext.ts).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { hexToLinearRgb, linearRgbToHex, type AssetWorkbench, type StudioLightPresetId } from './workbench.ts'
 import { STUDIO_LIGHT_PRESETS } from './workbench-lights.ts'
@@ -8,8 +9,8 @@ import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { UpscaleMode, UpscalePreset } from './taa.ts'
 import type { PodiumCamera } from './podium-camera.ts'
 import type { PodiumGraphics, PodiumRecord } from './podium.ts'
-// The paint picker and its finishes are the game's too (a garage's respray, #711): one owner, paint.ts.
-import { hexToPaint, paintPicker, paintPickerHtml } from './paint.ts'
+// The paint picker and its 5 real physical finishes are shared with the Garage Respray panel (#711, #1334, #1335): one owner, paint.ts.
+import { hexToPaint, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
 
 /** Primary camera presets anchored on the floating bottom rail. */
 const PRIMARY_CAMERAS: readonly (readonly [id: string, label: string, aria?: string])[] = [
@@ -61,49 +62,85 @@ const pad2 = (n: number) => String(n).padStart(2, '0')
 
 const GEAR_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="2.9"/><path d="M10 2.5v2.1M10 15.4v2.1M2.5 10h2.1M15.4 10h2.1M4.7 4.7l1.5 1.5M13.8 13.8l1.5 1.5M15.3 4.7l-1.5 1.5M6.2 13.8l-1.5 1.5"/></svg>'
 
-const STYLE = /* css */ `
-/* Car Podium — Slim Voxelmorphism 2.0 Hardware Configurator (#812).
-   The inspected car stays the hero: 296px desktop rail, collapsible mobile sheet,
-   floating bottom camera rail centered under the car, zero transition: all. */
-html:has(#podium-panel) { view-transition-name: none; --podium-rail: 296px; --podium-shelf: 0px; }
-body:has(#podium-panel) { background: #0f141a; }
+export const PODIUM_STYLE = /* css */ `
+/* Car Podium — UI v1 Machined Anodized-Graphite + Golden Gate Vermilion Configurator (#812, #1328, #1335).
+   The inspected car stays the hero: 288px desktop rail, collapsible mobile sheet,
+   floating bottom camera rail centered under the car, zero-overlap flex top header on mobile portrait & landscape,
+   zero transition: all. */
+html:has(#podium-panel) { view-transition-name: none; --podium-rail: 304px; --podium-shelf: 0px; }
+body:has(#podium-panel) { background: #0e1116; }
 body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-stage; }
 ::view-transition { pointer-events: none; }
 ::view-transition-old(podium-stage), ::view-transition-new(podium-stage) { animation-duration: 150ms; }
 @media (min-width: 641px) {
-  body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: calc(100vw - var(--podium-rail, 296px)); }
+  body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: calc(100vw - var(--podium-rail, 304px)); }
 }
 @media (max-width: 640px) {
   body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: calc(100dvh - var(--podium-shelf, 360px)); }
+}
+
+/* ── Top-left non-overlapping header strip (#podium-header) ──
+   Holds the podium Radio trigger on all viewports, and on <= 960px (mobile portrait 390x844 & landscape 844x390)
+   places #podium-name immediately beside it in a flex row so Radio and the vehicle counter pill (01/03) never collide. */
+#podium-header {
+  position: fixed;
+  z-index: 7;
+  top: max(12px, env(safe-area-inset-top, 0px));
+  left: max(12px, env(safe-area-inset-left, 0px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  max-inline-size: calc(100vw - max(12px, env(safe-area-inset-left, 0px)) - max(12px, env(safe-area-inset-right, 0px)) - 56px);
+}
+#podium-header > [data-panel="radio-trigger"].podium-radio {
+  position: static !important;
+  inset: auto !important;
+  flex: none;
+  pointer-events: auto;
+}
+#podium-header > [data-panel="radio-trigger"].podium-radio .rt-trig {
+  background: var(--vx-hw-glass, rgb(24 28 34 / 0.82));
+  backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+  -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+  border: 1px solid var(--vx-hw-rule, rgb(255 255 255 / 0.14));
+  color: var(--vx-hw-ink, #eef2f6);
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(255 255 255 / 0.18)) inset, 0 4px 12px rgb(0 0 0 / 0.42);
+}
+/* The radio key is also the kit's .vx-button, whose plain look draws an enamel-blue slab up and left of it
+   (its ::before): on the podium it showed as a second, blue key behind Radio (#1335). */
+[data-panel="radio-trigger"].podium-radio .rt-trig:not([data-vx-live])::before { border: 0; }
+#podium-header > [data-panel="radio-trigger"].podium-radio .rt-trig-dot {
+  background: var(--vx-vermilion, #ff4f24);
+  box-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55));
 }
 
 /* ── Corner model nameplate (#podium-name) ── */
 #podium-name {
   position: fixed;
   z-index: 6;
-  left: max(14px, env(safe-area-inset-left));
-  bottom: max(14px, env(safe-area-inset-bottom));
+  left: max(14px, env(safe-area-inset-left, 0px));
+  bottom: max(14px, env(safe-area-inset-bottom, 0px));
   margin: 0;
   padding: 2px;
-  border-radius: 6px;
   pointer-events: none;
-  max-inline-size: min(240px, calc(100vw - 92px));
+  max-inline-size: min(260px, calc(100vw - 92px));
 }
 #podium-name .podium-badge-plate {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 9px;
-  border-radius: 4px;
+  padding: 6px 10px;
   max-inline-size: 100%;
+  box-sizing: border-box;
 }
 #podium-name .podium-badge-dot {
-  inline-size: 5px;
-  block-size: 5px;
+  inline-size: 6px;
+  block-size: 6px;
   border-radius: 50%;
   flex: none;
-  background: var(--vx-hw-cyan);
-  box-shadow: 0 0 6px var(--vx-hw-cyan-glow);
+  background: var(--vx-vermilion-led, radial-gradient(circle at 40% 35%, #ffd2c2 0 18%, #ff4f24 46%, #a8290b 100%));
+  box-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55));
 }
 #podium-name .podium-badge-name {
   font: 600 10.5px/1.1 var(--vx-font);
@@ -113,69 +150,90 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-inline-size: 0;
 }
 #podium-name .podium-badge-tag {
-  font: 600 9.5px/1 var(--vx-mono);
+  font: 600 10px/1 var(--vx-mono);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.06em;
-  color: var(--vx-hw-amber);
+  color: var(--vx-hw-accent-ink, #ff6a2e);
   background: var(--vx-hw-well);
-  padding: 2px 5px;
+  padding: 3px 6px;
   border-radius: 3px;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.72) inset;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.78) inset;
   flex: none;
+}
+
+/* On narrow/mobile viewports (both landscape <= 960px and portrait <= 640px), dock #podium-name inside
+   #podium-header as a flex sibling right after the Radio trigger so they never collide at any text scale. */
+@media (max-width: 960px) {
+  #podium-header {
+    right: calc(max(12px, env(safe-area-inset-right, 0px)) + 52px);
+    max-inline-size: none;
+  }
+  #podium-name {
+    position: static;
+    inset: auto;
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+}
+@media (max-width: 960px) and (min-width: 641px) {
+  body:has(#podium-panel:not([hidden])) #podium-header {
+    right: calc(var(--podium-rail, 304px) + 10px);
+  }
+}
+@media (max-width: 640px) {
+  body:has(#podium-panel:not([hidden])) #podium-header {
+    right: max(12px, env(safe-area-inset-right, 0px));
+  }
 }
 
 /* ── Collapsed corner toggle key (#podium-gear) ── */
 #podium-gear {
   position: fixed;
   z-index: 7;
-  right: max(14px, env(safe-area-inset-right));
-  top: max(14px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  top: max(12px, env(safe-area-inset-top, 0px));
   padding: 3px;
-  border-radius: 7px;
   cursor: pointer;
   border: 0;
   -webkit-tap-highlight-color: transparent;
 }
 #podium-gear[hidden], #podium-panel[hidden] { display: none !important; }
 #podium-gear .gear-cap {
-  inline-size: 34px;
-  block-size: 34px;
+  inline-size: 36px;
+  block-size: 36px;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   pointer-events: none;
 }
-#podium-gear:focus-visible { outline: 2px solid var(--vx-hw-cyan); outline-offset: 2px; }
+#podium-gear:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   #podium-gear:hover .gear-cap { filter: brightness(1.09); }
 }
 #podium-gear:active .gear-cap { transform: translateY(1.5px); }
 
-/* ── Floating slim bottom camera rail (#podium-cams) ── */
+/* ── Floating slim machined bottom camera rail (#podium-cams) ── */
 #podium-cams {
   position: fixed;
   z-index: 6;
   left: 50%;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
-  padding: 3px;
-  border-radius: 7px;
+  padding: 4px;
   max-inline-size: calc(100vw - 24px);
   pointer-events: auto;
   transition: left var(--vx-panel-time, 300ms) var(--vx-panel-ease), bottom var(--vx-panel-time, 300ms) var(--vx-panel-ease);
 }
 @media (min-width: 641px) {
   body:has(#podium-panel:not([hidden])) #podium-cams {
-    left: calc((100vw - var(--podium-rail, 296px)) / 2);
-    max-inline-size: calc(100vw - var(--podium-rail, 296px) - 24px);
+    left: calc((100vw - var(--podium-rail, 304px)) / 2);
+    max-inline-size: calc(100vw - var(--podium-rail, 304px) - 24px);
   }
-}
-@media (max-width: 960px) and (min-width: 641px) {
-  /* Move corner badge to top-left on mid-width desktops so it never meets the camera rail. */
-  #podium-name { top: max(12px, env(safe-area-inset-top)); bottom: auto; }
 }
 #podium-cams .cam-primary-bank {
   max-inline-size: 100%;
@@ -184,7 +242,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 #podium-cams .cam-primary-bank::-webkit-scrollbar { display: none; }
 #podium-cams .vx-hw-key {
-  padding: 8px 10px 6px;
+  padding: 9px 10px 6px;
   font-size: 9.5px;
   letter-spacing: 0.06em;
   min-block-size: 30px;
@@ -198,19 +256,20 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   position: absolute;
   right: 0;
   bottom: calc(100% + 7px);
-  padding: 3px;
-  border-radius: 7px;
+  padding: 4px;
   z-index: 8;
   opacity: 1;
   transform: translateY(0);
   transition: opacity 140ms var(--vx-ease-out), transform 180ms var(--vx-ease-out);
 }
 #podium-cams .cam-popover[hidden] { display: none !important; }
+/* The rail's chamfer is a clip-path, which would cut off the menu that opens above it. */
+#podium-cams.vx-machined:has(> .cam-popover:not([hidden])) { clip-path: none; }
 @starting-style {
   #podium-cams .cam-popover { opacity: 0; transform: translateY(6px); }
 }
 
-/* Shared tiny top status LED on latching hardware keys */
+/* Shared top status LED on latching hardware keys (Golden Gate Vermilion active indicator) */
 :is(#podium-cams, #podium-panel) .vx-hw-key {
   padding-top: 9px;
 }
@@ -219,45 +278,46 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   top: 3px;
   left: 50%;
   transform: translateX(-50%);
-  inline-size: 10px;
-  block-size: 1.8px;
+  inline-size: 12px;
+  block-size: 2px;
   border-radius: 1px;
-  background: rgb(160 176 188 / 0.24);
+  background: rgb(255 255 255 / 0.14);
   pointer-events: none;
-  transition: background 140ms var(--vx-ease-out), box-shadow 140ms var(--vx-ease-out);
+  transition: background-color 140ms var(--vx-ease-out), box-shadow 140ms var(--vx-ease-out);
 }
 :is(#podium-cams, #podium-panel) .vx-hw-key:is([aria-pressed="true"], [aria-selected="true"], .is-on) > .led {
-  background: var(--vx-hw-cyan);
-  box-shadow: 0 0 6px var(--vx-hw-cyan-glow);
+  background: var(--vx-vermilion, #ff4f24);
+  box-shadow: 0 0 7px var(--vx-vermilion-glow, rgb(255 79 36 / 0.6));
 }
 
-/* ── Slim right-hand 4-tab alloy configurator (#podium-panel) ── */
+/* ── Slim right-hand 4-tab machined Vermilion configurator (#podium-panel) ── */
 #podium-panel {
   position: fixed;
   z-index: 7;
-  right: max(12px, env(safe-area-inset-right));
-  top: max(12px, env(safe-area-inset-top));
-  bottom: max(12px, env(safe-area-inset-bottom));
-  inline-size: min(276px, calc(100vw - 24px));
+  right: max(12px, env(safe-area-inset-right, 0px));
+  top: max(12px, env(safe-area-inset-top, 0px));
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  inline-size: min(288px, calc(100vw - 24px));
   box-sizing: border-box;
   display: flex;
   pointer-events: auto;
-  overflow: visible;
+  overflow: hidden;
   opacity: 1;
   transform: translate3d(0, 0, 0);
   transition: transform var(--vx-panel-time, 300ms) var(--vx-panel-ease), opacity 180ms var(--vx-ease-out);
 }
+#podium-panel *, #podium-panel *::before, #podium-panel *::after { box-sizing: border-box; }
 @starting-style {
   #podium-panel { opacity: 0; transform: translate3d(14px, 0, 0); }
 }
-#podium-panel > .vx-plate {
+#podium-panel > .pod-inner {
   flex: 1 1 auto;
   min-inline-size: 0;
   min-block-size: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 10px 8px;
+  padding: 13px 12px 10px;
   overflow: clip;
   font: 400 12.5px/1.35 var(--vx-font);
   color: var(--vx-hw-ink);
@@ -269,11 +329,18 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   padding-inline: 2px;
   flex: none;
 }
+#podium-panel .pod-title-wrap {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
 #podium-panel header h1 {
   flex: 1;
   min-inline-size: 0;
   margin: 0;
-  font: 600 12px/1.15 var(--vx-font);
+  font: 700 13px/1.15 var(--vx-font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--vx-hw-ink);
@@ -282,8 +349,8 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   text-overflow: ellipsis;
 }
 #podium-panel .fold {
-  inline-size: 26px;
-  block-size: 26px;
+  inline-size: 28px;
+  block-size: 28px;
   padding: 0;
   font: 600 14px/1 var(--vx-mono);
   flex: none;
@@ -301,7 +368,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   padding: 9px 2px 6px;
   font-size: 8.5px;
   letter-spacing: 0.06em;
-  min-block-size: 28px;
+  min-block-size: 30px;
   min-inline-size: 0;
 }
 
@@ -312,7 +379,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   overflow-y: auto;
   overflow-x: clip;
   overscroll-behavior: contain;
-  padding: 10px 2px 18px;
+  padding: 8px 2px 16px;
   scrollbar-width: thin;
   scrollbar-color: var(--vx-hw-rule) transparent;
 }
@@ -322,7 +389,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 #podium-panel .pod-pane {
   display: grid;
-  gap: 11px;
+  gap: 10px;
   align-content: start;
 }
 #podium-panel .pod-pane[hidden] { display: none !important; }
@@ -330,25 +397,23 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 /* Section groups & field labels */
 #podium-panel .sec {
   display: grid;
-  gap: 6px;
+  gap: 7px;
 }
 #podium-panel .sec[hidden] { display: none !important; }
 #podium-panel .sec + .sec {
   padding-top: 9px;
-  border-top: 1px solid var(--vx-hw-rule);
-}
-#podium-panel .sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  border-top: 2px solid transparent;
+  background-image: linear-gradient(180deg, var(--vx-hw-rim-lo) 0 1px, var(--vx-hw-rim-hi) 1px 2px);
+  background-size: 100% 2px;
+  background-repeat: no-repeat;
+  background-position: top center;
 }
 #podium-panel .fld-lbl {
   margin: 0;
-  font: 600 9px/1 var(--vx-font);
+  font: 700 10px/1.1 var(--vx-font);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--vx-hw-ink-dim);
+  color: var(--vx-hw-ink);
 }
 #podium-panel .note {
   margin: 0;
@@ -356,6 +421,20 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   line-height: 1.35;
   color: var(--vx-hw-ink-dim);
 }
+
+/* Shared paint picker styles inside Car Podium */
+${paintPickerCss('#podium-panel')}
+#podium-panel .paint-swatch { block-size: 40px; }
+#podium-panel .paint-swatches { gap: 5px; padding: 6px; }
+#podium-panel .finishes > label { min-block-size: 34px; font-size: 9.5px; }
+
+/* Every stack in the rail takes the rail's width, never its widest child's (#1335). A grid with no columns named has an
+   auto track, which grows to a child's min-content: the open hex field's built-in width stretched the whole car pane
+   to 291px in a 260px rail, and .scroll clipped its right edge. A new grid in the rail goes on this list. */
+#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-swatch, .paint-custom-drawer, .paint-hsl, .sw-tile, .dial-ring, .faders, .fader, .lights, .fld-group) { grid-template-columns: minmax(0, 1fr); }
+#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-custom-drawer) > * { min-inline-size: 0; max-inline-size: 100%; }
+/* The hex field is as wide as its row leaves it, not the 20 characters an input is born with. */
+#podium-panel input.paint-hex { inline-size: 0; }
 
 /* Recessed machined <select> */
 #podium-panel .sel-wrap {
@@ -389,8 +468,8 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
     0 0 0 1px var(--vx-hw-rule) inset,
     0 1.5px 3px rgb(0 0 0 / 0.44);
 }
-#podium-panel select.podium-select:disabled { opacity: 0.48; cursor: default; }
-#podium-panel select.podium-select:focus-visible { outline: 2px solid var(--vx-hw-cyan); outline-offset: 1px; }
+#podium-panel select.podium-select:disabled { opacity: 0.55; cursor: default; }
+#podium-panel select.podium-select:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
 :root:not([data-vx-finish="opal"]) #podium-panel select.podium-select { color-scheme: dark; }
 [data-vx-finish="opal"] #podium-panel select.podium-select { color-scheme: light; }
 
@@ -401,7 +480,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   #podium-panel select.podium-select { font-size: 16px; min-block-size: 38px; }
 }
 
-/* Latching radio banks (variants, finishes) */
+/* Latching radio banks (variants) */
 #podium-panel .radio-bank {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -415,7 +494,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   align-items: center;
   justify-content: center;
   min-inline-size: 0;
-  min-block-size: 28px;
+  min-block-size: 30px;
   padding: 9px 4px 6px;
   border-radius: 4px;
   background: var(--vx-hw-cap-top);
@@ -447,26 +526,26 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   top: 3px;
   left: 50%;
   transform: translateX(-50%);
-  inline-size: 9px;
-  block-size: 1.8px;
+  inline-size: 12px;
+  block-size: 2px;
   border-radius: 1px;
-  background: rgb(160 176 188 / 0.24);
+  background: rgb(255 255 255 / 0.14);
   pointer-events: none;
 }
 #podium-panel .radio-bank > label:has(> input:checked) {
   background: var(--vx-hw-cap-on);
   box-shadow:
-    0 0 0 1px rgb(110 247 230 / 0.82),
-    0 0 7px var(--vx-hw-cyan-glow),
-    0 -2px 5px rgb(92 242 224 / 0.22) inset,
-    0 1.5px 0 #163335;
+    0 0 0 1px rgb(255 79 36 / 0.85),
+    0 0 8px var(--vx-vermilion-bounce),
+    0 -2px 5px var(--vx-vermilion-bounce) inset,
+    0 1.5px 0 var(--vx-hw-cap-side);
 }
 #podium-panel .radio-bank > label:has(> input:checked) > .led {
-  background: var(--vx-hw-cyan);
-  box-shadow: 0 0 5px var(--vx-hw-cyan-glow);
+  background: var(--vx-vermilion, #ff4f24);
+  box-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.6));
 }
 #podium-panel .radio-bank > label:has(> input:focus-visible) {
-  outline: 2px solid var(--vx-hw-cyan);
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 1px;
 }
 #podium-panel .radio-bank > label:active { transform: translateY(1px); }
@@ -474,182 +553,39 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   #podium-panel .radio-bank > label:hover:not(:has(> input:checked)) { filter: brightness(1.07); }
 }
 
-/* Paint picker swatches (.vx-swatch domed chips) & custom colour row */
-#podium-panel .paint-swatches {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 5px;
-  padding: 4px;
-  border-radius: 5px;
-  background: var(--vx-hw-well);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.78) inset, 0 1px 0 var(--vx-hw-rim-hi);
-}
-#podium-panel .paint-swatch {
-  position: relative;
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  margin: 0;
-}
-#podium-panel .paint-swatch input {
-  position: absolute;
-  inset: -4px;
-  opacity: 0;
-  margin: 0;
-  cursor: pointer;
-}
-#podium-panel .paint-swatch i.vx-swatch {
-  display: block;
-  inline-size: 100%;
-  aspect-ratio: 1;
-  border-radius: 4px;
-  background:
-    linear-gradient(145deg, rgb(255 255 255 / 0.36) 0%, transparent 46%, rgb(0 0 0 / 0.32) 100%),
-    var(--paint);
-}
-#podium-panel .paint-swatch input:checked + i.vx-swatch {
-  box-shadow: 0 0 0 1.5px #ffffff, 0 0 0 2.5px var(--vx-hw-cyan), 0 0 8px var(--vx-hw-cyan-glow);
-}
-#podium-panel .paint-swatch input:focus-visible + i.vx-swatch {
-  outline: 2px solid var(--vx-hw-cyan);
-  outline-offset: 2px;
-}
-#podium-panel .row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-#podium-panel .row > .grow {
-  flex: 1;
-  min-inline-size: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#podium-panel input[type="color"] {
-  inline-size: 38px;
-  block-size: 36px;
-  min-inline-size: 36px;
-  min-block-size: 36px;
-  padding: 2px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--vx-hw-well);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.76) inset, 0 0 0 1px var(--vx-hw-rule);
-  cursor: pointer;
-  flex: none;
-}
-#podium-panel input[type="color"]:focus-visible { outline: 2px solid var(--vx-hw-cyan); outline-offset: 1px; }
-#podium-panel input.paint[data-own]::-webkit-color-swatch {
-  background: repeating-linear-gradient(135deg, #2b343c 0 5px, #47545f 5px 8px) !important;
-  border: 0;
-  border-radius: 2px;
-}
-#podium-panel input.paint[data-own]::-moz-color-swatch {
-  background: repeating-linear-gradient(135deg, #2b343c 0 5px, #47545f 5px 8px) !important;
-  border: 0;
-  border-radius: 2px;
-}
-#podium-panel .paint-reset {
-  padding: 6px 9px 5px;
-  font-size: 9px;
-  min-block-size: 28px;
-}
-#podium-panel .paint-reset[hidden] { display: none !important; }
-
-/* Glowing hardware slide switches */
+/* Physical ON/OFF slide toggles (shared .vx-slide-toggle + Vermilion LED pip + ON/OFF legends) */
 #podium-panel .switch-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
 #podium-panel .sw-tile {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
   gap: 6px;
-  padding: 6px 7px;
-  border-radius: 5px;
-  background: rgb(0 0 0 / 0.14);
+  padding: 7px 8px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.2);
   box-shadow: 0 0 0 1px var(--vx-hw-rule) inset;
   cursor: pointer;
   user-select: none;
-  min-block-size: 34px;
   -webkit-tap-highlight-color: transparent;
 }
-[data-vx-finish="opal"] #podium-panel .sw-tile { background: rgb(255 255 255 / 0.34); }
+[data-vx-finish="opal"] #podium-panel .sw-tile { background: rgb(255 255 255 / 0.42); }
 #podium-panel .sw-lbl {
   font: 600 9px/1.1 var(--vx-font);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--vx-hw-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#podium-panel .pod-sw {
-  position: relative;
-  display: inline-flex;
+#podium-panel .sw-unit {
+  display: flex;
   align-items: center;
-  inline-size: 36px;
-  block-size: 18px;
-  border-radius: 999px;
-  background: var(--vx-hw-well);
-  box-shadow: 0 1.5px 3px rgb(0 0 0 / 0.84) inset, 0 1px 0 var(--vx-hw-rim-hi);
-  padding: 2px;
-  box-sizing: border-box;
-  flex: none;
+  gap: 5px;
 }
-#podium-panel .pod-sw::before {
-  content: "";
-  position: absolute;
-  inset: 2.5px;
-  border-radius: 999px;
-  background: transparent;
-  transition: background 140ms var(--vx-ease-out), box-shadow 140ms var(--vx-ease-out);
-}
-#podium-panel .pod-sw > i {
-  display: block;
-  inline-size: 16px;
-  block-size: 14px;
-  border-radius: 999px;
-  position: relative;
-  z-index: 1;
-  background:
-    repeating-linear-gradient(90deg, rgb(0 0 0 / 0.18) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, #e7ecef, #9ba5ac);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.62), 0 0.5px 0 #fff inset;
-  transform: translateX(0);
-  transition: transform var(--vx-slide-time, 220ms) var(--vx-slide-ease, var(--vx-ease-out));
-}
-#podium-panel .sw-tile input,
-#podium-panel .light-sw input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  margin: 0;
-  cursor: pointer;
-}
-#podium-panel :is(.sw-tile, .light-sw):has(> input:checked) .pod-sw::before {
-  background: linear-gradient(90deg, #2bc2b2, #7efcf0);
-  box-shadow: 0 0 8px var(--vx-hw-cyan-glow);
-}
-#podium-panel .sw-tile.amber:has(> input:checked) .pod-sw::before {
-  background: linear-gradient(90deg, #f5942e, #ffe29d);
-  box-shadow: 0 0 9px var(--vx-hw-amber-glow);
-}
-#podium-panel .sw-tile.stop:has(> input:checked) .pod-sw::before {
-  background: linear-gradient(90deg, #d93f32, #ff7a6b);
-  box-shadow: 0 0 8px rgb(232 79 64 / 0.52);
-}
-#podium-panel :is(.sw-tile, .light-sw):has(> input:checked) .pod-sw > i {
-  transform: translateX(16px);
-}
-#podium-panel :is(.sw-tile, .light-sw):has(> input:focus-visible) .pod-sw {
-  outline: 2px solid var(--vx-hw-cyan);
-  outline-offset: 2px;
-}
+#podium-panel .sw-unit .vx-slide-toggle { flex: none; }
 
 /* Quick rig chips & hardware finish bank */
 #podium-panel .chip-grid {
@@ -672,7 +608,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   box-sizing: border-box;
 }
 #podium-panel .finish-grid .vx-hw-key {
-  padding: 8px 3px 6px;
+  padding: 9px 3px 6px;
   font-size: 8.5px;
   gap: 3px;
   flex-direction: column;
@@ -693,20 +629,20 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   padding: 5px 8px;
   border-radius: 4px;
   background: #0a0e12;
-  border: 1px solid color-mix(in srgb, var(--vx-hw-amber, #f5b947) 48%, transparent);
-  color: #ffe8b8;
+  border: 1px solid color-mix(in srgb, var(--vx-vermilion, #ff4f24) 55%, transparent);
+  color: #ffe2d6;
   font: 600 11px/1.25 var(--vx-font);
 }
 #podium-panel .pod-applying[hidden] { display: none; }
 
-/* Spun-brass rotary encoders with 11-pip LED arc (.vx-rotary data-vx-pips="11") */
+/* Spun-brass rotary encoders with 11-pip Vermilion LED arc (.vx-rotary data-vx-pips="11") */
 #podium-panel .dial-shelf {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 6px 4px;
   border-radius: 5px;
-  background: rgb(0 0 0 / 0.14);
+  background: rgb(0 0 0 / 0.18);
   box-shadow: 0 0 0 1px var(--vx-hw-rule) inset;
 }
 [data-vx-finish="opal"] #podium-panel .dial-shelf { background: rgb(255 255 255 / 0.34); }
@@ -762,11 +698,11 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   min-inline-size: 40px;
 }
 
-/* Recessed machined faders (1:1 tracking via native range, tabular-nums readout) */
-#podium-panel .faders { display: grid; gap: 8px; }
+/* Recessed backlit Vermilion faders (matching Settings Console .vx-fader) */
+#podium-panel .faders { display: grid; gap: 9px; }
 #podium-panel .fader {
   display: grid;
-  gap: 4px;
+  gap: 5px;
 }
 #podium-panel .fader-head {
   display: flex;
@@ -775,7 +711,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   gap: 8px;
 }
 #podium-panel .fader-head > span {
-  font: 500 11px/1.1 var(--vx-font);
+  font: 600 10.5px/1.1 var(--vx-font);
   color: var(--vx-hw-ink-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -792,57 +728,12 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   display: flex;
   align-items: center;
   block-size: 22px;
-  --pct: 50%;
+  --vx-fader-fill: 0.5;
 }
-#podium-panel .pod-fader-track {
+#podium-panel .pod-fader > .vx-fader {
   inline-size: 100%;
-  block-size: 7px;
-  border-radius: 4px;
-  background: var(--vx-hw-well);
-  box-shadow: 0 1.5px 3px rgb(0 0 0 / 0.86) inset, 0 1px 0 var(--vx-hw-rim-hi);
-  position: relative;
-  overflow: hidden;
   pointer-events: none;
 }
-#podium-panel .pod-fader-fill {
-  position: absolute;
-  left: 0;
-  top: 1px;
-  bottom: 1px;
-  inline-size: var(--pct);
-  border-radius: 3px;
-  background: linear-gradient(90deg, #25b3a4, #74f9ea);
-  box-shadow: 0 0 8px var(--vx-hw-cyan-glow);
-}
-#podium-panel .pod-fader.amber .pod-fader-fill {
-  background: linear-gradient(90deg, #d9822b, #ffc973 75%, #fff2c4);
-  box-shadow: 0 0 8px var(--vx-hw-amber-glow);
-}
-#podium-panel .pod-fader-thumb {
-  position: absolute;
-  top: 50%;
-  left: clamp(8px, var(--pct), calc(100% - 8px));
-  inline-size: 14px;
-  block-size: 17px;
-  transform: translate(-50%, -50%);
-  border-radius: 3px;
-  background:
-    repeating-linear-gradient(90deg, rgb(0 0 0 / 0.16) 0 1.5px, rgb(255 255 255 / 0.22) 1.5px 3px),
-    linear-gradient(180deg, #f2ede2 0%, #cfc6b4 100%);
-  box-shadow: 0 1px 0 #fff inset, 0 -1.5px 0 rgb(60 50 35 / 0.45) inset, 0 2px 4px rgb(0 0 0 / 0.65);
-  pointer-events: none;
-}
-#podium-panel .pod-fader-thumb::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 2px;
-  bottom: 2px;
-  inline-size: 1.5px;
-  transform: translateX(-50%);
-  background: #17b8a8;
-}
-#podium-panel .pod-fader.amber .pod-fader-thumb::after { background: #5a3c1a; }
 #podium-panel .pod-fader > input[type="range"] {
   position: absolute;
   inset: -6px 0;
@@ -853,10 +744,10 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   cursor: ew-resize;
   touch-action: pan-y;
 }
-#podium-panel .pod-fader:has(> input:disabled) { opacity: 0.44; }
+#podium-panel .pod-fader:has(> input:disabled) { opacity: 0.48; }
 #podium-panel .pod-fader:has(> input:disabled) > input { cursor: default; }
-#podium-panel .pod-fader:has(> input:focus-visible) .pod-fader-track {
-  outline: 2px solid var(--vx-hw-cyan);
+#podium-panel .pod-fader:has(> input:focus-visible) > .vx-fader {
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 2px;
 }
 
@@ -864,22 +755,24 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 #podium-panel .lights { display: grid; gap: 7px; }
 #podium-panel .light {
   display: grid;
-  grid-template-columns: auto auto 1fr auto;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 5px 7px;
-  padding: 6px 7px;
+  gap: 6px 7px;
+  padding: 7px;
   border-radius: 5px;
-  background: rgb(0 0 0 / 0.14);
+  background: rgb(0 0 0 / 0.18);
   box-shadow: 0 0 0 1px var(--vx-hw-rule) inset;
 }
 [data-vx-finish="opal"] #podium-panel .light { background: rgb(255 255 255 / 0.34); }
-#podium-panel .light-sw { position: relative; display: inline-flex; cursor: pointer; }
 #podium-panel .light input[type="color"] {
-  inline-size: 36px;
-  block-size: 36px;
-  min-inline-size: 36px;
-  min-block-size: 36px;
-  padding: 4px;
+  inline-size: 30px;
+  block-size: 26px;
+  padding: 2px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--vx-hw-well);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.78) inset, 0 0 0 1px var(--vx-hw-rule);
+  cursor: pointer;
 }
 #podium-panel .light .name {
   font: 500 11px/1.15 var(--vx-font);
@@ -913,11 +806,10 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 #podium-panel .pod-links { display: inline-flex; gap: 10px; }
 #podium-panel .pod-links a {
-  color: var(--vx-hw-cyan);
+  color: var(--vx-hw-accent-ink, #ff6a2e);
   text-decoration: none;
-  font-weight: 500;
+  font-weight: 600;
 }
-[data-vx-finish="opal"] #podium-panel .pod-links a { color: #0e6f68; }
 @media (hover: hover) and (pointer: fine) {
   #podium-panel .pod-links a:hover { text-decoration: underline; }
 }
@@ -930,19 +822,13 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 
 /* ── Mobile <= 640px: sleek collapsible bottom sheet, car hero above ── */
 @media (max-width: 640px) {
-  #podium-name {
-    top: max(12px, env(safe-area-inset-top));
-    left: max(12px, env(safe-area-inset-left));
-    bottom: auto;
-    max-inline-size: calc(100vw - 74px);
-  }
   #podium-gear {
-    top: max(12px, env(safe-area-inset-top));
-    right: max(12px, env(safe-area-inset-right));
+    top: max(12px, env(safe-area-inset-top, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
     bottom: auto;
   }
   #podium-cams {
-    bottom: max(12px, env(safe-area-inset-bottom));
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
     max-inline-size: calc(100vw - 16px);
   }
   body:has(#podium-panel:not([hidden])) #podium-cams {
@@ -956,15 +842,16 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   #podium-cams .cam-more { padding-inline: 8px; }
   #podium-panel {
     top: auto;
-    left: max(8px, env(safe-area-inset-left));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: max(8px, env(safe-area-inset-bottom));
+    left: max(8px, env(safe-area-inset-left, 0px));
+    right: max(8px, env(safe-area-inset-right, 0px));
+    bottom: max(8px, env(safe-area-inset-bottom, 0px));
     inline-size: auto;
-    max-block-size: min(46dvh, 384px);
+    max-block-size: min(48dvh, 396px);
   }
-  #podium-panel > .vx-plate { gap: 6px; padding: 8px 9px 6px; }
-  #podium-panel .scroll { padding: 10px 2px 18px; }
+  #podium-panel > .pod-inner { gap: 6px; padding: 10px 10px 8px; }
+  #podium-panel .scroll { padding: 8px 2px 16px; }
   #podium-panel .pod-pane { gap: 9px; }
+  #podium-panel .paint-swatch { block-size: 34px; }
   #podium-panel .sec + .sec { padding-top: 7px; }
   @starting-style {
     #podium-panel { opacity: 0; transform: translate3d(0, 18px, 0); }
@@ -973,7 +860,8 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 
 /* ── Accessibility: reduced transparency, higher contrast, reduced motion ── */
 @media (prefers-reduced-transparency: reduce) {
-  #podium-name, #podium-cams, #podium-cams .cam-popover, #podium-panel {
+  #podium-name, #podium-cams, #podium-cams .cam-popover, #podium-panel,
+  #podium-header > [data-panel="radio-trigger"].podium-radio .rt-trig {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
@@ -991,18 +879,13 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
     box-shadow: 0 0 0 1.5px var(--vx-hw-ink-dim) inset;
   }
   #podium-panel .radio-bank > label:has(> input:checked) {
-    box-shadow: 0 0 0 2px var(--vx-hw-cyan);
-  }
-  #podium-panel .pod-fader-track {
-    box-shadow: 0 0 0 1.5px var(--vx-hw-ink-dim);
+    box-shadow: 0 0 0 2px var(--vx-vermilion, #ff4f24);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   #podium-cams,
   #podium-cams .cam-popover,
   #podium-panel,
-  #podium-panel .pod-sw::before,
-  #podium-panel .pod-sw > i,
   #podium-panel .radio-bank > label,
   :is(#podium-cams, #podium-panel) .vx-hw-key > .led {
     transition-duration: 0.001ms !important;
@@ -1025,10 +908,33 @@ function saveFinish(finish: HardwareFinish): void {
   try { localStorage.setItem(FINISH_STORAGE_KEY, finish) } catch { /* ignore private mode */ }
 }
 
+/** Binds a physical v1 ON/OFF slide toggle button (`role="switch"`, `aria-checked`) inside an optional tile container. */
+function bindSlideSwitch(btn: HTMLButtonElement, onChange: (checked: boolean) => void, tile?: HTMLElement | null): {
+  get checked(): boolean
+  set checked(v: boolean)
+} {
+  const get = () => btn.getAttribute('aria-checked') === 'true'
+  const set = (v: boolean) => { btn.setAttribute('aria-checked', String(v)) }
+  const toggle = () => {
+    const next = !get()
+    set(next)
+    onChange(next)
+  }
+  btn.onclick = (e) => { e.stopPropagation(); toggle() }
+  if (tile) {
+    tile.onclick = (e) => {
+      if (e.target === btn || btn.contains(e.target as Node)) return
+      btn.focus({ preventScroll: true })
+      toggle()
+    }
+  }
+  return { get checked() { return get() }, set checked(v: boolean) { set(v) } }
+}
+
 /** Puts the podium's controls on the page and keeps them in step with the workbench. */
 export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: PodiumGraphics, camera: PodiumCamera, choose: (car: string) => void): { root: HTMLElement } {
   const style = document.createElement('style')
-  style.textContent = STYLE
+  style.textContent = PODIUM_STYLE
   const sheet = document.createElement('link')
   sheet.rel = 'stylesheet'
   sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
@@ -1054,10 +960,13 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     for (const r of scope.querySelectorAll('.vx-rotary')) kit.adopt(r)
   }
 
-  // ── Corner nameplate (#podium-name) ──
+  // ── Non-overlapping top-left header (#podium-header) + corner model nameplate (#podium-name) ──
+  const header = document.createElement('div')
+  header.id = 'podium-header'
+
   const caption = document.createElement('div')
   caption.id = 'podium-name'
-  caption.className = 'vx-deck'
+  caption.className = 'vx-machined sm'
   caption.setAttribute('aria-live', 'polite')
   const badgeTagText = (activeCamLabel?: string) => {
     const cars = record.cars
@@ -1067,46 +976,65 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     }
     return (activeCamLabel || 'Corner').toUpperCase()
   }
-  caption.innerHTML = `<div class="vx-plate podium-badge-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag">${esc(badgeTagText('Corner'))}</span></div>`
+  caption.innerHTML = `<div class="podium-badge-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag">${esc(badgeTagText('Corner'))}</span></div>`
   const badgeName = caption.querySelector<HTMLElement>('.podium-badge-name')!
   const badgeTag = caption.querySelector<HTMLElement>('.podium-badge-tag')!
+
+  const adoptPodiumRadio = (): boolean => {
+    const radio = document.querySelector<HTMLElement>('[data-panel="radio-trigger"].podium-radio')
+    if (!radio) return false
+    if (radio.parentElement !== header) header.prepend(radio)
+    return true
+  }
+  header.append(caption)
 
   // ── Collapsed corner toggle key (#podium-gear) ──
   const gear = document.createElement('button')
   gear.id = 'podium-gear'
   gear.type = 'button'
-  gear.className = 'vx-deck vx-hit-44'
+  gear.className = 'vx-machined sm vx-hit-44'
   gear.title = 'Podium settings'
   gear.setAttribute('aria-label', 'Podium settings')
   gear.setAttribute('aria-controls', 'podium-panel')
   gear.setAttribute('aria-expanded', 'false')
   gear.innerHTML = `<span class="vx-hw-key gear-cap">${GEAR_SVG}</span>`
 
-  // ── Floating slim bottom camera rail (#podium-cams) ──
+  // ── Floating slim machined bottom camera rail (#podium-cams) ──
   const camRail = document.createElement('nav')
   camRail.id = 'podium-cams'
-  camRail.className = 'vx-deck'
+  camRail.className = 'vx-machined sm'
   camRail.setAttribute('aria-label', 'Camera angles')
-  camRail.innerHTML = `<div id="podium-cams-more" class="vx-deck cam-popover" hidden><div class="vx-key-bank cam-more-bank"></div></div><div class="vx-key-bank cam-primary-bank"></div>`
+  camRail.innerHTML = `<div id="podium-cams-more" class="vx-machined sm cam-popover" hidden><div class="vx-key-bank cam-more-bank"></div></div><div class="vx-key-bank cam-primary-bank"></div>`
   const camPrimaryBank = camRail.querySelector<HTMLDivElement>('.cam-primary-bank')!
   const camMorePopover = camRail.querySelector<HTMLDivElement>('#podium-cams-more')!
   const camMoreBank = camRail.querySelector<HTMLDivElement>('.cam-more-bank')!
 
-  // ── Slim 4-tab right-hand configurator (#podium-panel) ──
+  // ── Slim 4-tab right-hand machined Vermilion configurator (#podium-panel) ──
   const root = document.createElement('aside')
   root.id = 'podium-panel'
-  root.className = 'vx-deck'
+  root.className = 'vx-machined'
   root.hidden = true
   root.setAttribute('aria-label', 'Car Podium')
   const buildLabel = record.branch && record.commit ? `${record.branch} · ${record.commit.slice(0, 7)}` : record.commit ? record.commit.slice(0, 7) : ''
+  const switchTileHtml = (cls: string, id: string, label: string) => /* html */ `
+    <div class="sw-tile" data-sw-for="${cls}">
+      <span class="sw-lbl" id="${id}">${esc(label)}</span>
+      <div class="sw-unit">
+        <button type="button" role="switch" aria-checked="false" aria-labelledby="${id}" class="vx-slide-toggle vx-hit-44 ${cls}">
+          <span class="vx-slide-toggle-paddle"><span class="vx-led-pip"></span></span>
+        </button>
+        <span class="vx-slide-toggle-label" data-off>OFF</span>
+        <span class="vx-slide-toggle-label" data-on>ON</span>
+      </div>
+    </div>`
   root.innerHTML = /* html */ `
-    <i class="vx-screw tl" aria-hidden="true"></i>
-    <i class="vx-screw tr" aria-hidden="true"></i>
-    <i class="vx-screw bl" aria-hidden="true"></i>
-    <i class="vx-screw br" aria-hidden="true"></i>
-    <div class="vx-plate">
+    <i class="vx-bolt tl" aria-hidden="true"></i>
+    <i class="vx-bolt tr" aria-hidden="true"></i>
+    <i class="vx-bolt bl" aria-hidden="true"></i>
+    <i class="vx-bolt br" aria-hidden="true"></i>
+    <div class="pod-inner">
       <header>
-        <h1>${esc(record.carName)}</h1>
+        <div class="pod-title-wrap"><span class="vx-led-pip" data-on aria-hidden="true"></span><h1>${esc(record.carName)}</h1></div>
         <button class="vx-hw-key fold vx-hit-44" type="button" title="Close podium settings" aria-label="Close podium settings">×</button>
       </header>
       <div class="vx-key-bank pod-tabs" role="tablist" aria-label="Podium controls">
@@ -1128,16 +1056,15 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
             <div class="vx-key-bank radio-bank variants" role="radiogroup" aria-label="Variant"></div>
           </div>
           <div class="sec paint-sec">
-            <span class="fld-lbl">Paint &amp; Finish</span>
             ${paintPickerHtml({ name: 'podium', swatches: true })}
           </div>
           <div class="sec">
             <span class="fld-lbl">Lamps &amp; Camera</span>
             <div class="switch-grid">
-              <label class="sw-tile amber"><span class="sw-lbl">Headlamps</span><input type="checkbox" role="switch" class="lamps"><span class="pod-sw"><i></i></span></label>
-              <label class="sw-tile stop"><span class="sw-lbl">Brake</span><input type="checkbox" role="switch" class="brakes"><span class="pod-sw"><i></i></span></label>
-              <label class="sw-tile"><span class="sw-lbl">Reverse</span><input type="checkbox" role="switch" class="reverse"><span class="pod-sw"><i></i></span></label>
-              <label class="sw-tile"><span class="sw-lbl">Free cam</span><input type="checkbox" role="switch" class="free-camera"><span class="pod-sw"><i></i></span></label>
+              ${switchTileHtml('lamps', 'pod-sw-lamps', 'Headlamps')}
+              ${switchTileHtml('brakes', 'pod-sw-brakes', 'Brake')}
+              ${switchTileHtml('reverse', 'pod-sw-reverse', 'Reverse')}
+              ${switchTileHtml('free-camera', 'pod-sw-free', 'Free cam')}
             </div>
             <p class="note camera-note">Drag or A/D to orbit. Scroll or pinch to zoom.</p>
           </div>
@@ -1209,24 +1136,11 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     </div>
   `
 
-  // Upgrade paintPickerHtml's markup to Voxelmorphism 2.0 primitives without altering paintPicker()'s selectors.
-  for (const chip of root.querySelectorAll('.paint-swatch > i')) chip.classList.add('vx-swatch')
-  const paintFinishesEl = root.querySelector('.finishes')
-  if (paintFinishesEl) {
-    paintFinishesEl.className = 'vx-key-bank radio-bank finishes'
-    for (const lbl of paintFinishesEl.querySelectorAll('label')) {
-      const led = document.createElement('i')
-      led.className = 'led'
-      led.setAttribute('aria-hidden', 'true')
-      lbl.prepend(led)
-    }
+  document.body.append(header, camRail, gear, root)
+  if (!adoptPodiumRadio() && typeof MutationObserver !== 'undefined') {
+    const obs = new MutationObserver(() => { if (adoptPodiumRadio()) obs.disconnect() })
+    obs.observe(document.body, { childList: true })
   }
-  const factoryBtn = root.querySelector<HTMLButtonElement>('.paint-reset')!
-  factoryBtn.className = 'vx-hw-key paint-reset'
-  factoryBtn.textContent = 'Reset'
-  factoryBtn.setAttribute('aria-label', 'Restore factory paint')
-
-  document.body.append(caption, camRail, gear, root)
   const $ = <T extends Element>(sel: string) => root.querySelector(sel) as T
 
   // ── Stage sizing (uses layout offsetWidth/offsetHeight so CSS entrance transforms never skew the rail/shelf) ──
@@ -1300,11 +1214,12 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     activateTab(tabs[next].dataset.tab as PodiumTab, true)
   })
 
-  // ── Reusable machined fader & spun-brass 11-pip rotary encoder helpers ──
+  // ── Reusable backlit Vermilion fader & spun-brass 11-pip rotary encoder helpers ──
   const syncFaderVisual = (wrap: HTMLElement, input: HTMLInputElement) => {
     const min = Number(input.min || 0), max = Number(input.max || 1), val = Number(input.value)
     const frac = max > min ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0
-    wrap.style.setProperty('--pct', `${(frac * 100).toFixed(2)}%`)
+    // `.vx-fader` declares its own default fill, so the value goes on it, not on the wrapper.
+    wrap.querySelector<HTMLElement>('.vx-fader')?.style.setProperty('--vx-fader-fill', frac.toFixed(4))
   }
   const fader = (
     box: Element,
@@ -1316,11 +1231,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     fmt: (v: number) => string,
     change: (v: number) => void,
     reset?: number,
-    tone: 'cyan' | 'amber' = 'cyan',
   ) => {
     const row = document.createElement('label')
     row.className = 'fader'
-    row.innerHTML = `<span class="fader-head"><span>${esc(label)}</span><output></output></span><span class="pod-fader${tone === 'amber' ? ' amber' : ''}"><span class="pod-fader-track"><span class="pod-fader-fill"></span></span><span class="pod-fader-thumb"></span><input type="range"></span>`
+    row.innerHTML = `<span class="fader-head"><span>${esc(label)}</span><output></output></span><span class="pod-fader"><span class="vx-fader"><span class="vx-fader-thumb"></span></span><input type="range"></span>`
     const input = row.querySelector('input')!, out = row.querySelector('output')!, wrap = row.querySelector<HTMLElement>('.pod-fader')!
     Object.assign(input, { min: String(min), max: String(max), step: String(step), value: String(value) })
     input.setAttribute('aria-label', label)
@@ -1355,7 +1269,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   ) => {
     const cell = document.createElement('div')
     cell.className = 'dial-cell'
-    cell.innerHTML = `<div class="dial-ring"><svg class="dial-pips" viewBox="0 0 56 56" aria-hidden="true">${PIP_COORDS.map(([cx, cy]) => `<circle cx="${cx}" cy="${cy}" r="1.45" fill="rgb(176 194 206 / 0.24)"/>`).join('')}</svg><span class="vx-rotary" data-vx-pips="11"><input type="range"></span></div><span class="dial-lbl">${esc(label)}</span><output class="vx-oled cyan dial-val"></output>`
+    cell.innerHTML = `<div class="dial-ring"><svg class="dial-pips" viewBox="0 0 56 56" aria-hidden="true">${PIP_COORDS.map(([cx, cy]) => `<circle cx="${cx}" cy="${cy}" r="1.45" fill="rgb(176 194 206 / 0.24)"/>`).join('')}</svg><span class="vx-rotary" data-vx-pips="11"><input type="range"></span></div><span class="dial-lbl">${esc(label)}</span><output class="vx-oled vermilion dial-val"></output>`
     const rotaryEl = cell.querySelector<HTMLElement>('.vx-rotary')!
     const input = cell.querySelector('input')!
     const out = cell.querySelector('output')!
@@ -1368,7 +1282,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       rotaryEl.style.setProperty('--angle', `${((frac - 0.5) * Math.PI * 1.5).toFixed(4)}rad`)
       const lit = Math.round(frac * PIP_COUNT)
       for (let i = 0; i < circles.length; i++) {
-        circles[i].setAttribute('fill', i < lit ? '#6ef7e6' : 'rgb(176 194 206 / 0.24)')
+        circles[i].setAttribute('fill', i < lit ? '#ff4f24' : 'rgb(176 194 206 / 0.24)')
       }
       out.textContent = fmt(v)
     }
@@ -1482,9 +1396,6 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Car: model, variants, paint, finish, lamps (CAR tab) ──
   const model = root.querySelector<HTMLSelectElement>('.model')
-  const lamps = $<HTMLInputElement>('.lamps')
-  const brakes = $<HTMLInputElement>('.brakes')
-  const reverse = $<HTMLInputElement>('.reverse')
   const applyCarLamps = () => {
     void wb.action('setLamps', {
       head: lamps.checked ? 1.4 : 0,
@@ -1492,9 +1403,9 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       reverse: reverse.checked ? 1 : 0,
     })
   }
-  lamps.onchange = applyCarLamps
-  brakes.onchange = applyCarLamps
-  reverse.onchange = applyCarLamps
+  const lamps = bindSlideSwitch($<HTMLButtonElement>('.lamps'), applyCarLamps, root.querySelector<HTMLElement>('[data-sw-for="lamps"]'))
+  const brakes = bindSlideSwitch($<HTMLButtonElement>('.brakes'), applyCarLamps, root.querySelector<HTMLElement>('[data-sw-for="brakes"]'))
+  const reverse = bindSlideSwitch($<HTMLButtonElement>('.reverse'), applyCarLamps, root.querySelector<HTMLElement>('[data-sw-for="reverse"]'))
 
   const finishes = new Map<string, { colour: string; finish: number | null; lamps: boolean; brakes: boolean; reverse: boolean }>()
   if (model) model.onchange = () => {
@@ -1529,9 +1440,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
   const picked = paintPicker(root, 'podium', (c) => {
-    if (c.reset) sendPaint({ reset: true })
-    else if (c.colour) sendPaint({ colour: hexToPaint(c.colour) })
-    else if (c.finish !== undefined) sendPaint({ material: c.finish })
+    if (c.colour) sendPaint({ colour: hexToPaint(c.colour) })
+    if (c.finish !== undefined) sendPaint({ material: c.finish })
   })
 
   const variantsSec = $<HTMLElement>('.variants-sec')
@@ -1553,12 +1463,15 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   })
 
   // ── Free camera & floating bottom camera rail (#podium-cams) ──
-  const free = $<HTMLInputElement>('.free-camera')
   const cameraNote = $<HTMLElement>('.camera-note'), orbitNote = cameraNote.textContent
-  free.onchange = () => {
-    camera.setFree(free.checked)
-    cameraNote.textContent = free.checked ? 'Click the scene to look around. Use WASD to move. On touch, drag left to move and right to look.' : orbitNote
-  }
+  bindSlideSwitch(
+    $<HTMLButtonElement>('.free-camera'),
+    (on) => {
+      camera.setFree(on)
+      cameraNote.textContent = on ? 'Click the scene to look around. Use WASD to move. On touch, drag left to move and right to look.' : orbitNote
+    },
+    root.querySelector<HTMLElement>('[data-sw-for="free-camera"]'),
+  )
 
   let activeCamId = 'three-quarter'
   let activeCamLabel = 'Corner'
@@ -1634,12 +1547,13 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     const row = (id: string, label: string, enabled: boolean, color: readonly [number, number, number], intensity: number, max: number, tube: boolean) => {
       const el = document.createElement('div')
       el.className = 'light'
-      el.innerHTML = `<label class="light-sw"><input type="checkbox" role="switch"><span class="pod-sw"><i></i></span></label><input type="color"><span class="name"></span><output class="light-val"></output><span class="pod-fader amber"><span class="pod-fader-track"><span class="pod-fader-fill"></span></span><span class="pod-fader-thumb"></span><input type="range" min="0" max="${max}" step="0.1"></span>`
-      const [on, colour, range] = el.querySelectorAll('input')
+      el.innerHTML = `<button type="button" role="switch" aria-checked="${String(enabled)}" class="vx-slide-toggle vx-hit-44 light-toggle"><span class="vx-slide-toggle-paddle"><span class="vx-led-pip"></span></span></button><input type="color"><span class="name"></span><output class="light-val"></output><span class="pod-fader"><span class="vx-fader"><span class="vx-fader-thumb"></span></span><input type="range" min="0" max="${max}" step="0.1"></span>`
+      const toggleBtn = el.querySelector<HTMLButtonElement>('.light-toggle')!
+      const [colour, range] = el.querySelectorAll('input')
       const out = el.querySelector<HTMLOutputElement>('.light-val')!
       const wrap = el.querySelector<HTMLElement>('.pod-fader')!
-      on.checked = enabled
-      on.setAttribute('aria-label', `${label} on`)
+      toggleBtn.setAttribute('aria-label', `${label} on`)
+      bindSlideSwitch(toggleBtn, (on) => { void wb.setLighting({ toggleLight: { id, enabled: on } }) })
       colour.value = linearRgbToHex([...color] as [number, number, number])
       colour.setAttribute('aria-label', `${label} colour`)
       range.value = String(intensity)
@@ -1647,7 +1561,6 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       out.textContent = intensity.toFixed(1)
       syncFaderVisual(wrap, range)
       el.querySelector('.name')!.textContent = label
-      on.onchange = () => { void wb.setLighting({ toggleLight: { id, enabled: on.checked } }) }
       colour.oninput = () => { const c = hexToLinearRgb(colour.value); void wb.setLighting(tube ? { updateTube: { id, color: c } } : { updatePoint: { id, color: c } }) }
       range.oninput = () => {
         const v = Number(range.value)
@@ -1674,8 +1587,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     fader(stageFaders, 'Wet floor', 0, 1, 0.05, light.rain, pct, (v) => { void wb.setLighting({ rain: v }) })
 
     sunFaders.replaceChildren()
-    fader(sunFaders, 'Sun direction', 0, 360, 1, Math.round(light.sunAzimuthDeg), deg, (v) => { void wb.setLighting({ sunAzimuthDeg: v }) }, undefined, 'amber')
-    fader(sunFaders, 'Sun height', -25, 85, 1, Math.round(light.sunElevationDeg), deg, (v) => { void wb.setLighting({ sunElevationDeg: v }) }, undefined, 'amber')
+    fader(sunFaders, 'Sun direction', 0, 360, 1, Math.round(light.sunAzimuthDeg), deg, (v) => { void wb.setLighting({ sunAzimuthDeg: v }) })
+    fader(sunFaders, 'Sun height', -25, 85, 1, Math.round(light.sunElevationDeg), deg, (v) => { void wb.setLighting({ sunElevationDeg: v }) })
   }
 
   // ── Master encoders & Optics knobs (LIGHTS + OPTICS tabs) ──
@@ -1698,7 +1611,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     if (sunSpec) rotaryDial(lightDials, 'Sun', sunSpec.min, sunSpec.max, 0.01, knobs.sunIntensity, (v) => v.toFixed(2), (v) => { void wb.patchKnobs({ sunIntensity: v }) }, sunSpec.defaultValue)
     for (const [key, label] of LIGHT_KNOB_FADERS) {
       const spec = SPEC_BY_KEY.get(key as keyof typeof knobs & (typeof WORKBENCH_KNOB_SPECS)[number]['key'])
-      if (spec) fader(lightKnobsBox, label, spec.min, spec.max, 0.01, knobs[key], (v) => v.toFixed(2), (v) => { void wb.patchKnobs({ [key]: v }) }, spec.defaultValue, 'amber')
+      if (spec) fader(lightKnobsBox, label, spec.min, spec.max, 0.01, knobs[key], (v) => v.toFixed(2), (v) => { void wb.patchKnobs({ [key]: v }) }, spec.defaultValue)
     }
 
     const coatSpec = SPEC_BY_KEY.get('clearcoatStrength')

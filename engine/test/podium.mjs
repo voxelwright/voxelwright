@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { all, carSidecars, copyCar } from '../podium/build.mjs'
-import { podiumSceneOptions } from '../page/podium-ui.ts'
+import { PODIUM_STYLE, podiumSceneOptions } from '../page/podium-ui.ts'
+import { FINISHES, paintPickerHtml } from '../page/paint.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
 import { shotTransition } from '../page/podium-camera.ts'
 import { here } from './kit.mjs'
@@ -76,6 +77,17 @@ try {
   check('the podium offers the same lights in the same order as the IDE', () => {
     assert.deepEqual([...podiumSceneOptions().matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map((m) => m.slice(1)), STUDIO_LIGHT_PRESETS.map((p) => [p.id, p.label]))
     for (const p of STUDIO_LIGHT_PRESETS) assert.doesNotMatch(`${p.label} ${p.description}`, /nfs|need for speed/i, p.id)
+  })
+
+  check('the podium shares v1 Vermilion hardware, real paint finishes (no Factory), Custom Colour picker, and non-overlapping mobile header (#1335)', () => {
+    assert.deepEqual(FINISHES.map(([, n]) => n), ['Gloss', 'Metallic', 'Pearl', 'Satin', 'Brushed'])
+    const html = paintPickerHtml({ name: 'podium', swatches: true })
+    assert.doesNotMatch(html, /factory/i)
+    assert.match(html, /Custom Colour/)
+    assert.doesNotMatch(PODIUM_STYLE, /--vx-hw-cyan|#6ef7e6/i)
+    assert.match(PODIUM_STYLE, /--vx-vermilion/)
+    assert.match(PODIUM_STYLE, /#podium-header\s*\{[^}]*display:\s*flex/)
+    assert.match(PODIUM_STYLE, /@media\s*\(max-width:\s*960px\)\s*\{[\s\S]*#podium-name\s*\{[^}]*position:\s*static/)
   })
 
   check('podium/build.mjs writes the page, the podium entry before main, the workbench chunks and the car', () => {
