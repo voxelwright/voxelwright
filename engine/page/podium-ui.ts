@@ -1,7 +1,8 @@
 // The Car Podium's controls for a visitor (studio.voxelwright.world, page/podium.ts): the car, the camera, the scene and
-// its lights, aligned with the locked UI v1 machined anodized-graphite + Golden Gate Vermilion hardware system
-// (#812, #1328, #1335). The workshop's tools (bake, mask patching, pick and provenance, shader views, raw status) stay
-// in the local Studio (studio/workbench-ext.ts).
+// its lights, as the `Podium-01` hardware unit (#812, #1328, #1335, #1359): a machined right rail with milled LED
+// grooves, metal toggle bats, a floating camera dock and index plate, a two-state mobile sheet, and the seven #1351
+// hardware builds read from the studio origin's `vw.hwBuild`. The workshop's tools (bake, mask patching, pick and
+// provenance, shader views, raw status) stay in the local Studio (studio/workbench-ext.ts).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { hexToLinearRgb, linearRgbToHex, type AssetWorkbench, type StudioLightPresetId } from './workbench.ts'
 import { STUDIO_LIGHT_PRESETS } from './workbench-lights.ts'
@@ -9,8 +10,12 @@ import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { UpscaleMode, UpscalePreset } from './taa.ts'
 import type { PodiumCamera } from './podium-camera.ts'
 import type { PodiumGraphics, PodiumRecord } from './podium.ts'
-// The paint picker and its 5 real physical finishes are shared with the Garage Respray panel (#711, #1334, #1335): one owner, paint.ts.
+// The Paint & Finish selector and its 6 real finishes are shared with the Garage Respray panel (#711, #1334, #1335, #1359): one owner, paint.ts.
 import { hexToPaint, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
+import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS, applyHardwareBuild, loadHardwareBuild, saveHardwareBuild } from '../kit/src/core/hardware-theme.js'
+
+/** The hardware model badge on the rail header and the index plate (#1359). */
+export const PODIUM_BADGE = 'Podium-01'
 
 /** Primary camera presets anchored on the floating bottom rail. */
 const PRIMARY_CAMERAS: readonly (readonly [id: string, label: string, aria?: string])[] = [
@@ -31,13 +36,21 @@ const MORE_CAMERAS: readonly (readonly [id: string, label: string, aria?: string
 
 const QUICK_RIGS: readonly StudioLightPresetId[] = ['nfs-white', 'nfs-neon', 'nfs-cyber', 'sunlight']
 
-const HW_FINISHES: readonly (readonly [id: 'alloy' | 'walnut' | 'smoke' | 'opal', label: string])[] = [
-  ['alloy', 'Alloy'],
-  ['walnut', 'Walnut'],
-  ['smoke', 'Smoke'],
-  ['opal', 'Opal'],
-]
-const FINISH_STORAGE_KEY = 'vw-podium-finish'
+type HardwareBuild = ReturnType<typeof loadHardwareBuild>
+/** The seven #1351 builds in the kit's order (Obsidian & Walnut first), as the SCENE tab's Hardware Build keys. */
+export const PODIUM_BUILDS = Object.entries(HARDWARE_PRESETS).map(([id, p]) => ({ id, name: p.name, build: p.build as HardwareBuild }))
+/** The slim kit finish (`--vx-hw-*` ink and glass) that suits each enclosure: light ceramic reads dark ink on opal. */
+const SLIM_FOR_ENCLOSURE: Record<string, HardwareFinish> = { 'graphite-walnut': 'alloy', 'walnut-bronze': 'walnut', 'glazed-ceramic': 'opal' }
+export const slimFinishFor = (build: HardwareBuild): HardwareFinish => SLIM_FOR_ENCLOSURE[build.enclosure] ?? 'smoke'
+/** Which preset a saved build is (each preset has its own enclosure), or null for a hand-made build. */
+export const podiumBuildId = (build: HardwareBuild): string | null => PODIUM_BUILDS.find((b) => b.build.enclosure === build.enclosure)?.id ?? null
+
+/** Trim colours for the VARIANT & TRIM key grooves, by a word in the variant's name. */
+const TRIM_HUES: Record<string, string> = {
+  white: '#e9e7e1', black: '#34363b', green: '#2f8f5a', beige: '#c8b48c', navy: '#2b3f7a', red: '#c0242b', silver: '#a6a9ac',
+  blue: '#2b6cb0', grey: '#7d8085', gray: '#7d8085', yellow: '#e6b422', orange: '#e8731c', steel: '#8a9198', brown: '#7a5236',
+}
+export const trimHue = (name: string): string | null => name.toLowerCase().split(/[^a-z]+/).map((w) => TRIM_HUES[w]).find(Boolean) ?? null
 
 const LIGHT_KNOB_FADERS: readonly (readonly [string, string])[] = [
   ['ambientScale', 'Ambient'],
@@ -60,14 +73,15 @@ export const podiumSceneOptions = () => STUDIO_LIGHT_PRESETS.map((p) => `<option
 const title = (s: string) => s.replace(/(^|[-_ ])(\w)/g, (_, sep: string, c: string) => `${sep ? ' ' : ''}${c.toUpperCase()}`)
 const pad2 = (n: number) => String(n).padStart(2, '0')
 
-const GEAR_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="2.9"/><path d="M10 2.5v2.1M10 15.4v2.1M2.5 10h2.1M15.4 10h2.1M4.7 4.7l1.5 1.5M13.8 13.8l1.5 1.5M15.3 4.7l-1.5 1.5M6.2 13.8l-1.5 1.5"/></svg>'
+const SLIDERS_SVG = '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5h8M14.5 5.5H17M3 14.5h2.5M9 14.5h8"/><circle cx="12.75" cy="5.5" r="1.9"/><circle cx="7.25" cy="14.5" r="1.9"/></svg>'
+const BACK_SVG = '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4.5 4 8l3.5 3.5"/><path d="M4.5 8h7a4.5 4.5 0 0 1 0 9H9"/></svg>'
 
 export const PODIUM_STYLE = /* css */ `
-/* Car Podium — UI v1 Machined Anodized-Graphite + Golden Gate Vermilion Configurator (#812, #1328, #1335).
-   The inspected car stays the hero: 288px desktop rail, collapsible mobile sheet,
+/* Car Podium — Podium-01 machined hardware rail over the #1351 builds (#812, #1328, #1335, #1359).
+   The inspected car stays the hero: 292px desktop rail (264px of controls), two-state mobile sheet,
    floating bottom camera rail centered under the car, zero-overlap flex top header on mobile portrait & landscape,
    zero transition: all. */
-html:has(#podium-panel) { view-transition-name: none; --podium-rail: 304px; --podium-shelf: 0px; }
+html:has(#podium-panel) { view-transition-name: none; --podium-rail: 308px; --podium-shelf: 0px; }
 body:has(#podium-panel) { background: #0e1116; }
 body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-stage; }
 ::view-transition { pointer-events: none; }
@@ -271,23 +285,25 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 
 /* Shared top status LED on latching hardware keys (Golden Gate Vermilion active indicator) */
 :is(#podium-cams, #podium-panel) .vx-hw-key {
-  padding-top: 9px;
+  padding-bottom: 10px;
 }
+/* Always-present milled LED groove under every key's legend: dark and unlit at rest, lit in the build's accent. */
 :is(#podium-cams, #podium-panel) .vx-hw-key > .led {
   position: absolute;
-  top: 3px;
+  bottom: 3px;
   left: 50%;
   transform: translateX(-50%);
-  inline-size: 12px;
-  block-size: 2px;
-  border-radius: 1px;
-  background: rgb(255 255 255 / 0.14);
+  inline-size: min(28px, 58%);
+  block-size: 3px;
+  border-radius: 1.5px;
+  background: rgb(0 0 0 / 0.58);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.1), 0 0.5px 1.5px rgb(0 0 0 / 0.75) inset;
   pointer-events: none;
   transition: background-color 140ms var(--vx-ease-out), box-shadow 140ms var(--vx-ease-out);
 }
 :is(#podium-cams, #podium-panel) .vx-hw-key:is([aria-pressed="true"], [aria-selected="true"], .is-on) > .led {
-  background: var(--vx-vermilion, #ff4f24);
-  box-shadow: 0 0 7px var(--vx-vermilion-glow, rgb(255 79 36 / 0.6));
+  background: var(--pod-accent, var(--vx-vermilion, #ff4f24));
+  box-shadow: 0 0 7px color-mix(in srgb, var(--pod-accent, var(--vx-vermilion, #ff4f24)) 65%, transparent), 0 1px 0 rgb(255 255 255 / 0.12);
 }
 
 /* ── Slim right-hand 4-tab machined Vermilion configurator (#podium-panel) ── */
@@ -297,7 +313,7 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   right: max(12px, env(safe-area-inset-right, 0px));
   top: max(12px, env(safe-area-inset-top, 0px));
   bottom: max(12px, env(safe-area-inset-bottom, 0px));
-  inline-size: min(288px, calc(100vw - 24px));
+  inline-size: min(292px, calc(100vw - 24px));
   box-sizing: border-box;
   display: flex;
   pointer-events: auto;
@@ -422,19 +438,14 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
   color: var(--vx-hw-ink-dim);
 }
 
-/* Shared paint picker styles inside Car Podium */
+/* Shared Paint & Finish selector inside Car Podium (paint.ts, the same component as the Garage Respray panel) */
 ${paintPickerCss('#podium-panel')}
-#podium-panel .paint-swatch { block-size: 40px; }
-#podium-panel .paint-swatches { gap: 5px; padding: 6px; }
-#podium-panel .finishes > label { min-block-size: 34px; font-size: 9.5px; }
 
 /* Every stack in the rail takes the rail's width, never its widest child's (#1335). A grid with no columns named has an
    auto track, which grows to a child's min-content: the open hex field's built-in width stretched the whole car pane
    to 291px in a 260px rail, and .scroll clipped its right edge. A new grid in the rail goes on this list. */
-#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-swatch, .paint-custom-drawer, .paint-hsl, .sw-tile, .dial-ring, .faders, .fader, .lights, .fld-group) { grid-template-columns: minmax(0, 1fr); }
-#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-custom-drawer) > * { min-inline-size: 0; max-inline-size: 100%; }
-/* The hex field is as wide as its row leaves it, not the 20 characters an input is born with. */
-#podium-panel input.paint-hex { inline-size: 0; }
+#podium-panel :is(.pod-pane, .sec, .paint-section, .paint-swatch, .dial-ring, .faders, .fader, .lights, .fld-group) { grid-template-columns: minmax(0, 1fr); }
+#podium-panel :is(.pod-pane, .sec, .paint-section) > * { min-inline-size: 0; max-inline-size: 100%; }
 
 /* Recessed machined <select> */
 #podium-panel .sel-wrap {
@@ -495,7 +506,7 @@ ${paintPickerCss('#podium-panel')}
   justify-content: center;
   min-inline-size: 0;
   min-block-size: 30px;
-  padding: 9px 4px 6px;
+  padding: 7px 4px 10px;
   border-radius: 4px;
   background: var(--vx-hw-cap-top);
   color: var(--vx-hw-cap-ink);
@@ -521,15 +532,17 @@ ${paintPickerCss('#podium-panel')}
   margin: 0;
   cursor: pointer;
 }
+/* Trim accent groove: milled under each variant's legend, faintly tinted by the trim's own colour at rest. */
 #podium-panel .radio-bank > label > .led {
   position: absolute;
-  top: 3px;
+  bottom: 3px;
   left: 50%;
   transform: translateX(-50%);
-  inline-size: 12px;
-  block-size: 2px;
-  border-radius: 1px;
-  background: rgb(255 255 255 / 0.14);
+  inline-size: min(44px, 70%);
+  block-size: 3px;
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--trim, #000000) 42%, rgb(0 0 0 / 0.62));
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.1), 0 0.5px 1.5px rgb(0 0 0 / 0.75) inset;
   pointer-events: none;
 }
 #podium-panel .radio-bank > label:has(> input:checked) {
@@ -541,8 +554,8 @@ ${paintPickerCss('#podium-panel')}
     0 1.5px 0 var(--vx-hw-cap-side);
 }
 #podium-panel .radio-bank > label:has(> input:checked) > .led {
-  background: var(--vx-vermilion, #ff4f24);
-  box-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.6));
+  background: var(--pod-accent, var(--vx-vermilion, #ff4f24));
+  box-shadow: 0 0 6px color-mix(in srgb, var(--pod-accent, var(--vx-vermilion, #ff4f24)) 65%, transparent);
 }
 #podium-panel .radio-bank > label:has(> input:focus-visible) {
   outline: 2px solid var(--vx-hw-focus, #f4f7fa);
@@ -553,39 +566,75 @@ ${paintPickerCss('#podium-panel')}
   #podium-panel .radio-bank > label:hover:not(:has(> input:checked)) { filter: brightness(1.07); }
 }
 
-/* Physical ON/OFF slide toggles (shared .vx-slide-toggle + Vermilion LED pip + ON/OFF legends) */
+/* LAMPS & CAMERA: machined metal toggle bats in recessed collars (#1359) */
 #podium-panel .switch-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px 8px;
 }
-#podium-panel .sw-tile {
+#podium-panel .pod-toggle {
   display: grid;
-  gap: 6px;
-  padding: 7px 8px;
-  border-radius: 4px;
-  background: rgb(0 0 0 / 0.2);
-  box-shadow: 0 0 0 1px var(--vx-hw-rule) inset;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--vx-hw-ink);
+  text-align: start;
   cursor: pointer;
-  user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-[data-vx-finish="opal"] #podium-panel .sw-tile { background: rgb(255 255 255 / 0.42); }
-#podium-panel .sw-lbl {
-  font: 600 9px/1.1 var(--vx-font);
+#podium-panel .pod-toggle:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
+/* The collar: a recessed socket with a bezel ring that is always there, dark at rest and emerald when ON. */
+#podium-panel .pod-toggle-collar {
+  position: relative;
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 45%, #1a1c20 0 42%, #08090b 70%, #24272c 100%);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.8) inset, 0 -1px 0 rgb(255 255 255 / 0.08) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(255 255 255 / 0.14));
+}
+#podium-panel .pod-toggle-ring {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #0a0b0d, 0 0 0 3px rgb(255 255 255 / 0.07), 0 0 0 2px rgb(0 0 0 / 0.7) inset;
+  transition: box-shadow 140ms var(--vx-ease-out);
+}
+#podium-panel .pod-toggle-bat {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  inline-size: 8px;
+  block-size: 19px;
+  margin: -14px 0 0 -4px;
+  border-radius: 4px 4px 3px 3px;
+  background: radial-gradient(circle at 50% 18%, #f4f6f8 0 2px, transparent 3.5px), var(--vx-craft-carriage, linear-gradient(90deg, #3b4047, #c9ced3 35%, #7d848b 60%, #3f454c));
+  box-shadow: 0 2px 3px rgb(0 0 0 / 0.75), 0 0 0 0.5px rgb(0 0 0 / 0.6);
+  transform-origin: 50% 82%;
+  transform: rotate(0deg) translateY(7px) scaleY(0.82);
+  transition: transform 160ms var(--vx-ease-out);
+}
+#podium-panel .pod-toggle[aria-checked="true"] .pod-toggle-bat { transform: rotate(0deg) translateY(0) scaleY(1); }
+#podium-panel .pod-toggle[aria-checked="true"] .pod-toggle-ring {
+  box-shadow: 0 0 0 2px var(--pod-emerald, #36d977), 0 0 9px color-mix(in srgb, var(--pod-emerald, #36d977) 60%, transparent), 0 0 0 2px rgb(0 0 0 / 0.55) inset;
+}
+#podium-panel .pod-toggle-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-inline-size: 0; }
+#podium-panel .pod-toggle-lbl {
+  font: 700 10px/1.1 var(--vx-font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--vx-hw-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#podium-panel .sw-unit {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-#podium-panel .sw-unit .vx-slide-toggle { flex: none; }
+#podium-panel .pod-toggle-state { font: 600 9.5px/1 var(--vx-mono); letter-spacing: 0.06em; color: var(--vx-hw-ink-dim); }
+#podium-panel .pod-toggle[aria-checked="true"] .pod-toggle-state[data-off],
+#podium-panel .pod-toggle:not([aria-checked="true"]) .pod-toggle-state[data-on] { display: none; }
 
 /* Quick rig chips & hardware finish bank */
 #podium-panel .chip-grid {
@@ -601,18 +650,21 @@ ${paintPickerCss('#podium-panel')}
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#podium-panel .finish-grid {
+#podium-panel .build-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   inline-size: 100%;
   box-sizing: border-box;
 }
-#podium-panel .finish-grid .vx-hw-key {
-  padding: 9px 3px 6px;
+#podium-panel .build-grid .vx-hw-key {
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 7px 7px 10px;
   font-size: 8.5px;
-  gap: 3px;
-  flex-direction: column;
+  min-inline-size: 0;
+  overflow: hidden;
 }
+#podium-panel .build-grid .vx-hw-key > span:not(.fin-dot) { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #podium-panel .fin-dot {
   inline-size: 12px;
   block-size: 12px;
@@ -620,10 +672,13 @@ ${paintPickerCss('#podium-panel')}
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.25) inset;
   flex: none;
 }
-#podium-panel .fin-dot[data-f="alloy"]  { background: linear-gradient(135deg, #6b7d88, #2b373f); }
-#podium-panel .fin-dot[data-f="walnut"] { background: linear-gradient(135deg, #8b6040, #3f2717); }
-#podium-panel .fin-dot[data-f="smoke"]  { background: linear-gradient(135deg, #3e4652, #12151a); }
-#podium-panel .fin-dot[data-f="opal"]   { background: linear-gradient(135deg, #f3f7fa, #9ab0be); }
+#podium-panel .fin-dot[data-b="obsidian-walnut"]      { background: linear-gradient(135deg, #2a2b2f 0 50%, #7a4f33 50%); }
+#podium-panel .fin-dot[data-b="prism-poly"]           { background: linear-gradient(135deg, rgb(140 200 230 / 0.75), rgb(40 60 80 / 0.6)); }
+#podium-panel .fin-dot[data-b="bay-mist-horizon"]     { background: linear-gradient(135deg, #c7b79a, #8b6040); }
+#podium-panel .fin-dot[data-b="carbon-low-pro"]       { background: repeating-linear-gradient(45deg, #1c1e22 0 2px, #33363b 2px 4px); }
+#podium-panel .fin-dot[data-b="glossy-white-ceramic"] { background: linear-gradient(135deg, #ffffff, #c9cfd4); }
+#podium-panel .fin-dot[data-b="atomic-jade"]          { background: linear-gradient(135deg, rgb(120 210 170 / 0.8), rgb(20 90 70 / 0.7)); }
+#podium-panel .fin-dot[data-b="atomic-purple"]        { background: linear-gradient(135deg, rgb(190 150 240 / 0.8), rgb(70 30 120 / 0.7)); }
 #podium-panel .pod-applying {
   margin: 0;
   padding: 5px 8px;
@@ -820,38 +875,216 @@ ${paintPickerCss('#podium-panel')}
   white-space: nowrap;
 }
 
-/* ── Mobile <= 640px: sleek collapsible bottom sheet, car hero above ── */
-@media (max-width: 640px) {
-  #podium-gear {
+/* ── Podium-01 hardware unit (#1359): build tokens, enclosure, header badge, index plate, back key, cheeks ── */
+:is(#podium-cheeks, #podium-header, #podium-cams, #podium-gear, #podium-panel) {
+  --pod-accent: var(--vx-craft-light, var(--vx-vermilion, #ff4f24));
+  --pod-emerald: #36d977;
+  --pod-amber: #ffb43a;
+}
+/* The rail's plate is the build's own (graphite, walnut-bronze, carbon, ceramic or a frosted resin). */
+#podium-panel[data-vx-surface="hardware"]:not([data-vx-live]),
+#podium-cams[data-vx-surface="hardware"]:not([data-vx-live]) {
+  background: var(--vx-craft-plate, var(--vx-hw-glass));
+}
+/* Translucent enclosures (Prism Poly, Atomic Jade, Atomic Purple): clean CSS frosted backdrop transmission. The WebGPU
+   liquid-glass pass (#1360) replaces this; nothing here draws the scene. */
+:is(#podium-panel, #podium-cams)[data-vx-enclosure$="-poly"]:not([data-vx-live]),
+#podium-header[data-vx-enclosure$="-poly"] #podium-name {
+  backdrop-filter: blur(18px) saturate(1.45) brightness(0.92);
+  -webkit-backdrop-filter: blur(18px) saturate(1.45) brightness(0.92);
+}
+#podium-panel .pod-title-wrap { align-items: flex-start; }
+#podium-panel .pod-titles { flex: 1; min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+#podium-panel .pod-sub {
+  margin: 0;
+  font: 600 9.5px/1.1 var(--vx-font);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#podium-panel .pod-model-badge { font-family: var(--vx-mono); letter-spacing: 0.04em; text-transform: none; }
+/* Emerald status pinhole: the unit is powered and the car is on the stage. */
+:is(#podium-panel .pod-status, #podium-name .podium-badge-dot) {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: radial-gradient(circle at 40% 35%, #d9ffe8 0 18%, var(--pod-emerald, #36d977) 50%, #137a3d 100%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--pod-emerald, #36d977) 70%, transparent), 0 0 0 1.5px rgb(0 0 0 / 0.65);
+}
+#podium-panel .pod-status { margin-top: 5px; }
+/* Recessed MODEL selector */
+#podium-panel .model-sec select.podium-select {
+  background: var(--vx-hw-well, #0b0d11);
+  color: var(--vx-hw-ink);
+  min-block-size: 36px;
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.82) inset, 0 -1px 0 rgb(255 255 255 / 0.05) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(255 255 255 / 0.12));
+}
+#podium-panel .model-sec select.podium-select:disabled { opacity: 1; cursor: default; }
+/* Bottom orbit hint with raised miniature keycaps; a touch screen has no keys, so it is hidden there. */
+#podium-panel .pod-orbit-hint {
+  flex: none;
+  margin: 0;
+  padding: 8px 2px 0;
+  border-top: 1px solid var(--vx-hw-rule);
+  font: 500 10.5px/1.6 var(--vx-font);
+  color: var(--vx-hw-ink-dim);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#podium-panel .pod-orbit-hint kbd {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 17px;
+  block-size: 17px;
+  padding: 0 4px;
+  margin-inline: 1px;
+  border-radius: 3px;
+  background: var(--vx-craft-cap, linear-gradient(#414147, #28282c 40%, #1e1e22));
+  color: var(--vx-craft-cap-ink, #fff);
+  font: 700 9px/1 var(--vx-mono);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.18) inset, 0 2px 0 #0b0c0f, 0 3px 4px rgb(0 0 0 / 0.5);
+  transform: translateY(-1px);
+}
+@media (hover: none), (pointer: coarse) {
+  #podium-panel .pod-orbit-hint { display: none; }
+}
+/* Index plate: emerald pinhole · model name | amber OLED counter | Podium-01 badge */
+#podium-name .podium-badge-plate { gap: 8px; padding: 7px 11px; }
+#podium-name .podium-badge-dot { inline-size: 6px; block-size: 6px; }
+#podium-name .podium-badge-tag {
+  font: 700 12px/1 var(--vx-mono);
+  letter-spacing: 0.08em;
+  color: var(--pod-amber, #ffb43a);
+  text-shadow: 0 0 6px color-mix(in srgb, var(--pod-amber, #ffb43a) 55%, transparent);
+  background: #07080a;
+  padding: 4px 6px;
+}
+#podium-name .podium-badge-model {
+  font: 600 10px/1 var(--vx-mono);
+  letter-spacing: 0.04em;
+  color: var(--vx-hw-ink-dim);
+  white-space: nowrap;
+  flex: none;
+}
+#podium-name { max-inline-size: min(340px, calc(100vw - 92px)); }
+/* Back keycap (phones, inspector collapsed) */
+#podium-back { display: none; padding: 3px; flex: none; pointer-events: auto; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+#podium-back .back-cap { inline-size: 40px; block-size: 40px; padding: 0; display: inline-flex; align-items: center; justify-content: center; pointer-events: none; }
+#podium-back:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+/* Inspector toggle: a sculpted Vermilion keycap with the sliders mark, seated in a deep socket. */
+#podium-gear .gear-cap { color: #2a0d06; }
+#podium-gear { box-shadow: 0 3px 6px rgb(0 0 0 / 0.7) inset, 0 0 0 1px rgb(0 0 0 / 0.6), 0 1px 0 var(--vx-hw-rim-hi, rgb(255 255 255 / 0.12)); }
+/* Enclosure side cheeks: the build's case material, never under the OS or browser bars (safe-area insets). */
+#podium-cheeks { position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+#podium-cheeks .cheek {
+  position: fixed;
+  display: none;
+  top: env(safe-area-inset-top, 0px);
+  bottom: env(safe-area-inset-bottom, 0px);
+  inline-size: 7px;
+  background: var(--vx-craft-case, repeating-linear-gradient(94deg, #4a2b1b 0, #86583b 3px, #573623 7px, #71482e 13px));
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45) inset, 0 0 10px rgb(0 0 0 / 0.55);
+}
+#podium-cheeks .cheek-l { left: env(safe-area-inset-left, 0px); }
+#podium-cheeks .cheek-r { right: env(safe-area-inset-right, 0px); }
+/* Desktop: one cheek seats the open rail against the right edge (ref 36). */
+@media (min-width: 641px) {
+  body:has(#podium-panel:not([hidden])) #podium-cheeks .cheek-r {
+    display: block;
     top: max(12px, env(safe-area-inset-top, 0px));
-    right: max(12px, env(safe-area-inset-right, 0px));
-    bottom: auto;
-  }
-  #podium-cams {
     bottom: max(12px, env(safe-area-inset-bottom, 0px));
-    max-inline-size: calc(100vw - 16px);
+    right: calc(max(12px, env(safe-area-inset-right, 0px)) - 9px);
+    border-radius: 0 4px 4px 0;
   }
+}
+/* Milled vertical fader scrollbar (shown on the phone sheet only) */
+#podium-panel .pod-vscroll {
+  position: absolute;
+  display: none;
+  right: 5px;
+  top: var(--vs-top, 60px);
+  block-size: var(--vs-height, 200px);
+  inline-size: 6px;
+  border-radius: 3px;
+  background: #050608;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.9) inset, 0 0 0 1px rgb(255 255 255 / 0.05);
+  z-index: 2;
+}
+#podium-panel .pod-vscroll[data-idle] { opacity: 0.4; }
+#podium-panel .pod-vscroll-thumb {
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  top: calc(var(--vs-pos, 0) * (100% - max(28px, var(--vs-size, 1) * 100%)));
+  block-size: max(28px, calc(var(--vs-size, 1) * 100%));
+  border-radius: 3px;
+  background:
+    repeating-linear-gradient(180deg, rgb(255 255 255 / 0.28) 0 1px, rgb(0 0 0 / 0.45) 1px 3px),
+    linear-gradient(90deg, #2d3238, #7b838b 45%, #3b4148);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.75), 0 0 0 1px rgb(0 0 0 / 0.6);
+  touch-action: none;
+  cursor: grab;
+}
+
+/* ── Mobile portrait <= 640px: two-state ergonomics (refs 37 open, 38 collapsed) ── */
+@media (max-width: 640px) {
+  #podium-cheeks .cheek { display: block; }
+  /* Collapsed (fullscreen showcase): back key top-left, plate bottom-left, inspector key bottom-right, full-width dock. */
+  body:has(#podium-panel[hidden]) #podium-back { display: inline-flex; }
+  body:has(#podium-panel[hidden]) #podium-name {
+    position: fixed;
+    left: max(14px, env(safe-area-inset-left, 0px));
+    right: auto;
+    bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + var(--podium-cams-h, 46px) + 10px);
+    max-inline-size: calc(100vw - 96px);
+  }
+  #podium-gear {
+    top: auto;
+    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + var(--podium-cams-h, 46px) + 10px);
+    padding: 4px;
+  }
+  #podium-gear .gear-cap { inline-size: 46px; block-size: 46px; }
+  #podium-cams {
+    left: max(14px, env(safe-area-inset-left, 0px));
+    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    transform: none;
+    max-inline-size: none;
+  }
+  #podium-cams .cam-primary-bank { display: flex; }
+  #podium-cams .cam-primary-bank > .vx-hw-key { flex: 1 1 0; min-inline-size: 0; }
+  #podium-cams .cam-primary-bank > .cam-more { flex: 0 0 auto; }
+  /* Open: the plate goes top-left (no overlap), the dock sits right above the sheet. */
   body:has(#podium-panel:not([hidden])) #podium-cams {
     bottom: calc(var(--podium-shelf, 400px) + 6px);
   }
   #podium-cams .vx-hw-key {
-    padding: 8px 7px 6px;
+    padding: 8px 4px 10px;
     font-size: 8.8px;
     letter-spacing: 0.04em;
   }
   #podium-cams .cam-more { padding-inline: 8px; }
   #podium-panel {
     top: auto;
-    left: max(8px, env(safe-area-inset-left, 0px));
-    right: max(8px, env(safe-area-inset-right, 0px));
+    left: max(14px, env(safe-area-inset-left, 0px));
+    right: max(14px, env(safe-area-inset-right, 0px));
     bottom: max(8px, env(safe-area-inset-bottom, 0px));
     inline-size: auto;
-    max-block-size: min(48dvh, 396px);
+    max-block-size: min(52dvh, 440px);
   }
   #podium-panel > .pod-inner { gap: 6px; padding: 10px 10px 8px; }
-  #podium-panel .scroll { padding: 8px 2px 16px; }
+  /* The fader replaces the native scrollbar; the controls keep clear of it. */
+  #podium-panel .scroll { padding: 8px 16px 16px 2px; scrollbar-width: none; }
+  #podium-panel .scroll::-webkit-scrollbar { display: none; }
+  #podium-panel .pod-vscroll { display: block; }
   #podium-panel .pod-pane { gap: 9px; }
-  #podium-panel .paint-swatch { block-size: 34px; }
   #podium-panel .sec + .sec { padding-top: 7px; }
   @starting-style {
     #podium-panel { opacity: 0; transform: translate3d(0, 18px, 0); }
@@ -865,17 +1098,18 @@ ${paintPickerCss('#podium-panel')}
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
-  #podium-panel .sw-tile,
   #podium-panel .dial-shelf,
   #podium-panel .light {
     background: var(--vx-hw-well);
   }
+  :is(#podium-panel, #podium-cams)[data-vx-enclosure$="-poly"],
+  #podium-header[data-vx-enclosure$="-poly"] #podium-name { background: #11141a !important; }
 }
 @media (prefers-contrast: more) {
-  #podium-panel .sw-tile,
   #podium-panel .dial-shelf,
   #podium-panel .light,
-  #podium-panel select.podium-select {
+  #podium-panel select.podium-select,
+  #podium-panel .pod-toggle-collar {
     box-shadow: 0 0 0 1.5px var(--vx-hw-ink-dim) inset;
   }
   #podium-panel .radio-bank > label:has(> input:checked) {
@@ -887,6 +1121,8 @@ ${paintPickerCss('#podium-panel')}
   #podium-cams .cam-popover,
   #podium-panel,
   #podium-panel .radio-bank > label,
+  #podium-panel .pod-toggle-bat,
+  #podium-panel .pod-toggle-ring,
   :is(#podium-cams, #podium-panel) .vx-hw-key > .led {
     transition-duration: 0.001ms !important;
   }
@@ -896,17 +1132,6 @@ ${paintPickerCss('#podium-panel')}
 type HardwareFinish = 'alloy' | 'walnut' | 'smoke' | 'opal'
 type PodiumTab = 'car' | 'scene' | 'lights' | 'optics'
 
-function readSavedFinish(): HardwareFinish {
-  try {
-    const saved = localStorage.getItem(FINISH_STORAGE_KEY)
-    if (saved === 'alloy' || saved === 'walnut' || saved === 'smoke' || saved === 'opal') return saved
-  } catch { /* storage unavailable */ }
-  return 'alloy'
-}
-
-function saveFinish(finish: HardwareFinish): void {
-  try { localStorage.setItem(FINISH_STORAGE_KEY, finish) } catch { /* ignore private mode */ }
-}
 
 /** Binds a physical v1 ON/OFF slide toggle button (`role="switch"`, `aria-checked`) inside an optional tile container. */
 function bindSlideSwitch(btn: HTMLButtonElement, onChange: (checked: boolean) => void, tile?: HTMLElement | null): {
@@ -940,7 +1165,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
   document.head.append(sheet, style)
 
-  let activeFinish: HardwareFinish = readSavedFinish()
+  let build: HardwareBuild = loadHardwareBuild()
+  let activeFinish: HardwareFinish = slimFinishFor(build)
   document.documentElement.dataset.vxLook = 'slim'
   document.documentElement.style.setProperty('--vx-look', 'slim')
   document.documentElement.dataset.vxFinish = activeFinish
@@ -968,15 +1194,16 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   caption.id = 'podium-name'
   caption.className = 'vx-machined sm'
   caption.setAttribute('aria-live', 'polite')
-  const badgeTagText = (activeCamLabel?: string) => {
+  /** The index plate's amber counter: this model's place among the build's (01/03), or 01/01 for a single car. */
+  const badgeTagText = () => {
     const cars = record.cars
     if (cars && cars.length > 1) {
       const idx = Math.max(0, cars.findIndex((c) => c.car === record.car))
       return `${pad2(idx + 1)}/${pad2(cars.length)}`
     }
-    return (activeCamLabel || 'Corner').toUpperCase()
+    return '01/01'
   }
-  caption.innerHTML = `<div class="podium-badge-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag">${esc(badgeTagText('Corner'))}</span></div>`
+  caption.innerHTML = `<div class="podium-badge-plate vx-machined-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag" aria-label="Model ${esc(badgeTagText())}">${esc(badgeTagText())}</span><span class="podium-badge-model">${PODIUM_BADGE}</span></div>`
   const badgeName = caption.querySelector<HTMLElement>('.podium-badge-name')!
   const badgeTag = caption.querySelector<HTMLElement>('.podium-badge-tag')!
 
@@ -986,18 +1213,32 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     if (radio.parentElement !== header) header.prepend(radio)
     return true
   }
-  header.append(caption)
+  // A raised back keycap to the Studio, shown on phones while the inspector is collapsed (ref 38).
+  const back = document.createElement('a')
+  back.id = 'podium-back'
+  back.href = '/'
+  back.className = 'vx-machined sm'
+  back.title = 'Back to the Studio'
+  back.setAttribute('aria-label', 'Back to the Studio')
+  back.innerHTML = `<span class="vx-hw-key back-cap">${BACK_SVG}</span>`
+  header.append(back, caption)
 
   // ── Collapsed corner toggle key (#podium-gear) ──
   const gear = document.createElement('button')
   gear.id = 'podium-gear'
   gear.type = 'button'
   gear.className = 'vx-machined sm vx-hit-44'
-  gear.title = 'Podium settings'
-  gear.setAttribute('aria-label', 'Podium settings')
+  gear.title = 'Open the inspector'
+  gear.setAttribute('aria-label', 'Open the inspector')
   gear.setAttribute('aria-controls', 'podium-panel')
   gear.setAttribute('aria-expanded', 'false')
-  gear.innerHTML = `<span class="vx-hw-key gear-cap">${GEAR_SVG}</span>`
+  gear.innerHTML = `<span class="vx-hw-key gear-cap" data-vx-kind="main">${SLIDERS_SVG}</span>`
+
+  // Walnut (or the build's enclosure) side cheeks, kept inside the safe area between the OS and browser bars (#1359).
+  const cheeks = document.createElement('div')
+  cheeks.id = 'podium-cheeks'
+  cheeks.setAttribute('aria-hidden', 'true')
+  cheeks.innerHTML = '<i class="cheek cheek-l"></i><i class="cheek cheek-r"></i>'
 
   // ── Floating slim machined bottom camera rail (#podium-cams) ──
   const camRail = document.createElement('nav')
@@ -1016,26 +1257,22 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   root.hidden = true
   root.setAttribute('aria-label', 'Car Podium')
   const buildLabel = record.branch && record.commit ? `${record.branch} · ${record.commit.slice(0, 7)}` : record.commit ? record.commit.slice(0, 7) : ''
-  const switchTileHtml = (cls: string, id: string, label: string) => /* html */ `
-    <div class="sw-tile" data-sw-for="${cls}">
-      <span class="sw-lbl" id="${id}">${esc(label)}</span>
-      <div class="sw-unit">
-        <button type="button" role="switch" aria-checked="false" aria-labelledby="${id}" class="vx-slide-toggle vx-hit-44 ${cls}">
-          <span class="vx-slide-toggle-paddle"><span class="vx-led-pip"></span></span>
-        </button>
-        <span class="vx-slide-toggle-label" data-off>OFF</span>
-        <span class="vx-slide-toggle-label" data-on>ON</span>
-      </div>
-    </div>`
+  // A machined metal toggle bat in a recessed collar; its bezel ring is dark at rest and lights emerald when ON (#1359).
+  const toggleHtml = (cls: string, id: string, label: string) => /* html */ `
+    <button type="button" role="switch" aria-checked="false" aria-labelledby="${id}" class="pod-toggle vx-hit-44 ${cls}">
+      <span class="pod-toggle-collar" aria-hidden="true"><span class="pod-toggle-ring"></span><span class="pod-toggle-bat"></span></span>
+      <span class="pod-toggle-text"><span class="pod-toggle-lbl" id="${id}">${esc(label)}</span><span class="pod-toggle-state" data-off aria-hidden="true">OFF</span><span class="pod-toggle-state" data-on aria-hidden="true">ON</span></span>
+    </button>`
   root.innerHTML = /* html */ `
     <i class="vx-bolt tl" aria-hidden="true"></i>
     <i class="vx-bolt tr" aria-hidden="true"></i>
     <i class="vx-bolt bl" aria-hidden="true"></i>
     <i class="vx-bolt br" aria-hidden="true"></i>
     <div class="pod-inner">
+      <i class="pod-cheek" aria-hidden="true"></i>
       <header>
-        <div class="pod-title-wrap"><span class="vx-led-pip" data-on aria-hidden="true"></span><h1>${esc(record.carName)}</h1></div>
-        <button class="vx-hw-key fold vx-hit-44" type="button" title="Close podium settings" aria-label="Close podium settings">×</button>
+        <div class="pod-title-wrap"><div class="pod-titles"><h1>${esc(record.carName)}</h1><p class="pod-sub">Car Podium · <span class="pod-model-badge">${PODIUM_BADGE}</span></p></div><span class="pod-status" aria-hidden="true"></span></div>
+        <button class="vx-hw-key fold vx-hit-44" type="button" title="Collapse the inspector" aria-label="Collapse the inspector">×</button>
       </header>
       <div class="vx-key-bank pod-tabs" role="tablist" aria-label="Podium controls">
         <button class="vx-hw-key" id="podium-tab-car" role="tab" type="button" data-tab="car" aria-controls="podium-pane-car" aria-selected="true" tabindex="0"><i class="led" aria-hidden="true"></i>CAR</button>
@@ -1045,12 +1282,12 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       </div>
       <div class="scroll vx-fade-y">
         <section class="pod-pane" id="podium-pane-car" role="tabpanel" aria-labelledby="podium-tab-car">
-          ${record.cars && record.cars.length > 1 ? `<div class="sec">
+          <div class="sec model-sec">
             <span class="fld-lbl">Model</span>
-            <span class="sel-wrap"><select class="model podium-select" aria-label="Model">
-              ${record.cars.map((model) => `<option value="${esc(model.car)}"${model.car === record.car ? ' selected' : ''}${model.unavailable ? ' disabled' : ''}>${esc(model.carName)}${model.unavailable ? ' (unavailable)' : ''}</option>`).join('')}
+            <span class="sel-wrap"><select class="model podium-select" aria-label="Model"${record.cars && record.cars.length > 1 ? '' : ' disabled'}>
+              ${(record.cars && record.cars.length ? record.cars : [{ car: record.car, carName: record.carName, unavailable: false }]).map((model) => `<option value="${esc(model.car)}"${model.car === record.car ? ' selected' : ''}${model.unavailable ? ' disabled' : ''}>${esc(model.carName)}${model.unavailable ? ' (unavailable)' : ''}</option>`).join('')}
             </select></span>
-          </div>` : ''}
+          </div>
           <div class="sec variants-sec" hidden>
             <span class="fld-lbl">Variant &amp; Trim</span>
             <div class="vx-key-bank radio-bank variants" role="radiogroup" aria-label="Variant"></div>
@@ -1061,12 +1298,12 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
           <div class="sec">
             <span class="fld-lbl">Lamps &amp; Camera</span>
             <div class="switch-grid">
-              ${switchTileHtml('lamps', 'pod-sw-lamps', 'Headlamps')}
-              ${switchTileHtml('brakes', 'pod-sw-brakes', 'Brake')}
-              ${switchTileHtml('reverse', 'pod-sw-reverse', 'Reverse')}
-              ${switchTileHtml('free-camera', 'pod-sw-free', 'Free cam')}
+              ${toggleHtml('lamps', 'pod-sw-lamps', 'Headlamps')}
+              ${toggleHtml('brakes', 'pod-sw-brakes', 'Brake')}
+              ${toggleHtml('reverse', 'pod-sw-reverse', 'Reverse')}
+              ${toggleHtml('free-camera', 'pod-sw-free', 'Free cam')}
             </div>
-            <p class="note camera-note">Drag or A/D to orbit. Scroll or pinch to zoom.</p>
+            <p class="note free-note" hidden>Click the scene to look around. Use WASD to move. On touch, drag left to move and right to look.</p>
           </div>
         </section>
 
@@ -1090,10 +1327,11 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
             <div class="faders stage-faders"></div>
           </div>
           <div class="sec">
-            <span class="fld-lbl">Hardware Finish</span>
-            <div class="vx-key-bank finish-grid hw-finishes" role="group" aria-label="Hardware finish">
-              ${HW_FINISHES.map(([id, label]) => `<button class="vx-hw-key" type="button" data-hw-finish="${id}" aria-pressed="${String(id === activeFinish)}"><i class="led" aria-hidden="true"></i><span class="fin-dot" data-f="${id}" aria-hidden="true"></span><span>${label}</span></button>`).join('')}
+            <span class="fld-lbl">Hardware Build</span>
+            <div class="vx-key-bank build-grid hw-builds" role="group" aria-label="Hardware build">
+              ${PODIUM_BUILDS.map(({ id, name }) => `<button class="vx-hw-key" type="button" data-hw-build="${id}" aria-pressed="${String(id === podiumBuildId(build))}"><span class="fin-dot" data-b="${id}" aria-hidden="true"></span><span>${esc(name)}</span><i class="led" aria-hidden="true"></i></button>`).join('')}
             </div>
+            <p class="note">Shared with the Studio and Audio Studio on this site.</p>
           </div>
         </section>
 
@@ -1133,10 +1371,21 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
           </footer>
         </section>
       </div>
+      <div class="pod-vscroll" aria-hidden="true"><i class="pod-vscroll-thumb"></i></div>
+      <p class="pod-orbit-hint">Drag or <kbd class="vx-craft-kbd">A</kbd> <kbd class="vx-craft-kbd">D</kbd> to orbit · Scroll to zoom.</p>
     </div>
   `
 
-  document.body.append(header, camRail, gear, root)
+  document.body.append(cheeks, header, camRail, gear, root)
+
+  // ── #1351 hardware build: every podium surface opts in and wears the build saved on this origin (vw.hwBuild) ──
+  const surfaces: HTMLElement[] = [cheeks, header, camRail, gear, root]
+  for (const el of surfaces) el.setAttribute('data-vx-surface', 'hardware')
+  const wearBuild = (next: HardwareBuild) => {
+    build = next
+    for (const el of surfaces) applyHardwareBuild(el, build)
+    applyFinishUi(slimFinishFor(build))
+  }
   if (!adoptPodiumRadio() && typeof MutationObserver !== 'undefined') {
     const obs = new MutationObserver(() => { if (adoptPodiumRadio()) obs.disconnect() })
     obs.observe(document.body, { childList: true })
@@ -1146,6 +1395,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   // ── Stage sizing (uses layout offsetWidth/offsetHeight so CSS entrance transforms never skew the rail/shelf) ──
   const fitStage = () => {
     if (root.hidden) {
+      document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
       document.documentElement.style.setProperty('--podium-rail', '0px')
       document.documentElement.style.setProperty('--podium-shelf', '0px')
       return
@@ -1155,6 +1405,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     const cs = getComputedStyle(root)
     const rightInset = Number.parseFloat(cs.right) || 12
     const bottomInset = Number.parseFloat(cs.bottom) || 8
+    document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
     document.documentElement.style.setProperty('--podium-rail', `${Math.ceil(w + rightInset + 8)}px`)
     document.documentElement.style.setProperty('--podium-shelf', `${Math.ceil(h + bottomInset + 6)}px`)
   }
@@ -1196,6 +1447,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     }
     for (const [id, pane] of panes) pane.hidden = id !== tabId
     scrollBox.scrollTop = 0
+    syncVScroll()
   }
   tabList.addEventListener('click', (event) => {
     const btn = (event.target as Element).closest<HTMLButtonElement>('[role="tab"]')
@@ -1213,6 +1465,35 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     event.preventDefault()
     activateTab(tabs[next].dataset.tab as PodiumTab, true)
   })
+
+  // ── Milled vertical fader scrollbar with a knurled gunmetal thumb along the sheet's right inner edge (mobile, ref 37) ──
+  const vscroll = $<HTMLDivElement>('.pod-vscroll')
+  const vthumb = $<HTMLElement>('.pod-vscroll-thumb')
+  const syncVScroll = () => {
+    const total = scrollBox.scrollHeight, view = scrollBox.clientHeight
+    vscroll.style.setProperty('--vs-top', `${scrollBox.offsetTop}px`)
+    vscroll.style.setProperty('--vs-height', `${view}px`)
+    const size = total > 0 ? Math.min(1, view / total) : 1
+    vscroll.style.setProperty('--vs-size', size.toFixed(4))
+    vscroll.style.setProperty('--vs-pos', (total > view ? scrollBox.scrollTop / (total - view) : 0).toFixed(4))
+    vscroll.toggleAttribute('data-idle', size >= 0.999)
+  }
+  scrollBox.addEventListener('scroll', syncVScroll, { passive: true })
+  new ResizeObserver(syncVScroll).observe(scrollBox)
+  let vdrag: { id: number; y: number; top: number } | null = null
+  vthumb.addEventListener('pointerdown', (e) => {
+    vdrag = { id: e.pointerId, y: e.clientY, top: scrollBox.scrollTop }
+    vthumb.setPointerCapture(e.pointerId)
+    e.preventDefault()
+  })
+  vthumb.addEventListener('pointermove', (e) => {
+    if (!vdrag || vdrag.id !== e.pointerId) return
+    const track = vscroll.clientHeight - vthumb.offsetHeight
+    if (track > 0) scrollBox.scrollTop = vdrag.top + ((e.clientY - vdrag.y) / track) * (scrollBox.scrollHeight - scrollBox.clientHeight)
+  })
+  const vend = (e: PointerEvent) => { if (vdrag?.id === e.pointerId) vdrag = null }
+  vthumb.addEventListener('pointerup', vend)
+  vthumb.addEventListener('pointercancel', vend)
 
   // ── Reusable backlit Vermilion fader & spun-brass 11-pip rotary encoder helpers ──
   const syncFaderVisual = (wrap: HTMLElement, input: HTMLInputElement) => {
@@ -1382,17 +1663,25 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   sceneSelect.addEventListener('change', (e) => applyRig((e.target as HTMLSelectElement).value as StudioLightPresetId))
   for (const chip of rigChips) chip.onclick = () => applyRig(chip.dataset.rig as StudioLightPresetId)
 
-  const finishButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-hw-finish]')]
-  const applyFinishUi = (next: HardwareFinish) => {
+  const buildButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-hw-build]')]
+  function applyFinishUi(next: HardwareFinish) {
     activeFinish = next
     document.documentElement.dataset.vxFinish = next
     kit?.applySlimFinish?.(next, document.documentElement)
     const stage = kit?.getStage?.()
     if (stage?.lives) for (const l of stage.lives.values()) l.recolor?.()
-    for (const btn of finishButtons) btn.setAttribute('aria-pressed', String(btn.dataset.hwFinish === next))
-    saveFinish(next)
+    const on = podiumBuildId(build)
+    for (const btn of buildButtons) btn.setAttribute('aria-pressed', String(btn.dataset.hwBuild === on))
   }
-  for (const btn of finishButtons) btn.onclick = () => applyFinishUi(btn.dataset.hwFinish as HardwareFinish)
+  for (const btn of buildButtons) {
+    btn.onclick = () => {
+      const preset = PODIUM_BUILDS.find((b) => b.id === btn.dataset.hwBuild)
+      if (preset) wearBuild(saveHardwareBuild(preset.build) as HardwareBuild)
+    }
+  }
+  // Another tab on this origin (the Studio, Audio Studio) changed the build: wear it here too.
+  addEventListener('storage', (event) => { if (event.key === HARDWARE_BUILD_KEY) wearBuild(loadHardwareBuild()) })
+  wearBuild(build)
 
   // ── Car: model, variants, paint, finish, lamps (CAR tab) ──
   const model = root.querySelector<HTMLSelectElement>('.model')
@@ -1403,9 +1692,9 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       reverse: reverse.checked ? 1 : 0,
     })
   }
-  const lamps = bindSlideSwitch($<HTMLButtonElement>('.lamps'), applyCarLamps, root.querySelector<HTMLElement>('[data-sw-for="lamps"]'))
-  const brakes = bindSlideSwitch($<HTMLButtonElement>('.brakes'), applyCarLamps, root.querySelector<HTMLElement>('[data-sw-for="brakes"]'))
-  const reverse = bindSlideSwitch($<HTMLButtonElement>('.reverse'), applyCarLamps, root.querySelector<HTMLElement>('[data-sw-for="reverse"]'))
+  const lamps = bindSlideSwitch($<HTMLButtonElement>('.lamps'), applyCarLamps)
+  const brakes = bindSlideSwitch($<HTMLButtonElement>('.brakes'), applyCarLamps)
+  const reverse = bindSlideSwitch($<HTMLButtonElement>('.reverse'), applyCarLamps)
 
   const finishes = new Map<string, { colour: string; finish: number | null; lamps: boolean; brakes: boolean; reverse: boolean }>()
   if (model) model.onchange = () => {
@@ -1417,7 +1706,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       choose(next.car)
       Object.assign(record, next)
       badgeName.textContent = next.carName
-      badgeTag.textContent = badgeTagText(activeCamLabel)
+      badgeTag.textContent = badgeTagText()
+      badgeTag.setAttribute('aria-label', `Model ${badgeTagText()}`)
       $('header h1').textContent = next.carName
       document.title = `Car Podium · ${next.carName}`
       const restored = finishes.get(next.car)
@@ -1440,6 +1730,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   const sendPaint = (patch: Record<string, unknown>) => { void wb.action('setPaint', patch).catch((err: unknown) => console.warn(`paint: ${String(err)}`)) }
   const picked = paintPicker(root, 'podium', (c) => {
+    // RESET puts back the variant's own paint and finish (workbench-vehicle.ts setPaint `reset`).
+    if (c.reset) { sendPaint({ reset: true }); return }
     if (c.colour) sendPaint({ colour: hexToPaint(c.colour) })
     if (c.finish !== undefined) sendPaint({ material: c.finish })
   })
@@ -1453,7 +1745,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     if (variants.dataset.names !== names.join('|')) {
       variants.dataset.names = names.join('|')
       variants.classList.toggle('cols-2', names.length === 2)
-      variants.innerHTML = names.map((n, i) => `<label><i class="led" aria-hidden="true"></i><input type="radio" name="podium-variant" value="${i}">${esc(title(n))}</label>`).join('')
+      variants.innerHTML = names.map((n, i) => {
+        const hue = trimHue(n)
+        return `<label${hue ? ` style="--trim:${hue}"` : ''}><input type="radio" name="podium-variant" value="${i}">${esc(title(n))}<i class="led" aria-hidden="true"></i></label>`
+      }).join('')
     }
     for (const input of variants.querySelectorAll('input')) input.checked = Number(input.value) === asset?.variant
   }
@@ -1463,18 +1758,13 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   })
 
   // ── Free camera & floating bottom camera rail (#podium-cams) ──
-  const cameraNote = $<HTMLElement>('.camera-note'), orbitNote = cameraNote.textContent
-  bindSlideSwitch(
-    $<HTMLButtonElement>('.free-camera'),
-    (on) => {
-      camera.setFree(on)
-      cameraNote.textContent = on ? 'Click the scene to look around. Use WASD to move. On touch, drag left to move and right to look.' : orbitNote
-    },
-    root.querySelector<HTMLElement>('[data-sw-for="free-camera"]'),
-  )
+  const freeNote = $<HTMLElement>('.free-note')
+  bindSlideSwitch($<HTMLButtonElement>('.free-camera'), (on) => {
+    camera.setFree(on)
+    freeNote.hidden = !on
+  })
 
   let activeCamId = 'three-quarter'
-  let activeCamLabel = 'Corner'
   const syncCameraActive = () => {
     const moreIds = new Set(MORE_CAMERAS.map(([id]) => id))
     for (const btn of camRail.querySelectorAll<HTMLButtonElement>('[data-camera]')) {
@@ -1482,7 +1772,6 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     }
     const moreBtn = camPrimaryBank.querySelector<HTMLButtonElement>('.cam-more')
     if (moreBtn) moreBtn.classList.toggle('is-on', moreIds.has(activeCamId))
-    if (!record.cars || record.cars.length <= 1) badgeTag.textContent = badgeTagText(activeCamLabel)
   }
   const setMoreOpen = (open: boolean, restoreFocus = false) => {
     camMorePopover.hidden = !open
@@ -1516,7 +1805,6 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     const btn = (e.target as Element).closest<HTMLButtonElement>('[data-camera]')
     if (!btn?.dataset.camera) return
     activeCamId = btn.dataset.camera
-    activeCamLabel = btn.dataset.label || btn.textContent?.trim() || 'Corner'
     syncCameraActive()
     setMoreOpen(false)
     camera.go(activeCamId)

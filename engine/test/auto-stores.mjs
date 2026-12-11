@@ -336,9 +336,9 @@ await check('the eye stays on the street side of the car however far it is turne
 
 /* ── The card ── */
 
-await check('the card has Buy, Test Drive and the v1 paint picker (Custom Colour, zero Factory), and none of the podium\'s developer controls', () => {
+await check('the card has Buy, Test Drive and the shared Paint & Finish selector (REC families, RESET, zero Factory), and none of the podium\'s developer controls', () => {
   const html = autoStoreHtml()
-  for (const want of ['<button class="vx-button buy', '<span class="vx-label">Buy</span></button>', '<button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button>', 'paint-swatches', 'paint-custom-btn', 'Custom Colour', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
+  for (const want of ['<button class="vx-button buy', '<span class="vx-label">Buy</span></button>', '<button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button>', 'data-paint-family="rec"', 'paint-reset', 'auto-store-colour', 'auto-store-finish', BUY_NOTE]) assert.ok(html.includes(want), want)
   assert.doesNotMatch(html, /factory/i, 'Auto Store must not show Factory paint options')
   assert.doesNotMatch(html, /data-tab|<select|podium|optics|wireframe|exposure|branch|commit/i)
 })

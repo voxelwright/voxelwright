@@ -22,7 +22,7 @@ console.log('paint')
   check(isRespray({ colour: '#b82929', finish: 2 }) && isRespray({ colour: '#b82929', finish: null }) && isRespray({ colour: '', finish: 4 }), 'a colour and a finish, a colour alone, or a finish alone is a respray')
   const bad = [{ colour: '', finish: null }, { colour: 'red', finish: null }, { colour: '#B82929', finish: 2 }, { colour: '#b82929', finish: 7 }, { colour: '#b82929' }, ['#b82929', 2], null, '#b82929']
   check(bad.every((v) => !isRespray(v)), 'nothing else is: no paint at all, a name, upper case, a finish not in the list, a missing finish, an array, null, a string')
-  check(FINISHES.length === 5 && FINISHES.every(([id, name]) => typeof id === 'number' && !/factory/i.test(name)) && FINISHES.map(([, n]) => n).join() === 'Gloss,Metallic,Pearl,Satin,Brushed', 'the 5 real physical finishes have zero Factory option (#1334, #1335)')
+  check(FINISHES.length === 6 && FINISHES.every(([id, name]) => typeof id === 'number' && !/factory/i.test(name)) && FINISHES.map(([, n]) => n).join() === 'Gloss,Metallic,Pearl,Satin,Matte,Brushed', 'the 6 real paint finishes (Matte included) have zero Factory option (#1334, #1335, #1359)')
   check(normalizeHex('#FF4F24') === '#ff4f24' && normalizeHex('  ff4f24 ') === '#ff4f24' && normalizeHex('#f42') === '#ff4422' && normalizeHex('abc') === '#aabbcc', 'normalizeHex accepts 6-digit and 3-digit hex with or without #')
   check([null, '', 'red', '#12345', '#gggggg', 'javascript:alert(1)', '#1234567'].every((badHex) => normalizeHex(badHex) === null), 'normalizeHex rejects invalid or unsafe strings')
   check(hslToHex(0, 100, 50) === '#ff0000' && hslToHex(120, 100, 50) === '#00ff00' && hslToHex(240, 100, 50) === '#0000ff' && hslToHex(0, 0, 100) === '#ffffff' && hslToHex(0, 0, 0) === '#000000', 'hslToHex converts primary and extreme HSL values accurately')
@@ -32,12 +32,12 @@ console.log('paint')
   }
   {
     const html = paintPickerHtml({ name: 'garage', swatches: true })
-    check(!/factory/i.test(html) && html.includes('Custom Colour') && html.includes('paint-hex') && html.includes('paint-hsl-slider'), 'paintPickerHtml drops Factory and includes Custom Colour hex + HSL drawer')
+    check(!/factory/i.test(html) && !html.includes('Custom Colour') && !html.includes('paint-hsl') && html.includes('data-paint-family="rec"') && html.includes('paint-reset'), 'paintPickerHtml is the curated family selector with RESET, no Factory and no freeform picker (#1359)')
   }
   const off = SWATCHES.filter(([, c]) => nearestColour(colourHex(c)) !== c)
   check(off.length === 0, `each swatch is a colour the palette has exactly, so a car in cells comes out as its chip shows (${off.map(([n]) => n).join(', ') || 'all'})`)
   check(new Set(SWATCHES.map(([, c]) => c)).size === SWATCHES.length, 'no two swatches are the same colour')
-  check(coatOf({ colour: '#b82929', finish: 2 }).matte && coatOf({ colour: '#b82929', finish: 3 }).matte && !coatOf({ colour: '#b82929', finish: 4 }).matte && !coatOf({ colour: '#b82929', finish: null }).matte, 'satin and brushed do not shine; gloss and the car\'s own do')
+  check(coatOf({ colour: '#b82929', finish: 2 }).matte && coatOf({ colour: '#b82929', finish: 3 }).matte && coatOf({ colour: '#b82929', finish: 10 }).matte && !coatOf({ colour: '#b82929', finish: 4 }).matte && !coatOf({ colour: '#b82929', finish: null }).matte, 'satin, matte and brushed do not shine; gloss and the car\'s own do')
   check(coatOf({ colour: '', finish: 2 }).colour === null, "a finish alone keeps the car's own colour")
   const red = coatOf({ colour: colourHex(20), finish: 4 }).colour
   check(red === 20, `a red picked from its chip is that red (${red})`)
