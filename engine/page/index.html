@@ -375,8 +375,11 @@
      beside it on a desk (DRIFT, the camera, what to do to start) stand under it here. */
   @media (pointer: coarse) {
     html [data-panel="drive-hud"] { --dh-size: 80px; left: calc(env(safe-area-inset-left, 0px) + 14px + 126px); top: calc(env(safe-area-inset-top, 0px) + 14px); right: auto; bottom: auto; transform: none; }
-    html [data-panel="drive-hud"] .dh-drift { right: auto; left: 50%; top: calc(100% + 4px); translate: -50% 0; }
-    html [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { right: auto; left: 50%; bottom: auto; top: calc(100% + 22px); translate: -50% 0; padding: 3px 7px; font-size: 9px; }
+    /* (DRIFT is in the stepped bay, which starts 55.5% across and 52% down the dial: it is centred under the dial by the
+       dial's size, not the bay's.) */
+    html [data-panel="drive-hud"] .dh-drift { right: auto; left: calc(var(--dh-size) * -0.055); top: calc(var(--dh-size) * 0.48 + 4px); translate: -50% 0; }
+    /* (From the dial's left edge, not centred: centred they reached back over the street's name under the minimap.) */
+    html [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { right: auto; left: 0; bottom: auto; top: calc(100% + 22px); translate: none; padding: 3px 7px; font-size: 9px; white-space: nowrap; }
     html [data-panel="drive-hud"] .dh-note { top: calc(100% + 42px); }
   }
   @media (pointer: coarse) and (orientation: landscape) {

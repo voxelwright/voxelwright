@@ -14,8 +14,10 @@
 //   - Nothing meets anything (the flight recorder's own overlap test), every key is 44 px or more, all inside the safe
 //     area.
 //
-// It lays out the real keys (realm-ui.ts, play-hud.ts, drive-touch.ts and index.html's styles; stand-ins for the phone,
-// radio, police and minimap panels, which play-hud places) in headless Chromium. No GPU.
+// It lays out the real keys (realm-ui.ts, play-hud.ts, drive-touch.ts), the real tachometer (living.ts) and police
+// read-outs (police-ui.ts), with index.html's, the kit's, the minimap's, the phone's and the arrival's styles, in headless
+// Chromium; the phone's and radio's keys, the minimap's frame and the street's name are their markup alone. No GPU.
+// Presses are real touches (CDP), held while the lens is read.
 //
 //   node test/mobile-hud-craft.mjs [--shots <dir>]
 import { chromium } from 'playwright'
@@ -31,10 +33,22 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 
 // index.html's own styles (the tachometer's dock, the drive-hud panel), as the page has them.
 const pageCss = [...readFileSync(`${here}page/index.html`, 'utf8').matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join('\n')
+// The kit's sheet, which realm-ui.ts links after them (the test server does not serve .css): the machined housings'
+// smoked glass (.vx-machined) and the finish's tokens come from it.
+const kitCss = readFileSync(`${here}kit/voxelmorphism.css`, 'utf8')
+// The styles of the modules whose panels stand in the HUD and are not built here (the arrival's title, the minimap's
+// frame, the phone's key): each module's STYLE template, which has no interpolation, evaluated as the module does.
+const moduleCss = (name) => {
+  const body = /const STYLE = \/\* css \*\/ `([\s\S]*?)\n`/.exec(readFileSync(`${here}page/${name}.ts`, 'utf8'))[1]
+  return Function(`return \`${body}\``)()
+}
+const entryCss = ['entry', 'minimap', 'phone'].map(moduleCss).join('\n')
 
 const HARNESS = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <style>${pageCss}</style>
+<style>${kitCss}</style>
+<style>${entryCss}</style>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; }
   /* A busy street to frost: sky, facades and a white crosswalk. */
@@ -42,31 +56,36 @@ const HARNESS = `<!doctype html>
   body::after { content: ''; position: fixed; left: 0; right: 0; bottom: 0; height: 46%; background: repeating-linear-gradient(90deg, #fafafa 0 34px, #55595e 34px 62px); }
   canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
   /* Stand-ins for panels other modules own: as they stand before play-hud places them. */
-  #minimap, .police-hud > * { position: fixed; box-sizing: border-box; }
-  #minimap { background: rgb(20 26 32 / 0.8); }
-  .police-hud .ph-health { height: 15px; background: #2ee578; }
-  .police-hud .ph-wanted { height: 19px; width: 92px; background: #ff4f24; }
-  .police-hud [hidden] { display: none; }
-  /* phone.ts's own frame for its key (the rest of its styles are the phone's). */
-  [data-panel="phone-trigger"] { position: fixed; z-index: 8; pointer-events: auto; display: flex; }
+  /* (The minimap's frame is minimap.ts's own; the map in it is not drawn here.) */
 </style></head>
 <body><canvas id="c"></canvas>
 <div id="minimap"></div>
-<div class="police-hud"><div class="ph-health"></div><div class="ph-wanted">★★</div></div>
 <div id="over">
   <div data-panel="phone-trigger"><button class="vx-button ph-trig" type="button" aria-label="Open phone"><svg class="ph-ic" viewBox="0 0 20 20" width="18" height="18"><rect x="6" y="2" width="8" height="16" rx="2" fill="none" stroke="currentColor"/></svg><span class="ph-trig-badge">3</span></button></div>
   <div data-panel="radio-trigger"><button class="vx-button rt-trig" type="button" aria-label="Open Radio"><svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16"></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span></button></div>
   <div data-panel="summon"><button class="vx-button" type="button">Car</button></div>
   <div data-panel="living"></div>
-  <div data-panel="drive-hud"><div class="dh-dial"><i class="dh-glass"></i><i class="dh-bezel"></i></div></div>
+  <div data-panel="drive-hud"></div>
 </div>
 <div id="ask"><div id="ask-row"><span class="ask-voxel"></span></div></div>
+<div id="entry-title"><div class="et-main">Welcome back</div><div class="et-sub">Washington Square</div></div>
+<div id="where" style="position:fixed;left:16px;bottom:14px;font:600 15px system-ui,sans-serif;color:#fff;text-shadow:0 1px 3px #000c;pointer-events:none;z-index:5"><div>Columbus Ave · 626 Vallejo St</div></div>
 <script type="module">
   import { input } from '/page/input.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
   import { offerEnter } from '/page/hud-enter.ts'
   import { driveTouch } from '/page/drive-touch.ts'
+  import { driveReadout } from '/page/living.ts'
+  import { createPoliceHud } from '/page/police-ui.ts'
+  // The police's read-outs as police-ui.ts builds them: two stars, and health at 40% (shown below half).
+  const police = createPoliceHud(document.body)
+  const snap = { phase: 'wanted', stars: 2, heat: 0.5, seen: true, health: 40, maxHealth: 100, barProgress: 0, barKind: 'none', vehicleSwappedUnseen: false, layingLowIndoors: false, fixerReady: false, fixerCooldown: 0, fixerDialing: false, cruisers: 1, officers: 2, officersDown: 0, cruisersWrecked: 0, lastKnown: [0, 0, 0], time: 0, hitFlash: 0, outcomeTimer: 0 }
+  police.update(snap)
+  window.__police = () => police.update({ ...snap, time: performance.now() / 1000 })
+  // The tachometer as living.ts builds it, at 74 mph in third with most of the boost left.
+  const tach = driveReadout(document.querySelector('[data-panel="drive-hud"]'), { storage: null, events: null })
+  tach.update(119, 3, 0.62, true, 0.7)
   window.__beside = (on) => offerEnter('beside', on ? { verb: 'drive', name: 'Toro Furia', enter: () => {} } : null)
   const controls = input(document.getElementById('c'), { phone: true })
   const watchers = new Set()
@@ -104,6 +123,7 @@ const HARNESS = `<!doctype html>
     for (let i = 0; i < 2; i++) {
       await new Promise((r) => setTimeout(r, 270))
       for (const fn of watchers) fn(16)
+      window.__police()
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     }
   }
@@ -118,8 +138,8 @@ const ARMED = { weaponName: 'Rifle', active: true, spreadRad: 0.002, moveSpeed: 
 
 const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
 const TOP = '#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig'
-const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"]'
-const DRIVE = '[data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] .dh-dial'
+const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"], #where'
+const DRIVE = '[data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
 
 /** What is shown of `selector`: name, box, whether it is a key (a lens is expected) and what its lens looks like. */
 const look = (page, selector) => page.evaluate((selector) => {
@@ -142,6 +162,17 @@ const look = (page, selector) => page.evaluate((selector) => {
       }
     })
 }, selector)
+
+/** A thumb held on `selector`'s middle (a real touch, not a state set by hand): what its lens shows meanwhile. */
+const thumbOn = async (page, cdp, selector) => {
+  const [x, y] = await page.evaluate((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] }, selector)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+  await new Promise((r) => setTimeout(r, 200))
+  const out = await page.evaluate((s) => { const k = document.querySelector(s), lens = k.querySelector(':scope > .hud-lens'); return { scale: getComputedStyle(lens).transform, accent: getComputedStyle(k).getPropertyValue('--lens-accent').trim() } }, selector)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await new Promise((r) => setTimeout(r, 200))
+  return out
+}
 
 const server = await serve()
 const browser = await chromium.launch({ headless: true })
@@ -170,8 +201,9 @@ try {
     }
 
     // ── On foot, armed, beside a car ──
-    await page.evaluate(async (armed) => { window.__hud.setShooter(armed); window.__tool(2); window.__beside(true); await window.__tick() }, ARMED)
-    const foot = await look(page, `${ARC}, ${TOP}, ${PODS}`)
+    // (Just arrived: the arrival's title is up at the top, #1333's banner that stood on the weapon read-out on its side.)
+    await page.evaluate(async (armed) => { document.getElementById('entry-title').classList.add('on'); window.__hud.setShooter(armed); window.__tool(2); window.__beside(true); await window.__tick() }, ARMED)
+    const foot = await look(page, `${ARC}, ${TOP}, ${PODS}, #entry-title`)
     await shot('on-foot-armed')
     layout(foot, 'on foot, armed, beside a car')
     const names = foot.map((k) => k.name)
@@ -185,6 +217,10 @@ try {
     const held = top('.held'), wanted = top('.ph-wanted')
     check(!!held && held.top >= row[0].bottom && held.right > screen.width - screen.safe.right - 20, `the weapon strip under the row (${held ? `${Math.round(held.left)},${Math.round(held.top)}` : 'not shown'})`)
     check(!!wanted && !!held && wanted.top >= held.bottom && wanted.right > screen.width - screen.safe.right - 20, `the stars under the weapon strip (${wanted ? `${Math.round(wanted.left)},${Math.round(wanted.top)}` : 'not shown'})`)
+    // The weapon strip is smoked glass, dark under its words, as on a desk (#1376), not a bare light plate.
+    const strip = await page.evaluate(() => getComputedStyle(document.querySelector('#realm .held')).backgroundColor)
+    const [sr, sg, sb] = (strip.match(/[\d.]+/g) ?? []).map(Number)
+    check(sr + sg + sb < 200, `the weapon strip is dark smoked glass under its words (${strip})`)
     const map = top('#minimap'), health = top('.ph-health')
     check(!!map && Math.abs((map.right - map.left) / (map.bottom - map.top) - 2) < 0.02 && map.left < screen.width / 3, `the minimap is 2:1 at the top left (${map ? `${Math.round(map.right - map.left)}x${Math.round(map.bottom - map.top)}` : 'not shown'})`)
     check(!!health && !!map && health.top >= map.bottom && health.top - map.bottom <= 8 && Math.abs((health.right - health.left) - (map.right - map.left)) < 1, 'health is tucked right under it, its width')
@@ -202,17 +238,9 @@ try {
     check(still.bars === 5 && still.moving === 0 && live.moving === 5 && !still.icon, `Radio is the waveform: still while off, all five bars moving while music plays (${JSON.stringify({ still, live })})`)
     await wave(false)
 
-    // The press: the lens sinks to 0.96 and the rim lights.
-    const press = await page.evaluate(async () => {
-      const k = document.querySelector('#realm .act .up'), lens = k.querySelector(':scope > .hud-lens')
-      const rest = getComputedStyle(lens).getPropertyValue('--r').trim()
-      k.setAttribute('aria-pressed', 'true')
-      await new Promise((r) => setTimeout(r, 160))
-      const on = { transform: getComputedStyle(lens).transform, rim: getComputedStyle(lens).getPropertyValue('--r').trim() }
-      k.removeAttribute('aria-pressed')
-      return { rest, ...on }
-    })
-    check(/matrix\(0\.96, 0, 0, 0\.96/.test(press.transform) && press.rim !== press.rest, `a press sinks the lens to 0.96 and lights its rim (${press.transform}, ${press.rest} -> ${press.rim})`)
+    // The press, by a real thumb held on Jump: the lens sinks to 0.96 and its accent blooms.
+    const jump = await thumbOn(page, cdp, '#realm .act .up')
+    check(/matrix\(0\.96, 0, 0, 0\.96/.test(jump.scale) && jump.accent !== 'transparent', `a thumb held on Jump sinks its lens to 0.96 and blooms it (${jump.scale}, ${jump.accent})`)
 
     // Reduced transparency (the Comfort switch): the same lens, opaque; the floating stick is not a lens.
     const solid = await page.evaluate(async () => {
@@ -227,7 +255,7 @@ try {
     check(/^rgb\(/.test(solid.glass) && (solid.blur === 'none' || solid.blur === '') && !solid.stickLens, `reduced transparency: opaque lenses, the stick untouched (${JSON.stringify(solid)})`)
 
     // ── Holstered, away from the car: lean ──
-    await page.evaluate(async () => { window.__hud.setShooter(null); window.__tool(-1); window.__beside(false); await window.__tick() })
+    await page.evaluate(async () => { document.getElementById('entry-title').classList.remove('on'); window.__hud.setShooter(null); window.__tool(-1); window.__beside(false); await window.__tick() })
     const lean = await look(page, `${ARC}, ${TOP}, ${PODS}`)
     await shot('on-foot-holstered')
     layout(lean, 'on foot, holstered')
@@ -235,7 +263,12 @@ try {
     check(!leanNames.some((n) => ['.aim', '.reload', '.held', '.drive'].includes(n)), `holstered and away from cars: no Aim, Reload, weapon strip or get-in lens (${leanNames.join(' ')})`)
 
     // ── Driving ──
-    await page.evaluate(async () => { window.__tool(2); window.__drive(true); await window.__tick() })
+    // (Drifting, with the camera's name and a hint up under the dial: everything that stands round it at once.)
+    await page.evaluate(async () => {
+      window.__tool(2); window.__drive(true)
+      for (const [sel, words] of [['.dh-cam', 'Close chase'], ['.dh-note', 'Hold Gas to drive']]) { const el = document.querySelector(`[data-panel="drive-hud"] ${sel}`); el.textContent = words; el.hidden = false }
+      await window.__tick()
+    })
     const drive = await look(page, DRIVE)
     await shot('driving')
     layout(drive, 'driving')
@@ -250,16 +283,14 @@ try {
     }
     const dial = at('.dh-dial'), dmap = at('#minimap')
     check(!!dial && !!dmap && dial.left >= dmap.right && dial.left - dmap.right <= 10 && Math.abs(dial.top - dmap.top) < 1 && dial.right - dial.left >= 76, `the tachometer is docked right of the minimap, as tall as it and the health strip (${dial ? `${Math.round(dial.left)},${Math.round(dial.top)} ${Math.round(dial.right - dial.left)} px` : 'not shown'})`)
+    const tag = at('.dh-drift')
+    check(!!dial && !!tag && Math.abs((tag.left + tag.right) / 2 - (dial.left + dial.right) / 2) < 2 && tag.top >= dial.bottom, `DRIFT stands centred under the dial (${tag ? `${Math.round(tag.left)}..${Math.round(tag.right)} under ${Math.round(dial?.left)}..${Math.round(dial?.right)}` : 'not shown'})`)
     const icons = await page.evaluate(() => ({ exit: !!document.querySelector('[data-act="leave"] .ic-exit'), radio: document.querySelectorAll('[data-act="radio"] .rt-wave i').length, onFootRadio: document.querySelector('[data-panel="radio-trigger"]').checkVisibility() }))
     check(icons.exit && icons.radio === 5 && !icons.onFootRadio, `Exit is the door and arrow, Radio the waveform, and the on-foot Radio key steps aside (${JSON.stringify(icons)})`)
-    const accents = await page.evaluate(() => Object.fromEntries(['gas', 'brake', 'boost'].map((act) => {
-      const k = document.querySelector(`.dt-cluster [data-act="${act}"]`)
-      k.setAttribute('aria-pressed', 'true')
-      const v = getComputedStyle(k).getPropertyValue('--lens-accent').trim()
-      k.setAttribute('aria-pressed', 'false')
-      return [act, v]
-    })))
-    check(/46 229 120/.test(accents.gas) && /255 71 38/.test(accents.brake) && /75 232 255/.test(accents.boost), `pressed, Gas blooms Emerald, Brake Vermilion, Boost Ice Cyan (${JSON.stringify(accents)})`)
+    const accents = {}
+    for (const act of ['gas', 'brake', 'boost']) accents[act] = await thumbOn(page, cdp, `.dt-cluster [data-act="${act}"]`)
+    check(/46 229 120/.test(accents.gas.accent) && /255 71 38/.test(accents.brake.accent) && /75 232 255/.test(accents.boost.accent) && Object.values(accents).every((a) => /matrix\(0\.96/.test(a.scale)),
+      `held by a thumb, Gas blooms Emerald, Brake Vermilion, Boost Ice Cyan, each sunk to 0.96 (${JSON.stringify(accents)})`)
     await page.evaluate(async () => { window.__drive(false); await window.__tick() })
     await ctx.close()
   }

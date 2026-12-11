@@ -1184,13 +1184,13 @@ html .hud-lens { display: none; }
   html[data-hud][data-vx-solid="1"] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
   @media (prefers-reduced-transparency: reduce) { html[data-hud] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; } }
   /* Pressed: the rim brightens, the lens sinks to 0.96, its accent blooms inside it. */
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"]) {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
     --lens-accent: var(--lens-accent-on);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"]) > * {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
     transform: scale(0.96);
   }
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"]) > .hud-lens {
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
     --r: color-mix(in srgb, var(--lens-rim), #fff 40%);
     --rl: color-mix(in srgb, var(--lens-rim-lo), #fff 30%);
   }
@@ -1234,6 +1234,10 @@ html .hud-lens { display: none; }
      (the weapon key at the bottom right opens the wheel), so it takes no touch. The shooter's own read-out is the
      desk's other styles' only (#1333: on its side it stood under the centred arrival banner). */
   html:not(.first)[data-hud="wheel"] #realm .held { top: calc(var(--m-top) + 52px); right: var(--m-right); pointer-events: none; }
+  /* Upright, a person's Greet / Antagonize stands just over the thumb arc (Aim's top is 164 px over the margin) and
+     under the picture's middle third, not beside Shoot: there social.ts moved it under Shoot, onto the home indicator
+     (test/hud-popups.mjs). */
+  @media (orientation: portrait) { html[data-hud]:not(.driving) .vw-social-prompt { bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + 172px); } }
   html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; }
   html[data-hud]:not(.driving) .police-hud .ph-wanted { left: auto; right: var(--m-right); top: calc(var(--m-top) + 86px); width: auto; }
   html[data-hud]:not(.driving):is(.holstered, :not([data-hud="wheel"])) .police-hud .ph-wanted { top: calc(var(--m-top) + 52px); }
@@ -1243,6 +1247,10 @@ html .hud-lens { display: none; }
   html[data-hud]:not(.first):not(.map-open) #minimap { top: var(--m-top); left: var(--m-left); width: var(--m-map-w); height: var(--m-map-h); }
   html[data-hud] .police-hud .ph-health { top: calc(var(--m-top) + var(--m-map-h) + 6px); left: var(--m-left); width: var(--m-map-w); box-sizing: border-box; }
   html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; }
+  /* Driving, the street's name is a pod in the minimap's column under the stars (ref 54), cut with an ellipsis: wider,
+     it met the camera's name and the hint under the tachometer. */
+  html:not(.first)[data-hud].driving #where { max-inline-size: var(--m-map-w) !important; overflow: hidden; }
+  html:not(.first)[data-hud].driving #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* ── Driving (refs 54, 55): the rail in the top right ──
      Upright, two rows right of the tachometer: Exit, Phone, Settings over Horn, Radio, Camera (four in a row do not
@@ -1255,6 +1263,11 @@ html .hud-lens { display: none; }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
   @media (orientation: landscape) {
+    /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
+       the dial docked beside the minimap. test/hud-popups.mjs.) */
+    html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
+    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"] { left: calc(var(--m-left) + 232px); transform: translateY(-12px) scale(0.95); transform-origin: left top; }
+    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"].show { transform: none; }
     html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { top: calc(var(--m-top) + 52px); }
   }
@@ -2033,6 +2046,27 @@ export function playHud(o: {
     }
   }
   let lensAt = -1e9
+  // A key under a thumb is marked `.hud-down` while the thumb stays, so its lens sinks and blooms: the keys' own handlers
+  // take the pointer (preventDefault on pointerdown), so :active never comes by touch, and the kit, which drew the press
+  // before, no longer takes these keys up. Listened for in the capture phase, ahead of those handlers.
+  const thumbKeys = new Map<number, HTMLElement>()
+  const letGo = (id: number) => {
+    const key = thumbKeys.get(id)
+    if (!key) return
+    thumbKeys.delete(id)
+    if (![...thumbKeys.values()].includes(key)) key.classList.remove('hud-down')
+  }
+  if (typeof document === 'object') {
+    document.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return
+      const key = (e.target as Element | null)?.closest?.<HTMLElement>(LENS_KEYS)
+      if (!key) return
+      thumbKeys.set(e.pointerId, key)
+      key.classList.add('hud-down')
+    }, true)
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) document.addEventListener(type, (e) => letGo(e.pointerId), true)
+    addEventListener('blur', () => { for (const id of [...thumbKeys.keys()]) letGo(id) })
+  }
 
   // ── The wand's key (non-wheel modes) ──
   let wandKey: HTMLButtonElement | null = null
