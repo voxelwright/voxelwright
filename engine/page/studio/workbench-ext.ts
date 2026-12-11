@@ -14,9 +14,9 @@ import {
 import { WORKBENCH_KNOB_SPECS, type WorkbenchKnobSpec } from './workbench-knobs.ts'
 import type { StudioCtx, StudioExtension } from './types.ts'
 
-// Body paint finishes in hero-mesh's OEM catalog (ids 0..4); "Default" leaves the variant's own.
+// Body paint finishes in hero-mesh's OEM catalog (ids 0..4 and 10, paint.ts FINISHES); "Default" leaves the variant's own.
 const PAINT_FINISHES: readonly (readonly [number | null, string])[] = [
-  [null, 'Default'], [4, 'Solid gloss'], [0, 'Metallic flake'], [1, 'Pearl'], [2, 'Satin wrap'], [3, 'Brushed alloy'],
+  [null, 'Default'], [4, 'Solid gloss'], [0, 'Metallic flake'], [1, 'Pearl'], [2, 'Satin wrap'], [10, 'Matte wrap'], [3, 'Brushed alloy'],
 ]
 const KNOB_LABELS: Record<string, string> = {
   exposure: 'Exposure', sunIntensity: 'Sun brightness', ambientScale: 'Ambient', tubeIntensity: 'All tubes brightness',

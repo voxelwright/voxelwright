@@ -2,9 +2,11 @@
 // recent searches persistence, screen-space pin clustering, and vector category icons.
 import type { MapData } from './nav-data.ts'
 import type { PlacesPayload } from './neighborhood.ts'
+import { GARAGE_SITES } from './garage-sites.ts'
 import { save } from './save.ts'
 
 export type SearchIconId =
+  | 'wrench'
   | 'coffee'
   | 'utensils'
   | 'burger'
@@ -28,8 +30,12 @@ export type SearchIconId =
 export interface SearchCategory {
   readonly id: string
   readonly label: string
+  /** Optional compact chip label for the horizontal filter strip (falls back to `label`). */
+  readonly pillLabel?: string
   readonly singular: string
   readonly color: string
+  /** Semantic accent dot color for BayOS Navigation filter chips. */
+  readonly dotColor?: string
   readonly icon: SearchIconId
   /** Show in the default horizontal quick-suggestion pill strip. */
   readonly pill: boolean
@@ -112,6 +118,8 @@ export interface PinClusterItem {
 }
 
 const BARBER_RE = /\bbarber/i
+const GARAGE_RE = /\b(auto ?body|body shop|collision|garage|tires?|automotive|autohaus|smog|mechanic\w*|fix auto|auto (?:repair|service|care|works|tech|expert|reconstruct\w*|safety))\b|\bauto\b.*\b(repair|service)\b/i
+const NOT_GARAGE_RE = /\b(parts|glass|sales?|wholesale|dismantlers|transports?|detail|consultant|association|museum|gallery|door|cafe|supply|credit|parking)\b|^the (garage|body shop)\b|^market garage$/i
 const GAS_NAME_RE = /\b(gas|fuel|chevron|chev run|clam fuel|shell|arco|valero|mobil|exxon|76)\b/i
 const HOSPITAL_RE = /\b(hospital|medical center|urgent care|clinic|kaiser|ucsf|cpmc|va medical|health center)\b/i
 const FAST_FOOD_RE = /\b(burger|burgers|pizza|pizzeria|taco|tacos|taqueria|sandwich|burrito|hot dog|fried chicken|fast food|deli|kebab|wing|wings|subway|mcdonald|wendy|in n out|shake shack|chipotle)\b/i
@@ -128,10 +136,24 @@ export function normalizeQuery(s: string): string {
 
 export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
   {
+    id: 'garages',
+    label: 'Garages',
+    pillLabel: 'Garages',
+    singular: 'Body Shop & Respray',
+    color: '#FF9F2E',
+    dotColor: '#FF9F2E',
+    icon: 'wrench',
+    pill: true,
+    aliases: ['garage', 'garages', 'body shop', 'body shops', 'auto repair', 'auto body', 'mechanic', 'mechanics', 'respray', 'paint shop', 'car repair'],
+    match: (p) => p.categoryId === 'garages' || p.rawCategory === 'garage',
+  },
+  {
     id: 'coffee',
     label: 'Coffee Shops',
+    pillLabel: 'Coffee',
     singular: 'Coffee Shop',
     color: '#232b36',
+    dotColor: '#D98A4E',
     icon: 'coffee',
     pill: true,
     aliases: ['coffee', 'coffee shop', 'coffee shops', 'cafe', 'cafes', 'espresso', 'latte', 'tea', 'boba', 'roaster', 'roasters'],
@@ -140,58 +162,67 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
   {
     id: 'restaurants',
     label: 'Restaurants',
+    pillLabel: 'Restaurants',
     singular: 'Restaurant',
     color: '#252c36',
+    dotColor: '#60A5FA',
     icon: 'utensils',
     pill: true,
     aliases: ['restaurant', 'restaurants', 'food', 'dining', 'dinner', 'lunch', 'eat', 'kitchen', 'sushi', 'ramen', 'thai', 'italian', 'mexican', 'chinese', 'indian'],
     match: (p) => p.rawCategory === 'restaurant' || p.rawCategory === 'pizza' || p.rawCategory === 'burger',
   },
   {
-    id: 'fast_food',
-    label: 'Fast Food',
-    singular: 'Fast Food',
-    color: '#242b35',
-    icon: 'burger',
-    pill: true,
-    aliases: ['fast food', 'burger', 'burgers', 'pizza', 'pizzeria', 'taco', 'tacos', 'taqueria', 'sandwich', 'burrito', 'quick bite'],
-    match: (p) => p.rawCategory === 'burger' || p.rawCategory === 'pizza' || (p.source === 'shop' && FAST_FOOD_RE.test(`${p.nameNorm} ${p.tagline}`)),
-  },
-  {
-    id: 'barbershop',
-    label: 'Barbershops',
-    singular: 'Barber Shop',
-    color: '#222a34',
-    icon: 'scissors',
-    pill: true,
-    aliases: ['barbershop', 'barbershops', 'barber', 'barbers', 'barber shop', 'barber shops', 'haircut', 'haircuts', 'fade', 'shave'],
-    match: (p) => p.source === 'shop' && BARBER_RE.test(p.nameNorm),
-  },
-  {
-    id: 'parks',
-    label: 'Parks',
-    singular: 'Park',
-    color: '#1f2c2d',
-    icon: 'tree',
-    pill: true,
-    aliases: ['park', 'parks', 'plaza', 'plazas', 'square', 'garden', 'gardens', 'hike', 'hikes', 'trail', 'beach', 'overlook', 'green'],
-    match: (p) => p.source === 'park' || p.source === 'plaza',
-  },
-  {
     id: 'landmarks',
     label: 'Landmarks',
+    pillLabel: 'Landmarks',
     singular: 'Landmark',
     color: '#242b38',
+    dotColor: '#2EE578',
     icon: 'star',
     pill: true,
     aliases: ['landmark', 'landmarks', 'sights', 'sightseeing', 'attraction', 'attractions', 'museum', 'museums', 'bridge', 'tower', 'pier', 'monument'],
     match: (p) => p.source === 'landmark',
   },
   {
+    id: 'parks',
+    label: 'Parks',
+    pillLabel: 'Parks',
+    singular: 'Park',
+    color: '#2EE578',
+    dotColor: '#2EE578',
+    icon: 'tree',
+    pill: true,
+    aliases: ['park', 'parks', 'plaza', 'plazas', 'square', 'garden', 'gardens', 'hike', 'hikes', 'trail', 'beach', 'overlook', 'green'],
+    match: (p) => p.source === 'park' || p.source === 'plaza',
+  },
+  {
+    id: 'barbershop',
+    label: 'Barbershops',
+    singular: 'Barber Shop',
+    color: '#222a34',
+    dotColor: '#A3A09A',
+    icon: 'scissors',
+    pill: true,
+    aliases: ['barbershop', 'barbershops', 'barber', 'barbers', 'barber shop', 'barber shops', 'haircut', 'haircuts', 'fade', 'shave'],
+    match: (p) => p.source === 'shop' && BARBER_RE.test(p.nameNorm),
+  },
+  {
+    id: 'fast_food',
+    label: 'Fast Food',
+    singular: 'Fast Food',
+    color: '#242b35',
+    dotColor: '#FF9F2E',
+    icon: 'burger',
+    pill: true,
+    aliases: ['fast food', 'burger', 'burgers', 'pizza', 'pizzeria', 'taco', 'tacos', 'taqueria', 'sandwich', 'burrito', 'quick bite'],
+    match: (p) => p.rawCategory === 'burger' || p.rawCategory === 'pizza' || (p.source === 'shop' && FAST_FOOD_RE.test(`${p.nameNorm} ${p.tagline}`)),
+  },
+  {
     id: 'hospitals',
     label: 'Hospitals',
     singular: 'Hospital',
     color: '#2b252c',
+    dotColor: '#FF5533',
     icon: 'cross',
     pill: true,
     aliases: ['hospital', 'hospitals', 'medical', 'medical center', 'clinic', 'clinics', 'urgent care', 'emergency', 'er', 'doctor', 'health', 'walk in'],
@@ -205,6 +236,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     label: 'Gas Stations',
     singular: 'Gas Station',
     color: '#202a36',
+    dotColor: '#A3A09A',
     icon: 'fuel',
     pill: true,
     aliases: ['gas', 'gas station', 'gas stations', 'fuel', 'petrol', 'chevron', 'shell'],
@@ -220,6 +252,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     label: 'Bars',
     singular: 'Bar & Tavern',
     color: '#252936',
+    dotColor: '#A3A09A',
     icon: 'martini',
     pill: true,
     aliases: ['bar', 'bars', 'pub', 'pubs', 'tavern', 'cocktail', 'cocktails', 'drinks', 'nightlife', 'brewery', 'lounge', 'wine bar'],
@@ -230,6 +263,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     label: 'Groceries',
     singular: 'Grocery',
     color: '#1f2b30',
+    dotColor: '#2EE578',
     icon: 'bag',
     pill: true,
     aliases: ['grocery', 'groceries', 'supermarket', 'supermarkets', 'market', 'markets', 'corner store', 'deli', 'farmers market', 'convenience'],
@@ -240,6 +274,7 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     label: 'Pharmacies',
     singular: 'Pharmacy',
     color: '#282630',
+    dotColor: '#A3A09A',
     icon: 'pill',
     pill: true,
     aliases: ['pharmacy', 'pharmacies', 'drugstore', 'drugstores', 'medicine', 'rx', 'walgreens', 'cvs'],
@@ -250,10 +285,29 @@ export const SEARCH_CATEGORIES: readonly SearchCategory[] = [
     label: 'Gyms',
     singular: 'Fitness Studio',
     color: '#1f2a34',
+    dotColor: '#A3A09A',
     icon: 'dumbbell',
     pill: true,
     aliases: ['gym', 'gyms', 'fitness', 'workout', 'yoga', 'pilates', 'studio', 'athletic'],
     match: (p) => p.rawCategory === 'fitness',
+  },
+  {
+    id: 'doorsmash',
+    label: 'DoorSmash',
+    pillLabel: 'DoorSmash',
+    singular: 'DoorSmash Hotspot',
+    color: '#FF5533',
+    dotColor: '#FF5533',
+    icon: 'bag',
+    pill: false,
+    aliases: ['doorsmash', 'delivery', 'deliveries', 'pickup', 'pickups', 'surge', 'hotspot', 'hotspots'],
+    match: (p) =>
+      p.source === 'shop' &&
+      (p.rawCategory === 'restaurant' ||
+        p.rawCategory === 'pizza' ||
+        p.rawCategory === 'burger' ||
+        p.rawCategory === 'coffee' ||
+        p.rawCategory === 'supermarket'),
   },
   {
     id: 'salons',
@@ -325,6 +379,10 @@ export function getCategory(id: string): SearchCategory | undefined {
 
 /** Maps a raw shop category + name + tagline to a primary visual category & human label. */
 function classifyShop(rawCat: string, nameNorm: string, tagline: string): { categoryId: string; label: string; color: string; icon: SearchIconId } {
+  if ((rawCat === 'boutique' || rawCat === 'service') && GARAGE_RE.test(nameNorm) && !NOT_GARAGE_RE.test(nameNorm)) {
+    const c = CATEGORY_BY_ID.get('garages')!
+    return { categoryId: c.id, label: 'Body Shop & Respray', color: c.color, icon: c.icon }
+  }
   if (BARBER_RE.test(nameNorm)) {
     const c = CATEGORY_BY_ID.get('barbershop')!
     return { categoryId: c.id, label: 'Barber Shop', color: c.color, icon: c.icon }
@@ -498,7 +556,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
           neighborhood: hood,
           tagline: 'PARK',
           source: 'park',
-          color: '#1f2c2d',
+          color: '#2EE578',
           icon: 'tree',
           priority: 16,
           nameNorm,
@@ -546,6 +604,33 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
     }
   }
 
+  // 2b. Curated San Francisco Garages / Body Shops (`garage-sites.ts`, scoped to active map bounds)
+  for (let i = 0; i < GARAGE_SITES.length; i++) {
+    const g = GARAGE_SITES[i]
+    if (map && (g.x < map.x0 || g.x > map.x0 + map.spanX || g.z < map.z0 || g.z > map.z0 + map.spanZ)) continue
+    const nameNorm = normalizeQuery(g.name)
+    if (!nameNorm) continue
+    const hood = nearestNeighborhood(g.x, g.z)
+    pushPoi({
+      id: `garage:${g.id}`,
+      name: g.name,
+      x: g.x,
+      z: g.z,
+      categoryId: 'garages',
+      categoryLabel: 'Body Shop & Respray',
+      rawCategory: 'garage',
+      address: g.street,
+      neighborhood: hood,
+      tagline: 'FREE RESPRAY CLEAR WANTED HEAT',
+      source: 'shop',
+      color: '#FF9F2E',
+      icon: 'wrench',
+      priority: 17,
+      nameNorm,
+      hayNorm: normalizeQuery(`${g.name} garage body shop auto repair respray mechanic ${g.street} ${hood}`),
+    })
+  }
+
   // 2. Plazas & neighborhood parks from `bay/places.json`
   if (places) {
     for (let i = 0; i < places.plazas.length; i++) {
@@ -567,7 +652,7 @@ export function buildSearchIndex(map: MapData | null, places: PlacesPayload | nu
         neighborhood: hood,
         tagline: label.toUpperCase(),
         source: 'plaza',
-        color: '#1f2c2d',
+        color: '#2EE578',
         icon: 'tree',
         priority: pl.hero ? 17 : 11,
         nameNorm,
@@ -925,6 +1010,7 @@ export function clearRecents(): void {
 
 // ── Crisp Minimalist Inline SVG Icons (for pills & search rows) ──
 const SVG_PATHS: Record<SearchIconId, string> = {
+  wrench: '<path d="M21 6.5a5 5 0 0 1-6.8 6.4L7.2 20a2.1 2.1 0 0 1-3-3l7.1-7a5 5 0 0 1 6.4-6.8l-3 3 .5 2.4 2.4.5 3.4-2.6Z"/>',
   coffee: '<path d="M4 7h11v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V7Z"/><path d="M15 8h2a2.5 2.5 0 0 1 0 5h-2"/><path d="M5 19h10"/>',
   utensils: '<path d="M6 3v7a2.5 2.5 0 0 0 5 0V3M8.5 3v18M16 3v8h3V3a3 3 0 0 0-3 0Zm3 8v10"/>',
   burger: '<path d="M4 11a8 6 0 0 1 16 0H4Z"/><path d="M3.5 14h17"/><path d="M4.5 17h15a1.5 1.5 0 0 1-1.5 2h-12a1.5 1.5 0 0 1-1.5-2Z"/>',
@@ -961,6 +1047,15 @@ export function drawPinGlyph(ctx: CanvasRenderingContext2D, icon: SearchIconId, 
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   switch (icon) {
+    case 'wrench':
+      ctx.beginPath()
+      ctx.moveTo(-s * 0.68, s * 0.68)
+      ctx.lineTo(s * 0.22, -s * 0.22)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(s * 0.36, -s * 0.36, s * 0.44, 0.75, Math.PI * 1.95)
+      ctx.stroke()
+      break
     case 'scissors':
       ctx.beginPath()
       ctx.moveTo(-s * 0.72, -s * 0.78); ctx.lineTo(s * 0.52, s * 0.45)

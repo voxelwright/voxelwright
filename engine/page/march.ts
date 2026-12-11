@@ -40,7 +40,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, NIGHT_GLOW, NIGHT_GLOW_PALE, NIGHT_RAIN_GLOW, STYLE_C, getSkyControls, nightWeight } from './style.ts'
+import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, NIGHT_GLOW, NIGHT_GLOW_PALE, NIGHT_RAIN_GLOW, STYLE_C, getSkyControls, nightWeight, styleCWallWgsl } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -749,7 +749,7 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
   let m = looks.material[stuff];
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { base = looks.palette[ci].rgb; }
+  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   let own = hash3i(cell, 1u);
   let blot = hash3i(cell >> vec3u(2u), 2u);
   var v = 1.0 + ((own - 0.5) * 0.4 * fine + (blot - 0.5) * 0.16) * m.wander;

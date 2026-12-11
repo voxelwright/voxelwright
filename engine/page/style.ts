@@ -324,6 +324,17 @@ export function resetSkyControls(): SkyControls {
   return activeSkyControls
 }
 
+/**
+ * Style C walls (#1103): plaster at the mid tones 2 and 3 (what bay.rs gives coloured walls under Style C) is drawn by day
+ * at the value of the pale tone 0, so a wall gains colour without losing light. The palette keeps those tones at 0.80
+ * (kinds.rs, palette.ts) because every material shares them; tone 0 is 0.93, so in linear light the gain is
+ * (0.93 / 0.80)^2.2. Lamps-on (`weather.z`) fades it out exactly as `farDay()` does, so #1117's night is untouched.
+ */
+export const STYLE_C_WALL_LIFT = (0.93 / 0.8) ** 2.2
+/** WGSL: the factor a plaster colour `ci` is drawn at under Style C (1 for everything else). Near and far both use it. */
+export const styleCWallWgsl = (stuff: string, ci: string): string =>
+  `select(1.0, 1.0 + ${(STYLE_C_WALL_LIFT - 1).toFixed(5)} * (1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0)), ${stuff} == 9u && ${ci} >= 16u && (${ci} - 16u) % 10u >= 2u && (${ci} - 16u) % 10u <= 3u)`
+
 /** Style C lit windows at full night (#1117): warm panes are deepened to amber and a little brighter; cool (blue-led) panes keep their own. */
 export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
 export const WINDOW_GAIN = 1.4

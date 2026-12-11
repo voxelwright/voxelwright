@@ -58,7 +58,7 @@ export interface AutoStoresFeature extends Feature<'autoStores', AutoStoresInit>
 
 /** A price tag on a store's pin. */
 const TAG = 'M3 3h8.2a2 2 0 0 1 1.4.6l8 8a2 2 0 0 1 0 2.8l-6.2 6.2a2 2 0 0 1-2.8 0l-8-8A2 2 0 0 1 3 11.2zm4.5 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z'
-const MARKERS: MapMarker[] = AUTO_STORES.map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#12a5b8', glyph: TAG }))
+const MARKERS: MapMarker[] = AUTO_STORES.map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#12a5b8', glyph: TAG, kind: 'store' }))
 
 /** The lights' turn with a car heading `heading` (radians, its front at cos, sin): along it, their camera side (+z) to the street. */
 export function rigYaw(site: Pick<AutoStoreSite, 'nx' | 'nz'>, heading: number): number {
