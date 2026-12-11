@@ -1073,6 +1073,7 @@
     "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
+    "engine/page/valet/suv-Red.webp": "file",
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
     "engine/studio/session-control.mjs": "lines:^export class SessionControl",
