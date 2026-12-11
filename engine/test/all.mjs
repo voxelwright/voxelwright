@@ -233,6 +233,7 @@ let checks = [
   ['hero-modules', 'node', ['test/hero-modules.mjs'], false],
   ['ship-cars', 'node', ['--test', 'test/ship-cars.mjs'], false, here, { noCore: true }],
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
+  ['style-c-polish', 'node', ['--test', 'test/style-c-polish.mjs'], false, here, { noCore: true }],
   ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
