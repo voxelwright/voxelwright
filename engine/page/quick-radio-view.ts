@@ -74,6 +74,17 @@ const CSS = `
 .qr.touch .qr-row { grid-template-columns: 58px minmax(0, 1fr) 52px; gap: 6px; }
 .qr.touch .qr-wheel { grid-template-columns: minmax(0, 1fr); padding: 5px; }
 .qr.touch .qr-tiles { gap: 5px; }
+/* A thumb's deck is narrow: its tiles fill the row's height, and names get three lines. */
+.qr.touch button.qr-tile { aspect-ratio: auto; padding: 4px 1px; }
+.qr.touch .qr-tile b { font-size: 15px; }
+.qr.touch .qr-tile span { font-size: 9px; -webkit-line-clamp: 3; }
+.qr.touch.narrow { padding: 6px; }
+.qr.touch.narrow .qr-row { grid-template-columns: 48px minmax(0, 1fr) 46px; gap: 4px; }
+.qr.touch.narrow .qr-wheel { padding: 3px; }
+.qr.touch.narrow .qr-tiles { gap: 3px; }
+.qr.touch.narrow button.qr-bank { gap: 4px; padding: 0 4px; }
+.qr.touch.narrow .qr-tile b { font-size: 12px; }
+.qr.touch.narrow .qr-tile span { font-size: 8px; letter-spacing: -0.02em; }
 .qr.touch button.qr-bank { min-height: 44px; gap: 6px; padding: 0 7px; }
 .qr.touch .qr-title { font-size: 16px; }
 .qr.touch .qr-rail { height: 16px; }
@@ -166,21 +177,27 @@ export function deckView(on: DeckHandlers): DeckViewHandle {
     let saved = false
     try { saved = !!localStorage.getItem(HARDWARE_BUILD_KEY) } catch { /* blocked storage: the stock smoked deck */ }
     root.toggleAttribute('data-themed', saved)
-    if (saved) applyHardwareBuild(root)
+    if (!saved) return
+    // The builds' materials are the kit's stylesheet; the realm's settings link it, and a page without them may not have.
+    if (!document.querySelector('link[href$="voxelmorphism.css"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: new URL('../kit/voxelmorphism.css', import.meta.url).href }))
+    applyHardwareBuild(root)
   }
 
   /** On a phone the deck keeps clear of the map, the dial and the top keys: between them lying down, under them upright. */
   const place = (touch: boolean) => {
     root.style.top = root.style.left = root.style.width = ''
+    root.classList.remove('narrow')
     if (!touch) return
-    const boxes = [...document.querySelectorAll('#minimap, #where, [data-panel="drive-hud"], .drive-util, [data-panel="phone-trigger"], [data-panel="radio-trigger"], .police-hud .ph-wanted')]
+    const boxes = [...document.querySelectorAll('#minimap, #where, [data-panel="drive-hud"] > :not(.dh-cam, .dh-note), .drive-util, #realm .fold, [data-panel="phone-trigger"], [data-panel="radio-trigger"], .police-hud .ph-wanted')]
       .map((n) => n.getBoundingClientRect()).filter((r) => r.width && r.height && r.top < innerHeight * 0.4)
     if (!boxes.length) return
     if (innerWidth > innerHeight) {
       const from = Math.max(0, ...boxes.filter((r) => r.left + r.width / 2 < innerWidth / 2).map((r) => r.right)) + 8
       const to = Math.min(innerWidth, ...boxes.filter((r) => r.left + r.width / 2 >= innerWidth / 2).map((r) => r.left)) - 8
-      if (to - from >= 280) {
+      // 260 px still gives every key a thumb's width.
+      if (to - from >= 260) {
         root.style.width = `${Math.min(400, to - from)}px`
+        root.classList.toggle('narrow', to - from < 340)
         root.style.left = `${(from + to) / 2}px`
         root.style.top = 'calc(env(safe-area-inset-top, 0px) + 6px)'
         return

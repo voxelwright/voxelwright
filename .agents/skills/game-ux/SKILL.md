@@ -47,7 +47,7 @@ their source) is not up for challenge.
 - **Devices.** Keyboard and mouse with pointer lock, touch, and the W3C standard gamepad (`gamepad.ts`), all
   live together: `input.ts` ORs keys with pad buttons and merges stick sources. Layout density follows
   `@media (pointer: coarse)`. Prompts follow the device used last (`input.device`, `<html data-input>`: keys,
-  mouse, touch or pad), so a pad sees D-pad ↓, A, LB and D-pad ←, and keys it has no button for are not named.
+  mouse, touch or pad), so a pad sees D-pad ↓, A, LB and RB, and keys it has no button for are not named.
   A pad steers menus (`input.ts` `nav`): the d-pad moves focus, A presses, B backs out, and Menu opens Settings
   or takes up a question that came by itself. No remapping (#440, #459, #469).
 - **Bindings.** Play keys use `KeyboardEvent.code`; dialogs and text use `.key`. `keys.ts` owns letter-key

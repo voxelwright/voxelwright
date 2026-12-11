@@ -207,6 +207,8 @@ export const quickRadio = {
       e.preventDefault()
       e.stopImmediatePropagation()
     }
+    // Without this a finger that drifts while holding becomes the browser's scroll, and the touch is cancelled.
+    el.style.touchAction = 'none'
     el.addEventListener('pointerdown', down, true)
     el.addEventListener('pointerup', up)
     el.addEventListener('pointercancel', lost)

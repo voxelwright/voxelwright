@@ -9,7 +9,7 @@ a player meets today. When a fact here is wrong, fix it here first: the sweep's 
 - **Devices supported**: Keyboard + mouse pointer lock (`engine/page/input.ts` `input`, `canvas.requestPointerLock`), multi-touch (`engine/page/input.ts` `enableMultiTouchClicks`, `bindUseButton`, `canvas` pointer handlers), and W3C Gamepad API (`engine/page/gamepad.ts` `gamepad`).
 - **Active-device detection**: Layout density follows `@media (pointer: coarse)` (`engine/page/realm-ui.ts`, `engine/page/play-hud.ts`, `engine/page/phone.ts`, `engine/page/drive-touch.ts`). Prompts follow the device used last (`input.device`, `<html data-input>`: `keys`, `mouse`, `touch`, or `pad`; #440, #459).
 - **Mid-play input blending**: `engine/page/input.ts` `stick` getter merges touch and gamepad (`touch.move` overrides `pad.active`), and `held()` ORs keyboard `down.has(code)` with `pad.held(code)`.
-- **Glyph swap & touch hiding**: Prompts swap to gamepad glyphs when `input.device === 'pad'` (D-pad ↓, A, LB, D-pad ←), and keys a pad has no button for are omitted (#459). Touch layout still follows `@media (pointer: coarse)`.
+- **Glyph swap & touch hiding**: Prompts swap to gamepad glyphs when `input.device === 'pad'` (D-pad ↓, A, LB, RB), and keys a pad has no button for are omitted (#459). Touch layout still follows `@media (pointer: coarse)`.
 - **Gamepad hot-plug**: `PRESENT` — `engine/page/gamepad.ts` `onConnect` / `onDisconnect` subscribe to `gamepadconnected` / `gamepaddisconnected`. Zero polling until `armed = true`; on disconnect calls `stopRumble()`, falls back to any other connected pad, or resets `armed`, `active`, `heldCodes`, `axes`, `prev`.
 
 ## 2. Key Binding & Remapping — PARTIAL
