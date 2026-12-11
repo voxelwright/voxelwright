@@ -243,6 +243,7 @@ let checks = [
   ['volumetric-clouds-look', 'node', ['--test', 'test/volumetric-clouds-look.mjs'], false, here, { noCore: true }],
   ['style-c-polish', 'node', ['--test', 'test/style-c-polish.mjs'], false, here, { noCore: true }],
   ['style-c-city', 'node', ['test/style-c-city.mjs'], false, here, { noCore: true }],
+  ['style-c-walls', 'node', ['test/style-c-walls.mjs'], false],
   ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],

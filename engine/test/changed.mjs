@@ -23,6 +23,7 @@ export const RULES = [
   [/^engine\/(sf\/assemble\/|test\/car-assembler\.mjs$)/, "the car assembler's node list and stages (#1001), run outside the checks", ['car-assembler', 'car-assembler-nodes']],
   [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/test\/style-c-city\.mjs$/, "Style C's far-tower shader checks (its frame checks read a capture: --png)", ['style-c-city']],
+  [/^engine\/test\/style-c-walls\.mjs$/, "Style C's wall colours near and far (its frame checks read a capture: --png)", ['style-c-walls']],
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
