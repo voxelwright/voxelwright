@@ -123,6 +123,12 @@ while wanted, the weapon pod while armed (no `[TAB]`, no `ACC`). Missions, dispa
 slots with the world blurred and single-player time slowed while it is open. `test/ui-gates.mjs` holds the tokens and
 helpers.
 
+**Direction (owner, December 11, #1333, #1376, #1378, #1383):** Wave 2 HUD hardware craft parity.
+- **Health visibility refined:** show the razor-slim 10-segment health strip (`+` glyph on left, matching the exact height of the single-line weapon strip) **only when damaged within the last `10 s` OR health `< 50%`** (not `< 100%`).
+- **Unified `2:1` minimap & clear driving corners:** Desktop, Mobile Portrait and Mobile Landscape share one uniform-border `2:1` minimap with the general street or cross-street header seated **inside** the top of the frame (never specific building numbers; `< 500 ft` GPS next-turn prompt while driving; zero `M` keycap). Desktop driving keeps top-left and top-right clear at rest (>95% open world); mobile driving docks the compact N₂O-crowned circular tachometer top-center-left beside the minimap so bottom touch pads stay clear.
+- **Opacity tiers & theme propagation:** ~72% smoked polycarbonate for corner telemetry (`minimap`, `health`/`weapon`/`wanted`, `N₂O-crowned tachometer`), ~84% for momentary decks (`8-slot Radial Wheel` with visibly present unlit milled LED grooves on all 8 bays + dark smoked-glass center OLED, and `Quick Radio Head Unit` with static etched `⏻ RADIO` emerald LED keycap), and ~55% frosted smoked glass with zero opaque backing plate for chamfered octagonal mobile touch lenses. All live HUD bezels inherit the active 7-theme `Finish & Fittings` build (#1351 / #1360).
+- **Mobile touch & Quick Radio:** keep `Make`, `Car` and `Fly` permanently removed; keep bottom-left open for the floating hollow stick; show one conditional steering-wheel/hand octagonal lens on the right thumb arc only when in range; wire the top-right live-animated `Radio` waveform (`|||`) octagon to tap-toggle power and press-and-hold to drop the Quick Radio deck (mirroring PC `Q` in-car / `N` on-foot and Gamepad D-pad Left tap / double-tap / hold).
+
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a
 source for it. Don't treat an unverified claim as a rule. Measure it in the realm.
