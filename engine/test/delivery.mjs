@@ -548,7 +548,7 @@ if (!unitOnly) {
     check(
       marketHud.checklistVisible && marketHud.itemsCount >= 4 && marketHud.markersCount >= 1
       && marketHud.radarFixtures >= 5 && marketHud.radarTargets >= 4 && marketHud.mmVisible,
-      `supermarket HUD checklist, GTA 6 pink markers & indoor radar minimap active (${JSON.stringify(marketHud)})`,
+      `supermarket HUD checklist, pink shelf markers, floorplan data & minimap shown (${JSON.stringify(marketHud)})`,
     )
     check(
       marketHud.roomEyeY > 400 && marketHud.extEyeY !== null && marketHud.extGroundY !== null
