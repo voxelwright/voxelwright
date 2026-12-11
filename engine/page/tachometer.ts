@@ -63,7 +63,7 @@ export function tachFace(): string {
     + circle('tc-bezel', 86) + circle('tc-rim', 83) + circle('tc-glass', 82)
     + path('tc-red-glow', red) + path('tc-red', red)
     + ticks + figures
-    + words('tc-scale', [CENTRE, 68], '×1000 r/min')
+    + words('tc-scale', [CENTRE, 78], '×1000 r/min')
     + '</svg>'
 }
 
@@ -74,6 +74,6 @@ export function tachBoost(): string {
     + path('tc-n2o-track', d)
     + path('dh-n2o', d, ' pathLength="100" stroke-dasharray="100 100"')
     + path('tc-n2o-gaps', d, ' pathLength="100"')
-    + words('tc-n2o-label', at(N2O_TO_DEG + 15, 91), 'N2O')
+    + words('tc-n2o-label', at(N2O_TO_DEG + 15, 101), 'N2O')
     + '</svg>'
 }

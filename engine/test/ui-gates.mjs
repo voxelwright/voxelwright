@@ -950,13 +950,15 @@ check('the scope hides every banner, cue, title and toast above its mask', () =>
   assert.match(rule[0], /:not\(:has\(#ask\.open\)\) :is\(/, 'with Ask open the mask is gone, so its notices show')
   for (const sel of ['#minimap .mm-head', '#notices', '#entry-title', '#cues', '#realm .cues', '#where', '#card', '[data-panel="phone-toast"]', '[data-panel="radio-toast"]', '[data-panel="stunts"]']) assert.ok(rule[1].includes(sel), `the scope hides ${sel}`)
 })
-check('the desk notice is one line, cut with an ellipsis, under the kit banner\'s 30 px', () => {
+check('a short desk notice is one 24 px line, under the kit banner\'s 30 px; a long one stops at two', () => {
   const css = stripCssComments(read('page/index.html'))
   const p = /html:not\(\.plain\) #notices p \{([^}]*)\}/.exec(css)?.[1] ?? ''
-  assert.match(p, /white-space:\s*nowrap/)
-  assert.match(p, /text-overflow:\s*ellipsis/)
+  assert.match(p, /white-space:\s*normal/)
+  assert.match(p, /-webkit-line-clamp:\s*2/)
   assert.match(p, /overflow:\s*hidden/)
-  assert.match(p, /height:\s*calc\(var\(--vx-banner-h, 30px\) \* 0\.8\)/, 'a fifth slimmer than the kit banner')
+  assert.match(p, /min-height:\s*calc\(var\(--vx-banner-h, 30px\) \* 0\.8\)/, 'a fifth slimmer than the kit banner')
+  const [line, pad] = [/font:[^;]*\/(\d+)px/.exec(p)?.[1], /padding:\s*(\d+)px/.exec(p)?.[1]].map(Number)
+  assert.equal(line + 2 * pad, 24, 'one line and its padding are the 24 px strip')
 })
 check('the health pod is wired to show only on damage', () => {
   const police = read('page/police-ui.ts')

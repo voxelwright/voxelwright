@@ -319,5 +319,58 @@ check('the radio\'s strip and player stand clear above the dial', () => {
   }
 })
 
+console.log('\n6. the handset, long notices and the dial\'s small print (the Wave 7A-2 GPU findings)')
+const phoneCss = read('page/phone.ts')
+const dialBottom = 9 // --vx-hud-edge
+for (const [w, h] of [[1280, 720], [1600, 900], [1920, 1080]]) {
+  check(`${w} x ${h}: the open handset ends above the tachometer, on the screen and at least 530 px tall`, () => {
+    const k = hudScaleFor(w, h, 1, true)
+    const up = Number(/html\.riding\.driving \[data-panel="phone"\]\.form-desk \{\s*bottom: max\((\d+)px/.exec(phoneCss)?.[1])
+    const cap = /html\.riding\.driving \[data-panel="phone"\]\.form-desk \.ph-chassis \{\s*height: min\((\d+)px,.*?- var\(--ph-keyboard, 0px\)\) - (\d+)px\)\);/.exec(phoneCss)
+    assert.ok(up && cap, 'the driving handset\'s rules')
+    const tall = Math.min(Number(cap[1]), h / k - up - Number(cap[2])) * k
+    const bottom = h - up * k, top = bottom - tall, dialTop = h - (dialBottom + size) * k
+    assert.ok(bottom <= dialTop - 15 * k + 0.01, `phone bottom ${bottom.toFixed(1)}, tachometer top ${dialTop.toFixed(1)}`)
+    assert.ok(top >= 20 - 0.01 && tall >= 530, `phone from ${top.toFixed(1)}, ${tall.toFixed(1)} tall`)
+  })
+}
+check('in a window too short for that the handset stands beside the dial', () => {
+  const right = Number(/@media \(max-height: 690px\) and \(min-width: 521px\) \{\s*html\.riding\.driving \[data-panel="phone"\]\.form-desk \{\s*right: max\((\d+)px/.exec(phoneCss)?.[1])
+  assert.ok(right >= dialBottom + size + 15, `right ${right}px, the dial reaches ${dialBottom + size}px in`)
+})
+check('a long desk notice widens to 560 px and wraps to a second line; it is not cut at one', () => {
+  assert.match(fine, /html #notices, html:not\(\.plain\) #notices \{ width: max-content; max-width: min\(560px, 56vw\);/)
+  const p = ruleOf('html:not(.plain) #notices p')
+  assert.doesNotMatch(p, /white-space:\s*nowrap/)
+  assert.doesNotMatch(p, /(?:^|[;\s])height:/, 'a fixed height would hide the second line')
+  for (const re of [/white-space:\s*normal/, /display:\s*-webkit-box/, /-webkit-line-clamp:\s*2/, /-webkit-box-orient:\s*vertical/, /overflow:\s*hidden/, /clip-path:/]) assert.match(p, re)
+})
+// Boxes on the dial's 200-unit square, from the drawing and its styles; glyph widths are estimates, on the wide side.
+const face = tachFace()
+const fontOf = (cls) => Number(new RegExp(`\\.${cls} \\{[^}]*font-size: ([\\d.]+)px`).exec(fine)?.[1])
+const textAt = (markup, cls) => [...markup.matchAll(new RegExp(`class="${cls}(?: red)?" x="([\\d.]+)" y="([\\d.]+)">([^<]+)<`, 'g'))].map((m) => ({ x: Number(m[1]), y: Number(m[2]), say: m[3] }))
+const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+const figureBoxes = () => {
+  const fs = fontOf('tc-num')
+  return textAt(face, 'tc-num').map(({ x, y, say }) => ({ say, left: x - fs * 0.33, right: x + fs * 0.33, top: y - fs * 0.36, bottom: y + fs * 0.36 }))
+}
+check('×1000 r/min is at least 11 units and meets no figure', () => {
+  const fs = fontOf('tc-scale'), [{ x, y, say }] = textAt(face, 'tc-scale')
+  assert.ok(fs >= 11, `${fs}`)
+  const box = { left: x - say.length * fs * 0.27, right: x + say.length * fs * 0.27, top: y - fs * 0.73, bottom: y + fs * 0.2 }
+  assert.deepEqual(figureBoxes().filter((f) => meets(box, f)).map((f) => f.say), [])
+})
+check('the N2O label stands clear outside the redline', () => {
+  const fs = fontOf('tc-n2o-label'), [{ x, y }] = textAt(tachBoost(), 'tc-n2o-label')
+  const halfW = fs * 0.95, halfH = fs * 0.36
+  const nearest = Math.hypot(Math.max(0, Math.abs(x - 100) - halfW), Math.max(0, Math.abs(y - 100) - halfH))
+  assert.ok(nearest >= 82 + 2, `its nearest point is ${nearest.toFixed(1)} from the centre; the redline reaches 82`)
+})
+check('the DRIFT badge stands off the dial\'s left side, on no figure', () => {
+  const recess = Number(/\[data-panel="drive-hud"\] \.dh-top \{ position: absolute; left: (\d+)%/.exec(fine)?.[1]) / 100 * size
+  const out = Number(/\[data-panel="drive-hud"\] \.dh-drift \{ position: absolute; right: calc\(100% \+ (\d+)px\)/.exec(fine)?.[1])
+  assert.ok(recess - out <= -4, `the badge ends ${(recess - out).toFixed(1)} px from the dial's left edge`)
+})
+
 console.log(failures.length ? `\ndriving-hud: ${failures.length} failed, ${passed} passed` : `\ndriving-hud: ${passed} checks passed`)
 process.exit(failures.length ? 1 : 0)
