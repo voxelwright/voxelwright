@@ -632,6 +632,12 @@ test('the Studio route wildcard delegates unrelated prefixes to the game origin'
   assert.deepEqual(origin.mock.calls[0].arguments, [request])
 })
 
+test('the Studio worker normalizes /studio/ui-kit/ trailing slash to /studio/ui-kit', () => {
+  const res = studioWorker.fetch(new Request('https://voxels.world/studio/ui-kit/?from=hub'))
+  assert.equal(res.status, 307)
+  assert.equal(res.headers.get('Location'), '/studio/ui-kit?from=hub')
+})
+
 test('the workbench publishes seven real themes, all grouped specimens and direct guide anchors', () => {
   const html = uiKitHtml('/studio/kit/voxelmorphism-12345678.css')
   const guide = readFileSync(new URL('../guide/kit.md', import.meta.url), 'utf8')
