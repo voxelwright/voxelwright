@@ -226,7 +226,7 @@ try {
   await page.locator('#world-map .wm-chip', { hasText: 'Coit Tower' }).click()
   await page.waitForTimeout(300)
   const visitText = await page.evaluate(() => document.querySelector('#world-map .wm-visit')?.textContent ?? '')
-  check(visitText === 'Fast Travel', `in-game map button shows Fast Travel label (${visitText})`)
+  check(visitText.trim() === 'FAST TRAVEL', `in-game map button shows Fast Travel label (${visitText})`)
   await page.locator('#world-map .wm-visit').click()
   await page.waitForTimeout(650)
   await page.screenshot({ path: join(shots, '05-visit-coit-mid-desktop.png') })
