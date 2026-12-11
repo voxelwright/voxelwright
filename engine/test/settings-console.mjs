@@ -35,29 +35,45 @@ const memStorage = () => {
   return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)) }, removeItem: (k) => { m.delete(k) }, m }
 }
 
-// ── A small stand-in for the tab keys, their panes and the focus, behaving as a browser does ──
+// ── A small stand-in for the console's keys and the focus, behaving as a browser and input.ts's pad do ──
 function railWorld() {
   const doc = { active: null }
-  const on = () => { const ls = new Map(); return { ls, add: (t, f) => { if (!ls.has(t)) ls.set(t, []); ls.get(t).push(f) }, fire: (t, e) => { for (const f of ls.get(t) ?? []) f(e) } } }
-  const tabs = SETTINGS_TABS.map((t) => {
-    const ev = on(), attrs = new Map()
+  const key = (name) => {
+    const ls = new Map(), attrs = new Map()
     const el = {
-      dataset: { tab: t.id }, tabIndex: -1,
+      name, dataset: {}, tabIndex: -1,
       setAttribute: (k, v) => attrs.set(k, String(v)), getAttribute: (k) => attrs.get(k) ?? null,
-      addEventListener: ev.add,
-      // (A browser fires `focus` only when the focus moves to the element.)
-      focus: () => { if (doc.active === el) return; doc.active = el; ev.fire('focus') },
-      click: () => { el.focus(); ev.fire('click') },
+      addEventListener: (t, f) => { if (!ls.has(t)) ls.set(t, []); ls.get(t).push(f) },
+      fire: (t, e = {}) => { for (const f of ls.get(t) ?? []) f(e) },
+      // (A browser fires `focus` only when the focus moves, with where it came from as `relatedTarget`.)
+      focus: () => { const from = doc.active; if (from === el) return; doc.active = el; el.fire('focus', { relatedTarget: from }) },
     }
     return el
-  })
+  }
+  const close = key('close')
+  const tabs = SETTINGS_TABS.map((t) => { const el = key(`tab:${t.id}`); el.dataset.tab = t.id; return el })
+  const controls = new Map(SETTINGS_TABS.map((t) => [t.id, [key(`${t.id}:a`), key(`${t.id}:b`)]]))
+  const footer = [key('credits'), key('resume')]
   const panes = new Map(SETTINGS_TABS.map((t) => [t.id, { hidden: false }]))
-  const hostEv = on()
-  const host = { addEventListener: hostEv.add }
+  const hostLs = []
   const changes = []
-  const rail = createTabRail({ host, tabs, panes, order: SETTINGS_TABS.map((t) => t.id), initial: 'world', onChange: (id) => changes.push(id) })
-  const key = (k) => { let prevented = false; hostEv.fire('keydown', { key: k, preventDefault: () => { prevented = true }, stopPropagation() {} }); return prevented }
-  /** What a player sees: which tabs look chosen (lit) and which has the focus ring. */
+  const rail = createTabRail({
+    host: { addEventListener: (t, f) => hostLs.push(f) }, tabs, panes, order: SETTINGS_TABS.map((t) => t.id), initial: 'world',
+    onChange: (id) => changes.push(id),
+    enterPane: (id) => controls.get(id)[0].focus(),
+  })
+  const press = (k) => { let prevented = false; for (const f of hostLs) f({ key: k, preventDefault: () => { prevented = true }, stopPropagation() {} }); return prevented }
+  /** A mouse or a finger: pointerdown, the focus, then a click with a count. */
+  const tap = (el) => { el.fire('pointerdown'); el.focus(); el.fire('click', { detail: 1 }) }
+  /** A pad's A, or Enter / Space: a click with no count on what has the focus. */
+  const accept = () => doc.active?.fire('click', { detail: 0 })
+  /** input.ts `nav`: one flat list of the shown buttons in DOM order, the d-pad steps it and wraps. */
+  const shownList = () => [close, ...tabs, ...[...panes].filter(([, p]) => !p.hidden).flatMap(([id]) => controls.get(id)), ...footer]
+  const step = (back = false) => {
+    const list = shownList(), at = list.indexOf(doc.active)
+    list[at < 0 ? (back ? list.length - 1 : 0) : (at + (back ? -1 : 1) + list.length) % list.length].focus()
+  }
+  /** What a player sees: which tabs look chosen (lit). */
   const lit = () => tabs.filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.dataset.tab)
   const invariant = (where) => {
     const l = lit()
@@ -65,9 +81,9 @@ function railWorld() {
     assert.equal(l[0], rail.active, `${where}: the lit tab is the active one`)
     assert.deepEqual(tabs.filter((t) => t.tabIndex === 0).map((t) => t.dataset.tab), l, `${where}: only the lit tab is in the tab order`)
     assert.deepEqual([...panes].filter(([, p]) => !p.hidden).map(([id]) => id), l, `${where}: only the lit tab's pane shows`)
-    if (doc.active && tabs.includes(doc.active)) assert.equal(doc.active.dataset.tab, l[0], `${where}: the focused tab is the lit tab (no second highlight)`)
+    if (tabs.includes(doc.active)) assert.equal(doc.active.dataset.tab, l[0], `${where}: the focused tab is the lit tab (no second highlight)`)
   }
-  return { doc, tabs, panes, rail, key, lit, invariant, changes }
+  return { doc, close, tabs, controls, footer, panes, rail, press, tap, accept, step, lit, invariant, changes }
 }
 
 check('the rail starts with World & Sky alone lit and its pane alone shown', () => {
@@ -77,9 +93,10 @@ check('the rail starts with World & Sky alone lit and its pane alone shown', () 
   assert.deepEqual(w.changes, [])
 })
 
-check('clicking each tab lights it alone and shows its pane alone', () => {
+check('clicking or tapping each tab lights it alone, focuses it and shows its pane alone', () => {
   const w = railWorld()
-  for (const t of w.tabs) { t.click(); w.invariant(`click ${t.dataset.tab}`) }
+  w.controls.get('world')[1].focus()
+  for (const t of w.tabs) { w.tap(t); w.invariant(`tap ${t.dataset.tab}`); assert.equal(w.doc.active, t) }
   assert.deepEqual(w.changes, SETTINGS_TABS.slice(1).map((t) => t.id))
 })
 
@@ -87,52 +104,77 @@ check('arrows, Home and End move the selection and the focus together, wrapping'
   const w = railWorld()
   w.tabs[0].focus()
   const seen = []
-  for (let i = 0; i < 7; i++) { assert.ok(w.key('ArrowDown')); w.invariant(`down ${i}`); seen.push(w.rail.active) }
+  for (let i = 0; i < 7; i++) { assert.ok(w.press('ArrowDown')); w.invariant(`down ${i}`); seen.push(w.rail.active) }
   assert.deepEqual(seen, ['graphics', 'screen', 'controls', 'comfort', 'system', 'world', 'graphics'])
-  assert.ok(w.key('ArrowUp')); assert.equal(w.rail.active, 'world'); w.invariant('up')
-  assert.ok(w.key('ArrowLeft')); assert.equal(w.rail.active, 'system'); w.invariant('left wraps')
-  assert.ok(w.key('Home')); assert.equal(w.rail.active, 'world'); w.invariant('home')
-  assert.ok(w.key('End')); assert.equal(w.rail.active, 'system'); w.invariant('end')
+  assert.ok(w.press('ArrowUp')); assert.equal(w.rail.active, 'world'); w.invariant('up')
+  assert.ok(w.press('ArrowLeft')); assert.equal(w.rail.active, 'system'); w.invariant('left wraps')
+  assert.ok(w.press('Home')); assert.equal(w.rail.active, 'world'); w.invariant('home')
+  assert.ok(w.press('End')); assert.equal(w.rail.active, 'system'); w.invariant('end')
   assert.equal(w.doc.active.dataset.tab, 'system')
-  assert.ok(!w.key('a'), 'other keys are left alone')
+  assert.ok(!w.press('a'), 'other keys are left alone')
 })
 
-check('a gamepad d-pad focus on an unselected tab (tabindex -1) selects it: never two lit tabs', () => {
+check('a gamepad d-pad walking the rail (tabindex -1 tabs included) lights each tab it lands on, never two', () => {
   const w = railWorld()
-  w.tabs[0].click()
-  // input.ts padFocus: el.focus({ focusVisible: true }) on the next button in DOM order, tabindex -1 included.
-  for (const t of [...w.tabs.slice(1), ...w.tabs.slice().reverse()]) { t.focus(); w.invariant(`pad focus ${t.dataset.tab}`) }
+  w.close.focus()
+  for (let i = 0; i < 6; i++) { w.step(); w.invariant(`pad down ${i}`); assert.equal(w.doc.active, w.tabs[i]) }
+  for (let i = 4; i >= 0; i--) { w.step(true); w.invariant(`pad up ${i}`); assert.equal(w.doc.active, w.tabs[i]) }
 })
 
-check('the focus trap wrapping Tab onto any tab selects that tab', () => {
-  const w = railWorld()
-  w.doc.active = { dataset: {} } // focus somewhere in the pane
-  w.tabs[3].focus()
-  w.invariant('trap to controls')
-  assert.equal(w.rail.active, 'controls')
+check('a gamepad reaches the controls of every pane: walk the rail to the tab, press A', () => {
+  for (const t of SETTINGS_TABS) {
+    const w = railWorld()
+    w.close.focus()
+    for (let n = 0; n < 12 && w.doc.active?.dataset.tab !== t.id; n++) { w.step(); w.invariant(`to ${t.id}`) }
+    assert.equal(w.rail.active, t.id)
+    w.accept()
+    assert.equal(w.doc.active, w.controls.get(t.id)[0], `A on ${t.id} puts the focus in its pane`)
+    assert.equal(w.panes.get(t.id).hidden, false)
+    w.step(); assert.equal(w.doc.active, w.controls.get(t.id)[1], `the d-pad walks ${t.id}'s pane`)
+    w.invariant(`in ${t.id}`)
+  }
 })
 
-check('re-selecting the open tab changes nothing (no scroll reset, no rebind cancel)', () => {
+check('coming back up out of a pane, or wrapping in, the focus lands on the lit tab and the selection stays', () => {
   const w = railWorld()
-  w.tabs[2].click()
-  w.tabs[2].click()
+  w.tap(w.tabs[4]) // Comfort
+  w.accept()
+  assert.equal(w.doc.active, w.controls.get('comfort')[0])
+  w.step(true) // up from the pane's first control: the list's previous is the Audio & Sys tab
+  w.invariant('up out of comfort')
+  assert.equal(w.rail.active, 'comfort')
+  assert.equal(w.doc.active, w.tabs[4])
+  w.doc.active = w.footer[1]
+  w.tabs[0].focus() // the focus trap wrapping onto the first tab
+  w.invariant('trap wrap')
+  assert.equal(w.rail.active, 'comfort')
+  assert.deepEqual(w.changes, ['comfort'])
+})
+
+check('re-selecting the open tab changes nothing; a pointer on it does not steal the focus into the pane', () => {
+  const w = railWorld()
+  w.tap(w.tabs[2])
+  w.tap(w.tabs[2])
+  assert.equal(w.doc.active, w.tabs[2])
   w.rail.select('screen', true)
   assert.deepEqual(w.changes, ['screen'])
   w.rail.select('nope')
   w.invariant('unknown id ignored')
 })
 
-check('500 mixed clicks, d-pad focuses and keys never leave two tabs lit', () => {
+check('600 mixed taps, d-pad steps, A presses and keys never leave two tabs lit', () => {
   const w = railWorld()
   let seed = 1331
   const rnd = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
   const keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
-  for (let i = 0; i < 500; i++) {
-    const r = rnd(4)
-    if (r === 0) w.tabs[rnd(6)].click()
-    else if (r === 1) w.tabs[rnd(6)].focus()
-    else if (r === 2) w.key(keys[rnd(keys.length)])
-    else w.doc.active = null // focus left for the pane or the world
+  for (let i = 0; i < 600; i++) {
+    const r = rnd(6)
+    if (r === 0) w.tap(w.tabs[rnd(6)])
+    else if (r === 1) w.step(false)
+    else if (r === 2) w.step(true)
+    else if (r === 3) w.accept()
+    else if (r === 4) { if (w.tabs.includes(w.doc.active)) w.press(keys[rnd(keys.length)]) }
+    else w.doc.active = null // the focus left for the world
     w.invariant(`step ${i}`)
   }
 })

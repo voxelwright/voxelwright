@@ -973,9 +973,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
 #realm-sky .vx-hold {
   --vx-hold-ms: ${HOLD_RESET_MS}ms;
 }
-#realm-sky .vx-hold[data-holding="true"] {
-  color: #fff7f5 !important;
-}
 @media (hover: hover) and (pointer: fine) {
   #realm-sky .vx-button:not([data-vx-live]):hover:not(:disabled):not(:active) {
     filter: brightness(1.08);
@@ -1641,7 +1638,7 @@ export function realmControls(page: RealmPage) {
                   <div class="esc-fader-col">
                     ${faderMarkup('<input type="range" min="0" max="24" step="0.25" aria-label="Time of day">', faderMarks(0, 24, [0, 6, 12, 18, 24], clock))}
                   </div>
-                  <output class="vx-oled" aria-live="off">12:00</output>
+                  <output class="vx-oled vermilion" aria-live="off">12:00</output>
                 </div>
               </div>
 
@@ -1706,7 +1703,7 @@ export function realmControls(page: RealmPage) {
                     ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
                       ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
                     </div>` : ''}
-                    <header class="sub"><h3>Resolution</h3><output class="vx-oled cyan res" aria-live="off"></output></header>
+                    <header class="sub"><h3>Resolution</h3><output class="vx-oled vermilion res" aria-live="off"></output></header>
                     ${faderMarkup('<input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen\'s pixels">', faderMarks(30, 100, [30, 50, 75, 100], pctText))}
                   </div>
                 </div>` : ''}
@@ -1717,11 +1714,11 @@ export function realmControls(page: RealmPage) {
                   </div>
                 </div>
                 <div class="res-sharpness">
-                  <header class="sub"><h3>Sharpness</h3><output class="vx-oled cyan sharp" aria-live="off"></output></header>
+                  <header class="sub"><h3>Sharpness</h3><output class="vx-oled vermilion sharp" aria-live="off"></output></header>
                   ${faderMarkup('<input class="sharp" type="range" min="0" max="100" step="5" aria-label="Upscaling sharpness">')}
                 </div>` : ''}
                 ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
-                  <header class="sub"><h3>Motion blur</h3><output class="vx-oled cyan blur" aria-live="off"></output></header>
+                  <header class="sub"><h3>Motion blur</h3><output class="vx-oled vermilion blur" aria-live="off"></output></header>
                   ${faderMarkup('<input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter">')}
                 </div>` : ''}
                 ${page.graphics.resolution ? `<div class="fps-limit">
@@ -1791,7 +1788,7 @@ export function realmControls(page: RealmPage) {
               <div class="esc-field">
                 <div class="esc-field-hdr">
                   <h2>UI scale</h2>
-                  <output class="vx-oled cyan ui-scale-out" aria-live="off">${scalePct}%</output>
+                  <output class="vx-oled vermilion ui-scale-out" aria-live="off">${scalePct}%</output>
                 </div>
                 ${faderMarkup(`<input class="ui-scale" type="range" min="${UI_SCALE_MIN}" max="${UI_SCALE_MAX}" step="5" value="${scalePct}" aria-label="UI scale percentage">`, faderMarks(UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_MARKS, pctText))}
               </div>
@@ -1845,17 +1842,17 @@ export function realmControls(page: RealmPage) {
                 </div>
                 <div class="esc-field-hdr audio-sub">
                   <h3>Master volume</h3>
-                  <output class="vx-oled amber audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
+                  <output class="vx-oled vermilion audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
                 </div>
                 ${faderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`)}
                 <div class="esc-field-hdr audio-sub">
                   <h3>Effects (SFX)</h3>
-                  <output class="vx-oled cyan audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
+                  <output class="vx-oled vermilion audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
                 </div>
                 ${faderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`)}
                 <div class="esc-field-hdr audio-sub">
                   <h3>Music &amp; radio</h3>
-                  <output class="vx-oled cyan audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
+                  <output class="vx-oled vermilion audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
                 </div>
                 ${faderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`)}
               </div>
@@ -2033,6 +2030,10 @@ export function realmControls(page: RealmPage) {
     panes: tabPanes,
     order: TABS.map((t) => t.id),
     initial: 'world',
+    enterPane: (id) => {
+      const first = [...tabPanes.get(id)?.querySelectorAll<HTMLElement>(FOCUSABLE_SEL) ?? []].find((el) => !el.closest('[hidden]') && el.getClientRects().length > 0)
+      first?.focus({ focusVisible: true } as FocusOptions)
+    },
     onChange: (id) => {
       cancelListening()
       panel.dataset.activeTab = id

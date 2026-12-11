@@ -2,7 +2,7 @@
 // same code the panel wires (realm-ui.ts reads `location` as it loads, so a check cannot import it):
 //   - the six-tab rail, where exactly one tab is ever selected and the focused tab is always the selected one, whether
 //     the mouse, the keys (arrows, Home, End, Tab through the focus trap) or a gamepad's d-pad (input.ts `padFocus`,
-//     which walks every button, `tabindex="-1"` included) moved the focus;
+//     which walks every button, `tabindex="-1"` included) moved the focus, and a pad can still get into every pane;
 //   - the Driving HUD controls, which write `vw.speedUnit` and `vw.showSpeedo` only through hud-shell.ts and follow
 //     `HUD_PREFS_EVENT` from anywhere else;
 //   - the markup of the machined controls: backlit faders with a scale read from each control's real range, ON/OFF
@@ -23,13 +23,15 @@ export const SETTINGS_TABS: readonly { readonly id: SettingsTabId; readonly labe
   { id: 'system', label: 'Audio & Sys', shortLabel: 'System' },
 ]
 
+/** The parts of a focus, click or pointer event the rail reads. */
+export interface RailEvent { readonly relatedTarget?: unknown; readonly detail?: number }
 /** What the rail needs of a tab key (an `HTMLButtonElement` in the page). */
 export interface RailTab {
   readonly dataset: { tab?: string }
   tabIndex: number
   setAttribute(name: string, value: string): void
   focus(options?: FocusOptions): void
-  addEventListener(type: 'click' | 'focus', listener: () => void): void
+  addEventListener(type: 'click' | 'focus' | 'pointerdown', listener: (e: RailEvent) => void): void
 }
 /** What the rail needs of a tab's pane. */
 export interface RailPane { hidden: boolean }
@@ -44,9 +46,14 @@ export interface TabRail<Id extends string> {
 }
 
 /**
- * The console's tab rail. Selection follows focus (WAI-ARIA tabs with automatic activation): a tab that gets the focus
- * by any path is selected at once, so the focus ring and the lit tab are always the same key and two tabs never look
- * chosen at the same time. `onChange` runs after the selection moves to another tab, never for the one already up.
+ * The console's tab rail. The focus ring and the lit tab are always the same key, so two tabs never look chosen:
+ *   - a click or tap, the arrows, Home and End select the tab and focus it;
+ *   - a focus that steps from one tab to the next (a gamepad's d-pad walks the rail as a list) selects the tab it lands on;
+ *   - a focus that comes into the rail from outside it (the pad stepping up out of a pane or down from the close key, a
+ *     focus trap wrapping) is handed to the selected tab, which stays selected: the rail is one stop, as for Tab;
+ *   - activating the selected tab by a key rather than a pointer (A on a pad, Enter or Space: a click with `detail` 0)
+ *     calls `enterPane`, which puts the focus in its pane, so a pad reaches every pane's controls.
+ * `onChange` runs after the selection moves to another tab, never for the one already up.
  */
 export function createTabRail<Id extends string>(o: {
   host: RailHost
@@ -55,6 +62,7 @@ export function createTabRail<Id extends string>(o: {
   order: readonly Id[]
   initial: Id
   onChange?(id: Id): void
+  enterPane?(id: Id): void
 }): TabRail<Id> {
   const known = (v: string | undefined): v is Id => v !== undefined && (o.order as readonly string[]).includes(v)
   let active = o.initial
@@ -67,24 +75,39 @@ export function createTabRail<Id extends string>(o: {
     }
     for (const [id, pane] of o.panes) pane.hidden = id !== active
   }
+  const focusTab = (id: Id) => {
+    const tab = o.tabs.find((t) => t.dataset.tab === id)
+    // (The focus handler below is for focus that comes from elsewhere: this one is the rail's own, let through quietly.)
+    focusing = true
+    try { tab?.focus({ focusVisible: true } as FocusOptions) } finally { focusing = false }
+  }
   const select = (id: Id, focus = false) => {
     if (!known(id)) return
     const changed = id !== active
     active = id
     paint()
-    if (focus) {
-      const tab = o.tabs.find((t) => t.dataset.tab === id)
-      // (The focus handler below would select it again: it is this call's own focus, so it is let through quietly.)
-      focusing = true
-      try { tab?.focus({ focusVisible: true } as FocusOptions) } finally { focusing = false }
-    }
+    if (focus) focusTab(id)
     if (changed) o.onChange?.(id)
   }
+  /** The tab a pointer is pressing, between its pointerdown and the focus and click that follow. */
+  let pressed: RailTab | null = null
   for (const tab of o.tabs) {
     const id = tab.dataset.tab
     if (!known(id)) continue
-    tab.addEventListener('click', () => select(id))
-    tab.addEventListener('focus', () => { if (!focusing) select(id) })
+    tab.addEventListener('pointerdown', () => { pressed = tab })
+    tab.addEventListener('focus', (e) => {
+      if (focusing) return
+      const byPointer = pressed === tab
+      pressed = null
+      if (id === active) return
+      if (byPointer || o.tabs.includes(e.relatedTarget as RailTab)) select(id)
+      else focusTab(active)
+    })
+    tab.addEventListener('click', (e) => {
+      pressed = null
+      if (id === active && e.detail === 0) o.enterPane?.(id)
+      else select(id)
+    })
   }
   o.host.addEventListener('keydown', (e) => {
     const at = o.order.indexOf(active)
