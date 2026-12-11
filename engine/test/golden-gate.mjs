@@ -191,10 +191,10 @@ check(offRoad === 0, `drive lines: asphalt, paint or concrete under every wheel 
 check(snags === 0, `drive lines: nothing stands in a lane below 2.6 m (${snags})`)
 check(worstKink <= 0.02, `drive lines: the grade turns no more than 2% from one 16 m stretch to the next (worst ${(worstKink * 100).toFixed(1)}%)`)
 
-// ── 2. The deck's rails, both sides, from where they join the Toll Plaza mouths' barriers to the landing. South of the
-// mouths the deck's side is the open plaza.
+// ── 2. The deck's rails, both sides, from the Toll Plaza mouths' line, where they join its barriers, to the landing.
+// South of it the plaza's own ground meets the deck's edge (one side has no rail there; its ground is level or higher).
 let railGaps = 0
-for (let u = MOUTH_U - 1; u < NORTH - 1; u += 0.25) {
+for (let u = MOUTH_U; u < NORTH - 1; u += 0.25) {
   for (const side of [-1, 1]) {
     const road = gg(0, ...onLine(u, side * 13.5))
     let high = -Infinity
