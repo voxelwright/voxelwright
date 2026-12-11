@@ -1,5 +1,6 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
+import { quickRadio } from './quick-radio.ts'
 import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
@@ -1168,8 +1169,9 @@ export function living(o: {
       util.append(hornBtn)
       if (o.audio?.radio) {
         const radioBtn = button('radio', 'Radio', () => { o.audio?.radio?.('open') })
-        radioBtn.setAttribute('aria-haspopup', 'dialog')
-        radioBtn.setAttribute('aria-label', 'Open car radio and playlists')
+        radioBtn.setAttribute('aria-label', 'Car radio: tap for power, hold to tune')
+        // Tap and hold are the quick tuner's (#1383); the key's look is #1333's. With no tuner the click opens the full radio.
+        quickRadio.bind(radioBtn)
         util.append(radioBtn)
       }
       const camBtn = button('cam', 'Cam', nextView)
@@ -3227,7 +3229,7 @@ export function living(o: {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
     reach(null)
-    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
+    leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!quickRadio.key(code, e) && !e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }

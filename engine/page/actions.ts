@@ -43,7 +43,7 @@ export const DEFAULT_ACTIONS = [
   { id: 'wand', label: 'Equip wand', group: 'tools', defaultCode: 'KeyQ', scope: 'foot', rebindable: true, pad: '—', touch: 'Wand' },
   { id: 'special', label: 'Wand share / Race ability', group: 'tools', defaultCode: 'KeyX', scope: 'foot', rebindable: true, pad: '—', touch: 'Power' },
   { id: 'grab', label: 'Pick up / Put down', group: 'tools', defaultCode: 'KeyG', scope: 'foot', rebindable: true, pad: '—', touch: 'Grab' },
-  { id: 'rewind', label: 'Throw / Rewind time', group: 'tools', defaultCode: 'KeyT', scope: 'foot', rebindable: true, pad: 'D-pad ←', touch: 'Rewind' },
+  { id: 'rewind', label: 'Throw / Rewind time', group: 'tools', defaultCode: 'KeyT', scope: 'foot', rebindable: true, pad: 'RB', touch: 'Rewind' },
   { id: 'reload', label: 'Reload firearm', group: 'tools', defaultCode: 'KeyR', scope: 'foot', rebindable: true, pad: 'X', touch: 'Reload' },
   { id: 'ignite', label: 'Ignite ahead', group: 'tools', defaultCode: 'Semicolon', scope: 'foot', rebindable: true, pad: '—', touch: 'Use' },
 
@@ -57,14 +57,14 @@ export const DEFAULT_ACTIONS = [
 
   // Vehicle & Radio
   { id: 'vehicle', label: 'Enter / Exit vehicle', group: 'vehicle', defaultCode: 'KeyF', scope: 'global', rebindable: true, pad: 'Y', touch: 'Drive' },
-  { id: 'radio', label: 'Car radio', group: 'vehicle', defaultCode: 'KeyQ', scope: 'drive', rebindable: true, pad: 'X', touch: 'Radio' },
-  { id: 'radioPrevTrack', label: 'Previous radio track', group: 'vehicle', defaultCode: 'Comma', scope: 'global', rebindable: true, pad: '—', touch: '—' },
-  { id: 'radioNextTrack', label: 'Next radio track', group: 'vehicle', defaultCode: 'Period', scope: 'global', rebindable: true, pad: '—', touch: '—' },
+  { id: 'radio', label: 'Car radio: tap power, hold to tune', group: 'vehicle', defaultCode: 'KeyQ', scope: 'drive', rebindable: true, pad: 'D-pad ←', touch: 'Radio' },
+  { id: 'radioPrevTrack', label: 'Previous radio station', group: 'vehicle', defaultCode: 'Comma', scope: 'global', rebindable: true, pad: '—', touch: '—' },
+  { id: 'radioNextTrack', label: 'Next radio station', group: 'vehicle', defaultCode: 'Period', scope: 'global', rebindable: true, pad: '—', touch: '—' },
   { id: 'radioNext', label: 'Next course', group: 'vehicle', defaultCode: 'KeyN', scope: 'global', rebindable: true, pad: '—', touch: 'Next' },
   { id: 'vehicleAction', label: 'Repair vehicle', group: 'vehicle', defaultCode: 'KeyR', scope: 'drive', rebindable: true, pad: 'D-pad →', touch: 'Fix' },
   { id: 'horn', label: 'Horn', group: 'vehicle', defaultCode: 'KeyH', scope: 'drive', rebindable: true, pad: 'L3', touch: 'Horn' },
   { id: 'headlights', label: 'Headlights', group: 'vehicle', defaultCode: 'KeyL', scope: 'drive', rebindable: true, pad: '—', touch: 'Lights' },
-  { id: 'cameraDrive', label: 'Cycle drive camera', group: 'vehicle', defaultCode: 'KeyC', scope: 'drive', rebindable: true, pad: 'RB', touch: 'Cam' },
+  { id: 'cameraDrive', label: 'Cycle drive camera', group: 'vehicle', defaultCode: 'KeyC', scope: 'drive', rebindable: true, pad: 'D-pad ↓', touch: 'Cam' },
   { id: 'lookBack', label: 'Look back', group: 'vehicle', defaultCode: 'KeyX', scope: 'drive', rebindable: true, pad: 'LB', touch: '—' },
 
   // System & Menus

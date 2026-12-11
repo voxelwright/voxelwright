@@ -18,7 +18,7 @@
 // owner takes it off: one lane taking its mode off (the feet's, as a ride starts or B is pressed) must never take
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
-import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type PadRadio, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
 import { save, type StorageLike } from './save.ts'
 
 export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
@@ -191,6 +191,8 @@ export interface Input {
   secondary?(): void
   /** Registers whether the player currently holds a firearm (used by gamepad X reload vs use). */
   setHasFirearm?(fn: (() => boolean) | null): void
+  /** Who hears the pad's quick radio buttons (#1383, quick-radio.ts). */
+  setPadRadio?(radio: PadRadio | null): void
   /** Turns the head by so much (radians: right, up), as the mouse would: a live mode's `move` may take it. For the checks. */
   turnBy?(dx: number, dy: number): void
   /** Holds a key down or lets it up, as a key on the keyboard would be (an on-screen key for a thumb: up and down in flight). Nothing in a text mode. */
@@ -594,7 +596,13 @@ export function input(
     return typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
   }
   let hasFirearmFn: (() => boolean) | null = null
+  let padRadio: PadRadio | null = null
   const pad = gamepad({
+    // (Handed over once the radio's wiring is there, quick-radio.ts.)
+    radio: {
+      down: () => padRadio?.down(), up: () => padRadio?.up(), cancel: () => padRadio?.cancel(), open: () => !!padRadio?.open(),
+      confirm: () => padRadio?.confirm(), step: (d) => padRadio?.step(d), source: (d) => padRadio?.source(d), swipe: (d) => padRadio?.swipe(d),
+    },
     key: dispatchKey,
     use,
     secondary,
@@ -829,6 +837,7 @@ export function input(
     press,
     secondary: () => { secondary() },
     setHasFirearm(fn) { hasFirearmFn = fn },
+    setPadRadio(radio) { padRadio = radio },
     turnBy: turned,
     hold(code, on) {
       if (!on) { down.delete(code); return }

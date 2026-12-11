@@ -27,6 +27,7 @@ import type {
 } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { RefitPiece, refitLook as refitLookFn } from '../refit-look.ts'
+import { quickRadio } from '../quick-radio.ts'
 import type { ProviderId } from '../sound/radio.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Street } from '../street.ts'
@@ -325,8 +326,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       radio: (action, car) => {
         const ears = getEars()
         if (action === 'cycle') ears?.radio.cycle(1)
-        else if (action === 'next') void ears?.radio.nextTrack()
-        else if (action === 'prev') void ears?.radio.prevTrack()
+        else if (action === 'next') quickRadio.step(1)
+        else if (action === 'prev') quickRadio.step(-1)
         else if (action === 'open') openRadioPicker()
         else ears?.radio.setDriving(action === 'enter', car)
       },

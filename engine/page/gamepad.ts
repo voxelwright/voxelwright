@@ -82,6 +82,7 @@ export interface GamepadLike {
 const MODE_GUARD_BUTTONS = [0, 1, 2, 3, 6, 7] as const
 
 export interface GamepadOptions {
+  radio?: PadRadio
   /** Dispatches a single key-down press through `input`'s mode stack. */
   key?(code: string): void
   /** Triggers tool use (`input.use()`). */
@@ -248,6 +249,23 @@ function resetActuator(pad: GamepadLike | null): void {
   }
 }
 
+/** What the quick radio tuner hears from a pad (#1383, quick-radio.ts): D-pad left down and up, and, with its deck up, the right stick and A / X. */
+export interface PadRadio {
+  down(): void
+  up(): void
+  cancel(): void
+  open(): boolean
+  confirm(): void
+  step(delta: 1 | -1): void
+  source(delta: 1 | -1): void
+  swipe(delta: 1 | -1): void
+}
+
+/** A touch on a pad's own touchpad, where a browser tells of it (not part of the standard mapping). y: -1 the top, 1 the bottom. */
+type PadTouch = { readonly touchId: number; readonly position: ArrayLike<number> }
+const SWIPE = 0.6
+const FLICK = 0.6
+
 export function gamepad(options: GamepadOptions = {}): GamepadController {
   const target = options.target === undefined ? (typeof globalThis.addEventListener === 'function' ? globalThis : null) : options.target
   const getPads = options.getGamepads ?? defaultGetGamepads
@@ -266,6 +284,16 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   /** Buttons a menu or mode transition took: nothing in play until they are let go. */
   const taken = new Uint8Array(18)
   let wasMounted: boolean | null = null
+  let radioDown = false
+  let flicked = false
+  let swipe: { id: number; from: number; to: number } | null = null
+  const cancelRadio = () => {
+    swipe = null
+    flicked = false
+    if (!radioDown) return
+    radioDown = false
+    options.radio?.cancel()
+  }
 
   let lastRumbleAt = -Infinity
   let pulseUntil = -Infinity
@@ -273,6 +301,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   let gravelPhase = 0
 
   const resetInputs = () => {
+    cancelRadio()
     active = false
     stick[0] = 0; stick[1] = 0
     axes.go = 0; axes.turn = 0; axes.handbrake = 0; axes.boost = 0; axes.lookBack = false
@@ -365,12 +394,31 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       if (options.nav) for (const [idx, act] of NAV) if (btnPressed(pad, idx) && !prev[idx] && options.nav(act)) taken[idx] = 1
       const free = (idx: number) => taken[idx] === 0
 
+      // The quick radio's deck takes A and X (they confirm, and are not the handbrake or a jump until let go).
+      // Driving and walking go on under it: the left stick and the triggers are never taken.
+      const radio = options.radio
+      if (radio?.open() && !text) {
+        for (const idx of [0, 2]) if (btnPressed(pad, idx) && !prev[idx] && free(idx)) { taken[idx] = 1; radio.confirm() }
+      }
+
       // Left stick: smooth radial deadzone for on-foot walking, cubic precision curve for vehicle steering.
       const lxRaw = pad.axes[0] ?? 0
       const lyRaw = pad.axes[1] ?? 0
       const [lx, ly] = radialDeadzone(lxRaw, lyRaw, STICK_DEADZONE)
       if (lx !== 0 || ly !== 0 || Math.hypot(pad.axes[2] ?? 0, pad.axes[3] ?? 0) > 0.3) used = true
       if (used) options.touched?.()
+      if (radio) {
+        if (radioDown && text) cancelRadio()
+        else if (radioDown && !isButtonDown(pad, 14)) { radioDown = false; radio.up() }
+        else if (!radioDown && !text && free(14) && btnPressed(pad, 14) && !prev[14]) { radioDown = true; radio.down() }
+        // A touchpad swipe steps stations, where the browser exposes the touchpad at all; D-pad left does it anywhere.
+        const t = (pad as { touches?: ArrayLike<PadTouch> }).touches?.[0]
+        if (t && swipe?.id === t.touchId) swipe.to = t.position[1]
+        else {
+          if (swipe && Math.abs(swipe.to - swipe.from) > SWIPE && !text) radio.swipe(swipe.to < swipe.from ? 1 : -1)
+          swipe = t ? { id: t.touchId, from: t.position[1], to: t.position[1] } : null
+        }
+      }
       if (text) {
         stick[0] = 0; stick[1] = 0
       } else {
@@ -406,8 +454,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
           if (btnPressed(pad, 1) && free(1)) heldCodes.add(actions.codeOf('crouch'))      // B/Circle: crouch / fly down
           if (btnPressed(pad, 10)) heldCodes.add(actions.codeOf('sprint'))                // L3: sprint
         }
-        // D-pad left: rewind, which stops time and starts it again (main.ts reads it held, as the key is). #382
-        if (btnPressed(pad, 14) && free(14)) heldCodes.add(actions.codeOf('rewind'))
+        // RB: rewind, which stops time and starts it again (main.ts reads it held, as the key is). #382; D-pad left is the radio's (#1383).
+        if (btnPressed(pad, 5) && free(5)) heldCodes.add(actions.codeOf('rewind'))
       }
 
       // Rising-edge button triggers.
@@ -437,7 +485,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       const eR3 = edge(11)
       const eUp = edge(12)
       const eDown = edge(13)
-      const eLeft = edge(14)
+      edge(14)
       const eRight = edge(15)
 
       // Enter/exit vehicle when mounted or near a vehicle; otherwise interact (Y/Triangle)
@@ -448,12 +496,12 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       if (eUp) fireKey(actions.codeOf('phone'))
       // Map (View/Share -> map)
       if (eSelect) fireKey(actions.codeOf('map'))
-      // Time (D-pad left -> rewind)
-      if (eLeft) fireKey(actions.codeOf('rewind'))
+      // Time (RB/R1 -> rewind)
+      if (eRB) fireKey(actions.codeOf('rewind'))
 
       if (mounted) {
-        // Cycle chase camera (RB/R1 or D-pad Down -> cameraDrive)
-        if (eRB || eDown) fireKey(actions.codeOf('cameraDrive'))
+        // Cycle chase camera (D-pad Down -> cameraDrive)
+        if (eDown) fireKey(actions.codeOf('cameraDrive'))
         // Repair vehicle (D-pad Right -> vehicleAction)
         if (eRight) fireKey(actions.codeOf('vehicleAction'))
         // Car radio / hover roll (X/Square -> radio)
@@ -468,10 +516,10 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
         // Reload equipped firearm (X/Square -> reload) or primary tool use
         if (eX) {
           if (options.hasFirearm?.()) fireKey(actions.codeOf('reload'))
-          else if (!eRT && !eRB) fireUse()
+          else if (!eRT) fireUse()
         }
-        // Tool use (RT/R2 or RB/R1)
-        if (eRT || eRB) fireUse()
+        // Tool use (RT/R2)
+        if (eRT) fireUse()
         // Walk/fly toggle (D-pad Down -> fly)
         if (eDown) fireKey(actions.codeOf('fly'))
         // Quick menu (D-pad Right -> quickMenu)
@@ -482,6 +530,17 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
 
       // Right stick camera orbit.
       if (text) return ZERO_TURN
+      if (radio?.open()) {
+        // The right stick steers the deck's highlight, a flick a step, and the camera stays.
+        const x = pad.axes[2] ?? 0, y = pad.axes[3] ?? 0
+        if (Math.max(Math.abs(x), Math.abs(y)) < FLICK / 2) flicked = false
+        else if (!flicked && Math.max(Math.abs(x), Math.abs(y)) >= FLICK) {
+          flicked = true
+          if (Math.abs(x) >= Math.abs(y)) radio.step(x > 0 ? 1 : -1)
+          else radio.source(y > 0 ? 1 : -1)
+        }
+        return ZERO_TURN
+      }
       const [rx, ry] = lookCurve(pad.axes[2] ?? 0, pad.axes[3] ?? 0)
       if (rx === 0 && ry === 0) return ZERO_TURN
       return [rx * LOOK_YAW_RATE * step, -ry * LOOK_PITCH_RATE * step]

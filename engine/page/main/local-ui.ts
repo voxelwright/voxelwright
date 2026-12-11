@@ -4,6 +4,7 @@
 // (#255, #385, #450, #524, #526, #709, #711, #715).
 import { behindNames, behindSettled, headway } from './behind-loader.ts'
 import { actions } from '../actions.ts'
+import { quickRadio } from '../quick-radio.ts'
 import {
   CATENARY_WIRES_ON,
   DEVICE,
@@ -1568,6 +1569,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     if (radioKbd) radioKbd.textContent = rk0
     if (podiumHost) radioTrig.querySelector('.rt-trig-kbd')?.remove()
     const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
+    // A finger taps for power and holds to tune (#1383); a mouse's click opens the full radio as before.
+    if (!podiumHost) quickRadio.bind(radioTrig, { touchOnly: true })
     radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
     radioTrig.addEventListener('click', (e) => {
       e.preventDefault()

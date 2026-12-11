@@ -9,6 +9,8 @@ import { veil } from '../homecoming.ts'
 import { scopeZoomFovDeg } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import { loading } from '../loading.ts'
+import { installQuickRadio, quickRadio } from '../quick-radio.ts'
+import type { Radio } from '../sound/radio.ts'
 import { LOCAL, PUBLIC_RELEASE, type Local } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Pose } from '../realms.ts'
@@ -35,12 +37,8 @@ export interface CameraShot {
   after(dt: number): void
 }
 
-export interface RadioControlSurface {
-  readonly state: { readonly active: boolean }
-  cycle(step: 1 | -1): unknown
-  nextTrack(): Promise<boolean> | void
-  prevTrack(): Promise<boolean> | void
-}
+/** The car radio as this file's keys and the quick tuner (#1383) use it. */
+export type RadioControlSurface = Radio
 
 export interface CameraAndEntryDeps {
   readonly query: Pick<URLSearchParams, 'get' | 'has'>
@@ -244,16 +242,17 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // ── Moving ──────────────────────────────────────────────────────────────
   // The page's own mode, under any a lane adds (input.ts): the keys and the look move the eye, a click uses the
   // tool picked. `own.keys` and `own.use` are filled in below, where the things they do are made.
+  if (soundEnabled) installQuickRadio({ controls, radio: () => getEars()?.radio ?? null, wake: () => startSound().then((h) => h?.radio ?? null) })
   const handleRadioKey = (code: string, e?: KeyboardEvent): boolean => {
     if (!soundEnabled || e?.repeat || e?.metaKey || e?.ctrlKey || e?.altKey) return false
     if (actions.matches('radioNext', code)) {
+      // N: tap for power, hold for the quick tuner (#1383). On the still first view, where there is no play to tune over, it steps stations as before.
       if (e?.shiftKey) openRadioPicker()
-      else void startSound().then((h) => h?.radio.cycle(1))
+      else if (!quickRadio.key(code, e)) void startSound().then((h) => h?.radio.cycle(1))
       return true
     }
-    const ears = getEars()
-    if (actions.matches('radioNextTrack', code) && ears?.radio.state.active) { void ears.radio.nextTrack(); return true }
-    if (actions.matches('radioPrevTrack', code) && ears?.radio.state.active) { void ears.radio.prevTrack(); return true }
+    if (actions.matches('radioNextTrack', code)) return quickRadio.step(1)
+    if (actions.matches('radioPrevTrack', code)) return quickRadio.step(-1)
     return false
   }
   const own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> } = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
