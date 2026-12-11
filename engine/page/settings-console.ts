@@ -613,8 +613,9 @@ html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
   position: relative;
   isolation: isolate;
   border-radius: 4px;
-  background-image: var(--vx-craft-plate);
-  background-size: auto;
+  /* The shorthand: Forged Carbon's plate token gives each layer a size, which background-image would reject whole. It
+     also undoes the Smoke and Opal finishes' 16px PCB tile size. */
+  background: var(--vx-craft-plate);
   box-shadow: inset 0 1px #ffffff14, inset 0 0 0 1px #0008;
 }
 @media (min-width: 641px) and (min-height: 521px) {

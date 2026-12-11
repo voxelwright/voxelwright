@@ -161,8 +161,10 @@ check('the console takes its colours from the build tokens, and the lit colour i
   }
   assert.match(base, /background:\s*var\(--vx-craft-case\)/, 'the side cheeks are the build\'s case')
   const plate = one(/^#realm-sky\[data-vx-surface="hardware"\] \.esc-plate$/)
-  assert.match(plate, /background-image:\s*var\(--vx-craft-plate\)/)
-  assert.match(plate, /background-size:\s*auto/, 'Smoke and Opal players\' 16px PCB tile size is undone')
+  assert.match(readFileSync(join(here, 'kit', 'css', 'hardware-craft.css'), 'utf8'), /--vx-craft-plate:\s*repeating-conic-gradient\([^;]*\) 0 0 \/ \d+px/, 'a build\'s plate carries layer sizes')
+  assert.match(plate, /(^|[;\s])background:\s*var\(--vx-craft-plate\)/, 'so it is applied with the shorthand, which also undoes the 16px PCB tile size')
+  assert.doesNotMatch(css, /background-image:[^;]*var\(--vx-craft-plate\)/, 'background-image would drop the carbon texture')
+  assert.doesNotMatch(plate, /background-size/, 'nothing overrides the layers\' own sizes')
   const deck = one(/^html:not\(\.first\) #realm > #realm-sky\.sky\[data-vx-surface="hardware"\]$/)
   assert.match(deck, /padding:\s*4px var\(--vx-craft-rail/, 'the cheeks win over the two-id play deck rule (padding 3.5px)')
   for (const tok of ['--vx-hw-well', '--vx-hw-rule', '--vx-hw-rim-hi', '--vx-hw-rim-lo']) assert.match(base, new RegExp(`${tok}:`), `${tok} follows the build, not the HUD finish`)
