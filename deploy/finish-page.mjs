@@ -1,5 +1,5 @@
 // Static markup is usable before the module loads. The same SD-01 fittings appear in the hub window.
-import { SWITCH_SOUNDS } from '../engine/kit/src/core/hardware-theme.js'
+import { HARDWARE_OPTIONS, SWITCH_SOUNDS } from '../engine/kit/src/core/hardware-theme.js'
 import { STUDIO_PREFIX, WORLD_ORIGIN } from './public-routes.mjs'
 
 const presets = {
@@ -11,8 +11,9 @@ const enclosures = {
   'jade-poly': 'Atomic Jade', 'purple-poly': 'Atomic Purple', 'smoke-poly': 'Smoke Poly',
 }
 const caps = { 'sculpted-pbt': 'Opaque PBT', 'ridgeline-pbt': 'Ridgeline PBT', 'clear-poly': 'Clear Poly', 'frosted-purple': 'Frosted Color' }
-const colors = { '#FF4726': 'Vermilion', '#FF9E3B': 'Amber', '#38DB92': 'Emerald', '#4BE8FF': 'Ice Cyan', '#A978FF': 'Violet', '#EC75BB': 'Prism' }
-const mats = { 'dark-weave': 'Dark Weave', 'sf-topo': 'SF Topo', oatmeal: 'Oatmeal', 'dove-felt': 'Dove Felt', plum: 'Plum', 'slate-navy': 'Slate Navy' }
+const colors = { '#FF4726': 'Vermilion', '#FF7A2F': 'Tangerine', '#FF9E3B': 'Amber', '#38DB92': 'Emerald', '#4BE8FF': 'Ice Cyan', '#A978FF': 'Violet', '#EC75BB': 'Prism' }
+const mats = { 'dark-weave': 'Dark Weave', 'sf-topo': 'SF Topo', oatmeal: 'Oatmeal', 'dove-felt': 'Dove Felt', plum: 'Plum', 'slate-navy': 'Slate Navy', 'forest-weave': 'Forest Weave' }
+const metals = Object.fromEntries(HARDWARE_OPTIONS.hardwareFinish.map(id => [id, id.replaceAll('-', ' ').replace(/\b\w/g, c => c.toUpperCase())]))
 const entries = (items, render) => Object.entries(items).map(([id, label]) => render(id, label)).join('\n')
 const kbd = text => `<kbd class="vx-craft-kbd">${text}</kbd>`
 const cap = label => `<span class="vx-craft-cap"><span class="vx-craft-legend">${label}</span></span><i class="vx-craft-led" aria-hidden="true"></i>`
@@ -50,13 +51,16 @@ function swatches(field, items) {
   return entries(items, (id, label) => `<button class="swatch" data-field="${field}" value="${id}" aria-pressed="false">
     <span class="socket"><i data-sample="${id}"${field === 'lightingColor' ? ` style="--lens:${id}"` : ''}></i></span><span>${label}</span></button>`)
 }
+function select(id, label, items) {
+  return `<label>${label}<select id="${id}">${entries(items, (id, name) => `<option value="${id}">${name}</option>`)}</select></label>`
+}
 function audioPreview() {
   const bars = Array.from({ length: 91 }, (_, i) => {
     const a = 2 + (1 + Math.sin(i * .61)) * (4 + 23 * Math.sin(i * .123) ** 8) * Math.abs(Math.cos(i * 1.33))
     return `M${i * 3 + 2} ${(40 - a).toFixed(1)}v${(a * 2).toFixed(1)}`
   }).join('')
   return `<svg class="audio-wave" viewBox="0 0 274 80" preserveAspectRatio="none" aria-hidden="true"><path d="${bars}"/></svg>
-    <div class="meter"><div class="vx-craft-vu" aria-label="Stereo preview"></div><small>−24　 ·　 dBFS　 ·　 0</small></div>`
+    <div class="meter"><div class="vx-craft-vu" aria-label="Stereo preview"></div><small>−24 · dBFS · 0</small></div>`
 }
 
 export function landingHtml(kitCss, { cueCount = 0 } = {}) {
@@ -90,7 +94,7 @@ export function finishHtml(kitCss) {
   <div class="hints">${kbd('←')} ${kbd('→')} turn dial　·　${kbd('Space')} scan</div></section>
   <aside class="rail" aria-label="Hardware inspector">${bolts}
     <section><h2>ENCLOSURE <output data-read="enclosure"></output></h2>
-    <div class="sockets">${swatches('enclosure', enclosures)}<span class="empty socket" role="img" aria-label="Reserved enclosure socket"></span></div></section>
+    <div class="sockets">${swatches('enclosure', enclosures)}</div></section>
     <section><h2>KEYCAPS <output data-read="keycapMaterial"></output></h2><div class="sockets">${swatches('keycapMaterial', caps)}</div></section>
     <section><h2>CASE LIGHTING <output data-read="lightingMode"></output></h2>
     <div class="mode-bank">${['Off', 'Steady', 'Spectrum'].map(mode => key(mode, `data-field="lightingMode" value="${mode.toLowerCase()}" aria-pressed="false"`)).join('')}</div>
@@ -99,7 +103,8 @@ export function finishHtml(kitCss) {
     <section><div class="mat-head"><h2>DESK MAT <output data-read-mat></output></h2><label class="vx-craft-toggle"><input id="match" type="checkbox" role="switch" checked>
     <span class="vx-craft-toggle-slot"><span class="vx-craft-paddle"><i class="vx-craft-led"></i></span></span>Match enclosure</label></div>
     <div class="mats">${swatches('deskMat', mats)}</div></section>
-    <footer class="apply-bar"><label>SWITCH SOUND<select id="switch-sound">${entries(SWITCH_SOUNDS, (id, name) => `<option value="${id}">${name}</option>`)}</select></label>
+    <footer class="apply-bar">${select('hardware-finish', 'HARDWARE FINISH', metals)}
+    ${select('switch-sound', 'SWITCH SOUND', SWITCH_SOUNDS)}
     <button class="audition" aria-label="Audition switch sound" title="Audition switch sound"><i></i></button>
     ${key('Apply to workspace', 'id="apply"')}<output id="result" role="status"></output></footer>
   </aside></main>`)

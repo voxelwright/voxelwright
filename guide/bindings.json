@@ -1111,7 +1111,7 @@
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)",
     "deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
-    "deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01",
+    "deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {

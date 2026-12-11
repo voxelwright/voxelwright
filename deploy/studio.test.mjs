@@ -10,8 +10,8 @@ import studioWorker from './studio-worker.mjs'
 import world from './world-worker.mjs'
 import { finishHtml } from './finish-page.mjs'
 import { studioStyle } from './finish-style.mjs'
-import { capFamily, hardwareWorkspace, scopePaths, studioShortcut } from './finish-controls.mjs'
-import { HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } from '../engine/kit/src/core/hardware-theme.js'
+import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
+import { applyHardwareBuild, HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } from '../engine/kit/src/core/hardware-theme.js'
 import { checkBuild, isStudioTag, landingHtml, studioCsp, studioHeaders, tagOf, writeSite } from './studio.mjs'
 
 const sha = (c) => c.repeat(40).slice(0, 40)
@@ -84,7 +84,7 @@ test('hardware shortcuts follow each rendered destination and respect native con
   assert.deepEqual(calls.slice(3), [-1, 1, 'scan'])
 })
 
-test('FF-03 exposes the kit presets, populated and reserved sockets, and SD-01 fittings', () => {
+test('FF-03 exposes all seven presets, nine build controls and SD-01 fittings', () => {
   const html = finishHtml('../kit/test.css')
   assert.match(html, /FF-03/)
   assert.match(html, /SIGNAL DESK · SD-01/)
@@ -94,13 +94,18 @@ test('FF-03 exposes the kit presets, populated and reserved sockets, and SD-01 f
   assert.deepEqual(presets.map(m => m[1]).sort(), Object.keys(HARDWARE_PRESETS).sort())
   const choices = field => [...html.matchAll(new RegExp(`data-field="${field}" value="([^"]+)"`, 'g'))].map(m => m[1])
   assert.deepEqual(choices('enclosure').sort(), [...HARDWARE_OPTIONS.enclosure].sort())
-  assert.equal([...html.matchAll(/class="empty socket"/g)].length, 1)
+  assert.doesNotMatch(html, /Reserved enclosure socket|class="empty socket"/)
   assert.equal(choices('keycapMaterial').length, 4)
   assert.deepEqual(choices('lightingMode'), HARDWARE_OPTIONS.lightingMode)
-  assert.equal(choices('lightingColor').length, 6)
+  assert.equal(new Set(choices('lightingColor')).size, 7)
   assert.deepEqual(choices('deskMat').sort(), [...HARDWARE_OPTIONS.deskMat].sort())
   for (const material of HARDWARE_OPTIONS.keycapMaterial) assert.ok(choices('keycapMaterial').includes(capFamily(material)))
-  const sounds = [...html.matchAll(/<option value="[^"]+">([^<]+)/g)].map(m => m[1])
+  const metal = html.match(/<label>HARDWARE FINISH<select id="hardware-finish">([\s\S]+?)<\/select><\/label>/)
+  assert.ok(metal)
+  assert.deepEqual([...metal[1].matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), HARDWARE_OPTIONS.hardwareFinish)
+  const sound = html.match(/<label>SWITCH SOUND<select id="switch-sound">([\s\S]+?)<\/select><\/label>/)
+  assert.ok(sound)
+  const sounds = [...sound[1].matchAll(/<option value="[^"]+">([^<]+)/g)].map(m => m[1])
   assert.deepEqual(sounds, ['Tactile Brown', 'Linear Red', 'Clicky Blue', 'Silent Thock'])
   assert.equal([...html.matchAll(/data-light\b/g)].length, 2)
   assert.equal([...html.matchAll(/data-lamp="/g)].length, 4)
@@ -110,12 +115,34 @@ test('FF-03 exposes the kit presets, populated and reserved sockets, and SD-01 f
   assert.match(html, /Apply to workspace/)
 })
 
+for (const [id, { build }] of Object.entries(HARDWARE_PRESETS)) {
+  test(`FF-03 ${id} presses its exact light orb and effective desk mat swatch`, () => {
+    const attributes = new Map([['data-vx-surface', 'hardware']])
+    const root = {
+      getAttribute: name => attributes.get(name),
+      setAttribute: (name, value) => attributes.set(name, value),
+      closest: () => null,
+      style: { setProperty() {} },
+    }
+    applyHardwareBuild(root, build)
+    const markup = finishHtml('../kit/test.css')
+    const fields = [...markup.matchAll(/data-field="(lightingColor|deskMat)" value="([^"]+)"/g)].map(([, field, value]) => ({
+      dataset: { field }, value,
+      setAttribute(name, value) { if (name === 'aria-pressed') this.pressed = value === 'true' },
+    }))
+    renderSwatches(fields, build, root.getAttribute('data-vx-mat'))
+    for (const [field, expected] of Object.entries({ lightingColor: build.lightingColor, deskMat: id === 'atomic-jade' ? 'forest-weave' : build.deskMat })) {
+      assert.deepEqual(fields.filter(button => button.dataset.field === field && button.pressed).map(button => button.value), [expected])
+    }
+  })
+}
+
 test('both pages fit safe areas and expose keyboard hints only for fine pointers', () => {
   for (const inset of ['top', 'right', 'bottom', 'left']) assert.ok(studioStyle.includes(`env(safe-area-inset-${inset}`))
   assert.match(studioStyle, /\.bays \{[^}]*repeat\(3, minmax\(0, 1fr\)\)/)
   assert.match(studioStyle, /\.builder \{[^}]*minmax\(0, 62fr\) minmax\(0, 38fr\)/)
   assert.match(studioStyle, /\.sockets \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/)
-  assert.match(studioStyle, /scroll-snap-type: x proximity/)
+  assert.match(studioStyle, /\.presets \{[^}]*flex-wrap: wrap/)
   assert.match(studioStyle, /\.hints, \.open kbd.vx-craft-kbd \{ display: none;/)
   assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.hints \{ display: block;/)
   const mobile = studioStyle.split('@media (max-width: 760px)')[1]
@@ -124,12 +151,25 @@ test('both pages fit safe areas and expose keyboard hints only for fine pointers
   assert.match(mobile, /@media \(max-height: 520px\)[^{]*\{\s*\.stage \{ position: static;/)
 })
 
+test('Studio previews retain the full miniature and one-line meter, with touch-sized selects', () => {
+  const html = landingHtml('./kit/test.css')
+  assert.match(html, /class="mini"[\s\S]*?CONTOUR[\s\S]*?Amber[\s\S]*?Tide[\s\S]*?Lilac[\s\S]*?Ember/)
+  assert.match(html, /<small>−24 · dBFS · 0<\/small>/)
+  assert.match(studioStyle, /\.finish-preview \{[^}]*aspect-ratio: auto/)
+  assert.match(studioStyle, /\.finish-preview::before, \.finish-preview > \* \{ grid-area: 1 \/ 1;/)
+  assert.doesNotMatch(studioStyle, /\.mini \.fader[^{}]*\{[^}]*display: none/)
+  assert.match(studioStyle, /\.meter small \{[^}]*white-space: nowrap/)
+  assert.match(studioStyle, /\.apply-bar select \{[^}]*min-block-size: 44px/)
+  assert.match(studioStyle, /\.lenses, \.mats \{[^}]*repeat\(auto-fit, minmax\(/)
+  assert.match(studioStyle, /\[data-vx-keycap-material="frosted-jade"\][^{]*\[data-vx-kind="main"\][^{]*::before \{ content: none;/)
+})
+
 test('preview and apply round-trip nine choices and preserve edits from another same-origin surface', () => {
   const data = new Map()
   const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) }
   const stage = hardwareWorkspace(storage)
   stage.edit(HARDWARE_PRESETS['atomic-purple'].build)
-  stage.edit({ syncMatToEnclosure: false, deskMat: 'slate-navy', switchSound: 'silent-thock' })
+  stage.edit({ syncMatToEnclosure: false, deskMat: 'forest-weave', hardwareFinish: 'satin-brass', switchSound: 'silent-thock' })
   assert.equal(data.size, 0)
   assert.equal(stage.apply(), true)
   assert.equal(Object.keys(JSON.parse(data.get('vw.hwBuild'))).length, 9)
@@ -142,7 +182,7 @@ test('preview and apply round-trip nine choices and preserve edits from another 
   assert.equal(stage.build.enclosure, 'forged-carbon')
   assert.equal(stage.apply(), true)
   assert.deepEqual(loadHardwareBuild(storage), { ...HARDWARE_PRESETS['atomic-purple'].build, enclosure: 'forged-carbon',
-    syncMatToEnclosure: false, deskMat: 'slate-navy', lightingBrightness: .37, switchSound: 'silent-thock' })
+    syncMatToEnclosure: false, deskMat: 'forest-weave', hardwareFinish: 'satin-brass', lightingBrightness: .37, switchSound: 'silent-thock' })
 })
 
 test('blocked storage leaves the live preview usable and cannot report a successful Apply', () => {

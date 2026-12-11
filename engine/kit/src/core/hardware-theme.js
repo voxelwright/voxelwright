@@ -6,7 +6,7 @@ export const HARDWARE_OPTIONS = Object.freeze({
   keycapMaterial: Object.freeze(['sculpted-pbt', 'clear-poly', 'ridgeline-pbt', 'low-profile-pbt', 'glazed-ceramic', 'frosted-jade', 'frosted-purple']),
   lightingMode: Object.freeze(['off', 'steady', 'spectrum']),
   hardwareFinish: Object.freeze(['brass-gunmetal', 'silver-chrome', 'brushed-brass', 'silver-titanium', 'mirror-chrome', 'satin-brass', 'blasted-chrome']),
-  deskMat: Object.freeze(['dark-weave', 'slate-navy', 'oatmeal', 'sf-topo', 'dove-felt', 'plum']),
+  deskMat: Object.freeze(['dark-weave', 'slate-navy', 'oatmeal', 'sf-topo', 'dove-felt', 'plum', 'forest-weave']),
 });
 
 export const SWITCH_SOUNDS = Object.freeze({

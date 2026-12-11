@@ -26,6 +26,19 @@ export function capFamily(material) {
   return material
 }
 
+export function renderSwatches(fields, build, mat) {
+  const values = { ...build, deskMat: mat, keycapMaterial: capFamily(build.keycapMaterial) }
+  const selected = new Map()
+  for (const button of fields) {
+    const field = button.dataset.field
+    const active = values[field] === button.value
+    button.setAttribute('aria-pressed', String(active))
+    if (active) selected.set(field, button)
+    if (field === 'deskMat') button.disabled = build.syncMatToEnclosure
+  }
+  return selected
+}
+
 // Keep preview edits across unrelated writes from another tab. Applying a single fitting
 // must also preserve choices made by the other same-origin tools since this page opened.
 export function hardwareWorkspace(storage) {
@@ -64,7 +77,7 @@ export function mountStudio(doc, win) {
   const fields = all('[data-field]')
   const buttons = all('[data-preset]')
   const ranges = all('.vx-craft-range > input').map(bindHardwareRange)
-  const match = find('#match'), sound = find('#switch-sound'), result = find('#result')
+  const match = find('#match'), metal = find('#hardware-finish'), sound = find('#switch-sound'), result = find('#result')
 
   function render() {
     const { build } = workspace
@@ -80,17 +93,12 @@ export function mountStudio(doc, win) {
     match.checked = build.syncMatToEnclosure
     const mat = root.getAttribute('data-vx-mat')
     find('[data-read-mat]').textContent = mat.replaceAll('-', ' ')
+    metal.value = build.hardwareFinish
     sound.value = build.switchSound
-    const values = { ...build, deskMat: root.getAttribute('data-vx-mat'), keycapMaterial: capFamily(build.keycapMaterial) }
-    for (const button of fields) {
-      const field = button.dataset.field
-      button.setAttribute('aria-pressed', String(values[field] === button.value))
-      if (field === 'deskMat') button.disabled = build.syncMatToEnclosure
-    }
+    const selected = renderSwatches(fields, build, mat)
     for (const readout of all('[data-read]')) {
       const field = readout.dataset.read
-      const selected = fields.find(button => button.dataset.field === field && button.value === values[field])
-      readout.textContent = selected.textContent.trim() + (field === 'lightingMode' ? ' · ' + percent + '%' : '')
+      readout.textContent = selected.get(field).textContent.trim() + (field === 'lightingMode' ? ' · ' + percent + '%' : '')
     }
     for (const button of buttons) {
       const preset = HARDWARE_PRESETS[button.dataset.preset].build
@@ -137,6 +145,7 @@ export function mountStudio(doc, win) {
       change({ [button.dataset.field]: value })
     })
     match.addEventListener('change', () => change({ syncMatToEnclosure: match.checked }))
+    metal.addEventListener('change', () => change({ hardwareFinish: metal.value }))
     const audition = () => void auditionSwitchSound(workspace.build.switchSound)
     sound.addEventListener('change', () => { change({ switchSound: sound.value }); audition() })
     find('.audition').addEventListener('click', audition)
