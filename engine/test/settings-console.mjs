@@ -276,7 +276,7 @@ check('the typed FPS limit field is wide enough for its placeholder ("20 to 360"
 // ── The panel's source: what realm-ui.ts actually builds and styles ──
 const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
 const css = rui.slice(rui.indexOf('const STYLE = /* css */ `'), rui.indexOf('`\n', rui.indexOf('const STYLE = /* css */ `') + 30))
-const rules = (selRe) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => selRe.test(m[1])).map((m) => ({ sel: m[1].trim(), body: m[2] }))
+const rules = (selRe) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })).filter((r) => selRe.test(r.sel))
 
 check('all six panes are built, each a tabpanel labelled by its tab, with their controls', () => {
   for (const t of SETTINGS_TABS) assert.match(rui, new RegExp(`id="esc-pane-${t.id}" role="tabpanel" aria-labelledby="esc-tab-${t.id}"`))
@@ -289,7 +289,8 @@ check('all six panes are built, each a tabpanel labelled by its tab, with their 
   assert.match(pane('screen'), /gfx\.limit/)
   assert.match(pane('controls'), /sens-range[\s\S]*bind-list/)
   assert.match(pane('comfort'), /finishTilesMarkup\(currentFinish, FINISH_LABELS\)[\s\S]*class="ui-scale"[\s\S]*acc-captions[\s\S]*acc-motion[\s\S]*acc-solid[\s\S]*acc-sfx/)
-  assert.match(pane('system'), /audio-master[\s\S]*class="foot esc-view-keys"[\s\S]*esc-sys-reset/)
+  assert.match(pane('system'), /audio-master[\s\S]*sys-loader-slot[\s\S]*class="foot esc-view-keys"/)
+  assert.equal((rui.match(/class="[^"]*\bvx-hold(?!-)[^"]*"/g) ?? []).length, 1, 'one hold-to-reset key, in the footer')
   assert.match(rui, /bindDrivingHudPrefs\(\{\s*units: \[\.\.\.root\.querySelectorAll<HTMLInputElement>\('input\[name=realm-speed-unit\]'\)\]/)
   assert.match(rui, /createTabRail<TabId>\(\{/)
 })

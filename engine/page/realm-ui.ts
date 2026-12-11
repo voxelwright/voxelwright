@@ -318,7 +318,7 @@ html:not(.first) #realm > #realm-sky.sky {
   display: flex;
   flex-direction: column;
   padding: 3.5px;
-  border-radius: 8px;
+  border-radius: 4px;
   color: var(--vx-hw-ink);
   font-size: calc(13px * clamp(0.85, var(--vw-ui-scale, 1), 1.25));
   transition:
@@ -343,7 +343,7 @@ html.first #realm-sky.sky.esc-entering {
   opacity: 0;
   transform: translateY(-6px) scale(0.985);
 }
-html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { display: none !important; }
+html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !important; }
 
 #realm-sky .esc-plate {
   display: flex;
@@ -353,7 +353,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   min-block-size: 0;
   flex: 1 1 auto;
   overflow: hidden;
-  border-radius: 5.5px;
+  border-radius: 2.5px;
   background-image: var(--vx-hw-face);
   background-size: 100% 100%;
 }
@@ -381,8 +381,8 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   flex: 1 1 auto;
   min-inline-size: 0;
   gap: 5px 7px;
-  font: 600 10.5px/1.15 var(--vx-mono);
-  letter-spacing: 0.1em;
+  font: 600 11.5px/1.15 var(--vx-mono);
+  letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--vx-hw-ink-dim);
   user-select: none;
@@ -391,16 +391,23 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   color: var(--vx-hw-ink);
   font-weight: 700;
 }
-#realm-sky .esc-finish-pill {
-  padding: 2px 6px;
-  border-radius: 3px;
-  background: #0a0e12;
-  color: var(--esc-accent, var(--vx-hw-cyan));
-  font: 600 9px/1.2 var(--vx-mono);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.72) inset, 0 0 0 1px rgb(255 255 255 / 0.08);
+#realm-sky .esc-leds {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 6px;
+  border-radius: 2px;
+  background: var(--vx-hw-well);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.7) inset, 0 1px 0 var(--vx-hw-rim-hi);
 }
+#realm-sky .esc-leds .vx-led-pip { inline-size: 5px; block-size: 5px; }
+/* The second pip is lit while settings are being applied (the status line below says what). */
+#realm-sky:has(.esc-applying:not([hidden])) .esc-leds .busy {
+  background: var(--vx-vermilion-led);
+  box-shadow: 0 0 0 1px rgb(60 12 2 / 0.7), 0 0 6px var(--vx-vermilion-glow);
+}
+#realm-sky .esc-leds .vx-vents { inline-size: 18px; block-size: 6px; }
 #realm-sky .esc-close {
   flex: none;
   inline-size: 26px;
@@ -450,42 +457,50 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 }
 #realm-sky .esc-rail {
   background: var(--vx-hw-well);
-  padding: 3px;
-  border-radius: 6px;
+  padding: 4px;
+  border-radius: 3px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.8) inset, 0 1px 0 var(--vx-hw-rim-hi);
   align-self: stretch;
   min-block-size: 0;
 }
+/* A rail key: raised when off. The selected one presses into its recess, lights its one pip and a Vermilion bar along
+   its bottom. Hover, focus and press never use the accent, so only the selected tab ever looks chosen (#1331). */
 #realm-sky .esc-tab {
+  position: relative;
   flex: 1 1 0;
   inline-size: 100%;
   min-block-size: 34px;
-  padding: 6px 8px 6px 10px;
-  font: 600 10px/1.1 var(--vx-font);
-  letter-spacing: 0.06em;
-  justify-content: flex-start;
+  padding: 6px 9px 6px 11px;
+  border-radius: 2px;
+  font: 600 10.5px/1.1 var(--vx-font);
+  letter-spacing: 0.07em;
+  justify-content: space-between;
   text-align: start;
   gap: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
+  color: var(--vx-hw-ink-dim);
+}
+#realm-sky .esc-tab[aria-selected="true"] {
+  background: var(--vx-hw-cap-on);
+  color: var(--vx-hw-ink);
+  transform: translateY(1px);
+  box-shadow:
+    0 2px 4px rgb(0 0 0 / 0.55) inset,
+    0 -2px 0 var(--vx-vermilion) inset,
+    0 0 0 1px var(--vx-hw-rim-lo),
+    0 1px 0 var(--vx-hw-rim-hi);
+}
+#realm-sky .esc-tab:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
+#realm-sky .esc-tab:not([aria-selected="true"]):active { transform: translateY(1px); }
+@media (hover: hover) and (pointer: fine) {
+  #realm-sky .esc-tab:not([aria-selected="true"]):hover { color: var(--vx-hw-ink); }
 }
 #realm-sky .esc-tab .tab-short { display: none; }
-#realm-sky .esc-led {
-  flex: none;
-  inline-size: 4px;
-  block-size: 12px;
-  border-radius: 1.5px;
-  background: rgb(150 165 175 / 0.24);
-  box-shadow: 0 0 1px rgb(0 0 0 / 0.6) inset;
-  transition: background-color 140ms var(--vx-ease-out), box-shadow 140ms var(--vx-ease-out);
-}
-#realm-sky .esc-tab[aria-selected="true"] .esc-led {
-  background: var(--esc-accent, var(--vx-hw-cyan));
-  box-shadow: 0 0 6px var(--esc-accent-glow, var(--vx-hw-cyan-glow));
-}
+#realm-sky .esc-led { flex: none; }
 
 #realm-sky .esc-panes {
   min-inline-size: 0;
@@ -504,8 +519,15 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 #realm-sky .esc-pane {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 11px;
   min-inline-size: 0;
+}
+/* Sections of a pane are parted by a milled groove (dark cut over a lit lip), not boxed in cards. */
+#realm-sky .esc-pane > * + :not(.bind-status, .bind-list, .esc-sub-note) {
+  padding-block-start: 11px;
+  background:
+    linear-gradient(var(--vx-hw-rim-lo), var(--vx-hw-rim-lo)) top / 100% 1px no-repeat,
+    linear-gradient(var(--vx-hw-rim-hi), var(--vx-hw-rim-hi)) 0 1px / 100% 1px no-repeat;
 }
 
 /* ── Section headers & labels inside panes ── */
@@ -555,18 +577,25 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   flex-direction: column;
   gap: 3px;
 }
-#realm-sky .vx-slider {
+#realm-sky .esc-fader {
+  --fader-pct: 0.5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-inline-size: 0;
+}
+#realm-sky .esc-slider {
   position: relative;
   display: flex;
   align-items: center;
   inline-size: 100%;
   min-inline-size: 0;
-  block-size: 24px;
+  block-size: 26px;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
-#realm-sky .vx-slider:not([data-vx-live]) input[type="range"] {
+#realm-sky .esc-slider input[type="range"] {
   position: absolute;
   inset: 0;
   inline-size: 100%;
@@ -577,47 +606,46 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   z-index: 2;
   touch-action: none;
 }
-#realm-sky .vx-slider[data-vx-live] :is(.esc-fader-track, .esc-fader-thumb) { display: none; }
+/* Recessed dark track, tick marks milled along its foot, a backlit Vermilion fill up to --fader-pct. */
 #realm-sky .esc-fader-track {
   position: relative;
   inline-size: 100%;
-  block-size: 8px;
-  border-radius: 4px;
-  background: var(--vx-hw-well);
+  block-size: 12px;
+  border-radius: 2px;
+  background:
+    repeating-linear-gradient(90deg, var(--vx-hw-ink-dim) 0 1px, transparent 1px 10%) left 6px bottom 1px / calc(100% - 12px) 3px no-repeat,
+    var(--vx-hw-well);
   box-shadow: 0 1.5px 3px rgb(0 0 0 / 0.88) inset, 0 1px 0 var(--vx-hw-rim-hi);
-  overflow: hidden;
   pointer-events: none;
 }
 #realm-sky .esc-fader-fill {
   position: absolute;
-  left: 0;
-  top: 1.5px;
-  bottom: 1.5px;
-  inline-size: calc(var(--fader-pct, 0.5) * 100%);
-  border-radius: 3px;
-  background: linear-gradient(90deg, #d9822b, #ffc973 75%, #fff2c4);
-  box-shadow: 0 0 8px var(--vx-hw-amber-glow);
+  left: 4px;
+  top: 4px;
+  block-size: 3px;
+  inline-size: calc(var(--fader-pct) * (100% - 8px));
+  border-radius: 1px;
+  background: var(--vx-vermilion-track);
+  box-shadow: 0 0 6px var(--vx-vermilion-glow);
 }
-#realm-sky .esc-fader.cyan .esc-fader-fill {
-  background: linear-gradient(90deg, #1ea396, #74f9ea);
-  box-shadow: 0 0 8px var(--esc-accent-glow, var(--vx-hw-cyan-glow));
-}
+/* Notched physical thumb: a graphite cap with grip ribs and a Vermilion index line. */
 #realm-sky .esc-fader-thumb {
   position: absolute;
   top: 50%;
-  left: calc(9px + var(--fader-pct, 0.5) * (100% - 18px));
-  inline-size: 18px;
-  block-size: 19px;
-  margin-top: -9.5px;
-  margin-left: -9px;
-  border-radius: 3px;
+  left: calc(8px + var(--fader-pct) * (100% - 16px));
+  inline-size: 16px;
+  block-size: 24px;
+  margin-top: -12px;
+  margin-left: -8px;
+  border-radius: 2px;
   background:
-    repeating-linear-gradient(90deg, rgb(0 0 0 / 0.16) 0 1.5px, rgb(255 255 255 / 0.22) 1.5px 3px),
-    linear-gradient(180deg, #f2ede2 0%, #cfc6b4 100%);
+    repeating-linear-gradient(90deg, rgb(0 0 0 / 0.22) 0 1px, rgb(255 255 255 / 0.10) 1px 3px) center / 100% 60% no-repeat,
+    var(--vx-hw-cap-top);
   box-shadow:
-    0 1px 0 #ffffff inset,
-    0 -1.5px 0 rgb(60 50 35 / 0.45) inset,
-    0 2px 5px rgb(0 0 0 / 0.68);
+    0 1px 0 rgb(255 255 255 / 0.18) inset,
+    0 -1px 0 rgb(0 0 0 / 0.4) inset,
+    0 2px 0 var(--vx-hw-cap-side),
+    0 3px 6px rgb(0 0 0 / 0.55);
   pointer-events: none;
   z-index: 1;
 }
@@ -625,29 +653,36 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   content: "";
   position: absolute;
   left: 50%;
-  top: 2px;
-  bottom: 2px;
-  inline-size: 1.5px;
-  margin-left: -0.75px;
-  background: #403628;
+  top: 3px;
+  bottom: 3px;
+  inline-size: 2px;
+  margin-left: -1px;
+  background: var(--vx-vermilion);
+  box-shadow: 0 0 4px var(--vx-vermilion-glow);
 }
-#realm-sky .esc-fader.cyan .esc-fader-thumb::after {
-  background: #14a89a;
-  box-shadow: 0 0 4px var(--esc-accent, var(--vx-hw-cyan));
-}
-#realm-sky .vx-slider:has(input:focus-visible) {
-  outline: 2px solid var(--esc-accent, var(--vx-hw-cyan));
+#realm-sky .esc-slider:has(input:focus-visible) {
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: 2px;
 }
-#realm-sky .ticks {
-  display: flex;
-  justify-content: space-between;
-  padding-inline: 2px;
+/* The scale under a fader: each mark at its own value (settings-console.ts faderMarks), tabular figures. */
+#realm-sky .esc-fader-scale {
+  position: relative;
+  block-size: 11px;
+  margin-inline: 8px;
   font: 500 9px/1 var(--vx-mono);
   font-variant-numeric: tabular-nums;
   color: var(--vx-hw-ink-dim);
 }
+#realm-sky .esc-fader-scale > span {
+  position: absolute;
+  top: 0;
+  left: calc(var(--at) * 100%);
+  translate: -50% 0;
+  white-space: nowrap;
+}
+#realm-sky .esc-fader-scale > span:first-child { translate: -8px 0; }
+#realm-sky .esc-fader-scale > span:last-child { translate: calc(-100% + 8px) 0; }
 #realm-sky output.vx-oled {
   min-inline-size: 56px;
   font-size: 12px;
@@ -658,7 +693,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 #realm-sky output.setup-auto {
   font: 600 10.5px/1 var(--vx-mono);
   font-variant-numeric: tabular-nums;
-  color: var(--esc-accent, var(--vx-hw-cyan));
+  color: var(--esc-accent, var(--vx-vermilion));
   white-space: nowrap;
 }
 #realm-sky output.fps-here:empty,
@@ -713,22 +748,22 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   background: var(--vx-hw-cap-on);
   color: var(--vx-hw-cap-ink);
   box-shadow:
-    0 0 0 1px var(--esc-accent, rgb(110 247 230 / 0.85)),
-    0 0 7px var(--esc-accent-glow, var(--vx-hw-cyan-glow)),
-    0 -2px 6px rgb(92 242 224 / 0.20) inset,
-    0 1px 0 rgb(180 255 248 / 0.24) inset,
-    0 1.5px 0 #163335;
+    0 0 0 1px var(--esc-accent, rgb(255 79 36 / 0.85)),
+    0 0 7px var(--esc-accent-glow, var(--vx-vermilion-glow)),
+    0 -2px 6px var(--vx-vermilion-bounce) inset,
+    0 1px 0 rgb(255 214 200 / 0.22) inset,
+    0 1.5px 0 var(--vx-hw-cap-side);
 }
 #realm-sky .vx-toggle-group:not([data-vx-live]) > label:has(input:checked)::after {
-  background: var(--esc-accent, var(--vx-hw-cyan));
-  box-shadow: 0 0 5px var(--esc-accent, var(--vx-hw-cyan));
+  background: var(--esc-accent, var(--vx-vermilion));
+  box-shadow: 0 0 5px var(--esc-accent, var(--vx-vermilion));
 }
 #realm-sky .vx-toggle-group:not([data-vx-live]) > label:has(input:disabled) {
   opacity: 0.45;
   cursor: default;
 }
 #realm-sky .vx-toggle-group:not([data-vx-live]) > label:has(input:focus-visible) {
-  outline: 2px solid var(--esc-accent, var(--vx-hw-cyan));
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 1px;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -781,21 +816,29 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   color: var(--vx-hw-ink-dim);
 }
 #realm-sky .limit-typed input.limit-fps {
-  inline-size: 6.5em;
+  /* Sized from its placeholder in ch (settings-console.ts limitFieldCh); mono, so a ch is a character. */
+  inline-size: calc(var(--esc-limit-ch, 10) * 1ch + 18px);
+  flex: none;
   min-block-size: 32px;
   box-sizing: border-box;
   padding: 2px 8px;
   font: 600 max(16px, calc(16px * var(--vw-ui-scale, 1)))/1 var(--vx-mono);
   font-variant-numeric: tabular-nums;
   text-align: end;
-  color: var(--vx-hw-amber);
-  background: #0a0e12;
+  color: var(--vx-hw-accent-ink, var(--vx-hw-amber));
+  background: var(--vx-hw-well);
   border: 1px solid var(--vx-hw-rule);
-  border-radius: 4px;
+  border-radius: 2px;
   box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.85) inset;
+  appearance: textfield;
+  -moz-appearance: textfield;
 }
+/* Spin buttons took ~2 characters and cut "20 to 360" to "20 to 3" (#1331). */
+#realm-sky .limit-typed input.limit-fps::-webkit-inner-spin-button,
+#realm-sky .limit-typed input.limit-fps::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+#realm-sky .limit-typed input.limit-fps::placeholder { color: var(--vx-hw-ink-dim); opacity: 1; }
 #realm-sky .limit-typed input.limit-fps:focus-visible {
-  outline: 2px solid var(--esc-accent, var(--vx-hw-cyan));
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 1px;
 }
 #realm-sky .limit-hint {
@@ -804,16 +847,28 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   color: var(--vx-hw-ink-dim);
 }
 
-/* ── Slide switch rows inside #realm-sky ── */
+/* ── ON / OFF slide toggle rows: a real checkbox (hidden, focusable) drives a CSS paddle, pip and words ── */
 #realm-sky .vx-toggle {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  column-gap: 12px;
+  row-gap: 3px;
   inline-size: 100%;
-  min-block-size: 32px;
+  min-block-size: 34px;
   font: 500 12px/1.25 var(--vx-font);
   color: var(--vx-hw-ink);
+  cursor: pointer;
+}
+#realm-sky .vx-toggle > :first-child { grid-column: 1; grid-row: 1 / span 2; }
+#realm-sky .vx-toggle > input[type="checkbox"] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 #realm-sky .esc-toggle-copy {
   display: flex;
@@ -829,52 +884,45 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   font: 400 10.5px/1.25 var(--vx-font);
   color: var(--vx-hw-ink-dim);
 }
-#realm-sky .vx-switch:not([data-vx-live]) {
-  position: relative;
+#realm-sky .vx-toggle .vx-slide-toggle {
+  display: block;
+  box-sizing: border-box;
+  grid-column: 2;
+  grid-row: 1;
   flex: none;
-  inline-size: 38px;
-  block-size: 19px;
-  border-radius: 999px;
-  background: var(--vx-hw-well);
-  box-shadow: 0 1.5px 3px rgb(0 0 0 / 0.85) inset, 0 1px 0 var(--vx-hw-rim-hi);
 }
-#realm-sky .vx-switch:not([data-vx-live])::before {
-  content: "";
-  position: absolute;
-  inset: 2.5px;
-  border-radius: 999px;
-  background: transparent;
-  clip-path: none;
-  transition: background-color 140ms var(--vx-ease-out), box-shadow 140ms var(--vx-ease-out);
+#realm-sky .vx-toggle input:checked ~ .vx-slide-toggle .vx-slide-toggle-paddle { transform: translateX(18px); }
+#realm-sky .vx-toggle input:checked ~ .vx-slide-toggle .vx-led-pip {
+  background: var(--vx-vermilion-led);
+  box-shadow: 0 0 0 1px rgb(60 12 2 / 0.7), 0 0 6px var(--vx-vermilion-glow);
 }
-#realm-sky .vx-toggle input:checked + .vx-switch:not([data-vx-live])::before {
-  background: linear-gradient(90deg, #2fb8a8, var(--esc-accent, #7bf7e8));
-  box-shadow: 0 0 8px var(--esc-accent-glow, var(--vx-hw-cyan-glow));
+#realm-sky .vx-toggle input:focus-visible ~ .vx-slide-toggle { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+#realm-sky .vx-toggle input:disabled ~ :is(.vx-slide-toggle, .esc-onoff) { opacity: 0.45; }
+#realm-sky .esc-onoff {
+  grid-column: 2;
+  grid-row: 2;
+  display: flex;
+  justify-content: space-between;
+  inline-size: 44px;
+  font: 600 8.5px/1 var(--vx-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--vx-hw-ink-dim);
 }
-#realm-sky .vx-switch:not([data-vx-live])::after {
-  content: "";
-  position: absolute;
-  top: 2.5px;
-  left: 2.5px;
-  inline-size: 16px;
-  block-size: 14px;
-  border-radius: 999px;
-  background:
-    repeating-linear-gradient(90deg, rgb(0 0 0 / 0.16) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, #eef2f5, #9fa9b0);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.65), 0 0.5px 0 #ffffff inset;
-  transform: translateX(0);
-  transition: transform 140ms var(--vx-ease-out);
+#realm-sky .esc-onoff b { font-weight: 600; }
+#realm-sky .vx-toggle input:checked ~ .esc-onoff .on,
+#realm-sky .vx-toggle input:not(:checked) ~ .esc-onoff .off { color: var(--vx-hw-ink); }
+#realm-sky .esc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
 }
-#realm-sky .vx-toggle input:checked + .vx-switch:not([data-vx-live])::after {
-  transform: translateX(17px);
-}
+#realm-sky .speed-units { grid-auto-flow: column; grid-template-columns: repeat(2, minmax(56px, 1fr)); inline-size: auto; }
 #realm-sky .esc-postfx {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-block-start: 6px;
-  border-block-start: 1px solid var(--vx-hw-rule);
 }
 
 /* ── Console buttons (.vx-button inside #realm-sky styled as Voxelmorphism 2.0 .vx-hw-key) ── */
@@ -945,7 +993,7 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   display: block;
   min-block-size: 16px;
   font: 500 11px/1.3 var(--vx-font);
-  color: var(--esc-accent, var(--vx-hw-cyan));
+  color: var(--esc-accent, var(--vx-vermilion));
 }
 #realm-sky .bind-status[data-err="1"] { color: var(--vx-hw-amber); }
 #realm-sky .bind-status:empty { display: none; }
@@ -996,11 +1044,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   padding: 5px 7px 4px;
   font: 600 10px/1 var(--vx-mono);
 }
-#realm-sky .mouse-aim,
-#realm-sky .esc-experimental {
-  padding-block-end: 8px;
-  border-block-end: 1px solid var(--vx-hw-rule);
-}
 #realm-sky .aim-row {
   display: flex;
   flex-direction: column;
@@ -1039,67 +1082,89 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   box-shadow: 0 1.5px 4px rgb(0 0 0 / 0.85) inset;
 }
 #realm-sky .esc-num:focus-visible {
-  outline: 2px solid var(--esc-accent, var(--vx-hw-cyan));
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 1px;
 }
 
-/* ── Comfort tab: Hardware Finish Chips ── */
+/* ── Comfort tab: four touchable material tiles that switch the finish live ── */
 #realm-sky .fin-chips {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 #realm-sky .fin-chip {
   appearance: none;
   border: 0;
-  background: var(--vx-hw-well);
-  padding: 6px 4px 5px;
-  border-radius: 6px;
+  background: none;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 5px;
+  align-items: stretch;
+  gap: 6px;
   cursor: pointer;
   color: var(--vx-hw-ink-dim);
-  font: 600 9.5px/1 var(--vx-font);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.72) inset, 0 1px 0 var(--vx-hw-rim-hi);
+  font: 600 10.5px/1 var(--vx-font);
+  letter-spacing: 0.03em;
+  text-align: center;
+  -webkit-tap-highlight-color: transparent;
+}
+#realm-sky .fin-tile {
+  position: relative;
+  display: block;
+  block-size: 44px;
+  border-radius: 3px;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.55),
+    0 1px 0 rgb(255 255 255 / 0.22) inset,
+    0 -2px 0 rgb(0 0 0 / 0.30) inset,
+    0 3px 0 rgb(0 0 0 / 0.38),
+    0 4px 8px rgb(0 0 0 / 0.40);
+  transform: translateY(0);
   transition: transform 110ms var(--vx-ease-out);
 }
-#realm-sky .fin-chip:active { transform: scale(0.96); }
-#realm-sky .fin-chip i {
-  display: block;
-  inline-size: 38px;
-  block-size: 24px;
-  border-radius: 4px;
-  border: 1.5px solid rgb(0 0 0 / 0.45);
-  box-shadow: 0 2px 4px rgb(0 0 0 / 0.42), 0 1px 0 rgb(255 255 255 / 0.28) inset;
+#realm-sky .fin-chip[data-finish="alloy"] .fin-tile {
+  background:
+    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.035) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #3d454c 0%, #2a3036 100%);
 }
-#realm-sky .fin-chip[data-finish="alloy"] i { background: linear-gradient(135deg, #c0ced6, #5d707b 52%, #29363e); }
-#realm-sky .fin-chip[data-finish="walnut"] i { background: repeating-linear-gradient(90deg, rgb(0 0 0 / 0.14) 0 2px, transparent 2px 5px), linear-gradient(135deg, #9b6c47, #593b24); }
-#realm-sky .fin-chip[data-finish="smoke"] i { background: linear-gradient(135deg, #515863, #1d2128 60%, #0e1014); }
-#realm-sky .fin-chip[data-finish="opal"] i { background: linear-gradient(135deg, #f6fafc, #c2d4df 65%, #e6f2f6); }
-#realm-sky .fin-chip[aria-pressed="true"] {
-  color: var(--vx-hw-ink);
-  box-shadow: 0 0 0 1.5px var(--esc-accent, var(--vx-hw-cyan)), 0 0 8px var(--esc-accent-glow, var(--vx-hw-cyan-glow));
+#realm-sky .fin-chip[data-finish="opal"] .fin-tile {
+  background: radial-gradient(120% 90% at 30% 20%, #ffffff 0%, #eef2f3 45%, #d6dde1 100%);
 }
-#realm-sky .fin-chip[aria-pressed="true"] i {
-  border-color: #ffffff;
+#realm-sky .fin-chip[data-finish="walnut"] .fin-tile {
+  background:
+    repeating-linear-gradient(172deg, rgb(40 20 8 / 0.28) 0 2px, transparent 2px 6px, rgb(255 220 180 / 0.06) 6px 7px, transparent 7px 11px),
+    linear-gradient(180deg, #8a5a36 0%, #6b4226 100%);
 }
-#realm-sky .fin-chip:focus-visible {
-  outline: 2px solid var(--esc-accent, var(--vx-hw-cyan));
-  outline-offset: 1px;
+#realm-sky .fin-brass {
+  position: absolute;
+  inset: auto 0 9px;
+  block-size: 3px;
+  background: linear-gradient(180deg, #f1d58e, #a87f34);
+  box-shadow: 0 1px 0 rgb(0 0 0 / 0.4);
 }
-@media (hover: hover) and (pointer: fine) {
-  #realm-sky .fin-chip:hover { filter: brightness(1.08); }
+#realm-sky .fin-chip[data-finish="smoke"] .fin-tile {
+  background:
+    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 6px),
+    linear-gradient(160deg, rgb(70 78 88 / 0.65) 0%, rgb(20 24 30 / 0.78) 70%);
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.14) inset,
+    0 0 0 1px rgb(0 0 0 / 0.55),
+    0 3px 0 rgb(0 0 0 / 0.38),
+    0 4px 8px rgb(0 0 0 / 0.40);
 }
+#realm-sky .fin-chip:active .fin-tile { transform: translateY(1.5px); }
+#realm-sky .fin-chip[aria-pressed="true"] { color: var(--vx-hw-ink); }
+#realm-sky .fin-chip[aria-pressed="true"] .fin-tile {
+  transform: translateY(1.5px);
+  outline: 1.5px solid var(--vx-vermilion);
+  outline-offset: 2px;
+}
+#realm-sky .fin-chip:focus-visible { outline: none; }
+#realm-sky .fin-chip:focus-visible .fin-tile { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 #realm-sky .comfort-switches {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-block-start: 6px;
-  border-block-start: 1px solid var(--vx-hw-rule);
 }
 
 /* ── Audio & System tab ── */
@@ -1131,8 +1196,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   min-inline-size: 0;
   justify-content: center;
 }
-/* Avoid showing a duplicate Hold-to-Reset button in the footer while on Audio & Sys tab (which has its own Danger Zone row). */
-#realm-sky[data-active-tab="system"] .part.acts .foot > .reset { display: none; }
 #realm-sky .saved-keys {
   display: flex;
   flex-wrap: wrap;
@@ -1141,10 +1204,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 #realm-sky .saved-keys > .vx-button { flex: 1 1 auto; justify-content: center; }
 #realm-sky .saved-said { font: 400 11.5px/1.3 var(--vx-font); color: var(--vx-hw-ink-dim); }
 #realm-sky .saved-said:empty { display: none; }
-#realm-sky .realm-loader {
-  border-block-start: 1px solid var(--vx-hw-rule);
-  padding-block-start: 7px;
-}
 #realm-sky .realm-loader summary {
   cursor: pointer;
   font: 600 9.5px/1.2 var(--vx-font);
@@ -1175,14 +1234,6 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   font: 400 11px/1.3 var(--vx-font);
   color: var(--vx-hw-ink-dim);
 }
-#realm-sky .sys-danger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding-block-start: 8px;
-  border-block-start: 1px solid var(--vx-hw-rule);
-}
 #realm-sky .capture-row {
   display: flex;
   flex-wrap: wrap;
@@ -1190,48 +1241,75 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 }
 #realm-sky .capture-row > .vx-button { flex: 1 1 auto; justify-content: center; }
 
-/* ── Bottom footer: recessed key legend + action strip ── */
+/* ── "Back to the view" slot in AUDIO & SYS: shown only when entry.ts / explore.ts put the key in it ── */
+#realm-sky .esc-view:not(:has(.esc-view-keys > *)) { display: none; }
+#realm-sky .esc-view-keys { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ── Footer: three quiet utility keys left, the action pair right (hold to reset, the Vermilion Resume key) ── */
 #realm-sky .esc-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-block-start: 7px;
-  border-block-start: 1px solid var(--vx-hw-rule);
   flex: none;
-}
-#realm-sky .esc-legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font: 500 9.5px/1.2 var(--vx-font);
-  color: var(--vx-hw-ink-dim);
-  user-select: none;
-}
-#realm-sky .esc-legend kbd {
-  font: 600 8.5px/1 var(--vx-mono);
-  padding: 2px 4.5px;
-  border-radius: 3px;
-  background: var(--vx-hw-well);
-  color: var(--vx-hw-ink);
-  border: 1px solid var(--vx-hw-rule);
-  margin-inline-end: 2px;
+  padding-block-start: 9px;
+  background:
+    linear-gradient(var(--vx-hw-rim-lo), var(--vx-hw-rim-lo)) top / 100% 1px no-repeat,
+    linear-gradient(var(--vx-hw-rim-hi), var(--vx-hw-rim-hi)) 0 1px / 100% 1px no-repeat;
 }
 #realm-sky .part.acts { display: contents; }
 #realm-sky .part.acts .foot {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-inline-start: auto;
+  gap: 6px;
+  min-inline-size: 0;
 }
-#realm-sky .part.acts .foot > .vx-button {
-  min-block-size: 28px;
-  padding: 6px 10px 5px;
+#realm-sky .part.acts .foot > .vx-hw-key {
+  min-block-size: 30px;
   white-space: nowrap;
 }
+#realm-sky .esc-util {
+  background: transparent;
+  color: var(--vx-hw-ink-dim);
+  font: 500 10.5px/1 var(--vx-font);
+  letter-spacing: 0.02em;
+  text-transform: none;
+  box-shadow: 0 0 0 1px var(--vx-hw-rule) inset, 0 1px 0 var(--vx-hw-rim-lo);
+}
+#realm-sky .esc-util:not(:disabled):hover { color: var(--vx-hw-ink); }
+/* Hold to reset: label over a thin recessed bar that fills linearly while held and snaps back in 200 ms. */
+#realm-sky .esc-hold {
+  margin-inline-start: auto;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-inline-size: 132px;
+  padding: 5px 10px 6px;
+  background: transparent;
+  color: var(--vx-hw-ink-dim);
+  box-shadow: none;
+  font: 600 9.5px/1 var(--vx-font);
+  letter-spacing: 0.08em;
+}
+#realm-sky .esc-hold-bar {
+  position: relative;
+  display: block;
+  block-size: 5px;
+  border-radius: 1px;
+  overflow: hidden;
+  background: var(--vx-hw-well);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.8) inset, 0 1px 0 var(--vx-hw-rim-hi);
+}
+#realm-sky .esc-hold-bar > .vx-hold-fill { inset: 1px; background: var(--vx-vermilion-track); box-shadow: 0 0 5px var(--vx-vermilion-glow); }
+#realm-sky .esc-hold[data-holding="true"] { color: var(--vx-hw-ink); }
+#realm-sky .esc-resume { min-inline-size: 104px; padding-inline: 12px; gap: 7px; font-size: 11px; }
+#realm-sky .esc-resume kbd {
+  font: 700 8.5px/1 var(--vx-mono);
+  padding: 2px 4px;
+  border-radius: 2px;
+  background: rgb(28 10 5 / 0.16);
+  box-shadow: 0 0 0 1px rgb(28 10 5 / 0.35) inset;
+}
+/* The first view keeps Credits alone (first.ts hides the rest by the same rule). */
+html.first #realm-sky .part.acts .foot > :not(.sky-credits-link) { display: none; }
 /* Controls… (touch driving, #140) is for touch pointers. */
 @media (pointer: fine) { #realm-sky .controls-row { display: none; } }
 
@@ -1262,11 +1340,10 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   }
   #realm-sky .esc-tab .esc-led {
     position: absolute;
-    top: 2.5px;
-    left: 50%;
-    inline-size: 10px;
-    block-size: 1.8px;
-    margin-left: -5px;
+    top: 4px;
+    right: 4px;
+    inline-size: 4px;
+    block-size: 4px;
   }
   #realm-sky .esc-tab .tab-long { display: none; }
   #realm-sky .esc-tab .tab-short { display: inline; }
@@ -1275,8 +1352,8 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   #realm-sky .res-presets { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #realm-sky .vision-bank { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #realm-sky .sys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  #realm-sky .esc-legend { display: none; }
-  #realm-sky .part.acts .foot { inline-size: 100%; justify-content: flex-end; }
+  #realm-sky .esc-hold { min-inline-size: 0; flex: 1 1 96px; }
+  #realm-sky .esc-resume { min-inline-size: 0; }
 }
 html.first #realm-sky .esc-plate { padding: 8px 10px 8px; gap: 7px; }
 html.first #realm-sky .esc-body {
@@ -1299,11 +1376,10 @@ html.first #realm-sky .esc-tab {
 }
 html.first #realm-sky .esc-tab .esc-led {
   position: absolute;
-  top: 2.5px;
-  left: 50%;
-  inline-size: 10px;
-  block-size: 1.8px;
-  margin-left: -5px;
+  top: 4px;
+  right: 4px;
+  inline-size: 4px;
+  block-size: 4px;
 }
 html.first #realm-sky .esc-tab .tab-long { display: none; }
 html.first #realm-sky .esc-tab .tab-short { display: inline; }
@@ -1313,8 +1389,7 @@ html.first #realm-sky .themes { grid-template-columns: repeat(2, minmax(0, 1fr))
 html.first #realm-sky .res-presets { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.first #realm-sky .vision-bank { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.first #realm-sky .sys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-html.first #realm-sky .esc-legend { display: none; }
-html.first #realm-sky .part.acts .foot { inline-size: 100%; justify-content: flex-end; }
+html.first #realm-sky .part.acts .foot { justify-content: flex-end; }
 
 /* Short landscape viewports in play (<= 520px tall) */
 @media (orientation: landscape) and (max-height: 520px) {
@@ -1370,7 +1445,7 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
     box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.35) inset;
   }
   #realm-sky .vx-toggle-group:not([data-vx-live]) > label:has(input:checked) {
-    box-shadow: 0 0 0 2px var(--esc-accent, var(--vx-hw-cyan)), 0 0 0 1px #081214 inset;
+    box-shadow: 0 0 0 2px var(--esc-accent, var(--vx-vermilion)), 0 0 0 1px #081214 inset;
   }
   #realm-sky .limit-typed input.limit-fps,
   #realm-sky .esc-num {
@@ -1389,10 +1464,9 @@ html[data-vx-solid="1"] #realm-sky.sky { backdrop-filter: none !important; -webk
   #realm-sky .vx-hw-key,
   #realm-sky .vx-button,
   #realm-sky .vx-toggle-group > label,
-  #realm-sky .vx-switch::before,
-  #realm-sky .vx-switch::after,
-  #realm-sky .esc-led,
-  #realm-sky .fin-chip,
+  #realm-sky .vx-slide-toggle-paddle,
+  #realm-sky .vx-led-pip,
+  #realm-sky .fin-tile,
   #realm-sky .vx-hold-fill {
     transition-duration: 0.001ms !important;
   }
@@ -1403,10 +1477,9 @@ html[data-vx-motion="reduce"] #realm-sky.sky,
 html[data-vx-motion="reduce"] #realm-sky .vx-hw-key,
 html[data-vx-motion="reduce"] #realm-sky .vx-button,
 html[data-vx-motion="reduce"] #realm-sky .vx-toggle-group > label,
-html[data-vx-motion="reduce"] #realm-sky .vx-switch::before,
-html[data-vx-motion="reduce"] #realm-sky .vx-switch::after,
-html[data-vx-motion="reduce"] #realm-sky .esc-led,
-html[data-vx-motion="reduce"] #realm-sky .fin-chip,
+html[data-vx-motion="reduce"] #realm-sky .vx-slide-toggle-paddle,
+html[data-vx-motion="reduce"] #realm-sky .vx-led-pip,
+html[data-vx-motion="reduce"] #realm-sky .fin-tile,
 html[data-vx-motion="reduce"] #realm-sky .vx-hold-fill {
   transition-duration: 0.001ms !important;
 }
@@ -1656,7 +1729,6 @@ export function realmControls(page: RealmPage) {
                   ${gfx.limit}
                 </div>` : ''}
               ` : '<p class="esc-sub-note">Screen controls are not available in this view.</p>'}
-              <hr class="vx-groove" aria-hidden="true">
               ${drivingHudMarkup(loadSpeedUnit(), loadShowSpeedo())}
             </div>
 
@@ -1825,16 +1897,6 @@ export function realmControls(page: RealmPage) {
                 <div class="foot esc-view-keys"></div>
               </div>
 
-              <div class="sys-danger">
-                <div class="esc-toggle-copy">
-                  <strong>Reset world</strong>
-                  <small>Hold to restore the city to its starting state</small>
-                </div>
-                <button class="vx-button vx-hold esc-sys-reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)">
-                  <span class="vx-hold-fill" aria-hidden="true"></span>
-                  <span class="reset-lbl">Hold to reset world</span>
-                </button>
-              </div>
             </div>
           </div>
         </div>
@@ -2462,7 +2524,7 @@ export function realmControls(page: RealmPage) {
     btn.addEventListener('blur', cancelHold)
     addEventListener('blur', cancelHold)
   }
-  for (const btn of root.querySelectorAll<HTMLButtonElement>('.vx-hold.reset, .vx-hold.esc-sys-reset')) {
+  for (const btn of root.querySelectorAll<HTMLButtonElement>('.vx-hold.reset')) {
     bindHoldReset(btn)
   }
 
