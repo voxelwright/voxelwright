@@ -25,6 +25,10 @@
 // pixel) only the even value step runs, so a sub-pixel line keeps its contrast. A wet road's bare asphalt darkens to `styleWetDark` (porous binder holding
 // water), so the coloured lights its mirror path draws over it are not washed in a neutral grey. Roughness, normals
 // and the cracks are the same with the style on or off. The style is chosen when the shader is built (`asphStyleC`).
+//
+// Style C's wet night (#1082 part 2, `asphaltWetWgsl` below, its own constant `asphWetStyleC`) is the mirror path's
+// share: on soaked asphalt at night the mirror is sharper and stronger, the overcast sky it shows is dimmed and the
+// lights it shows are kept whole, so the road reads as deep dark wet asphalt carrying coloured reflections (C-01, NR-03).
 
 import { STYLE_C } from './style.ts'
 
@@ -63,6 +67,34 @@ export const ASPHALT = {
   styleBandOut: 0.7,
   /** Style C: what a soaked road's bare asphalt keeps of its albedo (wet porous binder; paint is left to its beads). */
   styleWetDark: 0.72,
+  /**
+   * Style C wet night (#1082 part 2, `asphaltWetWgsl`): the night factor is 1 at `g.day` up to `styleWetNightFrom` and
+   * 0 from `styleWetNightTo`, so dusk blends and daytime rain keeps the default mirror.
+   */
+  styleWetNightFrom: 0.08,
+  styleWetNightTo: 0.4,
+  /** Style C wet night: the soaked road's mirror roughness is capped here (the default path stops at 0.24, a milky blur). */
+  styleWetRough: 0.12,
+  /** Style C wet night: a soaked road's mirror between puddles (the default path's is 0.24); puddles keep 0.96. */
+  styleWetMirror: 0.4,
+  /**
+   * Style C wet night: a reflection no brighter than the open sky in its direction (the overcast sky itself, haze, dark
+   * facades) keeps `styleWetSky` of itself, so the road stays deep and dark; one brighter than the sky by
+   * `styleWetLitFrom`..`styleWetLitTo` times (neon, lamps, lit windows, lights) keeps `styleWetLit` (all of itself: a
+   * mirror never returns more than reaches it) at `styleWetSat` of its saturation (luminance kept). The gain rises with
+   * brightness, so brightness order is kept.
+   */
+  styleWetSky: 0.3,
+  styleWetLit: 1.0,
+  styleWetLitFrom: 1.5,
+  styleWetLitTo: 3.5,
+  styleWetSat: 1.25,
+  /**
+   * Style C wet night: between puddles, the share of the road's own light a mirror does not cover at full mirror. On a
+   * soaked road at night that light is mostly the lamps' and headlights' wet streaks (`wetLightSheen`), the mirror's
+   * own reflection of lights its trace cannot see, so the mirror does not bury it. Puddles cover it as before.
+   */
+  styleWetOwnKeep: 0.5,
 } as const
 
 /** The luminance weights the look uses (Rec. 709, linear). */
@@ -279,3 +311,79 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
 
 /** The look as this page draws it: Style C's when `?style=c` is on, the default otherwise (march-shade.ts uses it). */
 export const ASPHALT_LOOK_WGSL = asphaltLookWgsl(STYLE_C)
+
+/**
+ * CPU mirror of `asphWetNight`: how much of the Style C wet-night mirror a road pixel takes, 0 with the style off, for
+ * anything but asphalt (stuff 6), dry (`localWet` 0) or by day.
+ */
+export function asphaltWetNight(styleC: boolean, stuff: number, localWet: number, day: number): number {
+  if (!styleC || stuff !== 6) return 0
+  return Math.max(0, Math.min(1, localWet)) * (1 - jsSmoothstep(ASPHALT.styleWetNightFrom, ASPHALT.styleWetNightTo, day))
+}
+
+/** CPU mirror of `asphWetGain`: what a wet-night reflection `ratio` times as bright as the open sky is multiplied by. */
+export function asphaltWetGain(ratio: number): number {
+  const lit = jsSmoothstep(ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ratio)
+  return ASPHALT.styleWetSky + (ASPHALT.styleWetLit - ASPHALT.styleWetSky) * lit
+}
+
+/**
+ * `asphaltWetWgsl(styleC)`: Style C's wet-night road mirror (#1082 part 2), helpers both march-shade.ts (inline and
+ * split mirrors) and march-trace.ts (the split pass's classifier and tracer) include, so roughness agrees between the
+ * GGX lobe, the denoiser and the composite. No bindings: the caller passes `g.day`. With the style off
+ * (`asphWetStyleC` false) `asphWetNight` is 0 and every helper hands back its input: the default look is untouched.
+ *
+ * Why: a soaked road's mirror shows mostly the night's overcast sky, which the city lights from below into a milky
+ * grey-brown; mixed over the dark wet binder it lifts the whole road to that grey. The artbook's wet night (C-01, NR-03)
+ * is deep dark asphalt carrying only the coloured lights. So under Style C at night the mirror is sharper
+ * (`styleWetRough`) and stronger between puddles (`styleWetMirror`), what it shows is dimmed where it is no brighter
+ * than the open sky and kept whole and saturated where it is a light (`asphWetSeen`), and the road's own lamp sheens are
+ * not covered by the mirror as much (`asphWetOwn`).
+ */
+export function asphaltWetWgsl(styleC: boolean): string {
+  return /* wgsl */ `
+// Style C wet night (#1082). Chosen when the shader is built; the default look never runs the branch.
+const asphWetStyleC: bool = ${styleC ? 'true' : 'false'};
+
+// 0..1: how much of the wet-night mirror a top face takes (asphalt only, soaked, at night).
+fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {
+  var w = 0.0;
+  if (asphWetStyleC && stuff == 6u) {
+    w = clamp(localWet, 0.0, 1.0) * (1.0 - smoothstep(${f(ASPHALT.styleWetNightFrom)}, ${f(ASPHALT.styleWetNightTo)}, day));
+  }
+  return w;
+}
+
+// The wet mirror's roughness, capped toward a crisp night mirror.
+fn asphWetRough(rough: f32, wn: f32) -> f32 {
+  return mix(rough, min(rough, ${f(ASPHALT.styleWetRough)}), wn);
+}
+
+// What the wet mirror adds between puddles over the default localWet * (0.24 + 0.72 * puddle).
+fn asphWetMirrorLift(localWet: f32, puddle: f32, wn: f32) -> f32 {
+  return wn * localWet * (${f(ASPHALT.styleWetMirror)} - 0.24) * (1.0 - puddle);
+}
+
+// What a reflection as bright as ratio times the open sky is multiplied by (asphaltWetGain's mirror).
+fn asphWetGain(ratio: f32) -> f32 {
+  return mix(${f(ASPHALT.styleWetSky)}, ${f(ASPHALT.styleWetLit)}, smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio));
+}
+
+// The reflection the wet road shows: no brighter than the sky, dimmed; a light, kept whole and saturated.
+fn asphWetSeen(seen: vec3f, skyLum: f32, wn: f32) -> vec3f {
+  let l = dot(seen, vec3f(0.2126, 0.7152, 0.0722));
+  let ratio = l / max(skyLum, 1e-4);
+  let lit = smoothstep(${f(ASPHALT.styleWetLitFrom)}, ${f(ASPHALT.styleWetLitTo)}, ratio);
+  let vivid = max(mix(vec3f(l), seen, mix(1.0, ${f(ASPHALT.styleWetSat)}, lit)), vec3f(0.0));
+  return mix(seen, vivid * asphWetGain(ratio), wn);
+}
+
+// The share of the road's own light left under a mirror of weight m (1 - m by default); puddles cover it as before.
+fn asphWetOwn(m: f32, puddle: f32, wn: f32) -> f32 {
+  return 1.0 - m * (1.0 - ${f(ASPHALT.styleWetOwnKeep)} * wn * (1.0 - puddle));
+}
+`
+}
+
+/** The wet-night helpers as this page builds them (march-shade.ts and march-trace.ts include it). */
+export const ASPHALT_WET_WGSL = asphaltWetWgsl(STYLE_C)
