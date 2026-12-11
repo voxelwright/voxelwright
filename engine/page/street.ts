@@ -5536,7 +5536,7 @@ export function street(o: {
   const wakeLags: number[] = []
   /** A look's cells in a colour, made once and kept: the page's faces for a look are kept by its cells (main.ts), so a second car of a kind makes nothing. */
   /** Kits (look-kit.ts, #958) on the desktop memory tier only, and the parts' cells kept there (`KITS_KEPT`). */
-  const KITS_ON = TIER === 'desktop'
+  const KITS_ON = DEVICE !== 'phone' && TIER === 'desktop'
   const fineKeptCap = KITS_ON ? Math.max(BUDGET.maxFineKept, KITS_KEPT) : BUDGET.maxFineKept
   /** The parts asked ahead (`warmKits`), and when: to say at a wake whether its kit was dropped since or never asked. */
   const askedAhead = new Map<string, number>()
@@ -9094,11 +9094,12 @@ export function street(o: {
         }
         const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
         if (mesh && meshOn && motor && m.heroMesh) {
+          const wantMesh = streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
           // Prewarm hero mesh skins & paint ahead of entry distance so cars never pop from voxels to mesh in view.
-          if (d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
-          const type = mesh.type(m, c.paint)
+          if (!wantMesh && d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
+          const type = wantMesh ? mesh.type(m, c.paint) : undefined
           const isParked = c.kind === 'parked' && !c.driven && c.racer === undefined
-          const pose = type && streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
+          const pose = type && wantMesh
             ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && c.sirenActive), doorFL: c.doorFL })
             : undefined
           p.meshDrawn = !!pose
@@ -9110,7 +9111,8 @@ export function street(o: {
               look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}) })
             continue
           }
-          if (d > meshMaxDist * 1.35) mesh.release(c.id)
+          // On phones release immediately once past mesh hysteresis so `activeCars` drops to 0 and idle types can evict (#544).
+          if ((!wantMesh && DEVICE === 'phone') || d > meshMaxDist * 1.35) mesh.release(c.id)
         } else {
           if (p.meshDrawn) p.meshDrawn = false
           if (mesh && !meshOn) mesh.release(c.id)

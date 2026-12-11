@@ -573,10 +573,12 @@ export interface Needs {
    * null: what the far model's wedge, which takes over from 100 m, must leave to the cells they are (far.ts `keep`).
    */
   kept?(box: number[] | null): void
-  /** How many edits the world holds. */
+  /** How many edits the world holds (monotonic sequence counter). */
   done(): number
   /** Optional list of edits with bounding boxes so distant edits never force distant billboards to rescan voxels (#255). */
   edits?(): readonly { box: readonly number[] }[]
+  /** Optional incremental edits added strictly after `from` (safe across retired-edit compaction, #544). */
+  editsSince?(from: number): readonly { box: readonly number[] }[]
   kind(x: number, y: number, z: number): number
   /** Where feet would stand at a column and what the ground itself is, cells; what its top is made of. */
   feet(x: number, z: number): number
@@ -883,6 +885,19 @@ export async function boards(o: Needs): Promise<Boards> {
   /** Boards whose voxel box overlaps any edit added between `from` and `to` (empty when edits shrank on world reset). */
   const touchedBoards = (from: number, to: number): Stood[] => {
     if (to <= from) return []
+    if (o.editsSince) {
+      const added = o.editsSince(from)
+      if (!added.length) return []
+      const out: Stood[] = []
+      for (const s of stood.values()) {
+        const box = s.shape?.box
+        if (!box) continue
+        for (let i = 0; i < added.length; i++) {
+          if (boxesOverlap(added[i].box, box)) { out.push(s); break }
+        }
+      }
+      return out
+    }
     if (!o.edits) return [...stood.values()]
     const list = o.edits()
     const start = Math.max(0, from), end = Math.min(to, list.length)

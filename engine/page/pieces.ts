@@ -2531,9 +2531,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         drawnFrame++
         pumpRefits(pumpBent(t0))
       }
-      if ((drawnFrame & 63) === 0 && pieceCrashGrids.size) {
+      const crashSweepMask = DEVICE === 'phone' ? 31 : 63
+      const crashIdleFrames = DEVICE === 'phone' ? 120 : 600
+      if ((drawnFrame & crashSweepMask) === 0 && pieceCrashGrids.size) {
         for (const [st, entry] of pieceCrashGrids) {
-          if (drawnFrame - entry.seen < 600) continue
+          if (drawnFrame - entry.seen < crashIdleFrames) continue
           if (entry.texture) {
             const oldTex = entry.texture
             const done = device.queue.onSubmittedWorkDone?.()

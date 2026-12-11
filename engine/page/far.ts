@@ -31,7 +31,7 @@
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
 import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, materials, type Marcher, type View } from './march.ts'
-import { BUDGET as HELD, ON as BAY_ON, TIER, lookaheadOf } from './bay.ts'
+import { BUDGET as HELD, DEVICE, ON as BAY_ON, TIER, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
@@ -1848,7 +1848,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const away = boxAway
   /** The eye's smoothed velocity, for streaming ahead of a fast one (#651): a car's 400 m ahead, not its 400 m behind. */
   const eyeVelocity = createVelocityTracker()
-  const aheadParams = lookaheadOf(TIER)
+  const aheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
   /** Precomputed 4 side frustum plane normals for the current frame (zero per-tile allocations). */
   const planes = new Float64Array(12)
   const setPlanes = (view: View, aspect: number) => {
@@ -1924,7 +1924,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const cutTall = landing?.heights?.length ? Math.max(...landing.heights) * Number(query.get('farcutfit') ?? 1.6) : 0
   /** Connection & tier hint (#82, #544): trim far radius to 6 km on Data Saver/slow links and 8 km on phones (covers every SF landmark including Golden Gate Bridge while cutting pack fetches 4x); keep 16 km skyline on desktop/tablet. */
   const conn = (globalThis.navigator as (Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }) | undefined)?.connection
-  const defaultFarthest = conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || conn?.effectiveType === '3g' ? 6_000 : TIER === 'phone' ? 8_000 : 16_000
+  const defaultFarthest = conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g' || conn?.effectiveType === '3g' ? 6_000 : DEVICE === 'phone' ? 8_000 : 16_000
   /** How far past the reach a tile is still drawn, metres. */
   const FURTHEST = bounded(query.get('farthest'), defaultFarthest, 100, 50_000)
   const startPerf = performance.now()
@@ -2072,12 +2072,13 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const stationary = nowPerf - lastMovedAt >= 6_000
     const eyeV = eyeVelocity.update(ex, ez, nowPerf)
     const lead = lookahead(eyeV[0], eyeV[1], aheadParams), leadX = lead.dx, leadZ = lead.dz
-    const unseenMaxD = TIER === 'phone' ? 12_000 : 30_000
+    const isPhone = DEVICE === 'phone'
+    const unseenMaxD = isPhone ? 12_000 : 30_000
     // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
     // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
-    const unseenFinerD = TIER === 'phone' ? 0 : 10_000
-    const evictCooldownMs = TIER === 'phone' ? 20_000 : 8_000
-    const unseenBudget = TIER === 'phone' ? Math.floor(BUDGET * (stationary ? 0.5 : 0.72)) : BUDGET
+    const unseenFinerD = isPhone ? 0 : 10_000
+    const evictCooldownMs = isPhone ? 20_000 : 8_000
+    const unseenBudget = isPhone ? Math.floor(BUDGET * (stationary ? 0.5 : 0.72)) : BUDGET
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)
@@ -2193,7 +2194,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       }
     }
     const horizonBudget = Math.floor(BUDGET * 0.9)
-    const phoneCapHorizon = TIER === 'phone' && !first && !landed
+    const phoneCapHorizon = isPhone && !first && !landed
     let fetchWant = want
     if (phoneCapHorizon) {
       let horizonAcc = held + comingFaces
@@ -2208,7 +2209,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         fetchWant.push(w)
       }
     }
-    const baseMaxComing = TIER === 'phone' ? 6 : 12
+    const baseMaxComing = isPhone ? 6 : 12
     const maxComing = first && fetchWant.length > 0 && fetchWant.every((w) => w.band < 0) ? Math.max(baseMaxComing, fetchWant.length) : baseMaxComing
     const needsVisibleFinerReclaim = minMissingFiner < Infinity && fetchWant.some((w) => w.seen > 0 && w.band > 0 && held + comingFaces + farBandReserve(w.band, w.bytes) > BUDGET)
     if (stats.coming < baseMaxComing && needsVisibleFinerReclaim) {
@@ -2222,7 +2223,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           if (!h || h === 'coming') continue
           // On phones, never evict a recently-seen nearby band-0 tile just to admit a transient finer band:
           // turning slightly would re-fetch dozens of band-0 tiles across 4-7 MB packs in a thrash loop (#544).
-          if (TIER === 'phone' && k === 0 && nowPerf - h.seenAt < phoneBaseStaleMs && t.lastD <= phoneBaseFarCells) continue
+          if (isPhone && k === 0 && nowPerf - h.seenAt < phoneBaseStaleMs && t.lastD <= phoneBaseFarCells) continue
           const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : t.lastSeen <= 0 ? (k > 0 ? 1 : 2) : null
           if (tier === null) continue
           evictable.push({ t, h, k, tier, band: k, dist: t.lastD, used: h.used, faces: h.bytes / 20 })
@@ -2246,7 +2247,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     // (and on phones, horizon band-0 tiles past 2.5 km when wide panoramas still exceed BUDGET, trimmed down to 95% with
     // fetch admission gated at 90% so evicted horizon tiles never oscillate, #83, #255, #544).
     if (held > BUDGET) {
-      const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && (e.k === 0 && TIER === 'phone' ? nowPerf - e.h.seenAt >= 6_000 : e.h.used < frame - 120)) as { t: Tile; h: Held; k: number }[]
+      const loose = tiles.flatMap((t) => t.held.map((h, k) => ({ t, h, k }))).filter((e) => e.k < C && e.h && e.h !== 'coming' && (e.k === 0 && isPhone ? nowPerf - e.h.seenAt >= 6_000 : e.h.used < frame - 120)) as { t: Tile; h: Held; k: number }[]
       loose.sort((a, b) => b.k - a.k || a.h.seenAt - b.h.seenAt)
       for (const e of loose) { if (held <= BUDGET * 0.9) break; evictHeld(e.t, e.h, e.k) }
       const trimOver = phoneCapHorizon && stationary ? 1.0 : 1.05
@@ -2256,9 +2257,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
         }).filter((e) => e.k > 0 && e.k < C && e.h && e.h !== 'coming') as { t: Tile; h: Held; k: number; d: number; vis: number }[]
         finer.sort((a, b) => a.vis - b.vis || b.k - a.k || b.d - a.d)
-        for (const e of finer) { if (held <= BUDGET * 0.95) break; evictHeld(e.t, e.h, e.k); if (TIER === 'phone' && e.vis) e.t.retry[e.k] = Math.max(e.t.retry[e.k], nowPerf + 4_000) }
+        for (const e of finer) { if (held <= BUDGET * 0.95) break; evictHeld(e.t, e.h, e.k); if (isPhone && e.vis) e.t.retry[e.k] = Math.max(e.t.retry[e.k], nowPerf + 4_000) }
       }
-      if (held > BUDGET * (TIER === 'phone' ? trimOver : 1.15)) {
+      if (held > BUDGET * (isPhone ? trimOver : 1.15)) {
         const coarse = tiles.flatMap((t) => {
           const d = t.lastD, vis = t.lastSeen > 0 ? 1 : 0
           return t.held.map((h, k) => ({ t, h, k, d, vis }))
@@ -2275,7 +2276,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
         for (const e of farVis) { if (held <= BUDGET * 0.95) break; evictHeld(e.t, e.h, e.k); e.t.horizonUntil = Math.max(e.t.horizonUntil, nowPerf + 10_000) }
       }
     }
-    if (TIER === 'phone' && held > unseenBudget) {
+    if (isPhone && held > unseenBudget) {
       // On phones, proactively drop long-unseen out-of-view bands (finer >= 4 s; band-0 >= 8 s while moving,
       // >= 6 s when stationary) down to `unseenBudget` (72% while moving to avoid far0 pack re-fetch thrash,
       // 50% once stationary for both prefetch admission and trim so settled tiles never oscillate, #544).

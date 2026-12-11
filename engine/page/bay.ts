@@ -13,6 +13,7 @@ import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { fetchStored, WIRE_HEADER } from './stored.ts'
+import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -839,6 +840,7 @@ export function setBudgetTier(tier: BudgetTier): Budget {
   TIER_CODE = tier === 'phone' ? 2 : tier === 'tablet' ? 1 : 0
   DEVICE = tier === 'phone' ? 'phone' : 'desktop'
   setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+  setWheelPackCacheCap(tier === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
   setBrotliIdleMs(tier === 'phone' ? 3000 : 0)
   HOLD.keep = [...BUDGET.keep]
   HOLD.pageKeep = [...BUDGET.pageKeep]
@@ -851,7 +853,7 @@ export const lookaheadOf = (tier: BudgetTier): LookaheadParams => ({ seconds: BU
  * The eye's prefetch centre for a moving eye (#651): shifted forward along the velocity (cells a second), so a car at 150 mph
  * streams the 400 m ahead of it and not the 400 m behind it. Standing or walking, it is the eye.
  */
-export function streamCentre(x: number, z: number, vx: number, vz: number, tier: BudgetTier = TIER): { x: number; z: number; ahead: Lookahead } {
+export function streamCentre(x: number, z: number, vx: number, vz: number, tier: BudgetTier = DEVICE === 'phone' ? 'phone' : TIER): { x: number; z: number; ahead: Lookahead } {
   const ahead = lookahead(vx, vz, lookaheadOf(tier))
   return { x: x + ahead.dx, z: z + ahead.dz, ahead }
 }
@@ -860,6 +862,7 @@ export const trackEye = (): VelocityTracker => createVelocityTracker()
 /** The quality/performance profile for a tier (`quality`: locked 30 fps and a calibrated shutter; `performance`: 60+ fps). */
 export const profileOf = (tier: BudgetTier, mode: PerfMode) => perfProfile(tier, mode)
 setPackBudget(BUDGET.packCache, BUDGET.packBytes)
+setWheelPackCacheCap(DEVICE === 'phone' ? PHONE_MAX_WHEEL_PACKS : Infinity)
 export const HOLD: { keep: number[]; pageKeep: number[]; bytes: number } = { keep: [...BUDGET.keep], pageKeep: [...BUDGET.pageKeep], bytes: BUDGET.bytes }
 
 type TileBuffer = ArrayBuffer | SharedArrayBuffer
@@ -872,6 +875,10 @@ function toShared(buf: ArrayBuffer | null): TileBuffer | null {
   new Uint8Array(sab).set(new Uint8Array(buf))
   releaseBuffer(buf)
   return sab
+}
+/** On phones (1 maker worker), keep streamed tiles as plain detachable `ArrayBuffer`s so eviction frees native backing immediately via `releaseBuffer` instead of piling up un-detachable `SharedArrayBuffer`s in `jsPageBacking` (#544). */
+function toStreamTileBuffer(buf: ArrayBuffer | null): TileBuffer | null {
+  return DEVICE === 'phone' ? buf : toShared(buf)
 }
 
 interface HeldTile {
@@ -896,7 +903,7 @@ let heldTotal = 0, heldClock = 0
 let lastAdded: HeldTile | null = null
 let packingLoop: Promise<void> | null = null
 let packDirty = false
-const canPackTiles = () => TIER !== 'phone' && HOLD.bytes > 0
+const canPackTiles = () => DEVICE !== 'phone' && HOLD.bytes > 0
   && typeof CompressionStream === 'function'
   && typeof DecompressionStream === 'function'
   && typeof Blob === 'function'
@@ -914,7 +921,7 @@ const deflateTile = async (raw: TileBuffer): Promise<ArrayBuffer> => {
   return new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()
 }
 const inflateTile = async (packed: ArrayBuffer): Promise<TileBuffer> =>
-  toShared(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())!
+  toStreamTileBuffer(await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())!
 const tileScore = (e: HeldTile) => e.used + Math.min(e.hits, 12) * 24
 function tryReleaseTile(e: HeldTile) {
   if (!e.evicted || e.packing || e.pending) return
@@ -1506,7 +1513,7 @@ function clearCookIdle() {
   if (cookIdleTimer !== null) { clearTimeout(cookIdleTimer); cookIdleTimer = null }
 }
 function scheduleCookIdle() {
-  if (TIER !== 'phone' || cooking.size > 0 || !cookWorker) return
+  if (DEVICE !== 'phone' || cooking.size > 0 || !cookWorker) return
   clearCookIdle()
   cookIdleTimer = setTimeout(() => {
     cookIdleTimer = null
@@ -1681,7 +1688,7 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
     }
     const stripWires = level === 0 && CATENARY_WIRES_ON
     const cooked = await cookTile(raw, stripWires)
-    return toShared(cooked)
+    return toStreamTileBuffer(cooked)
   })
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
   bytesHeld.set(name, entry)
@@ -2441,7 +2448,7 @@ export async function warm(x: number, z: number, reach: number, velocity?: reado
 /** Has a core hold the finest tiles round someone, for what is asked of the ground underfoot: what the page needs before its first picture. */
 export const underfoot = (core: object, x: number, z: number): Promise<boolean> => {
   // On phones, ±100 m (+9.6 m reach = 219.2 m < 250 m tile) guarantees <= 2x2 = 4 L0 tiles (never 3x3 = 9, #544).
-  const r = TIER === 'phone' ? 1000 : 2000
+  const r = DEVICE === 'phone' ? 1000 : 2000
   return need(core, x - r, z - r, x + r, z + r, 1)
 }
 /**
@@ -2498,7 +2505,7 @@ const ahead = (x: number, z: number, velocity: readonly [number, number]): [numb
 export const near = (core: object, x: number, z: number, within?: number, velocity?: readonly [number, number]): Promise<boolean> =>
   velocity && streamCentre(x, z, velocity[0], velocity[1]).ahead.metres > 0
     ? Promise.all([near(core, x, z, within), near(core, ...ahead(x, z, velocity), within)]).then((w) => w.every(Boolean))
-    : TIER === 'phone'
+    : DEVICE === 'phone'
     ? Promise.all([need(core, x - 1000, z - 1000, x + 1000, z + 1000, 1, within), need(core, x - 1000, z - 1000, x + 1000, z + 1000, 16, within)]).then((w) => w.every(Boolean))
     : Promise.all([need(core, x - 2000, z - 2000, x + 2000, z + 2000, 1, within), need(core, x - 4000, z - 4000, x + 4000, z + 4000, 16, within), need(core, x - 8000, z - 8000, x + 8000, z + 8000, 32, within)]).then((w) => w.every(Boolean))
 

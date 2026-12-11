@@ -4,7 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, STREAM, lists, share, silent, withGroundAt } from '../bay.ts'
+import { BAY, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
@@ -378,8 +378,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const manageTransient = !far && moverBudget.tier === 2
   let nextTransientId = 1
   let lastMoverFailure: MoverFailure | null = null
+  const moverTierQuery = () => {
+    const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+    return tier ? `&tier=${tier}` : ''
+  }
+  const dropMovingPiece = (piece: Piece): void => {
+    piece.destroy()
+    releaseBuffer(piece.born.faces.buffer)
+  }
   const hireMover = (): Worker => {
-    const w = share(new Worker(new URL(`../mover.ts${BAY}`, import.meta.url), { type: 'module' }))
+    const w = share(new Worker(new URL(`../mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
@@ -521,6 +529,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** Cells that bodies have become, waiting to be put in the world together. */
   let putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box']; serial: number }[] = [], putSince = 0
   const clearPutting = (): void => { for (const p of putting) releaseBuffer(p.runs.buffer); putting = [] }
+  const boxesOverlap = (a: Edit['box'], b: Edit['box']) =>
+    a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+  const putIfOverlapping = (box: Edit['box']): void => {
+    if (putting.length && putting.some((p) => boxesOverlap(p.box, box))) put()
+  }
   const put = (): void => {
     if (!putting.length) return
     // Spatially cluster settled rubble edits so distant debris does not union into one city-spanning AABB (#330).
@@ -610,18 +623,18 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
           const be = boxEdit(runs, box)
           releaseBuffer(runs.buffer)
-          put()
+          putIfOverlapping(box)
           changeTransient([be], box, [heard], be.words.byteLength)
           continue
         }
         if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
         // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
-        // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
+        // is made again once for many of them. Cells taken out go at once, after any overlapping waiting rubble.
         if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box, serial: heard }); continue }
         const split = splitWideRemovals(runs, box)
         const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
-        put()
+        putIfOverlapping(box)
         changeTransient(split, box, [heard], rawBytes)
       }
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
@@ -645,7 +658,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             went.set(piece, w)
             piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
           }
-          was.destroy()
+          dropMovingPiece(was)
         } else { fell.pieces++; fell.cells += born.cells }
         moving.set(born.id, piece)
       }
@@ -657,7 +670,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (told.poses.length) ragdolls.ingestPoses(told.poses)
       for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
       if (!far || far.live) getEars()?.told(told, moving)
-      for (const id of told.broke) { moving.get(id)?.destroy(); moving.delete(id) }
+      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id) }
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()
@@ -904,7 +917,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // A body that is cells again is drawn until edited sectors (`stale`) finish rebuilding, without waiting on
     // distant unstreamed sectors (`wanted`) and with a hard frame cap so settled pieces never leak GPU buffers.
     const made = world.stats.stale === 0
-    lying = lying.filter((l) => { if ((++l.shown > 2 && made) || l.shown > 90) { l.piece.destroy(); return false } return true })
+    lying = lying.filter((l) => { if ((++l.shown > 2 && made) || l.shown > 90) { dropMovingPiece(l.piece); return false } return true })
   }
 
   let shieldToldAt = -Infinity
@@ -1148,7 +1161,9 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     getTelemetry()?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
   }
   const hireShadow = (): Worker => {
-    const w = share(new Worker(new URL(`../mover.ts${BAY}`, import.meta.url), { type: 'module' }))
+    const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
+    const tierQuery = tier ? `&tier=${tier}` : ''
+    const w = share(new Worker(new URL(`../mover.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }))
     w.postMessage({ budget: mainBudget })
     if (recoreUrl) w.postMessage(recoreModule ? { core: recoreUrl, module: recoreModule } : { core: recoreUrl })
     w.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)

@@ -49,12 +49,27 @@ const {
   createStreetMesh,
 } = await import('../page/street-mesh.ts')
 const {
+  PHONE_MAX_WHEEL_MESHES,
+  wheels,
+} = await import('../page/wheels.ts')
+const {
+  PHONE_MAX_WHEEL_PACKS,
+  clearWheelPackCache,
+  encodeWheelPack,
+  getCachedWheelPack,
+  loadWheelPack,
+  setWheelPackCacheCap,
+} = await import('../page/wheel-pack.ts')
+const {
   brotliWorkerActive,
   decodeBrotli,
   decodeWith,
   setBrotliIdleMs,
 } = await import('../page/brotli.ts')
+const { fetchStored } = await import('../page/stored.ts')
 const { World } = await import('../page/world.ts')
+const { ball, rows } = await import('../page/edits.ts')
+const { setBudgetTier } = await import('../page/bay.ts')
 
 let passed = 0
 let failed = 0
@@ -407,6 +422,66 @@ console.log('\n2. hero-mesh.ts + street-mesh.ts idle type LRU eviction & GPU des
 
     streetMesh.clear()
 
+    // 2b. Strict active-type ceiling + HMS1 payload ArrayBuffer release (#544):
+    // When 5 types are actively posed (not released), demanding a 6th/7th type must NOT load past the 5-type cap,
+    // and raw fetched HMS1 ArrayBuffers must be detached immediately after GPU upload.
+    const fetchedHmsPayloads = []
+    const trackingHeroGet = async (url) => {
+      const name = String(url).split('/').pop()
+      const payload = hmsBySha.get(name)
+      if (payload) {
+        const copy = payload.slice(0)
+        fetchedHmsPayloads.push(copy)
+        return { ok: true, status: 200, arrayBuffer: async () => copy }
+      }
+      return new Response(null, { status: 404 })
+    }
+    const { device: activeDev, stats: activeStats } = createTrackingDevice()
+    const activeHero = await createHeroRenderer(activeDev, trackingHeroGet)
+    const activeStreet = createStreetMesh({
+      renderer: async () => activeHero,
+      cars: new URL('http://localhost/cars/index.json'),
+      primary: () => 0,
+      cells: async () => new Uint16Array(64),
+      body: () => new Uint16Array(64).fill(10 | (32 << 8)),
+      maxTypes: PHONE_MAX_STREET_MESH_TYPES,
+    })
+    const activeModels = Array.from({ length: 7 }, (_, i) => makeModel(40 + i))
+    for (let i = 0; i < PHONE_MAX_STREET_MESH_TYPES; i++) {
+      const m = activeModels[i]
+      let ready = false
+      for (let t = 0; t < 200 && !ready; t++) {
+        ready = Boolean(activeStreet.type(m, 0))
+        if (!ready) await new Promise((r) => setTimeout(r, 10))
+      }
+      assert.ok(ready, `active model ${m.id} loaded`)
+      assert.ok(activeStreet.pose(2000 + i, m, 0, [i * 20, 0, 0], [0, 0, 0, 1], [0, 0, 0, 0]), `active model ${m.id} posed`)
+    }
+    // Now demand 2 more distinct models while all 5 slots are actively worn: must refuse rather than exceed cap!
+    for (let t = 0; t < 20; t++) {
+      activeStreet.type(activeModels[5], 0)
+      activeStreet.type(activeModels[6], 0)
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    const liveAtlasesAtFull = (activeStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
+    check(activeStreet.typeCount === PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAtFull === PHONE_MAX_STREET_MESH_TYPES,
+      `active 5-type cap refuses 6th/7th simultaneous hero types (typeCount=${activeStreet.typeCount}, liveAtlases=${liveAtlasesAtFull})`)
+    const detachedHms = fetchedHmsPayloads.filter((b) => b.byteLength === 0).length
+    check(detachedHms === fetchedHmsPayloads.length && fetchedHmsPayloads.length === PHONE_MAX_STREET_MESH_TYPES,
+      `raw HMS1 payload ArrayBuffers detached immediately after GPU upload (${detachedHms}/${fetchedHmsPayloads.length})`)
+    // Releasing one active car immediately frees a slot for model #6 and destroys the evicted GPU assets.
+    activeStreet.release(2000)
+    let sixthReady = false
+    for (let t = 0; t < 200 && !sixthReady; t++) {
+      sixthReady = Boolean(activeStreet.type(activeModels[5], 0))
+      if (!sixthReady) await new Promise((r) => setTimeout(r, 10))
+    }
+    const liveAtlasesAfterSwap = (activeStats().texturesByLabel.get('hero-atlas') ?? []).filter((t) => !t.destroyed).length
+    check(sixthReady && activeStreet.typeCount <= PHONE_MAX_STREET_MESH_TYPES && liveAtlasesAfterSwap <= PHONE_MAX_STREET_MESH_TYPES,
+      `releasing an active car admits model #6 while keeping live GPU types <= ${PHONE_MAX_STREET_MESH_TYPES} (liveAtlases=${liveAtlasesAfterSwap})`)
+    activeStreet.clear()
+    activeHero.destroy()
+
     // A camera standing still with more types in range than the cap: prewarms must settle, not reload one another.
     let loads = 0
     const capped = createStreetMesh({
@@ -585,6 +660,346 @@ console.log('\n5. walkin-interiors.ts phone shell cache cap')
   const match = src.match(/const SHELL_CACHE_BYTES\s*=\s*\(DEVICE === 'phone'\s*\?\s*(\d+)\s*:\s*\d+\)\s*\*\s*1024\s*\*\s*1024/)
   check(Boolean(match) && Number(match[1]) <= 2,
     `walkin-interiors phone SHELL_CACHE_BYTES <= 2 MiB (got ${match ? `${match[1]} MiB` : 'unmatched'})`)
+}
+
+// ── 6. wheels.ts + wheel-pack.ts phone GPU & CPU LRU eviction (`wheels-vbuf-l0` / `gpuPieces` bound) ──
+console.log('\n6. wheels.ts + wheel-pack.ts phone GPU & CPU LRU eviction')
+{
+  const { device, stats } = createTrackingDevice()
+  const mockBuf = device.createBuffer({ label: 'mock-lights', size: 64, usage: GPUBufferUsage.STORAGE })
+  const createdByLabel = new Map()
+  const origCreateBuffer = device.createBuffer.bind(device)
+  device.createBuffer = (desc) => {
+    const buf = origCreateBuffer(desc)
+    const list = createdByLabel.get(buf.label) ?? []
+    list.push(buf)
+    createdByLabel.set(buf.label, list)
+    return buf
+  }
+  const prevFetch = globalThis.fetch
+  const makeSyntheticWhl1 = (wheelId) => {
+    const mkLod = (n, lod) => ({
+      vertices: new Float32Array(n * 15).fill(0.25),
+      indices: new Uint16Array(Array.from({ length: n }, (_, i) => i)),
+      indexFormat: 'uint16',
+      vertexCount: n,
+      indexCount: n,
+      lod,
+    })
+    return encodeWheelPack(
+      {
+        version: 1,
+        id: wheelId,
+        source: 'procedural',
+        rimShare: 0.62,
+        spokeCount: 5,
+        tread: 'rib',
+        shoulder: 0.2,
+        lettering: false,
+        caliper: [0.6, 0.1, 0.1],
+        cap: [0.3, 0.3, 0.3],
+        finish: { kind: 'painted', metalness: 0.9, roughness: 0.25, clearcoat: 0.5 },
+        levels: [
+          { lod: 0, vertexCount: 36, indexCount: 36, indexFormat: 'uint16' },
+          { lod: 1, vertexCount: 18, indexCount: 18, indexFormat: 'uint16' },
+          { lod: 2, vertexCount: 9, indexCount: 9, indexFormat: 'uint16' },
+        ],
+      },
+      [mkLod(36, 0), mkLod(18, 1), mkLod(9, 2)],
+    )
+  }
+
+  try {
+    check(PHONE_MAX_WHEEL_MESHES === 8, `PHONE_MAX_WHEEL_MESHES === 8 (got ${PHONE_MAX_WHEEL_MESHES})`)
+    check(PHONE_MAX_WHEEL_PACKS === 8, `PHONE_MAX_WHEEL_PACKS === 8 (got ${PHONE_MAX_WHEEL_PACKS})`)
+    clearWheelPackCache()
+    setWheelPackCacheCap(PHONE_MAX_WHEEL_PACKS)
+
+    const wh = await wheels(device, 'bgra8unorm', mockBuf, undefined, { maxMeshes: PHONE_MAX_WHEEL_MESHES })
+    const eye = [0, 20, 0]
+    const feet = [
+      { at: [8, 0, 2], max: 3, steers: true, drives: false },
+      { at: [8, 0, 18], max: 3, steers: true, drives: false },
+      { at: [36, 0, 2], max: 3, steers: false, drives: true },
+      { at: [36, 0, 18], max: 3, steers: false, drives: true },
+    ]
+    // Stream 16 distinct procedural wheel styles one car at a time (each car appears, drives away, next car arrives).
+    for (let i = 0; i < 16; i++) {
+      const look = { spokes: 5 + (i % 6), rim: [0.5 + i * 0.02, 0.52, 0.55], rimRatio: 0.52 + (i % 5) * 0.04 }
+      wh.step(1 / 60, [{
+        id: 100 + i,
+        pos: [0, 0, 0],
+        rot: [0, 0, 0, 1],
+        size: [44, 16, 20],
+        low: [0, 0, 0],
+        bornLow: [0, 0, 0],
+        bornCom: [22, 8, 10],
+        front: 0,
+        steerLimit: 0.5,
+        topSpeed: 300,
+        feet,
+        look,
+        hasFine: false,
+      }], () => 0)
+    }
+    // Wait a microtask for `queue.onSubmittedWorkDone()` deferred `.destroy()` callbacks.
+    await Promise.resolve()
+    const liveL0 = (createdByLabel.get('wheels-vbuf-l0') ?? []).filter((b) => !b.destroyed).length
+    const destroyedL0 = (createdByLabel.get('wheels-vbuf-l0') ?? []).filter((b) => b.destroyed).length
+    check(liveL0 <= PHONE_MAX_WHEEL_MESHES,
+      `live wheels-vbuf-l0 GPU buffers bounded <= ${PHONE_MAX_WHEEL_MESHES} (got ${liveL0} after 16 styles, destroyed=${destroyedL0})`)
+    check(destroyedL0 >= 8 && stats().destroyedBuffers >= 48,
+      `evicted wheel sets destroy all 6 LOD GPU buffers (destroyedL0=${destroyedL0}, totalDestroyedBuffers=${stats().destroyedBuffers})`)
+
+    // Verify WHL1 pack loading does NOT eagerly upload unused `whl1:<id>` meshes, detaches raw downloaded buffers,
+    // and enforces PHONE_MAX_WHEEL_PACKS CPU LRU eviction.
+    const downloadedWhlBufs = []
+    globalThis.fetch = async (url) => {
+      const m = String(url).match(/([a-z0-9_-]+)\.bin/i)
+      const id = m ? m[1] : 'wheel_fallback'
+      const raw = makeSyntheticWhl1(id)
+      const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
+      downloadedWhlBufs.push(ab)
+      return { ok: true, status: 200, arrayBuffer: async () => ab }
+    }
+    const vbufsBeforePack = (createdByLabel.get('wheels-vbuf-l0') ?? []).length
+    const packIds = Array.from({ length: 12 }, (_, i) => `phone_whl_${i}`)
+    for (const id of packIds) {
+      const loaded = await loadWheelPack(id, { baseHref: 'http://localhost/' })
+      assert.ok(loaded, `loaded WHL1 pack ${id}`)
+    }
+    const vbufsAfterPack = (createdByLabel.get('wheels-vbuf-l0') ?? []).length
+    const livePacks = packIds.filter((id) => getCachedWheelPack(id) !== null).length
+    const detachedWhl = downloadedWhlBufs.filter((b) => b.byteLength === 0).length
+    check(vbufsAfterPack === vbufsBeforePack,
+      `onWheelPackLoaded skips eager unused whl1:<id> GPU upload (vbufs ${vbufsBeforePack} -> ${vbufsAfterPack})`)
+    check(livePacks <= PHONE_MAX_WHEEL_PACKS,
+      `wheel-pack CPU LRU cache bounded <= ${PHONE_MAX_WHEEL_PACKS} (got ${livePacks} after 12 packs)`)
+    check(detachedWhl === downloadedWhlBufs.length && downloadedWhlBufs.length === 12,
+      `raw WHL1 ArrayBuffers detached immediately after decode (${detachedWhl}/${downloadedWhlBufs.length})`)
+    clearWheelPackCache()
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+}
+
+// ── 7. World transient edit compaction (`w_edits` bounded), retired buffer release, & DEVICE tier parity ──
+console.log('\n7. World transient edit compaction (w_edits bounded), retired buffer release, & DEVICE tier')
+{
+  const prevWorker = globalThis.Worker
+  globalThis.Worker = class IdleSpyWorker {
+    postMessage() {}
+    terminate() {}
+  }
+  const { device } = createTrackingDevice()
+  try {
+    // Switching dynamically from desktop -> phone via setBudgetTier must apply phone World caps (`DEVICE === 'phone'`).
+    setBudgetTier('desktop')
+    const desktopWorld = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
+    setBudgetTier('phone')
+    const world = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
+    check(desktopWorld.maxWorkerWasmBytes === Infinity && world.maxWorkerWasmBytes === (32 << 20),
+      `World uses resolved DEVICE tier for maxWorkerWasmBytes (desktop=${desktopWorld.maxWorkerWasmBytes / MB} MiB, phone=${world.maxWorkerWasmBytes / MB} MiB)`)
+    desktopWorld.close?.()
+
+    world.update([0, 0, 0])
+    world.setEditFocus(0, 0)
+    const perm1 = ball(10, 10, 10, 2, 8)
+    world.edit(perm1)
+    const perm1Seq = world.editCount
+    const retiredBuffers = []
+    for (let i = 0; i < 400; i++) {
+      const e = rows([i * 2, i * 2 + 1, 10, 10, 8], [i * 2, 10, 10, i * 2 + 1, 11, 11])
+      e.transient = { id: i + 1, age: 0, serials: [i + 1], bytes: e.words.byteLength, box: e.box }
+      retiredBuffers.push(e.words.buffer)
+      world.edit(e)
+    }
+    const perm2 = ball(20, 10, 10, 2, 8)
+    world.edit(perm2)
+    const perm2Seq = world.editCount
+    const seqBeforeRetire = world.editCount
+    check(world.done().length === 402 && seqBeforeRetire === 402,
+      `400 transient + 2 permanent edits recorded (done=${world.done().length}, editCount=${seqBeforeRetire})`)
+
+    // Drive 2 km away -> all 400 transient edits retire and compact out of world.done() (`w_edits`).
+    world.setEditFocus(20_000, 0)
+    const afterDone = world.done()
+    const detachedEdits = retiredBuffers.filter((b) => b.byteLength === 0).length
+    check(afterDone.length === 2,
+      `compacted retired transient edits out of w_edits (done.length 402 -> ${afterDone.length}; permanent edits kept)`)
+    check(detachedEdits === retiredBuffers.length,
+      `retired transient edit words buffers detached immediately (${detachedEdits}/${retiredBuffers.length})`)
+    check(world.editCount === seqBeforeRetire && world.hasLiveEdit(perm1Seq) && world.hasLiveEdit(perm2Seq) && !world.hasLiveEdit(perm1Seq + 1),
+      `monotonic editCount & hasLiveEdit survive compaction (editCount=${world.editCount}, perm1=${world.hasLiveEdit(perm1Seq)}, retired=${world.hasLiveEdit(perm1Seq + 1)})`)
+
+    // Pushing a new edit after compaction must still be visible via editsSince(seqBeforeRetire) for boards.ts.
+    const perm3 = ball(20_000, 10, 0, 2, 8)
+    world.edit(perm3)
+    const since = world.editsSince(seqBeforeRetire)
+    check(since.length === 1 && since[0] === perm3 && world.editCount === seqBeforeRetire + 1,
+      `editsSince() still tracks new edits after compaction (since=${since.length}, editCount=${world.editCount})`)
+    world.close?.()
+  } finally {
+    setBudgetTier('phone')
+    globalThis.Worker = prevWorker
+  }
+}
+
+// ── 8. World over-32-MiB worker recycle before askOnAnswer refill + mover.ts phone tier sync ──
+console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier sync')
+{
+  const prevWorker = globalThis.Worker
+  const spawned = []
+  globalThis.Worker = class RecycleSpyWorker {
+    constructor(url) {
+      this.url = String(url)
+      this.onmessage = null
+      this.onerror = null
+      this.sent = []
+      this.terminated = false
+      spawned.push(this)
+    }
+    postMessage(msg) {
+      if (msg?.tiles) { msg.tiles.close?.(); return }
+      this.sent.push(msg)
+    }
+    terminate() { this.terminated = true }
+  }
+  const { device } = createTrackingDevice()
+  try {
+    // 1-worker phone setup with askOnAnswer enabled: continuous streaming where worker reports 38 MiB (> 32 MiB).
+    const world = new World(device, {
+      grid: [4, 4, 4],
+      levels: 1,
+      poolWords: 65_536,
+      workers: 1,
+      askOnAnswer: true,
+      maxWorkerWasmBytes: 32 << 20,
+      recycleCooldownMs: 20_000,
+    })
+    world.update([0, 0, 0])
+    const w0 = spawned[0]
+    assert.ok(w0.sent.length >= 1, 'initial worker received column asks')
+    const initialSent = w0.sent.length
+    // Answer the first ask reporting 38 MiB (> 32 MiB ceiling): maybeRecycle MUST fire BEFORE askOnAnswer refills w0!
+    const first = w0.sent.shift()
+    w0.onmessage({
+      data: {
+        id: first.id, level: first.level, sx: first.sx, sz: first.sz, y0: first.y0,
+        sizes: new Uint32Array(first.y1 - first.y0 + 1), words: new Uint32Array(0),
+        ms: 1, refused: 0, wasmBytes: 38 << 20,
+      },
+    })
+    check(w0.sent.length === initialSent - 1,
+      `over-32-MiB worker does NOT receive new askOnAnswer refill once retiring (remaining=${w0.sent.length})`)
+    // Drain any remaining in-flight ask on w0 -> w0 terminates cleanly and a fresh worker takes over!
+    while (w0.sent.length) {
+      const m = w0.sent.shift()
+      w0.onmessage({
+        data: {
+          id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
+          sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
+          ms: 1, refused: 0, wasmBytes: 38 << 20,
+        },
+      })
+    }
+    check(w0.terminated === true && spawned.length === 2 && world.stats.crashed === 0,
+      `1-worker phone recycles cleanly at 38 MiB with 0 crashes (terminated=${w0.terminated}, workers=${spawned.length}, crashed=${world.stats.crashed})`)
+    world.close?.()
+  } finally {
+    globalThis.Worker = prevWorker
+  }
+
+  // Verify mover.ts applies phone budget to its worker-local bay.ts (`HOLD.keep = [4,3,2]`, `DEVICE = 'phone'`)
+  // even when spawned without desktop screen/touch globals, and physics-bridge forwards `&tier=`.
+  const moverProbe = `
+    import { registerHooks } from 'node:module'
+    const mem = new WebAssembly.Memory({ initial: 16 })
+    const budgetCalls = []
+    const fakeCore = {
+      memory: mem,
+      world_budget(tier, keeps, maxBodies, maxFires) { budgetCalls.push([tier, keeps, maxBodies, maxFires]) },
+      world_set_focus() {},
+      world_page_retires_edits() {},
+    }
+    let bayState = null
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === './bay.ts') return { url: 'vw-mock:mover-bay', shortCircuit: true }
+        return nextResolve(specifier, context)
+      },
+      load(url, context, nextLoad) {
+        if (url === 'vw-mock:mover-bay') {
+          return {
+            format: 'module',
+            shortCircuit: true,
+            source: \`
+              export const HOLD = { keep: [28, 12, 8], pageKeep: [28, 12, 8], bytes: 128 << 20 };
+              export let DEVICE = 'desktop';
+              export const BUDGETS = { phone: { keep: [4, 3, 2], maxBodies: 24, maxFires: 600 }, tablet: { keep: [8, 6, 4], maxBodies: 64, maxFires: 1800 }, desktop: { keep: [28, 12, 8], maxBodies: 128, maxFires: 4000 } };
+              export const setBudgetTier = (t) => { DEVICE = t === 'phone' ? 'phone' : 'desktop'; HOLD.keep = [...BUDGETS[t].keep]; globalThis.__bayTier = { t, DEVICE, keep: HOLD.keep }; return BUDGETS[t] };
+              export const open = async () => globalThis.__fakeCore;
+              export const near = async () => true;
+              export const need = async () => true;
+              export const ground = () => 0;
+              export const holds = () => true;
+              export const setTaken = () => {};
+              export const unpin = () => {};
+              export const dropped = () => {};
+            \`,
+          }
+        }
+        return nextLoad(url, context)
+      },
+    })
+    globalThis.__fakeCore = fakeCore
+    globalThis.location = new URL('http://localhost/page/mover.ts?bay=1&tier=phone')
+    globalThis.self = { onmessage: null, postMessage() {} }
+    await import(${JSON.stringify(new URL('../page/mover.ts', import.meta.url).href)})
+    await new Promise((r) => setTimeout(r, 30))
+    globalThis.self.onmessage?.({ data: { budget: { tier: 2, keeps: 16, maxBodies: 48, maxFires: 1200, pageRetiresEdits: true } } })
+    await new Promise((r) => setTimeout(r, 30))
+    console.log(JSON.stringify({ budgetCalls, bayTier: globalThis.__bayTier }))
+  `
+  const moverOut = execFileSync(process.execPath, ['--input-type=module', '-e', moverProbe], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+    timeout: 15_000,
+  })
+  const { budgetCalls: moverBudgets, bayTier } = JSON.parse(moverOut.trim().split('\n').at(-1))
+  check(bayTier?.t === 'phone' && bayTier?.DEVICE === 'phone' && JSON.stringify(bayTier?.keep) === '[4,3,2]',
+    `mover.ts syncs worker-local bay.ts to phone tier & HOLD.keep=[4,3,2] (got ${JSON.stringify(bayTier)})`)
+  check(moverBudgets.some((b) => b[0] === 2 && b[1] <= 16),
+    `mover.ts invokes core.world_budget(2, ...) on phone budget (got ${JSON.stringify(moverBudgets)})`)
+  const pbSrc = readFileSync(new URL('../page/main/physics-bridge.ts', import.meta.url), 'utf8')
+  check(pbSrc.includes('`../mover.ts${BAY}${moverTierQuery()}`') && pbSrc.includes('`../mover.ts${BAY}${tierQuery}`'),
+    'physics-bridge.ts forwards resolved tier query param to both mover.ts and shadow mover worker URLs')
+}
+
+// ── 9. Phone jsPageBacking: stored.ts detaches decoded Brotli body & bay.ts keeps phone tiles detachable ──
+console.log('\n9. Phone jsPageBacking: stored.ts detaches decoded .br body & bay.ts phone tile buffers')
+{
+  const prevFetch = globalThis.fetch
+  const payload = new Uint8Array(64 * 1024)
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 17) & 255
+  const compressed = new Uint8Array(brotliCompressSync(payload))
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('.br')) {
+      return new Response(compressed, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+    }
+    return new Response(null, { status: 404 })
+  }
+  try {
+    const res = await fetchStored('http://localhost/bay/test-tile.bay')
+    const got = new Uint8Array(await res.arrayBuffer())
+    check(res.ok && got.byteLength === payload.byteLength && got[0] === payload[0] && got[got.length - 1] === payload[payload.length - 1],
+      `fetchStored returns exact Brotli-decoded bytes after releasing intermediate body (${got.byteLength} B)`)
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+  const baySrc = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
+  check(baySrc.includes('function toStreamTileBuffer') && baySrc.includes("DEVICE === 'phone' ? buf : toShared(buf)"),
+    'bay.ts keeps phone streamed tiles as detachable ArrayBuffers instead of un-detachable SharedArrayBuffers')
 }
 
 console.log(`\nphone-streaming-lifecycle: ${passed} passed, ${failed} failed`)

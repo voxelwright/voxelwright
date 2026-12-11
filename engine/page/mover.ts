@@ -2,7 +2,7 @@
 // bodies and the world as they meet it. The page tells it of each blast, which answers with
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
-import { dropped, ground, holds, near, need, open, setTaken, unpin } from './bay.ts'
+import { dropped, ground, holds, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import { retireCoreEdits, wasmView, writeCoreEdits } from './wasm.ts'
 
@@ -184,6 +184,10 @@ let podiumOn = false
 const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (podiumOn) core.world_podium?.(1)
   if (coreBudget !== null) {
+    // Sync worker-side `bay.ts` tier caps (`HOLD.keep`, `DEVICE`) in case the mover started without `&tier=` (#544).
+    if (typeof setBudgetTier === 'function') {
+      setBudgetTier(coreBudget.tier === 2 ? 'phone' : coreBudget.tier === 1 ? 'tablet' : 'desktop')
+    }
     if (coreBudget.pageRetiresEdits) core.world_page_retires_edits?.()
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)

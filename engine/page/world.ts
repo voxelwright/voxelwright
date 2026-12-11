@@ -22,7 +22,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, end, lookaheadOf, share, silent, TIER, TIER_CODE } from './bay.ts'
+import { BAY, DEVICE, end, lookaheadOf, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -366,6 +366,13 @@ interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map
 /** Shared zero-run words buffer replacing pruned distant `Runs`/`Rows` edits on phone while preserving each tombstone's `box` so `world.swap([])` and `sun.spoil()` still invalidate every resident GPU sector and shadow tile (#544). */
 const PRUNED_WORDS = Int32Array.of(2, 0)
 const RETIRED_EDIT: Edit = { words: PRUNED_WORDS, box: [0, 0, 0, 0, 0, 0] }
+/** Releases an exclusively owned `Edit.words` backing store synchronously on retirement/pruning (#544). */
+function releaseOwnedEditWords(edit: Edit): void {
+  const w = edit.words
+  if (w !== PRUNED_WORDS && w.byteLength > 0 && w.byteOffset === 0 && w.byteLength === w.buffer.byteLength) {
+    releaseBuffer(w.buffer)
+  }
+}
 
 /** Synthesized `Edit`s created by `tidy()`/`merge()` (not shared by reference with `this.edits`): only these own extra `ArrayBuffer` memory in `World.reach` (#544). */
 const mergedEdits = new WeakSet<Edit>()
@@ -403,6 +410,9 @@ export class World {
   /** Optional callback receiving drained systemic physics & chemistry events from workers (#601). */
   onPillarEvents: ((events: DrainedPillarEvents) => void) | null = null
   private edits: Edit[] = []
+  private editSeqs: number[] = []
+  private editSeq = 0
+  private retiredEdits = 0
   private editsBytes = 0
   /** One retirement decision covers all drawing records for the group. */
   private transientEdits = new Map<TransientEditGroup, number[]>()
@@ -473,7 +483,7 @@ export class World {
   private answerSendsThisFrame = 0
   private static readonly MAX_PENDING_TAKES = 20
   /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
-  leadParams: LookaheadParams = lookaheadOf(TIER)
+  leadParams: LookaheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
   private readonly eyeTracker = createVelocityTracker()
   /** The lead as of the last update, cells (0, 0: none). */
   private leadX = 0
@@ -487,9 +497,9 @@ export class World {
   constructor(device: GPUDevice, options: WorldOptions) {
     this.device = device
     this.options = options
-    this.maxEditsBytes = options.maxEditsBytes ?? (TIER === 'phone' ? 3 << 20 : Infinity)
-    this.maxReachBytes = options.maxReachBytes ?? (TIER === 'phone' ? 4 << 20 : 64 << 20)
-    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (TIER === 'phone' ? 32 << 20 : Infinity)
+    this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
+    this.maxReachBytes = options.maxReachBytes ?? (DEVICE === 'phone' ? 4 << 20 : 64 << 20)
+    this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 32 << 20 : Infinity)
     this.recycleCooldownMs = options.recycleCooldownMs ?? 20_000
     const { grid, levels, poolWords } = options
     if (grid.some((g) => g < 4 || (g & (g - 1)))) throw new Error('a box is 4, 8, 16 or 32 sectors a side')
@@ -521,7 +531,7 @@ export class World {
         this.tidied(e.data)
         // A merge that failed left a core that may have trapped: the maker is let go, as one that failed a column is.
         if (e.data.failed) { lose({ cause: 'failed', message: `merge: ${String(e.data.failed).slice(0, 380)}` }); return }
-        if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) this.recycle(slot)
+        this.maybeRecycle(slot)
         return
       }
       if (isPillarAnswer(e.data)) {
@@ -537,6 +547,7 @@ export class World {
             pending.resolve(reply)
           }
         }
+        this.maybeRecycle(slot)
         return
       }
       const msg = e.data
@@ -569,6 +580,10 @@ export class World {
       } else {
         this.applyAnswer(msg, began)
       }
+      // Check the Wasm ceiling BEFORE `askOnAnswer` refills `slot`, so an over-budget worker stops taking new
+      // asks immediately and drains cleanly to 0 in-flight work (#544).
+      this.maybeRecycle(slot)
+      if (!this.workers.includes(slot)) return
       // With `askOnAnswer`, the maker that answered is asked for its next column now, not at the next frame's `update`
       // (#704): asked once a frame, a maker that makes a column in 13 ms stands idle for the rest of a 33 ms frame, and
       // at 40 m/s the stream falls behind with half its makers idle. During live play (`takeBudgetMs > 0`), cap
@@ -576,21 +591,11 @@ export class World {
       // empty/sky columns after a box shift cannot spin up a 6-8 ms `postMessage` ping-pong storm inside one frame.
       const allowRefill = this.takeBudgetMs <= 0
         || (this.pendingTakeCount < World.MAX_PENDING_TAKES && this.answerSendsThisFrame < Math.max(2, this.workers.length * 2))
-      if (this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
+      if (!slot.retiring && this.askOnAnswer && allowRefill && this.asks.length && !this.resting) {
         const sent = this.takeBudgetMs > 0 ? this.sendTo(slot, 1) : (this.send(), 1)
         this.answerSendsThisFrame += sent
         // What this send spent on columns' edits is this interval's, said now (said at the next `update` it landed a row late).
         if (began && (this.sentReachMs > 0 || this.sentTidyMs > 0)) { streamUpdate(0, 0, 0, 0, this.sentReachMs, this.sentTidyMs); this.sentReachMs = 0; this.sentTidyMs = 0 }
-      }
-      // Wasm linear memory can only grow; once a maker crosses its tier ceiling, drain in-flight asks and recycle it
-      // cleanly with zero lost asks and without incrementing `stats.crashed` (#544).
-      const recycleNow = performance.now()
-      if (!slot.retiring && slot.wasmBytes > this.maxWorkerWasmBytes && recycleNow - this.lastRecycleAt >= this.recycleCooldownMs) {
-        slot.retiring = true
-        this.lastRecycleAt = recycleNow
-      }
-      if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) {
-        this.recycle(slot)
       }
     }
     worker.onerror = (e) => {
@@ -666,6 +671,22 @@ export class World {
       }
     }
     if (woke) this.plan = true
+  }
+  /** Checks whether `slot` crossed `maxWorkerWasmBytes` and recycles it once drained (#544). */
+  private maybeRecycle(slot: Maker) {
+    if (!Number.isFinite(this.maxWorkerWasmBytes)) return
+    const recycleNow = performance.now()
+    if (!slot.retiring && slot.wasmBytes > this.maxWorkerWasmBytes) {
+      const hardOver = slot.wasmBytes > this.maxWorkerWasmBytes * 1.15
+      const cooldown = hardOver ? Math.min(this.recycleCooldownMs, 5_000) : this.recycleCooldownMs
+      if (recycleNow - this.lastRecycleAt >= cooldown) {
+        slot.retiring = true
+        this.lastRecycleAt = recycleNow
+      }
+    }
+    if (slot.retiring && slot.busy === 0 && slot.pillarIds.size === 0) {
+      this.recycle(slot)
+    }
   }
   /** Cleanly terminates an idle maker worker whose Wasm linear memory exceeded `maxWorkerWasmBytes` and hires a fresh replacement (#544). */
   private recycle(slot: Maker) {
@@ -768,8 +789,11 @@ export class World {
 
   /** Something was done to the world. Every sector it reaches is made again; the old one is shown until then. */
   edit(e: Edit) {
+    this.editSeq++
     if (e === RETIRED_EDIT) {
       this.edits.push(e)
+      this.editSeqs.push(this.editSeq)
+      this.retiredEdits++
       return
     }
     // The first edit of finer cells (tags 3 and 4) turns the switch on, before the sectors it reaches are made again with it.
@@ -784,6 +808,7 @@ export class World {
       members.push(this.edits.length)
     }
     this.edits.push(e)
+    this.editSeqs.push(this.editSeq)
     this.editsBytes += e.words.byteLength
     this.touch(e, true)
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits(e)
@@ -808,6 +833,9 @@ export class World {
     const old = this.edits
     for (const columns of this.reach) if (columns) for (const list of columns.values()) releaseMerged(list)
     this.edits = []
+    this.editSeqs = []
+    this.editSeq = 0
+    this.retiredEdits = 0
     this.editsBytes = 0
     this.transientEdits.clear()
     this.transientBytes = 0
@@ -835,7 +863,7 @@ export class World {
     other.dropPendingTakes()
     this.flush()
     other.flush()
-    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -1005,12 +1033,45 @@ export class World {
         const edit = this.edits[at]
         this.editsBytes -= edit.words.byteLength
         this.edits[at] = RETIRED_EDIT
+        this.retiredEdits++
         // Cached merged rows can contain the retired cells too. Rebuild from the remaining history.
         this.touch(edit, false, true)
+        releaseOwnedEditWords(edit)
         retired.push(edit)
       }
     }
-    if (groups.length) this.onRetireTransient?.(groups, retired)
+    if (groups.length) {
+      this.onRetireTransient?.(groups, retired)
+      this.compactRetiredEdits()
+    }
+  }
+
+  /** Compacts `RETIRED_EDIT` tombstones out of `this.edits` and remaps `transientEdits` indices so `w_edits` stays bounded (#544). */
+  private compactRetiredEdits() {
+    if (this.retiredEdits < 64 && (this.retiredEdits < 16 || this.retiredEdits * 2 < this.edits.length)) return
+    const n = this.edits.length
+    const remap = new Int32Array(n).fill(-1)
+    let keep = 0
+    for (let i = 0; i < n; i++) {
+      if (this.edits[i] === RETIRED_EDIT) continue
+      remap[i] = keep
+      if (keep !== i) {
+        this.edits[keep] = this.edits[i]
+        this.editSeqs[keep] = this.editSeqs[i]
+      }
+      keep++
+    }
+    this.edits.length = keep
+    this.editSeqs.length = keep
+    this.retiredEdits = 0
+    for (const members of this.transientEdits.values()) {
+      let w = 0
+      for (let i = 0; i < members.length; i++) {
+        const next = remap[members[i]]
+        if (next >= 0) members[w++] = next
+      }
+      members.length = w
+    }
   }
 
   /**
@@ -1066,7 +1127,9 @@ export class World {
     // monotonic (`boards.ts`) and `world.swap([])` / `sun.spoil()` still invalidate every affected GPU sector (#544).
     for (let i = 0; i < prunedIndices.length; i++) {
       const idx = prunedIndices[i]
-      this.edits[idx] = { words: PRUNED_WORDS, box: this.edits[idx].box }
+      const prev = this.edits[idx]
+      this.edits[idx] = { words: PRUNED_WORDS, box: prev.box }
+      releaseOwnedEditWords(prev)
     }
     // Splice retired raw edit references out of overlapping `reach` columns in place (zero re-merge storms):
     // already-merged `ownedReachBytes` summaries do not reference retired raw `Int32Array`s and stay intact (#544).
@@ -1322,6 +1385,33 @@ export class World {
 
   /** Everything done to the world so far, in order. */
   done(): readonly Edit[] { return this.edits }
+  /** Monotonic edit sequence counter (never shrinks when retired transient edits compact, #544). */
+  get editCount(): number { return this.editSeq }
+  /** Live edits added strictly after `seq` (for incremental listeners like `boards.ts` across compaction). */
+  editsSince(seq: number): readonly Edit[] {
+    if (seq >= this.editSeq || !this.edits.length) return []
+    if (seq <= 0) return this.edits
+    let lo = 0, hi = this.editSeqs.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.editSeqs[mid] <= seq) lo = mid + 1
+      else hi = mid
+    }
+    return lo < this.edits.length ? this.edits.slice(lo) : []
+  }
+  /** Whether the non-transient edit pushed at monotonic sequence `seq` still holds live cells (`words.length > 2`). */
+  hasLiveEdit(seq: number): boolean {
+    if (seq <= 0 || seq > this.editSeq) return false
+    let lo = 0, hi = this.editSeqs.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1
+      const v = this.editSeqs[mid]
+      if (v === seq) return (this.edits[mid]?.words.length ?? 0) > 2
+      if (v < seq) lo = mid + 1
+      else hi = mid - 1
+    }
+    return false
+  }
 
   private release(level: Level, slot: number) {
     if (level.at[slot] >= 0) this.deferFree(level.at[slot], level.size[slot])
@@ -1379,7 +1469,7 @@ export class World {
     }
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits()
     for (const w of this.workers) {
-      if (w.retiring && w.busy === 0 && w.pillarIds.size === 0) this.recycle(w)
+      this.maybeRecycle(w)
     }
     const now = performance.now()
     if (this.again.length) this.retry()
@@ -1787,7 +1877,7 @@ export class World {
   /** A column's edits made fewer on this thread (tidy.ts `planTidy`, the page's own core's `merge`): tests, and with `tidyOnMakers` off. */
   private tidy(reach: Edit[], level: number, sx: number, sz: number) {
     const { lod, x0, x1, z0, z1 } = this.tidyColumn(level, sx, sz)
-    const plan = planTidy(reach, (edits) => this.options.merge(edits, lod, x0, x1, z0, z1), maxMergeWordsOf(TIER))
+    const plan = planTidy(reach, (edits) => this.options.merge(edits, lod, x0, x1, z0, z1), maxMergeWordsOf(DEVICE))
     if (plan) this.adoptTidy(reach, level, column(sx, sz), plan.out, plan.created)
   }
 
@@ -1816,7 +1906,7 @@ export class World {
     target.pillarIds.add(id)
     this.tidyPending.set(id, { level, key, list: reach, snap: reach.slice(), maker: target })
     this.stats.tidiesAway++
-    target.worker.postMessage({ kind: 'tidy', id, lod, x0, x1, z0, z1, maxWords: maxMergeWordsOf(TIER), words, ends, boxes } satisfies TidyAsk, [words.buffer, ends.buffer, boxes.buffer])
+    target.worker.postMessage({ kind: 'tidy', id, lod, x0, x1, z0, z1, maxWords: maxMergeWordsOf(DEVICE), words, ends, boxes } satisfies TidyAsk, [words.buffer, ends.buffer, boxes.buffer])
   }
 
   /** A maker's merged column (`tidyAway`): kept where the column's list still starts with the edits it was made from. */

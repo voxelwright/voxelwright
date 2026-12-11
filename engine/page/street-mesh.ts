@@ -134,13 +134,12 @@ export function createStreetMesh(o: {
     for (const k of [...paints.keys()]) if (k.startsWith(prefix)) paints.delete(k)
   }
 
-  /** Evicts least-recently-used idle car model types (0 active sleeping cars) past `maxTypesCap()` so phone VRAM plateaus (#544). */
-  const evictIdleTypes = (protect?: StreetMeshModel) => {
-    const cap = maxTypesCap()
-    if (!Number.isFinite(cap)) return
+  /** Evicts least-recently-used idle car model types (0 active sleeping cars) past `limit` so phone VRAM plateaus (#544). */
+  const evictIdleTypes = (protect?: StreetMeshModel, limit = maxTypesCap()) => {
+    if (!Number.isFinite(limit)) return
     let readyCount = 0
     for (const st of types.values()) if (st.status === 'ready') readyCount++
-    while (readyCount > cap) {
+    while (readyCount > limit) {
       let victimM: StreetMeshModel | null = null
       let victimSt: TypeReady | null = null
       for (const [m, st] of types) {
@@ -283,11 +282,22 @@ export function createStreetMesh(o: {
       if (!state) { if (roomToWarm()) loadType(m, paint); return }
       if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); paintOf(m, paint) }
     },
-    /** The model's skins once loaded (and starts loading them); undefined while loading or when it has none. */
+    /** The model's skins once loaded (and starts loading them if within the phone type cap); undefined while loading or capped. */
     type(m: StreetMeshModel, paint: number): TypeReady | undefined {
       if (!m.heroMesh || !m.motor) return undefined
       const state = types.get(m)
-      if (!state) { loadType(m, paint); return undefined }
+      if (!state) {
+        const cap = maxTypesCap()
+        if (Number.isFinite(cap)) {
+          // Make room by evicting an idle type first; if all `cap` slots are actively worn or loading, keep this car on voxels (#544).
+          evictIdleTypes(undefined, Math.max(0, cap - 1))
+          let held = 0
+          for (const st of types.values()) if (st.status === 'loading' || st.status === 'ready') held++
+          if (held >= cap) return undefined
+        }
+        loadType(m, paint)
+        return undefined
+      }
       if (state.status === 'ready') { state.lastUsed = ++useTick; state.askedAt = performance.now(); return state }
       return undefined
     },

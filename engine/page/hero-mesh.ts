@@ -13,6 +13,7 @@ import { DYN_SHADOW_STRUCTS_WGSL } from './march-shade-wgsl.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { buildCrashField, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, CRASH_SHADING_WGSL, crashCpuCounts, crashGridShown, crashSettings, crashSettingsRevision, hideCrashGrid, sampleCrashGrid, showCrashGrid, type CrashGridShown, type DeformState, type DeformVec3 } from './crash-field.ts'
 import { DEVICE } from './bay.ts'
+import { releaseBuffer } from './wasm.ts'
 
 export const HERO_INSTANCE_BYTES = 848
 export const HERO_SHADOW_BYTES = 640
@@ -1204,6 +1205,9 @@ export function surfaceMaskLevels(pixels: Uint8Array<ArrayBuffer>, side: number,
   const levels = maskMips(pixels, side)
   let first = 0
   while ((side >> first) > maxSide && first < levels.length - 1) first++
+  for (let i = 0; i < first; i++) {
+    if (levels[i] !== pixels) releaseBuffer(levels[i].buffer)
+  }
   return { side: side >> first, levels: levels.slice(first) }
 }
 /**
@@ -1214,11 +1218,15 @@ export function surfaceMaskLevels(pixels: Uint8Array<ArrayBuffer>, side: number,
 export type HeroGet = (url: string, init?: RequestInit) => Promise<Response>
 export async function loadSurfaceMask(get: HeroGet, mask: HeroSurfaceMaskDescriptor, signal: AbortSignal,
     decode: (payload: ArrayBuffer, side: number) => Promise<Uint8Array<ArrayBuffer>> = decodeSurfaceMask): Promise<Uint8Array<ArrayBuffer> | null> {
+  let payload: ArrayBuffer | null = null
   try {
-    return await decode(await fetchVerified(get, mask.url, mask.byteLength, mask.sha256, signal, 'Hero surface mask'), mask.side)
+    payload = await fetchVerified(get, mask.url, mask.byteLength, mask.sha256, signal, 'Hero surface mask')
+    return await decode(payload, mask.side)
   } catch (error) {
     if (!signal.aborted) console.warn(`Hero surface mask unavailable, drawing coarse paint and trim: ${error instanceof Error ? error.message : String(error)}`)
     return null
+  } finally {
+    if (payload) releaseBuffer(payload)
   }
 }
 /** Decode the PNG mask without premultiplying or colour-converting it; its alpha is 0 or 255 only. */
@@ -1365,15 +1373,22 @@ async function prepareAssetPaced(
   })
   const vertices = await scheduleHeroSlice(() => {
     checkLive()
-    return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
+    try {
+      return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
+    } finally {
+      releaseBuffer(occluded.buffer)
+    }
   })
   const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
   const maskData = mask && input.surfaceMask && maskSide > 0
     ? await scheduleHeroSlice(() => {
       checkLive()
-      return surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
+      const res = surfaceMaskLevels(mask, maskSide, surfaceMaskSide)
+      if (!res.levels.includes(mask)) releaseBuffer(mask.buffer)
+      return res
     })
     : null
+  if (mask && !maskData) releaseBuffer(mask.buffer)
   const atlasMips = await scheduleHeroSlice(() => {
     checkLive()
     const totalMips = Math.log2(step1.mesh.atlasSide) + 1
@@ -1389,6 +1404,14 @@ async function prepareAssetPaced(
   return {
     mesh: step1.mesh, draws: step1.draws, rects: step1.rects, vertices,
     atlasMips, maskData, backing: step1.backing, solidMask: step1.solidMask, size: restSize, gridSize, gridPer, gridOrigin,
+  }
+}
+
+function releasePreparedStaging(prep: PreparedAsset) {
+  releaseBuffer(prep.vertices.buffer)
+  for (const level of prep.atlasMips) releaseBuffer(level.buffer)
+  if (prep.maskData) {
+    for (const level of prep.maskData.levels) releaseBuffer(level.buffer)
   }
 }
 
@@ -1429,6 +1452,11 @@ function destroyAsset(asset: Asset) {
   asset.vertexCharts?.destroy()
   asset.atlas.destroy()
   asset.surfaceMask?.destroy()
+  releaseBuffer(asset.mesh.vertices.buffer)
+  releaseBuffer(asset.mesh.indices.buffer)
+  releaseBuffer(asset.rects.buffer)
+  releaseBuffer(asset.backing.buffer)
+  releaseBuffer(asset.solidMask.buffer)
 }
 
 interface CacheEntry {
@@ -1483,29 +1511,42 @@ function acquire(device: GPUDevice, input: HeroAssetInput, get: HeroGet) {
       }
       checkLive()
       // Pace decode/prep/upload across frame-budgeted slices so newly encountered mesh cars never stall one frame.
-      const prep = await prepareAssetPaced(device, payload, input, mask, checkLive)
-      const { asset, failure, scopePromises } = await scheduleHeroSlice(() => {
-        checkLive()
-        device.pushErrorScope('out-of-memory')
-        device.pushErrorScope('validation')
-        let uploaded: Asset | undefined
-        let err: unknown
-        try {
-          uploaded = uploadPreparedAsset(device, prep)
-        } catch (error) {
-          err = error
+      let prep: PreparedAsset | null = null
+      try {
+        prep = await prepareAssetPaced(device, payload, input, mask, checkLive)
+        const readyPrep = prep
+        const { asset, failure, scopePromises } = await scheduleHeroSlice(() => {
+          checkLive()
+          device.pushErrorScope('out-of-memory')
+          device.pushErrorScope('validation')
+          let uploaded: Asset | undefined
+          let err: unknown
+          try {
+            uploaded = uploadPreparedAsset(device, readyPrep)
+          } catch (error) {
+            err = error
+          } finally {
+            // Release all CPU-only staging buffers (`vertices`, `atlasMips`, `maskData`, raw HMS1 `payload`) right after GPU upload (#544).
+            releasePreparedStaging(readyPrep)
+            releaseBuffer(payload)
+          }
+          // Pop both scopes synchronously before any await so concurrent uploads cannot nest them.
+          return { asset: uploaded, failure: err, scopePromises: [device.popErrorScope(), device.popErrorScope()] as const }
+        })
+        const errors = (await Promise.all(scopePromises)).filter(e => e !== null)
+        if (!asset) throw failure
+        if (errors.length || cache.get(key) !== created || abort.signal.aborted) {
+          destroyAsset(asset)
+          throw new Error(errors.length ? errors.map(e => e.message).join(', ') : 'HMS1 upload superseded')
         }
-        // Pop both scopes synchronously before any await so concurrent uploads cannot nest them.
-        return { asset: uploaded, failure: err, scopePromises: [device.popErrorScope(), device.popErrorScope()] as const }
-      })
-      const errors = (await Promise.all(scopePromises)).filter(e => e !== null)
-      if (!asset) throw failure
-      if (errors.length || cache.get(key) !== created || abort.signal.aborted) {
-        destroyAsset(asset)
-        throw new Error(errors.length ? errors.map(e => e.message).join(', ') : 'HMS1 upload superseded')
+        created.asset = asset
+        return asset
+      } catch (err) {
+        if (prep) releasePreparedStaging(prep)
+        releaseBuffer(payload)
+        if (mask) releaseBuffer(mask.buffer)
+        throw err
       }
-      created.asset = asset
-      return asset
     }) }
     cache.set(key, created)
     entry = created
