@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions } from '../page/actions.ts'
 import { createDoorSmashApp } from '../page/delivery-ui.ts'
-import { findOverlaps } from '../page/hud-shell.ts'
+import { findOverlaps, hudScaleFor } from '../page/hud-shell.ts'
 import { BAYOS_HOME_ORDER, BAYOS_ROUTES, bayosForm, DRAWER_MAX_PX, DRAWER_MIN_PX, DRAWER_SHARE, drawerWidth, isSkyTap, ROAD_AHEAD, SHEET_SHARE, sfWeatherLine, stowKey, swipeStows } from '../page/phone.ts'
 import { createFixerApp, fixerView } from '../page/police-ui.ts'
 import { createGarageApp } from '../page/garage.ts'
@@ -400,6 +400,59 @@ check('while the strip is out the objective is put away, a notice drops under it
   const noticeTop = num(rule(phoneCss, `${on} #notices`), /top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\) !important/)
   assert.ok(noticeTop >= stripBox(844, NO_INSETS).bottom, `a notice at ${noticeTop}px would lie on the strip`)
   assert.match(rule(phoneCss, `${on} [data-panel="drive-hud"] :is(.dh-cam, .dh-note)`) ?? '', /display:\s*none !important/)
+})
+
+// ── 13. Desktop driving handset clears Settings (.fold) & landscape Radio volume slider clears speaker glyph ──
+const deskDriveBox = (css, vh) => {
+  const driveBottom = num(rule(css, 'html.riding.driving [data-panel="phone"].form-desk'), /bottom:\s*max\((\d+)px/)
+  const base = rule(css, '.ph-chassis')
+  const baseMax = num(base, /height:\s*min\((\d+)px/), baseMargin = num(base, /-\s*(\d+)px\)\)/)
+  const driveChassis = rule(css, 'html.riding.driving [data-panel="phone"].form-desk .ph-chassis')
+  const height = driveChassis
+    ? Math.min(num(driveChassis, /height:\s*min\((\d+)px/), vh - num(driveChassis, /max\((\d+)px/) - num(driveChassis, /-\s*(\d+)px\)\)/))
+    : Math.min(baseMax, vh - baseMargin)
+  return { bottom: vh - driveBottom, height, top: vh - driveBottom - height }
+}
+const radioVolGap = (css) => {
+  const vol = rule(css, '#radio-picker .rp-vol') ?? ''
+  const range = rule(css, '#radio-picker .rp-vol input[type="range"]') ?? ''
+  const gap = /gap:\s*(\d+)px/.exec(vol)?.[1] ?? 0
+  const m = /margin:\s*\S+\s+\S+\s+\S+\s+(\d+)px|margin-left:\s*(\d+)px/.exec(range)
+  const p = /padding-inline:\s*(\d+)px|padding-left:\s*(\d+)px/.exec(range)
+  return Number(gap) + Number(m?.[1] ?? m?.[2] ?? 0) + Number(p?.[1] ?? p?.[2] ?? 0)
+}
+check('desktop driving handset (.form-desk) clears Settings (.fold) at 720px, 900px and 1080px (#1336)', () => {
+  const foldTop = num(realmSrc, /#realm\.folds \.fold \{[^}]*top:\s*max\((\d+)px/)
+  const foldMinH = num(realmSrc, /#realm \.fold \{[^}]*min-block-size:\s*(\d+)px/)
+  const foldBottomAt1x = foldTop + foldMinH + 2 // 16 + 44 + 2px kit edge = 62px at 1x
+  for (const [vw, vh] of [[1280, 720], [1600, 900], [1920, 1080]]) {
+    const box = deskDriveBox(phoneCss, vh)
+    const foldBottom = foldBottomAt1x * hudScaleFor(vw, vh, 1, true)
+    assert.ok(box.top >= 74 && box.top > foldBottom, `${vw}x${vh}: top ${box.top}px must be >= 74px and below .fold (${foldBottom.toFixed(1)}px)`)
+    assert.equal(box.bottom, vh - 106, `${vw}x${vh}: bottom keeps 106px clearance above drive-hud`)
+    if (vh >= 900) assert.equal(box.height, 590, `${vw}x${vh}: keeps full 590px handset height`)
+  }
+  const d720 = deskDriveBox(phoneCss, 720)
+  assert.deepEqual(d720, { bottom: 614, height: 536, top: 78 })
+  // Fails on the old CSS (before capping .ph-chassis when riding.driving): top was 24px, overlapping .fold.
+  const oldPhoneCss = phoneCss.replace(/html\.riding\.driving \[data-panel="phone"\]\.form-desk \.ph-chassis\s*\{[^}]*\}/g, '')
+  assert.ok(deskDriveBox(oldPhoneCss, 720).top < 74, 'old CSS must fail the 720px .fold clearance check')
+})
+check('Radio volume row gives >=14px clearance from speaker glyph to slider track in 844x390 drawer', () => {
+  const span = rule(radioCss, '#radio-picker .rp-vol span') ?? ''
+  assert.match(span, /display:\s*inline-flex/)
+  assert.match(span, /flex:\s*none/)
+  assert.ok(radioVolGap(radioCss) >= 14, `expected >= 14px left clearance, got ${radioVolGap(radioCss)}px`)
+  // In the 288px drawer (.rp-now inner width 230px), 3 coarse buttons + gaps still leave >= 60px for .rp-vol.
+  const dockedTransport = rule(radioCss, '#radio-picker.rp-docked .rp-transport') ?? ''
+  const dockedVol = rule(radioCss, '#radio-picker.rp-docked .rp-vol') ?? ''
+  const tGap = num(dockedTransport, /gap:\s*(\d+)px/)
+  const vMargin = num(dockedVol, /margin-left:\s*(\d+)px/)
+  const volWidth = 230 - (44 + 48 + 44 + 3 * tGap + vMargin)
+  assert.ok(volWidth >= 60, `expected >= 60px for .rp-vol in 288px drawer, got ${volWidth}px`)
+  // Fails on the old CSS (gap: 7px, no margin-left or padding-inline on range).
+  const oldRadioCss = '#radio-picker .rp-vol { flex: 1; display: flex; align-items: center; gap: 7px; margin-left: 6px; min-width: 0; } #radio-picker .rp-vol input[type="range"] { flex: 1; min-width: 0; }'
+  assert.ok(radioVolGap(oldRadioCss) < 14, 'old CSS must fail the volume clearance check')
 })
 
 console.log(failures.length ? `bayos: ${failures.length} failed` : 'bayos: ok')

@@ -250,14 +250,17 @@ const STYLE = /* css */ `
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   margin-left: 6px;
   min-width: 0;
 }
-#radio-picker .rp-vol span { font-size: 12px; color: var(--rp-muted); flex: none; }
+#radio-picker .rp-vol span { display: inline-flex; align-items: center; justify-content: center; font-size: 12px; color: var(--rp-muted); flex: none; }
 #radio-picker .rp-vol input[type="range"] {
   flex: 1;
   min-width: 0;
+  margin: 0 0 0 4px;
+  padding-inline: 4px;
+  box-sizing: border-box;
   accent-color: var(--rp-accent);
   cursor: pointer;
 }
@@ -597,7 +600,8 @@ html[data-vx-motion="reduce"] #radio-picker[data-playing] .rp-wave i { animation
   background: linear-gradient(180deg, #1e1f24, #16171a);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
 }
-#radio-picker.rp-docked .rp-transport { justify-content: center; }
+#radio-picker.rp-docked .rp-transport { justify-content: center; gap: 6px; }
+#radio-picker.rp-docked .rp-vol { margin-left: 2px; }
 #radio-picker.rp-docked .rp-ctrl.play { min-width: 48px; height: 48px; }
 #radio-picker.rp-docked .rp-art { width: 38px; height: 38px; border-radius: 9px; }
 #radio-picker.rp-docked .rp-providers { display: flex; padding: 3px; margin: 10px 12px 6px; gap: 0; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; }
