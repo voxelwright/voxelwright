@@ -312,13 +312,14 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
   html[data-hud].driving #realm .lobbies,
   html[data-hud].driving #realm:not(.open) > .fold,
   html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
-  /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap stands up by the strip's
-     height while it shows (a hit in the last 10 s, or below half), and back down when it goes. */
+  /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap (and the street's name over
+     it) stands up by the strip's height while it shows (a hit in the last 10 s, or below half), and back down when it goes. */
   html[data-hud].driving .police-hud .ph-health { top: auto !important; left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: var(--mm-w); height: 12px; gap: 4px; padding: 2px 3px 2px 4px; }
   html[data-hud].driving .police-hud .ph-health-track { gap: 2px; padding: 1.5px; }
   html[data-hud].driving .police-hud :is(.ph-health-ic, .ph-health-ic svg) { width: 8px; height: 8px; }
-  html[data-hud].driving #minimap { transition: opacity 0.24s ease-out, transform 0.18s cubic-bezier(0.23, 1, 0.32, 1), translate 0.18s cubic-bezier(0.23, 1, 0.32, 1); }
-  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { translate: 0 -16px; }
+  /* (The street's name stands above the minimap and goes up with it. The lift is instant: sliding, the minimap would
+     pass over the strip that has just appeared, test/police-hud.mjs.) */
+  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -16px; }
   /* The driving HUD's other housings (minimap frame, health strip, wanted pod) take the tint of a chosen Finish &
      Fittings enclosure (#1351, hud-shell.ts applyHudEnclosure) as the tachometer's bezel does; their inks stay. */
   html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); }

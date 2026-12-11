@@ -585,7 +585,7 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
 })
 check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
   assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)
-  const strip = Number(/\.ph-health \{ top: auto !important;[^}]*height: (\d+)px/.exec(playFine)[1]), lift = Number(/\.ph-health:not\(\[hidden\]\)\) #minimap \{ translate: 0 -(\d+)px; \}/.exec(playFine)?.[1])
+  const strip = Number(/\.ph-health \{ top: auto !important;[^}]*height: (\d+)px/.exec(playFine)[1]), lift = Number(/\.ph-health:not\(\[hidden\]\)\) :is\(#minimap, #where\) \{ translate: 0 -(\d+)px; \}/.exec(playFine)?.[1])
   assert.ok(strip <= 14, `${strip} px tall`)
   assert.ok(lift >= strip + 2 && lift <= strip + 6, `the minimap lifts ${lift} px over a ${strip} px strip`)
   // (The minimap sits at max(18px, safe bottom), left the same: minimap.ts. The strip shares both, so it is under it.)
