@@ -21,19 +21,24 @@
   to rest while its own fitting stays lit. Show the dark fitting on every inactive tab, list
   row, switch and VU pinhole. Light stays in the fitting and on its immediate walls.
 - **Physical fittings (#1351, owner, December 11, 2026):** caps descend into fixed sockets and return
-  to full height after release. Dark LED grooves and lenses remain visible at rest on every inactive
-  tab, list row, finish switch, radial weapon bay, radio control, health segment, wanted star, N₂O
-  crown segment and VU pinhole — zero LEDs appearing out of nowhere. Light stays in the fitting and
-  bounces softly off its immediate cavity walls.
+  to full height after release (disclosure triggers are the sole exception per `engine/kit/SPEC.md`
+  and stay seated while their panel is open). Dark LED grooves and lenses remain visible at rest on
+  every inactive tab, list row, finish switch, radial weapon bay, radio control, health segment,
+  wanted star, N₂O crown segment, sidebar item, mobile nav tab and VU pinhole — zero LEDs appearing
+  out of nowhere. Light stays in the fitting and bounces softly off its immediate cavity walls.
+  Two-state switches (such as `Headlamps`, `Play All Animations`, and mobile `Desktop/Mobile` mode)
+  use horizontal or vertical machined brushed-metal bat-handle toggles with recessed LED dots for
+  consistency across consoles and the UI Kit workbench (`#1385`).
 - **Static etched legends & carved desktop dual-legends (owner, December 11, 2026):** etched hardware
   legends never rewrite themselves to show state — e.g. the radio power switch stays etched `⏻ RADIO`
   and expresses state solely through its recessed LED bar (Signal Emerald when ON, dark unlit groove
   when OFF). Primary desktop keycap shortcuts sit as subtle muted bone-white (`~65%` brightness)
-  carved top-left legends directly on the keycap face (`P` on `Start`, `1`/`2`/`3` on Studio Hub bays,
-  `S` on Escape Settings `Studio`, `Enter`/`Esc` on `Spray`/`Drive out` & `Send report`/`Cancel`,
-  `ESC` on transition `Cancel`, `,`/`.` and `Q`/`N` and `↑`/`↓` on Quick Radio) — never as dangling
-  side pills or bare unboxed etches, and **always omitted on touch/mobile**. Inline text shortcuts
-  render as raised miniature 3D `<kbd>` keycaps.
+  carved top-left legends directly on the keycap face (`P` on `Start`, `1`/`2`/`3`/`4` on Studio Hub
+  bays — with Bay 3 pairing `3 Customize hardware` and `4 UI Kit` side-by-side — `S` on Escape
+  Settings `Studio`, `Enter`/`Esc` on `Spray`/`Drive out` & `Send report`/`Cancel`, `ESC` on
+  transition `Cancel`, `,`/`.` and `Q`/`N` and `↑`/`↓` on Quick Radio) — never as dangling side pills
+  or bare unboxed etches, and **always omitted on touch/mobile**. Inline text shortcuts render as
+  raised miniature 3D `<kbd>` keycaps.
 - **Curated hardware banks over raw pickers & zero decorative clutter (owner, December 11, 2026):**
   prefer curated color-family keycap strips (`REC`, `RED`, `BLACK`, `GRAY`, `WHITE`, `BLUE`...) with
   named shades, a dedicated `FACTORY` stock reset key, and recessed finish-aware enamel paint chips
@@ -91,13 +96,13 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
 - **Physical hardware vs. in-world software exception.** Primary Voxelwright interfaces (gameplay HUD
   keys, corner minimap bezel, radial tool wheel, quick radio head unit, in-game `Esc` settings console,
   `F8` bug report console, Garage, Studio Hub `VWS-01`, Car Podium `Podium-01`, Audio Studio
-  `Audio-03`, and Finish & Fittings `FF-03`) use machined hardware rendered in WebGPU with real
-  cavities, local emissive groove bounce, and a zero-shift pure-CSS fallback — never flat generic boxes
-  or stepped pixel borders. The **in-game BayOS smartphone OS, phone apps (including full Radio
-  volume/YouTube browsing), and full-screen SF Map** are the intentional exception: clean, refined
-  frosted-obsidian in-world software (`#1336`, `#1340`) rather than physical hardware controls. BayOS
-  and the full-screen World Map stay outside the hardware build scope, including when mounted inside a
-  hardware wrapper.
+  `Audio-03`, Finish & Fittings `FF-03`, and the Living UI Kit Workbench `/studio/ui-kit`) use
+  machined hardware rendered in WebGPU with real cavities, local emissive groove bounce, and a
+  zero-shift pure-CSS fallback — never flat generic boxes or stepped pixel borders. The **in-game
+  BayOS smartphone OS, phone apps (including full Radio volume/YouTube browsing), and full-screen SF
+  Map** are the intentional exception: clean, refined frosted-obsidian in-world software (`#1336`,
+  `#1340`) rather than physical hardware controls. BayOS and the full-screen World Map stay outside the
+  hardware build scope, including when mounted inside a hardware wrapper.
   <!-- 2026-12-06: Phone apps & full-screen map are clean software inside the world; hardware UI uses 3D voxel craft with local groove lighting. -->
 
 - **Frequency-gated motion & direct manipulation.** Keyboard-initiated and high-frequency actions
