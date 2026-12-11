@@ -1087,6 +1087,7 @@
     "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
+    "engine/page/valet/suv-Red.webp": "file",
     "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
     "engine/studio/session-control.mjs": "lines:^export class SessionControl",
@@ -1095,6 +1096,7 @@
     "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)",
+    "deploy/studio.mjs": "lines:@media \\(max-width: 44rem\\)|\\.studio-modules \\{|class=\"studio-label\"|<img src=\"/\\$\\{podiumPreview\\}\"|export const AUDIO_STUDIO|class=\"studio-cta\" href=\"\\$\\{AUDIO_STUDIO\\}|class=\"channel-[ab]\"|engine/page/valet/suv-Red\\.webp",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {
