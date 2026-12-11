@@ -1,4 +1,4 @@
-// The hosted Car Podium as a static folder (studio.voxelwright.world): the engine's page bundled from this checkout
+// The hosted Car Podium as a static folder (studio.voxels.world): the engine's page bundled from this checkout
 // (sf/bundle.mjs) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
 //
 //   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]

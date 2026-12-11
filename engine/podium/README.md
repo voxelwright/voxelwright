@@ -1,6 +1,6 @@
 # podium
 
-The hosted Car Podium for [studio.voxelwright.world](https://studio.voxelwright.world/): the engine's page from this
+The hosted Car Podium for [studio.voxels.world](https://studio.voxels.world/): the engine's page from this
 checkout on the workbench stage, with the selected car bakes beside it and the visitor's controls (`page/podium-ui.ts`) in place
 of the workshop's Studio.
 
@@ -15,7 +15,7 @@ node podium/build.mjs --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "
 Set `bakes` to the directory holding the workbench outputs, or pass their individual paths. The first car is the default. The opening screen prepares every model. The gear opens the v1 machined Vermilion configurator with the Model selector, shared Garage paint & finish controls (curated swatches, Custom Colour hex/HSL picker, and 5 real finishes), and physical `ON/OFF` slide toggles; changing cars keeps the current scene, camera and radio.
 
 `dist-podium/` is a folder any host of plain files serves. `deploy/studio.mjs publish` builds and uploads one for the
-current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium-studio-voxelwright-world) says how the
+current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium-studio-voxels-world) says how the
 pieces fit, and `node test/podium.mjs` checks the build.
 
 On a WebGPU host, serve the built folder and run `node test/podium-visit.mjs <build-url>` from the engine directory. It holds the car mesh request during startup, cycles through the prepared lineup with car downloads blocked, checks the radio, then interrupts a car load to exercise recovery.

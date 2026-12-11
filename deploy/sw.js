@@ -1,4 +1,4 @@
-// Voxelwright PWA Service Worker (voxelwright.world):
+// Voxelwright PWA Service Worker (voxels.world):
 // - Precaches the engine shell (HTML, core.wasm, fonts, loader images, icons) keyed by assembly build hash.
 // - Serves immutable /releases/<pin>/* tiles cache-first from a bounded LRU tile cache (saving Cloudflare Worker hits
 //   and enabling offline exploration of visited San Francisco), and prunes old releases whenever /current.json advances.

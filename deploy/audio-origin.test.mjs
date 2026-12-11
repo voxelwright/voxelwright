@@ -86,7 +86,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       mode: 'hosted',
       originSecret,
       ownerEmail,
-      publicOrigin: 'https://audio.voxelwright.world',
+      publicOrigin: 'https://studio.voxels.world',
       outDir,
       catalogPath,
       stagingDir,
@@ -205,4 +205,44 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       rmSync(tmp, { recursive: true, force: true })
     }
   })
+})
+
+it('local Audio Studio keeps page-relative assets, authoring and MCP at the workbench root', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'vw-audio-local-'))
+  const server = await createAudioWorkbenchServer({
+    port: 0,
+    outDir: join(tmp, 'audio'),
+    catalogPath: join(tmp, 'catalog.json'),
+    stagingDir: join(tmp, 'staging'),
+    writeRuntimeState: false,
+  })
+  const page = new URL('/', server.url)
+  try {
+    const res = await fetch(page)
+    assert.equal(res.status, 200)
+    const html = await res.text()
+    const assets = [...html.matchAll(/(?:href|src)="(\.\/[^"]+)"/g)].map(([, url]) => url)
+    assert.deepEqual(assets, ['./kit/voxelmorphism.css', './styles.css', './app.js'])
+    for (const asset of assets) {
+      const file = await fetch(new URL(asset, page))
+      assert.equal(file.status, 200, asset)
+      await file.arrayBuffer()
+    }
+    const me = await fetch(new URL('./api/auth/me', page))
+    assert.equal(me.status, 200)
+    assert.deepEqual(await me.json(), {
+      mode: 'local', authenticated: true, canEdit: true, email: null, loginUrl: null, logoutUrl: null,
+    })
+    const mcp = await fetch(new URL('./mcp', page), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    })
+    assert.equal(mcp.status, 200)
+    assert.ok((await mcp.json()).result.tools.some((tool) => tool.name === 'audio_list'))
+    assert.equal((await fetch(new URL('./audio/api/auth/me', page))).status, 404)
+  } finally {
+    await server.close()
+    rmSync(tmp, { recursive: true, force: true })
+  }
 })

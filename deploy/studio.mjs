@@ -1,13 +1,13 @@
-// studio.voxelwright.world: a landing page with two doors (Car Podium, Audio Studio) and the latest podium build,
+// studio.voxels.world: a landing page with two doors (Car Podium, Audio Studio) and the latest podium build,
 // each the engine's page from its own commit with that commit's car bake (engine/podium/build.mjs).
 //
 //   node deploy/studio.mjs publish --car <baked car json> [--allow-dirty] [--allow-unpushed] [--replace] [--no-deploy] [--dry-run]
-//   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--cache <dir>] [--local <folder of builds>]
+//   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--cache <dir>] [--local <folder of builds>] [--no-waveforms]
 //
 // The car is baked on the machine that has its sources (the workbench, ~/.village), never in CI, so a build is
 // published from there: `publish` builds this checkout's podium with the car beside it, packs it, and uploads it as the
 // GitHub prerelease `studio-<12 hex>` (never Latest, so the realm's releases keep that), then asks the `studio`
-// workflow to deploy. The workflow unpacks the latest release at /podium/ and serves the landing and showroom as static files.
+// workflow to deploy. Assembly mounts the showroom, Audio Studio and Finish & Fittings in one asset tree.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -15,12 +15,14 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { all, copyRadioIcons } from '../engine/podium/build.mjs'
+import { assembleAudio } from './assemble-audio.mjs'
+import { AUDIO_PREFIX } from './public-routes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
 const podiumPreview = 'richter-k3.webp'
 
-export const AUDIO_STUDIO = 'https://audio.voxelwright.world/'
+export const AUDIO_STUDIO = `${AUDIO_PREFIX}/`
 /** The asset a studio release carries. */
 export const PACK = 'podium.tar.gz'
 /** Workers Static Assets on the Free plan: at most 25 MiB a file and 20,000 files a version. */
@@ -39,7 +41,7 @@ function publishedTime(raw, publishedAt = raw.builtAt) {
   return time
 }
 
-/** studio.voxelwright.world's Content-Security-Policy: the engine's page needs wasm and workers, nothing off the site. */
+/** studio.voxels.world's Content-Security-Policy: the engine's page needs wasm and workers, nothing off the site. */
 export function studioCsp() {
   return [
     "default-src 'self'",
@@ -60,7 +62,7 @@ export function studioCsp() {
 
 export function studioHeaders() {
   return [
-    '# studio.voxelwright.world (deploy/studio.mjs)',
+    '# studio.voxels.world (deploy/studio.mjs)',
     '/*',
     '  X-Content-Type-Options: nosniff',
     '  Referrer-Policy: strict-origin-when-cross-origin',
@@ -70,6 +72,8 @@ export function studioHeaders() {
     '/index.json',
     '  Cache-Control: no-cache',
     '/podium/*',
+    '  Cache-Control: no-cache',
+    '/finish/*',
     '  Cache-Control: no-cache',
     `/${podiumPreview}`,
     '  Cache-Control: no-cache',
@@ -357,11 +361,11 @@ export function landingHtml(kitCss, { modelCount, cueCount } = {}) {
         <div class="studio-encoders"><span class="studio-encoder"></span><span class="studio-encoder"></span></div>
       </div>
       <p class="studio-description">Every sound, song and radio station in the game: browse them, read how each was made, and play them.</p>
-      <p class="studio-meta">${new URL(AUDIO_STUDIO).hostname}${countLabel(cueCount, 'cue')}</p>
+      <p class="studio-meta">${AUDIO_STUDIO}${countLabel(cueCount, 'cue')}</p>
       <a class="studio-cta" href="${AUDIO_STUDIO}">OPEN AUDIO STUDIO →</a>
     </article>
   </main>
-  <footer class="studio-footer"><div><p class="studio-width">A part of <a href="https://voxelwright.world/">Voxelwright</a> · Car Podium requires WebGPU</p></div></footer>
+  <footer class="studio-footer"><div><p class="studio-width">A part of <a href="https://voxels.world/">Voxelwright</a> · Car Podium requires WebGPU</p></div></footer>
 </body>
 </html>
 `
@@ -394,7 +398,7 @@ export function checkBuild(dir, commit) {
 }
 
 /** Install only the most recently published showroom. Old build bookmarks open it too. */
-export function writeSite(out, builds) {
+export async function writeSite(out, builds, audioOptions) {
   const latest = builds.toSorted((a, b) => b.time - a.time)[0]
   if (!latest) throw new Error('no podium builds to publish')
   rmSync(out, { recursive: true, force: true })
@@ -406,21 +410,27 @@ export function writeSite(out, builds) {
   const kitCss = readdirSync(join(out, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
   if (!kitCss) throw new Error('the newest build has no kit stylesheet')
   const { cars } = JSON.parse(readFileSync(join(newest, 'build.json'), 'utf8'))
-  const audio = JSON.parse(readFileSync(join(repo, 'engine/page/sound/ai/manifest.json'), 'utf8'))
-  const cueCount = ['sfx', 'beds', 'music'].reduce((count, kind) => count + Object.keys(audio[kind]).length, 0)
+  const audio = await assembleAudio(join(out, AUDIO_PREFIX.slice(1)), audioOptions)
+  cpSync(join(here, 'finish'), join(out, 'finish'), { recursive: true })
   copyFileSync(join(repo, 'engine/page/valet/suv-Red.webp'), join(out, podiumPreview))
-  writeFileSync(join(out, 'index.html'), landingHtml(`/kit/${kitCss}`, { modelCount: cars?.length || 1, cueCount }))
-  writeFileSync(join(out, '_headers'), studioHeaders())
+  writeFileSync(join(out, 'index.html'), landingHtml(`/kit/${kitCss}`, { modelCount: cars?.length || 1, cueCount: audio.cues }))
+  writeFileSync(join(out, '_headers'), studioHeaders() + audio.headers)
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.
   const buildPrefix = `/b/${latest.commit.slice(0, 12)}/`
   writeFileSync(join(out, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
   writeFileSync(join(out, '_redirects'), `${buildPrefix}* /podium/:splat 200\n/b/:commit/ /podium/ 302\n/b/:commit /podium/ 302\n`)
   writeFileSync(join(out, '404.html'), '<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="/">Voxelwright Studio</a></p>\n')
-  writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\n')
+  writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\nDisallow: /audio/auth/\nDisallow: /audio/staging/\nDisallow: /audio/mcp\n')
   const all = files(out)
   if (all.length > MAX_FILES) throw new Error(`${all.length} files, over the host's ${MAX_FILES}`)
-  return { commit: latest.commit, files: all.length, bytes: all.reduce((n, f) => n + statSync(f).size, 0) }
+  let bytes = 0
+  for (const f of all) {
+    const size = statSync(f).size
+    if (size > MAX_FILE) throw new Error(`${relative(out, f)} is over the host's 25 MiB limit`)
+    bytes += size
+  }
+  return { commit: latest.commit, files: all.length, bytes }
 }
 
 // ── The command line ──
@@ -453,7 +463,7 @@ async function publish() {
       ['tar', ['-czf', join(work, PACK), '-C', out, '.']],
       ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']]] : []),
       ['gh', ['release', 'create', tag, join(work, PACK), join(out, 'build.json'), '--target', commit, '--prerelease', '--latest=false',
-        '--title', `Car Podium ${commit.slice(0, 7)} (${branch})`, '--notes', `The Car Podium as built from ${commit} on ${branch}, for studio.voxelwright.world. Made by deploy/studio.mjs.`]],
+        '--title', `Car Podium ${commit.slice(0, 7)} (${branch})`, '--notes', `The Car Podium as built from ${commit} on ${branch}, for studio.voxels.world. Made by deploy/studio.mjs.`]],
       ...(flag('no-deploy') ? [] : [['gh', ['workflow', 'run', 'studio.yml', '--ref', 'main']]]),
     ]
     for (const [cmd, args] of steps) {
@@ -501,7 +511,7 @@ async function assemble() {
       builds.push({ dir: unpacked, time: publishedTime(raw, publishedAt), commit: raw.commit })
     }
   }
-  const made = writeSite(out, builds)
+  const made = await writeSite(out, builds, { includeWaveforms: !flag('no-waveforms') })
   console.log(`${relative(process.cwd(), out).split(sep).join('/')}: showroom ${made.commit.slice(0, 12)}, ${made.files} files, ${(made.bytes / 1048576).toFixed(1)} MB`)
 }
 

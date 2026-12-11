@@ -274,13 +274,13 @@ import {
 {
   const registered = []
   const nav = { webdriver: false, serviceWorker: { register: async (url, opts) => { registered.push([url, opts]); return {} } } }
-  assert.equal(await registerServiceWorker({ doc: { querySelector: () => null }, nav, loc: { protocol: 'https:', hostname: 'voxelwright.world' } }), null)
+  assert.equal(await registerServiceWorker({ doc: { querySelector: () => null }, nav, loc: { protocol: 'https:', hostname: 'voxels.world' } }), null)
   assert.equal(registered.length, 0, 'no SW registration without manifest link')
 
   assert.equal(await registerServiceWorker({ doc: { querySelector: () => ({}) }, nav, loc: { protocol: 'http:', hostname: 'example.com' } }), null)
   assert.equal(registered.length, 0, 'no SW registration on insecure remote HTTP')
 
-  await registerServiceWorker({ doc: { querySelector: () => ({}) }, nav, loc: { protocol: 'https:', hostname: 'voxelwright.world' } })
+  await registerServiceWorker({ doc: { querySelector: () => ({}) }, nav, loc: { protocol: 'https:', hostname: 'voxels.world' } })
   assert.deepEqual(registered, [['/sw.js', { scope: '/' }]])
 }
 

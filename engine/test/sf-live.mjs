@@ -36,7 +36,7 @@ cdp.on('Network.loadingFinished', (e) => { const a = asked.get(e.requestId); if 
 /** When each request that runs the Worker (deploy/cloudflare.config.ts runWorkerFirst; the rest are free static
  * assets) was made. Counted on the context: the page's own session does not see what its workers ask for. */
 const ranWorker = [], copies = [], hosts = new Set([new URL(url).host])
-// The default address redirects (voxelwright.world to voxels.world): count on the host the page lands on as well.
+// Count the host the page lands on when --url names a redirect.
 page.on('framenavigated', (f) => { if (f === page.mainFrame() && /^https?:/.test(f.url())) hosts.add(new URL(f.url()).host) })
 // runWorkerFirst's rules, `!` ones first: a stored `.br` copy under releases/ or bay/ is a free static asset
 // (engine/page/stored.ts reads those, #1113). Counted when the answer comes, so one the service worker gave from its
@@ -153,7 +153,7 @@ try {
 
   const publicRelease = await page.locator('html').getAttribute('data-public-release') !== null
   const host = new URL(page.url()).hostname
-  const publicHost = ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'].includes(host)
+  const publicHost = ['voxels.world', 'www.voxels.world'].includes(host)
   if (publicHost) check(publicRelease, 'the deployed realm uses the public shell')
   if (publicRelease) {
     const cut = await page.evaluate(() => ({

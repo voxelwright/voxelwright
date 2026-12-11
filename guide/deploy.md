@@ -3,25 +3,25 @@ title: Deploy
 description: How San Francisco reaches voxels.world and the blog reaches zahynailo.dev, from assembly to rollback.
 ---
 
-Two public Cloudflare Workers serve `voxels.world` and `zahynailo.dev`, alongside `voxelwright-dev` (`dev.voxels.world`) for staging/dev builds, `voxelwright-audio`, and `voxelwright-studio`. **`voxelwright`** serves the San Francisco realm at voxels.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. All are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/deploy): pushes to `main` auto-deploy to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases run only on manual `workflow_dispatch`.
+Cloudflare Workers serve the game at `voxels.world`, the Studio at `studio.voxels.world`, and the owner’s site at `zahynailo.dev`. Staging runs at `dev.voxels.world`. **`voxelwright`** serves the San Francisco realm at voxels.world. **`zahynailo`** serves the owner's front page and blog at zahynailo.dev. The Workers are built from one checkout by [deploy/](https://github.com/voxelwright/voxelwright/tree/main/deploy): pushes to `main` auto-deploy to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Releases run only on manual `workflow_dispatch`.
 
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
-| `voxelwright` | voxels.world, www.voxels.world, voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
+| `voxelwright` | voxels.world, www.voxels.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
 | `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; its own feedback D1 and, by default, nothing of prod's, and serves `X-Robots-Tag: noindex, nofollow`) |
-| `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
-| `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
+| `voxelwright-studio` | studio.voxels.world | `deploy/dist-studio` | `audio-worker.mjs` handles mounted Audio Studio requests. The other Studio pages serve static assets. |
+| `voxelwright-redirects` | Eight legacy game, Studio and Audio Studio domains | — | `legacy-worker.mjs` redirects by hostname. |
 
-One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all targets. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode world-dev` picks `voxelwright-dev`, `cf deploy --mode audio` picks `voxelwright-audio`, `cf deploy --mode studio` picks `voxelwright-studio`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
+One [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) describes all targets. `cf deploy --mode world` picks `voxelwright`, `cf deploy --mode world-dev` picks `voxelwright-dev`, `cf deploy --mode studio` picks `voxelwright-studio`, `cf deploy --mode redirects` picks `voxelwright-redirects`, and plain `cf deploy` picks `zahynailo`. [wrangler.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/wrangler.config.ts) points each mode at its folder. None of the Workers has a `workers.dev` address (`workersDev: false`), so nothing reaches them without the zones' rules in front.
 
 ## How a request is answered
 
 ```mermaid
 flowchart TD
-  V[voxelwright.world request] --> VR{Zone redirects}
+  L[Legacy host] --> LR[301 to the canonical host]
+  V[voxels.world request] --> VR{Zone redirects}
   VR -- "/blog or /blog/..." --> Z
-  VR -- "www.voxelwright.world" --> V2[301 to the apex]
   VR -- otherwise --> VW{Path}
   VW -- "/weather" --> W[worker.mjs asks api.weather.gov]
   VW -- "/releases/*, /bay/*" --> B[worker.mjs sends the .br copy]
@@ -29,12 +29,15 @@ flowchart TD
   VW -- "GET / PATCH /api/admin/hotspots" --> HS[Access-gated multi-city hotspots]
   VW -- everything else --> SA[static assets in dist-world]
   Z[zahynailo.dev request] --> ZR{Zone redirects}
-  ZR -- "/ with a realm query key" --> V3["301 to voxelwright.world/"]
+  ZR -- "/ with a realm query key" --> V3["301 to voxels.world/"]
   ZR -- "www.zahynailo.dev" --> Z2[301 to the apex]
   ZR -- otherwise --> ZA[static assets in dist]
+  S[studio.voxels.world request] --> SP{Path}
+  SP -- "Audio APIs, auth, MCP and media" --> AW[Audio Worker and fallback assets]
+  SP -- "Hub, podium, finish and Audio UI" --> SS[static assets in dist-studio]
 ```
 
-Cloudflare runs a zone's Single Redirect rules before either Worker. Then each Worker answers from its static assets, except for the three path patterns that `runWorkerFirst` hands to `worker.mjs`. Every one of those calls counts against the Workers Free plan's 100,000 requests a day. With `negotiateMarkdown: false` (the default in `site/site.config.mjs`), the `zahynailo` Worker runs no code, so it never counts; setting `negotiateMarkdown: true` wires `site/src/worker.mjs` in for page routes.
+Cloudflare runs a zone's Single Redirect rules before either Worker. Then each Worker answers from its static assets, with `runWorkerFirst` sending the configured dynamic paths to Worker code. Every one of those calls counts against the Workers Free plan's 100,000 requests a day. With `negotiateMarkdown: false` (the default in `site/site.config.mjs`), the `zahynailo` Worker runs no code, so it never counts; setting `negotiateMarkdown: true` wires `site/src/worker.mjs` in for page routes.
 
 ## Assembly
 
@@ -106,7 +109,7 @@ The `.br` copies are also static assets: `runWorkerFirst` in [cloudflare.config.
 { "observed": { "time": "<ISO time>", "present": ["<raw weather>"], "clouds": ["<layer amount>"], "ceiling": null, "visibility": null } }
 ```
 
-`clouds` lists each layer's amount (`FEW`, `BKN`, `OVC` and so on). `ceiling` is the lowest base among the broken, overcast and obscured layers, and `visibility` the station's figure, each as the service gives it, or `null`. The Worker names itself to the service as `voxelwright.world (https://voxelwright.world)`. The upstream answer is cached ten minutes at the edge, and a failed one a minute, so an outage still costs one call a minute; the response is kept five minutes in the browser. If the service fails, the Worker answers `502` with `{ "error": ... }` and `no-store`, and the sky keeps its own weather.
+`clouds` lists each layer's amount (`FEW`, `BKN`, `OVC` and so on). `ceiling` is the lowest base among the broken, overcast and obscured layers, and `visibility` the station's figure, each as the service gives it, or `null`. The Worker names itself to the service as `voxels.world (https://voxels.world)`. The upstream answer is cached ten minutes at the edge, and a failed one a minute, so an outage still costs one call a minute; the response is kept five minutes in the browser. If the service fails, the Worker answers `502` with `{ "error": ... }` and `no-store`, and the sky keeps its own weather.
 
 ## Community pin-reporting
 
@@ -132,7 +135,7 @@ npx wrangler r2 bucket lifecycle add voxelwright-feedback expire-reports --expir
 
 Run it again with the dev bucket's name when `DEV_FEEDBACK_R2_NAME` gives `dev.voxels.world` one.
 
-All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*` and `voxelwright.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
+All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
 
 ## What traffic costs
 
@@ -150,7 +153,7 @@ After #1113 (measured on voxels.world on December 10, 2026, with `node engine/te
 
 ### On the Workers Free plan
 
-The bill is always $0, and the risk is an outage instead. The account gets 100,000 Worker requests a day, shared by all its Workers (`voxelwright-audio` and the staging `voxelwright-dev` too). Before #1113, ~220 Worker requests per visit meant about **400 visitors a day** (or 100 who drove around for long), after which tiles answered `429` until midnight UTC. With tiles, packs, far faces, cars and bay files served as free static `.br` copies, normal visits when Brotli decoding succeeds are expected to spend 0 Worker requests (1 measured live before the preload fix, plus 1 for `/weather` under "SF now", cached 5 minutes in the browser; visitors whose decoder fails still fall back to plain Worker routes), so the Free plan is no longer capped by city streaming.
+The bill is always $0, and the risk is an outage instead. The account gets 100,000 Worker requests a day, shared by all its Workers (Studio requests handled by Worker code and the staging `voxelwright-dev` too). Before #1113, ~220 Worker requests per visit meant about **400 visitors a day** (or 100 who drove around for long), after which tiles answered `429` until midnight UTC. With tiles, packs, far faces, cars and bay files served as free static `.br` copies, normal visits when Brotli decoding succeeds are expected to spend 0 Worker requests (1 measured live before the preload fix, plus 1 for `/weather` under "SF now", cached 5 minutes in the browser; visitors whose decoder fails still fall back to plain Worker routes), so the Free plan is no longer capped by city streaming.
 
 ### On Workers Paid
 
@@ -207,10 +210,10 @@ npm --prefix deploy run ship
   <Step title="Deploy">
     The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
 
-    For a manual world deploy, run `node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai` before uploading. After it passes, use `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
+    For a manual world deploy, run `node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai` before uploading. After it passes, use `npx cf deploy --mode world --message <HEAD sha>` for voxels.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
   </Step>
   <Step title="Check what is live">
-    For voxelwright.world: `/current.json` names the pinned release, `/bay/map.bin` answers, `/weather` answers, then `engine/test/sf-live.mjs` runs. For zahynailo.dev: `/` and `/blog/` answer `200`.
+    For voxels.world: `/current.json` names the pinned release, `/bay/map.bin` answers, `/weather` answers, then `engine/test/sf-live.mjs` runs. For zahynailo.dev: `/` and `/blog/` answer `200`.
   </Step>
 </Steps>
 
@@ -281,19 +284,29 @@ Rolling the code back to an older commit also needs that commit's data bundle, s
 
 ## Redirects
 
-Four rules are kept as JSON in `deploy/` and were installed with the `cf` CLI. The commands are in [deploy/README.md](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md#redirects).
+`voxelwright-redirects` answers the legacy custom domains with `301` and keeps the request path and query.
 
-| Rule file | Zone | Sends |
-| --- | --- | --- |
-| `world-blog-rule.json` | voxelwright.world | `/blog` and everything under it, on either host, to the same path on zahynailo.dev |
-| `world-www-rule.json` | voxelwright.world | www.voxelwright.world to the apex |
-| `zahynailo-realm-rule-a.json`, `zahynailo-realm-rule-b.json` | zahynailo.dev | `/` with any of the realm's old query keys to `https://voxelwright.world/` |
+| Legacy hosts | Destination |
+| --- | --- |
+| `voxelwright.com`, `www.voxelwright.com`, `voxelwright.world`, `www.voxelwright.world` | `https://voxels.world` |
+| `studio.voxelwright.com`, `studio.voxelwright.world` | `https://studio.voxels.world` |
+| `audio.voxelwright.com`, `audio.voxelwright.world` | `https://studio.voxels.world/audio` |
 
-All four are `301` and keep the query string. The realm's first view at zahynailo.dev's `/` left them as they were: a link with the realm's keys still goes to voxelwright.world. The realm keys are split over two rules because the pinned `cf` CLI dies without a message when one `--body` carries the whole list. zahynailo.dev also has a www-to-apex rule that is not kept in the repository.
+Cloudflare evaluates Single Redirects before the Worker. Install `world-blog-rule.json` in the `voxels.world` zone to preserve world bookmarks under `/blog`. Update the two `zahynailo-realm-rule-*.json` rules in the `zahynailo.dev` zone so old game query links go directly to `https://voxels.world/`.
+
+### Cloudflare cutover
+
+- Confirm `voxels.world`, `voxelwright.world` and `voxelwright.com` are active zones on the Workers account. Onboard the `.com` zone if needed and confirm DNS and TLS for its apex, www, studio and audio hosts. Check for existing CNAMEs or routes before attaching a Worker Custom Domain. [Cloudflare Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)
+- Bind `studio.voxels.world` to `voxelwright-studio`. Provision the Audio Worker settings on that Worker before enabling the Studio workflow. Copy the Access team and audience, owner, session, origin and optional MCP credentials using the Dashboard or existing secret tooling.
+- Scope the browser Access application to `studio.voxels.world/audio/auth/login` and use its audience for `ACCESS_AUD`. Keep the public listening paths reachable. If using an Access service token for MCP, add `studio.voxels.world/audio/mcp` to the same Access application and configure a Service Auth policy so both paths share the configured audience. If using `AUDIO_MCP_TOKEN`, leave the endpoint reachable to bearer clients so the Worker can verify the token. Update the installed VPS service’s public origin and restart it. [Cloudflare Access for Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+- Move the eight legacy domain bindings to `voxelwright-redirects` as part of the cutover. Remove superseded legacy Single Redirects and Access paths so they do not intercept the Worker’s redirects. Verify the new Studio routes and audio sign-in before moving the old Studio and Audio domains. Keep a record of the previous bindings and policies for rollback.
+- Confirm a deep path with a query on all eight legacy hosts and the canonical `/`, `/podium/`, `/audio/`, and `/finish/` pages. Check that anonymous users can listen, protected audio routes reject unauthenticated requests, and the owner and MCP clients can use the new URLs.
 
 ## Studio
 
-studio.voxelwright.world serves a static landing page with Car Podium and Audio Studio · AW-03 showcases. The landing page copies an existing in-game Richter K3 render and counts models from the latest showroom build. Its audio cue count comes from the bundled effects, ambience and place music. The studio serves the latest showroom at `/podium/`, with the engine and car bakes from the same release ([the hosted Car Podium](/studio#the-hosted-car-podium-studio-voxelwright-world)).
+[Studio Hub](https://studio.voxels.world/) links to [Car Podium](https://studio.voxels.world/podium/) and [Audio Studio](https://studio.voxels.world/audio/). [Finish & Fittings](https://studio.voxels.world/finish/) is reserved for the hardware configurator. These pages share an origin so a finish saved in browser storage can be used across Studio.
+
+The assembled output serves Audio Studio’s bundled UI, public fallback catalog and previews. The Worker handles `/audio/api/*`, `/audio/auth/*`, `/audio/audio/*`, `/audio/staging/*`, and `/audio/mcp`. It removes the outer `/audio` prefix before proxying to the VPS, so the local workbench still runs at `/`. [Audio workbench](/sound)
 
 Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
 
@@ -301,7 +314,7 @@ Publish from a machine with the car bakes and their sidecars. Repeat `--car` in 
 node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
 ```
 
-It refuses a dirty checkout or a commit not yet on GitHub, builds `engine/podium/build.mjs` for `HEAD`, uploads the folder as the prerelease `studio-<12 hex>` (never marked Latest; `--replace` publishes a commit again), and starts the `studio` workflow. That workflow (`.github/workflows/studio.yml`) runs `node deploy/studio.mjs assemble`, which unpacks the most recent studio release, checks its files and commit, installs it at `/podium/`, redirects old build bookmarks there, and deploys `voxelwright-studio` with a live check and rollback. It does nothing until the repository variable `STUDIO_SITE` is `on`. `node deploy/studio.mjs assemble --local <folder of builds>` builds the site from folders on disk instead.
+It refuses a dirty checkout or a commit not yet on GitHub, builds `engine/podium/build.mjs` for `HEAD`, uploads the folder as the prerelease `studio-<12 hex>` (never marked Latest; `--replace` publishes a commit again), and starts the `studio` workflow. That workflow (`.github/workflows/studio.yml`) runs `node deploy/studio.mjs assemble`, which unpacks the most recent studio release, checks its files and commit, installs it at `/podium/` alongside the audio and finish assets, redirects old build bookmarks there, and deploys `voxelwright-studio` with a live check and rollback. It does nothing until the repository variable `STUDIO_SITE` is `on`. `node deploy/studio.mjs assemble --local <folder of builds>` builds the site from folders on disk instead.
 
 ## Related
 

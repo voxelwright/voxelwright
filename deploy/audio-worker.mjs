@@ -1,19 +1,7 @@
-// Cloudflare Worker for `audio.voxelwright.world` (#275).
-//
-// Cloudflare Static Assets (`deploy/dist-audio`, built by `deploy/assemble-audio.mjs`) serves the slim
-// Voxelmorphism web app, styles, fonts, and bundled fallback audio directly from the edge.
-//
-// This Worker runs only on `/auth/*`, `/api/*`, `/audio/*`, `/staging/*`, and `/mcp` (`runWorkerFirst`):
-//   - Public listening (`GET`/`HEAD` `/api/status`, `/api/library`, `/api/item`, `/api/radio/stations`,
-//     `/api/auth/me`, `/audio/*`): open to everyone with zero login; proxies to the live VPS backend when
-//     configured so owner edits appear immediately, and falls back to bundled static catalog/audio if the
-//     origin is unreachable.
-//   - Owner modifications (`POST`/`PUT`/`PATCH`/`DELETE` `/api/*`, `GET /api/drafts`, `GET /api/events`,
-//     `GET /staging/*`, `POST /mcp`): strictly gated by Cloudflare Zero Trust Access JWT verification
-//     (RS256 against `<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, checking `iss`, `aud`, `exp`, `nbf`, and
-//     `OWNER_EMAIL`) plus signed `__Host-vw_audio_session` cookies and same-origin CSRF checks.
-//   - Upstream VPS requests carry a shared `X-VW-Origin-Secret` and verified `X-VW-Auth-User` after
-//     stripping all client-supplied `x-vw-*`, `cookie`, `authorization`, and `cf-access-*` headers.
+// Audio Studio on studio.voxels.world/audio/. The Worker strips the mount only
+// when forwarding to the VPS, whose API and media routes match the local workbench.
+// Public reads can fall back to the assembled catalog and audio. The Worker
+// verifies owner credentials before proxying edits, drafts, staging, SSE or MCP.
 
 import {
   b64urlToBytes,
@@ -24,6 +12,7 @@ import {
   timingSafeStringEqual,
   verifyAccessJwt,
 } from './access.mjs'
+import { AUDIO_PREFIX } from './public-routes.mjs'
 
 export { clearJwksCache, hasUnsafePath, verifyAccessJwt }
 
@@ -184,36 +173,36 @@ function buildAuthPayload(owner) {
     authenticated: ok,
     canEdit: ok,
     email: ok ? owner.email : null,
-    loginUrl: '/auth/login',
-    logoutUrl: '/auth/logout',
+    loginUrl: `${AUDIO_PREFIX}/auth/login`,
+    logoutUrl: `${AUDIO_PREFIX}/auth/logout`,
   }
 }
 
-async function serveStaticFallback(request, env, url, owner) {
-  if (url.pathname.startsWith('/audio/')) {
+async function serveStaticFallback(request, env, url, path, owner) {
+  if (path.startsWith('/audio/')) {
     const res = await env.ASSETS.fetch(request)
     return withSecurity(res)
   }
-  const snapRes = await env.ASSETS.fetch(new Request(new URL('/_static/catalog.json', url.origin), { method: 'GET' }))
+  const snapRes = await env.ASSETS.fetch(new Request(new URL(`${AUDIO_PREFIX}/_static/catalog.json`, url.origin), { method: 'GET' }))
   if (!snapRes.ok) {
     return jsonResponse({ error: 'Audio catalog snapshot unavailable' }, 503)
   }
   const snap = await snapRes.json()
   const auth = buildAuthPayload(owner)
 
-  if (url.pathname === '/api/status') {
+  if (path === '/api/status') {
     return jsonResponse({ ...snap.status, auth })
   }
-  if (url.pathname === '/api/radio/stations') {
+  if (path === '/api/radio/stations') {
     return jsonResponse({ stations: snap.stations })
   }
-  if (url.pathname === '/api/item') {
+  if (path === '/api/item') {
     const id = url.searchParams.get('id') || ''
     const detail = snap.details && Object.hasOwn(snap.details, id) ? snap.details[id] : null
     if (!detail) return jsonResponse({ error: `Audio item not found: ${id}` }, 404)
     return jsonResponse(detail)
   }
-  if (url.pathname === '/api/library') {
+  if (path === '/api/library') {
     const kind = url.searchParams.get('kind') || 'all'
     const category = url.searchParams.get('category') || ''
     const provider = url.searchParams.get('provider') || ''
@@ -237,12 +226,12 @@ async function serveStaticFallback(request, env, url, owner) {
   return jsonResponse({ error: 'Not found' }, 404)
 }
 
-async function proxyToOrigin(request, env, url, owner, { fetchImpl = fetch, timeoutMs = ORIGIN_API_TIMEOUT_MS } = {}) {
+async function proxyToOrigin(request, env, pathAndQuery, owner, { fetchImpl = fetch, timeoutMs = ORIGIN_API_TIMEOUT_MS } = {}) {
   const originBase = String(env?.AUDIO_ORIGIN_URL || '').trim().replace(/\/+$/, '')
   const originSecret = String(env?.AUDIO_ORIGIN_SECRET || '').trim()
   if (!originBase || !originSecret) return null
 
-  const targetUrl = `${originBase}${url.pathname}${url.search}`
+  const targetUrl = `${originBase}${pathAndQuery}`
   const headers = new Headers()
   for (const name of ['accept', 'content-type', 'range', 'if-none-match', 'if-modified-since']) {
     const v = request.headers.get(name)
@@ -276,8 +265,10 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
   return {
     async fetch(request, env) {
       const url = new URL(request.url)
+      if (!url.pathname.startsWith(`${AUDIO_PREFIX}/`)) return env.ASSETS.fetch(request)
       const method = request.method.toUpperCase()
-      const path = url.pathname
+      const path = url.pathname.slice(AUDIO_PREFIX.length)
+      const pathAndQuery = path + url.search
       const now = nowSec()
 
       if (hasUnsafePath(path)) {
@@ -307,7 +298,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
           new Response(null, {
             status: 302,
             headers: {
-              Location: '/',
+              Location: `${AUDIO_PREFIX}/`,
               'Set-Cookie': sessionCookie,
               'Cache-Control': 'no-store',
             },
@@ -346,7 +337,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
           return jsonResponse({ error: 'Owner MCP authentication required' }, 401)
         }
         try {
-          const upstream = await proxyToOrigin(request, env, url, mcpOwner, { fetchImpl, timeoutMs: ORIGIN_WRITE_TIMEOUT_MS })
+          const upstream = await proxyToOrigin(request, env, pathAndQuery, mcpOwner, { fetchImpl, timeoutMs: ORIGIN_WRITE_TIMEOUT_MS })
           if (!upstream) return jsonResponse({ error: 'Audio backend origin is not configured' }, 503)
           return withSecurity(upstream, { 'Cache-Control': 'no-store' })
         } catch {
@@ -366,7 +357,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
         path.startsWith('/audio/') ||
         path.startsWith('/staging/')
       if (!dynamicRoute) {
-        return withSecurity(await env.ASSETS.fetch(request))
+        return env.ASSETS.fetch(request)
       }
 
       const owner = await resolveBrowserOwner(request, env, { fetchImpl, nowSec: now })
@@ -374,7 +365,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
       // ── Public Read-Only Listening Routes ─────────────────────────────────
       if (isPublicReadPath(method, path)) {
         try {
-          const upstream = await proxyToOrigin(request, env, url, owner, { fetchImpl, timeoutMs: ORIGIN_API_TIMEOUT_MS })
+          const upstream = await proxyToOrigin(request, env, pathAndQuery, owner, { fetchImpl, timeoutMs: ORIGIN_API_TIMEOUT_MS })
           if (upstream && (upstream.ok || upstream.status === 206 || upstream.status === 304 || upstream.status === 404)) {
             const extra = path.startsWith('/audio/') ? {} : { 'Cache-Control': 'no-store' }
             return withSecurity(upstream, extra)
@@ -382,12 +373,12 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
         } catch {
           // Fall back to static edge assets below when the VPS origin is unavailable.
         }
-        return serveStaticFallback(request, env, url, owner)
+        return serveStaticFallback(request, env, url, path, owner)
       }
 
       // ── Owner-Only Routes (mutations, drafts, staging audio, SSE events) ──
       if (!owner.ok) {
-        return jsonResponse({ error: 'Owner login required to modify audio', loginUrl: '/auth/login' }, 401)
+        return jsonResponse({ error: 'Owner login required to modify audio', loginUrl: `${AUDIO_PREFIX}/auth/login` }, 401)
       }
       if (method !== 'GET' && method !== 'HEAD' && !isSameOriginMutation(request, url)) {
         return jsonResponse({ error: 'Cross-origin mutation rejected' }, 403)
@@ -395,7 +386,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
 
       const isSse = path === '/api/events'
       try {
-        const upstream = await proxyToOrigin(request, env, url, owner, {
+        const upstream = await proxyToOrigin(request, env, pathAndQuery, owner, {
           fetchImpl,
           timeoutMs: isSse ? 30_000 : ORIGIN_WRITE_TIMEOUT_MS,
         })

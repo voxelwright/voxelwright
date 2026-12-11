@@ -1,5 +1,5 @@
 // Shared Cloudflare Zero Trust Access JWT verification & request safety helpers.
-// Used by both `audio-worker.mjs` (`audio.voxelwright.world`) and `worker.mjs` (`voxelwright.world`).
+// Used by both `audio-worker.mjs` (`studio.voxels.world/audio`) and `worker.mjs` (`voxels.world`).
 
 const JWKS_TTL_MS = 10 * 60 * 1000
 const JWKS_FORCE_COOLDOWN_MS = 60 * 1000

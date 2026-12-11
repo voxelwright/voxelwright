@@ -4,7 +4,7 @@
 //   node deploy/release.mjs [--dry-run] [--update] [--notes-file <path>] [--sha <ref>] [--since <ref>] [--tag <tag>] [--date <YYYY-MM-DD>] [--offline]
 //
 // Runs in `.github/workflows/deploy.yml` immediately after `deploy/publish.sh` confirms both Cloudflare Workers
-// (voxelwright.world and zahynailo.dev) are live. Uses `vYYYY.MM.DD.N` tags (UTC date + daily sequence) marked
+// (voxels.world and zahynailo.dev) are live. Uses `vYYYY.MM.DD.N` tags (UTC date + daily sequence) marked
 // Latest so deploy releases stay distinct from `sf-data-*` data bundle releases.
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
@@ -572,7 +572,7 @@ export function renderReleaseNotes({
   customNotes = null,
 }) {
   const lines = [
-    'Deployed to [voxelwright.world](https://voxelwright.world/) and [zahynailo.dev](https://zahynailo.dev/).',
+    'Deployed to [voxels.world](https://voxels.world/) and [zahynailo.dev](https://zahynailo.dev/).',
   ]
 
   const trimmedCustom = customNotes ? String(customNotes).trim() : ''
@@ -638,7 +638,7 @@ export function renderReleaseNotes({
 
   const shortSha = sha.slice(0, 8)
   const details = [
-    `- **Live**: [voxelwright.world](https://voxelwright.world/) · [zahynailo.dev](https://zahynailo.dev/)`,
+    `- **Live**: [voxels.world](https://voxels.world/) · [zahynailo.dev](https://zahynailo.dev/)`,
     `- **Commit**: [\`${shortSha}\`](https://github.com/${repo}/commit/${sha})`,
   ]
   if (pin) {

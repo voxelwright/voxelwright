@@ -1,6 +1,6 @@
 name: studio
 
-# studio.voxelwright.world: the landing page, and every podium build published as a `studio-<12 hex>` prerelease by
+# studio.voxels.world: the landing page, and every podium build published as a `studio-<12 hex>` prerelease by
 # `node deploy/studio.mjs publish` on the machine that bakes the car. That command starts this workflow; a change to
 # how the site is assembled starts it too. Nothing runs until the owner sets the repository variable STUDIO_SITE to
 # `on`: a new public hostname is his call.
@@ -52,7 +52,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          worker=voxelwright-studio origin=https://studio.voxelwright.world deployed=false
+          worker=voxelwright-studio origin=https://studio.voxels.world deployed=false
           finish() {
             local code=$?
             if (( code != 0 )) && [[ "$deployed" == true ]]; then

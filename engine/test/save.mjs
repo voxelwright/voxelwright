@@ -292,7 +292,7 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   check(t.save.get('place') === null && t.save.get('car') === null && stored(b).records.place.gone === true, 'Reset saved place & car forgets both, at once')
   replayIntro(t.save)
   check(stored(b).records.intro.value.state === 'unseen', 'Play the intro sets the intro unseen, at once')
-  const played = new URL(introAddress('https://voxelwright.world/sf/index.html?at=1,2,3&look=0,-8&garages=0&first=0&arrival=1&delivery=1&debug=1'))
+  const played = new URL(introAddress('https://voxels.world/sf/index.html?at=1,2,3&look=0,-8&garages=0&first=0&arrival=1&delivery=1&debug=1'))
   check(played.searchParams.get('intro') === '1' && !['at', 'look', 'garages', 'first', 'arrival', 'delivery'].some((k) => played.searchParams.has(k)) && played.searchParams.get('debug') === '1' && played.pathname === '/sf/index.html',
     `Play the intro opens the chase (#712, ?intro=1) from its own start, keeping the rest of the address (${played.search})`)
 }

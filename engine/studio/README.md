@@ -2,7 +2,7 @@
 
 Native in-game T3 Code IDE, one-gesture bug-to-thread capture, live worktree verification, extensible Game-Dev IDE (`StudioExtension`), and native Game-Use MCP server (`voxelwright-game`) for both live user browser tabs and headless Chrome sessions (#98).
 
-Public `voxelwright.world` static builds (`sf/build.mjs`, `deploy/`) never include Studio code or UI.
+Public `voxels.world` static builds (`sf/build.mjs`, `deploy/`) never include Studio code or UI.
 
 ## Run it
 

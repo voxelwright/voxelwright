@@ -9,7 +9,7 @@
 //   - Listens on 127.0.0.1 only
 //   - Rejects foreign Host / Origin headers
 //   - Requires per-launch secret (X-Studio-Secret header or WS ?secret= query param)
-//   - Never bundled into public voxelwright.world deploys
+//   - Never bundled into public voxels.world deploys
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'

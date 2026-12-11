@@ -1,6 +1,6 @@
 # deploy
 
-Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco realm at voxels.world (with voxelwright.world redirecting `301` to voxels.world). `voxelwright-dev` serves staging/dev builds of the realm at dev.voxels.world (`noindex`). `zahynailo` serves the owner's front page and blog at zahynailo.dev as static assets only. The CI workflow (`.github/workflows/deploy.yml`) auto-deploys `main` pushes to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Release publishing run only on manual `workflow_dispatch`. [The deploy guide](../guide/deploy.md) explains the request routing, the Brotli handling, `/weather`, the data bundle and the CI checks.
+Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco realm at voxels.world. `voxelwright-dev` serves staging/dev builds of the realm at dev.voxels.world (`noindex`). `zahynailo` serves the owner's front page and blog at zahynailo.dev as static assets only. The CI workflow (`.github/workflows/deploy.yml`) auto-deploys `main` pushes to `dev.voxels.world` (when `vars.DEV_DEPLOY == 'on'`), while production deploys (`voxels.world` + `zahynailo.dev`) and GitHub Release publishing run only on manual `workflow_dispatch`. [The deploy guide](../guide/deploy.md) explains the request routing, the Brotli handling, `/weather`, the data bundle and the CI checks.
 
 **Pushes to main deploy only to `dev.voxels.world` (`voxelwright-dev`); production deploys and GitHub Releases require manual `workflow_dispatch`.** Markdown outside `site/posts/` does not trigger a deploy.
 
@@ -14,13 +14,13 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 | `world-launch.mjs` | Starts the public realm after the browser check and provides recovery instructions when the game cannot open. |
 | `worker.mjs`, `world-worker.mjs`, `access.mjs`, `feedback-store.mjs`, `jev-classifier.mjs`, `encoding.mjs`, `hotspots.mjs` | The `voxelwright` Worker's code and triage CLI: `/weather`, `/api/feedback` (`POST` multipart + gzip trace -> D1 metadata/context keeping priority `critical`/`high` anomalies and `previousCrash` ahead of medium repeats under the 12-item cap + optional R2 blobs returning `202`, async Jev JSON classification via `@cf/ibm-granite/granite-4.0-h-micro` keyed by `(city_id, grid_cell)`), Access-gated `GET`/`PATCH` `/api/admin/hotspots`, `hotspots.mjs` CLI to promote clusters into deduplicated GitHub Issues and mark them resolved per release, each release (`.bay`, `.far`, `.pack`, JSON) and bay file sent as its stored `.br` copy, and the security headers and CSP both the Worker and `_headers` use. |
 | `logo-world.png`, `og-world.png` | The Vox Zakon wordmark and skyline share card, published at `/logo.png` and `/og.png`. Regenerate these and the icon variants with `node deploy/make-icons.mjs` using ImageMagick with FreeType. |
-| `cloudflare.config.ts`, `wrangler.config.ts` | Worker targets. `--mode world` is `voxelwright` (`voxels.world` + `voxelwright.world`, binding `FEEDBACK_DB` (`voxelwright-feedback`) and `AI`, while gating `FEEDBACK_R2` behind `FEEDBACK_R2=on` or `FEEDBACK_STORAGE=on`); `--mode world-dev` is `voxelwright-dev` (`dev.voxels.world`, `dist-world-dev`, binding `FEEDBACK_DB` to its own `voxelwright-feedback-dev` (`DEV_FEEDBACK_DB_ID` / `DEV_FEEDBACK_DB_NAME` override it) and `AI`, with R2 only when `FEEDBACK_R2=on` and `DEV_FEEDBACK_R2_NAME` names a dev bucket; the defaults never touch prod's D1 or R2, so keep any override pointed at dev resources); the default is `zahynailo`. |
+| `cloudflare.config.ts`, `wrangler.config.ts` | Worker targets. `--mode world` is `voxelwright` (`voxels.world`, binding `FEEDBACK_DB` (`voxelwright-feedback`) and `AI`, while gating `FEEDBACK_R2` behind `FEEDBACK_R2=on` or `FEEDBACK_STORAGE=on`); `--mode world-dev` is `voxelwright-dev` (`dev.voxels.world`, `dist-world-dev`, binding `FEEDBACK_DB` to its own `voxelwright-feedback-dev` (`DEV_FEEDBACK_DB_ID` / `DEV_FEEDBACK_DB_NAME` override it) and `AI`, with R2 only when `FEEDBACK_R2=on` and `DEV_FEEDBACK_R2_NAME` names a dev bucket; the defaults never touch prod's D1 or R2, so keep any override pointed at dev resources); the default is `zahynailo`. |
 | `data.mjs`, `data.json` | The realm's data bundle and the release that holds it. |
 | `ship.mjs` | One-command local deploy (`--dev` ships to `dev.voxels.world`). |
 | `publish.sh` | CI's deploy, live check and rollback (`dev` for `voxelwright-dev` or `production` for `voxelwright` + `zahynailo`). Actions only. |
 | `release.mjs` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
-| `studio.mjs` | studio.voxelwright.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (landing, latest showroom, headers, redirects). |
+| `studio.mjs` | studio.voxels.world: `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |
 
 ## Test
 
@@ -47,7 +47,7 @@ npm ci --prefix site && npm ci --prefix deploy
 npm --prefix engine run core -- --release && node engine/sf/build.mjs
 npm --prefix site run build && node deploy/assemble.mjs
 node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai
-(cd deploy && npx cf deploy --mode world)     # voxelwright.world from dist-world
+(cd deploy && npx cf deploy --mode world)     # voxels.world from dist-world
 (cd deploy && npx cf deploy)                  # zahynailo.dev from dist
 ```
 
@@ -110,49 +110,47 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 
 ## On-demand YouTube skyline transcoder
 
-`deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxelwright.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
+`deploy/yt-egg-server/` holds a zero-dependency Python 3 service (`server.py` + `voxelwright-yt-egg.service`) that prepares single YouTube videos (up to 15 min) on demand via `yt-dlp` + `ffmpeg` into compact CORS-clean H.264/AAC `faststart` MP4s with a 2 GiB LRU disk cache and per-IP rate limiting. Deployed behind Caddy at `https://vps-4ac3c2b9.vps.ovh.us/vw-yt/*`, it lets user-pasted YouTube links on `voxels.world` run through the native `videoPicture()` pipeline (Ambilight, live Skyline Equalizer, and native sky-gap drones + atmospheric fog), with automatic fallback to the YouTube IFrame portal when unavailable or for livestreams/playlists. Test locally with `node deploy/yt-egg-server/server.test.mjs`.
 
-## Audio Workbench (`audio.voxelwright.world`)
+## Studio (`studio.voxels.world`)
 
-`voxelwright-audio` (`npx cf deploy --mode audio` via `deploy/cloudflare.config.ts`, Worker `deploy/audio-worker.mjs`, assembled by `node deploy/assemble-audio.mjs`) serves the slim Voxelmorphism Audio Workbench web app, bundled kit, and static fallback catalog/audio directly from Cloudflare Workers Static Assets at `https://audio.voxelwright.world`:
+`node deploy/studio.mjs assemble` writes the unified `deploy/dist-studio` tree. Install the pinned tools with `npm --prefix deploy ci`. Assemble from GitHub releases or pass `--local <folder of unpacked builds>` to use local files.
 
-- **Public listening**: anyone can browse all cues, beds, place music, and FM radio stations, inspect prompts and waveforms, and play audio with zero login. Unauthenticated reads strip internal server paths, key presence flags, and unpublished drafts.
-- **Owner-locked modifications**: every write route, draft/staging endpoint, SSE stream, and `POST /mcp` requires Cloudflare Zero Trust Access authentication (`GET /auth/login` verified via RS256 JWKS against `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` + `OWNER_EMAIL`, minting a signed `__Host-vw_audio_session` cookie with same-origin CSRF checks). Remote MCP accepts an Access Service Token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`.
-- **Origin backend (`deploy/audio-server/`)**: `voxelwright-audio.service` runs `engine/sound/workbench/server.mjs --mode hosted` on `127.0.0.1:8796` behind Caddy (`/vw-audio/*`) strictly for live APIs, `ffmpeg` audio processing, persistent saves, and MCP, requiring `X-VW-Origin-Secret` on every request and enforcing SSRF protection on URL imports. If the origin is offline, the Worker falls back seamlessly to its bundled static catalog and `/audio/*` files for public listening.
+| Public path | Assembled files |
+| --- | --- |
+| `/` | Studio Hub with links to Car Podium and Audio Studio |
+| `/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/b/<commit>/` still works. |
+| `/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
+| `/finish/` | Reserved Finish & Fittings page. The configurator can replace `deploy/finish/index.html` and add its assets alongside it. |
 
-## Studio (`studio.voxelwright.world`)
-
-`voxelwright-studio` (`npx cf deploy --mode studio`) is static assets only: a landing page with two doors, Car Podium and Audio Studio, and the latest published showroom at `/podium/`. The car is baked on the machine with its sources, so a build is published from there once its commit is pushed:
+Publish the podium from the machine that has the car bakes. The commit must already be on GitHub. Use `--dry-run` to build without uploading.
 
 ```sh
-node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"  # --dry-run builds only
-node deploy/studio.mjs assemble --local <folder of unpacked builds> && (cd deploy && npx cf deploy --mode studio)
+node deploy/studio.mjs publish --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json"
 ```
 
-`publish` starts `.github/workflows/studio.yml`, which assembles the newest published showroom and deploys with a live check. The workflow does nothing until the repository variable `STUDIO_SITE` is `on`, the owner's switch for the new hostname. [The deploy guide](../guide/deploy.md#studio) has the details.
+The `studio` workflow assembles the newest published showroom and deploys `voxelwright-studio` with `npx cf deploy --mode studio`. It is gated by `STUDIO_SITE=on`. Trigger it manually to pick up an audio-only change. The site shares one browser origin across all four paths.
+
+### Audio Studio
+
+Visitors can browse music, effects and radio stations, inspect prompts and waveforms, and listen without signing in. The Studio Worker handles `/audio/api/*`, `/audio/auth/*`, `/audio/audio/*` (previews), `/audio/staging/*` and `/audio/mcp`. The other Studio paths serve static assets. Audio has its own content security policy.
+
+- **Sign-in and edits**. Access protects `/audio/auth/login`. The Worker verifies the JWT, issues a signed host-only session cookie, and requires the Studio origin on browser writes. Staging, drafts and event streams require owner credentials.
+- **Remote MCP**. Send Streamable HTTP requests directly to `https://studio.voxels.world/audio/mcp` with an authorized Access service token or `Authorization: Bearer <AUDIO_MCP_TOKEN>`. Update clients to use this address directly since a cross-origin 301 can drop the POST body or credentials.
+- **Origin**. The Worker strips the outer `/audio` mount when proxying to the VPS. The localhost service and Caddy's `/vw-audio/*` route keep their existing API paths. Set `AUDIO_WORKBENCH_PUBLIC_ORIGIN=https://studio.voxels.world` on the VPS. The edge fallback serves public reads and audio when the VPS is unavailable. See [audio-server/README.md](audio-server/README.md).
+- **Local workbench**. `node engine/sound/workbench/server.mjs` still serves the UI at `/` and MCP at `/mcp`. `node deploy/assemble-audio.mjs --no-waveforms` assembles just the Studio audio asset subtree into `deploy/dist-audio`.
 
 ## Redirects
 
-Four Single Redirect rules sit on the zones, and Cloudflare runs them before either Worker. Deploys never touch them. Changing them changes what the public internet sees, so it is the owner's call.
+The `voxelwright-redirects` Worker (`npx cf deploy --mode redirects`) has no static assets. Its eight custom domains return `301` and keep the path and query string.
 
-- `world-blog-rule.json`: `/blog` and below on voxelwright.world (either host) to zahynailo.dev.
-- `world-www-rule.json`: www.voxelwright.world to the apex.
-- `zahynailo-realm-rule-a.json`, `zahynailo-realm-rule-b.json`: `/` on zahynailo.dev with any of the realm's old query keys to `https://voxelwright.world/`, so old share links keep working. A query that is not the realm's (`?utm_source=`, `?view=2d`) stays on the front page. The list is split in two because the pinned `cf` CLI dies without a message when one `--body` carries all of it.
+| Old custom domains | Destination prefix |
+| --- | --- |
+| `voxelwright.com`, `www.voxelwright.com`, `voxelwright.world`, `www.voxelwright.world` | `https://voxels.world` |
+| `studio.voxelwright.com`, `studio.voxelwright.world` | `https://studio.voxels.world` |
+| `audio.voxelwright.com`, `audio.voxelwright.world` | `https://studio.voxels.world/audio` |
 
-zahynailo.dev also has a www-to-apex rule that is not kept here. All are `301` and keep the query string. With a token allowed to edit Single Redirects, a zone with no redirect entry point gets one with its rules:
-
-```sh
-cd deploy
-npx cf rulesets create --zone voxelwright.world --kind zone --phase http_request_dynamic_redirect --name 'World redirects' --rules "$(jq -sc . world-blog-rule.json world-www-rule.json)"
-```
-
-A zone that has one already gets rules appended to it:
-
-```sh
-cd deploy
-npx cf rulesets entrypoint get http_request_dynamic_redirect --zone zahynailo.dev     # note its id
-for part in a b; do npx cf rulesets rules create "$RULESET_ID" --zone zahynailo.dev --body "$(jq -c . zahynailo-realm-rule-$part.json)"; done
-```
+Cloudflare Single Redirects still send `/blog` and its descendants from `voxels.world` and `www.voxels.world` to zahynailo.dev (`world-blog-rule.json`). On zahynailo.dev, the two `zahynailo-realm-rule-*.json` rules forward old realm query links directly to `https://voxels.world/`. See the [owner cutover checklist](../guide/deploy.md#cloudflare-cutover) for the zone, Access, custom domain and VPS changes.
 
 ## Releases
 

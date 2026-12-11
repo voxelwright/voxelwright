@@ -7,7 +7,7 @@ const SW_SOURCE = readFileSync(new URL('./sw.js', import.meta.url), 'utf8')
 
 function createCacheStorage() {
   const stores = new Map()
-  const keyOf = (req) => (typeof req === 'string' ? new URL(req, 'https://voxelwright.world').href : req.url)
+  const keyOf = (req) => (typeof req === 'string' ? new URL(req, 'https://voxels.world').href : req.url)
   const open = async (name) => {
     if (!stores.has(name)) stores.set(name, new Map())
     const map = stores.get(name)
@@ -36,7 +36,7 @@ function loadSw({ version = 'abc123def456', precache = ['/', '/manifest.webmanif
   const listeners = new Map()
   let skipped = false, claimed = false
   const selfObj = {
-    location: new URL('https://voxelwright.world/sw.js'),
+    location: new URL('https://voxels.world/sw.js'),
     navigator: { storage: { estimate: async () => ({ quota, usage: 0 }) } },
     skipWaiting: async () => { skipped = true },
     clients: { claim: async () => { claimed = true } },
@@ -137,12 +137,12 @@ test('navigate uses network-first and falls back to cached shell offline', async
       return new Response(`<html>fresh:${new URL(req.url).search}</html>`, { status: 200, headers: { 'Content-Type': 'text/html' } })
     },
   })
-  const first = await sw.dispatchFetch('https://voxelwright.world/', {}, { mode: 'navigate' })
+  const first = await sw.dispatchFetch('https://voxels.world/', {}, { mode: 'navigate' })
   assert.equal(first.handled, true)
   assert.equal(await first.response.text(), '<html>fresh:</html>')
 
   online = false
-  const offlineNav = await sw.dispatchFetch('https://voxelwright.world/?hour=21.5', {}, { mode: 'navigate' })
+  const offlineNav = await sw.dispatchFetch('https://voxels.world/?hour=21.5', {}, { mode: 'navigate' })
   assert.equal(offlineNav.handled, true)
   assert.equal(offlineNav.response.status, 200)
   assert.equal(await offlineNav.response.text(), '<html>fresh:</html>')
@@ -163,13 +163,13 @@ test('/current.json updates cache and prunes older release caches while keeping 
   await sw.caches.open(`vw-release-${pinB.slice(0, 12)}`)
 
   active = pinB
-  const res = await sw.dispatchFetch('https://voxelwright.world/current.json')
+  const res = await sw.dispatchFetch('https://voxels.world/current.json')
   assert.equal((await res.response.json()).release, pinB)
   assert.equal(sw.stores.has(`vw-release-${pinA.slice(0, 12)}`), false, 'superseded release cache pruned')
   assert.equal(sw.stores.has(`vw-release-${pinB.slice(0, 12)}`), true, 'active release cache kept')
 
   online = false
-  const cached = await sw.dispatchFetch('https://voxelwright.world/current.json')
+  const cached = await sw.dispatchFetch('https://voxels.world/current.json')
   assert.equal((await cached.response.json()).release, pinB)
 })
 
@@ -185,7 +185,7 @@ test('/releases/* serves cache-first and enforces bounded LRU byte budget while 
       return new Response(new Uint8Array(size), { status: 200, headers: { 'Content-Length': String(size) } })
     },
   })
-  const base = 'https://voxelwright.world/releases/abcdef0123456789/'
+  const base = 'https://voxels.world/releases/abcdef0123456789/'
   await sw.dispatchFetch(`${base}manifest.json`)
   await sw.dispatchFetch(`${base}tiles/0/0_0.bay`)
   // Second fetch of the same tile must come from cache without hitting network.
@@ -213,16 +213,16 @@ test('/weather falls back to cached observation when offline or upstream returns
       return Response.json({ observed: { time: '2026-11-27T09:00:00Z', clouds: ['FEW'] } })
     },
   })
-  const ok = await sw.dispatchFetch('https://voxelwright.world/weather')
+  const ok = await sw.dispatchFetch('https://voxels.world/weather')
   assert.equal((await ok.response.json()).observed.clouds[0], 'FEW')
 
   mode = '502'
-  const fallback502 = await sw.dispatchFetch('https://voxelwright.world/weather')
+  const fallback502 = await sw.dispatchFetch('https://voxels.world/weather')
   assert.equal(fallback502.response.status, 200)
   assert.equal((await fallback502.response.json()).observed.clouds[0], 'FEW')
 
   mode = 'offline'
-  const fallbackOffline = await sw.dispatchFetch('https://voxelwright.world/weather')
+  const fallbackOffline = await sw.dispatchFetch('https://voxels.world/weather')
   assert.equal(fallbackOffline.response.status, 200)
   assert.equal((await fallbackOffline.response.json()).observed.clouds[0], 'FEW')
 })
@@ -230,10 +230,10 @@ test('/weather falls back to cached observation when offline or upstream returns
 test('service worker ignores cross-origin requests, range requests, sw.js itself and egg videos', async () => {
   const sw = loadSw({ fetchImpl: async () => new Response('ok') })
   assert.equal((await sw.dispatchFetch('https://www.youtube.com/iframe_api')).handled, false)
-  assert.equal((await sw.dispatchFetch('https://voxelwright.world/sw.js')).handled, false)
-  assert.equal((await sw.dispatchFetch('https://voxelwright.world/eggs/rick.mp4')).handled, false)
-  assert.equal((await sw.dispatchFetch('https://voxelwright.world/bay/map.bin', { headers: { Range: 'bytes=0-100' } })).handled, false)
-  assert.equal((await sw.dispatchFetch('https://voxelwright.world/weather', { method: 'POST' })).handled, false)
+  assert.equal((await sw.dispatchFetch('https://voxels.world/sw.js')).handled, false)
+  assert.equal((await sw.dispatchFetch('https://voxels.world/eggs/rick.mp4')).handled, false)
+  assert.equal((await sw.dispatchFetch('https://voxels.world/bay/map.bin', { headers: { Range: 'bytes=0-100' } })).handled, false)
+  assert.equal((await sw.dispatchFetch('https://voxels.world/weather', { method: 'POST' })).handled, false)
 })
 
 test('content-hashed /assets/* chunks are served cache-first without hitting network again', async () => {
@@ -244,18 +244,18 @@ test('content-hashed /assets/* chunks are served cache-first without hitting net
       return new Response('export const x = 1;', { status: 200, headers: { 'Content-Type': 'text/javascript' } })
     },
   })
-  const first = await sw.dispatchFetch('https://voxelwright.world/assets/main-deadbeef.js')
+  const first = await sw.dispatchFetch('https://voxels.world/assets/main-deadbeef.js')
   assert.equal(first.handled, true)
   assert.equal(fetches, 1)
-  const second = await sw.dispatchFetch('https://voxelwright.world/assets/main-deadbeef.js')
+  const second = await sw.dispatchFetch('https://voxels.world/assets/main-deadbeef.js')
   assert.equal(second.handled, true)
   assert.equal(fetches, 1, 'cached immutable asset chunk served without revalidation')
 
   // Content-hashed /loader-*.webp posters & postcards also serve cache-first.
-  const poster1 = await sw.dispatchFetch('https://voxelwright.world/loader-podium-wide-poster-0123456789ab.webp')
+  const poster1 = await sw.dispatchFetch('https://voxels.world/loader-podium-wide-poster-0123456789ab.webp')
   assert.equal(poster1.handled, true)
   assert.equal(fetches, 2)
-  const poster2 = await sw.dispatchFetch('https://voxelwright.world/loader-podium-wide-poster-0123456789ab.webp')
+  const poster2 = await sw.dispatchFetch('https://voxels.world/loader-podium-wide-poster-0123456789ab.webp')
   assert.equal(poster2.handled, true)
   assert.equal(fetches, 2, 'cached immutable loader poster served without revalidation')
 })
@@ -270,7 +270,7 @@ test('/releases/* aborts stalled upstream fetches instead of hanging forever', a
   })
   const t0 = Date.now()
   await assert.rejects(
-    sw.dispatchFetch('https://voxelwright.world/releases/abcdef0123456789/tiles/0/206_263.bay'),
+    sw.dispatchFetch('https://voxels.world/releases/abcdef0123456789/tiles/0/206_263.bay'),
     /timeout|aborted/i,
   )
   assert.equal(aborted, true, 'AbortController signal fired on timeout')
@@ -282,7 +282,7 @@ test('/releases/* without Content-Length caches cleanly and survives cache quota
   const sw = loadSw({
     fetchImpl: async () => new Response(payload, { status: 200 }),
   })
-  const url = 'https://voxelwright.world/releases/abcdef0123456789/tiles/0/207_264.bay'
+  const url = 'https://voxels.world/releases/abcdef0123456789/tiles/0/207_264.bay'
   const first = await sw.dispatchFetch(url)
   assert.equal(first.response.status, 200)
   assert.deepEqual(new Uint8Array(await first.response.arrayBuffer()), payload)
@@ -295,7 +295,7 @@ test('/releases/* without Content-Length caches cleanly and survives cache quota
     const c = await origOpen(name)
     return { ...c, put: async () => { throw new Error('QuotaExceededError') } }
   }
-  const second = await sw.dispatchFetch('https://voxelwright.world/releases/abcdef0123456789/tiles/0/208_264.bay')
+  const second = await sw.dispatchFetch('https://voxels.world/releases/abcdef0123456789/tiles/0/208_264.bay')
   assert.equal(second.response.status, 200)
   assert.deepEqual(new Uint8Array(await second.response.arrayBuffer()), payload)
 })
@@ -310,7 +310,7 @@ test('MARK_VERIFIED tags /releases/* cache hits with X-VW-Verified and EVICT_REL
       return new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.byteLength) } })
     },
   })
-  const url = 'https://voxelwright.world/releases/abcdef0123456789/tiles/0/209_264.bay'
+  const url = 'https://voxels.world/releases/abcdef0123456789/tiles/0/209_264.bay'
   const first = await sw.dispatchFetch(url)
   assert.equal(first.response.headers.get('x-vw-verified'), null, 'initial network fetch is never pre-marked verified')
   assert.equal(fetches, 1)

@@ -1,12 +1,13 @@
 // Default mode builds zahynailo.dev as an assets-only Worker (personal page + blog; no Worker code runs),
 // unless site/site.config.mjs sets negotiateMarkdown: true, in which case site/src/worker.mjs answers
 // `Accept: text/markdown` on page routes.
-// World mode builds voxels.world / voxelwright.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
+// World mode builds voxels.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
 // World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and, by default, no prod D1/R2.
-// Studio mode builds studio.voxelwright.world from dist-studio (static assets only).
-// Audio mode builds audio.voxelwright.world with audio-worker.mjs for /auth/*, /api/*, /audio/*, /staging/* and /mcp.
+// Studio mode serves the hub, podium, finishes and audio from studio.voxels.world.
+// Redirects mode serves the legacy game, studio and audio domains without assets.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig } from "cf/config";
+import { AUDIO_WORKER_ROUTES, LEGACY_HOSTS } from "./public-routes.mjs";
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
 
@@ -37,10 +38,10 @@ function buildWorldWorker({ dev, feedbackR2 }) {
       observability: { enabled: true, ...(dev ? {} : { headSamplingRate: 0.05 }) },
       // Each Worker answers only at its own domains: no *.workers.dev copy without the zones' rules in front.
       workersDev: false,
-      // Production binds apex and www for both voxels.world and voxelwright.world (301-redirected); dev binds dev.voxels.world.
+      // Legacy domains have a separate Worker so canonical static assets keep their asset-first routing.
       domains: dev
         ? ["dev.voxels.world"]
-        : ["voxels.world", "www.voxels.world", "voxelwright.world", "www.voxelwright.world"],
+        : ["voxels.world", "www.voxels.world"],
       assets: {
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "404-page",
@@ -67,34 +68,32 @@ function buildWorldWorker({ dev, feedbackR2 }) {
 
 export default defineConfig(({ mode }) => {
   if (mode === "studio") {
-    // studio.voxelwright.world (deploy/studio.mjs): static assets only, so no Worker code runs and nothing counts
-    // against the Free plan's daily requests. _headers and _redirects come from the assembled folder.
     return {
       worker: {
         name: "voxelwright-studio",
         compatibilityDate: "2026-11-13",
         observability: { enabled: true },
         workersDev: false,
-        domains: ["studio.voxelwright.world"],
-        assets: { htmlHandling: "auto-trailing-slash", notFoundHandling: "404-page" },
-      },
-    };
-  }
-  if (mode === "audio") {
-    return {
-      worker: {
-        name: "voxelwright-audio",
-        compatibilityDate: "2026-11-13",
-        observability: { enabled: true },
-        workersDev: false,
-        domains: ["audio.voxelwright.world"],
+        domains: ["studio.voxels.world"],
         assets: {
           htmlHandling: "auto-trailing-slash",
-          notFoundHandling: "none",
-          runWorkerFirst: ["/auth/*", "/api/*", "/audio/*", "/staging/*", "/mcp"],
+          notFoundHandling: "404-page",
+          runWorkerFirst: AUDIO_WORKER_ROUTES,
         },
         entrypoint: "./audio-worker.mjs",
         env: { ASSETS: bindings.assets() },
+      },
+    };
+  }
+  if (mode === "audio") throw new Error("Audio Studio deploys with --mode studio")
+  if (mode === "redirects") {
+    return {
+      worker: {
+        name: "voxelwright-redirects",
+        compatibilityDate: "2026-11-13",
+        workersDev: false,
+        domains: Object.keys(LEGACY_HOSTS),
+        entrypoint: "./legacy-worker.mjs",
       },
     };
   }

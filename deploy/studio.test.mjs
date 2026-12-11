@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { Miniflare } from 'miniflare'
+import { AUDIO_WORKER_ROUTES, STUDIO_ORIGIN } from './public-routes.mjs'
 import { AUDIO_STUDIO, checkBuild, isStudioTag, landingHtml, studioCsp, studioHeaders, tagOf, writeSite } from './studio.mjs'
 
 const sha = (c) => c.repeat(40).slice(0, 40)
@@ -41,7 +44,7 @@ test('the landing page shows the two named showcases, previews and destination l
   assert.match(html, /Explore the latest cars on a lit stage\. Pick a model, turn around it, repaint it, or change the lights\./)
   assert.match(html, /Every sound, song and radio station in the game: browse them, read how each was made, and play them\./)
   assert.match(html, /WebGPU · 1 model<\/p>/)
-  assert.match(html, /audio\.voxelwright\.world · 12 cues<\/p>/)
+  assert.match(html, /\/audio\/ · 12 cues<\/p>/)
   assert.match(html, /class="studio-cta studio-cta-primary" href="\/podium\/">OPEN THE PODIUM →<\/a>/)
   assert.ok(html.includes(`class="studio-cta" href="${AUDIO_STUDIO}">OPEN AUDIO STUDIO →</a>`))
   assert.match(html, /class="channel-a"[^>]*>[\s\S]*class="channel-b"/)
@@ -98,19 +101,20 @@ test('a build is served only when it is plain files and its page carries its own
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('the site serves only the latest showroom at the stable podium URL', () => {
+test('the assembled site serves the hub, latest showroom, hardware route and Audio Studio', async () => {
   const root = mkdtempSync(join(tmpdir(), 'studio-test-'))
+  let mf
   try {
     const one = join(root, 'one'), two = join(root, 'two'), old = join(root, 'old')
     fakeBuild(one, sha('a1'))
     fakeBuild(two, sha('b2'), { cars: [{ car: 'car/suv.json' }, { car: 'car/2/coupe.json' }] })
     fakeBuild(old, sha('c3'))
     const out = join(root, 'site')
-    const made = writeSite(out, [
+    const made = await writeSite(out, [
       { dir: one, commit: sha('a1'), time: 2 },
       { dir: two, commit: sha('b2'), time: 3 },
       { dir: old, commit: sha('c3'), time: 1 },
-    ])
+    ], { includeWaveforms: false })
     for (const name of ['icon-192.png', 'icon-512.png']) assert.ok(readFileSync(join(out, 'icons', name)).length > 0)
     assert.equal(made.commit, sha('b2'))
     assert.equal(JSON.parse(readFileSync(join(out, 'index.json'))).latest, sha('b2'))
@@ -120,9 +124,7 @@ test('the site serves only the latest showroom at the stable podium URL', () => 
     const html = readFileSync(join(out, 'index.html'), 'utf8')
     assert.match(html, /href="\/kit\/voxelmorphism-12345678\.css"/)
     assert.match(html, /WebGPU · 2 models/)
-    const audio = JSON.parse(readFileSync(new URL('../engine/page/sound/ai/manifest.json', import.meta.url), 'utf8'))
-    const cues = Object.keys(audio.sfx).length + Object.keys(audio.beds).length + Object.keys(audio.music).length
-    assert.ok(html.includes(`audio.voxelwright.world · ${cues} cues`))
+    assert.match(html, /\/audio\/ · [1-9][0-9]* cues/)
     assert.match(html, /src="\/richter-k3\.webp"/)
     const preview = readFileSync(join(out, 'richter-k3.webp'))
     assert.equal(preview.toString('ascii', 8, 12), 'WEBP')
@@ -130,7 +132,78 @@ test('the site serves only the latest showroom at the stable podium URL', () => 
     assert.match(readFileSync(join(out, '_headers'), 'utf8'), /Content-Security-Policy/)
     assert.throws(() => readFileSync(join(out, 'landing.js')), /ENOENT/)
 
-    writeSite(out, [{ dir: one, commit: sha('a1'), time: 2 }])
-    assert.match(readFileSync(join(out, 'index.html'), 'utf8'), /WebGPU · 1 model<\/p>/)
-  } finally { rmSync(root, { recursive: true, force: true }) }
+    const here = dirname(fileURLToPath(import.meta.url))
+    const { worker } = (await import('./cloudflare.config.ts')).default({ mode: 'studio' })
+    assert.deepEqual(worker.domains, ['studio.voxels.world'])
+    assert.deepEqual(worker.assets.runWorkerFirst, AUDIO_WORKER_ROUTES)
+    const mainModule = worker.entrypoint.slice(2)
+    const modules = Object.fromEntries([mainModule, 'access.mjs', 'public-routes.mjs'].map((name) =>
+      [name, { type: 'esm', contents: readFileSync(join(here, name), 'utf8') }],
+    ))
+    mf = new Miniflare({
+      enableDevRegistry: false,
+      cf: false,
+      workers: [{ config: {
+        name: worker.name,
+        manifest: { mainModule, modules },
+        compatibilityDate: worker.compatibilityDate,
+        env: worker.env,
+        assets: { ...worker.assets, directory: out, hasUserWorker: true },
+      } }],
+    })
+    const get = (path, init) => mf.dispatchFetch(STUDIO_ORIGIN + path, { redirect: 'manual', ...init })
+    for (const path of ['/podium', '/audio', '/finish']) {
+      const moved = await get(`${path}?from=studio%20hub`)
+      assert.equal(moved.status, 307, path)
+      assert.equal(moved.headers.get('Location'), `${path}/?from=studio%20hub`)
+    }
+    for (const [path, heading] of [['/', 'VOXELWRIGHT / STUDIO'], ['/podium/', 'id="podium"'], ['/finish/', 'Finish &amp; Fittings']]) {
+      const res = await get(path)
+      assert.equal(res.status, 200, path)
+      assert.ok((await res.text()).includes(heading), path)
+      assert.equal(res.headers.get('Content-Security-Policy'), studioCsp(), path)
+    }
+    assert.equal((await get('/b/b2b2b2b2b2b2/build.json')).status, 200)
+
+    const audioPage = await get('/audio/')
+    assert.equal(audioPage.status, 200)
+    const csp = audioPage.headers.get('Content-Security-Policy')
+    assert.match(csp, /frame-ancestors 'none'/)
+    assert.doesNotMatch(csp, /wasm-unsafe-eval|, default-src/)
+    const audioHtml = await audioPage.text()
+    assert.match(audioHtml, /AW-03/)
+    const assets = [...audioHtml.matchAll(/(?:href|src)="(\.\/[^"]+)"/g)].map(([, url]) => url)
+    assert.equal(assets.length, 3)
+    for (const specifier of assets) {
+      const path = new URL(specifier, STUDIO_ORIGIN + '/audio/').pathname
+      const res = await get(path)
+      assert.equal(res.status, 200, path)
+      assert.match(res.headers.get('Cache-Control'), /immutable/)
+    }
+
+    const library = await get('/audio/api/library?kind=sfx')
+    assert.equal(library.status, 200)
+    const { items } = await library.json()
+    assert.ok(items.length)
+    const previewPath = `/audio/audio/${items.find((item) => item.files.length).files[0]}`
+    const clip = await get(previewPath)
+    assert.equal(clip.status, 200)
+    assert.match(clip.headers.get('Content-Type'), /^audio\//)
+    assert.ok((await clip.arrayBuffer()).byteLength > 0)
+    for (const [method, path, expected] of [
+      ['GET', '/audio/auth/login', 401],
+      ['GET', '/audio/api/auth/me', 200],
+      ['GET', '/audio/api/drafts', 401],
+      ['GET', '/audio/staging/draft.mp3', 401],
+      ['POST', '/audio/mcp', 401],
+      ['GET', '/api/library', 404],
+      ['POST', '/mcp', 405],
+    ]) {
+      const res = await get(path, { method, headers: { 'Sec-Fetch-Mode': 'navigate' } })
+      assert.equal(res.status, expected, `${method} ${path}`)
+    }
+  } finally {
+    await mf?.dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
 })

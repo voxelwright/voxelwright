@@ -3,7 +3,7 @@
 // its page over the personal front page (site/generator/front.mjs), so "/" is one document that is either:
 //
 // - live: the first view, its signs, eggs, radio and settings, drawn with WebGPU (the landing's bundle), PLAY opening
-//   voxelwright.world in a tab of its own; or
+//   voxels.world in a tab of its own; or
 // - plain: the front page exactly as /lite/ has it (front.js, its voxel keys), for a browser without WebGPU, `?view=2d`,
 //   less motion asked for, Save-Data or forced colours (the front page's own `data-vx-plain`), and whenever the engine
 //   fails (`data-failed`, which main.ts and the loader set).

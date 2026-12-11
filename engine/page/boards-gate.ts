@@ -1,6 +1,6 @@
 // Whether the realm's rooftop boards (FREE ROAM, the nav icons, the logos) are drawn here (#1043). They belong to
 // zahynailo.dev's landing (landing.ts: the realm's first view as the front page) and nowhere else: the game on
-// voxels.world and voxelwright.world has none. The banner planes are not this rule's: they fly in the game too, because
+// voxels.world has none. The banner planes are not this rule's: they fly in the game too, because
 // Easter eggs ride on them (eggs.ts, banner-eggs.ts), and only `?boards=0` grounds them. One owner of the rule, so the
 // loader (main/street-kept.ts) and the checks (test/boards-gate.mjs) ask the same question.
 //

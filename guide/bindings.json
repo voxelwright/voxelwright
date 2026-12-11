@@ -358,6 +358,7 @@
     ]
   },
   "deploy/README.md": {
+    "deploy/public-routes.mjs": "file",
     "deploy/package.json": [
       "scripts"
     ],
@@ -626,6 +627,7 @@
     ]
   },
   "guide/deploy.md": {
+    "deploy/public-routes.mjs": "file",
     "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate|FEEDBACK_DB",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
     "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",

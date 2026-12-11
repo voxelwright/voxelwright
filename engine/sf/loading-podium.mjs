@@ -1,5 +1,5 @@
 // The podium loader's film (#710, page/loading.html `podium`): the Car Podium (#717, podium/build.mjs, the stage of
-// studio.voxelwright.world) filmed by the engine itself. The newest Richter K3 on it, in its factory black, under the
+// studio.voxels.world) filmed by the engine itself. The newest Richter K3 on it, in its factory black, under the
 // Heat Neon rig (`nfs-neon`), the camera gliding between the podium's own camera presets (workbench-vehicle.ts), cut
 // into one loop that plays while the realm loads. Nothing of the stage is made here: the page, the rig, the floor and
 // the car are the podium build's.

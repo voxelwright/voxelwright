@@ -8,6 +8,10 @@
 
 import { adopt, defineLook, getStage, release, refresh, SLIM_FINISHES, toast as vxToast } from '/kit/src/index.js'
 
+// Resolve workbench-relative routes from the page, even when this module is bundled in assets/.
+const workbenchBase = new URL('.', location.href).pathname.slice(0, -1)
+const workbenchPath = (path) => workbenchBase + path
+
 // ── AW-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
 const AW03_BRAND = Object.freeze({
   title: 'Audio Studio · AW-03',
@@ -465,7 +469,7 @@ const providerTag = (item) => {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, opts)
+  const res = await fetch(workbenchPath(path), opts)
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
   return data
@@ -617,7 +621,8 @@ function playAudioUrl(url, { key: k, label, sub = '', loop = false } = {}) {
     return
   }
   state.audio.pause()
-  state.audio.src = `${url}${url.includes('?') ? '&' : '?'}v=${state.cacheBust}`
+  const source = /^\/(?:audio|staging)\//.test(url) ? workbenchPath(url) : url
+  state.audio.src = `${source}${url.includes('?') ? '&' : '?'}v=${state.cacheBust}`
   state.audio.loop = loop || loopOn()
   state.playingUrl = url
   state.playingKey = k || url
@@ -2264,18 +2269,18 @@ $('#btn-save-all').addEventListener('click', async () => {
 })
 
 $('#btn-auth-login')?.addEventListener('click', () => {
-  location.assign(state.status?.auth?.loginUrl || '/auth/login')
+  location.assign(workbenchPath('/auth/login'))
 })
 $('#btn-auth-logout')?.addEventListener('click', () => {
-  location.assign(state.status?.auth?.logoutUrl || '/auth/logout')
+  location.assign(workbenchPath('/auth/logout'))
 })
 
 $('#btn-mcp-info').addEventListener('click', () => {
   const dlg = $('#mcp-dialog')
   const section = (title, body) => el('div', { class: 'mcp-section' }, el('h3', {}, title), body)
   const httpHint = isAccessMode()
-    ? `POST ${location.origin}/mcp\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
-    : `POST ${location.origin}/mcp  (MCP 2025-03-26, JSON-RPC 2.0)`
+    ? `POST ${location.origin}${workbenchPath('/mcp')}\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
+    : `POST ${location.origin}${workbenchPath('/mcp')}  (MCP 2025-03-26, JSON-RPC 2.0)`
   mount($('#mcp-body'),
     el('p', {}, 'AI agents (Claude Code, Codex, Antigravity, Cursor) can read prompts, regenerate sounds, import files and links, save drafts and run the FM stations through the ', el('code', {}, 'voxelwright-audio'), ' MCP server.'),
     section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.mjs'] } } }, null, 2))),
@@ -2334,7 +2339,7 @@ document.addEventListener('keydown', (e) => {
 function connectEvents() {
   if (state.eventsConnected) return
   state.eventsConnected = true
-  const es = new EventSource('/api/events')
+  const es = new EventSource(workbenchPath('/api/events'))
   es.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data)

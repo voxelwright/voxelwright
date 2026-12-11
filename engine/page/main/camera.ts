@@ -283,10 +283,10 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // `?boards=0`, boards or a flow that could not be had) the first view ends as it used to, on a key or a click on
   // the picture: nobody is left before a still picture with no way past it.
   let way: Explore | null = null, meant = false, askedAct = false, openly = false
-  // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxelwright.world.
+  // On the landing (#708) the way in is the realm itself, in a tab of its own: the page's `data-play`, else voxels.world.
   const enter = (host: boolean) => {
     if (globalThis.VW_LANDING) {
-      if (!host) globalThis.open(document.documentElement.dataset.play || 'https://voxelwright.world/', '_blank', 'noopener')
+      if (!host) globalThis.open(document.documentElement.dataset.play || 'https://voxels.world/', '_blank', 'noopener')
       return
     }
     if (!first || first.engaged) return
@@ -303,7 +303,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     canvas.addEventListener('click', () => first.engage())
   }
   setExplores(() => enter(true))
-  // voxelwright.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
+  // voxels.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
   // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
   // The arrival (#711, homecoming.ts; on unless `?arrival=0`): once the realm is ready the map opens over downtown and
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the

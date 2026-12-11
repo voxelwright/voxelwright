@@ -7,8 +7,8 @@ import { takesBrotli } from './encoding.mjs'
 
 const FILES = { '/releases/p/t.bay': 'PLAIN', '/releases/p/t.bay.br': 'BROTLI', '/releases/p/br-only.bay.br': 'ONLY_BR', '/releases/p/packs/landing.pack.br': 'PACK_BR', '/bay/marks.bin': 'MARKS', '/bay/map.bin.br': 'MAP_BR' }
 const asked = []
-const env = { ASSETS: { fetch: async (r) => { const u = new URL(r.url); asked.push(u.href); const p = u.pathname; return (u.host === 'voxelwright.world' || u.host === 'dev.voxels.world') && p in FILES ? new Response(FILES[p], { headers: { ETag: '"e"' } }) : new Response('not found', { status: 404 }) } } }
-const get = (path, accept, method = 'GET', host = 'voxelwright.world') => worker.fetch(new Request(`https://${host}${path}`, { method, headers: accept === undefined ? {} : { 'Accept-Encoding': accept } }), env)
+const env = { ASSETS: { fetch: async (r) => { const u = new URL(r.url); asked.push(u.href); const p = u.pathname; return (u.host === 'voxels.world' || u.host === 'dev.voxels.world') && p in FILES ? new Response(FILES[p], { headers: { ETag: '"e"' } }) : new Response('not found', { status: 404 }) } } }
+const get = (path, accept, method = 'GET', host = 'voxels.world') => worker.fetch(new Request(`https://${host}${path}`, { method, headers: accept === undefined ? {} : { 'Accept-Encoding': accept } }), env)
 const SECURITY = securityHeaders()
 const secured = (answer, what) => { for (const [name, value] of Object.entries(SECURITY)) assert.equal(answer.headers.get(name), value, `${what}: ${name}`) }
 
@@ -69,7 +69,7 @@ test("/weather is the station's latest report of the sky, trimmed, kept five min
     assert.equal(answer.status, 200)
     assert.equal(asked.url, 'https://api.weather.gov/stations/KSFO/observations?limit=8')
     assert.ok(asked.init.headers['User-Agent'])
-    assert.equal(asked.init.headers['User-Agent'], 'voxelwright.world (https://voxelwright.world)')
+    assert.equal(asked.init.headers['User-Agent'], 'voxels.world (https://voxels.world)')
     assert.deepEqual(asked.init.cf.cacheTtlByStatus, { '200-299': 600, '400-599': 60 })
     secured(answer, '/weather')
     assert.match(answer.headers.get('cache-control'), /max-age=300/)
@@ -128,12 +128,12 @@ test('a path that starts with // asks the assets for the same origin, never anot
   asked.length = 0
   await get('//evil.example/x.bay', 'br')
   assert.ok(asked.length > 0)
-  for (const href of asked) assert.equal(new URL(href).host, 'voxelwright.world', href)
+  for (const href of asked) assert.equal(new URL(href).host, 'voxels.world', href)
 })
 
 test('dev.voxels.world adds X-Robots-Tag: noindex, nofollow on Worker responses while production does not', async () => {
   for (const [path, accept] of [['/releases/p/t.bay', 'br'], ['/bay/marks.bin', 'br'], ['/releases/p/none.bay', 'br'], ['/releases/p/br-only.bay', 'gzip']]) {
-    const prod = await get(path, accept, 'GET', 'voxelwright.world')
+    const prod = await get(path, accept, 'GET', 'voxels.world')
     assert.equal(prod.headers.get('x-robots-tag'), null, `prod ${path} must not set noindex`)
     const dev = await get(path, accept, 'GET', 'dev.voxels.world')
     assert.equal(dev.headers.get('x-robots-tag'), 'noindex, nofollow', `dev ${path} must set noindex`)

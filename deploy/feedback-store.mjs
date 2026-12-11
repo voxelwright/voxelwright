@@ -1,4 +1,4 @@
-// Community pin-reporting storage & async Jev classification for voxelwright.world.
+// Community pin-reporting storage & async Jev classification for voxels.world.
 // Writes raw gzipped traces + screenshots to R2 and metadata/hotspots to D1 in parallel so
 // `POST /api/feedback` returns `202 Accepted` quickly (<30 ms at the edge), then runs the
 // async Jev JSON classifier inside `ctx.waitUntil(...)` keyed by `(city_id, grid_cell)`.
