@@ -64,6 +64,7 @@ import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PlayHud } from '../play-hud.ts'
 import type { Puffs } from '../puffs.ts'
 import type { initPwa } from '../pwa.ts'
+import { createRadioWaveMarkup, syncRadioOctagonState, type QuickRadioTuner } from '../radio-tuner.ts'
 import type { RagdollLiveController } from '../ragdoll-live.ts'
 import type { EngineSound, realmControls as realmControlsFn } from '../realm-ui.ts'
 import type { Pose, Realms } from '../realms.ts'
@@ -164,6 +165,7 @@ export interface LocalRealmUiDeps {
   readonly getSoundVoice: () => Sound | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly openRadioPicker: (tab?: ProviderId) => void
+  readonly quickTuner?: QuickRadioTuner | null
   readonly podiumHost: boolean
   readonly agreed: (what: 'join' | 'list') => boolean
   readonly grid: readonly [number, number, number]
@@ -404,6 +406,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getSoundVoice,
     getEars,
     openRadioPicker,
+    quickTuner,
     podiumHost,
     agreed,
     grid,
@@ -1562,18 +1565,31 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     const rk0 = actions.glyph('radioNext', 'keyboard')
     radioTrig.setAttribute('aria-label', `Open Radio (${rk0})`)
     radioTrig.title = `Radio (${rk0} to tune, Shift+${rk0} for playlists)`
-    radioTrig.innerHTML = '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd"></span><span class="rt-trig-dot" hidden></span>'
+    radioTrig.innerHTML = quickTuner && !podiumHost
+      ? `${createRadioWaveMarkup('Radio').replace('rt-oct-lbl', 'rt-trig-lbl')}<span class="rt-trig-kbd"></span><span class="rt-trig-dot" hidden></span>`
+      : '<svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="7" width="14" height="9" rx="1.5"/><path d="M6 7l7-3.5"/><circle cx="7.5" cy="11.5" r="2"/><path d="M12 10h2.5M12 13h2.5"/></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd"></span><span class="rt-trig-dot" hidden></span>'
     const radioLabel = radioTrig.querySelector<HTMLElement>('.rt-trig-lbl')!
     const radioKbd = radioTrig.querySelector<HTMLElement>('.rt-trig-kbd')
     if (radioKbd) radioKbd.textContent = rk0
     if (podiumHost) radioTrig.querySelector('.rt-trig-kbd')?.remove()
     const radioDot = radioTrig.querySelector<HTMLElement>('.rt-trig-dot')!
-    radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
-    radioTrig.addEventListener('click', (e) => {
-      e.preventDefault()
-      e.stopPropagation()
-      openRadioPicker()
-    })
+    if (quickTuner && !podiumHost) {
+      radioTrig.dataset.radioWaveform = '1'
+      quickTuner.bindOctagon(radioTrig, { compact: true })
+      radioTrig.addEventListener('click', (e) => {
+        if (e.isTrusted) return
+        e.preventDefault()
+        e.stopPropagation()
+        openRadioPicker()
+      })
+    } else {
+      radioTrig.addEventListener('pointerdown', (e) => e.stopPropagation())
+      radioTrig.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        openRadioPicker()
+      })
+    }
     radioPanel.append(radioTrig)
     if (podiumHost) {
       radioPanel.classList.add('podium-radio')
@@ -1584,6 +1600,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       if (radioKbd && !podiumHost) radioKbd.textContent = rk
       radioTrig.style.setProperty('--radio-accent', st.station.accent)
       radioTrig.classList.toggle('playing', st.playing)
+      syncRadioOctagonState(radioTrig, st)
+      quickTuner?.syncState(st)
       radioDot.hidden = !st.playing
       if (podiumHost) radioLabel.textContent = st.playing ? st.station.name : 'Radio'
       radioTrig.title = podiumHost

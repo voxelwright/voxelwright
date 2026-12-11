@@ -26,6 +26,7 @@ import type {
   engineVentRest as engineVentRestFn,
 } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
+import type { QuickRadioTuner } from '../radio-tuner.ts'
 import type { RefitPiece, refitLook as refitLookFn } from '../refit-look.ts'
 import type { ProviderId } from '../sound/radio.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
@@ -90,6 +91,8 @@ export interface LivingWiringDeps {
   readonly setDriveLens: (fovAdd: number, rollAdd: number, energy: number, driftBlur: number) => void
   readonly setPlayerSiren: (info: PlayerSirenInfo | null) => void
   readonly openRadioPicker: (tab?: ProviderId) => void
+  readonly quickTuner?: QuickRadioTuner | null
+  readonly setRadioDriving?: (on: boolean) => void
   readonly isBeforeGarageDoor: (xM: number, zM: number, reach?: number, width?: number) => boolean
   readonly getMade: () => Things
   readonly getStreetLife: () => Street | null
@@ -328,8 +331,16 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         else if (action === 'next') void ears?.radio.nextTrack()
         else if (action === 'prev') void ears?.radio.prevTrack()
         else if (action === 'open') openRadioPicker()
-        else ears?.radio.setDriving(action === 'enter', car)
+        else {
+          const entering = action === 'enter'
+          deps.setRadioDriving?.(entering)
+          ears?.radio.setDriving(entering, car)
+        }
       },
+      radioKey: deps.quickTuner ? (code, e) => deps.quickTuner!.handleKeyDown(code, e) : undefined,
+      bindRadioButton: deps.quickTuner
+        ? (el) => deps.quickTuner!.bindOctagon(el, { compact: true }).dispose
+        : undefined,
     },
   })
 

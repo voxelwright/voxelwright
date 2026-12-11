@@ -18,7 +18,7 @@
 // owner takes it off: one lane taking its mode off (the feet's, as a ride starts or B is pressed) must never take
 // another lane's with it, since that lane would go on thinking its mode is there and its keys would do nothing.
 
-import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
+import { gamepad, radialDeadzone, TOUCH_DEADZONE, type DriveAxes, type GamepadRadioHooks, type PadNav, type RumbleImpact, type RumbleTelemetry } from './gamepad.ts'
 import { save, type StorageLike } from './save.ts'
 
 export type { DriveAxes, PadNav, RumbleImpact, RumbleTelemetry }
@@ -221,6 +221,8 @@ export interface Input {
   zoomSensitivity?: number
   /** Updates active scoped zoom FOV (degrees) and unzoomed base FOV for proportional scoped turn scaling. */
   setZoomFov?(zoomFovDeg: number | null, baseFovDeg?: number): void
+  /** Wires quick radio tuner callbacks onto the live gamepad controller. */
+  setRadio?(hooks: GamepadRadioHooks | null): void
 }
 
 /** Whether keys typed there are letters of the page's own DOM (a line someone is writing on). A key, a fader or a radio in focus takes no letters: W still walks (#450). */
@@ -852,6 +854,9 @@ export function input(
     setZoomFov(zoomFovDeg: number | null, baseFovDeg = 70) {
       activeZoomFov = zoomFovDeg !== null && Number.isFinite(zoomFovDeg) && zoomFovDeg > 0 ? zoomFovDeg : null
       if (Number.isFinite(baseFovDeg) && baseFovDeg > 0) activeBaseFov = baseFovDeg
+    },
+    setRadio(hooks: GamepadRadioHooks | null) {
+      pad.setRadio?.(hooks)
     },
   }
 }

@@ -254,7 +254,9 @@ async function main() {
     underfootPromise, afterDissolve: pipelines.afterDissolve, afterNearPaint: pipelines.afterNearPaint,
     joined: !!shell.joined, chosen: Boolean(shell.ticket?.lobby && !shell.askedYes),
     soundEnabled: pipelines.soundEnabled, startSound: pipelines.startSound,
-    openRadioPicker: () => pipelines.openRadioPicker(), getEars: () => pipelines.ears,
+    openRadioPicker: () => pipelines.openRadioPicker(),
+    handleQuickRadioKey: (code, e) => pipelines.quickTuner?.handleKeyDown(code, e) ?? false,
+    getEars: () => pipelines.ears,
     isExplored: () => explored, setExplores: (fn) => { explores = fn },
     setDismissArrivalCover: (fn) => { dismissArrivalCover = fn },
   })

@@ -77,6 +77,7 @@ export interface CameraAndEntryDeps {
   readonly soundEnabled: boolean
   readonly startSound: () => Promise<{ readonly radio: RadioControlSurface } | null>
   readonly openRadioPicker: () => void
+  readonly handleQuickRadioKey?: (code: string, e?: KeyboardEvent) => boolean
   readonly getEars: () => { readonly radio: RadioControlSurface } | null
   readonly isExplored: () => boolean
   readonly setExplores: (fn: () => void) => void
@@ -245,7 +246,9 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // The page's own mode, under any a lane adds (input.ts): the keys and the look move the eye, a click uses the
   // tool picked. `own.keys` and `own.use` are filled in below, where the things they do are made.
   const handleRadioKey = (code: string, e?: KeyboardEvent): boolean => {
-    if (!soundEnabled || e?.repeat || e?.metaKey || e?.ctrlKey || e?.altKey) return false
+    if (!soundEnabled || e?.metaKey || e?.ctrlKey || e?.altKey) return false
+    if (deps.handleQuickRadioKey?.(code, e)) return true
+    if (e?.repeat) return false
     if (actions.matches('radioNext', code)) {
       if (e?.shiftKey) openRadioPicker()
       else void startSound().then((h) => h?.radio.cycle(1))

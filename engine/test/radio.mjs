@@ -249,10 +249,10 @@ try {
   }))
   bcheck(ignoredKeys.station === 'off' && !ignoredKeys.pickerOpen, 'N and R do not trigger car radio while driving')
 
-  await page.keyboard.press('KeyQ')
+  await page.keyboard.press('Shift+KeyQ')
   await page.waitForFunction(() => !!document.querySelector('#radio-picker')?.open, null, { timeout: 3000 })
   const qOpened = await page.evaluate(() => !!document.querySelector('#radio-picker')?.open)
-  bcheck(qOpened, 'pressing Q while driving opens the full radio UI')
+  bcheck(qOpened, 'pressing Shift+Q while driving opens the full radio UI')
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => !document.querySelector('#radio-picker')?.open, null, { timeout: 3000 })
 
@@ -337,11 +337,11 @@ try {
   const backState = await page.evaluate(() => globalThis.engine.ears.radio.state)
   bcheck(backState.driving && backState.active && backState.station.id === 'fillmore', `re-entering car continues last station seamlessly (${backState.station.name})`)
 
-  // Cycle once more -> Radio Off.
-  await page.keyboard.press('KeyN')
+  // Tap Q while driving toggles Radio power Off without losing last station.
+  await page.keyboard.press('KeyQ')
   await page.waitForTimeout(250)
   const offState = await page.evaluate(() => globalThis.engine.ears.radio.state)
-  bcheck(offState.station.id === 'off' && !offState.active, 'N cycles Fillmore Funk -> Radio Off')
+  bcheck(!offState.playing, 'Q tap toggles Fillmore Funk off cleanly')
 
   // Dispatch voxelwright:nearmiss at 125 km/h on left side -> Doppler pass-by whoosh fires and pans left over the engine bed.
   const tMiss = await clock()

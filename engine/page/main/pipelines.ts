@@ -28,6 +28,7 @@ import type { PodiumHost } from '../podium.ts'
 import type { PodiumReflection } from '../podium-refl.ts'
 import type { Puffs } from '../puffs.ts'
 import type { RadioMediaSource } from '../pwa.ts'
+import { createQuickRadioTuner, type QuickRadioTuner } from '../radio-tuner.ts'
 import type { RadioPicker } from '../radio-ui.ts'
 import type { RagdollLiveController } from '../ragdoll-live.ts'
 import type { EngineSound } from '../realm-ui.ts'
@@ -291,6 +292,8 @@ export interface PipelinesController {
   }
   startSound(): Promise<ReturnType<typeof rawHearingFn> | null>
   openRadioPicker(tab?: ProviderId): void
+  readonly quickTuner: QuickRadioTuner | null
+  setRadioDriving(on: boolean): void
   silenceAudio(): void
 }
 
@@ -1195,13 +1198,16 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           },
         }, { music: query.get('music') === '1', query: soundQuery, defaultStation: podiumHost ? 'baydrive' : undefined })
         ctrl.ears = h
+        h.radio.setDriving(radioDriving)
         h.radio.onOpenPicker((tab) => openRadioPicker(tab))
         h.radio.subscribe((st) => {
           deps.getFirst()?.syncRadio(st)
           deps.getSyncRadioTriggers()?.(st)
+          quickTuner?.syncState(st)
         })
         deps.getFirst()?.syncRadio(h.radio.state)
         deps.getSyncRadioTriggers()?.(h.radio.state)
+        quickTuner?.syncState(h.radio.state)
         pwa.bindRadio(h.radio)
         deps.getPillars()?.onSoundReady(h)
         return h
@@ -1210,8 +1216,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     return soundPromise
   }
 
+  let radioDriving = false
+
   const openRadioPicker = (tab?: ProviderId) => {
     if (!soundEnabled) return
+    if (quickTuner?.isOpen()) quickTuner.close({ commit: false, restorePointerLock: false })
     const run = (h: ReturnType<typeof rawHearingFn> | null) => {
       if (!h) return
       const radio = h.radio
@@ -1223,6 +1232,17 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (ctrl.ears) run(ctrl.ears)
     else void startSound().then(run)
   }
+
+  const quickTuner: QuickRadioTuner | null = soundEnabled ? createQuickRadioTuner({
+    input: controls,
+    getRadio: () => ctrl.ears?.radio ?? null,
+    ensureRadio: async () => (await startSound())?.radio ?? null,
+    openFullPicker: (tab) => openRadioPicker(tab),
+    isDriving: () => radioDriving,
+    mount: () => document.getElementById('over') ?? document.body,
+    getPointerLockTarget: () => canvas,
+  }) : null
+  if (quickTuner) controls.setRadio?.(quickTuner.gamepadHooks())
 
   const nearLevels = farModel.listing && farModel.reach > 0
     ? world.levels.filter((l) => l.index === 0 || ((l.grid[0] * SIDE) << (l.index - 1)) / 2 < farModel.reach * M)
@@ -1359,6 +1379,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     audio,
     startSound,
     openRadioPicker,
+    quickTuner,
+    setRadioDriving: (on) => {
+      radioDriving = on
+      if (quickTuner?.isOpen()) quickTuner.refreshLegends()
+    },
     silenceAudio: () => { silenceAudioFn?.() },
   }
 
