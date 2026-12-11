@@ -623,6 +623,16 @@ check('an enclosure sets every token a finish does, so no finish shows through i
     for (const t of byFinish) assert.ok(own.has(t), `${e} leaves ${t} to the finish`)
   }
 })
+check('with reduced transparency (OS or Comfort switch) an enclosure\'s housings are opaque (review of #1387)', () => {
+  for (const e of HUD_ENCLOSURES) {
+    const rule = new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{[^}]*--dh-enc-solid: rgb\\(\\d+ \\d+ \\d+\\);`)
+    assert.match(playFine, rule, `${e}: an opaque housing colour, no alpha`)
+  }
+  const solid = '--vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid);'
+  assert.ok(playFine.includes(`html[data-hud][data-vx-solid="1"][data-vx-enclosure].driving :is(#minimap, .police-hud) { ${solid} }`), 'the Comfort switch')
+  assert.ok(playFine.includes(`@media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { ${solid} } }`), 'the OS setting')
+  assert.ok(playFine.indexOf('--vx-hw-glass: var(--dh-enc-solid)') > playFine.indexOf('--vx-hw-glass: var(--dh-enc-glass)'), 'and they come after the tint, so they win')
+})
 check('the kit\'s bundled stylesheet is what its parts make, so the new tokens reach the game', () => {
   const run = spawnSync(process.execPath, ['kit/tools/css.mjs', '--check'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
   assert.equal(run.status, 0, run.stdout + run.stderr)
