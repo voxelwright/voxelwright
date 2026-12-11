@@ -8,6 +8,9 @@
 // flying and in a car, with and without a stale `flying` class, and runs the recorder's own overlap test
 // (`auditHudLayout`) over what is shown. Each shown key must be 44 px or more and inside the safe area.
 //
+// Fly is not a thumb key (#1333): `.walks` shows only while it says Walk (`.flying`), so a body already aloft can come
+// down; Down stays.
+//
 // Beside a vehicle there is one key more, the steering wheel that gets in (#1277, hud-enter.ts): it is placed with the
 // rest on foot, flying and with a weapon, and a press of it gets in once.
 //
@@ -65,6 +68,8 @@ const STATES = [
   { name: 'as built, before the first tick', down: null, flying: false, riding: false, shooter: false },
   { name: 'weapon on foot', down: false, flying: false, riding: false, shooter: true },
   { name: 'weapon flying', down: true, flying: true, riding: false, shooter: true },
+  { name: 'aloft, the key says Walk', down: true, flying: true, riding: false, shooter: false, walk: true },
+  { name: 'aloft with a weapon, the key says Walk', down: true, flying: true, riding: false, shooter: true, walk: true },
   { name: 'beside a car', down: false, flying: false, riding: false, shooter: false, beside: true },
   { name: 'beside a car, flying', down: true, flying: true, riding: false, shooter: false, beside: true },
   { name: 'beside a car, weapon', down: false, flying: false, riding: false, shooter: true, beside: true },
@@ -98,6 +103,7 @@ try {
         const html = document.documentElement
         const down = document.querySelector('#realm .act .down')
         html.classList.toggle('flying', state.flying)
+        document.querySelector('#realm .act .walks').classList.toggle('flying', Boolean(state.walk))
         html.classList.toggle('riding', state.riding)
         window.__beside(Boolean(state.beside))
         window.__hud.setShooter(state.shooter ? {
@@ -138,8 +144,9 @@ try {
         const small = keys.filter((k) => Math.min(k.right - k.left, k.bottom - k.top) < 44)
         check(small.length === 0, `${state.name}: each shown key is 44 px or more (${small.map((k) => k.name).join(', ') || 'all'})`)
         const names = keys.map((k) => k.name)
-        const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.up', '.walks', '.toolkey'] : ['.use', '.up', '.walks', '.toolkey']
+        const expect = state.shooter ? ['.shoot', '.reload', '.aim', '.up', '.toolkey'] : ['.use', '.up', '.toolkey']
         check(expect.every((n) => names.includes(n)), `${state.name}: expected thumb keys shown (${names.join(' ')})`)
+        check(names.includes('.walks') === Boolean(state.walk), `${state.name}: ${state.walk ? 'Walk is shown aloft' : 'no Fly key'} (#1333)`)
         if (state.down === true) check(names.includes('.down'), `${state.name}: Down is shown where the body is off its feet`)
         check(names.includes('.drive') === Boolean(state.beside), `${state.name}: the steering-wheel key is ${state.beside ? 'shown' : 'not there'}`)
       }
