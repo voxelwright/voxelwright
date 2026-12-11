@@ -840,6 +840,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     justify-content: center;
     gap: 2px;
   }
+  /* (By touch the kit no longer adopts these keys, so there is no .vx-label: the key itself stacks its picture over its
+     word, as ref 50 has them.) */
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
   /* The thumb arc (#1333, owner's ref 50): Shoot (Use, unarmed) where the thumb rests, the weapon key in the corner under
      it, Jump over the weapon, Aim over Shoot, Reload beside it, and the conditional get-in lens beside Reload. Each key
@@ -1127,10 +1130,14 @@ html .hud-lens { display: none; }
   @media (orientation: landscape) { html[data-hud] { --m-map-w: 132px; --m-map-h: 66px; } }
 
   /* The key: a clear box the size of its hit area, its words and picture over the lens. */
-  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+  /* (The lens's defaults weigh nothing, so a key's own chamfer and accent below win: inside :is() the #realm selector
+     made them outweigh Gas, Brake and Boost, which all bloomed white.) */
+  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
     --lens-c: 12px;
     --lens-accent: transparent;
     --lens-accent-on: rgb(255 255 255 / 0.2);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
     background: transparent;
     box-shadow: none;
     border: 0;
@@ -1242,9 +1249,10 @@ html .hud-lens { display: none; }
      fit beside the minimap and the dial at 44 px each on a 390 px screen); Repair under them while damaged. On its
      side one row of six: Horn, Radio, Camera, Exit, Phone, Settings, and Repair under its end. */
   html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 52px); right: var(--m-right); gap: 8px; }
+  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { position: relative; inline-size: 44px; block-size: 44px; }
+  /* (After the line above, which weighs the same: placed first, Exit stayed in the row and stood on Horn.) */
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
-  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { position: relative; inline-size: 44px; block-size: 44px; }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
   @media (orientation: landscape) {
     html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }

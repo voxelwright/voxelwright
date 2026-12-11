@@ -42,11 +42,17 @@ icon-led thumb controls bottom-right, and suppresses the redundant floating `Fly
   `>= 24px` apart, the driving cluster stays in the lower half at Medium (lower at Small, higher at Large), no key goes under 44 px (`test/drive-touch.mjs` checks
   every scheme, hand and size on four phone screens). A cluster is one pad: a thumb sliding from key to key holds the
   key it is on. Everything is let go on touch end or cancel, blur, the page hidden, or anything opened over the keys.
-- **Top-right utility rail (`.drive-util`):** solid `44×44` icon-only keys (`Horn`, `Radio`, `Cam`, `Get off`, no `Seat`
-  key, #74) beside the phone key and Settings (`⚙`) on its side, below `drive-hud`, the
-  phone key and `⚙` upright. The phone key stays where it is on foot, beside `⚙`, while riding (#255); the speed
-  (`drive-hud`) stands left of it upright and right of the minimap (or the YouTube player) on its side. `Repair` stays hidden while undamaged
-  (Rule 8) and appears below them only when the car takes damage. Drift is not lit at rest (#255); held, it shows pressed.
+- **Top-right utility rail (`.drive-util`, #1333 refs 54/55):** `44×44` octagonal lenses, icon only: `Horn`, `Radio`
+  (the waveform), `Cam`, `Exit` (a door and arrow), beside the phone key and Settings. On its side one row of six
+  (Horn, Radio, Cam, Exit, Phone, Settings); upright two rows right of the docked tachometer (Exit, Phone, Settings
+  over Horn, Radio, Cam: four abreast do not fit beside the minimap and the dial on a 390 px screen). `Repair` stays
+  hidden while undamaged (Rule 8) and appears under the rail only when the car takes damage. No `Seat` key (#74).
+  Drift is not lit at rest (#255); held, it shows pressed. `test/mobile-hud-craft.mjs` holds the rows.
+- **Touch lenses (#1333):** every touch key is a clear box the size of its hit area with a `.hud-lens` child painted
+  as the octagon (clip-path, backdrop blur, a hairline rim of gradients), never a clip-path on the key, so corners
+  still take a thumb. No opacity under 1 on a key or its ancestors (it cuts the backdrop blur off): dim the key's
+  children. Per-key chamfer and accent tokens (`--lens-c`, `--lens-accent`, `--lens-accent-on`) default inside
+  `:where()`, so a key's own rule wins without an id in its selector.
 - **The seat view (#255):** not offered unless the page is opened with `?seat=1`, and never on an upright screen (no
   `Seat` key, Cam and C skip it, V does nothing; turning the phone upright in the seat goes back behind). Upright its
   tall lens showed the dashboard over 60% of the picture; on a desk and on its side the car's flat gauge hood filled
