@@ -738,6 +738,37 @@ fn evalClusteredLightsGoboGGX(
 }
 `
 
+/**
+ * Style C Bay water reflection range (#1288), one owner for march-shade.ts (inline mirrors) and march-trace.ts (split
+ * mirrors). Distances in 10 cm cells. A tall thing far off (a Bay Bridge tower 1.5-2.5 km away) is seen in water close
+ * to the eye, so it is the reflected ray's length (`hit*`, `farHit.t`) that must reach it, not only the water's
+ * distance (`dist*`, `hit.t`). The default look keeps its own numbers (6000 / 1800..5600 / 2400..7200 / 64 steps).
+ */
+export const STYLE_C_WATER_REFL = {
+  /** Water nearer than this asks for a traced reflection (default 6000; was 14500 under Style C before #1288). */
+  askEnd: 26000,
+  /** The traced reflection fades into the sky's over the water's distance from the eye (was 3500..13500). */
+  distFrom: 6000,
+  distEnd: 24000,
+  /** ...and over the reflected ray's length (was 3500..12000, which lost every tower past 1.2 km). */
+  hitFrom: 12000,
+  hitEnd: 34000,
+  /** March steps a water reflection may take (was 64). */
+  stepCap: 96,
+  /** Occluded (darker than sky) reflections are pulled toward their own colour by `occludedNear` within ~30 m... */
+  occludedNear: 0.36,
+  /** ...rising to `occludedFar` past ~120 m (of the water's or the reflected thing's distance, whichever is greater)... */
+  occludedFar: 0.62,
+  occludedFrom: 300,
+  occludedTo: 1200,
+  /** ...and fading out where traced reflections end (was 3200..12500 on the water's distance alone). */
+  occludedFadeFrom: 18000,
+  occludedFadeTo: 26000,
+} as const
+
+/** A WGSL f32 literal. */
+export const wgslF32 = (n: number): string => (Number.isInteger(n) ? `${n}.0` : `${n}`)
+
 // Shared Style C Bay water normal, crest height, and footprint-filtered sparkle helper (#1159).
 // Interpolated into both march-shade.ts (shading + inline reflections) and march-trace.ts (split reflections)
 // so both paths trace the exact same perturbed water surface.
@@ -807,12 +838,26 @@ fn evalStyleCWater(p: vec3f, baseN: vec3f, dist: f32) -> StyleCWaterSurface {
   let v4 = (n4.x - 0.5) * fineF;
   let crestRaw = v0 * 0.76 + v1 * 0.72 + v2 * 0.68 + v3 * 0.62 + v4 * 0.45;
 
-  // Tight, crisp, separated irregular sparkles on sunlit fine ripple peaks (filtered per octave before thresholding).
+  // Tight, crisp, separated pinpoint sparkles on sunlit fine ripple peaks (#1288). The sparkle reads its own unwarped
+  // octaves: the domain-warped n2..n4 bent their peaks into broad white hooks and loops beside the piers. Each octave is
+  // built from a lattice phase the CPU already wraps (patDeep0.zw 0.047, patWater0.xy 0.11, patDeep2.zw 0.19,
+  // patWater1.xy 0.37, all on p.xz) through an integer rotation, so it stays seamless across anchor hops, and each is
+  // settled to its mean before it is half a wavelength a pixel (pxSpan, cells a pixel spans), so it cannot alias into
+  // shimmer as the camera pans. Wavelengths: 0.95 m (mid), 0.37 m, 0.29 m, 0.19 m (near).
   let nearSlope = length(g2 + g3 + g4);
-  let pMidSpark = mix(0.5, n2.x, chopF) * 0.45 + mix(0.5, n3.x, fineF) * 0.55;
-  let pNearSpark = mix(0.5, n4.x, fineF) * 0.50 + mix(0.5, n5.x, microF) * 0.50;
-  let glintMid = smoothstep(0.58, 0.75, pMidSpark) * chopF;
-  let glintNear = smoothstep(0.57, 0.74, pNearSpark) * fineF;
+  let sM = styleCNoiseGrad(vec2f(q0.x - q0.y * 2.0, q0.x * 2.0 + q0.y) + vec2f(9.1, 0.6)).x;
+  let sA = styleCNoiseGrad(vec2f(q2.x + q2.y, q2.x - q2.y) + vec2f(6.3, 2.2)).x;
+  let sB = styleCNoiseGrad(vec2f(q1.x * 3.0 - q1.y, q1.x + q1.y * 3.0) + vec2f(0.8, 5.6)).x;
+  // Wavelengths in cells: sM 9.5, sA 3.7, sB 2.9, n5 1.9; each is gone by half of it.
+  let wM = (1.0 - smoothstep(2.8, 4.75, pxSpan)) * distCalm;
+  let wA = 1.0 - smoothstep(1.0, 1.86, pxSpan);
+  let wB = 1.0 - smoothstep(0.8, 1.43, pxSpan);
+  let wC = 1.0 - smoothstep(0.5, 0.95, pxSpan);
+  let pMidSpark = mix(0.5, sM, wM);
+  let pNearSpark = mix(0.5, sA, wA) * 0.40 + mix(0.5, sB, wB) * 0.34 + mix(0.5, n5.x, wC) * 0.26;
+  // Peaks only: about the top tenth of each field, squared so a glint has a hard core and no soft halo.
+  let glintMid = pow(smoothstep(0.70, 0.86, pMidSpark), 2.0) * wM;
+  let glintNear = pow(smoothstep(0.63, 0.77, pNearSpark), 2.0) * max(wA, wB);
   let crestTip = smoothstep(0.05, 0.34, v1 * 0.45 + v2 * 0.60 + v3 * 0.70 + v4 * 0.60);
   let sparkRaw = max(glintNear, glintMid * 0.85) * (0.35 + 0.65 * smoothstep(0.03, 0.16, nearSlope)) * (0.25 + 0.75 * crestTip);
 

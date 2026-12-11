@@ -9,7 +9,7 @@
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
-import { ASPHALT_LOOK_WGSL } from './asphalt-look.ts'
+import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
@@ -24,15 +24,23 @@ import {
   SHADER_PROBE_STRUCTS_WGSL,
   SKY_LUT_WGSL,
   STYLE_C_WATER_NORMAL_WGSL,
+  STYLE_C_WATER_REFL,
   WIRE_SHADOW_WGSL,
   clusterGoboBindings,
   dynamicShadowBindings,
   skyLutBindings,
+  wgslF32,
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { VOLUMETRIC_CLOUDS_WGSL, volumetricCloudsBindings } from './volumetric-clouds.ts'
 
+/**
+ * Style C distant hillsides (#1288), in 10 cm cells: from `midFrom` (1.2 km) to `midTo` (2.2 km) hillside terrain
+ * (earth, rock, grass, sand, leaves) blends into the macro folds at every hour, as it already did by day from 3.2 km.
+ * Within the band the folds also lift the sun map's coarse self-shadow and the screen-space AO.
+ */
+export const STYLE_C_HILL = { midFrom: 12000, midTo: 22000 } as const
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
 /**
@@ -170,6 +178,7 @@ ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
 ${skyLutBindings(3, 3)}
 ${STYLE_C_WATER_NORMAL_WGSL}
+${ASPHALT_WET_WGSL}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
 ${WIRE_SHADOW_WGSL}
@@ -1523,14 +1532,18 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
-  // Style C (#1159): distant daylight hillside terrain (>3.2 km, e.g. Angel Island at ~6 km) is shaded by broad
-  // world-space macro folds instead of coarse 6 m voxel faces and their sun-map self-shadow speckle (W-01).
-  // Gated by daylight (g.day) and >3.2 km so closer dawn Marin hills in fog-dawn (~1.6-3 km) remain untouched.
+  // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
+  // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
+  // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
+  // ${STYLE_C_HILL.midTo / 10} m (the Marin ridge behind the north approach in fog-dawn read as alternating dark-teal
+  // and olive rectangles). Nothing nearer than ${STYLE_C_HILL.midFrom / 10} m is touched: street and park trees keep their own shading.
   var farHillW = 0.0;
   var hillFold = 0.5;
   var hillFoldN = vec3f(0.0, 1.0, 0.0);
-  if (shadeExtra.skyReflect.z > 0.001 && hit.t > 32000.0 && g.day > 0.25 && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
-    farHillW = smoothstep(32000.0, 48000.0, hit.t) * shadeExtra.skyReflect.z * smoothstep(0.25, 0.65, g.day);
+  if (shadeExtra.skyReflect.z > 0.001 && hit.t > ${wgslF32(STYLE_C_HILL.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
+    let dayHillW = smoothstep(32000.0, 48000.0, hit.t) * smoothstep(0.25, 0.65, g.day);
+    let midHillW = smoothstep(${wgslF32(STYLE_C_HILL.midFrom)}, ${wgslF32(STYLE_C_HILL.midTo)}, hit.t);
+    farHillW = max(dayHillW, midHillW) * shadeExtra.skyReflect.z;
     let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
     let fold0 = noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3;
     let foldX = noise2(wq + vec2f(0.3, 0.0)) * 0.7 + noise2((wq + vec2f(0.3, 0.0)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
@@ -2376,6 +2389,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u;
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
+      // Style C wet night on asphalt (#1082, asphaltWetWgsl): 0 with the style off, by day, dry or off the road.
+      var wetNight = 0.0;
       var effRough = lp.rough;
       let onPodiumFloor = !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
       let isRoughSpec = !glass && !isWater && !onPodiumFloor && (polished || (stuff == 12u && hit.t < 2400.0)) && across >= 2.0;
@@ -2404,8 +2419,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
-            effRough = mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle);
-            let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle);
+            wetNight = asphWetNight(stuff, wp.localWet, g.day);
+            effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
+            let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);
           }
         }
@@ -2442,7 +2458,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
           waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
         }
-        ask = (isWater && hit.t < select(6000.0, 14500.0, waterStyle > 0.001))
+        ask = (isWater && hit.t < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
           || (!isWater && (mirror > 0.0 || isRoughSpec) && across >= 2.0);
       }
@@ -2482,7 +2498,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
-          let stepCap = select(64u, 48u, effRough >= 0.14 && !isWater);
+          let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
           let farHit = shadeTrace(p + n * (0.06 / scale), safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
           if (waterDay >= 0.999) {
@@ -2497,9 +2513,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             let reflCol = air(litReflect(p, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
               let styleWater = waterStyle > 0.001;
-              let distEnd = select(5600.0, 13500.0, styleWater);
-              let hitEnd = select(7200.0, 12000.0, styleWater);
-              let waterFade = (1.0 - smoothstep(select(1800.0, 3500.0, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, 3500.0, styleWater), hitEnd, farHit.t));
+              let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
+              let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
+              let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, farHit.t));
               seen = mix(skySeen, reflCol, waterFade);
             } else {
               seen = reflCol;
@@ -2512,15 +2528,27 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         } else if (isWater || wp.localWet > 0.01) {
           // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
           let waveMod = select(1.0, 0.68 + 0.64 * smoothstep(-0.38, 0.40, waterCrest), isWater && waterDay > 0.001);
-          add = mix(own, seen * waveMod, mirror);
+          if (wetNight > 0.0) {
+            // Style C wet night (#1082): the overcast sky and haze a soaked road mirrors are dimmed against the open sky in
+            // the same direction, the lights it mirrors are lifted, and its own lamp sheens are not buried under the
+            // mirror. Same on every path (split, inline, sky only past the trace's 320 m), so nothing steps at a cutoff.
+            seen = asphWetSeen(seen, dot(sky(safe, reflectCloud), vec3f(0.2126, 0.7152, 0.0722)), wetNight);
+            add = own * asphWetOwn(mirror, wetNight) + seen * waveMod * mirror;
+          } else {
+            add = mix(own, seen * waveMod, mirror);
+          }
           if (isWater && waterDay > 0.001) {
-            // Style C (#1159): reflections of piers, wharves and bridge footings read darker and stronger, weighted by how
-            // much darker the reflection is than the open sky in the same direction (continuous: no reflT >= 0 edge).
+            // Style C (#1159, #1288): reflections of piers, wharves, bridge footings and towers read darker and stronger,
+            // weighted by how much darker the reflection is than the open sky in the same direction (continuous: no
+            // reflT >= 0 edge). Soft within ~30 m (the shed's edge at the eye), strong past ~120 m of the water's or the
+            // reflected thing's distance (a Bay Bridge tower 2 km off, seen in water near the eye), gone where traces end.
             let lumW = vec3f(0.2126, 0.7152, 0.0722);
             let openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
             let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
-            let nearRefl = 1.0 - smoothstep(3200.0, 12500.0, hit.t);
-            add = mix(add, seen * waveMod * 0.86, occluded * 0.36 * nearRefl * waterDay);
+            let occDist = max(hit.t, reflT);
+            let occW = mix(${wgslF32(STYLE_C_WATER_REFL.occludedNear)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedTo)}, occDist))
+              * (1.0 - smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFadeFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFadeTo)}, hit.t));
+            add = mix(add, seen * waveMod * 0.86, occluded * occW * waterDay);
           }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
