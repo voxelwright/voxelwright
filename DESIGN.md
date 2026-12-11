@@ -127,7 +127,9 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
 - **One accent: Golden Gate Vermilion `#FF4F24`.** Primary keys (Resume, Spray), active LEDs and tabs,
   fader fills, the redline, wanted stars and mission headlines use `--vx-vermilion`. Mint-teal and ice-cyan
   (`--vx-nav-teal`) are kept for navigation only (GPS turn tiles) and N2O boost, so an action never looks
-  like a direction. Focus rings are the finish's own ink (`--vx-hw-focus`), never an accent.
+  like a direction. Focus rings are the finish's own ink (`--vx-hw-focus`), never an accent. Instruments add
+  three locked colours (#1378): Ice Cyan `--vx-n2o-ice` (`#4BE8FF`) for the N₂O crown's LEDs, Warm Bone
+  `--vx-bone` (`#F4F1EA`) for read-outs, and Signal Emerald `--vx-signal-emerald` (`#2EE578`) for health's LEDs.
 
 - **Contextual HUD & opacity hierarchy (owner, December 10–11, 2026, #1328–#1383):**
   - **Opacity tiers by intrusion:** `100%` opaque machined hardware rails for full-focus tools
@@ -141,7 +143,8 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
     numbers; `< 500 ft` GPS turn prompt while driving; no `M` keycap). Desktop top-left health strip
     (`+` + 10 recessed emerald LED segments) matches the exact razor-slim height of the top-right
     single-line weapon strip and appears **only when damaged within the last `10 s` OR health
-    `< 50%`** (never just `< 100%`). Wanted stars show only while wanted. The weapon pod hides when
+    `< 50%`** (never just `< 100%`; `createHealthVisibility` in `engine/page/hud-shell.ts`); driving on a
+    desk it tucks under the minimap at its width instead (#1378). Wanted stars show only while wanted. The weapon pod hides when
     holstered and carries no `TAB` or `ACC` label. District names are brief auto-fading arrival toasts.
     Desktop driving keeps top-left and top-right clear at rest (>95% open world); mobile driving docks
     the compact N₂O-crowned tachometer top-center beside the minimap. Mobile on-foot drops `Make`,

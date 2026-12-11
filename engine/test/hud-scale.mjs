@@ -63,7 +63,7 @@ const HARNESS = `<!doctype html>
   radio.textContent = 'Now playing'
   radio.classList.add('show')
   createPoliceHud(over.panel('police')).update({
-    phase: 'pursuit', stars: 3, heat: 3, seen: true, health: 70, maxHealth: 100, barProgress: 0, barKind: 'none',
+    phase: 'pursuit', stars: 3, heat: 3, seen: true, health: 40, maxHealth: 100, barProgress: 0, barKind: 'none',
     vehicleSwappedUnseen: false, layingLowIndoors: false, fixerReady: true, fixerCooldown: 0, fixerDialing: false,
     cruisers: 2, officers: 2, officersDown: 0, cruisersWrecked: 0, lastKnown: [0, 0, 0], time: 1, hitFlash: 0, outcomeTimer: 0,
   })

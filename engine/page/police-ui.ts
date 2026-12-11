@@ -368,18 +368,13 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   height: 100%;
   width: calc(var(--seg, 1) * 100%);
   border-radius: 1px;
-  background: var(--vx-hw-go, #36d977);
-  box-shadow: 0 0 4px rgb(54 217 119 / 0.45);
+  /* Signal Emerald, locked for health's LEDs (#1378). */
+  background: var(--vx-signal-emerald, #2ee578);
+  box-shadow: 0 0 4px rgb(46 229 120 / 0.45);
   transition: width 80ms linear, background-color 140ms ease;
 }
-.police-hud .ph-health[data-tone="warn"] .ph-health-seg > i {
-  background: var(--vx-hw-amber, #ffbe66);
-  box-shadow: 0 0 4px rgb(255 190 102 / 0.45);
-}
-.police-hud .ph-health[data-tone="low"] .ph-health-seg > i {
-  background: var(--vx-hw-stop, #e84f40);
-  box-shadow: 0 0 5px rgb(232 79 64 / 0.58);
-}
+/* (The LEDs stay Signal Emerald at every level, #1378: how many are lit says how much is left; the + glyph above turns
+   amber, then red and pulsing, as it runs low.) */
 
 /* ── Mobile Portrait & Landscape: unified top-left status stack (#minimap -> Health -> Stars), zero top-right overlap ── */
 @media (pointer: coarse) {
@@ -466,7 +461,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   }
   /* (Under the servers key or a shared world's tag while they show.) */
   html:not(.away):has(#realm .lobbies, #lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
-  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-hw-go, #36d977); filter: drop-shadow(0 0 3px rgb(54 217 119 / 0.6)); }
+  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-signal-emerald, #2ee578); filter: drop-shadow(0 0 3px rgb(46 229 120 / 0.6)); }
   .police-hud .ph-health-ic svg { width: 10px; height: 10px; }
   .police-hud .ph-health-track { gap: 3px; padding: 2px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
   .police-hud .ph-health-seg { border-radius: 0; background: #15191d; box-shadow: 0 1px 1px rgb(0 0 0 / 0.7) inset; }
@@ -681,7 +676,8 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
 
   let lastMmClass = ''
   let lastHp = -1
-  // Health shows only while it matters (#1329): on a hit, while below full, and for 10 s after the last of those.
+  let lastFlash = 0
+  // Health shows only while it matters (#1378, locked December 11): for 10 s after a hit, and while below half.
   const healthShown = createHealthVisibility()
 
   return {
@@ -726,7 +722,9 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
       }
 
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      if (v.hitFlash > 0.02) healthShown.hurt(now)
+      // A hit is the flash rising, not every frame it fades over: the 10 s run from the hit itself.
+      if (v.hitFlash > lastFlash + 0.02) healthShown.hurt(now)
+      lastFlash = v.hitFlash
       const showHealth = v.showHealth && healthShown.update(snap.health, snap.maxHealth, now)
       if (healthCard.hidden !== !showHealth) healthCard.hidden = !showHealth
       if (showHealth) {
