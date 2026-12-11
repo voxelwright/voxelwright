@@ -177,7 +177,7 @@ const state = {
   auditionSource: 'live',
   radioAddTab: 'generate', // 'generate' | 'upload' | 'url' | 'existing'
   showNewStationForm: false,
-  mobileView: 'list', // 'list' | 'detail' on narrow viewports (<= 860px)
+  mobileView: 'list', // 'list' | 'detail' on narrow viewports (<= 900px) and landscape phones
   busy: false,
   busyLabel: '',
   generating: false,

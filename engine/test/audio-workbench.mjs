@@ -421,10 +421,12 @@ try {
         js.includes('mountStereoVu') &&
         js.includes('bindHardwareRange') &&
         css.includes('[data-vx-enclosure="glazed-ceramic"]') &&
+        /:root\[data-vx-enclosure="glazed-ceramic"\]\s*\{[^}]*--lit-legend:\s*#211f19/.test(cleanCss) &&
+        /:root\[data-vx-enclosure="glazed-ceramic"\]\s*\.vx-select[\s\S]*?color:\s*var\(--select-ink\)/.test(cleanCss) &&
         !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
-      'styles.css and app.js inherit #1351 9-axis runtime, enforce ceramic contrast, zero transition:all, and zero legacy pink/cyan',
+      'styles.css and app.js inherit #1351 9-axis runtime, enforce ceramic select contrast, zero transition:all, and zero legacy pink/cyan',
     )
 
     // 3) Aperture + milled vertical fader scrollbar, discrete circular pinhole VU, 4 Monitor Trim encoders, VOL roller, slotted scrub fader, 3D <kbd>
@@ -444,8 +446,8 @@ try {
         js.includes('row-play-socket') &&
         js.includes('row-mini-wave') &&
         js.includes("pb.volWrap?.addEventListener('wheel'") &&
-        /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
-      'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, and coarse-pointer hidden 3D <kbd> present',
+        /@media\s*\(pointer:\s*coarse\)\s*,\s*\(hover:\s*none\)\s*,\s*\(max-width:\s*760px\)\s*\{[\s\S]*?kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
+      'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, and touch/mobile hidden 3D <kbd> present',
     )
 
     // 4) Desktop bottom transport clearance & >=16px mobile inputs
@@ -474,6 +476,20 @@ try {
         /\.finish-short\s*\{\s*display:\s*inline/.test(mobileBlock) &&
         /grid-template-areas:\s*"play readout loop vol"\s*"play seek loop vol"/.test(mobileTransportRule),
       '390px mobile portrait CSS declares safe-area-constrained cheeks, a one-line header and compact docked transport with VOL roller',
+    )
+
+    // 5b) <= 950px / landscape phone header wrap & clean mobile list/detail rules
+    const wrapBlock = /@media\s*\(max-width:\s*950px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    const mobilePaneBlock = /@media\s*\(max-width:\s*900px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    const landscapeBlock = /@media\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(min-width:\s*640px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
+    check(
+      /\.mode-well\s*\{[^}]*order:\s*2;\s*flex:\s*1\s+0\s+100%/.test(wrapBlock) &&
+        /\.mode-bank\s+\.vx-craft-cap\s*\{[^}]*min-width:\s*0/.test(cleanCss) &&
+        /\.workspace\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(mobilePaneBlock) &&
+        /\.mobile-back\s*\{\s*display:\s*inline-grid/.test(mobilePaneBlock) &&
+        /\.sidebar-head:has\(\.search-row\)/.test(landscapeBlock) &&
+        !/grid-template-columns:\s*minmax\(224px/.test(landscapeBlock),
+      '<= 950px / landscape phone CSS wraps .mode-well cleanly, prevents .vx-craft-cap overflow, and uses clean mobile list/detail layout',
     )
 
     check(
@@ -913,8 +929,8 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk
       check(pageErrors.length === 0, `zero browser console/page errors (${pageErrors.join('; ') || 'none'})`)
       await page.close()
 
-      // Layout on the owner's three screens (#276): no sideways scroll anywhere, no key or field past
-      // its pane, and a phone on its side shows the library beside the detail, not half a row.
+      // Layout on the owner's three screens (#276): no sideways scroll anywhere, no key, cap or field past
+      // its pane or overlapping header controls, and clean mobile list/detail on narrow & landscape phones.
       const layoutProbe = () => {
         const bad = []
         const de = document.documentElement
@@ -934,13 +950,67 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk
             if (r.width && r.right > edge + 1) { bad.push(`#${id} ${d.tagName.toLowerCase()}.${d.className} ${Math.round(r.right - edge)}px past its edge`); break }
           }
         }
+        const searchIn = document.querySelector('#sidebar .search-input')
+        if (searchIn && searchIn.offsetParent !== null && searchIn.clientWidth < 120) {
+          bad.push(`#sidebar search input crushed to ${Math.round(searchIn.clientWidth)}px`)
+        }
+        for (const rowTitle of document.querySelectorAll('#sidebar .item-row .row-title')) {
+          if (rowTitle.offsetParent !== null && rowTitle.clientWidth < 100) {
+            bad.push(`#sidebar cue title "${rowTitle.textContent.trim()}" crushed to ${Math.round(rowTitle.clientWidth)}px`)
+            break
+          }
+        }
         for (const part of document.querySelectorAll('.vx-craft-tabs, .vx-tabs, .vx-toggle-group, .vx-select')) {
           if (part.offsetParent === null) continue
           const r = part.getBoundingClientRect()
           const host = (part.closest('#detail, #sidebar, .deck, .transport, dialog') ?? de).getBoundingClientRect()
           if (r.right > host.right + 1 || r.left < host.left - 1) bad.push(`${part.className} outside its pane`)
+          const capRects = []
           for (const k of part.querySelectorAll(':scope > [role=tab], :scope > [role=radio], :scope > label')) {
-            if (k.getBoundingClientRect().right > r.right + 1) bad.push(`key "${k.textContent.trim()}" clipped`)
+            const kr = k.getBoundingClientRect()
+            if (kr.right > r.right + 1 || kr.left < r.left - 1) bad.push(`key "${k.textContent.trim()}" clipped`)
+            const cap = k.querySelector('.vx-craft-cap')
+            if (cap && cap.offsetParent !== null) {
+              const cr = cap.getBoundingClientRect()
+              if (cr.right > kr.right + 1 || cr.left < kr.left - 1) bad.push(`cap "${k.textContent.trim()}" overflows key (${Math.round(cr.width)}>${Math.round(kr.width)})`)
+              if (cr.right > r.right + 1 || cr.left < r.left - 1) bad.push(`cap "${k.textContent.trim()}" overflows tab bank`)
+              capRects.push({ label: k.textContent.trim(), rect: cr })
+            }
+          }
+          for (let i = 1; i < capRects.length; i++) {
+            const a = capRects[i - 1], b = capRects[i]
+            const yOverlap = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top)
+            if (yOverlap > 2 && a.rect.right > b.rect.left + 1) {
+              bad.push(`caps "${a.label}" and "${b.label}" overlap by ${Math.round(a.rect.right - b.rect.left)}px`)
+            }
+          }
+        }
+        const deck = document.getElementById('deck')
+        if (deck && deck.offsetParent !== null) {
+          const dr = deck.getBoundingClientRect()
+          const headerBoxes = [...deck.querySelectorAll('.brand, .mode-well, .status-strip')].filter((n) => n.offsetParent !== null)
+          for (let i = 0; i < headerBoxes.length; i++) {
+            const ar = headerBoxes[i].getBoundingClientRect()
+            if (ar.right > dr.right + 1 || ar.left < dr.left - 1) bad.push(`header "${headerBoxes[i].className}" outside .deck`)
+            for (let j = i + 1; j < headerBoxes.length; j++) {
+              const br = headerBoxes[j].getBoundingClientRect()
+              const yOverlap = Math.min(ar.bottom, br.bottom) - Math.max(ar.top, br.top)
+              const xOverlap = Math.min(ar.right, br.right) - Math.max(ar.left, br.left)
+              if (yOverlap > 2 && xOverlap > 1) {
+                bad.push(`header "${headerBoxes[i].className}" overlaps "${headerBoxes[j].className}" by ${Math.round(xOverlap)}px`)
+              }
+            }
+          }
+          const pill = deck.querySelector('.provider-pill')
+          if (pill && pill.offsetParent !== null) {
+            const pr = pill.getBoundingClientRect()
+            for (const cap of deck.querySelectorAll('.mode-tab .vx-craft-cap')) {
+              if (cap.offsetParent === null) continue
+              const cr = cap.getBoundingClientRect()
+              const yOverlap = Math.min(cr.bottom, pr.bottom) - Math.max(cr.top, pr.top)
+              const xOverlap = Math.min(cr.right, pr.right) - Math.max(cr.left, pr.left)
+              if (yOverlap > 2 && xOverlap > 1) bad.push(`mode cap "${cap.textContent.trim()}" overlaps provider pill by ${Math.round(xOverlap)}px`)
+            }
           }
         }
         const h = (id) => { const e = document.getElementById(id); return e && e.offsetParent !== null ? e.getBoundingClientRect().height : 0 }
@@ -965,7 +1035,7 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk
         const back = async () => { const b = p.locator('.mobile-back:visible'); if (await b.count()) await b.first().click() }
         // the MCP dialog builds its code recesses once and keeps them for the next opening
         const canvases = () => p.evaluate(() => document.querySelectorAll('canvas:not(dialog canvas)').length)
-        await look('Effects list')
+        const listView = await look('Effects list')
         await p.locator('.item-row').nth(2).click()
         const effects = await look('Effects AI prompt')
         const cv0 = await canvases()
@@ -989,9 +1059,9 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk
         await p.click('.sub-tab[data-value="ai"]')
         await p.waitForTimeout(250)
         const cv1 = await canvases()
-        check(faults.length === 0, `${screen} ${width}×${height}: no sideways scroll or clipped tabs, selects, key banks or panes across Effects, Beds, Music, Radio and MCP (${faults.slice(0, 4).join('; ') || 'clean'})`)
+        check(faults.length === 0, `${screen} ${width}×${height}: no sideways scroll or clipped tabs, caps, selects, key banks or panes across Effects, Beds, Music, Radio and MCP (${faults.slice(0, 4).join('; ') || 'clean'})`)
         if (screen === 'iPhone landscape') {
-          check(effects.list >= 160 && effects.detail >= 240, `iPhone landscape shows library and detail side by side (${Math.round(effects.list)} px of list, ${Math.round(effects.detail)} px of detail)`)
+          check(listView.list >= 160 && effects.detail >= 220, `iPhone landscape uses clean mobile list/detail (${Math.round(listView.list)} px list, ${Math.round(effects.detail)} px detail)`)
         }
         check(cv1 === cv0 && errs.length === 0, `${screen}: canvases level on the same Effects cue before and after the tour (${cv0}→${cv1}), zero console/page errors (${errs.join('; ') || 'none'})`)
         await p.close()

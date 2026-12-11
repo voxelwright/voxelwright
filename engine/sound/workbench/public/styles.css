@@ -50,6 +50,7 @@
   --vx-danger-text: #9a1f14;
   --amber-ink: #8a5209;
   --signal-ink: #b83214;
+  --lit-legend: #211f19;
   --panel-edge: rgb(33 31 25 / 0.14);
   --select-bg: linear-gradient(180deg, #faf8f0 0%, #eae6da 100%);
   --select-ink: #211f19;
@@ -228,6 +229,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 }
 .mode-bank.vx-craft-tabs { gap: 3px; }
 .mode-bank .vx-craft-key {
+  min-width: 0;
   min-block-size: 36px;
   height: 36px;
   padding: 2px 3px calc(3px + var(--vx-craft-rise));
@@ -235,8 +237,8 @@ code { font-family: var(--mono); font-size: 0.85em; }
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
-.mode-bank .vx-craft-cap { padding: 3px 6px; }
-.mode-bank .vx-craft-legend { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.mode-bank .vx-craft-cap { min-width: 0; max-width: 100%; padding: 3px 6px; }
+.mode-bank .vx-craft-legend { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; white-space: nowrap; }
 .tab-count { font-variant-numeric: tabular-nums; opacity: 0.72; }
 .mode-tab[aria-selected="true"] .tab-count { opacity: 0.96; }
 
@@ -362,6 +364,18 @@ a.vx-craft-key { color: inherit; }
 .vx-select:not([data-vx-live]) select option {
   background: #17191f;
   color: #f2eee6;
+}
+/* Live kit selects inherit color from --lit-legend; keep Ceramic dark ink on pale caps. */
+:root[data-vx-enclosure="glazed-ceramic"] .vx-select,
+:root[data-vx-enclosure="glazed-ceramic"] .vx-select select:not(:disabled) {
+  color: var(--select-ink);
+}
+:root[data-vx-enclosure="glazed-ceramic"] .vx-select select:disabled {
+  color: var(--vx-ink-quiet);
+}
+:root[data-vx-enclosure="glazed-ceramic"] .vx-select select option {
+  background: #faf8f0;
+  color: #211f19;
 }
 .vx-select:not([data-vx-live])::after {
   content: "▾";
@@ -976,8 +990,8 @@ a.vx-craft-key { color: inherit; }
 }
 .vol .dial-label output { color: var(--vx-craft-ink); }
 
-/* Hide raised 3D <kbd> hints on touch / coarse pointers */
-@media (pointer: coarse) {
+/* Hide raised 3D <kbd> hints on touch / coarse pointers and narrow mobile widths */
+@media (pointer: coarse), (hover: none), (max-width: 760px) {
   kbd.vx-craft-kbd,
   .kbd-hint { display: none; }
 }
@@ -998,9 +1012,13 @@ a.vx-craft-key { color: inherit; }
   .status-strip { gap: 5px; }
   .provider-pill { padding: 3px 6px; }
 }
-@media (max-width: 950px) {
+@media (max-width: 950px), (max-height: 520px) and (orientation: landscape) and (max-width: 960px) {
   .desk-mat.vx-craft-mat { padding: max(6px, var(--safe-t)) max(6px, var(--safe-r)) max(6px, var(--safe-b)) max(6px, var(--safe-l)); }
-  .deck { gap: 8px; }
+  .deck { flex-wrap: wrap; column-gap: 8px; row-gap: 6px; padding-block: 6px; }
+  .brand { margin-inline-end: auto; }
+  .status-strip { flex: 0 1 auto; flex-wrap: nowrap; gap: 5px; }
+  .mode-well { order: 2; flex: 1 0 100%; max-width: none; }
+  .mode-bank .vx-craft-key { min-block-size: 34px; height: 34px; }
   .scope-layout { grid-template-columns: minmax(0, 1fr); }
   .rack { grid-template-columns: minmax(0, 1fr) auto; }
   .rack-master { grid-column: 1 / -1; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); align-items: end; }
@@ -1008,8 +1026,8 @@ a.vx-craft-key { color: inherit; }
   .monitor-label { grid-column: 1 / -1; }
 }
 
-/* Mobile portrait & narrow screens: list or detail one pane at a time */
-@media (max-width: 860px) {
+/* Mobile & landscape phone widths: wrap header cleanly and switch to list/detail one pane at a time */
+@media (max-width: 900px), (max-height: 520px) and (orientation: landscape) and (max-width: 960px) {
   .app.vx-craft-deck.audio03-chassis { --pad-l: 10px; --pad-r: 10px; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .split.vx-groove { display: none; }
@@ -1036,15 +1054,12 @@ a.vx-craft-key { color: inherit; }
   .track-row .track-actions { grid-column: 1 / -1; justify-content: flex-end; }
   .dial-freq { min-width: 68px; font-size: 1.2rem; }
   .player-sub { display: none; }
-}
-@media (max-width: 810px) {
-  .deck { flex-wrap: wrap; column-gap: 8px; row-gap: 6px; padding-block: 6px; }
-  .brand { margin-inline-end: auto; }
-  .status-strip { flex: 0 1 auto; flex-wrap: nowrap; gap: 5px; }
-  .mode-well { order: 2; flex: 1 0 100%; max-width: none; }
-  .mode-bank .vx-craft-key { min-block-size: 34px; height: 34px; }
   /* The readout and the fader give way first: their desktop minimums push VOL off the plate from about 600px down. */
   .transport { gap: 8px; grid-template-columns: auto minmax(0, 1.15fr) minmax(0, 1.35fr) auto auto; }
+}
+@media (max-width: 720px) {
+  .finish-full { display: none; }
+  .finish-short { display: inline; }
 }
 
 /* Mobile 390px layout: safe-area-constrained cheeks, one-line header, compact docked transport */
@@ -1125,8 +1140,10 @@ a.vx-craft-key { color: inherit; }
     min-block-size: 32px;
     height: 32px;
     font-size: 0.625rem;
+    letter-spacing: 0.03em;
   }
   .mode-bank .vx-craft-cap { padding: 2px 3px; }
+  .mode-bank .vx-craft-legend { gap: 3px; }
 
   .inspector-head { flex-wrap: wrap; gap: 7px; }
   .inspector-head:has(.mobile-back) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
@@ -1175,17 +1192,23 @@ a.vx-craft-key { color: inherit; }
 }
 @media (max-height: 520px) and (orientation: landscape) and (min-width: 640px) {
   .desk-mat.vx-craft-mat { padding: 4px max(6px, var(--safe-r)) 4px max(6px, var(--safe-l)); }
-  .deck { min-height: 48px; padding-block: 4px; }
-  .workspace { grid-template-columns: minmax(224px, 29%) 2px minmax(0, 1fr); }
-  .split.vx-groove { display: block; }
-  .workspace .sidebar, .workspace.mobile-detail .sidebar, .workspace .detail, .workspace.mobile-detail .detail { display: grid; }
-  .mobile-back { display: none; }
-  .row-mini-wave { display: none; }
+  .deck { min-height: 44px; padding-block: 4px; row-gap: 4px; }
+  .mode-bank .vx-craft-key { min-block-size: 30px; height: 30px; }
+  .sidebar-head:has(.search-row) {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: center;
+    padding-block: 6px;
+  }
+  .sidebar:has(.new-station) .vx-craft-aperture { block-size: 160px; }
+  .detail { padding-block: 10px 24px; }
   .scope-layout { grid-template-columns: minmax(0, 1.35fr) minmax(220px, 1fr); }
   .scope-side { grid-template-columns: minmax(0, 1fr); }
+  .monitor-rack { grid-template-columns: auto repeat(4, minmax(0, 1fr)); }
+  .monitor-label { grid-column: auto; }
   .monitor-rack .ctl-dial { flex-direction: column; gap: 2px; }
   .monitor-rack .dial-label { justify-items: center; text-align: center; }
   .transport { padding-block: 4px; }
+  .transport-key, .loop-key { min-block-size: 34px; height: 34px; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
