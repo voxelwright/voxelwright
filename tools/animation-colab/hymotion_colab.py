@@ -216,7 +216,7 @@ def ensure_hymotion_installed() -> None:
     if lfs_check.returncode != 0:
         run(["apt-get", "update", "-qq"])
         run(["apt-get", "install", "-qq", "-y", "git-lfs"])
-    run(["git", "lfs", "install"])
+    run(["git", "lfs", "install", "--skip-repo"])
     if not HYMOTION_DIR.exists():
         run(["git", "clone", "--depth", "1", HYMOTION_REPO_URL, str(HYMOTION_DIR)])
     run(["git", "lfs", "pull"], cwd=HYMOTION_DIR)
@@ -484,7 +484,8 @@ def run_hymotion(args: argparse.Namespace, clips: list[dict]) -> list[Path]:
                         output_filename=stem,
                     )
 
-                    npz_files = sorted(Path(scratch).glob(f"{stem}_*.npz"))
+                    # HY-Motion sanitizes the file name it is given, and this directory holds only this take.
+                    npz_files = sorted(Path(scratch).glob("*.npz"))
                     if not npz_files:
                         raise RuntimeError(f"HY-Motion finished without writing .npz for {stem}")
 
