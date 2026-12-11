@@ -391,13 +391,18 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
      header's own shadow), and one shadow and one top highlight wrap the whole chassis. The M keycap goes on the desk
      too: the map's key is said in its name and its tooltip. */
   html.mm-headed:not(.first) #minimap { box-shadow: 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset; }
-  html.mm-headed:not(.first) #minimap::before { content: ""; position: absolute; inset: calc(-1 * var(--mm-head-h)) 0 0; border-radius: 7px; box-shadow: 0 8px 22px rgb(0 0 0 / 0.48), 0 1px 4px rgb(0 0 0 / 0.34); pointer-events: none; z-index: -1; }
+  html.mm-headed:not(.first):not(.scoped) #minimap::before { content: ""; position: absolute; inset: calc(-1 * var(--mm-head-h)) 0 0; border-radius: 7px; box-shadow: 0 8px 22px rgb(0 0 0 / 0.48), 0 1px 4px rgb(0 0 0 / 0.34); pointer-events: none; z-index: -1; }
   html.mm-headed:not(.first) #minimap .mm-head { padding: 2px 9px 0; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset; font: 600 11px/1 var(--vx-font-ui, system-ui, sans-serif); letter-spacing: 0.02em; text-transform: none; }
   html.mm-headed:not(.first) #minimap .mm-head.turn { font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
   html.mm-headed #minimap .mm-key { display: none; }
-  /* (Glazed ceramic's housing is ivory: its header reads in dark ink, with no shadow under the letters.) */
-  html[data-vx-enclosure="glazed-ceramic"] #minimap .mm-head { color: #2a2824; }
-  html[data-vx-enclosure="glazed-ceramic"] #minimap .mm-words { text-shadow: none; }
+  /* (Glazed ceramic's housing is ivory: its header reads in dark ink, with no shadow under the letters. Opaque, for
+     reduced transparency, the housing is the enclosure's dark solid, and the ink is light again.) */
+  html[data-hud][data-vx-enclosure="glazed-ceramic"]:not([data-vx-solid="1"]) #minimap .mm-head { color: #2a2824; }
+  html[data-hud][data-vx-enclosure="glazed-ceramic"]:not([data-vx-solid="1"]) #minimap .mm-words { text-shadow: none; }
+  @media (prefers-reduced-transparency: reduce) {
+    html[data-hud][data-vx-enclosure="glazed-ceramic"] #minimap .mm-head { color: var(--vx-hw-ink, #ede7dc); }
+    html[data-hud][data-vx-enclosure="glazed-ceramic"] #minimap .mm-words { text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
+  }
   /* (The header says the street now: the street's line over the map stays out of the way on the desk, wherever the
      header itself shows. With no map up, as when it did not load, the line stays. The sources' credit line under it,
      when the page puts it there, stays.) */
@@ -2298,7 +2303,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   toast.setAttribute('role', 'status')
   const toastText = toast.appendChild(document.createTextNode(''))
   document.body.append(toast)
-  let toastHood: string | null = null, toastUntil = -1e9, hoodSeen: string | null = null
+  // (It goes by its own timer, not the header's update: that stops while the map is docked in the car's screen or hidden.)
+  let toastHood: string | null = null, hoodSeen: string | null = null, toastTimer: ReturnType<typeof setTimeout> | null = null
+  const showToast = (name: string) => {
+    if (toastText.data !== name) toastText.data = name
+    toast.classList.add('on')
+    if (toastTimer !== null) clearTimeout(toastTimer)
+    toastTimer = setTimeout(() => { toastTimer = null; toast.classList.remove('on') }, TOAST_MS)
+  }
   html.classList.toggle('mm-headed', !coarse.matches)
   coarse.addEventListener?.('change', () => html.classList.toggle('mm-headed', !coarse.matches))
   const nearestHood = (x: number, z: number): string | null => {
@@ -2317,15 +2329,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       hoodAt = nowMs
       const seen = nearestHood(px, pz)
       hoodName = seen
-      if (seen && seen === hoodSeen && seen !== toastHood) {
-        toastHood = seen
-        toastUntil = nowMs + TOAST_MS
-        if (toastText.data !== seen) toastText.data = seen
-        toast.classList.add('on')
-      }
+      if (seen && seen === hoodSeen && seen !== toastHood) { toastHood = seen; showToast(seen) }
       hoodSeen = seen
     }
-    if (nowMs > toastUntil && toast.classList.contains('on')) toast.classList.remove('on')
     const leg = multiRoute?.legs[0] ?? route
     const turn = destination && leg && progress && !progress.arrived ? nextTurn(leg.points, leg.cum, progress.alongM) : null
     const line = document.getElementById('where')?.firstElementChild?.textContent ?? ''

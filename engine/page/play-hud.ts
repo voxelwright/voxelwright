@@ -352,10 +352,12 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
   html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
   @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
 }
-/* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye. */
-html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { opacity: 0.5; filter: blur(1.5px) saturate(0.85); pointer-events: none; }
-@media (prefers-reduced-transparency: reduce) { html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: none; opacity: 0.4; } }
-html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: none; opacity: 0.4; }
+/* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye.
+   (Dimmed by filter, never by opacity: a filter's opacity multiplies the piece's own, so whatever is hidden, as the
+   district toast between arrivals, stays hidden; setting opacity here would bring it up at half.) */
+html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: blur(1.5px) saturate(0.85) opacity(0.5); pointer-events: none; }
+@media (prefers-reduced-transparency: reduce) { html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); } }
+html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: opacity(0.4); }
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
 html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
@@ -527,6 +529,7 @@ html:not(.first)[data-hud="wheel"] #realm .held {
   gap: 10px;
   box-sizing: border-box;
   block-size: var(--hud-strip-h, 28px);
+  min-block-size: 0;
   min-inline-size: 0;
   padding: 0 10px 0 12px;
   border: 0;

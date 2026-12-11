@@ -226,7 +226,7 @@ check('health and the weapon strip are one height, --hud-strip-h', () => {
   const pod = /html:not\(\.first\)\[data-hud="wheel"\] #realm \.held \{([^}]*)\}/.exec(playCss)?.[1] ?? ''
   assert.match(pod, /box-sizing: border-box;/, 'its height is its outside')
   assert.match(pod, /block-size: var\(--hud-strip-h, \d+px\);/)
-  assert.doesNotMatch(pod, /min-block-size: (?!0)/, 'nothing makes it taller')
+  assert.match(pod, /min-block-size: 0;/, 'and no inherited minimum makes it taller')
   // (The strip of health is border-box too, police-ui.ts: `.police-hud *`.)
   assert.match(read('page/police-ui.ts'), /\.police-hud, \.police-hud \* \{ box-sizing: border-box; \}/)
 })
@@ -243,9 +243,12 @@ check('the wanted pod is the strip\'s height and tucks directly under the weapon
 check('the weapon strip goes while holstered, and stays (dimmed and blurred with the other pods) while the wheel is open', () => {
   assert.match(playCss, /html:not\(\.first\)\[data-hud="wheel"\]\.holstered #realm \.held \{ display: none !important; \}/)
   assert.doesNotMatch(playCss, /\.choosing #realm \.held[^{]*\{[^}]*display: none/)
-  const dim = /html\[data-hud\]\.choosing :is\(([^)]*)\) \{ opacity: (0\.\d+); filter: blur\(/.exec(playCss)
+  const dim = /html\[data-hud\]\.choosing :is\(([^)]*)\) \{([^}]*)\}/.exec(playCss)
   assert.ok(dim, 'a dim and blur rule while the wheel is open')
   for (const sel of ['#minimap', '.police-hud .ph-health', '.police-hud .ph-wanted', '#realm .held', '#hood-toast']) assert.ok(dim[1].includes(sel), `it covers ${sel}`)
+  assert.match(dim[2], /filter: blur\([^;]*opacity\(0\.\d+\)/, 'dimmed by a filter')
+  // (An opacity set at this weight beats the district toast's own 0 between arrivals: an empty bezel at half over the sky.)
+  for (const m of playCss.matchAll(/\.choosing :is\([^)]*#hood-toast[^)]*\) \{([^}]*)\}/g)) assert.doesNotMatch(m[1], /(^|;)\s*opacity:/, 'it never sets opacity, so what is hidden stays hidden')
 })
 check('on foot every housing wears the chosen enclosure, opaque under reduced transparency', () => {
   const sel = ':is(#minimap, .police-hud, #realm .held, #hood-toast)'
@@ -272,10 +275,12 @@ check('the header is the street and its cross street, never a house number', () 
   assert.match(mapSrc, /gpsHeaderView\(\{ street: line, hood: crossStreet\(line\), driving, turn, unit: headUnit \}\)/, 'the header is given it')
 })
 check('the header sits inside one housing with the map: one shadow, no seam, no M keycap on the desk', () => {
-  assert.match(mapCss, /html\.mm-headed:not\(\.first\) #minimap::before \{[^}]*inset: calc\(-1 \* var\(--mm-head-h\)\) 0 0;[^}]*box-shadow: 0 8px 22px/)
+  assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before \{[^}]*inset: calc\(-1 \* var\(--mm-head-h\)\) 0 0;[^}]*box-shadow: 0 8px 22px/)
   assert.match(mapCss, /html\.mm-headed:not\(\.first\) #minimap \{ box-shadow: 0 -1px 0 var\(--vx-hw-rim-lo[^;}]*\) inset; \}/, 'no top highlight between header and map')
   assert.match(mapCss, /html\.mm-headed #minimap \.mm-key \{ display: none; \}/)
-  assert.match(mapCss, /html\[data-vx-enclosure="glazed-ceramic"\] #minimap \.mm-head \{ color: #[0-3]/, 'dark ink on ivory ceramic')
+  assert.match(mapCss, /html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\]:not\(\[data-vx-solid="1"\]\) #minimap \.mm-head \{ color: #[0-3]/, 'dark ink on ivory ceramic, but not on its dark opaque solid')
+  assert.match(mapCss, /@media \(prefers-reduced-transparency: reduce\) \{\s*html\[data-hud\]\[data-vx-enclosure="glazed-ceramic"\] #minimap \.mm-head \{ color: var\(--vx-hw-ink/, 'light again where the OS asks for less transparency')
+  assert.match(mapCss, /html\.mm-headed:not\(\.first\):not\(\.scoped\) #minimap::before/, 'the chassis shadow goes with the header through a scope')
 })
 check('the district toast is brief, slim, and steps aside for the intro, the map, the scope and the time-stop key', () => {
   assert.ok(TOAST_MS >= 2000 && TOAST_MS <= 3000, `${TOAST_MS} ms`)
@@ -287,6 +292,10 @@ check('the district toast is brief, slim, and steps aside for the intro, the map
   assert.ok(hide[2].includes('.time-stop-pill'))
   assert.match(mapSrc, /const toastText = toast\.appendChild\(document\.createTextNode\(''\)\)/, 'written into a kept text node (#974)')
   assert.match(mapSrc, /seen === hoodSeen && seen !== toastHood/, 'a new neighbourhood counts once two looks agree')
+  // (Its expiry is its own timer: the header's update stops while the map is docked in the car's screen or hidden, and a
+  // toast put away only there would stay up.)
+  assert.match(mapSrc, /toastTimer = setTimeout\(\(\) => \{ toastTimer = null; toast\.classList\.remove\('on'\) \}, TOAST_MS\)/)
+  assert.doesNotMatch(mapSrc, /toastUntil/)
 })
 
 console.log(failures.length ? `\nonfoot-radial-craft: ${failures.length} failed` : `\nonfoot-radial-craft: ${passed} checks passed`)
