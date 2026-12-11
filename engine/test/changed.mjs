@@ -26,7 +26,7 @@ export const RULES = [
   [/^engine\/test\/(.+)$/, "data a check reads", (m) => readers(m[1])],
   [/^engine\/page\/(boards|boards-edit|banner-fleet|banner-eggs|eggs|eggs-pictures|logos|neon|first|explore|entry|boards-gate)\.ts$/, 'a module only the SF realm runs (the city page imports it, so it must still come up)', (m) => ['types', 'city', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/page\/(garages|garage-sites|garage-ui|paint|features\/garages)\.ts$/, 'the garages and the paint a car wears (#711): the bays, the work, its card, the respray', (m) => ['types', 'city', 'garages', 'save', ...[PART[m[1].replace('features/', '')]].flat()]],
-  [/^engine\/page\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'save', 'garages']],
+  [/^engine\/page\/(auto-stores|auto-store-ui|showroom-light|features\/auto-stores)\.ts$/, 'the Auto Stores (#1088): their sites, buying, the free test drive, the showroom lights and card', ['types', 'city', 'auto-stores', 'auto-stores-card', 'save', 'garages']],
   [/^engine\/sf\/bundle\.mjs$/, "the page's bundler, which the realm and the podium share", ['types', 'podium', ...REALM]],
   [/^engine\/sf\/junctions\.mjs$/, 'the junction graph the SF build folds for races', ['sf-junctions']],
   [/^engine\/sf\/races\//, "the races' courses and breakers", ['racing-core', 'racing-feature', 'racing-rivals', 'racing-ui', 'racing-breakers', 'racing-line', 'sf-junctions', 'sf-grid']],

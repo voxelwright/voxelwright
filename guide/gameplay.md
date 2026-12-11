@@ -325,7 +325,7 @@ Pull up at the kerb in front of one (under about 13 km/h, within 9 m of its fron
 
 A store stays shut while the police are after you, during a race or the intro's chase, and while a garage is working on your car. It does not open again until you have left its forecourt. Every Valet car can still be summoned whether you own it or not.
 
-`node engine/test/auto-stores.mjs` checks the rules without a page: the sites and their signs, buying and what survives a reload, the free test drive, every way out of a visit, the lights going up and coming down, the card's controls and the note's words, and where the car on show is parked.
+`node engine/test/auto-stores.mjs` checks the rules without a page: the sites and their signs, buying and what survives a reload, the free test drive, every way out of a visit, the lights going up and coming down, the card's controls and the note's words, and where the car on show is parked. `node engine/test/auto-stores-card.mjs` opens headless Chrome to check that the card's Buy and Test Drive keys fit inside it.
 
 ## The HUD
 
@@ -717,7 +717,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Radio, pass-by whooshes, radio picker | `engine/page/sound/radio.ts`, `engine/page/radio-ui.ts` | `engine/test/radio.mjs`, `engine/test/radio-ui.mjs` |
 | Stunts | `engine/page/stunts.ts` | `engine/test/stunts.mjs` |
 | The save, what the game remembers & unified money | `engine/page/save.ts`, `engine/page/money.ts`, `engine/page/remember.ts`, `engine/page/realm-ui.ts` (Saved game) | `engine/test/save.mjs`, `engine/test/save-page.mjs` |
-| Auto Stores | `engine/page/auto-stores.ts`, `engine/page/auto-store-ui.ts`, `engine/page/showroom-light.ts`, `engine/page/features/auto-stores.ts` | `engine/test/auto-stores.mjs` |
+| Auto Stores | `engine/page/auto-stores.ts`, `engine/page/auto-store-ui.ts`, `engine/page/showroom-light.ts`, `engine/page/features/auto-stores.ts` | `engine/test/auto-stores.mjs`, `engine/test/auto-stores-card.mjs` |
 | Traffic & robotaxis | `engine/page/street.ts`, `engine/page/robotaxi-services.ts`, `engine/page/ojai-sculpt.ts`, `engine/page/robotaxi.ts` | `engine/test/street.mjs`, `engine/test/crash-stack.mjs`, `engine/test/sf-robotaxi.mjs` |
 | HUD | `engine/page/hud.ts`, `engine/page/hud-shell.ts`, `engine/page/actions.ts`, `engine/page/play-hud.ts`, `engine/page/radial.ts` | `engine/test/ui-gates.mjs`, `engine/test/hud-ui.mjs`, `engine/test/hud-thumb-keys.mjs`, `engine/test/sf-hud.mjs`, `engine/test/feedback-anomalies.mjs` |
 | Map and GPS | `engine/page/minimap.ts`, `engine/page/map-search.ts`, `engine/page/gps.ts` | `engine/test/sf-map.mjs`, `engine/test/map-search.mjs` |

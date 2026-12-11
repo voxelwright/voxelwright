@@ -147,6 +147,7 @@ let checks = [
   ['behind-loader', 'node', ['test/behind-loader.mjs'], false, here, { noCore: true }],
   ['garages', 'node', ['test/garages.mjs'], false, here, { noCore: true }],
   ['auto-stores', 'node', ['test/auto-stores.mjs'], false, here, { noCore: true }],
+  ['auto-stores-card', 'node', ['test/auto-stores-card.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['police', 'node', ['test/police.mjs'], false, here, { noCore: true }],
   ['combat-aim-rig', 'node', ['test/combat-aim-rig.mjs'], false, here, { noCore: true }],
   ['player-recovery', 'node', ['--test', 'test/player-recovery.mjs'], false, here, { noCore: true }],

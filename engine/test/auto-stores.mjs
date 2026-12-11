@@ -1,8 +1,8 @@
 // The Auto Stores (#1088, release/v1-vision.md Pillar 10), without a world: where they are and what their signs say,
 // buying with too little and enough money, the bought car kept across a reload, the free test drive, that every way out
 // gives the screen back, the podium's Palm Split lights going up and coming down, a card with none of the podium's
-// developer controls, the Buy button's note word for word, and where the car on show is parked. One check opens headless
-// Chrome (no GPU, no world) to see that the card's Buy and Test Drive keys are whole inside it.
+// developer controls, the Buy button's note word for word, and where the car on show is parked. No browser: the card's
+// layout is checked in auto-stores-card.mjs.
 //
 //   node test/auto-stores.mjs
 import assert from 'node:assert/strict'
@@ -21,7 +21,7 @@ import { carModels, createCarSummon } from '../page/summon.ts'
 import { skies } from '../page/weather.ts'
 import { STUDIO_LIGHT_PRESETS, buildPresetState } from '../page/workbench-lights.ts'
 import { compileBrandRules, loadRawPlaces } from '../sf/places.mjs'
-import { CHROME, here, launchChrome, serve } from './kit.mjs'
+import { here } from './kit.mjs'
 
 const failures = []
 const check = async (what, fn) => {
@@ -596,72 +596,6 @@ await check('taking the wheel leaves walking for the mount to suspend, so gettin
   const drive = src.match(/drive: \(car, kind\) => \{\n([\s\S]*?)\n        \},/)?.[1]
   assert.ok(drive?.includes('alive.mount(car)'), 'the Auto Store drive handler was not found')
   assert.doesNotMatch(drive, /me\.walk\(/)
-})
-
-/* ── The card as a browser lays it out ── */
-
-await check('Buy and Test Drive stay whole inside the card, whatever they say, on a desk and on a phone', async () => {
-  // Real layout in headless Chrome (no GPU, no world): the real card over the kit's real stylesheet and key font.
-  // At 1280×720 the two keys were 360 px side by side in a 308 px card, and "Test Drive" ran off the screen.
-  const harness = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit/voxelmorphism.css"></head><body><script type="module">'
-    + "import { autoStoreUi } from '/page/auto-store-ui.ts'; const no = () => {}; window.__ui = autoStoreUi({ pick: no, paint: no, buy: no, testDrive: no, leave: no, turn: no })"
-    + '</script></body></html>'
-  const dearest = STORE_CARS.reduce((a, b) => (b.price > a.price ? b : a))
-  const says = [
-    ['Buy and Test Drive', { model: 'saloon', price: 1200 }],
-    ['the dearest car, still coming out', { model: dearest.model, price: dearest.price, loading: true }],
-    ['owned, and no car', { model: 'saloon', price: 1200, owned: true, failed: true }],
-  ]
-  const sizes = [
-    ['1280×720', { viewport: { width: 1280, height: 720 } }],
-    ['660×720', { viewport: { width: 660, height: 720 } }],
-    ['390×844 touch', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
-    ['320×640 touch', { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true }],
-  ]
-  const server = await serve()
-  let chrome = null
-  const wrong = []
-  try {
-    chrome = await launchChrome({ ...CHROME, headless: true, args: ['--disable-gpu'] })
-    for (const [size, options] of sizes) {
-      const context = await chrome.newContext(options), page = await context.newPage()
-      // serve.mjs hands out no stylesheets or fonts: the kit's come from the tree.
-      await page.route(/\/kit\/(voxelmorphism\.css|fonts\/.+\.woff2)$/, (route) => {
-        const file = new URL(route.request().url()).pathname.slice(1)
-        return route.fulfill({ status: 200, contentType: file.endsWith('.css') ? 'text/css' : 'font/woff2', body: readFileSync(join(here, file)) })
-      })
-      await page.route('**/__auto-store-card__', (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: harness }))
-      await page.goto(`${server.url}/__auto-store-card__`)
-      await page.waitForFunction(() => window.__ui && [...document.styleSheets].some((s) => s.href?.endsWith('voxelmorphism.css')))
-      assert.ok(await page.evaluate(async () => (await document.fonts.load('20px "Vox Text"')).length), 'the key font did not load, so the widths would not be the game\'s')
-      for (const [what, view] of says) {
-        await page.evaluate((v) => window.__ui.show({ site: { name: 'Palm Split Motors', street: 'Van Ness Avenue' }, balance: 500, paint: null, owned: false, loading: false, failed: false, said: '', ...v }), view)
-        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
-        const found = await page.evaluate(() => {
-          const bad = [], card = document.querySelector('#auto-store .card'), c = card.getBoundingClientRect()
-          const left = c.left + card.clientLeft, right = left + card.clientWidth
-          const within = (r, l, rt) => r.left >= l - 0.5 && r.right <= rt + 0.5
-          if (!within(c, 0, innerWidth)) bad.push(`the card spans ${c.left.toFixed(0)}..${c.right.toFixed(0)} of ${innerWidth}`)
-          // (The kit's canvases reach past their parts, so the card must cut them; the keys themselves are measured below.)
-          if (card.scrollWidth > card.clientWidth && !['hidden', 'clip'].includes(getComputedStyle(card).overflowX)) bad.push(`the card scrolls sideways (${card.scrollWidth} in ${card.clientWidth})`)
-          const keys = card.querySelector('.keys').getBoundingClientRect()
-          if (!within(keys, left, right)) bad.push(`.keys ends at ${keys.right.toFixed(0)}, the card at ${right.toFixed(0)}`)
-          for (const button of card.querySelectorAll('.keys button')) {
-            const b = button.getBoundingClientRect(), label = button.querySelector('.vx-label'), l = label.getBoundingClientRect(), said = label.textContent
-            if (!within(b, left, right)) bad.push(`"${said}" key spans ${b.left.toFixed(0)}..${b.right.toFixed(0)}, the card ${left.toFixed(0)}..${right.toFixed(0)}`)
-            if (!within(l, b.left, b.right) || label.scrollWidth > label.clientWidth + 1) bad.push(`"${said}" (${l.width.toFixed(0)} px) does not fit its key (${b.width.toFixed(0)} px)`)
-          }
-          return bad
-        })
-        for (const f of found) wrong.push(`${size}, ${what}: ${f}`)
-      }
-      await context.close()
-    }
-  } finally {
-    await chrome?.close()
-    server.stop()
-  }
-  assert.deepEqual(wrong, [])
 })
 
 if (failures.length) { console.error(`\nauto-stores: ${failures.length} FAILED`); process.exit(1) }
