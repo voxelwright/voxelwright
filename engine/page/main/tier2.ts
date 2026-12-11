@@ -495,8 +495,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getPaused: () => frameLoop.paused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => slots.isResetInProgress(),
-    getTelemetry: () => slots.telemetry, getInteriorSys: () => playFeat?.interiors ?? null,
-    getWalkInSys: () => playFeat?.walkIn ?? null, getLoaderDismissed: () => pipelines.loaderDismissed,
+    getTelemetry: () => slots.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
     getEars: () => pipelines.ears, getHour: () => atmos.hour, getPillars: () => combatSpells?.pillars ?? null,
     getFlags, setFlags,
   })

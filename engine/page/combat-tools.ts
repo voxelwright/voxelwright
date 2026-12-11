@@ -111,7 +111,7 @@ export interface WeaponDef {
 export const WEAPONS: Record<FirearmId, WeaponDef> = {
   sixSeven: {
     id: 'sixSeven',
-    name: 'Six-Seven Pistol',
+    name: '6.7 Pistol',
     category: 'pistol',
     fireMode: 'semi',
     magSize: 20,

@@ -29,7 +29,6 @@ import type { MapData, MapPlace } from './nav-data.ts'
 import type { PlacesPayload } from './neighborhood.ts'
 import type { Input } from './input.ts'
 import type { Hud } from './hud.ts'
-import type { IndoorMapState } from './interiors.ts'
 
 export interface MapDiveState {
   cam: MapCamera
@@ -89,8 +88,6 @@ export interface MapSystemOptions {
   onOpen?(): void
   /** Optional fast-travel handler: lets the visitor dive straight to the chosen destination from the map camera. */
   onVisit?(x: number, z: number, name: string, cam: MapCameraSnapshot): Promise<boolean | void> | boolean | void
-  /** Optional indoor store floorplan state (switches minimap into GTA 6 indoor store radar with pink target dots). */
-  interior?: () => IndoorMapState | null
   /**
    * Draws a layer of its own over the corner map's picture, under its pins and the player's arrow (a race's route,
    * checkpoints and rivals, features/racing.ts). `project` puts a world place (metres) on the canvas in CSS pixels, or
@@ -1062,7 +1059,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   box-shadow: 0 0 0 1px var(--wm-cyan-border) inset;
 }
 
-/* POI Detail Card (Desktop bottom-left floating card / Mobile draggable snap-point sheet) */
+/* Destination card (bottom-left on a desk, along the bottom edge on an upright phone). It does not drag. */
 #world-map .wm-route-card {
   position: absolute;
   left: max(16px, calc(env(safe-area-inset-left) + 10px));
@@ -1072,7 +1069,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 4px 13px 13px;
+  padding: 13px;
   border-radius: 16px;
   background: var(--wm-surface-hi);
   border: 1px solid var(--wm-border);
@@ -1081,32 +1078,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   box-shadow: 0 14px 36px rgb(0 0 0 / 0.52), 0 1px 0 rgb(255 255 255 / 0.06) inset;
   pointer-events: auto;
   z-index: 7;
-  touch-action: pan-x;
-  will-change: transform;
-  transition: transform 240ms var(--wm-sheet-ease), opacity 180ms ease-out;
+  transition: opacity 180ms ease-out;
 }
 #world-map .wm-route-card[hidden] { display: none; }
-#world-map .wm-sheet-grab {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  width: 100%;
-  height: 18px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  cursor: grab;
-  touch-action: none;
-}
-#world-map .wm-sheet-grab:active { cursor: grabbing; }
-#world-map .wm-sheet-grab i {
-  display: block;
-  width: 32px;
-  height: 3px;
-  border-radius: 999px;
-  background: rgb(237 231 220 / 0.28);
-  transition: background-color 0.14s ease-out;
-}
 #world-map .wm-route-head {
   display: flex;
   align-items: flex-start;
@@ -1148,22 +1122,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#world-map .wm-route-extra {
-  display: none;
-  padding-top: 8px;
-  border-top: 1px solid rgb(237 231 220 / 0.09);
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--wm-ink-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#world-map .wm-route-card[data-snap="mid"] .wm-route-extra:not(:empty) {
-  display: block;
-}
 #world-map .wm-route-acts {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 7px;
   margin-top: 2px;
 }
@@ -1182,22 +1143,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-visit:active { transform: scale(0.97); }
 #world-map .wm-visit[hidden] { display: none; }
-#world-map .wm-set-route {
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid var(--wm-cyan-border);
-  background: var(--wm-cyan-soft);
-  color: var(--wm-cyan);
-  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, transform 0.12s var(--wm-ease);
-}
-#world-map .wm-set-route:active { transform: scale(0.97); }
-#world-map .wm-set-route[hidden] { display: none; }
 #world-map .wm-route-acts:has(.wm-visit[hidden]) {
-  grid-template-columns: 1fr;
+  display: none;
 }
 #world-map .wm-clear {
   flex: none;
@@ -1226,18 +1173,11 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   padding: 14px;
   border-radius: 16px;
   background: var(--wm-surface-hi);
-  touch-action: auto;
 }
-#world-map.entry-pick .wm-sheet-grab,
 #world-map.entry-pick .wm-route-dot,
-#world-map.entry-pick .wm-route-extra,
-#world-map.entry-pick .wm-set-route,
 #world-map.entry-pick .wm-clear,
 #world-map.entry-pick .wm-hint,
 #world-map.entry-pick.search-open .wm-dock { display: none; }
-#world-map.entry-pick .wm-route-acts {
-  grid-template-columns: 1fr;
-}
 #world-map.entry-pick .wm-route-name {
   font-size: 22px;
   line-height: 1.15;
@@ -1496,9 +1436,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   #world-map .wm-btn:hover { background: rgb(237 231 220 / 0.10); color: var(--wm-ink); }
   #world-map .wm-btn.on:hover { background: rgb(94 234 212 / 0.22); color: var(--wm-cyan); }
   #world-map .wm-visit:hover { filter: brightness(1.07); }
-  #world-map .wm-set-route:hover { background: rgb(94 234 212 / 0.22); border-color: rgb(94 234 212 / 0.56); }
   #world-map .wm-clear:hover { background: rgb(212 114 69 / 0.24); border-color: rgb(212 114 69 / 0.52); color: var(--wm-ink); }
-  #world-map .wm-sheet-grab:hover i { background: rgb(237 231 220 / 0.48); }
   #world-map .wm-chip:hover { background: rgb(237 231 220 / 0.10); color: var(--wm-ink); }
   #world-map .wm-chip.on:hover { background: #f5f0e7; color: #12161d; }
   #world-map .wm-stop-mv:hover:not(:disabled) { background: rgb(237 231 220 / 0.16); }
@@ -1513,10 +1451,10 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   #world-map .wm-hint { font-size: 11px; }
   #world-map .wm-cat-pill { height: 34px; padding: 0 13px 0 9px; font-size: 12.5px; }
   #world-map .wm-row { padding: 10px 12px; }
-  #world-map .wm-visit, #world-map .wm-set-route { height: 42px; font-size: 13.5px; }
+  #world-map .wm-visit { height: 42px; font-size: 13.5px; }
 }
 
-/* Landscape phone: compact left search card + compact bottom-left sheet + right rail */
+/* Landscape phone: compact left search card + compact bottom-left destination card + right rail */
 @media (max-height: 460px) and (min-width: 560px) {
   #world-map .wm-head {
     top: max(10px, calc(env(safe-area-inset-top) + 6px));
@@ -1539,7 +1477,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   }
 }
 
-/* Narrow / portrait phone: top search bar + top-right close + right vertical rail + draggable bottom sheets */
+/* Narrow / portrait phone: top search bar + top-right close + right vertical rail + bottom card and search sheet */
 @media (max-width: 680px) and (min-height: 461px), (max-width: 559px) {
   #world-map .wm-close-wrap {
     top: max(12px, calc(env(safe-area-inset-top) + 8px));
@@ -1943,8 +1881,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       <div class="wm-hover-pill" hidden></div>
       <div class="wm-stops" hidden></div>
     </div>
-    <div class="wm-route-card" data-snap="collapsed" hidden>
-      <button class="wm-sheet-grab" type="button" aria-label="Drag to expand or dismiss place details"><i></i></button>
+    <div class="wm-route-card" hidden>
       <div class="wm-route-head">
         <span class="wm-route-dot" aria-hidden="true"></span>
         <div class="wm-route-info">
@@ -1953,10 +1890,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         </div>
         <button class="wm-clear vx-hit-44" type="button" title="Clear GPS route (Backspace)" aria-label="Clear GPS route">&times;</button>
       </div>
-      <div class="wm-route-extra"></div>
       <div class="wm-route-acts">
         <button class="wm-visit" type="button" title="Fast travel to destination">Fast Travel</button>
-        <button class="wm-set-route" type="button" title="Focus or recompute GPS route">Set Route</button>
       </div>
       <p class="wm-entry-hint">Pick another spot on the map or search.</p>
     </div>
@@ -1999,12 +1934,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const wmHoverPill = wmRoot.querySelector<HTMLElement>('.wm-hover-pill')!
   const wmSearchHereBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-search-here')!
   const wmRouteCard = wmRoot.querySelector<HTMLElement>('.wm-route-card')!
-  const wmSheetGrab = wmRoot.querySelector<HTMLButtonElement>('.wm-sheet-grab')!
   const wmRouteName = wmRoot.querySelector<HTMLElement>('.wm-route-name')!
   const wmRouteMeta = wmRoot.querySelector<HTMLElement>('.wm-route-meta')!
-  const wmRouteExtra = wmRoot.querySelector<HTMLElement>('.wm-route-extra')!
   const wmVisitBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-visit')!
-  const wmSetRouteBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-set-route')!
   const wmClearBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-clear')!
   wmVisitBtn.hidden = !opts.onVisit
   const wmBtn2d = wmRoot.querySelector<HTMLButtonElement>('.wm-2d')!
@@ -2168,13 +2100,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (entrySession && entryTarget) {
       wmRouteName.textContent = entryTarget.name
       wmRouteMeta.textContent = entryTarget.subtitle ?? ''
-      wmRouteExtra.textContent = ''
-      wmRouteCard.dataset.snap = 'collapsed'
       wmVisitBtn.textContent = 'Play here'
       wmVisitBtn.title = 'Play here (Enter)'
       wmVisitBtn.setAttribute('aria-label', `Play here, ${entryTarget.name}`)
       wmVisitBtn.hidden = false
-      wmSetRouteBtn.hidden = true
       wmRouteCard.hidden = false
       for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
         b.classList.toggle('on', b.dataset.name === entryTarget.name)
@@ -2185,11 +2114,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmVisitBtn.title = 'Fast travel to destination'
     wmVisitBtn.removeAttribute('aria-label')
     wmVisitBtn.hidden = !opts.onVisit
-    wmSetRouteBtn.hidden = false
     if (!destination || !route) {
       wmRouteCard.hidden = true
-      wmRouteCard.dataset.snap = 'collapsed'
-      wmRouteCard.style.removeProperty('transform')
       for (const b of wmPlacesEl.querySelectorAll('.wm-chip')) b.classList.remove('on')
       return
     }
@@ -2198,12 +2124,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const walkMin = Math.max(1, Math.round(rem / 85))
     wmRouteName.textContent = destination.name
     wmRouteMeta.textContent = `${formatDistance(rem)} · ~${driveMin} min drive · ${walkMin} min walk`
-    const spotDetail = map ? describeSpot(map, destination.x, destination.z) : ''
-    const roadSnap = map ? snapToRoad(map, destination.x, destination.z, 90)?.street : ''
-    const extraParts = [roadSnap && roadSnap !== destination.name ? roadSnap : '', spotDetail && spotDetail !== destination.name ? spotDetail : ''].filter(Boolean)
-    wmRouteExtra.textContent = extraParts.length
-      ? `${extraParts.join(' · ')} · Active GPS route — swipe down to dismiss.`
-      : 'Active GPS route — swipe down to dismiss.'
     wmRouteCard.hidden = false
     syncStopsPanel()
     for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
@@ -2695,12 +2615,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     toggle(false)
     void opts.onVisit(x, z, name, snap)
   })
-  wmSetRouteBtn.addEventListener('click', (e) => {
-    e.stopPropagation()
-    if (!destination) return
-    if (!route) setDestination(destination.x, destination.z, destination.name)
-    frameRouteOrPoint(destination.x, destination.z)
-  })
   wmClearBtn.addEventListener('click', () => clearDestination())
   wmCloseBtn.addEventListener('click', () => { if (entrySession) cancelEntry(); else toggle(false) })
 
@@ -2778,12 +2692,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     grabEl.addEventListener('pointercancel', finish)
   }
 
-  bindSnapSheet(wmRouteCard, wmSheetGrab, {
-    isMid: () => wmRouteCard.dataset.snap === 'mid',
-    canDismiss: () => !entrySession,
-    onSnap: (snap) => { wmRouteCard.dataset.snap = snap },
-    onDismiss: () => { clearDestination() },
-  })
   bindSnapSheet(wmSearchCard, wmSearchGrab, {
     isMid: () => wmRoot.classList.contains('search-tall'),
     canDismiss: () => true,
@@ -4460,136 +4368,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
   }
 
-  // ── 2D Overlay Drawing: GTA 6–Style Indoor Store Floorplan Radar ──
-  const drawIndoorMinimap = (indoor: IndoorMapState) => {
-    const cssW = mmRoot.clientWidth, cssH = mmRoot.clientHeight
-    if (cssW < 10 || cssH < 10) return
-    const pad = cssW < 130 ? 5 : 6
-    const ovW = cssW + pad * 2, ovH = cssH + pad * 2
-    // Backing pixels follow the HUD zoom too (#1184): clientWidth is in the minimap's own unzoomed px.
-    const dpr = Math.min(2.5, (devicePixelRatio || 1) * hudZoom(mmRoot))
-    const pw = Math.round(ovW * dpr), ph = Math.round(ovH * dpr)
-    if (mmOv.width !== pw || mmOv.height !== ph) { mmOv.width = pw; mmOv.height = ph }
-
-    const ctx = mmCtx
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.clearRect(0, 0, mmOv.width, mmOv.height)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-
-    // Clip to the rounded minimap interior window so we render a crisp GTA 6 store radar cleanly over mmGpu!
-    ctx.save()
-    ctx.beginPath()
-    ctx.roundRect(pad, pad, cssW, cssH, 4)
-    ctx.clip()
-
-    // Charcoal store radar backdrop
-    ctx.fillStyle = '#252a33'
-    ctx.fillRect(pad, pad, cssW, cssH)
-
-    // Transform room into player-heading-up local radar space (player sits slightly below center like GTA 6!)
-    const scale = Math.min(cssW / Math.max(10, indoor.widthM * 0.92), cssH / Math.max(9, indoor.depthM * 0.88)) * 0.88
-    const originX = pad + cssW * 0.5
-    const originY = pad + cssH * 0.58
-
-    ctx.save()
-    ctx.translate(originX, originY)
-    // Rotate world by -playerYaw so player forward (sin(yaw), -cos(yaw)) always points UP (-Y on canvas)
-    ctx.rotate(-indoor.playerYaw)
-    ctx.scale(scale, scale)
-    ctx.translate(-indoor.playerX, -indoor.playerZ)
-
-    // Room floor slab + crisp architectural perimeter walls
-    ctx.fillStyle = '#3b424d'
-    ctx.fillRect(0, 0, indoor.widthM, indoor.depthM)
-    ctx.strokeStyle = '#737d8c'
-    ctx.lineWidth = 2.2 / scale
-    ctx.strokeRect(0, 0, indoor.widthM, indoor.depthM)
-
-    // Front glass entrance door indicator (emerald threshold bar at z=0)
-    ctx.strokeStyle = '#34d399'
-    ctx.lineWidth = 3.2 / scale
-    ctx.beginPath()
-    ctx.moveTo(indoor.exitX - 0.95, 0)
-    ctx.lineTo(indoor.exitX + 0.95, 0)
-    ctx.stroke()
-
-    // Store fixtures: aisles, produce farm-stand, illuminated back coolers, checkout lane
-    for (const f of indoor.fixtures) {
-      ctx.fillStyle =
-        f.kind === 'cooler' ? '#3d6982'
-        : f.kind === 'produce' ? '#3b7357'
-        : f.kind === 'checkout' ? '#3d6b5e'
-        : f.kind === 'aisle' ? '#6c7585'
-        : '#626875'
-      ctx.fillRect(f.x - f.hw, f.z - f.hd, f.hw * 2, f.hd * 2)
-      ctx.strokeStyle = 'rgba(15, 20, 28, 0.65)'
-      ctx.lineWidth = 1.1 / scale
-      ctx.strokeRect(f.x - f.hw, f.z - f.hd, f.hw * 2, f.hd * 2)
-    }
-
-    // GTA 6 hot-pink target dots for every uncollected shopping item (and emerald checkout dot once done!)
-    const pulse = 0.5 + 0.5 * Math.sin(time * 5.2)
-    for (const t of indoor.targets) {
-      const dotR = (cssW < 160 ? 3.8 : 4.6) / scale
-      // Subtle pulsing halo
-      ctx.beginPath()
-      ctx.arc(t.x, t.z, dotR * (1.55 + pulse * 0.45), 0, Math.PI * 2)
-      ctx.fillStyle = t.isCheckout ? 'rgba(16, 185, 129, 0.28)' : 'rgba(255, 62, 157, 0.30)'
-      ctx.fill()
-      // Crisp bright dot with dark outline (matches GTA 6 store minimap pink dots!)
-      ctx.beginPath()
-      ctx.arc(t.x, t.z, dotR, 0, Math.PI * 2)
-      ctx.fillStyle = t.color
-      ctx.fill()
-      ctx.lineWidth = 1.5 / scale
-      ctx.strokeStyle = '#11161d'
-      ctx.stroke()
-    }
-    ctx.restore()
-
-    // Crisp white directional player badge pointing UP (matches GTA 6 bottom-left radar)
-    {
-      const r = cssW < 160 ? 6.5 : 8.2
-      ctx.save()
-      ctx.translate(originX, originY)
-      ctx.beginPath()
-      ctx.arc(0, 0, r, 0, Math.PI * 2)
-      ctx.fillStyle = '#11161d'
-      ctx.fill()
-      ctx.lineWidth = 1.6
-      ctx.strokeStyle = '#ffffff'
-      ctx.stroke()
-      ctx.beginPath()
-      ctx.moveTo(0, -r * 0.56)
-      ctx.lineTo(r * 0.44, r * 0.42)
-      ctx.lineTo(0, r * 0.16)
-      ctx.lineTo(-r * 0.44, r * 0.42)
-      ctx.closePath()
-      ctx.fillStyle = '#ffffff'
-      ctx.fill()
-      ctx.restore()
-    }
-
-    // Subtle bottom-left indoor radar tag (clear of top aisles & pink item pins!)
-    if (cssW >= 160) {
-      ctx.save()
-      ctx.font = '700 10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'bottom'
-      ctx.lineWidth = 2.8
-      ctx.strokeStyle = 'rgba(10, 14, 20, 0.88)'
-      const tag = indoor.targets.length
-        ? `${indoor.targets.some((t) => t.isCheckout) ? 'CHECKOUT' : `${indoor.targets.length} LEFT`} · STORE`
-        : 'STORE RADAR'
-      ctx.strokeText(tag, pad + 9, pad + cssH - 7)
-      ctx.fillStyle = indoor.targets.some((t) => t.isCheckout) ? '#6ee7b7' : '#ff99cc'
-      ctx.fillText(tag, pad + 9, pad + cssH - 7)
-      ctx.restore()
-    }
-
-    ctx.restore()
-  }
-
   // ── Per-Frame Update & Render ──
   const frame = (dtRaw: number) => {
     const dt = clamp(dtRaw || 0.016, 0.001, 0.05)
@@ -4608,8 +4386,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       return
     }
 
-    const indoor = engaged ? (opts.interior?.() ?? null) : null
-
     if (!engaged) {
       if (!mmRoot.hidden) { mmRoot.hidden = true; invalidateMmLayout(); lastMmPx = NaN; gpu.release(mmGpu); mmOv.width = 0; mmOv.height = 0 }
       if (!entrySession) {
@@ -4618,13 +4394,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       }
     }
     const nowPerf = performance.now()
-    if (engaged && mmRoot.hidden && (map || indoor)) { mmRoot.hidden = false; invalidateMmLayout(); lastMmPx = NaN }
-    if (!isOpen && indoor && !opts.paused()) {
-      if (readMmLayout(false, nowPerf).visible) {
-        drawIndoorMinimap(indoor)
-      }
-      return
-    }
+    if (engaged && mmRoot.hidden && map) { mmRoot.hidden = false; invalidateMmLayout(); lastMmPx = NaN }
     if (!map || opts.paused()) return
 
     const p = opts.player()

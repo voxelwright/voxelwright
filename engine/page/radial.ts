@@ -25,7 +25,7 @@ export const TOOL_ICONS: Record<string, string> = {
   // magnifying glass (#255).
   Lightsaber: '<rect x="2" y="13" width="16" height="6" rx="2"/><rect x="17" y="12" width="3" height="8" rx="1"/><rect x="21" y="14.5" width="40" height="3" rx="1.5"/><rect x="19" y="13.5" width="43" height="5" rx="2.5" fill-opacity=".35"/>',
   Rifle: '<path d="M2 16l8-4h30v-2h14v2h8v4H40l-4 3h-8l-3 6h-6l2-6H10l-8 3z"/><rect x="28" y="7" width="8" height="3" rx="1"/>',
-  'Six-Seven Pistol': '<path d="M10 10h38v5H27l-3 12h-8l3-12h-9z"/><rect x="16" y="8" width="26" height="3" rx="1"/>',
+  '6.7 Pistol': '<path d="M10 10h38v5H27l-3 12h-8l3-12h-9z"/><rect x="16" y="8" width="26" height="3" rx="1"/>',
   'Deagle .50': '<path d="M8 9h44v6H29l-4 13H15l4-13H8z"/><path d="M20 7h28v3H20z"/>',
   'Mac-10': '<rect x="14" y="10" width="24" height="8" rx="1.5"/><rect x="38" y="12" width="16" height="3" rx="1"/><rect x="22" y="18" width="6" height="12" rx="1"/><path d="M14 12H6v5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
   AK47: '<path d="M2 16l10-4h28v-2h12v2h10v3H42l-4 3h-7l3 9h-6l-4-9h-6l-2 6h-5l2-6H10l-8 3z"/><rect x="26" y="8" width="12" height="2.5" rx="1"/>',

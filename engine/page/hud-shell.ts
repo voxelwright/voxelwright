@@ -611,7 +611,7 @@ export function spreadToCrosshairGapPx(
 /** Tool names and weapon IDs that activate `'shooter'` HUD mode. */
 export const SHOOTER_WEAPON_NAMES: ReadonlySet<string> = new Set([
   'Rifle',
-  'Six-Seven Pistol',
+  '6.7 Pistol',
   'Deagle .50',
   'Mac-10',
   'AK47',

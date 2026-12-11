@@ -72,7 +72,7 @@ declare global { var VW_LANDING: boolean | undefined }
 export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Torch'])
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
-  'Six-Seven Pistol': 'sixSeven',
+  '6.7 Pistol': 'sixSeven',
   'Deagle .50': 'deagle',
   'Mac-10': 'mac10',
   AK47: 'ak47',
@@ -341,7 +341,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
 
   // ── Tools ───────────────────────────────────────────────────────────────
   // Reorganized weapon wheel slots:
-  // 1. Pistols (Six-Seven Pistol, Deagle .50)
+  // 1. Pistols (6.7 Pistol, Deagle .50)
   // 2. SMGs (Mac-10)
   // 3. Assault Rifles (AK47, AWP)
   // 4. Melee (Lightsaber)
@@ -376,7 +376,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   }
   const tools: ToolEntry[] = [
     // 1. Pistols
-    { name: 'Six-Seven Pistol', use: fire },
+    { name: '6.7 Pistol', use: fire },
     { name: 'Deagle .50', use: fire },
     // 2. SMGs
     { name: 'Mac-10', use: fire },
