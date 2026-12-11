@@ -176,13 +176,28 @@ export function samePath(said: string | null | undefined, here: string = globalT
  * the sky's light, and a pale flat top (a far roof, or pale far ground) comes down toward the near roofs' greys (bay.rs
  * `roof_tint`). Trees are left alone. By night the face is as it was. Numbers are linear light.
  *
+ * A far tower's storeys are a few pixels tall while its bays are under one, and a single blur keyed to the finer of the
+ * two wiped the floors with the bays: a broad face drew as one blank slab (#1101). Under Style C by day the window grid
+ * is filtered per axis (`farPane`), so bays blend to their share and the storeys keep their rows.
+ *
  * A far tower's outline is a staircase, and a step seen nearly edge on is a pixel or two wide: too thin to show a window,
  * and lit by its own way it drew a pale vertical streak down the face it steps along. `farWay` gives such a sliver the
- * way of that face (the wall square to it, toward the eye), and its panes run on in rows (`shadeFar`). Thin strips with
- * no windows on a tower's shaded side drew lines too, and take some glass (`farBlankGlass`).
+ * way of that face (the wall square to it, toward the eye), and the storeys' rows of glass run on across it
+ * (`farRows`). Thin shaded strips with no windows on a tower drew lines too, and take rows of glass (`farBlankGlass`).
  */
 /** Under how many pixels across a far wall face, seen more edge on than the wall square to it, is a sliver. */
 const FAR_SLIVER_PX = 2.5
+/** The storey a far tower's blank strip takes rows of glass on: the bake's "tower" and "glass" styles (4 m, glass from 0.26
+ * of it up for 0.55 of it). */
+const FAR_STOREY_M = 4.0
+const FAR_STOREY_TALL = 0.55
+/** The least luminance (linear) a far wall is lifted to by day under Style C; and the most its glass may be, as a share
+ * of the wall's. At 0.2 with the glass floored to a mid blue-grey a dark tower's wall and glass differed by a tenth and
+ * its storeys did not read (#1101); at these the bands differ by about a third and the face is a little lighter. */
+const FAR_WALL_FLOOR = '0.24'
+const FAR_GLASS_STEP = '0.72'
+/** The normal a far face is lit by: Style C's (a sliver's way, \`farWay\`), else the face's own. */
+const FAR_N = STYLE_C ? 'n' : 'in.n'
 const FAR_PAINT = STYLE_C ? /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 // Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
@@ -201,9 +216,13 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f 
   let day = farDay();
   let y = dot(wall, vec3f(0.2126, 0.7152, 0.0722));
   // The floor scales the colour, so dark brick stays brick.
-  var face = (wall + vec3f(0.01)) * (sqrt(y * y + 0.2 * 0.2) / (y + 0.01));
+  var face = (wall + vec3f(0.01)) * (sqrt(y * y + ${FAR_WALL_FLOOR} * ${FAR_WALL_FLOOR}) / (y + 0.01));
+  var paneRgb = max(glass, vec3f(0.15, 0.18, 0.22));
   if (up > 0.5) { face = wall * (min(y, 0.07 + (y - 0.07) * 0.2) / max(y, 0.001)); }
-  let built = mix(mix(wall, glass, pane), mix(face, max(glass, vec3f(0.15, 0.18, 0.22)), pane), day);
+  // A wall's glass stays a step darker than the wall it is set in, so its storeys read as bands (#1101): a dark tower's
+  // wall lifted to the floor and its glass to the mid blue-grey came out the same grey.
+  else { paneRgb *= min(1.0, ${FAR_GLASS_STEP} * dot(face, vec3f(0.2126, 0.7152, 0.0722)) / max(dot(paneRgb, vec3f(0.2126, 0.7152, 0.0722)), 0.0001)); }
+  let built = mix(mix(wall, glass, pane), mix(face, paneRgb, pane), day);
   // Style C (#1159): broad, muted olive distant hillsides without pale-mint glare or high-contrast blue shadow spots (W-01).
   let leafW = farLeafWeight(wall, style);
   if (leafW <= 0.001) { return built; }
@@ -237,12 +256,25 @@ fn farWay(n: vec3f, seen: vec3f, broad: f32, wall: vec3f, style: u32) -> vec3f {
   if (farPx(n, seen, broad) < ${FAR_SLIVER_PX} && abs(dot(n.xz, look)) < abs(dot(t.xz, look))) { return t; }
   return n;
 }
-// The share of glass a thin shaded strip with no windows takes: bare, it drew a pale line down the glass beside it on a
-// tower. It comes in with height (20 to 60 m), so low walls are as they were and no edge shows where it begins. A strip
-// the sun is on keeps its own: a tower's lit side is made of them.
-fn farBlankGlass(n: vec3f, seen: vec3f, broad: f32, high: f32, wall: vec3f, style: u32) -> f32 {
-  if (style != 0u || !farWall(n, wall, style) || dot(n, v.sun) > 0.0 || farPx(n, seen, broad) >= ${FAR_SLIVER_PX}) { return 0.0; }
-  return 0.65 * smoothstep(200.0, 600.0, high);
+// The glass a thin shaded strip with no windows takes: bare, it drew a pale line down the glass beside it on a tower. It
+// takes rows of glass on a tower's storey (FAR_STOREY_M; \`fy\` is in those storeys and \`ay\` the storeys a pixel spans),
+// so the rows of the faces beside it run on across it. \`span\` is the face's breadth and height in the world's units; the
+// glass comes in with that height (15 to 40 m), not with the height above the sea, so the walls of low buildings on a
+// hill are as they were. A strip the sun is on keeps its own: a tower's lit side is made of them.
+fn farBlankGlass(n: vec3f, seen: vec3f, span: vec2f, fy: f32, ay: f32, wall: vec3f, style: u32) -> f32 {
+  if (style != 0u || !farWall(n, wall, style) || dot(n, v.sun) > 0.0 || farPx(n, seen, span.x) >= ${FAR_SLIVER_PX}) { return 0.0; }
+  return farRows(fy, ay, ${FAR_STOREY_TALL}) * smoothstep(150.0, 400.0, span.y);
+}
+// A storey's row of glass (\`tall\` of the storey, from 0.26 up), filtered: under a few pixels a storey it blends to its
+// share. \`fy\` is in storeys and \`ay\` the storeys a pixel spans.
+fn farRows(fy: f32, ay: f32, tall: f32) -> f32 {
+  return mix(within(fract(fy), 0.26, 0.26 + tall, ay), tall, smoothstep(0.3, 0.8, ay));
+}
+// A window grid's glass by day, filtered per axis: bays (\`fx\`, \`ax\`) finer than a pixel blend to their share (\`wide\`)
+// while storeys a few pixels tall keep their rows. (One blur keyed to the finer of the two wiped a far tower's floors with
+// its bays, #1101.)
+fn farPane(fx: f32, fy: f32, ax: f32, ay: f32, wide: f32, tall: f32) -> f32 {
+  return mix(within(fract(fx), 0.5 - wide * 0.5, 0.5 + wide * 0.5, ax), wide, smoothstep(0.3, 0.8, ax)) * farRows(fy, ay, tall);
 }` : /* wgsl */ `
 fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
   return mix(wall, glass, pane);
@@ -305,9 +337,9 @@ struct Out {
   @location(6) along: f32,
   @location(7) @interpolate(flat) way: u32,
   @location(8) @interpolate(flat) surveySkin: u32,
-  // A wall face's breadth, in the world's units (a flat top's is not asked): for Style C's slivers (FAR_PAINT).
-  @location(9) @interpolate(flat) broad: f32,
-}
+${STYLE_C ? `  // A wall face's breadth and height, in the world's units (a flat top's are not asked): for Style C's slivers (FAR_PAINT).
+  @location(9) @interpolate(flat) span: vec2f,
+` : ''}}
 fn farRgb(rgbStyle: u32) -> vec3f {
   return pow(vec3f(f32((rgbStyle >> 16u) & 255u), f32((rgbStyle >> 8u) & 255u), f32(rgbStyle & 255u)) / 255.0, vec3f(2.2));
 }
@@ -358,8 +390,7 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   out.high = p.y;
   out.id = w4;
   out.surveySkin = (w2 >> 29u) & 1u;
-  out.broad = select(lu, lw, axis == 1u) * b.cell;
-  out.way = select(2u + (axis - 1u) * 2u + u32(side), 1u, axis == 0u);
+${STYLE_C ? '  out.span = vec2f(select(lu, lw, axis == 1u) * b.cell, y1 - y0);\n' : ''}  out.way = select(2u + (axis - 1u) * 2u + u32(side), 1u, axis == 0u);
   out.along = select(select(b.u0 + p.x * b.cell * 0.1, b.w0 + p.z * b.cell * 0.1, axis == 1u), 0.0, axis == 0u);
   // Depth as one over the distance along the look: what is nearer wins (greater), and a tower 10 km off keeps as
   // much of it as a wall 500 m off.
@@ -473,21 +504,21 @@ fn shadeFar(in: Out) -> vec4f {
   let blur = smoothstep(0.3, 0.8, max(ax, ay));
   // (Its glass as drawn sharp: a locker's light fills it, lockers.ts.)
   let sharp = pane;
-  pane = mix(pane, st.size.z * st.size.w, blur) * f32(style != 0u && style < 14u);
+  pane = ${STYLE_C ? 'mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay())' : 'mix(pane, st.size.z * st.size.w, blur)'} * f32(style != 0u && style < 14u);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
   // The bake's shadows are for its own sun: used only while the sun stands there (v.shaded), else a face is lit by
   // which way it looks.
   let lit = select(1.0, step(in.shade, in.high + 0.5), v.shaded > 0.5);
-  var n = in.n;
+  ${STYLE_C ? `var n = in.n;
   // The Pyramid's surveyed skin is all steps, and is left white as it is.
-  ${STYLE_C ? `if (in.surveySkin == 0u) {
-    n = farWay(in.n, in.seen, in.broad, rgb, style);
+  if (in.surveySkin == 0u) {
+    n = farWay(in.n, in.seen, in.span.x, rgb, style);
     // A sliver is too thin to hold a bay: the storeys' rows of glass run on across it.
-    if (any(n != in.n) && style != 0u) { pane = mix(within(fract(fy), 0.26, 0.26 + st.size.w, ay), st.size.w, blur) * st.size.z; }
-    pane = max(pane, farBlankGlass(in.n, in.seen, in.broad, in.high, rgb, style));
-  }` : ''}
-  let direct = max(dot(n, v.sun), 0.0) * lit;
+    if (any(n != in.n) && style != 0u && style < 14u) { pane = farRows(fy, ay, st.size.w) * st.size.z; }
+    pane = max(pane, farBlankGlass(in.n, in.seen, in.span, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
+  }
+  ` : ''}let direct = max(dot(${FAR_N}, v.sun), 0.0) * lit;
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
   // Elsewhere light the quartz and aluminium in the current sky. The beacon's
   // taper bounds the louvres, leaving the lift wings in quartz.
@@ -512,7 +543,7 @@ fn shadeFar(in: Out) -> vec4f {
   let photoFit = select(1.0, v.light.z, in.surveySkin != 0u);
   var paint = farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style);
   var rough = mix(surfaceRoughness, 0.35, pane);
-  var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
+  var col = shade(paint, ${FAR_N}, rd, v.sun, direct, 1.0, rough, 0.0);
   ${STYLE_C ? 'col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);' : ''}
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
@@ -521,7 +552,7 @@ fn shadeFar(in: Out) -> vec4f {
   // downtown's faces lit so stood at 150 against the cells' 89 beside them.
   if (photoFit > 0.0 && (v.light.x != 1.0 || v.light.y != 1.0)) {
     if (inWedge(in.seen, v.wedge, v.bear)) {
-      let fitted = (col + (v.light.x - 1.0) * shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0)) * v.light.y;
+      let fitted = (col + (v.light.x - 1.0) * shade(paint, ${FAR_N}, rd, v.sun, 0.0, 1.0, rough, 0.0)) * v.light.y;
       col = mix(col, fitted, photoFit);
     }
   }
