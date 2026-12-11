@@ -54,6 +54,7 @@ export type PortalDrawFn = (
   v: View,
   time: number,
   timing?: GPURenderPassTimestampWrites,
+  velocity?: GPUTextureView | null,
 ) => boolean
 export type PortalLightsFn = (sink: LocalLightSink) => void
 
@@ -458,7 +459,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     if (!joined) buttons.append(button, realmsButton)
     Object.assign((globalThis as unknown as { engine: object }).engine, { wheel: currentRing, enterRealm: (id: string) => getEnterRealm()(id) })
   }
-  const portalDraw: PortalDrawFn | null = gate ? (encoder, to, v, time, timing) => { gate.walk(); return gate.draw(encoder, to, v, getFlags(), time, timing) } : null
+  const portalDraw: PortalDrawFn | null = gate ? (encoder, to, v, time, timing, velocity) => { gate.walk(); return gate.draw(encoder, to, v, getFlags(), time, timing, velocity) } : null
   const portalLights: PortalLightsFn | null = gate ? (sink) => gate.emitLights(sink) : null
   setPortalDraw(portalDraw)
   setPortalLights(portalLights)

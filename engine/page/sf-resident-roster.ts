@@ -40,3 +40,68 @@ export function sfResidentRosterComplete(slugs: readonly string[]): boolean {
   const ids = slugs.map(slug => RESIDENT_SLUG.exec(slug)?.[1])
   return !ids.includes(undefined) && new Set(ids).size === RESIDENT_COUNT
 }
+
+const COFFEE_VENUE_CATEGORIES = new Set([
+  'coffee', 'cafe', 'coffee_shop', 'espresso', 'tea', 'tea_room', 'roastery',
+])
+const BAKERY_VENUE_CATEGORIES = new Set([
+  'bakery', 'patisserie', 'bagel', 'donut',
+])
+const BODEGA_GROCERY_CATEGORIES = new Set([
+  'supermarket', 'grocery', 'corner_store', 'market', 'bodega', 'convenience', 'convenience_store', 'mini_mart',
+])
+const RETAIL_VENUE_CATEGORIES = new Set([
+  ...BODEGA_GROCERY_CATEGORIES,
+  'retail', 'books', 'bookstore', 'florist', 'pharmacy', 'hardware', 'boutique', 'salon', 'service', 'bank',
+  'urgent_care', 'dry_clean', 'department_store',
+])
+const RETAIL_ARCHETYPES = new Set([
+  'sf_corner_bodega', 'sf_retail_shop', 'organic_market', 'neighborhood_grocer', 'bright_megamart', 'city_supermarket',
+])
+
+/** True for coffee shops, cafes, espresso bars, and tea houses staffed by baristas. */
+export function isCoffeeVenueCategory(category: string): boolean {
+  return COFFEE_VENUE_CATEGORIES.has((category || '').trim().toLowerCase())
+}
+
+/** True for bakeries and patisseries. */
+export function isBakeryVenueCategory(category: string): boolean {
+  return BAKERY_VENUE_CATEGORIES.has((category || '').trim().toLowerCase())
+}
+
+/** True for bodegas, groceries, supermarkets, and retail stores staffed by retail clerks. */
+export function isRetailVenueCategory(category: string): boolean {
+  return RETAIL_VENUE_CATEGORIES.has((category || '').trim().toLowerCase())
+}
+
+/** Picks the contextual specialist pack for a counter/store worker by venue category, archetype, and NPC id. */
+export function sfSpecialistForVenueWorker(category: string, archetype?: string, npcId?: string): SfSpecialistSkin {
+  const cat = (category || '').trim().toLowerCase()
+  const arch = (archetype || '').trim().toLowerCase()
+  const id = (npcId || '').trim().toLowerCase()
+
+  if (COFFEE_VENUE_CATEGORIES.has(cat)) return SF_SPECIALIST_SKINS.barista
+  if (BAKERY_VENUE_CATEGORIES.has(cat)) {
+    return id === 'worker-cook' ? SF_SPECIALIST_SKINS.chef : SF_SPECIALIST_SKINS.barista
+  }
+  if (RETAIL_VENUE_CATEGORIES.has(cat) || RETAIL_ARCHETYPES.has(arch) || id === 'worker-cashier' || id === 'worker-stock') {
+    return SF_SPECIALIST_SKINS.clerk
+  }
+  if (id === 'worker-cook') return SF_SPECIALIST_SKINS.chef
+  return SF_SPECIALIST_SKINS.chef
+}
+
+/** Resolves either a contextual specialist skin or street-resident flag for an interior/storefront NPC placement. */
+export function sfRoleForInteriorNpc(
+  npc: { id?: string; role: string },
+  category: string,
+  archetype?: string,
+): { sfSpecialist?: SfSpecialistSkin; sfResident?: true } {
+  if (npc.role === 'worker') {
+    return { sfSpecialist: sfSpecialistForVenueWorker(category, archetype, npc.id) }
+  }
+  if (npc.role === 'delivery_driver') {
+    return { sfSpecialist: SF_SPECIALIST_SKINS.courier }
+  }
+  return { sfResident: true }
+}

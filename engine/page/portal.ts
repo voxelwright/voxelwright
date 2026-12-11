@@ -199,7 +199,7 @@ struct Out { @builtin(position) pos: vec4f, @location(0) c: vec2f }
   out.c = c;
   return out;
 }
-@fragment fn fs(in: Out) -> @location(0) vec4f {
+fn shadePane(in: Out) -> vec4f {
   // The other world's picture at this very pixel: it was marched from an eye as far from the place the window leads to as this eye is from the window.
   let seen = textureSampleLevel(other, smooth_, in.pos.xy / u.size, 0.0).rgb * u.tint;
   // Until the place behind it is made the window is light: slow bands of it, brighter to the middle.
@@ -209,6 +209,17 @@ struct Out { @builtin(position) pos: vec4f, @location(0) c: vec2f }
   // A bright rim, so that the window is seen to be one (linear HDR).
   let rim = smoothstep(0.93, 1.0, max(abs(in.c.x), abs(in.c.y)));
   return vec4f(mix(mix(seen, light, u.veil), vec3f(1.0, 0.86, 0.52) * 3.0, rim), 1.0);
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return shadePane(in);
+}
+struct PaneVelOut {
+  @location(0) colour: vec4f,
+  @location(1) vel: vec2f,
+}
+// Writes (2.0, 2.0) "no history" velocity sentinel for open portal pixels under TAA (#1181).
+@fragment fn fsVel(in: Out) -> PaneVelOut {
+  return PaneVelOut(shadePane(in), vec2f(2.0, 2.0));
 }
 `
 
@@ -257,7 +268,31 @@ export async function portal(o: {
 }) {
   const { device } = o.gpu, M = 10
   const module = await shader(device, 'portal', CODE)
-  const pipeline = await device.createRenderPipelineAsync({ label: 'portal', layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: o.gpu.sceneFormat }] }, depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' } })
+  const groupLayout = device.createBindGroupLayout({
+    label: 'portal',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ],
+  })
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] })
+  const [pipeline, pipelineVel] = await Promise.all([
+    device.createRenderPipelineAsync({
+      label: 'portal',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fs', targets: [{ format: o.gpu.sceneFormat }] },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'portal-vel',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: { module, entryPoint: 'fsVel', targets: [{ format: o.gpu.sceneFormat }, { format: 'rg16float' }] },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    }),
+  ])
   const uniforms = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   let other: World | null = null, march2: Marcher | null = null, folk2: People | null = null
@@ -341,22 +376,29 @@ export async function portal(o: {
       // The page's own picture changes size as it steers: what was kept for other sizes is let go.
       if (pictures.size >= 6) { for (const old of pictures.values()) old.to.destroy(); pictures.clear() }
       const to = offscreen(o.gpu, want, o.gpu.sceneFormat)
-      pictures.set(key, p = { to, bind: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: to.color }, { binding: 2, resource: sampler }] }) })
+      pictures.set(key, p = { to, bind: device.createBindGroup({ layout: groupLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: to.color }, { binding: 2, resource: sampler }] }) })
     }
     return p
   }
   /** The window's own pass: the other world's picture where the window is nearer than what this world has there. */
-  const pane = (encoder: GPUCommandEncoder, to: Target, view: View, bind: GPUBindGroup, open: number, veil: number, time: number) => {
+  const pane = (encoder: GPUCommandEncoder, to: Target, view: View, bind: GPUBindGroup, open: number, veil: number, time: number, velocity: GPUTextureView | null = null) => {
     const g = gate!, a = across(g)
     device.queue.writeBuffer(uniforms, 0, new Float32Array([
       g.at[0] - view.eye[0], g.at[1] - view.eye[1], g.at[2] - view.eye[2], view.tanHalf,
       ...view.right, to.size[0] / to.size[1], ...view.up, veil, ...view.forward, open,
       ...a, g.size[0] / 2, ...tint, g.size[1] / 2, to.size[0], to.size[1], time, 0,
     ]))
-    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
+    const hasVel = Boolean(velocity)
+    const pass = encoder.beginRenderPass({
+      label: 'portal',
+      colorAttachments: hasVel
+        ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocity!, loadOp: 'load', storeOp: 'store' }]
+        : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
+    })
     pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
     pass.setScissorRect(0, 0, to.size[0], to.size[1])
-    pass.setPipeline(pipeline)
+    pass.setPipeline(hasVel ? pipelineVel : pipeline)
     pass.setBindGroup(0, bind)
     pass.draw(6)
     pass.end()
@@ -520,7 +562,7 @@ export async function portal(o: {
       setTimeout(() => { if (mine === asked && !gate) { o.far.release(); o.far.onheld = null; theirs.clear(); taken.clear(); stats.released = true } }, LET_GO)
     },
     /** A frame: the other world is kept made round where this eye would be in it, and drawn into the window's pixels with whoever is there. Called after the page's own march into `to`. True if the other world was marched this frame (and so timed, if `timing` was given). */
-    draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites): boolean {
+    draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, velocity?: GPUTextureView | null): boolean {
       const now = performance.now(), dt = Math.min(0.1, (now - lastFrame) / 1000)
       lastFrame = now
       if (!gate || !other || !march2) return false
@@ -550,7 +592,7 @@ export async function portal(o: {
         march2.draw(encoder, target, v2, flags, time, timing, only, [n[0], n[1], n[2], n[0] * gate.to[0] + n[2] * gate.to[2]])
         folk2?.draw(encoder, target, v2, time)
       }
-      pane(encoder, to, view, picture.bind, open, veil, time)
+      pane(encoder, to, view, picture.bind, open, veil, time, velocity ?? null)
       return marched
     },
     /** Each frame, before drawing: whether the person has gone through the window since the last. Through it, the page is in the other realm, the worlds having changed places, and the window leads back. */

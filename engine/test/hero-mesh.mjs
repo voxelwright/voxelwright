@@ -2295,7 +2295,7 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     ps.prepare(to, cam, [0, 1, 0])
     assert.equal(faceBufCreates - beforeHeroPrep, 1, 'two intact hero cars of the same model share 1 hero-filtered GPU buffer')
 
-    // Two distinct dirty non-hero cars: prepare() uploads at most 1 per frame, second uploads on frame 2.
+    // Two tiny dirty non-hero cars take one turn each after the first frame discovers the work.
     const bornB = { faces: Uint32Array.of(2 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] }
     const bornC = { faces: Uint32Array.of(3 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] }
     const d1 = ps.add(bornB, true)
@@ -2305,9 +2305,11 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     d2.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([3, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
     const beforeDirtyPrep = faceBufCreates
     ps.prepare(to, cam, [0, 1, 0])
-    assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'dirty bent uploads are budgeted to at most 1 per frame')
+    assert.equal(faceBufCreates - beforeDirtyPrep, 0, 'the first frame queues the rebuild')
     ps.prepare(to, cam, [0, 1, 0])
-    assert.equal(faceBufCreates - beforeDirtyPrep, 2, 'second dirty bent piece uploads on the next frame')
+    assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'one dirty bent piece uploads on the second frame')
+    ps.prepare(to, cam, [0, 1, 0])
+    assert.equal(faceBufCreates - beforeDirtyPrep, 2, 'the other piece uploads on the third frame')
     p1.destroy(); p2.destroy(); d1.destroy(); d2.destroy()
   } finally {
     globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage

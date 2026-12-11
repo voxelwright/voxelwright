@@ -16,6 +16,7 @@ import { hasAimReticle } from '../page/play-hud.ts'
 import { stabilizeWeaponHandFrame } from '../page/people.ts'
 import { person } from '../page/person.ts'
 import { PoliceSystem } from '../page/police.ts'
+import { WEAPON_MESHES } from '../page/weapon-mesh.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -294,8 +295,9 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   const pFolk = sys.folk()
   assert.ok(pFolk[0]?.handR instanceof Float64Array, 'folk exposes officer handR buffer when alive & armed')
   officer.handR.set([1, 0, 0, 0, 0, 1, 0, -1, 0, officer.x + 1.5, officer.y + 13.8, officer.z - 2.2])
-  // The end of the gun that is drawn in the officer's hand, which is shorter than the player's.
-  const localMuzzle = officer.weaponTool === 'pistol' ? [0, -2.4, -0.35] : [0, -5.8, -0.4]
+  const officerModel = officer.weaponTool === 'pistol' ? WEAPON_MESHES.sixSeven : WEAPON_MESHES.rifle
+  assert.equal(pFolk[0].weaponMesh, officerModel, 'officer draws the mesh used by the live muzzle')
+  const localMuzzle = officerModel.muzzle
   const expectedMuzzle = [
     officer.handR[9] + officer.handR[0] * localMuzzle[0] + officer.handR[3] * localMuzzle[1] + officer.handR[6] * localMuzzle[2],
     officer.handR[10] + officer.handR[1] * localMuzzle[0] + officer.handR[4] * localMuzzle[1] + officer.handR[7] * localMuzzle[2],
@@ -325,7 +327,7 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   const ragdollShots = sys.drainEvents().filter((e) => e.type === 'officer_shot' && e.shot.officerSeed === officer.seed)
   const ragdollFolk = sys.folk().find((f) => f.seed === officer.seed)
   check(
-    ragdollShots.length === 0 && !ragdollFolk.handR && !ragdollFolk.look?.carry && officer.handR[0] === 0,
+    ragdollShots.length === 0 && !ragdollFolk.handR && !ragdollFolk.weaponMesh && officer.handR[0] === 0,
     `#1178: ragdolled/incapacitated officer emits 0 shots and drops weapon carry (shots=${ragdollShots.length})`,
   )
 
@@ -337,7 +339,7 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   const unarmedShots = sys.drainEvents().filter((e) => e.type === 'officer_shot' && e.shot.officerSeed === officer.seed)
   const unarmedFolk = sys.folk().find((f) => f.seed === officer.seed)
   check(
-    unarmedShots.length === 0 && !unarmedFolk.handR && !unarmedFolk.look?.carry,
+    unarmedShots.length === 0 && !unarmedFolk.handR && !unarmedFolk.weaponMesh,
     `#1178: unarmed NPC emits 0 shots (shots=${unarmedShots.length})`,
   )
 
@@ -349,7 +351,7 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   const downShots = sys.drainEvents().filter((e) => e.type === 'officer_shot' && e.shot.officerSeed === officer.seed)
   const downFolk = sys.folk().find((f) => f.seed === officer.seed)
   check(
-    officer.state === 'down' && downShots.length === 0 && !downFolk?.look?.carry,
+    officer.state === 'down' && downShots.length === 0 && !downFolk?.weaponMesh,
     `#1178: downed officer emits 0 shots and hides weapon carry (shots=${downShots.length})`,
   )
 }

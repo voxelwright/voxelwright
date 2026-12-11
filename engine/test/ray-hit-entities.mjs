@@ -280,12 +280,8 @@ console.log('4. Real street() parked & traffic car OBB raycast and wake/jolt hoo
         worldKind: wallBehindParked,
         streetRaycast: (from, dir, m) => st.raycast(from, dir, m),
       }),
-      ballisticsFire: (_caliber, from, dir) => {
-        const rh = traceWorldRay(from, dir, 4000, {
-          worldKind: wallBehindParked,
-          streetRaycast: (o, d2, m) => st.raycast(o, d2, m),
-        })
-        if (rh?.car) st.hitCar(rh.car.id, rh.pos, dir, 'rifle', rh.normal)
+      ballisticsFire: (_caliber, _from, dir, hit) => {
+        if (hit?.car) st.hitCar(hit.car.id, hit.pos, dir, 'rifle', hit.normal)
         return 0
       },
       beamsFire: (from, dir) => {

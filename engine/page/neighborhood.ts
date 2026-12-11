@@ -12,6 +12,7 @@ import type { Person } from './people.ts'
 import type { Me } from './person.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Shock } from './residents.ts'
+import { SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
 import { entranceCorridor, footprintsMeet, storefrontId, type Footprint } from './storefront-layout.ts'
 import type { WalkInPlacement } from './walkin-interiors.ts'
 import { createStorefrontSigns, type SignSpec, type SignStyle, type StorefrontSigns } from './storefront-signs.ts'
@@ -236,7 +237,8 @@ interface CrowdSpot {
   z: number // world cells
   yaw: number
   seed: number
-  role: 'sit' | 'chat' | 'browse' | 'perform' | 'listen'
+  role: 'sit' | 'chat' | 'browse' | 'perform' | 'listen' | 'vendor'
+  sfSpecialist?: SfSpecialistSkin
   vacant?: boolean
   /** Minimum crowd activity level [0..1] needed for this spot to be occupied. */
   threshold: number
@@ -989,7 +991,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         marketPieces.push(stPiece)
         placed.push([mx, mz, 1.85])
         placedStalls++
-        // Vendor & browser standing by the stall
+        // Browser in front of the stall + retail clerk vendor stationed inside the stall canopy
         const gM = groundCells(mx, mz)
         if (gM !== null) {
           const sx = mx - ux * side * 1.45
@@ -1002,6 +1004,20 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
             seed: (seed + 501 + i * 43) >>> 0,
             role: 'browse',
             threshold: 0.2,
+            dayOnly: true,
+          })
+          const vendX = mx - ux * side * 0.58 + vx * 0.85
+          const vendZ = mz - uz * side * 0.58 + vz * 0.85
+          const gVend = groundCells(vendX, vendZ) ?? gM
+          crowd.push({
+            x: vendX * M,
+            y: gVend + deckElev * M,
+            z: vendZ * M,
+            yaw: Math.atan2(-ux * side, uz * side),
+            seed: (seed + 601 + i * 43) >>> 0,
+            role: 'vendor',
+            sfSpecialist: SF_SPECIALIST_SKINS.clerk,
+            threshold: 0.15,
             dayOnly: true,
           })
         }
@@ -1331,7 +1347,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         at: [sp.x, yNow, sp.z],
         yaw: sp.yaw,
         seed: sp.seed,
-        sfResident: true,
+        ...(sp.sfSpecialist ? { sfSpecialist: sp.sfSpecialist } : { sfResident: true }),
         time: seconds + phase,
         glance,
         ...(rain > 0.25 ? { umbrella: true } : {}),

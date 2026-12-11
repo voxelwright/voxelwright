@@ -1104,6 +1104,10 @@ export interface FroxelFogPass {
   clearWakes(): void
   /** Runs `cs_inject` + `cs_integrate` and returns the integrated 3D volume view. */
   update(encoder: GPUCommandEncoder, params: FroxelFogUpdateParams): GPUTextureView
+  /** Prepares froxel composite uniforms + edge-detect compute pass; returns true if `recordApply(pass)` is ready for a shared colour-only pass (#1182). */
+  prepareApply(encoder: GPUCommandEncoder, params: FroxelFogApplyParams | Omit<FroxelFogApplyParams, 'depth'>): boolean
+  /** Records the fullscreen froxel composite draw into an already-open colour-only render pass (no depth attachment). */
+  recordApply(pass: GPURenderPassEncoder): void
   /** Fullscreen linear-HDR composite pass: `color = color * transmittance + inScatter`. */
   apply(encoder: GPUCommandEncoder, params: FroxelFogApplyParams | Omit<FroxelFogApplyParams, 'depth'>): void
   /** Marks temporal history invalid so the next `update()` starts cleanly with zero lag. */
@@ -1500,6 +1504,7 @@ export async function createFroxelFog(
   let cachedDepthView: GPUTextureView | null = null
   let cachedFarDepthView: GPUTextureView | null = null
   let cachedCompositeBind: GPUBindGroup | null = null
+  let preparedCompositePipe: GPURenderPipeline | null = null
 
   const textureViews = new WeakMap<GPUTexture, GPUTextureView>()
   function depthView(source?: GPUTextureView | GPUTexture) {
@@ -2088,10 +2093,10 @@ export async function createFroxelFog(
       return integratedView
     },
 
-    apply(encoder, params) {
+    prepareApply(encoder, params) {
       if (destroyed) throw new Error('froxel-fog: cannot apply after destroy()')
       const depth = depthView(params.depthTex) ?? ('depth' in params ? params.depth : updateDepth)
-      if (!depth) return
+      if (!depth) { preparedCompositePipe = null; return false }
       const near = params.near ?? NEAR
       const far = params.far ?? FAR
       const strength = params.strength ?? 1
@@ -2155,7 +2160,21 @@ export async function createFroxelFog(
           ],
         })
       }
-      const pipe = getCompositePipeline(params.format)
+      preparedCompositePipe = getCompositePipeline(params.format)
+      return true
+    },
+
+    recordApply(pass) {
+      if (!preparedCompositePipe || !cachedCompositeBind) return
+      pass.setPipeline(preparedCompositePipe)
+      pass.setBindGroup(0, cachedCompositeBind)
+      pass.draw(3)
+    },
+
+    apply(encoder, params) {
+      if (!self.prepareApply(encoder, params)) return
+      const vw = params.viewportSize ? Math.max(1, params.viewportSize[0]) : 0
+      const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const renderPass = encoder.beginRenderPass({
         label: 'froxel-composite',
         colorAttachments: [{ view: params.target, loadOp: 'load', storeOp: 'store' }],
@@ -2165,9 +2184,7 @@ export async function createFroxelFog(
         renderPass.setViewport?.(0, 0, vw, vh, 0, 1)
         renderPass.setScissorRect?.(0, 0, vw, vh)
       }
-      renderPass.setPipeline(pipe)
-      renderPass.setBindGroup(0, cachedCompositeBind)
-      renderPass.draw(3)
+      self.recordApply(renderPass)
       renderPass.end()
     },
 
@@ -2208,6 +2225,7 @@ export async function createFroxelFog(
       edgeMask.destroy()
       compositePipelines.clear()
       cachedCompositeBind = null
+      preparedCompositePipe = null
       cachedDepthView = null
       cachedFarDepthView = null
     },
