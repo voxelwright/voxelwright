@@ -28,7 +28,7 @@ import type { Marcher, View } from '../march.ts'
 import type { MapSystem } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
 import type { PlacesPayload } from '../neighborhood.ts'
-import type { Respray } from '../paint.ts'
+import { hexToPaint, type Respray } from '../paint.ts'
 import type { People, Person } from '../people.ts'
 import type { Me } from '../person.ts'
 import type { PhoneOS } from '../phone.ts'
@@ -360,6 +360,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     phoneOs.registerApp(del.phoneApp())
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
     if (garagesFeatMod && !far && garagesOpen.length) {
+      const previewOrig = new WeakMap<object, { tint: readonly [number, number, number, number] | undefined; paintMaterialId: number | undefined }>()
       const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
         input: controls,
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
@@ -382,6 +383,26 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           return thing
         },
         paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
+        preview: (t, paint) => {
+          const hero = alive.pieces(t).worn[0]?.hero as { tint?: readonly [number, number, number, number]; paintMaterialId?: number } | undefined
+          if (!hero) return
+          if (!previewOrig.has(hero)) previewOrig.set(hero, { tint: hero.tint, paintMaterialId: hero.paintMaterialId })
+          const orig = previewOrig.get(hero)!
+          if (!paint) {
+            hero.tint = orig.tint
+            hero.paintMaterialId = orig.paintMaterialId
+            return
+          }
+          if (paint.colour) {
+            const [r, g, b] = hexToPaint(paint.colour)
+            hero.tint = [Math.min(r, 0.999), g, b, 1]
+          } else if (paint.finish !== null && orig.tint === undefined) {
+            hero.tint = [0.80, 0.81, 0.82, 1]
+          } else {
+            hero.tint = orig.tint
+          }
+          hero.paintMaterialId = paint.finish !== null ? paint.finish : orig.paintMaterialId
+        },
         done: () => { deps.getTelemetry()?.event('garage'); policeFeat?.onGarageRespray() },
         phase: (phase) => deps.getTelemetry()?.event('garage_phase', { phase }),
         shot: (by) => { deps.setShot(by) },
