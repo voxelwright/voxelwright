@@ -393,7 +393,7 @@
     html [data-panel="stunts"] :is(.st-label, .st-score, .st-mult) { font: 700 11.5px/1 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.06em; }
     html [data-panel="stunts"] .st-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--vx-hw-ink, #f4f7fb); }
     html [data-panel="stunts"] :is(.st-score, .st-mult) { font-weight: 800; color: var(--vx-hw-stunt-ink, #3ee8a0); }
-    html [data-panel="stunts"] .st-mult[data-tier] { min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; }
+    html [data-panel="stunts"] .st-mult[data-tier] { min-width: 0; height: auto; padding: 0; border-radius: 0; background: none; color: var(--vx-hw-stunt-ink, #3ee8a0); }
     html [data-panel="stunts"] :is(.st-score, .st-mult)::before { content: "·"; margin-right: 6px; color: var(--vx-hw-ink-dim, rgba(212, 226, 236, 0.7)); }
     /* (A run under way is points to come: it reads +112,480, as a banked one already does.) */
     html [data-panel="stunts"][data-state="active"] .st-score::before { content: "· +"; color: inherit; }

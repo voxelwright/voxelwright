@@ -255,6 +255,13 @@ check('the combo is the same strip: the same glass and chamfer, with a green-tea
   }
   assert.match(ruleOf('html [data-panel="stunts"] .st-bar > i'), /--vx-stunt-green.*--vx-nav-teal/)
 })
+check('the multiplier is bright at every tier: a tier\'s dark ink goes with its chip', () => {
+  // (The touch tier rules set dark text for a bright chip and outrank the strip's colour: the desk rule that takes the
+  // chip away has to set the ink too, or ×2 to ×4 are dark on smoked glass.)
+  const body = ruleOf('html [data-panel="stunts"] .st-mult[data-tier]')
+  assert.match(body, /background:\s*none/)
+  assert.match(body, /(?:^|;)\s*color:\s*var\(--vx-hw-stunt-ink/)
+})
 check('a notice is told to stand clear under the combo while both are up', () => {
   // (hud.ts moves a live notice below any `data-hud-clear` panel; page-anomaly-clusters.mjs measures it in a browser.)
   assert.match(read('page/stunts.ts'), /panel\.dataset\.hudClear = ''/)
