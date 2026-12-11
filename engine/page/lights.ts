@@ -21,6 +21,7 @@
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
 import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
+import { STYLE_C, STREET_LAMP_GAIN, STREET_LAMP_TINT } from './style.ts'
 import {
   CLUSTER_COUNT,
   CLUSTER_LIGHTS_WGSL,
@@ -122,7 +123,8 @@ export interface LocalLightSink {
     lampAt?: VehicleLampAt | null,
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
-  addStreetLamps(lamps: readonly number[], count?: number): void
+  /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint. */
+  addStreetLamps(lamps: readonly number[], count?: number, night?: number): void
 }
 
 export interface LocalLights extends LocalLightSink {
@@ -952,15 +954,20 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         )
       }
     },
-    addStreetLamps(lamps, count = lamps.length) {
+    addStreetLamps(lamps, count = lamps.length, nightW = 0) {
       if (frameDark <= 0.02 || count < 3) return
       const uniformReach = frameTier.streetReach
       const uniformReach2 = uniformReach * uniformReach
       const hasCluster = clustered !== null
       const maxReach = hasCluster ? Math.max(uniformReach, CLUSTER_REACH) : uniformReach
       const maxReach2 = maxReach * maxReach
-      const power = 2.6 * Math.min(1, frameDark * 1.25)
-      const cr = 1.0 * power, cg = 0.78 * power, cb = 0.48 * power
+      // Style C (#1117): at full night the lamp pools carry the contrast, so they outshine the unlit walls; dusk keeps today's.
+      // The colour warms to sodium amber on the same gate, so the pool reads warm under the indigo lift. The gate is the
+      // daylight, not `frameDark`: the lamps are already fully on at dusk and in a downpour.
+      const night = STYLE_C ? nightW : 0
+      const style = 1 + (STREET_LAMP_GAIN - 1) * night
+      const power = 2.6 * Math.min(1, frameDark * 1.25) * style
+      const cr = (1.0 + (STREET_LAMP_TINT[0] - 1.0) * night) * power, cg = (0.78 + (STREET_LAMP_TINT[1] - 0.78) * night) * power, cb = (0.48 + (STREET_LAMP_TINT[2] - 0.48) * night) * power
       for (let i = 0; i < count; i += 3) {
         const lx = lamps[i], ly = lamps[i + 1], lz = lamps[i + 2]
         const dx = lx - frameEyeX, dy = ly - frameEyeY, dz = lz - frameEyeZ

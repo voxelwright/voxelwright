@@ -15,6 +15,8 @@
   /* The line that says how the page is doing is the workshop's, not a phone's: on a small screen held in the hand it took the top of the picture (#367). `?status=1` shows it there. */
   @media (pointer: coarse) and (max-height: 520px), (pointer: coarse) and (max-width: 520px) { body:not(.status) #hud { display: none; } }
   html.workbench #hud, html.workbench #aim, html.workbench #tools, html.workbench #boom, html.workbench #minimap, html.workbench #world-map, html.workbench #over > :not([data-panel="studio"]) { display: none !important; }
+  /* The game's keys that stand outside #over: the car's own Enter key (hud-enter.ts, offered beside the podium's car), the thumb cluster, the driving keys, Unstuck and a lobby's tag (#1335). */
+  html.workbench :is(.vw-enter-key, .vw-enter-hint, #realm, #drive-controls, #recovery-prompt, #lobby-tag) { display: none !important; }
   #hud { position: fixed; left: max(10px, env(safe-area-inset-left)); top: max(10px, env(safe-area-inset-top)); padding: 5px 9px; border-radius: 8px; background: rgba(12, 16, 22, 0.6); font-variant-numeric: tabular-nums; max-width: calc(100vw - 20px); pointer-events: none; }
   #aim { position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(255, 255, 255, 0.82); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4); pointer-events: none; transition: opacity 0.2s ease-out; z-index: 4; }
   #aim .pip { display: none; position: absolute; pointer-events: none; background: #5cff6a; box-shadow: 0 0 0 1px rgba(6, 10, 14, 0.92), 0 0 3px rgba(0, 0, 0, 0.55); border-radius: 0.5px; transition: transform 0.04s linear, opacity 0.08s ease-out; }
@@ -32,6 +34,9 @@
   [data-panel="awp-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; background: radial-gradient(circle at 50% 50%, transparent 0%, transparent 32vmin, rgba(5, 8, 12, 0.64) 41vmin, rgba(2, 4, 7, 0.96) 50vmin, #020305 62vmin); }
   html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="awp-scope"] { display: block; }
   [data-panel="awp-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  /* Through the scope there is only the scope (#1329): every banner, cue, title and toast that stands above its mask
+     (z-index 4) stays out while it is up, and comes back with the same frame as the mask leaves. */
+  html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) :is(#notices, #entry-title, #cues, #realm .cues, #where, #minimap .mm-head, #card, [data-panel="phone-toast"], [data-panel="radio-toast"], [data-panel="stunts"]) { visibility: hidden !important; }
   [data-panel="awp-scope"] .scope-zoom { position: fixed; left: 50%; top: calc(50% + 23vmin); transform: translateX(-50%); padding: 2px 7px; border-radius: 3px; background: rgba(10, 14, 18, 0.78); border: 1px solid rgba(110, 247, 230, 0.34); color: var(--vx-hw-cyan, #6ef7e6); font: 700 10.5px/1.2 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0.06em; }
   [data-panel="optic-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; }
   html.ads-optic:not(.scoped):not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="optic-scope"] { display: block; }
@@ -124,6 +129,32 @@
   @media (pointer: fine) { html:not(.plain) #notices { top: calc(max(10px, env(safe-area-inset-top)) + 40px); } }
   #notices p { margin: 0; padding: 7px 14px; border-radius: 3px; background: rgba(18, 24, 34, 0.82); border: 1.5px solid rgba(94, 114, 146, 0.42); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32); font: 500 13px/1.3 -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; text-align: center; transition: opacity 150ms ease-out, transform 150ms cubic-bezier(0.22, 1, 0.36, 1); }
   #notices p[data-exiting="1"] { opacity: 0; transform: translateY(-6px) scale(0.97); }
+  /* On the desk a notice is the slim machined event strip (#1329, the kit's .vx-event-banner a fifth slimmer): one
+     line, cut with an ellipsis, never taller than the kit's 30 px banner. */
+  @media (pointer: fine) {
+    html:not(.plain) #notices { max-width: min(var(--vx-banner-max-w, 420px), 84vw); gap: 4px; }
+    html:not(.plain) #notices p {
+      box-sizing: border-box;
+      height: calc(var(--vx-banner-h, 30px) * 0.8);
+      max-width: 100%;
+      padding: 0 22px;
+      border: 0;
+      border-radius: 0;
+      background: var(--vx-hw-glass, rgba(26, 31, 38, 0.72));
+      backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+      -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+      clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+      box-shadow: 0 0 0 1px var(--vx-hw-rule, rgba(180, 206, 222, 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgba(196, 222, 236, 0.3)) inset, 0 -2px 0 var(--vx-vermilion, #ff4f24) inset;
+      color: var(--vx-hw-ink, #f4f7fb);
+      font: 600 11.5px/24px var(--vx-font, system-ui, sans-serif);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      overflow-wrap: normal;
+    }
+  }
   #recovery-fade { position: fixed; inset: 0; z-index: 100; background: #000; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
   #recovery-wasted:not([hidden]) { position: fixed; inset: 0; z-index: 101; display: grid; place-items: center; pointer-events: none; color: #ff4d5e; font: 900 clamp(46px, 9vmin, 88px)/1 system-ui, sans-serif; letter-spacing: .14em; text-shadow: 0 0 28px rgba(255, 59, 74, .75), 0 6px 24px rgba(0, 0, 0, .75); }
   #recovery-fade.covered { opacity: 1; pointer-events: auto; }

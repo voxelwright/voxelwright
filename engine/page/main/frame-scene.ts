@@ -176,6 +176,8 @@ export interface ScenePassOut {
   goldenHaze: number
   podiumDarkroom: boolean
   skyLutActive: boolean
+  /** The march drew voxel GI this frame; true on the early paths, so a car there keeps today's night fill (#1117 round 5). */
+  giActive: boolean
   skyExposure: number
   froxelFogActive: boolean
   lampPhases: number
@@ -623,6 +625,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     goldenHaze: 0,
     podiumDarkroom: false,
     skyLutActive: false,
+    giActive: true,
     skyExposure: DEFAULT_SKY_EXPOSURE,
     froxelFogActive: false,
     lampPhases: 0,
@@ -750,6 +753,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         out.goldenHaze = 0
         out.podiumDarkroom = false
         out.skyLutActive = false
+        out.giActive = true
         out.skyExposure = DEFAULT_SKY_EXPOSURE
         out.froxelFogActive = false
         out.lampPhases = 0
@@ -1227,6 +1231,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       out.goldenHaze = goldenHaze
       out.podiumDarkroom = podiumDarkroom
       out.skyLutActive = skyLutActive
+      out.giActive = giActive
       // Forward the decoupled diffuse SH / hero IBL exposure (`skyShExposure`) to overlays (#1042).
       out.skyExposure = resolvedSkyScratch.skyShExposure
       out.froxelFogActive = froxelFogActive

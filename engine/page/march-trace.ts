@@ -5,6 +5,7 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { STYLE_C, nightGlowAtWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
@@ -2323,7 +2324,7 @@ fn reflLitWindow(fine: vec3i) -> f32 {
   let w = reflHash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
 }
-fn reflWindowGlow(ci: u32, fine: vec3i) -> ReflWinGlow {
+${STYLE_C ? warmWindowWgsl('reflWindowGlow', 'ReflWinGlow') : 'fn reflWindowGlow'}(ci: u32, fine: vec3i) -> ReflWinGlow {
   var res = ReflWinGlow(0.0, vec3f(0.0));
   if (ci >= 248u) {
     if (ci == 249u) { res = ReflWinGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
@@ -2631,7 +2632,10 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   let isSign = stuff == 15u && ci != 46u;
   let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);
+  ${STYLE_C ? `// Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree; the rain
+  // night's lit-room spill (round 5) at its mean over the rooms (about 0.29 of them lit, at 0.68 on average, over 0.7 of the storey).
+  nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
+  ` : ''}var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     if (isSign) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }

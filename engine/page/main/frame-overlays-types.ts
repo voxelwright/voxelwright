@@ -96,6 +96,8 @@ export interface OverlayFrameInput {
   readonly dayFade: number
   readonly physSun: readonly [number, number, number]
   readonly skyLutActive: boolean
+  /** The frame draws voxel GI (the mesh car's Style C night fill follows it, #1117 round 5). */
+  readonly giActive: boolean
   /** Decoupled diffuse sky SH / hero IBL exposure (`skyShExposure`, #1042); equals `skyExposure` by default. */
   readonly skyExposure: number
   readonly aerialStrength: number

@@ -144,6 +144,10 @@ export const ANCHORS = [
     hour: 22.0,
     weather: { sky: 'clear', fog: 0, rain: 0 },
     car: { model: 'patrol', x: 52251.7, z: 66740.0, yawDeg: -35.0, coat: 180 << 8 },
+    // Named night patches (#1117), judged by `style-c-sky.mjs --night`: road between the lamps, the shadowed teal wall, the car's shadowed side, the lamp pool on the crossing, and the pale wall on the right that no lamp reaches.
+    night: { road: [0.240, 0.840, 0.440, 0.940], facade: [0.012, 0.540, 0.120, 0.630], flank: [0.452, 0.525, 0.480, 0.565], pool: [0.360, 0.515, 0.420, 0.545], wall: [0.720, 0.500, 0.800, 0.620] },
+    // Night look (#1117 round 3), judged by `style-c-sky.mjs --night`: the red corner building (its bays, awning to roof) and the pale block on the left.
+    nightLook: { paint: [0.556, 0.016, 0.674, 0.496], block: [0.0, 0.0, 0.4, 0.524] },
     patches: {
       skyZenith: [0.47, 0.02, 0.56, 0.16],
       horizonBand: [0.46, 0.22, 0.55, 0.34],
@@ -165,6 +169,10 @@ export const ANCHORS = [
     hour: 22.0,
     weather: { sky: 'rain', fog: 0.12, rain: 1.0 },
     car: { model: 'patrol', x: 52825.1, z: 67275.1, yawDeg: -160.0 },
+    // Named night patches (#1117), judged by `style-c-sky.mjs --night`: wet road between the lamps, a shadowed red wall (windows sit above its median), the car's dark side. No clean lamp pool on wet road, so no `pool`.
+    night: { road: [0.360, 0.690, 0.420, 0.730], facade: [0.562, 0.100, 0.572, 0.220], flank: [0.515, 0.600, 0.545, 0.640] },
+    // Night look (#1117 round 3): the red wall on the right (its windows' spill onto the brick), its lower storeys (R-clip guard), and the pale block and canopy on the left.
+    nightLook: { paint: [0.635, 0.004, 0.94, 0.345], lowerPaint: [0.635, 0.345, 0.94, 0.51], block: [0.012, 0.0, 0.4, 0.524] },
     patches: {
       skyZenith: [0.47, 0.02, 0.52, 0.16],
       horizonBand: [0.47, 0.22, 0.52, 0.34],
@@ -848,6 +856,20 @@ async function runCli() {
         }), settleFrames)
         vlog(cam.name, `settle done (${settledCount}/${settleFrames} frames), reading state & capturing screenshot...`)
 
+        // Global illumination's pass compiles in the background, and a busy GPU can drop it again mid-run, so a frame could be
+        // taken without it; at night that reads much brighter than what a player sees (#1117). Where the preset draws it,
+        // pin the scale again (which restores any shed quality step), wait for it and settle, up to three times.
+        if (['high', 'ultra'].includes(prefs) && new URLSearchParams(queryStr).get('gi') !== '0') {
+          let gi = false
+          for (let tries = 0; tries < 3 && !gi; tries++) {
+            await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)
+            await page.waitForFunction(() => globalThis.engine?.gi?.active === true, null, { timeout: 90_000, polling: 500 }).catch(() => null)
+            await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
+            gi = await page.evaluate(() => globalThis.engine?.gi?.active === true)
+          }
+          if (!gi) console.log(`  warn: ${cam.name}: global illumination not active after 3 tries; the frame records giActive: false`)
+        }
+
         // Read actual live render scale / camera / sun map state before capture.
         const liveState = await page.evaluate((hasCar) => {
           const e = globalThis.engine
@@ -941,6 +963,7 @@ async function runCli() {
 
         const bucket = byCamera.get(cam.name)
         bucket.runs.push(metrics)
+        bucket.live ??= liveState // run 1's, whose frame becomes the canonical PNG
         bucket.buffers.push(pngBuf)
         bucket.files.push(pngPath)
         bucket.carInfo = carInfo
@@ -1020,6 +1043,7 @@ async function runCli() {
           files: bucket.files,
           plates: cam.plates,
           car: bucket.carInfo,
+          live: bucket.live, // what style-c-sky's night judge reads (giActive)
           summary: agg,
           runs: bucket.runs,
         }, null, 2)}\n`)

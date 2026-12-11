@@ -860,3 +860,76 @@ export const HUD_EDGE_PX = 9
 export function hudEdgeScreenPx(width: number, height: number, uiScale = 1, fine = true): number {
   return HUD_EDGE_PX * hudScaleFor(width, height, uiScale, fine)
 }
+
+// ── The minimap's header (#1329): where you are in general, or the next turn while a route is driven ──
+
+/** How near the next turn must be for the header to call it: 500 ft. */
+export const TURN_CALL_M = 152.4
+
+export type TurnDir = 'left' | 'right' | 'uturn'
+export interface NextTurn { readonly dir: TurnDir; /** Metres along the route from here to the turn. */ readonly inM: number }
+
+/**
+ * The first turn on a route polyline ahead of `alongM`: a vertex where the heading over `windowM` before it and after
+ * it differs by `minDeg` or more (a gentle bend drawn as many short pieces is not a turn). World x is east and z south,
+ * so seen from above a positive cross product of the two headings is a right turn; 150° or more is a U-turn.
+ */
+export function nextTurn(points: ArrayLike<number>, cum: ArrayLike<number>, alongM: number, maxAheadM = 600, minDeg = 35, windowM = 10): NextTurn | null {
+  const n = Math.min(cum.length, points.length >> 1)
+  if (n < 3 || !Number.isFinite(alongM)) return null
+  const total = cum[n - 1]
+  const at = (s: number): [number, number] => {
+    const d = Math.max(0, Math.min(total, s))
+    let i = 1
+    while (i < n - 1 && cum[i] < d) i++
+    const a = cum[i - 1], span = cum[i] - a || 1, t = Math.max(0, Math.min(1, (d - a) / span))
+    return [points[(i - 1) * 2] + (points[i * 2] - points[(i - 1) * 2]) * t, points[(i - 1) * 2 + 1] + (points[i * 2 + 1] - points[(i - 1) * 2 + 1]) * t]
+  }
+  const cosMin = Math.cos((minDeg * Math.PI) / 180), cosU = Math.cos((150 * Math.PI) / 180)
+  for (let i = 1; i < n - 1; i++) {
+    const s = cum[i]
+    if (s <= alongM) continue
+    if (s - alongM > maxAheadM) break
+    const [ax, az] = at(s - windowM), bx = points[i * 2], bz = points[i * 2 + 1], [cx, cz] = at(s + windowM)
+    const ux = bx - ax, uz = bz - az, vx = cx - bx, vz = cz - bz
+    const lu = Math.hypot(ux, uz), lv = Math.hypot(vx, vz)
+    if (lu < 1e-3 || lv < 1e-3) continue
+    const cos = (ux * vx + uz * vz) / (lu * lv)
+    if (cos > cosMin) continue
+    const cross = ux * vz - uz * vx
+    return { dir: cos <= cosU ? 'uturn' : cross > 0 ? 'right' : 'left', inM: s - alongM }
+  }
+  return null
+}
+
+/** A turn's distance as the header says it: feet to the nearest 10 (imperial, the default) or metres to the nearest 5. */
+export function turnDistance(metres: number, unit: SpeedUnit): string {
+  const m = Math.max(0, Number.isFinite(metres) ? metres : 0)
+  return unit === 'kmh' ? `${Math.max(5, Math.round(m / 5) * 5)} m` : `${Math.max(10, Math.round((m * 3.28084) / 10) * 10)} ft`
+}
+
+/** The street in general, from the street label's line (`street · 123 Address`): no house number, no address after it. */
+export function generalStreet(line: string): string {
+  const first = (line ?? '').split('·')[0].trim()
+  return first.replace(/^\d+[A-Za-z]?(?:-\d+[A-Za-z]?)?\s+/, '').replace(/\s+/g, ' ').trim()
+}
+
+export type GpsHeaderView =
+  | { readonly kind: 'turn'; readonly dir: TurnDir; readonly words: string; readonly distance: string }
+  | { readonly kind: 'place'; readonly words: string }
+  | { readonly kind: 'none' }
+
+/**
+ * What the minimap's header says: the next turn while driving a route and the turn is nearer than 500 ft; otherwise
+ * the street in general and its neighbourhood (`Valencia St · Mission`), never a house number.
+ */
+export function gpsHeaderView(s: { readonly street: string; readonly hood: string | null; readonly driving: boolean; readonly turn: NextTurn | null; readonly unit: SpeedUnit }): GpsHeaderView {
+  if (s.driving && s.turn && s.turn.inM < TURN_CALL_M) {
+    const words = s.turn.dir === 'uturn' ? 'U-Turn' : s.turn.dir === 'left' ? 'Turn Left' : 'Turn Right'
+    return { kind: 'turn', dir: s.turn.dir, words, distance: turnDistance(s.turn.inM, s.unit) }
+  }
+  const street = generalStreet(s.street)
+  const hood = (s.hood ?? '').trim()
+  const words = [street, hood && hood.toLowerCase() !== street.toLowerCase() ? hood : ''].filter(Boolean).join(' · ')
+  return words ? { kind: 'place', words } : { kind: 'none' }
+}

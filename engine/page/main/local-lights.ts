@@ -11,6 +11,7 @@ import type { PillarsLoop } from '../pillars-loop.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Street } from '../street.ts'
+import { nightWeight } from '../style.ts'
 import { SIDE } from '../world.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
 
@@ -93,7 +94,7 @@ export interface PlacedLamp {
 export interface LocalLightsDeps {
   readonly core: Pick<Core, 'world_kind'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
-  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain'>
+  readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'day'>
   readonly off: ReadonlySet<string>
   readonly started: number
   readonly features: { lights(sink: LocalLightSink): void }
@@ -370,7 +371,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       const lampRadius = useClust
         ? (lightQuality === 'high' ? 3200 : lightQuality === 'medium' ? 2200 : 1200)
         : (lightQuality === 'high' ? 1450 : lightQuality === 'medium' ? 1050 : 650)
-      march.localLights.addStreetLamps(streetLamps(v.eye[0], v.eye[2], lampRadius))
+      march.localLights.addStreetLamps(streetLamps(v.eye[0], v.eye[2], lampRadius), undefined, nightWeight(march.day))
     }
     getPillars()?.syncLocalLights()
     march.localLights.finishFrame()

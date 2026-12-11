@@ -3,6 +3,7 @@
 // to the nearest respray garage.
 //
 // Strictly erasable TypeScript. Pure helpers (`drawPoliceMapLayer`, `derivePoliceHud`) run in Node without DOM.
+import { createHealthVisibility } from './hud-shell.ts'
 import type { PhoneApp } from './phone.ts'
 import { MAX_STARS, type PoliceMapSnapshot, type PoliceSnapshot } from './police.ts'
 import { COP_FLASH_HZ, copFlash, RACE_MAP_COLORS, type RaceMapContext, type RaceMapTransform } from './racing/race-minimap.ts'
@@ -278,32 +279,34 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   flex: none;
   width: 15px;
   height: 15px;
-  fill: rgba(255, 255, 255, 0.11);
+  /* An unlit star is a dark recessed socket; a lit one a glowing Golden Gate Vermilion LED (#1329). */
+  fill: #1d2127;
+  stroke: rgb(0 0 0 / 0.55);
+  stroke-width: 0.6px;
   transition: fill 0.14s ease, opacity 0.14s ease;
 }
 .police-hud .ph-star.on {
-  fill: #ff4d5e;
+  fill: var(--vx-vermilion, #ff4f24);
+  filter: drop-shadow(0 0 2.5px var(--vx-vermilion-glow, rgb(255 79 36 / 0.55)));
 }
-.police-hud .ph-wanted[data-tone="wanted"] .ph-star.on {
-  animation: ph-siren-star 0.55s steps(2) infinite;
-}
+/* (The state is said by how the lit stars behave, never by another colour: wanted holds steady, evading blinks,
+   searching breathes, busted flashes fast.) */
 .police-hud .ph-wanted[data-tone="evading"] .ph-star.on {
-  fill: #ffbe66;
   animation: ph-evade-star 0.85s ease-in-out infinite;
 }
 .police-hud .ph-wanted[data-tone="searching"] .ph-star.on {
-  fill: #6ab0ff;
   animation: ph-search-star 1.2s ease-in-out infinite;
 }
 .police-hud .ph-wanted[data-tone="busted"] .ph-star.on {
-  fill: #ff4d5e;
-  animation: ph-siren-star 0.26s steps(2) infinite;
+  animation: ph-evade-star 0.26s steps(2) infinite;
 }
 .police-hud .ph-wanted[data-tone="fixer"] .ph-star.on {
-  fill: var(--vx-hw-cyan, #6ef7e6);
+  fill: var(--vx-hw-amber, #ffbe66);
+  filter: drop-shadow(0 0 2.5px var(--vx-hw-amber-glow, rgb(255 179 71 / 0.5)));
 }
 
-/* ── Always-Displayed Machined Hardware Health Meter (docked cleanly under #minimap) ── */
+/* ── Health meter: shown only while it matters (#1329). By touch it docks under the minimap; on the desk it is the slim
+   top-left capsule set below. ── */
 .police-hud .ph-health {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
@@ -436,6 +439,49 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   }
 }
 
+/* ── Desk (#1329): health top left only while it matters; stars top right under the weapon pod, flush to the top
+   when no pod shows. Both machined smoked glass. (#over, their panel's root, already grows with --hud-scale, as #realm
+   and the pod do: their offsets share one scale.) ── */
+@media (pointer: fine) {
+  .police-hud :is(.ph-wanted, .ph-health) {
+    border: 0;
+    border-radius: 0;
+    background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));
+    backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+    -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+    clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 3px, 100% calc(100% - 3px), calc(100% - 3px) 100%, 3px 100%, 0 calc(100% - 3px), 0 3px);
+    box-shadow:
+      0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset,
+      0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset,
+      0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset;
+  }
+  .police-hud .ph-health {
+    top: var(--vx-hud-edge-top, 9px);
+    left: var(--vx-hud-edge-left, 9px);
+    bottom: auto;
+    width: 172px;
+    height: 22px;
+    gap: 6px;
+    padding: 4px 6px 4px 7px;
+  }
+  /* (Under the servers key or a shared world's tag while they show.) */
+  html:not(.away):has(#realm .lobbies, #lobby-tag) .police-hud .ph-health { top: calc(var(--vx-hud-edge-top, 9px) + 46px); }
+  .police-hud .ph-health-ic { width: 10px; height: 10px; color: var(--vx-hw-go, #36d977); filter: drop-shadow(0 0 3px rgb(54 217 119 / 0.6)); }
+  .police-hud .ph-health-ic svg { width: 10px; height: 10px; }
+  .police-hud .ph-health-track { gap: 3px; padding: 2px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
+  .police-hud .ph-health-seg { border-radius: 0; background: #15191d; box-shadow: 0 1px 1px rgb(0 0 0 / 0.7) inset; }
+  .police-hud .ph-health-seg > i { border-radius: 0; }
+  .police-hud .ph-wanted {
+    top: var(--wp-top, var(--vx-hud-edge-top, 9px));
+    right: var(--wp-right, var(--vx-hud-edge-right, 9px));
+    padding: 4px 6px;
+  }
+  /* The weapon pod shows (the wheel's HUD, a tool in hand): the stars stand under it. */
+  html[data-hud="wheel"]:not(.holstered):not(.in-interior):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + 50px); }
+  .police-hud .ph-stars { gap: 6px; padding: 3px 6px; border-radius: 0; background: rgb(4 6 8 / 0.72); }
+  .police-hud .ph-star { width: 17px; height: 17px; }
+}
+
 .police-hud .ph-flash {
   position: fixed;
   inset: 0;
@@ -487,10 +533,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 0 0 1.5px rgba(77, 141, 255, 0.75), 0 8px 22px rgba(0, 0, 0, 0.5) !important;
 }
 
-@keyframes ph-siren-star {
-  0% { fill: #ff4d5e; }
-  50% { fill: #4d8dff; }
-}
 @keyframes ph-evade-star {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.42; }
@@ -639,6 +681,8 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
 
   let lastMmClass = ''
   let lastHp = -1
+  // Health shows only while it matters (#1329): on a hit, while below full, and for 10 s after the last of those.
+  const healthShown = createHealthVisibility()
 
   return {
     update(snap, suspended = false) {
@@ -681,8 +725,11 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
         }
       }
 
-      if (healthCard.hidden !== !v.showHealth) healthCard.hidden = !v.showHealth
-      if (v.showHealth) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (v.hitFlash > 0.02) healthShown.hurt(now)
+      const showHealth = v.showHealth && healthShown.update(snap.health, snap.maxHealth, now)
+      if (healthCard.hidden !== !showHealth) healthCard.hidden = !showHealth
+      if (showHealth) {
         healthCard.dataset.tone = v.healthTone
         if (v.healthPct !== lastHp) {
           lastHp = v.healthPct

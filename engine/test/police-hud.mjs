@@ -1,5 +1,6 @@
 // Police & Health HUD layout, UI-language, and zero-overlap regression check across desktop & mobile viewports:
-//   - Health meter (.ph-health) is always displayed when active (clear at 100 HP, damaged, wanted) and hidden when suspended
+//   - Health meter (.ph-health) shows only while it matters (#1329): hidden at full health before any hit, shown while
+//     below full (damaged, wanted), and hidden when suspended
 //   - Wanted indicator (.ph-wanted) shows ONLY the 5 stepped voxel stars (no "WANTED" text, hint, or progress bar)
 //   - Both use Voxelmorphism 2.0 machined hardware tokens (--vx-hw-bezel, recessed #0a0d11 well)
 //   - Zero overlap with #minimap (including .mm-ov), #where, [data-panel="drive-hud"], .drive-util, [data-act="repair"],
@@ -272,7 +273,8 @@ try {
         audit.safeViolations.length === 0,
         `${tc.name}: zero safe-area violations (${audit.safeViolations.map((v) => `${v.element} ${v.edges}`).join(', ') || 'inside'})`,
       )
-      check(res.healthVis, `${tc.name}: health bar is always displayed`)
+      if (tc.state.police.health >= 100 && tc.name === 'clear-foot') check(!res.healthVis, `${tc.name}: health bar stays away at full health before any hit`)
+      else check(res.healthVis, `${tc.name}: health bar shows while health is below full`)
       if (tc.state.police.stars > 0) {
         check(
           res.wantedVis && res.starsTotal === 5 && res.starsOn === tc.state.police.stars && res.wantedText === '',
