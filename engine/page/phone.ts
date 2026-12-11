@@ -882,7 +882,8 @@ html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
 }
 [data-panel="phone"].form-drawer.open { translate: var(--ph-drag, 0px) 0; }
 .form-drawer .ph-chassis {
-  width: clamp(288px, calc(34vw / var(--hud-scale, 1)), 440px);
+  width: calc(clamp(288px, calc(34vw / var(--hud-scale, 1)), 440px) + env(safe-area-inset-right, 0px));
+  max-width: min(calc(50vw / var(--hud-scale, 1)), calc(100vw / var(--hud-scale, 1) - 160px));
   height: var(--ph-seen, calc(100dvh / var(--hud-scale, 1)));
   border-width: 1px 0 1px 1px;
   border-radius: 28px 0 0 28px;

@@ -90,7 +90,8 @@ check('the drawer is about a third of the width, full height, docked right', () 
   assert.equal(DRAWER_SHARE, 0.34)
   const body = rule(phoneCss, '.form-drawer .ph-chassis')
   assert.ok(body, 'no .form-drawer .ph-chassis rule')
-  assert.match(body, new RegExp(`width:\\s*clamp\\(${DRAWER_MIN_PX}px, calc\\(34vw \\/ var\\(--hud-scale, 1\\)\\), ${DRAWER_MAX_PX}px\\)`))
+  assert.match(body, new RegExp(`width:\\s*calc\\(clamp\\(${DRAWER_MIN_PX}px, calc\\(34vw \\/ var\\(--hud-scale, 1\\)\\), ${DRAWER_MAX_PX}px\\) \\+ env\\(safe-area-inset-right, 0px\\)\\)`))
+  assert.match(body, /max-width:\s*min\(calc\(50vw \/ var\(--hud-scale, 1\)\), calc\(100vw \/ var\(--hud-scale, 1\) - 160px\)\)/)
   assert.match(body, /height:\s*var\(--ph-seen/)
   assert.match(rule(phoneCss, '[data-panel="phone"].form-drawer') ?? '', /top:\s*0;[\s\S]*right:\s*0;[\s\S]*bottom:\s*0;/)
   // 844x390 (a common phone on its side): the left two thirds stay on the street.
@@ -455,19 +456,54 @@ check('an on-screen keyboard is taken off the driving handset once, not twice (#
     assert.equal(height(420, 300), 420 - top, '300px keyboard: the handset fills what is seen under the top clearance')
   }
 })
-check('Radio volume row gives >=14px clearance from speaker glyph to slider track in 844x390 drawer', () => {
+check('Radio volume row gives >=14px clearance and >=40px slider in 844x390 drawer with 59px safe-area insets', () => {
   const span = rule(radioCss, '#radio-picker .rp-vol span') ?? ''
   assert.match(span, /display:\s*inline-flex/)
   assert.match(span, /flex:\s*none/)
   assert.ok(radioVolGap(radioCss) >= 14, `expected >= 14px left clearance, got ${radioVolGap(radioCss)}px`)
-  // In the 288px drawer (.rp-now inner width 230px), 3 coarse buttons + gaps still leave >= 60px for .rp-vol.
-  const dockedTransport = rule(radioCss, '#radio-picker.rp-docked .rp-transport') ?? ''
-  const dockedVol = rule(radioCss, '#radio-picker.rp-docked .rp-vol') ?? ''
-  const tGap = num(dockedTransport, /gap:\s*(\d+)px/)
-  const vMargin = num(dockedVol, /margin-left:\s*(\d+)px/)
-  const volWidth = 230 - (44 + 48 + 44 + 3 * tGap + vMargin)
-  assert.ok(volWidth >= 60, `expected >= 60px for .rp-vol in 288px drawer, got ${volWidth}px`)
-  // Fails on the old CSS (gap: 7px, no margin-left or padding-inline on range).
+  // Canonical iPhone landscape safe-area insets (844x390, left: 59, right: 59, bottom: 21).
+  const safeRight = 59
+  const drawerRadioLayout = (pCss, rCss, vw = 844, insetRight = safeRight) => {
+    const chassis = rule(pCss, '.form-drawer .ph-chassis') ?? ''
+    const screen = rule(pCss, '.form-drawer .ph-screen') ?? ''
+    const baseW = drawerWidth(vw)
+    const addsInset = /\+\s*env\(safe-area-inset-right,\s*0px\)/.test(chassis)
+    const rawW = baseW + (addsInset ? insetRight : 0)
+    const capsW = /max-width:\s*min\(calc\(50vw/.test(chassis)
+    const outerW = capsW ? Math.min(rawW, vw * 0.5, vw - 160) : rawW
+    const screenPadR = /padding-right:\s*env\(safe-area-inset-right,\s*0px\)/.test(screen) ? insetRight : 0
+    const innerW = outerW - 4 - screenPadR // 1px left border + 3px left padding on .ph-chassis
+    const nowInnerW = innerW - 54 // .rp-now: 12px*2 margin + 14px*2 padding + 1px*2 border
+    const dockedTransport = rule(rCss, '#radio-picker.rp-docked .rp-transport') ?? ''
+    const dockedVol = rule(rCss, '#radio-picker.rp-docked .rp-vol') ?? ''
+    const tGap = num(dockedTransport, /gap:\s*(\d+)px/)
+    const vMargin = num(dockedVol, /margin-left:\s*(\d+)px/)
+    const vMin = /min-width:\s*(\d+)px/.exec(dockedVol)?.[1]
+    const wraps = /flex-wrap:\s*wrap/.test(dockedTransport)
+    const rowVolW = nowInnerW - (44 + 48 + 44 + 3 * tGap + vMargin)
+    const volW = wraps && vMin && rowVolW < Number(vMin) ? nowInnerW - vMargin : rowVolW
+    const vol = rule(rCss, '#radio-picker .rp-vol') ?? ''
+    const range = rule(rCss, '#radio-picker .rp-vol input[type="range"]') ?? ''
+    const volGap = Number(/gap:\s*(\d+)px/.exec(vol)?.[1] ?? 0)
+    const rangeMarginL = Number(/margin:\s*\S+\s+\S+\s+\S+\s+(\d+)px|margin-left:\s*(\d+)px/.exec(range)?.[1] ?? 0)
+    const sliderW = volW - (15 + volGap + rangeMarginL) // 15px speaker glyph + gap + left margin
+    return { outerW, innerW, nowInnerW, volW, sliderW, wraps, vMin: Number(vMin ?? 0) }
+  }
+  const fixed = drawerRadioLayout(phoneCss, radioCss, 844, safeRight)
+  assert.ok(fixed.innerW >= 260, `expected >= 260px usable inner width in drawer, got ${fixed.innerW}px`)
+  assert.ok(fixed.volW >= 72, `expected >= 72px for .rp-vol in 844x390 drawer with ${safeRight}px inset, got ${fixed.volW}px`)
+  assert.ok(fixed.sliderW >= 40, `expected >= 40px volume slider in 844x390 drawer with ${safeRight}px inset, got ${fixed.sliderW}px`)
+  assert.ok(fixed.wraps && fixed.vMin >= 72, 'docked transport wraps cleanly and .rp-vol keeps >= 72px min-width')
+  // Fails on the old CSS (drawer width lacked safe-area-inset-right, crushing .rp-now by 59px and slider to < 40px).
+  const oldPhoneCss = phoneCss
+    .replace(/width:\s*calc\(clamp\(288px, calc\(34vw \/ var\(--hud-scale, 1\)\), 440px\) \+ env\(safe-area-inset-right, 0px\)\);/, 'width: clamp(288px, calc(34vw / var(--hud-scale, 1)), 440px);')
+    .replace(/max-width:\s*min\(calc\(50vw \/ var\(--hud-scale, 1\)\), calc\(100vw \/ var\(--hud-scale, 1\) - 160px\)\);/, '')
+  const oldDockedRadioCss = radioCss
+    .replace(/#radio-picker\.rp-docked \.rp-transport \{[^}]*\}/, '#radio-picker.rp-docked .rp-transport { justify-content: center; gap: 6px; }')
+    .replace(/#radio-picker\.rp-docked \.rp-vol \{[^}]*\}/, '#radio-picker.rp-docked .rp-vol { margin-left: 2px; }')
+  const crushed = drawerRadioLayout(oldPhoneCss, oldDockedRadioCss, 844, safeRight)
+  assert.ok(crushed.innerW < 260 && crushed.sliderW < 40, `old CSS must fail under ${safeRight}px inset, got inner=${crushed.innerW}px slider=${crushed.sliderW}px`)
+  // Fails on the old Radio CSS (gap: 7px, no margin-left or padding-inline on range).
   const oldRadioCss = '#radio-picker .rp-vol { flex: 1; display: flex; align-items: center; gap: 7px; margin-left: 6px; min-width: 0; } #radio-picker .rp-vol input[type="range"] { flex: 1; min-width: 0; }'
   assert.ok(radioVolGap(oldRadioCss) < 14, 'old CSS must fail the volume clearance check')
 })

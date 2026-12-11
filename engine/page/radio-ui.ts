@@ -600,8 +600,8 @@ html[data-vx-motion="reduce"] #radio-picker[data-playing] .rp-wave i { animation
   background: linear-gradient(180deg, #1e1f24, #16171a);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
 }
-#radio-picker.rp-docked .rp-transport { justify-content: center; gap: 6px; }
-#radio-picker.rp-docked .rp-vol { margin-left: 2px; }
+#radio-picker.rp-docked .rp-transport { justify-content: center; flex-wrap: wrap; gap: 6px; }
+#radio-picker.rp-docked .rp-vol { margin-left: 2px; min-width: 72px; }
 #radio-picker.rp-docked .rp-ctrl.play { min-width: 48px; height: 48px; }
 #radio-picker.rp-docked .rp-art { width: 38px; height: 38px; border-radius: 9px; }
 #radio-picker.rp-docked .rp-providers { display: flex; padding: 3px; margin: 10px 12px 6px; gap: 0; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; }
