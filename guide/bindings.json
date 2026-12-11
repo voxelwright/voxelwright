@@ -598,6 +598,8 @@
     "scripts/checks.mjs": "checks"
   },
   "guide/city-pipeline.md": {
+    "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
+    "engine/test/golden-gate.mjs": "lines:^\\s*check\\(",
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS|WITHIN_BOX) =|^def keep|if not os\\.path\\.exists\\(path\\)",
     "engine/bay/street_inputs.py": "lines:add_argument",
     "engine/bay/street_detail.py": "lines:^def (_smooth_lower_mounds|street_mounds)\\(|max\\(old_step \\+ 0\\.5, 3\\.5\\)|corridor_px = grow\\(|^8,$|slope_px > 0\\.40|if not near_flat and not \\(has_canopy|paths\\(sq, network, stats\\)|street_mounds\\(sq, src, network, stats\\)|replace_missing=True",
@@ -658,6 +660,7 @@
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
+    "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
     "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words",
@@ -788,6 +791,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
     "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b|^testDrive\\(\\) \\{|host\\.drive\\(out, m, p\\)",
     "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
     "engine/page/ray-hit.ts": "lines:^export function traceFirearmImpact|^const solid = traceWorldRay\\(from, dir, reach|^const npc = raycastFolkBones\\(|^if \\(!npc\\) return solid|^material: npc\\.bone|^npc(Seed|Bone|AlreadyRagdoll): npc\\.",
