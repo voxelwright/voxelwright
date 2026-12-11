@@ -227,6 +227,37 @@ export function resolveDestinationDetails(info: {
   }
 }
 
+/**
+ * Where the route's chevrons fall on one screen segment from (ax, ay) to (bx, by), keeping only those on a w x h
+ * picture (all CSS px). `first` is how far along the segment the next one is due; `next` is the same for the segment
+ * after. The work follows what is on screen: in 3D a point near the camera plane projects millions of px away.
+ */
+export function chevronsOnSegment(
+  ax: number, ay: number, bx: number, by: number, first: number, spacing: number, w: number, h: number,
+): { readonly at: [number, number][]; readonly next: number } {
+  const dx = bx - ax, dy = by - ay
+  const len = Math.hypot(dx, dy)
+  const due = first <= len ? Math.floor((len - first) / spacing) + 1 : 0
+  const next = first + due * spacing - len
+  // The part of the segment on the picture, as a share of its length (Liang-Barsky), with a chevron's width to spare.
+  const pad = 8
+  let t0 = 0, t1 = 1
+  for (const [p, q] of [[-dx, ax + pad], [dx, w + pad - ax], [-dy, ay + pad], [dy, h + pad - ay]]) {
+    if (p === 0) { if (q < 0) return { at: [], next } } else if (p < 0) t0 = Math.max(t0, q / p)
+    else t1 = Math.min(t1, q / p)
+  }
+  const at: [number, number][] = []
+  if (due > 0 && t0 <= t1 && len > 0) {
+    const from = Math.max(0, Math.ceil((t0 * len - first) / spacing))
+    const to = Math.min(due - 1, Math.floor((t1 * len - first) / spacing))
+    for (let k = from; k <= to; k++) {
+      const u = (first + k * spacing) / len
+      at.push([ax + dx * u, ay + dy * u])
+    }
+  }
+  return { at, next }
+}
+
 /** Phase 1 drag clamping: 1:1 pointer tracking with gentle rubberBand past top/bottom limits. */
 export function clampSheetDragOffset(dy: number, state: SheetSnap, canDismiss = true): number {
   const upLimit = state === 'half' ? 0 : -240

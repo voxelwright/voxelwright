@@ -28,6 +28,7 @@ import {
 import {
   BAYOS_MAP_TOKENS,
   buildQuickJumpRows,
+  chevronsOnSegment,
   clampSheetDragOffset,
   detectShiftActive,
   formatCompactDistance,
@@ -4964,19 +4965,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         const reduce = reducedMotion.matches || html.dataset.vxMotion === 'reduce'
         const spacing = 64
         const phase = reduce ? 0 : (time * 42) % spacing
-        let accPx = 0
-        let nextAt = 24 + phase
+        let due = 24 + phase
         ctx.lineWidth = 1.9
         ctx.strokeStyle = '#FFF5EC'
         for (let i = 1; i < screenPts.length; i++) {
           const [ax, ay] = screenPts[i - 1], [bx, by] = screenPts[i]
-          const seg = Math.hypot(bx - ax, by - ay)
-          if (seg < 1e-3) continue
-          while (nextAt <= accPx + seg) {
-            const u = (nextAt - accPx) / seg
-            const cx = ax + (bx - ax) * u
-            const cy = ay + (by - ay) * u
-            const ang = Math.atan2(by - ay, bx - ax)
+          const { at, next } = chevronsOnSegment(ax, ay, bx, by, due, spacing, cssW, cssH)
+          due = next
+          const ang = Math.atan2(by - ay, bx - ax)
+          for (const [cx, cy] of at) {
             ctx.save()
             ctx.translate(cx, cy)
             ctx.rotate(ang)
@@ -4986,9 +4983,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             ctx.lineTo(-4, 3.5)
             ctx.stroke()
             ctx.restore()
-            nextAt += spacing
           }
-          accPx += seg
         }
         ctx.restore()
       }

@@ -21,6 +21,7 @@ import {
 import {
   BAYOS_MAP_TOKENS,
   buildQuickJumpRows,
+  chevronsOnSegment,
   clampSheetDragOffset,
   detectShiftActive,
   formatCompactDistance,
@@ -320,6 +321,16 @@ assert.equal(clustered.items[1].lead.poi.id, 'far')
   assert.equal(isVirtualKeyboardOpen({ baseHeight: 844, viewportHeight: 844, searchFocused: true, mobileLayout: true }), false)
   assert.equal(isVirtualKeyboardOpen({ baseHeight: 844, viewportHeight: 420, searchFocused: false, mobileLayout: true }), false)
   assert.equal(isVirtualKeyboardOpen({ baseHeight: 720, viewportHeight: 400, searchFocused: true, mobileLayout: false }), false)
+
+  // Route chevrons: every 64 px along an on-screen segment, the spacing carried into the next one, and none of the
+  // thousands that would fall off the picture when a point near the camera projects millions of px away.
+  const near = chevronsOnSegment(0, 100, 200, 100, 24, 64, 1280, 720)
+  assert.deepEqual(near.at.map(([x]) => x), [24, 88, 152])
+  assert.equal(near.next, 16)
+  const far = chevronsOnSegment(640, 360, 2_310_000, 360, 24, 64, 1280, 720)
+  assert.ok(far.at.length <= 11 && far.at.every(([x]) => x <= 1288), `${far.at.length} chevrons drawn`)
+  assert.ok(far.next > 0 && far.next <= 64)
+  assert.deepEqual(chevronsOnSegment(-500, -500, -100, -500, 0, 64, 1280, 720).at, [])
 
   // Dynamic DoorSmash shift detection
   assert.equal(detectShiftActive({ override: null, waypoints: [], phoneChipText: '$25', engineOnShift: false }), false)
