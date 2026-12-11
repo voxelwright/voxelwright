@@ -36,6 +36,7 @@ import { radial, TOOL_ICONS, toolIcon } from './radial.ts'
 import { save } from './save.ts'
 import { cue as kitCue } from '../kit/src/core/sound.js'
 import { placeEnterKey } from './hud-enter.ts'
+import { RADIO_WAVE } from './radio-tuner.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
@@ -208,16 +209,19 @@ const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16"
 const SHOOT_SVG = '<svg class="hud-ic ic-shoot" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z" fill="currentColor" fill-opacity="0.22"/><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z"/><path d="M6.2 12.8l4.5 4.5-2.2 2.2-4.5-4.5z" fill="currentColor"/><path d="M17.5 3.5l3-1M20 7.5l2.5-.5M16 1l.5-0.5" opacity="0.72"/></svg>'
 const RELOAD_SVG = '<svg class="hud-ic ic-reload" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 7.5A6 6 0 1 0 16 12"/><path d="M16 4v3.8h-3.8"/><path d="M10 7.5v5" stroke-width="2.1"/></svg>'
 const AIM_SVG = '<svg class="hud-ic ic-aim" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/></svg>'
+const GEAR_SVG = '<svg class="hud-ic ic-gear" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.6 2.4 2.8-.8.6 2.9 2.8.9-.9 2.8 2.3 1.9-2.3 1.9.9 2.8-2.8.9-.6 2.9-2.8-.8L12 21.2l-1.6-2.4-2.8.8-.6-2.9-2.8-.9.9-2.8L2.8 12l2.3-1.9-.9-2.8 2.8-.9.6-2.9 2.8.8z"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
   // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
   gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
-  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.2"/><path d="M5.5 7.5a8.5 8.5 0 0 1 4-3.8" stroke-width="3"/><path d="M18.5 16.5a8.5 8.5 0 0 1-4 3.8" stroke-width="3"/></svg>',
-  drift: '<svg class="hud-ic ic-drift" viewBox="0 0 22 22" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17c1-4 3.5-6.5 8-9"/><path d="M9.5 18c1-4 3.5-6.5 8-9"/><path d="M4.5 12.5c.6-2 1.8-3.6 3.5-4.8" opacity="0.55"/></svg>',
+  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="13" r="7.5"/><circle cx="11" cy="13" r="2.3"/><path d="M11 7.2v1M16.8 13h-1M11 18.8v-1M5.2 13h1" stroke-width="1.5"/><path class="cal" d="M13.5 3.6a9.6 9.6 0 0 1 6.9 6.9" stroke-width="3.4"/></svg>',
+  drift: '<svg class="hud-ic ic-drift" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9.5l1.4-3.6c.3-.8 1-1.4 1.9-1.4h3.4c.9 0 1.6.6 1.9 1.4L17 9.5"/><path d="M5.8 9.5h12.4v3.6H5.8z"/><path d="M7.5 13.1v1.6M16.5 13.1v1.6"/><path d="M6 21c1.6-1.4 3-1.4 4.6 0M13.4 21c1.6-1.4 3-1.4 4.6 0" stroke-width="1.6"/><path d="M5 17.6c1.2-.9 2.2-.9 3.4 0M15.6 17.6c1.2-.9 2.2-.9 3.4 0" stroke-width="1.4" opacity="0.6"/></svg>',
   horn: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.2L12 5v10l-5.3-3.5H3.5z"/><path d="M15 7.5a3.5 3.5 0 0 1 0 5"/><path d="M17 5.5a6.5 6.5 0 0 1 0 9" opacity="0.6"/></svg>',
-  cam: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6" width="10.5" height="8" rx="1.5"/><path d="M13 8.8l4.5-2.3v7L13 11.2z"/></svg>',
+  cam: '<svg class="hud-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.6L8.8 6h6.4l1.7 2.5h3.6v10H3.5z"/><circle cx="12" cy="13.3" r="3.4"/></svg>',
   seat: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6"/><path d="M4 9.5h4.4M11.6 9.5H16M10 11.6V16"/></svg>',
-  leave: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4H4.5v12H8"/><path d="M10 10h6.5"/><path d="M13.5 7l3 3-3 3"/></svg>',
-  radio: '<span class="rt-wave hud-ic" aria-hidden="true"><i></i><i></i><i></i></span>',
+  // (Exit: an open car door and the arrow out of it, ref 54.)
+  leave: '<svg class="hud-ic ic-exit" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 19.5V9.6L9 4.5h6.5v15z"/><path d="M4 10h11.5"/><path d="M12 14h1.6"/><path d="M15.5 12.5h6M18.8 9.8l2.7 2.7-2.7 2.7"/></svg>',
+  // (Radio: the live waveform, |||: its bars move while music plays, #1333.)
+  radio: RADIO_WAVE,
   repair: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.8a3.8 3.8 0 0 0-4.9 4.9L4 13.3a1.6 1.6 0 1 0 2.3 2.3l4.6-4.6a3.8 3.8 0 0 0 4.9-4.9l-2.1 2.1-2.3-2.3 2.1-2.1z"/></svg>',
   lights: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6a4 4 0 0 0 0 8H11V6H9.5z"/><path d="M13.5 7l3.5-1M13.5 10H17.5M13.5 13l3.5 1"/></svg>',
   rear: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5L3 11l2.5 2.5"/><path d="M3.5 11h9a3.5 3.5 0 0 0 0-7H9"/></svg>',
@@ -835,37 +839,38 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     justify-content: center;
     gap: 2px;
   }
+  /* (By touch the kit no longer adopts these keys, so there is no .vx-label: the key itself stacks its picture over its
+     word, as ref 50 has them.) */
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
   #realm[data-hud] .act .hud-lbl { font: 600 9.5px/1 var(--hud-font); letter-spacing: 0.02em; opacity: 0.9; }
-  #realm[data-hud] .act .use {
-    --w: 52px;
-    --h: 52px;
-    --x: 26px;
-    --y: 26px;
-  }
-  #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
-  #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
-  /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. It stands in a
-     second column, clear of the keys that are always there. */
-  #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 90px; --y: 28px; flex-direction: column; gap: 2px; }
-  #realm[data-hud] .act .drive[hidden] { display: none; }
-  html.shooter-hud #realm[data-hud] .act .drive { --x: 146px; --y: 28px; }
+  /* The thumb arc (#1333, owner's ref 50): Shoot (Use, unarmed) where the thumb rests, the weapon key in the corner under
+     it, Jump over the weapon, Aim over Shoot, Reload beside it, and the conditional get-in lens beside Reload. Each key
+     has one place whatever else shows (#707: no key moves because another came), and no two boxes meet
+     (test/mobile-hud-craft.mjs runs the recorder's overlap test over them). --x and --y are the key's middle from the
+     corner, inside the safe area and the 14 px margin; upright and on its side alike. */
+  #realm[data-hud] .act :is(.use, .shoot) { --w: 62px; --h: 62px; --x: 88px; --y: 62px; }
+  #realm[data-hud] .act .toolkey { --w: 48px; --h: 48px; --x: 24px; --y: 24px; padding: 0; }
+  #realm[data-hud] .act .up { --w: 48px; --h: 48px; --x: 24px; --y: 104px; }
+  #realm[data-hud] .act .aim { --w: 48px; --h: 48px; --x: 82px; --y: 140px; }
+  #realm[data-hud] .act .reload { --w: 48px; --h: 48px; --x: 150px; --y: 40px; }
+  /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. */
+  #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 152px; --y: 108px; flex-direction: column; gap: 2px; }
+  #realm[data-hud] .act .down { --w: 46px; --h: 46px; --x: 24px; --y: 160px; }
+  #realm[data-hud] .act .walks { --w: 46px; --h: 46px; --x: 24px; --y: 214px; }
 
+  #realm[data-hud] .act .drive[hidden],
+  #realm[data-hud] .act .down[hidden],
   #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
   html.shooter-hud #realm[data-hud] .act .use { display: none; }
   html:not(.shooter-hud) #realm[data-hud] .act :is(.shoot, .reload, .aim) { display: none; }
+  /* Unarmed the arc is lean: no Aim, no Reload (and no weapon strip at the top). */
+  html.holstered #realm[data-hud] .act :is(.aim, .reload) { display: none; }
+  /* Make, Car and Fly are not thumb keys (#1333). A body already aloft keeps what brings it down: Down, and Walk
+     (.walks while it says Walk, .flying). */
+  #realm[data-hud] .act .walks:not(.flying) { display: none; }
 
-  #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; --x: 26px; }
-  #realm[data-hud] .act .up { --y: 84px; }
-  #realm[data-hud] .act .walks { --y: 138px; }
-  #realm[data-hud] .act .down { --y: 192px; }
-  /* Down is shown only while the body is off its feet, and the column makes room for it by that same fact: its slot
-     comes from the key being there, not from a class set by another state (#707: with the two apart, Down and the
-     tool's key were drawn on one spot). */
-  #realm[data-hud] .act:has(.down:not([hidden])) .down { --y: 84px; }
-  #realm[data-hud] .act:has(.down:not([hidden])) .up { --y: 138px; }
-  #realm[data-hud] .act:has(.down:not([hidden])) .walks { --y: 192px; }
-  #realm[data-hud] .act .down[hidden] { display: none; }
-
+  #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
+  #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
   /* Contextual icon swapping on mobile action keys. */
   #realm[data-hud] .act .up .ic-chute { display: none; }
   #realm[data-hud] .act .up.chute .ic-jump { display: none; }
@@ -873,89 +878,22 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .walks .ic-walk { display: none; }
   #realm[data-hud] .act .walks.flying .ic-fly { display: none; }
   #realm[data-hud] .act .walks.flying .ic-walk { display: block; }
-
-  /* Tool switcher: slim voxel key right in thumb reach above Fly (44px min hit box, shifts up cleanly while flying). */
-  #realm[data-hud] .act .toolkey {
-    --w: 48px;
-    --h: 44px;
-    --x: 26px;
-    --y: 192px;
-    padding: 0 3px;
-  }
-  #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --y: 246px; }
-  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 21px; block-size: 10.5px; }
+  /* The weapon key: the tool's silhouette and a short name; hold and slide to choose (the wheel). */
+  #realm[data-hud] .act .toolkey .tool-ic { inline-size: 26px; block-size: 13px; }
   #realm[data-hud] .act .toolkey .name { font: 600 8.5px/1 var(--hud-font); max-inline-size: 42px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.9; }
-
-  /* Shooter touch cluster: bigger Shoot sits left and higher in the thumb's natural arc, smaller Reload sits in the
-     bottom-right corner, and Aim (ADS / Scope) sits directly above Shoot; right-edge Jump / Fly stay anchored. */
-  html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
-    right: calc(env(safe-area-inset-right, 0px) + 8px + var(--x) - var(--w) / 2);
-  }
-  html.shooter-hud #realm[data-hud] .act .shoot { --w: 58px; --h: 58px; --x: 78px; --y: 84px; }
   html.shooter-hud #realm[data-hud] .act .shoot .ic-shoot { inline-size: 23px; block-size: 23px; }
   html.shooter-hud #realm[data-hud] .act .shoot .hud-lbl { font-size: 9.5px; opacity: 0.96; }
-  html.shooter-hud #realm[data-hud] .act .aim { --w: 46px; --h: 46px; --x: 72px; --y: 148px; }
   html.shooter-hud #realm[data-hud] .act .aim .hud-lbl { font-size: 9px; }
   html.shooter-hud #realm[data-hud] .act .aim[aria-pressed="true"] { color: var(--vx-hw-cyan, #6ef7e6); }
-  html.shooter-hud #realm[data-hud] .act .reload { --w: 44px; --h: 44px; --x: 22px; --y: 22px; }
   html.shooter-hud #realm[data-hud] .act .reload .hud-lbl { font-size: 8.5px; }
   html.shooter-hud #realm[data-hud] .act .reload.reloading { color: var(--vx-hw-amber, #ffbe66); }
   html.shooter-hud #realm[data-hud] .act .reload.empty:not(.reloading) { color: #ff8e80; }
-  html.shooter-hud #realm[data-hud] .act :is(.up, .walks) { --x: 22px; }
-  html.shooter-hud #realm[data-hud] .act .up { --y: 82px; }
-  html.shooter-hud #realm[data-hud] .act .walks { --y: 142px; }
-  html.shooter-hud #realm[data-hud] .act .down { --x: 78px; --y: 22px; }
-  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 78px; --y: 22px; }
-  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 22px; --y: 82px; }
-  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 22px; --y: 142px; }
-  html.shooter-hud #realm[data-hud] .act .toolkey,
-  html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .toolkey { --x: 24px; --y: 202px; }
-
-  /* Landscape phone: slim 2x2 thumb cluster at bottom-right + compact slim voxel tool pill under top-right settings. */
-  @media (orientation: landscape) {
-    #realm[data-hud] .act .use { --w: 50px; --h: 50px; --x: 25px; --y: 25px; }
-    #realm[data-hud] .act :is(.up, .down, .walks) { --w: 44px; --h: 44px; }
-    #realm[data-hud] .act .up { --x: 82px; --y: 25px; }
-    #realm[data-hud] .act .walks { --x: 25px; --y: 82px; }
-    #realm[data-hud] .act .down { --x: 82px; --y: 82px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 82px; --y: 82px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 82px; --y: 25px; }
-    #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 25px; --y: 82px; }
-    #realm[data-hud] .act .drive { --x: 146px; --y: 28px; }
-    html.shooter-hud #realm[data-hud] .act .drive { --x: 154px; --y: 28px; }
-    html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
-      right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
-    }
-    html.shooter-hud #realm[data-hud] .act .shoot { --w: 60px; --h: 60px; --x: 88px; --y: 84px; }
-    html.shooter-hud #realm[data-hud] .act .aim { --w: 46px; --h: 46px; --x: 88px; --y: 148px; }
-    html.shooter-hud #realm[data-hud] .act .reload { --w: 44px; --h: 44px; --x: 22px; --y: 22px; }
-    html.shooter-hud #realm[data-hud] .act .up,
-    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 22px; --y: 82px; }
-    html.shooter-hud #realm[data-hud] .act .walks,
-    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 22px; --y: 142px; }
-    html.shooter-hud #realm[data-hud] .act .down,
-    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 88px; --y: 22px; }
-    #realm[data-hud] .act .toolkey,
-    html.shooter-hud #realm[data-hud] .act .toolkey,
-    html.shooter-hud #realm[data-hud] .act:has(.down:not([hidden])) .toolkey {
-      --w: 96px;
-      --h: 44px;
-      --x: 48px;
-      bottom: auto;
-      top: calc(env(safe-area-inset-top, 0px) + 64px);
-      padding: 0 8px;
-    }
-    #realm[data-hud] .act .toolkey .vx-label { flex-direction: row; gap: 5px; }
-    #realm[data-hud] .act .toolkey .name { font-size: 10.5px; max-inline-size: 60px; }
-  }
 
   #realm[data-hud].open .act .toolkey { display: none; }
   html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { display: none !important; }
   html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
   #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { visibility: hidden; }
-  html:not(.first)[data-hud="wheel"] #realm .held,
-  #realm[data-hud="wheel"] .held { display: none !important; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
 
   /* Contextual auto-dimming when idle so the city shines through. */
@@ -994,21 +932,9 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     touch-action: none;
   }
 
-  /* Ask bar on touch: compact 44x44 slim voxel sparkle button at bottom-left, vanishing while thumb steers! */
-  html:not(.first)[data-hud] #ask:not(.open) {
-    left: max(14px, calc(env(safe-area-inset-left) + 14px));
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-    transform: none;
-    width: 44px;
-  }
-  html:not(.first)[data-hud] #ask:not(.open) #ask-row {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    justify-content: center;
-  }
-  html:not(.first)[data-hud] #ask:not(.open) :is(#line, #ask-picture, #ask-camera, #ask-which, .ask-kbd) { display: none; }
-  html:not(.first)[data-hud].thumb-down #ask:not(.open) { opacity: 0 !important; pointer-events: none !important; }
+  /* No Make key over play by touch (#1333): the bottom left is the floating stick's. (Opened by other means, the
+     composer still opens in the middle, below.) */
+  html:not(.first)[data-hud] #ask:not(.open) { display: none; }
   html:not(.first)[data-hud]:has(#ask.open) #realm .act { visibility: hidden; }
   html:not(.first)[data-hud] #ask.open {
     left: 50%;
@@ -1076,29 +1002,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     }
   }
 
-  /* On-foot bottom-left utility slot beside ✦ (Summon Car G): vanishes while steering, riding, choosing, or drawer open. */
-  html:not(.first)[data-hud] [data-panel="summon"] { display: block; position: absolute; inset: 0; pointer-events: none; }
-  html:not(.first)[data-hud] [data-panel="summon"] .vx-button {
-    position: absolute;
-    left: calc(max(14px, env(safe-area-inset-left) + 14px) + 52px);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
-    inline-size: 44px;
-    block-size: 44px;
-    min-inline-size: 44px;
-    min-block-size: 44px;
-    padding: 0;
-    --vx: 2px;
-    pointer-events: auto;
-    touch-action: none;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
-    transition: opacity 0.22s ease-out;
-  }
+  /* (No Car key by touch, #1333: the quick menu summons one.) */
   html:not(.first)[data-hud] [data-panel="phone-trigger"] .vx-button { touch-action: none; }
-  /* (The key itself too: it takes taps of its own, pointer-events: auto above, and would take one while put away.) */
-  html:not(.first)[data-hud]:is(.thumb-down, .riding, .drawer, .choosing) :is([data-panel="summon"], [data-panel="summon"] .vx-button),
-  html:not(.first)[data-hud]:has(#ask.open) :is([data-panel="summon"], [data-panel="summon"] .vx-button) { opacity: 0 !important; pointer-events: none !important; }
 
   /* Riding keys (living.ts): non-drive schemes sit in a compact bottom-right column. */
   html[data-hud] [data-panel="living"] { right: calc(env(safe-area-inset-right, 0px) + 14px); bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); gap: 8px; }
@@ -1193,6 +1098,201 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 }
 
+/* ── UI v1 by touch (#1333, the owner's refs 50, 54 and 55): chamfered octagonal lenses of frosted smoked glass ──
+   Every touch key (the thumb arc, the get-in lens, Radio, Phone and Settings, the driving clusters and the driving
+   rail) is one lens: no voxel plate behind it, a hairline rim in the player's Finish & Fittings enclosure (#1351), and
+   ~60% smoked glass that blurs the street behind it (so 9 px words over a white street keep 4.5:1, game-hud rule 24).
+   The octagon is painted on a child (.hud-lens, play-hud.ts lensUp and drive-touch.ts), never clipped on the key
+   itself: the key's whole box still takes the thumb, corners included. A press lights the rim, sinks the lens to 0.96
+   and blooms its accent inside it (Ice Cyan Boost, Vermilion Brake, Emerald Gas), seen past the thumb (game-hud rule 17). */
+html .hud-lens { display: none; }
+@keyframes rt-wave { from { transform: scaleY(0.22); } to { transform: scaleY(1); } }
+@media (pointer: coarse) {
+  html[data-hud] {
+    --m-top: calc(env(safe-area-inset-top, 0px) + 14px);
+    --m-right: calc(env(safe-area-inset-right, 0px) + 14px);
+    --m-left: calc(env(safe-area-inset-left, 0px) + 14px);
+    --m-map-w: 120px;
+    --m-map-h: 60px;
+    --lens-glass: rgb(18 24 30 / 0.6);
+    --lens-solid: rgb(22 27 33);
+    --lens-rim: rgb(206 226 238 / 0.5);
+    --lens-rim-lo: rgb(206 226 238 / 0.16);
+  }
+  html[data-hud][data-vx-enclosure="graphite-walnut"] { --lens-glass: rgb(18 18 20 / 0.62); --lens-solid: rgb(18 18 20); --lens-rim: rgb(197 166 109 / 0.58); --lens-rim-lo: rgb(197 166 109 / 0.2); }
+  html[data-hud][data-vx-enclosure="smoke-poly"] { --lens-glass: rgb(16 24 34 / 0.6); --lens-solid: rgb(16 24 34); --lens-rim: rgb(174 204 223 / 0.58); --lens-rim-lo: rgb(174 204 223 / 0.2); }
+  html[data-hud][data-vx-enclosure="walnut-bronze"] { --lens-glass: rgb(43 32 24 / 0.64); --lens-solid: rgb(43 32 24); --lens-rim: rgb(224 194 122 / 0.62); --lens-rim-lo: rgb(197 166 109 / 0.22); }
+  html[data-hud][data-vx-enclosure="forged-carbon"] { --lens-glass: rgb(24 26 29 / 0.62); --lens-solid: rgb(24 26 29); --lens-rim: rgb(195 203 208 / 0.56); --lens-rim-lo: rgb(186 193 197 / 0.18); }
+  html[data-hud][data-vx-enclosure="glazed-ceramic"] { --lens-glass: rgb(30 29 26 / 0.6); --lens-solid: rgb(30 29 26); --lens-rim: rgb(255 255 245 / 0.82); --lens-rim-lo: rgb(255 255 245 / 0.26); }
+  html[data-hud][data-vx-enclosure="jade-poly"] { --lens-glass: rgb(6 40 37 / 0.6); --lens-solid: rgb(6 40 37); --lens-rim: rgb(227 194 124 / 0.62); --lens-rim-lo: rgb(120 210 196 / 0.22); }
+  html[data-hud][data-vx-enclosure="purple-poly"] { --lens-glass: rgb(34 20 54 / 0.6); --lens-solid: rgb(34 20 54); --lens-rim: rgb(227 194 124 / 0.62); --lens-rim-lo: rgb(196 170 226 / 0.22); }
+  @media (orientation: landscape) { html[data-hud] { --m-map-w: 132px; --m-map-h: 66px; } }
+
+  /* The key: a clear box the size of its hit area, its words and picture over the lens. */
+  /* (The lens's defaults weigh nothing, so a key's own chamfer and accent below win: inside :is() the #realm selector
+     made them outweigh Gas, Brake and Boost, which all bloomed white.) */
+  :where(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+    --lens-c: 12px;
+    --lens-accent: transparent;
+    --lens-accent-on: rgb(255 255 255 / 0.2);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) {
+    background: transparent;
+    box-shadow: none;
+    border: 0;
+    border-radius: 0;
+    transform: none;
+    color: #f2f6f9;
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.72);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button)::before { content: none; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
+  html[data-hud] #realm .fold[data-vx-icon="gear"]::after { content: none; }
+  html[data-hud] .ph-trig-badge { z-index: 2; }
+  html[data-hud] .hud-lens {
+    --c: var(--lens-c);
+    --r: var(--lens-rim);
+    --rl: var(--lens-rim-lo);
+    --g: var(--lens-glass);
+    --t: 1px;
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
+    background:
+      linear-gradient(135deg, transparent 50%, var(--r) 50% calc(50% + var(--t)), transparent 0) top left / var(--c) var(--c) no-repeat,
+      linear-gradient(225deg, transparent 50%, var(--r) 50% calc(50% + var(--t)), transparent 0) top right / var(--c) var(--c) no-repeat,
+      linear-gradient(45deg, transparent 50%, var(--rl) 50% calc(50% + var(--t)), transparent 0) bottom left / var(--c) var(--c) no-repeat,
+      linear-gradient(315deg, transparent 50%, var(--rl) 50% calc(50% + var(--t)), transparent 0) bottom right / var(--c) var(--c) no-repeat,
+      linear-gradient(var(--r), var(--r)) top / 100% var(--t) no-repeat,
+      linear-gradient(var(--rl), var(--rl)) bottom / 100% var(--t) no-repeat,
+      linear-gradient(var(--r), var(--rl)) left / var(--t) 100% no-repeat,
+      linear-gradient(var(--r), var(--rl)) right / var(--t) 100% no-repeat,
+      radial-gradient(90% 70% at 50% 100%, var(--lens-accent), transparent 72%),
+      linear-gradient(180deg, rgb(255 255 255 / 0.12), rgb(255 255 255 / 0) 46%),
+      var(--g);
+    backdrop-filter: blur(10px) saturate(1.3);
+    -webkit-backdrop-filter: blur(10px) saturate(1.3);
+    transition: transform 0.08s ease-out;
+  }
+  /* (Reduced transparency, by the OS or the Comfort switch: the same lens, opaque. The floating stick is not a lens and
+     stays hollow.) */
+  html[data-hud][data-vx-solid="1"] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud] .hud-lens { --g: var(--lens-solid); backdrop-filter: none; -webkit-backdrop-filter: none; } }
+  /* Pressed: the rim brightens, the lens sinks to 0.96, its accent blooms inside it. */
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) {
+    --lens-accent: var(--lens-accent-on);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > * {
+    transform: scale(0.96);
+  }
+  :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button):is(:active, [aria-pressed="true"], .hud-down) > .hud-lens {
+    --r: color-mix(in srgb, var(--lens-rim), #fff 40%);
+    --rl: color-mix(in srgb, var(--lens-rim-lo), #fff 30%);
+  }
+  @media (prefers-reduced-motion: reduce) { html[data-hud] .hud-lens { transition: none; } }
+
+  /* (Resting keys dim their lens and words, not the key: an opacity under 1 on the key would cut the lens off from the
+     street behind it, and its frosting with it.) */
+  #realm[data-hud]:is([data-hud="wheel"], [data-hud="quiet"]).rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 1; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) > * { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) > * { opacity: 0.74; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) > * { opacity: 0.93; }
+
+  /* The thumb arc's chamfers by size, and Shoot, the one primary: Vermilion glass with its glow. */
+  #realm[data-hud] .act :is(.use, .shoot) { --lens-c: 17px; }
+  #realm[data-hud] .act .drive { --lens-c: 15px; --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.5); }
+  #realm[data-hud] .act .shoot { --lens-accent-on: rgb(255 214 190 / 0.5); filter: drop-shadow(0 0 7px rgb(255 79 36 / 0.5)); }
+  #realm[data-hud] .act .shoot > .hud-lens { --g: rgb(255 79 36 / 0.84); --r: rgb(255 196 176 / 0.85); --rl: rgb(140 34 12 / 0.7); }
+  html[data-hud][data-vx-solid="1"] #realm[data-hud] .act .shoot > .hud-lens { --g: rgb(232 66 28); }
+  @media (prefers-reduced-transparency: reduce) { #realm[data-hud] .act .shoot > .hud-lens { --g: rgb(232 66 28); } }
+
+  /* ── Top right on foot: Radio, Phone, Settings in one row; under them the weapon strip (while armed), then the stars ── */
+  html[data-hud] #realm .fold { top: var(--m-top); right: var(--m-right); }
+  html[data-hud] #realm .fold .hud-ic { inline-size: 20px; block-size: 20px; }
+  html[data-hud]:not(.first) [data-panel="phone-trigger"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 52px); left: auto; bottom: auto; }
+  html[data-hud]:not(.first) [data-panel="radio-trigger"]:not(.podium-radio) { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); left: auto; bottom: auto; }
+  html[data-hud]:not(.first) :is([data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"]:not(.podium-radio) .rt-trig) { position: relative; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; justify-content: center; }
+  /* Radio is the waveform (|||): its bars move while music plays and rest dim while it is off. Driving, the rail has it. */
+  html[data-hud]:not(.first) [data-panel="radio-trigger"] .rt-trig :is(.rt-trig-ic, .rt-trig-lbl, .rt-trig-kbd, .rt-trig-dot) { display: none; }
+  html[data-hud].driving [data-panel="radio-trigger"]:not(.podium-radio) { display: none !important; }
+  html[data-hud] .rt-wave { display: inline-flex; align-items: center; gap: 2px; inline-size: auto; block-size: 18px; }
+  html[data-hud] .rt-wave i { display: block; inline-size: 2.5px; block-size: 100%; border-radius: 1px; background: currentColor; opacity: 0.55; transform: scaleY(var(--h, 0.5)); }
+  html[data-hud] .rt-wave i:nth-child(1) { --h: 0.34; animation-delay: -0.5s; }
+  html[data-hud] .rt-wave i:nth-child(2) { --h: 0.7; animation-delay: -0.15s; }
+  html[data-hud] .rt-wave i:nth-child(3) { --h: 1; animation-delay: -0.7s; }
+  html[data-hud] .rt-wave i:nth-child(4) { --h: 0.6; animation-delay: -0.3s; }
+  html[data-hud] .rt-wave i:nth-child(5) { --h: 0.3; animation-delay: -0.85s; }
+  html[data-hud] .is-radio-on .rt-wave i { opacity: 1; }
+  html[data-hud]:has([data-panel="radio-trigger"] .rt-trig.playing) .rt-wave i { opacity: 1; animation-name: rt-wave; animation-duration: 0.46s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-direction: alternate; }
+  @media (prefers-reduced-motion: reduce) { html[data-hud] .rt-wave i { animation: none !important; } }
+  html[data-vx-motion="reduce"] .rt-wave i { animation: none !important; }
+  /* The weapon strip (#1376's slim pod, one line) under the row, hidden while holstered; by touch it is a read-out
+     (the weapon key at the bottom right opens the wheel), so it takes no touch. The shooter's own read-out is the
+     desk's other styles' only (#1333: on its side it stood under the centred arrival banner). */
+  html:not(.first)[data-hud="wheel"] #realm .held { top: calc(var(--m-top) + 52px); right: var(--m-right); pointer-events: none; }
+  /* Upright, a person's Greet / Antagonize stands just over the thumb arc (Aim's top is 164 px over the margin) and
+     under the picture's middle third, not beside Shoot: there social.ts moved it under Shoot, onto the home indicator
+     (test/hud-popups.mjs). */
+  @media (orientation: portrait) { html[data-hud]:not(.driving) .vw-social-prompt { bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + 172px); } }
+  html[data-hud="wheel"] #realm [data-panel="ammo-vitals"] { display: none !important; }
+  html[data-hud]:not(.driving) .police-hud .ph-wanted { left: auto; right: var(--m-right); top: calc(var(--m-top) + 86px); width: auto; }
+  html[data-hud]:not(.driving):is(.holstered, :not([data-hud="wheel"])) .police-hud .ph-wanted { top: calc(var(--m-top) + 52px); }
+
+  /* ── Top left: the 2:1 minimap, health right under it (a hit in the last 10 s, or below half, police-ui.ts),
+     driving the stars under that ── */
+  html[data-hud]:not(.first):not(.map-open) #minimap { top: var(--m-top); left: var(--m-left); width: var(--m-map-w); height: var(--m-map-h); }
+  html[data-hud] .police-hud .ph-health { top: calc(var(--m-top) + var(--m-map-h) + 6px); left: var(--m-left); width: var(--m-map-w); box-sizing: border-box; }
+  html[data-hud].driving .police-hud .ph-wanted { top: calc(var(--m-top) + var(--m-map-h) + 25px); left: var(--m-left); right: auto; }
+  /* Driving, the street's name is a pod in the minimap's column under the stars (ref 54), cut with an ellipsis: wider,
+     it met the camera's name and the hint under the tachometer. */
+  html:not(.first)[data-hud].driving #where { max-inline-size: var(--m-map-w) !important; overflow: hidden; }
+  html:not(.first)[data-hud].driving #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ── Driving (refs 54, 55): the rail in the top right ──
+     Upright, two rows right of the tachometer: Exit, Phone, Settings over Horn, Radio, Camera (four in a row do not
+     fit beside the minimap and the dial at 44 px each on a 390 px screen); Repair under them while damaged. On its
+     side one row of six: Horn, Radio, Camera, Exit, Phone, Settings, and Repair under its end. */
+  html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 52px); right: var(--m-right); gap: 8px; }
+  html[data-hud].driving [data-panel="living"] .drive-util .vx-button { position: relative; inline-size: 44px; block-size: 44px; }
+  /* (After the line above, which weighs the same: placed first, Exit stayed in the row and stood on Horn.) */
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); }
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
+  html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
+  @media (orientation: landscape) {
+    /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
+       the dial docked beside the minimap. test/hud-popups.mjs.) */
+    html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
+    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"] { left: calc(var(--m-left) + 232px); transform: translateY(-12px) scale(0.95); transform-origin: left top; }
+    html[data-hud].driving:not(.in-interior) [data-panel="phone-toast"].show { transform: none; }
+    html[data-hud].driving [data-panel="living"] .drive-util { top: var(--m-top); right: calc(var(--m-right) + 156px); }
+    html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { top: calc(var(--m-top) + 52px); }
+    /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn: centred on the screen it
+       stood on Horn. (232 px in from the left clears the dial; the rail's Horn is 304 px in from the right.) Two lines,
+       the address cut with an ellipsis where it is narrow: wrapped, it hung into the notices' band under the row. */
+    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw / var(--hud-scale, 1) - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 8px 7px; }
+    html[data-hud].driving #garage-goal :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    html[data-hud].driving #garage-goal b { letter-spacing: 0.06em; }
+  }
+
+  /* ── Driving: the thumb clusters (drive-touch.ts lays them out): the same lenses, with their accents ── */
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button { --lens-c: 15px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster :is([data-act="left"], [data-act="right"]) { --lens-c: 20px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] { --lens-c: 18px; --lens-accent: rgb(46 229 120 / 0.26); --lens-accent-on: rgb(46 229 120 / 0.62); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .hud-ic { color: #e6fff0; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] { --lens-accent-on: rgb(255 71 38 / 0.6); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .hud-ic { color: #f4f1ea; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .ic-brake .cal { stroke: var(--vx-vermilion, #ff4f24); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] { --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.62); color: #4be8ff; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] > .hud-lens { --r: rgb(75 232 255 / 0.78); --rl: rgb(75 232 255 / 0.34); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] .vx-label { flex-direction: row; gap: 8px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] .hud-lbl { font: 700 15px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster :is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font: 700 11px/1 var(--hud-font); }
+  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .vx-label { justify-content: flex-end; block-size: 100%; padding-block-end: 14px; gap: 10px; box-sizing: border-box; }
+}
 /* ── Quick World & Sandbox Menu (KeyK / D-pad ->): zero HUD clutter at rest, slim top-left hardware plate when open ── */
 html.quick-menu-open #over > #cues,
 html.quick-menu-open #realm .cues,
@@ -1542,7 +1642,9 @@ export function playHud(o: {
   }
   const refreshAll = (k: Kit) => {
     for (const el of document.querySelectorAll<HTMLElement>('#realm [data-vx-live], #first [data-vx-live]')) if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
-    for (const sel of ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button', '[data-panel="radio-trigger"] .vx-button']) {
+    // (By touch the riding keys and the phone and radio keys are lenses, #1333: not voxel keys.)
+    const keys = coarse.matches ? ['#lobby-tag', '[data-panel="wand-take"] button'] : ['#lobby-tag', '#ask-row .ask-voxel', '[data-panel="wand-take"] button', '[data-panel="living"] .vx-button', '[data-panel="summon"] .vx-button', '[data-panel="phone-trigger"] .vx-button', '[data-panel="radio-trigger"] .vx-button']
+    for (const sel of keys) {
       for (const el of document.querySelectorAll<HTMLElement>(sel)) {
         if (!el.hasAttribute('data-vx-live')) k.adopt(el)
         else if (el.offsetWidth && el.offsetHeight) k.refresh?.(el)
@@ -1921,14 +2023,64 @@ export function playHud(o: {
   // ── Sleek SVG icon decoration for touch action keys (.use, .up, .down, .walks) ──
   const styledKeys = new WeakSet<HTMLElement>()
   const decorateAction = (el: HTMLElement | null, svg: string, fallback: string) => {
-    if (!el || styledKeys.has(el)) return
+    // (The quick tuner's radio key keeps the markup living.ts gave it: its waveform shows the radio's state, #1383.)
+    if (!el || styledKeys.has(el) || el.hasAttribute('data-radio-waveform')) return
     styledKeys.add(el)
     const host = el.querySelector<HTMLElement>(':scope > .vx-label') ?? el
     const label = host.textContent?.trim() || fallback
-    const canvas = el.querySelector(':scope > .vx-canvas')
+    const canvas = el.querySelector(':scope > .vx-canvas'), lens = el.querySelector(':scope > .hud-lens')
     host.innerHTML = `${svg}<span class="hud-lbl"></span>`
     host.querySelector('.hud-lbl')!.textContent = label
     if (canvas && host === el) el.prepend(canvas)
+    if (lens && host === el) el.prepend(lens)
+  }
+
+  // ── Touch lenses (#1333) ──
+  // Each touch key gets its octagonal lens as its first child (the CSS above paints it), the gear its picture and Radio
+  // its waveform. By touch these keys are not taken up by the voxel kit: the lens is their face. (drive-touch.ts builds
+  // its keys with their lens; a key that loses it, as when its picture is put in, gets it back on the next pass.)
+  const LENS_KEYS = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .fold, [data-panel="phone-trigger"] .vx-button, [data-panel="radio-trigger"]:not(.podium-radio) .vx-button, html.driving [data-panel="living"] .vx-button'
+  // (The kit's wrapLabel, where it does take a key up, moves its lens and gear into .vx-label: they are looked for among
+  // all descendants, or each pass puts another beside the one inside.)
+  const lensUp = () => {
+    for (const el of document.querySelectorAll<HTMLElement>(LENS_KEYS)) {
+      if (el.classList.contains('fold')) {
+        const [gear, ...extra] = el.querySelectorAll('.ic-gear')
+        for (const x of extra) x.remove()
+        if (!gear) el.insertAdjacentHTML('beforeend', GEAR_SVG)
+      }
+      if (el.classList.contains('rt-trig') && !el.querySelector('.rt-wave')) el.insertAdjacentHTML('beforeend', RADIO_WAVE)
+      let [lens, ...extra] = el.querySelectorAll('.hud-lens')
+      for (const x of extra) x.remove()
+      if (!lens) {
+        lens = document.createElement('span')
+        lens.className = 'hud-lens'
+        lens.setAttribute('aria-hidden', 'true')
+      }
+      if (el.firstElementChild !== lens) el.prepend(lens)
+    }
+  }
+  let lensAt = -1e9
+  // A key under a thumb is marked `.hud-down` while the thumb stays, so its lens sinks and blooms: the keys' own handlers
+  // take the pointer (preventDefault on pointerdown), so :active never comes by touch, and the kit, which drew the press
+  // before, no longer takes these keys up. Listened for in the capture phase, ahead of those handlers.
+  const thumbKeys = new Map<number, HTMLElement>()
+  const letGo = (id: number) => {
+    const key = thumbKeys.get(id)
+    if (!key) return
+    thumbKeys.delete(id)
+    if (![...thumbKeys.values()].includes(key)) key.classList.remove('hud-down')
+  }
+  if (typeof document === 'object') {
+    document.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return
+      const key = (e.target as Element | null)?.closest?.<HTMLElement>(LENS_KEYS)
+      if (!key) return
+      thumbKeys.set(e.pointerId, key)
+      key.classList.add('hud-down')
+    }, true)
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) document.addEventListener(type, (e) => letGo(e.pointerId), true)
+    addEventListener('blur', () => { for (const id of [...thumbKeys.keys()]) letGo(id) })
   }
 
   // ── The wand's key (non-wheel modes) ──
@@ -2775,26 +2927,28 @@ export function playHud(o: {
         wasDriveVis = driveVis
         // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
         // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
-        for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
+        if (!touch) for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
         if (riding) {
           const els = document.querySelectorAll<HTMLElement>('[data-panel="living"] :is(.vx-button, .vx-recess)')
           // Pass 1: icon decoration (DOM writes only) before reading layout to avoid 12x style/layout thrashing on mount (#255).
           if (driving && touch) {
             for (const el of els) {
               const act = el.dataset.act ?? ''
-              if (DRIVE_ICONS[act] && !el.hasAttribute('data-radio-waveform')) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
+              if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act)
             }
           }
           // Pass 2: budget kit.adopt() to 2 buttons per frame so mounting a vehicle on mobile never stalls the main thread.
           const toAdopt: HTMLElement[] = []
           for (const el of els) {
+            // (Driving by touch the keys are lenses, #1333: only the wheel's recess is the kit's.)
+            if (driving && touch && el.classList.contains('vx-button')) continue
             if (!el.hasAttribute('data-vx-live') && el.offsetWidth && el.offsetHeight) {
               toAdopt.push(el)
               if (toAdopt.length >= 2) { kitPending = true; break }
             }
           }
           for (const el of toAdopt) o.ui.kit.adopt(el)
-        } else {
+        } else if (!touch) {
           for (const el of document.querySelectorAll<HTMLElement>('[data-panel="summon"] .vx-button:not([data-vx-live]), #realm .act .vx-button:not([data-vx-live])')) {
             if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
           }
@@ -2827,6 +2981,12 @@ export function playHud(o: {
       if (useEl && shootEl && reloadEl && aimEl && upEl && walksEl && downEl) touchDecorated = true
     } else if (!touch) {
       touchDecorated = false
+    }
+    if (touch && now - lensAt >= 250) {
+      lensAt = now
+      // (The driving keys' pictures first, without the kit too: a page with no kit still has them.)
+      if (html.classList.contains('driving')) for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] .vx-button')) { const act = el.dataset.act ?? ''; if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act) }
+      lensUp()
     }
     // (Come in: where one is, said once on arrival.)
     if (!inside) { inside = true; named(); afootMs = 0; wasOn = o.me.on }

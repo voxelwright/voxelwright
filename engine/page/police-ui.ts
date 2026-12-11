@@ -424,13 +424,17 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
     left: calc(max(12px, env(safe-area-inset-left, 0px)) + 236px);
     top: calc(env(safe-area-inset-top, 0px) + 33px);
   }
+  /* While driving with YouTube open in landscape, the 86 px tachometer sits beside YouTube, so move health and wanted
+     stars into the second row under the top-right rail, clear left of Repair (#1333). */
   html.driving:has([data-panel="radio-yt"]:not([hidden])) .police-hud .ph-health {
-    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px);
-    top: calc(env(safe-area-inset-top, 0px) + 72px);
+    left: auto;
+    right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 52px);
+    top: calc(env(safe-area-inset-top, 0px) + 66px);
   }
   html.driving:has([data-panel="radio-yt"]:not([hidden])) .police-hud .ph-wanted {
-    left: calc(max(12px, env(safe-area-inset-left, 0px)) + 228px);
-    top: calc(env(safe-area-inset-top, 0px) + 91px);
+    left: auto;
+    right: calc(max(14px, env(safe-area-inset-right, 0px) + 14px) + 52px);
+    top: calc(env(safe-area-inset-top, 0px) + 85px);
   }
 }
 

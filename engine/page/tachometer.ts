@@ -12,7 +12,7 @@
 //
 // This file is the numbers and the fixed drawing. living.ts `driveReadout` mounts it and moves it: each driving frame
 // writes at most the needle's `transform`, the crown's `stroke-dashoffset`, two text nodes and a class on change.
-// index.html styles it (`pointer: fine` only; by touch the compact read-out stands in its place, #1333).
+// index.html styles it: bottom right on a desk, and by touch small and docked beside the minimap (#1333).
 // Every element is closed by its own end tag: test/hud-mutations.mjs and test/driving-hud.mjs read this markup with a
 // small parser of their own.
 

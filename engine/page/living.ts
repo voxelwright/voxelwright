@@ -19,6 +19,7 @@ import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, push
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
+import { createRadioWaveMarkup } from './radio-tuner.ts'
 import type { Hud } from './hud.ts'
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitLabel } from './hud-shell.ts'
 import { atShiftPoint, n2oOffset, needleAt, needleStep, tachBoost, tachFace, tachNeedle } from './tachometer.ts'
@@ -1205,7 +1206,7 @@ export function living(o: {
           const radioBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button' })
           radioBtn.dataset.act = 'radio'
           radioBtn.dataset.radioWaveform = '1'
-          radioBtn.innerHTML = '<span class="rt-wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="rt-oct-lbl">Radio</span>'
+          radioBtn.innerHTML = createRadioWaveMarkup()
           radioBtn.setAttribute('aria-haspopup', 'region')
           radioBtn.setAttribute('aria-label', 'Toggle Radio or hold for Quick Tuner')
           disposeRadioBtn = o.audio.bindRadioButton(radioBtn)
