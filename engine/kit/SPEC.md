@@ -87,6 +87,9 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
   `--vx-hw-stunt-ink`, which are darker on opal so every finish keeps 4.5:1 on its opaque glass. It marks the primary key, active LEDs and
   tabs, fader fills, the redline, wanted stars and mission headlines. `--vx-nav-teal` is for navigation
   and N2O only. The older `--vx-hw-cyan` tokens stay for surfaces not yet moved.
+- **Instrument colours (#1378):** `--vx-n2o-ice` (`#4be8ff`, with `--vx-n2o-ice-glow`) lights the driving
+  tachometer's N₂O crown, `--vx-bone` (`#f4f1ea`) is the warm white of its figures and speed, and
+  `--vx-signal-emerald` (`#2ee578`) lights health's LEDs. None of them is an action accent.
 - **Controls:** `.vx-led-pip` (dark socket, lit Vermilion under `[data-on]` or a checked, selected or
   pressed parent); `.vx-fader` with `--vx-fader-fill` (0–1), a recessed track, ticks and a notched
   `.vx-fader-thumb`; `.vx-slide-toggle` (`role="switch"`, `aria-checked`) whose paddle slides to the
