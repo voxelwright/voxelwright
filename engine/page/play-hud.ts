@@ -323,19 +323,39 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
   /* The driving HUD's other housings (minimap frame, health strip, wanted pod) take the tint of a chosen Finish &
      Fittings enclosure (#1351, hud-shell.ts applyHudEnclosure) as the tachometer's bezel does; their inks stay. */
   html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); }
-  html[data-vx-enclosure="graphite-walnut"] { --dh-enc-glass: rgb(18 18 20 / 0.76); --dh-enc-bezel: linear-gradient(180deg, #2e2f33 0%, #18181b 8%, #121214 92%, #0b0b0c 100%); --dh-enc-rim: rgb(197 166 109 / 0.32); --dh-enc-rule: rgb(197 166 109 / 0.16); --dh-enc-solid: rgb(18 18 20); }
-  html[data-vx-enclosure="smoke-poly"] { --dh-enc-glass: rgb(16 24 34 / 0.6); --dh-enc-bezel: linear-gradient(160deg, rgb(73 88 101 / 0.62), rgb(20 29 41 / 0.66) 40%, rgb(8 14 22 / 0.76)); --dh-enc-rim: rgb(174 204 223 / 0.36); --dh-enc-rule: rgb(174 204 223 / 0.16); --dh-enc-solid: rgb(16 24 34); }
-  html[data-vx-enclosure="walnut-bronze"] { --dh-enc-glass: rgb(43 32 24 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #6d4a30 0%, #4f3423 8%, #3a271a 92%, #24170e 100%); --dh-enc-rim: rgb(197 166 109 / 0.5); --dh-enc-rule: rgb(197 166 109 / 0.2); --dh-enc-solid: rgb(43 32 24); }
-  html[data-vx-enclosure="forged-carbon"] { --dh-enc-glass: rgb(24 26 29 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #3a3e42 0%, #1e2023 8%, #181a1d 92%, #0e0f11 100%); --dh-enc-rim: rgb(186 193 197 / 0.4); --dh-enc-rule: rgb(186 193 197 / 0.16); --dh-enc-solid: rgb(24 26 29); }
-  html[data-vx-enclosure="glazed-ceramic"] { --dh-enc-glass: rgb(30 29 26 / 0.74); --dh-enc-bezel: linear-gradient(180deg, #fffff5 0%, #ece9df 8%, #dfdbce 92%, #b8b3a6 100%); --dh-enc-rim: rgb(255 255 245 / 0.7); --dh-enc-rule: rgb(255 255 245 / 0.2); --dh-enc-solid: rgb(30 29 26); }
-  html[data-vx-enclosure="jade-poly"] { --dh-enc-glass: rgb(6 40 37 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(50 138 131 / 0.7), rgb(6 44 41 / 0.7) 40%, rgb(4 26 24 / 0.8)); --dh-enc-rim: rgb(120 210 196 / 0.42); --dh-enc-rule: rgb(207 144 83 / 0.22); --dh-enc-solid: rgb(6 40 37); }
-  html[data-vx-enclosure="purple-poly"] { --dh-enc-glass: rgb(34 20 54 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(130 98 161 / 0.7), rgb(39 23 62 / 0.7) 40%, rgb(22 12 36 / 0.8)); --dh-enc-rim: rgb(196 170 226 / 0.42); --dh-enc-rule: rgb(206 198 186 / 0.2); --dh-enc-solid: rgb(34 20 54); }
+  html[data-vx-enclosure="graphite-walnut"] { --dh-enc-glass: rgb(18 18 20 / 0.76); --dh-enc-bezel: linear-gradient(180deg, #2e2f33 0%, #18181b 8%, #121214 92%, #0b0b0c 100%); --dh-enc-rim: rgb(197 166 109 / 0.32); --dh-enc-rule: rgb(197 166 109 / 0.16); --dh-enc-solid: rgb(18 18 20); --dh-enc-trim: linear-gradient(135deg, #c9b27c, #5a4b2c); }
+  html[data-vx-enclosure="smoke-poly"] { --dh-enc-glass: rgb(16 24 34 / 0.6); --dh-enc-bezel: linear-gradient(160deg, rgb(73 88 101 / 0.62), rgb(20 29 41 / 0.66) 40%, rgb(8 14 22 / 0.76)); --dh-enc-rim: rgb(174 204 223 / 0.36); --dh-enc-rule: rgb(174 204 223 / 0.16); --dh-enc-solid: rgb(16 24 34); --dh-enc-trim: linear-gradient(135deg, #eef3f6, #7d8a93); }
+  html[data-vx-enclosure="walnut-bronze"] { --dh-enc-glass: rgb(43 32 24 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #6d4a30 0%, #4f3423 8%, #3a271a 92%, #24170e 100%); --dh-enc-rim: rgb(197 166 109 / 0.5); --dh-enc-rule: rgb(197 166 109 / 0.2); --dh-enc-solid: rgb(43 32 24); --dh-enc-trim: linear-gradient(135deg, #e0c27a, #8a6a2e); }
+  html[data-vx-enclosure="forged-carbon"] { --dh-enc-glass: rgb(24 26 29 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #3a3e42 0%, #1e2023 8%, #181a1d 92%, #0e0f11 100%); --dh-enc-rim: rgb(186 193 197 / 0.4); --dh-enc-rule: rgb(186 193 197 / 0.16); --dh-enc-solid: rgb(24 26 29); --dh-enc-trim: linear-gradient(135deg, #c3cbd0, #5c656b); }
+  html[data-vx-enclosure="glazed-ceramic"] { --dh-enc-glass: rgb(30 29 26 / 0.74); --dh-enc-bezel: linear-gradient(180deg, #fffff5 0%, #ece9df 8%, #dfdbce 92%, #b8b3a6 100%); --dh-enc-rim: rgb(255 255 245 / 0.7); --dh-enc-rule: rgb(255 255 245 / 0.2); --dh-enc-solid: rgb(30 29 26); --dh-enc-trim: linear-gradient(135deg, #ffffff, #9aa3a9); }
+  html[data-vx-enclosure="jade-poly"] { --dh-enc-glass: rgb(6 40 37 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(50 138 131 / 0.7), rgb(6 44 41 / 0.7) 40%, rgb(4 26 24 / 0.8)); --dh-enc-rim: rgb(120 210 196 / 0.42); --dh-enc-rule: rgb(207 144 83 / 0.22); --dh-enc-solid: rgb(6 40 37); --dh-enc-trim: linear-gradient(135deg, #e3c27c, #8a6a2e); }
+  html[data-vx-enclosure="purple-poly"] { --dh-enc-glass: rgb(34 20 54 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(130 98 161 / 0.7), rgb(39 23 62 / 0.7) 40%, rgb(22 12 36 / 0.8)); --dh-enc-rim: rgb(196 170 226 / 0.42); --dh-enc-rule: rgb(206 198 186 / 0.2); --dh-enc-solid: rgb(34 20 54); --dh-enc-trim: linear-gradient(135deg, #e3c27c, #8a6a2e); }
   /* (Reduced transparency, by the OS or the Comfort switch, keeps every housing opaque, kit SPEC: the enclosure's glass
      without its alpha.) */
   html[data-hud][data-vx-solid="1"][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
   @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
   html[data-hud].riding.driving:not(.in-interior):not(.first) .police-hud .ph-wanted { top: var(--vx-hud-edge-top, 9px); right: var(--vx-hud-edge-right, 9px); }
 }
+/* ── On foot on a desk, the top corners are razor-slim strips of one height (#1376) ──
+   Health (top left, only for 10 s after a hit or below half, police-ui.ts) and the weapon strip (top right, the pod:
+   "<mag> / ∞ · NAME" and its silhouette on one line) are both --hud-strip-h tall; the wanted pod is that height too and
+   tucks directly under the weapon strip, or into the corner with none. Every housing (minimap, strips, wanted pod, the
+   district toast, minimap.ts) wears the chosen Finish & Fittings enclosure on foot as it does driving, its standoffs
+   and screws the enclosure's metal (brass on Atomic Jade and Purple); their readouts keep their inks. */
+@media (pointer: fine) {
+  html[data-hud]:not(.driving) .police-hud .ph-health { height: var(--hud-strip-h); padding: 6px 8px 6px 9px; }
+  html[data-hud]:not(.driving) .police-hud .ph-wanted { height: var(--hud-strip-h); padding: 0 6px; }
+  html[data-hud]:not(.driving) .police-hud .ph-stars { padding: 2px 6px; }
+  html[data-hud]:not(.driving) .police-hud .ph-star { width: 16px; height: 16px; }
+  html[data-hud="wheel"]:not(.driving):not(.holstered):not(.in-interior):not(.first) .police-hud .ph-wanted { top: calc(var(--wp-top, var(--vx-hud-edge-top, 9px)) + var(--hud-strip-h) + 6px); }
+  html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); --vx-hw-trim: var(--dh-enc-trim); --vx-hw-screw: var(--dh-enc-trim); }
+  html[data-hud][data-vx-solid="1"][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure] :is(#minimap, .police-hud, #realm .held, #hood-toast) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
+}
+/* While the wheel is held open (#1376) the corner pods step back, dimmed and softly blurred, so the octagon holds the eye. */
+html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { opacity: 0.5; filter: blur(1.5px) saturate(0.85); pointer-events: none; }
+@media (prefers-reduced-transparency: reduce) { html[data-hud].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: none; opacity: 0.4; } }
+html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph-health, .police-hud .ph-wanted, #realm .held, #hood-toast) { filter: none; opacity: 0.4; }
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
 html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
@@ -489,11 +509,12 @@ html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; 
 
 /* ── wheel ── */
 #realm[data-hud="wheel"] .tools { display: none; }
-/* The weapon pod (#1329): a compact machined smoked-glass housing top right, the magazine large over the tool's name
-   and its voxel silhouette beside them. No key badge (the wheel's key is said in its title and to a reader) and no
-   accuracy word (the crosshair shows spread). Gone while holstered, so a peaceful walk shows only the minimap. It
-   stands left of the Settings gear while the gear shows, and in the corner while play holds the pointer. */
-html[data-hud] { --wp-right: calc(var(--vx-hud-edge-right, 9px) + 38px); --wp-top: var(--vx-hud-edge-top, 9px); }
+/* The weapon pod (#1329, #1376): a razor-slim machined smoked-glass strip top right, as tall as the health strip
+   (--hud-strip-h): "<mag> / ∞ · NAME" on one line and the tool's voxel silhouette after it. No key badge (the wheel's
+   key is said in its title and to a reader) and no accuracy word (the crosshair shows spread). Gone while holstered, so
+   a peaceful walk shows only the minimap. It stands left of the Settings gear while the gear shows, and in the corner
+   while play holds the pointer. */
+html[data-hud] { --wp-right: calc(var(--vx-hud-edge-right, 9px) + 38px); --wp-top: var(--vx-hud-edge-top, 9px); --hud-strip-h: 28px; }
 html:is([data-hud="quiet"], [data-hud="wheel"]).away { --wp-right: var(--vx-hud-edge-right, 9px); }
 html:not(.away):has([data-panel="phone-trigger"].has-unread) { --wp-top: calc(var(--vx-hud-edge-top, 9px) + 44px); }
 html:not(.first)[data-hud="wheel"] #realm .held {
@@ -504,9 +525,10 @@ html:not(.first)[data-hud="wheel"] #realm .held {
   grid-auto-flow: column;
   align-items: center;
   gap: 10px;
-  min-block-size: 40px;
+  box-sizing: border-box;
+  block-size: var(--hud-strip-h, 28px);
   min-inline-size: 0;
-  padding: 5px 12px 5px 12px;
+  padding: 0 10px 0 12px;
   border: 0;
   margin: 0;
   cursor: pointer;
@@ -518,20 +540,19 @@ html:not(.first)[data-hud="wheel"] #realm .held {
   text-shadow: none;
   pointer-events: auto;
 }
-html:not(.first)[data-hud="wheel"].holstered #realm .held,
-html:not(.first)[data-hud="wheel"].choosing #realm .held { display: none !important; }
-#realm .held .wp-read { display: grid; gap: 3px; min-inline-size: 0; }
+html:not(.first)[data-hud="wheel"].holstered #realm .held { display: none !important; }
+#realm .held .wp-read { display: flex; align-items: baseline; gap: 7px; min-inline-size: 0; white-space: nowrap; }
 #realm .held .wp-ammo { display: flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+#realm .held.ammo .name::before { content: '·'; margin-inline-end: 7px; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
 #realm .held:not(.ammo) .wp-ammo { display: none; }
-#realm .held .wp-mag { font: 700 21px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: #f6f8fa; }
+#realm .held .wp-mag { font: 700 17px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: #f6f8fa; }
 #realm .held .wp-res { font: 600 12px/1 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.64)); }
 #realm .held.low .wp-mag { color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 8px rgb(255 79 36 / 0.45); }
 #realm .held.reloading .wp-mag { opacity: 0.5; }
-#realm .held .name { max-inline-size: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vx-hw-ink-dim, rgb(212 226 236 / 0.72)); }
-#realm .held:not(.ammo) .name { font-size: 11.5px; color: var(--vx-hw-ink, #e2ebf0); }
+#realm .held .name { max-inline-size: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--vx-hw-ink, #e2ebf0); }
 #realm .held .ic { display: grid; place-items: center; }
-#realm .held .ic .tool-ic { inline-size: 58px; block-size: 29px; fill: #eef2f5; opacity: 0.92; }
-#realm .held .ic .tool-glyph { inline-size: 22px; block-size: 22px; }
+#realm .held .ic .tool-ic { inline-size: 44px; block-size: 22px; fill: #eef2f5; opacity: 0.92; }
+#realm .held .ic .tool-glyph { inline-size: 18px; block-size: 18px; }
 #realm .held .vx-bolt.tl { top: 3px; left: 3px; }
 #realm .held .vx-bolt.tr { top: 3px; right: 3px; }
 #realm .held .vx-bolt.bl { bottom: 3px; left: 3px; }

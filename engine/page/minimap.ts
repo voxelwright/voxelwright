@@ -6,7 +6,7 @@ import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapTargetRoad, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
-import { gpsHeaderView, hudZoom, HUD_PREFS_EVENT, isWorstData, loadSpeedUnit, nextTurn, WORST_DATA, type SpeedUnit } from './hud-shell.ts'
+import { generalStreet, gpsHeaderView, hudZoom, HUD_PREFS_EVENT, isWorstData, loadSpeedUnit, nextTurn, WORST_DATA, type SpeedUnit } from './hud-shell.ts'
 import {
   SEARCH_CATEGORIES,
   buildSearchIndex,
@@ -386,6 +386,18 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 @media (pointer: fine) {
   html.mm-headed:not(.first) #minimap { border-top-left-radius: 0; border-top-right-radius: 0; }
   html.mm-headed:not(.first) #minimap .mm-head { display: flex; }
+  /* One housing, header and map (#1376): the street's line is seated inside the top of the frame, and the frame round
+     the map is one even thickness on its sides and foot. The seam between them goes (the map's top highlight and the
+     header's own shadow), and one shadow and one top highlight wrap the whole chassis. The M keycap goes on the desk
+     too: the map's key is said in its name and its tooltip. */
+  html.mm-headed:not(.first) #minimap { box-shadow: 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset; }
+  html.mm-headed:not(.first) #minimap::before { content: ""; position: absolute; inset: calc(-1 * var(--mm-head-h)) 0 0; border-radius: 7px; box-shadow: 0 8px 22px rgb(0 0 0 / 0.48), 0 1px 4px rgb(0 0 0 / 0.34); pointer-events: none; z-index: -1; }
+  html.mm-headed:not(.first) #minimap .mm-head { padding: 2px 9px 0; box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset; font: 600 11px/1 var(--vx-font-ui, system-ui, sans-serif); letter-spacing: 0.02em; text-transform: none; }
+  html.mm-headed:not(.first) #minimap .mm-head.turn { font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+  html.mm-headed #minimap .mm-key { display: none; }
+  /* (Glazed ceramic's housing is ivory: its header reads in dark ink, with no shadow under the letters.) */
+  html[data-vx-enclosure="glazed-ceramic"] #minimap .mm-head { color: #2a2824; }
+  html[data-vx-enclosure="glazed-ceramic"] #minimap .mm-words { text-shadow: none; }
   /* (The header says the street now: the street's line over the map stays out of the way on the desk, wherever the
      header itself shows. With no map up, as when it did not load, the line stays. The sources' credit line under it,
      when the page puts it there, stays.) */
@@ -478,6 +490,47 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   #minimap:hover .mm-rim { border-color: rgb(237 231 220 / 0.34); }
   #minimap:hover .mm-key { opacity: 1; }
 }
+
+/* ── The district toast (#1376): entering a neighbourhood, its name in a slim bezel top centre for a few seconds, then it
+   fades and the sky is clear again. The same machined housing as the corner strips, and their height; it wears the
+   chosen enclosure with them (play-hud.ts). Desk only; it stands aside for the intro, the open map, the scope, an
+   interior, the phone and the time-stop key, which shares its place. ── */
+#hood-toast {
+  position: fixed;
+  left: 50%;
+  top: var(--vx-hud-edge-top, 9px);
+  translate: -50% 0;
+  z-index: 6;
+  box-sizing: border-box;
+  block-size: var(--hud-strip-h, 28px);
+  display: none;
+  align-items: center;
+  padding: 0 18px;
+  color: var(--vx-hw-ink, #e2ebf0);
+  background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));
+  backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+  -webkit-backdrop-filter: var(--vx-hw-glass-blur, blur(14px));
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+  box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(180 206 222 / 0.14)) inset, 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset, 0 -1px 0 var(--vx-hw-rim-lo, rgb(7 11 14 / 0.84)) inset;
+  font: 700 12.5px/1 var(--vx-font-ui, system-ui, sans-serif);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.6s ease-out;
+}
+#hood-toast::before, #hood-toast::after { content: ""; position: absolute; top: 50%; width: 3.5px; height: 3.5px; margin-top: -1.75px; border-radius: 50%; background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a)); box-shadow: 0 0.5px 1px rgb(0 0 0 / 0.7) inset; }
+#hood-toast::before { left: 6px; }
+#hood-toast::after { right: 6px; }
+#hood-toast.on { opacity: 1; transition-duration: 0.2s; }
+@media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
+html:is(.first, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
+html:has(#realm .time-stop-pill:not([hidden]), #ask.open) #hood-toast { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
+html[data-vx-motion="reduce"] #hood-toast { transition: none; }
+@media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }
+html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--dh-enc-solid, rgb(22 27 33)); }
 
 /* Touch layouts: keep bottom-left free for the hollow thumb gimbal and place slim minimap at top-left. */
 @media (pointer: coarse) {
@@ -2140,6 +2193,21 @@ function buildStreetLabels(map: MapData): StreetLabel[] {
  * so it lands where `fillText` with `textAlign` centre and `textBaseline` middle would put it, to an eighth of a pixel.
  * `draw` returns false where there is no OffscreenCanvas (the caller sets the font itself, as before).
  */
+/** How long the district toast stays up on entering a neighbourhood, ms, before it fades (#1376: about 2 to 3 s). */
+export const TOAST_MS = 2600
+
+/**
+ * The cross street of the street line (bay.ts writes `street · nearest address`): the address's street without its house
+ * number, when it is another street (`Columbus Ave · 626 Vallejo St` → `Vallejo St`), else null. The minimap's header
+ * shows it after the street, so the header is the street and its cross street in general, never an address (#1376).
+ */
+export function crossStreet(line: string): string | null {
+  const parts = (line ?? '').split('·')
+  if (parts.length < 2) return null
+  const street = generalStreet(parts[0]), cross = generalStreet(parts[1])
+  return cross && cross.toLowerCase() !== street.toLowerCase() ? cross : null
+}
+
 export function glyphSprites(make: ((w: number, h: number) => OffscreenCanvas) | null = typeof OffscreenCanvas === 'function' ? (w, h) => new OffscreenCanvas(w, h) : null) {
   const sprites = new Map<string, { canvas: OffscreenCanvas; half: number }>()
   /** The last glyph drawn, so a repaint of the same one looks nothing up (no string made a repaint). */
@@ -2223,6 +2291,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let headUnit: SpeedUnit = loadSpeedUnit()
   if (typeof addEventListener === 'function') addEventListener(HUD_PREFS_EVENT, () => { headUnit = loadSpeedUnit(); headAt = -1e9 })
   let headAt = -1e9, headKey = '', hoodName: string | null = null, hoodAt = -1e9
+  // ── The district toast (#1376): a neighbourhood's name top centre for TOAST_MS on entering it. Written into a kept text
+  // node (#974); a new neighbourhood counts once two looks in a row agree, so a walk along a border does not flicker it. ──
+  const toast = document.createElement('div')
+  toast.id = 'hood-toast'
+  toast.setAttribute('role', 'status')
+  const toastText = toast.appendChild(document.createTextNode(''))
+  document.body.append(toast)
+  let toastHood: string | null = null, toastUntil = -1e9, hoodSeen: string | null = null
   html.classList.toggle('mm-headed', !coarse.matches)
   coarse.addEventListener?.('change', () => html.classList.toggle('mm-headed', !coarse.matches))
   const nearestHood = (x: number, z: number): string | null => {
@@ -2237,11 +2313,24 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const updateHead = (nowMs: number, px: number, pz: number, driving: boolean) => {
     if (coarse.matches || nowMs - headAt < 250) return
     headAt = nowMs
-    if (nowMs - hoodAt > 2000) { hoodAt = nowMs; hoodName = nearestHood(px, pz) }
+    if (nowMs - hoodAt > 2000) {
+      hoodAt = nowMs
+      const seen = nearestHood(px, pz)
+      hoodName = seen
+      if (seen && seen === hoodSeen && seen !== toastHood) {
+        toastHood = seen
+        toastUntil = nowMs + TOAST_MS
+        if (toastText.data !== seen) toastText.data = seen
+        toast.classList.add('on')
+      }
+      hoodSeen = seen
+    }
+    if (nowMs > toastUntil && toast.classList.contains('on')) toast.classList.remove('on')
     const leg = multiRoute?.legs[0] ?? route
     const turn = destination && leg && progress && !progress.arrived ? nextTurn(leg.points, leg.cum, progress.alongM) : null
     const line = document.getElementById('where')?.firstElementChild?.textContent ?? ''
-    const v = gpsHeaderView({ street: line, hood: hoodName, driving, turn, unit: headUnit })
+    // (The street and its cross street, `Columbus Ave · Vallejo St`, never a house number; the neighbourhood is the toast's.)
+    const v = gpsHeaderView({ street: line, hood: crossStreet(line), driving, turn, unit: headUnit })
     const words = v.kind === 'none' ? '' : v.words, dist = v.kind === 'turn' ? v.distance : ''
     const key = `${v.kind}|${v.kind === 'turn' ? v.dir : ''}|${words}|${dist}`
     if (key === headKey) return
