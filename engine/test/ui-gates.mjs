@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { here } from './kit.mjs'
@@ -624,7 +624,11 @@ check('machined primitives exist across all 4 finishes and honour reduced transp
   }
   const reduced = /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
   assert.match(reduced, /--vx-hw-glass-blur:\s*none/, 'reduced transparency must drop the glass blur')
-  assert.match(reduced, /\.vx-machined/, 'reduced transparency must solidify machined housings')
+  // Solid housings take their own finish's opaque glass (opal stays light) and a live housing stays see-through.
+  assert.match(reduced, /\.vx-machined:not\(\[data-vx-live\]\)\s*\{[^}]*background:\s*var\(--vx-hw-glass\)/, 'reduced transparency must solidify machined housings with --vx-hw-glass')
+  for (const m of reduced.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (/\.vx-machined/.test(m[1])) assert.doesNotMatch(m[2], /!important/, `reduced-transparency rule "${m[1].trim()}" floods machined housings with !important`)
+  }
   const contrast = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
   assert.match(contrast, /\.vx-machined/)
   assert.match(contrast, /\.vx-slide-toggle/)
@@ -632,6 +636,38 @@ check('machined primitives exist across all 4 finishes and honour reduced transp
   assert.match(motion, /\.vx-slide-toggle-paddle/)
   assert.match(motion, /\.vx-led-pip/)
   assert.doesNotMatch(css, /\btransition\s*:\s*all\b/i)
+})
+
+// WCAG relative-luminance contrast, as kit/tools/contrast.mjs counts it.
+const lum = (hex) => {
+  const n = hex.replace('#', '')
+  const c = [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+
+check('accent text keeps 4.5:1 on every finish (opaque glass), and the primary cap legend on Vermilion', () => {
+  const css = stripCssComments(hwCss)
+  const reduced = /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
+  const token = (block, name) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})\\b`, 'i').exec(block)?.[1]
+  for (const fin of ['alloy', 'walnut', 'smoke', 'opal']) {
+    const block = new RegExp(`\\[data-vx-finish="${fin}"\\]\\s*\\{([^}]+)\\}`).exec(css)?.[1] ?? ''
+    const glass = new RegExp(`\\[data-vx-finish="${fin}"\\]\\s*\\{\\s*--vx-hw-glass:\\s*(#[0-9a-f]{6})`, 'i').exec(reduced)?.[1]
+    assert.ok(glass, `${fin}: no opaque --vx-hw-glass under reduced transparency`)
+    for (const ink of ['--vx-hw-ink', '--vx-hw-accent-ink', '--vx-hw-stunt-ink', '--vx-hw-focus']) {
+      const c = token(block, ink)
+      assert.ok(c, `${fin}: ${ink} must be a plain hex colour`)
+      const r = contrast(c, glass)
+      assert.ok(r >= 4.5, `${fin}: ${ink} ${c} on ${glass} is ${r.toFixed(2)}:1 (< 4.5)`)
+    }
+  }
+  const root = rootBlock(hwCss)
+  const capInk = token(root, '--vx-vermilion-ink')
+  const r = contrast(capInk, '#ff4f24')
+  assert.ok(r >= 4.5, `primary cap legend ${capInk} on #ff4f24 is ${r.toFixed(2)}:1 (< 4.5)`)
+  const more = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
+  assert.match(more, /\.vx-hw-key\[data-vx-kind="main"\]\s*\{/, 'prefers-contrast: more needs a primary-cap variant')
+  assert.doesNotMatch(ruleBody(css, '.vx-hw-key.is-on'), /transform/, 'a latched key must not move: no layout or position change on is-on')
 })
 
 check('slide toggle keeps paddle and pip in agreement and a >=44px hit target', () => {
@@ -685,6 +721,24 @@ check('vw.speedUnit defaults to mph and vw.showSpeedo to on, persist, and recove
   saveShowSpeedo(false, throwing)
   assert.equal(loadSpeedUnit(null), 'mph')
   assert.equal(loadShowSpeedo(null), true)
+  // Live updates: a change (and only a change) is announced on window.
+  const heard = []
+  const prevDispatch = globalThis.dispatchEvent
+  globalThis.dispatchEvent = (ev) => { heard.push([ev.type, ev.detail]); return true }
+  try {
+    const live = memStorage()
+    saveSpeedUnit('kmh', live)
+    saveSpeedUnit('kmh', live)
+    saveShowSpeedo(false, live)
+    saveShowSpeedo(false, live)
+    saveSpeedUnit('kmh', throwing)
+    assert.deepEqual(heard, [
+      [HUD_PREFS_EVENT, { speedUnit: 'kmh', showSpeedo: true }],
+      [HUD_PREFS_EVENT, { speedUnit: 'kmh', showSpeedo: false }],
+    ])
+  } finally {
+    globalThis.dispatchEvent = prevDispatch
+  }
   assert.equal(speedInUnit(30, 'mph'), 67)
   assert.equal(speedInUnit(30, 'kmh'), 108)
   assert.equal(speedInUnit(-30, 'mph'), 67, 'reverse reads as a magnitude')
@@ -730,6 +784,30 @@ check('top-centre slot:event banner contract: two tones, progress or draining ti
   assert.equal(eventBannerView({ tone: 'mission', headline: 'x', progress: 7 }, 0).fill, 1)
   assert.equal(eventBannerView({ tone: 'mission', headline: 'x' }, 0).fill, null)
   assert.equal(eventBannerView({ tone: /** @type {any} */ ('bogus'), headline: 'x' }, 0).tone, 'mission')
+  // renderEventBanner writes only what changed (no style churn per frame).
+  const writes = []
+  const kids = { '.vx-event-banner-title': { textContent: '' }, '.vx-event-banner-detail': { textContent: '' } }
+  const props = new Map()
+  const attrs = new Map()
+  const el = {
+    dataset: {},
+    style: { getPropertyValue: (k) => props.get(k) ?? '', setProperty: (k, v) => { writes.push(k); props.set(k, v) } },
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => { writes.push(k); attrs.set(k, v) },
+    querySelector: (q) => kids[q] ?? null,
+  }
+  const view = eventBannerView({ tone: 'mission', headline: 'Dispatch', detail: 'Van', progress: 0.5 }, 0)
+  renderEventBanner(el, view)
+  assert.equal(el.dataset.tone, 'mission')
+  assert.equal(el.dataset.fill, '')
+  assert.equal(props.get('--vx-banner-fill'), '0.5')
+  assert.equal(kids['.vx-event-banner-title'].textContent, 'Dispatch')
+  assert.equal(kids['.vx-event-banner-detail'].textContent, 'Van')
+  const before = writes.length
+  renderEventBanner(el, view)
+  assert.equal(writes.length, before, 'a repeat render must write nothing')
+  renderEventBanner(el, eventBannerView({ tone: 'mission', headline: 'Dispatch', detail: 'Van' }, 0))
+  assert.equal('fill' in el.dataset, false, 'no fill: data-fill removed')
   const css = stripCssComments(hwCss)
   assert.match(css, /\.vx-event-banner\[data-tone="mission"\]/)
   assert.match(css, /\.vx-event-banner\[data-tone="stunt"\]/)

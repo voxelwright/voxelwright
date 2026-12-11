@@ -675,6 +675,17 @@ export const DEFAULT_SPEED_UNIT: SpeedUnit = 'mph'
 export const SHOW_SPEEDO_KEY = 'vw.showSpeedo' as const
 export const DEFAULT_SHOW_SPEEDO = true
 
+/**
+ * Event on `window` after `saveSpeedUnit` or `saveShowSpeedo` changes a value, so the speedometer and the race HUD
+ * update live while Settings is open. Its `detail` is `{ speedUnit, showSpeedo }` as saved.
+ */
+export const HUD_PREFS_EVENT = 'vw-hud-prefs'
+
+function announceHudPrefs(storage: StorageLike | null): void {
+  if (typeof dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return
+  dispatchEvent(new CustomEvent(HUD_PREFS_EVENT, { detail: { speedUnit: loadSpeedUnit(storage), showSpeedo: loadShowSpeedo(storage) } }))
+}
+
 /** Metres per second to the chosen unit. */
 export const MS_TO_MPH = 2.236936292
 export const MS_TO_KMH = 3.6
@@ -691,9 +702,12 @@ export function loadSpeedUnit(storage: StorageLike | null = save.prefs): SpeedUn
 
 export function saveSpeedUnit(unit: SpeedUnit, storage: StorageLike | null = save.prefs): void {
   if (!storage) return
+  const next: SpeedUnit = unit === 'kmh' ? 'kmh' : 'mph'
+  const changed = loadSpeedUnit(storage) !== next
   try {
-    storage.setItem(SPEED_UNIT_KEY, unit === 'kmh' ? 'kmh' : 'mph')
-  } catch { /* private mode */ }
+    storage.setItem(SPEED_UNIT_KEY, next)
+  } catch { return /* private mode: nothing changed, nothing to announce */ }
+  if (changed) announceHudPrefs(storage)
 }
 
 /** Whether the driving HUD shows its speedometer: on unless `'false'` was saved. */
@@ -708,9 +722,11 @@ export function loadShowSpeedo(storage: StorageLike | null = save.prefs): boolea
 
 export function saveShowSpeedo(show: boolean, storage: StorageLike | null = save.prefs): void {
   if (!storage) return
+  const changed = loadShowSpeedo(storage) !== show
   try {
     storage.setItem(SHOW_SPEEDO_KEY, show ? 'true' : 'false')
-  } catch { /* private mode */ }
+  } catch { return /* private mode: nothing changed, nothing to announce */ }
+  if (changed) announceHudPrefs(storage)
 }
 
 /** A speed in metres per second as the dial reads it: a whole, never negative number in `unit`. */
@@ -823,8 +839,9 @@ export function renderEventBanner(el: HTMLElement, view: EventBannerView): void 
   if (view.fill === null) {
     if ('fill' in el.dataset) delete el.dataset.fill
   } else {
-    el.dataset.fill = ''
-    el.style.setProperty('--vx-banner-fill', String(Math.round(view.fill * 1000) / 1000))
+    if (!('fill' in el.dataset)) el.dataset.fill = ''
+    const fill = String(Math.round(view.fill * 1000) / 1000)
+    if (el.style.getPropertyValue('--vx-banner-fill') !== fill) el.style.setProperty('--vx-banner-fill', fill)
   }
   const title = el.querySelector<HTMLElement>('.vx-event-banner-title')
   if (title && title.textContent !== view.headline) title.textContent = view.headline

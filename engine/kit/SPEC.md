@@ -82,7 +82,9 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
   decoration only.
 - **Accent:** Golden Gate Vermilion, `--vx-vermilion: #ff4f24`, with `-hi`, `-lo`, `-ink`, `-glow`,
   `-bounce` (warm light it casts on a bevel), `-led` / `-led-off` (a lit and an unlit pip), `-track`
-  (a fader's fill) and `-cap` (the sculpted primary keycap). It marks the primary key, active LEDs and
+  (a fader's fill) and `-cap` (the sculpted primary keycap, whose legend is the dark `-ink`: 5.8:1, where
+  near-white would be 3:1). Text in an accent uses the finish's own `--vx-hw-accent-ink` and
+  `--vx-hw-stunt-ink`, which are darker on opal so every finish keeps 4.5:1 on its opaque glass. It marks the primary key, active LEDs and
   tabs, fader fills, the redline, wanted stars and mission headlines. `--vx-nav-teal` is for navigation
   and N2O only. The older `--vx-hw-cyan` tokens stay for surfaces not yet moved.
 - **Controls:** `.vx-led-pip` (dark socket, lit Vermilion under `[data-on]` or a checked, selected or
@@ -95,7 +97,8 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
 - **Event banner** (`.vx-event-banner` on a `.vx-machined` strip, `slot:event`): 30 px tall at most
   420 px wide, `data-tone="mission"` (amber-Vermilion headline) or `"stunt"` (green-teal), and a fill
   along its bottom edge scaled by `--vx-banner-fill` when `data-fill` is set. `engine/page/hud-shell.ts`
-  (`eventBannerView`, `renderEventBanner`) owns what it shows.
+  (`eventBannerView`, `renderEventBanner`) owns what it shows. A mission's whole headline is in the
+  accent; a stunt's name is in ink with its score in green.
 - **Edges:** `--vx-hud-edge` (9 px of HUD layout, ~13 px at 1080p after `--hud-scale`) and
   `--vx-hud-edge-top`, `-right`, `-bottom` and `-left`, which never come inside the safe-area inset.
 - **Accessibility:** `prefers-reduced-transparency: reduce` solidifies every housing (no blur, an opaque

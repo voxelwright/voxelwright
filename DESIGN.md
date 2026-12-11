@@ -85,7 +85,7 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   stunt notices share one slim top-centre `slot:event` banner (`eventBannerView`, `.vx-event-banner`),
   amber-Vermilion for missions and dispatch, green-teal for stunts, with a progress or timer fill along
   its bottom. The speedometer reads `vw.speedUnit` (`mph` by default, or `kmh`) and hides with
-  `vw.showSpeedo`.
+  `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes while Settings is open.
 
 - **Snug edges.** HUD pieces sit `--vx-hud-edge` (9 px of HUD layout, `HUD_EDGE_PX`) from the screen's
   edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a
