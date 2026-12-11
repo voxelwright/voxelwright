@@ -44,7 +44,7 @@ import { playClock } from '../play-clock.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
-import type { VolumetricClouds, VolumetricCloudsCompositeParams, VolumetricCloudsParams } from '../volumetric-clouds.ts'
+import type { VolumetricClouds, VolumetricCloudsParams } from '../volumetric-clouds.ts'
 import type { Flowing } from '../water.ts'
 import type { ShownLight } from './atmosphere.ts'
 import { M, type PlayHooks } from './types.ts'
@@ -132,7 +132,7 @@ export interface SceneRendererDeps {
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getShaderProbeGpu: () => ShaderProbeGpu | null
-  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites) => boolean) | null
+  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites, velocity?: GPUTextureView | null) => boolean) | null
   readonly getPillars: () => PillarsLoop | null
   readonly getPlayHooks: () => PlayHooks | null
 }
@@ -267,21 +267,6 @@ interface MutableVolCloudsParams {
   strength: number
   reset: boolean
   timestampWrites: VolumetricCloudsParams['timestampWrites']
-}
-
-interface MutableVolCloudsCompositeParams {
-  target: GPUTextureView
-  format: GPUTextureFormat
-  depth: GPUTextureView
-  farDepth: GPUTextureView | null
-  panes: GPUTextureView | null
-  viewportSize: readonly [number, number]
-  camAltKm: number
-  cameraForward: readonly [number, number, number]
-  cameraRight: readonly [number, number, number]
-  cameraUp: readonly [number, number, number]
-  tanHalfFovY: number
-  aspect: number
 }
 
 interface MutableMarchExtra {
@@ -475,20 +460,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     strength: 0,
     reset: false,
     timestampWrites: undefined,
-  }
-  const volCloudsCompositeScratch: MutableVolCloudsCompositeParams = {
-    target: null as unknown as GPUTextureView,
-    format: gpu.sceneFormat,
-    depth: null as unknown as GPUTextureView,
-    farDepth: null,
-    panes: null,
-    viewportSize: [1, 1],
-    camAltKm: 0.05,
-    cameraForward: [0, 0, -1],
-    cameraRight: [1, 0, 0],
-    cameraUp: [0, 1, 0],
-    tanHalfFovY: 1,
-    aspect: 1,
   }
   const marchExtraScratch: MutableMarchExtra = {
     dt: 0,
@@ -859,10 +830,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04
 
       const podiumDarkroom = podiumActive && march.tubeLights.darkBackdrop > 0.5
+      const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
       const clusterActive = Boolean(getClusterLightsEnabled() && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
       const dynShadowActive = Boolean(!indoors && !podiumDarkroom && getDynShadowsEnabled() && dynShadows && activeFeatures.shadows && !activeFeatures.fastShade && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(getSkyLutEnabled() && skyLut && !isDebugOrPlain && !off.has('skyLut'))
-      const volCloudsActive = Boolean(!indoors && !podiumDarkroom && getVolCloudsEnabled() && volClouds && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
+      const volCloudsActive = Boolean(!indoors && !podiumDarkroom && !studioDarkBackdrop && getVolCloudsEnabled() && volClouds && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
       const froxelFogEnabled = getFroxelFogEnabled()
       if (!indoors && !podiumDarkroom && froxelFogEnabled && !getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
@@ -1207,33 +1179,18 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         march.probeShade(encoder, to, shaderProbeGpu.queryBuffer, shaderProbeGpu.worldTexView, out.activeProbe.scissor)
         shaderProbeGpu.copyWorldToOut(encoder)
       }
-      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined) === true
-      const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
+      const sceneVelocity = taaActive ? march.velocityView : null
+      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined, sceneVelocity) === true
       if (!march.under) {
-        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, extView)
-        // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
-        if (!indoors && !studioDarkBackdrop && volCloudsActive && volClouds) {
-          volCloudsCompositeScratch.target = to.color
-          volCloudsCompositeScratch.format = gpu.sceneFormat
-          volCloudsCompositeScratch.depth = to.depth
-          volCloudsCompositeScratch.farDepth = farModel.depth
-          volCloudsCompositeScratch.panes = march.panes(to.allocSize ?? to.size)
-          volCloudsCompositeScratch.viewportSize = to.size
-          volCloudsCompositeScratch.camAltKm = camAltKm
-          volCloudsCompositeScratch.cameraForward = v.forward
-          volCloudsCompositeScratch.cameraRight = v.right
-          volCloudsCompositeScratch.cameraUp = v.up
-          volCloudsCompositeScratch.tanHalfFovY = v.tanHalf
-          volCloudsCompositeScratch.aspect = aspect
-          volClouds.compositeSky(encoder, volCloudsCompositeScratch)
-        }
-        if (skyEggs && !indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        // Volumetric 3D clouds are now composited inline in march-shade.ts's sky-miss branch behind USE_VOL_CLOUDS (#1182);
+        // farModel and portalDraw overwrite sky pixels cleanly on top.
+        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, extView, sceneVelocity)
+        if (skyEggs && !indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask, sceneVelocity)
         if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, extView, seconds)
-      // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
-      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
-      if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
+      // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
+      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       // Skipped on `min` (`fastShade`) to save 400K blade vertices + a full target load/store pass on integrated GPUs (#941).
       if (grass && ph && !activeFeatures.fastShade && !podiumActive && !indoors && !off.has('grass')) {

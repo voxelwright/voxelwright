@@ -75,6 +75,7 @@ let checks = [
   ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
   ['overlay-pass', 'node', ['test/overlay-pass.mjs'], false, here, { noCore: true }],
+  ['render-pass-perf', 'node', ['test/render-pass-perf.mjs'], false, here, { noCore: true }],
   ['far-upload', 'node', ['test/far-upload.mjs'], false, here, { noCore: true }],
   ['far-fetch', 'node', ['test/far-fetch.mjs'], false, here, { noCore: true }],
   ['stored', 'node', ['test/stored.mjs'], false, here],

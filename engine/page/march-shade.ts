@@ -31,6 +31,7 @@ import {
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { VOLUMETRIC_CLOUDS_WGSL, volumetricCloudsBindings } from './volumetric-clouds.ts'
 
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
@@ -173,6 +174,8 @@ ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
 ${WIRE_SHADOW_WGSL}
 ${wireShadowBindings(3, 9)}
+${VOLUMETRIC_CLOUDS_WGSL}
+${volumetricCloudsBindings(3, 12)}
 
 override MIRRORS: bool = true;
 override SPLIT_REFL: bool = false;
@@ -186,6 +189,7 @@ override USE_CLUSTER_GOBO: bool = false;
 override USE_GI: bool = false;
 override USE_RESTIR: bool = false;
 override USE_WATER_CAUSTICS: bool = false;
+override USE_VOL_CLOUDS: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
 // Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
@@ -2240,10 +2244,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let shown = select(vec3f(0.0, select(0.0, 0.3, hitValid), 0.0), vec3f(0.3, 0.0, 0.0), differ > 0u);
     return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
-  // Fast pure-sky early exit (zero material/lighting/reflection work).
+  // Fast pure-sky early exit (zero material/lighting/reflection work; folds volumetric clouds inline behind USE_VOL_CLOUDS, #1182).
   if (!hasPane && hit.t < 0.0) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
+    if (USE_VOL_CLOUDS && shadeExtra.atmoInfo.y > 0.5) {
+      col = compositeVolumetricCloudsSky(col, at.xy / g.res, shadeExtra.skyOvercast.z, rd.y);
+    }
     ${probe ? `let ps = u32(probeSlot);
     let skyCol = max(col, vec3f(0.0));
     let pRow = i32(ps);
