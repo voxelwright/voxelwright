@@ -1474,6 +1474,12 @@ export class FarDraws {
     for (let i = this.nn; i < this.nBufs.length && this.nBufs[i]; i++) this.nBufs[i] = null
     this.faces = faces; this.sections = sections; this.sectionTests += tests
   }
+  /** Clears all cached draw-list buffer references after `releaseHeld()` destroys band GPU buffers (#1367). */
+  reset(): void {
+    this.n = 0; this.on = 0; this.nn = 0; this.bandN = 0
+    this.faces = 0; this.sections = 0; this.drawn = 0; this.made = false
+    this.bufs.fill(null); this.oBufs.fill(null); this.nBufs.fill(null); this.bands.fill(null)
+  }
 }
 
 export interface Far {
@@ -1512,6 +1518,8 @@ export interface Far {
   left(): void
   /** The objects held now, by their addresses (the listing's paths from where it is): for counting what a view costs to send. */
   held(): string[]
+  /** Destroys all resident far-band GPU face buffers and depth/mask textures when leaving SF for Studio (#1367). */
+  releaseHeld(): void
   /**
    * The world changed in this box (finest cells, high corner exclusive): the far model leaves the box (a little wider)
    * to the cells, which hold the change, however far off; the rest of its tiles it draws as before. Boxes near one
@@ -1543,7 +1551,7 @@ export interface Far {
 export async function far(device: GPUDevice, format: GPUTextureFormat, march: Marcher | (() => Marcher), base: string | null, preloaded?: unknown): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
   const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '' }
-  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
+  const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
   // A folder with far.json in it, or a release's manifest (engine/sf/release.md), whose `far` is the same listing.
@@ -1832,7 +1840,9 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     return run
   }
 
+  let releaseEpoch = 0
   const load = async (t: Tile, band: number) => {
+    const epoch = releaseEpoch
     const rec = t.recs[band]!
     t.held[band] = 'coming'
     stats.coming++
@@ -1840,9 +1850,19 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       // The tile from its pack when it holds one of the listed size, else from its own address (far-fetch.ts).
       const inPack = packUrlOf(t, band, rec)
       const { head, faces, wire: wireBytes } = await fetcher.read({ url: new URL(rec.path, releaseBaseUrl).href, pack: inPack?.packUrl ?? null, member: inPack?.relPath ?? null, size: rec.bytes ?? -1 })
+      if (epoch !== releaseEpoch) {
+        releaseBuffer(faces.buffer)
+        if (t.held[band] === 'coming') t.held[band] = null
+        stats.coming = Math.max(0, stats.coming - 1)
+        return
+      }
       try {
         // A slice a call (far-upload.ts, #958): the tile is held once its last slice is in, never before.
         await uploadFaces(device, `far ${t.key}/${band}`, faces, withUploadSlot, (buffer) => {
+          if (epoch !== releaseEpoch) {
+            buffer.destroy()
+            return
+          }
           // The windows' styles from the first object that has them (a cut's are its bands').
           if (!styled && head.styles?.length) {
             const s = new Float32Array(16 * 8)
@@ -2024,6 +2044,30 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
       return true
     },
     held: () => tiles.flatMap((t) => t.held.flatMap((h, k) => (h && h !== 'coming' ? [t.recs[k]!.path] : []))),
+    releaseHeld() {
+      releaseEpoch++
+      for (const t of tiles) {
+        for (let b = 0; b < t.held.length; b++) {
+          const h = t.held[b]
+          if (h && h !== 'coming') drop(h)
+          t.held[b] = null
+        }
+        t.anyHeld = false
+        t.full = false
+      }
+      draws.reset()
+      own?.texture.destroy()
+      own = null
+      maskTex?.texture.destroy()
+      maskTex = null
+      covered = ''
+      stats.held = 0
+      stats.heldBytes = 0
+      stats.faces = 0
+      stats.sections = 0
+      stats.tiles = 0
+      stats.covered = 0
+    },
     get depth() { return own?.view ?? null },
     get portalMask() { return maskTex?.view ?? null },
     warmSecondary() { warmPortal() },

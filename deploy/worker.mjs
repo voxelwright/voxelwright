@@ -38,7 +38,7 @@ export function worldCsp(hashes = []) {
     "media-src 'self' blob:",
     "worker-src 'self' blob:",
     "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com",
-    "connect-src 'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://openrouter.ai https: wss:",
+    "connect-src 'self' data: blob: https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://openrouter.ai https: wss:",
     "object-src 'none'",
     "base-uri 'self'",
     "manifest-src 'self'",

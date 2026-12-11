@@ -2113,7 +2113,10 @@ const server = createServer((req, res) => {
   }
   if (url.pathname === '/favicon.ico') return send(res, 204, '')
   // The address a phone is sent is the city, which measures itself; the probe keeps its own.
-  const path = url.pathname === '/' || url.pathname === '/city' ? 'page/index.html' : url.pathname === '/probe' ? 'probe/index.html' : url.pathname
+  // The five Studio SPA routes (/studio, /studio/podium, /studio/audio, /studio/finish, /studio/ui-kit)
+  // serve the unified app shell page (cold-booting Studio without SF world packs; /studio/bootstrap is handled above).
+  const isStudioSpaRoute = /^\/studio(?:\/(?:podium|audio|finish|ui-kit))?\/?$/.test(url.pathname)
+  const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute ? 'page/index.html' : url.pathname === '/probe' ? 'probe/index.html' : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded))
 })
 try { coreIs = coreOnDisk() } catch { /* no core built: nothing serves a world anyway */ }

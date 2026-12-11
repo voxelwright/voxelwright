@@ -384,10 +384,9 @@ export function onSettingsNavigator(fn: () => void): () => void {
   return () => { navWatchers.delete(fn) }
 }
 /**
- * Whether the Studio can be reached from here. Nothing on this build serves `/studio` or `/studio/finish` yet, so the
- * Studio key, `S` and the badge's link stay off (the console without a Studio key) until the app shell sets the hook
- * (`?appshell=1`, #1367), or the page is opened with `?studio` (a check or a QA pass looking at them). A key that
- * drops a player out of a live game onto a missing page is worse than no key.
+ * Whether the Studio can be reached from here. The unified app shell (#1367, on by default on the game page) sets
+ * `setSettingsNavigator` once mounted, showing the Studio (`S`) keycap and active Finish & Fittings badge. When the
+ * shell is off (`?appshell=0`) or in standalone checks, `?studio` can still show them for inspection.
  */
 export function studioReachable(search: string = globalThis.location?.search ?? ''): boolean {
   return navHook !== null || new URLSearchParams(search).has('studio')

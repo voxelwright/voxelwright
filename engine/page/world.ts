@@ -1568,6 +1568,54 @@ export class World {
     for (let i = 0; i < this.options.workers; i++) this.workers.push(this.hire())
   }
 
+  /**
+   * Releases SF city sector GPU buffers, resident octree pool memory, cached reach edits, and maker
+   * Web Workers when leaving the game for Studio (#1367), keeping peak memory inside mobile WebKit
+   * jetsam budgets. Returning to SF calls `resumeFromStudio()` to re-allocate and stream cleanly.
+   */
+  releaseForStudio(): void {
+    this.dropPendingTakes()
+    this.failTries.clear()
+    this.holdOff.clear()
+    this.lackingCols.clear()
+    this.poolFullKeys.clear()
+    this.evictedKeys.clear()
+    this.again.length = 0
+    this.tries.clear()
+    this.asks.length = 0
+    this.rehires.length = 0
+    for (const columns of this.reach) {
+      if (!columns) continue
+      for (const [key, list] of columns) {
+        if (list !== null) this.setReach(this.reach.indexOf(columns), key, null)
+      }
+    }
+    for (const level of this.levels) {
+      for (let slot = 0; slot < level.state.length; slot++) {
+        this.release(level, slot)
+        level.asked[slot] = 0
+      }
+      level.origin = [NaN, NaN, NaN]
+      level.whole = { low: [0, 0, 0], high: [0, 0, 0] }
+      level.isWhole = false
+      level.dirty = true
+      level.statsDirty = true
+    }
+    this.flush()
+    for (const w of this.workers) { end(w.worker); w.worker.terminate() }
+    this.workers = []
+    this.resting = true
+    this.wholeSince = 0
+    this.fit(0)
+  }
+
+  /** Restores the octree pool buffer and maker workers after returning from Studio (#1367). */
+  resumeFromStudio(): void {
+    this.wake()
+    this.plan = true
+    this.resetWatchdog(performance.now())
+  }
+
   /** Called when `poolBuffer` is another buffer than it was (`fit`): whoever binds it binds it again (march.ts `rebind`). */
   onPoolBuffer: (() => void) | null = null
   /**

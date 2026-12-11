@@ -25,9 +25,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createKeyGate } from '../page/key-gate.ts'
 import {
-  appShellAsked, appShellSlow, closeGameOverlays, gamePageMode, installAppShell, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
+  appShellAsked, appShellSlow, closeGameOverlays, createPackLoader, gamePageMode, installAppShell, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
   PACKS, planDelta, routeForPath, SHELL_ROUTES, SHELL_STRIP_CSS, shellTelemetryOn, STRIP_SEGMENTS, stripMarkup, stripView, studioStandInMode,
 } from '../page/app-shell.ts'
+import { createStudioModes, createTransitionVisuals, mapZoomState } from '../page/studio-modes.ts'
 import { navigateSettings, setSettingsNavigator, STUDIO_ROUTE, studioReachable } from '../page/settings-console.ts'
 
 const failures = []
@@ -625,13 +626,16 @@ await check('the settings Studio key goes to the shell only when it can mount th
   assert.equal(studioReachable(''), false)
 })
 
-await check('the switch: ?appshell=1 or vw.appShell, ?appshell=0 wins, off by default', () => {
+await check('the switch: on by default (#1367); ?appshell=0 or vw.appShell=0 disables, ?appshell=1 overrides', () => {
   const store = (v) => ({ getItem: (k) => (k === 'vw.appShell' ? v : null) })
-  assert.equal(appShellAsked('', null), false)
+  assert.equal(appShellAsked('', null), true)
   assert.equal(appShellAsked('?appshell=1', null), true)
   assert.equal(appShellAsked('?appshell', null), true)
   assert.equal(appShellAsked('', store('1')), true)
+  assert.equal(appShellAsked('', store('0')), false)
+  assert.equal(appShellAsked('?appshell=1', store('0')), true)
   assert.equal(appShellAsked('?appshell=0', store('1')), false)
+  assert.equal(appShellAsked('?appshell=0', null), false)
 })
 
 await check('?appshell=slow is found beside ?appshell=1, in either order', () => {
@@ -784,12 +788,198 @@ await check('Esc still cancels a transition between two places away from the gam
   assert.deepEqual(p.heard, [])
 })
 
-await check('main.ts makes the key gate before the controls and hands the shell the gate, the slow switch and the game', () => {
+await check('cold /studio boot via installAppShell skips SF world completely until Start (P) enters the game', async () => {
+  const b = browser('/studio')
+  const w = keyWindow()
+  const win = {
+    history: b.history, location: b.location, innerWidth: 1280, innerHeight: 720,
+    addEventListener: (t, f, o) => (t === 'popstate' ? b.win : w).addEventListener(t, f, o),
+    removeEventListener: (t, f, o) => (t === 'popstate' ? b.win : w).removeEventListener(t, f, o),
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+  }
+  const keys = createKeyGate(win)
+  const ui = gameOverlays()
+  const heard = []
+  win.addEventListener('keydown', (e) => heard.push(e.code))
+  let gameBooted = 0
+  let worldReleased = 0
+  let worldResumed = 0
+  const loadedPacks = []
+  const packLoader = createPackLoader({
+    loadWorldCore: async ({ progress }) => { loadedPacks.push('sf-world-core'); gameBooted++; progress(1) },
+    loadWorldChunks: async ({ progress }) => { loadedPacks.push('sf-city-chunks'); worldResumed++; progress(1) },
+    releaseWorldCore: () => { worldReleased++; return true },
+    releaseWorldChunks: () => { worldReleased++; return true },
+    loadPack: async (p, { progress }) => { loadedPacks.push(p); progress(1) },
+  })
+  const visuals = createTransitionVisuals({ doc: ui.doc, win })
+  const modes = createStudioModes({ doc: ui.doc, win, keys, visuals, fetchImpl: async () => ({ ok: false, status: 404, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) }) })
+  const shell = installAppShell({
+    win, doc: ui.doc, keys, telemetry: true, setNavigator: () => {},
+    loader: packLoader, modes, onStatus: (s) => visuals.update(s),
+    game: () => gamePageMode({ doc: ui.doc, map: ui.map, phone: ui.phone, run: () => {} }),
+  })
+  await settle(25)
+  assert.equal(shell.current(), 'studio-hub', 'cold /studio mounts Studio Hub directly')
+  assert.equal(gameBooted, 0, 'SF world is NOT booted on cold /studio')
+  assert.deepEqual(loadedPacks.filter((p) => PACKS[p].world), [], 'zero SF packs fetched on cold /studio')
+  w.press('m', 'KeyM')
+  assert.deepEqual(heard, [], 'game hears no keys during cold Studio boot')
+  // Press Start (P): boots SF world on demand and pushes `/`
+  w.press('p', 'KeyP')
+  await settle(25)
+  assert.equal(shell.current(), 'game')
+  assert.equal(gameBooted, 1, 'SF world booted once when Start (P) was pressed')
+  assert.equal(b.location.pathname, '/')
+  // Leave game for /studio: releases SF world packs cleanly (RELEASED, not PARKED)
+  assert.equal(await shell.navigate('/studio'), 'done')
+  assert.equal(worldReleased, 2, 'both sf-world-core and sf-city-chunks released')
+  assert.equal(shell.status().packs.get('sf-world-core'), 'released')
+  assert.equal(shell.status().packs.get('sf-city-chunks'), 'released')
+  // Return to game: resumes cleanly without double-booting
+  assert.equal(await shell.navigate('/'), 'done')
+  assert.equal(worldResumed, 2)
+  assert.equal(shell.ledger.live(), 0)
+  shell.dispose()
+  visuals.dispose()
+})
+
+await check('VWS-01 map-zoom launch expands from map bay to full screen across phases and reverses on Cancel', () => {
+  const origin = { left: 64, top: 96, width: 1024, height: 240, viewportWidth: 1280, viewportHeight: 720, label: '37.800° N · 122.410° W · NORTH BEACH' }
+  const start = mapZoomState(0, origin)
+  const mid = mapZoomState(50, origin)
+  const end = mapZoomState(100, origin)
+  assert.equal(start.phaseIndex, 0)
+  assert.equal(start.left, 64)
+  assert.equal(start.width, 1024)
+  assert.equal(start.zoom, 1)
+  assert.ok(mid.width > start.width && mid.width < end.width)
+  assert.ok(mid.zoom > start.zoom && mid.zoom < end.zoom)
+  assert.equal(end.phaseIndex, 3)
+  assert.equal(end.left, 0)
+  assert.equal(end.top, 0)
+  assert.equal(end.width, 1280)
+  assert.equal(end.height, 720)
+  assert.equal(end.borderRadius, 0)
+  const back = mapZoomState(20, origin, true)
+  assert.equal(back.phaseLabel, 'RETURNING TO VWS-01')
+
+  const doc = fakeDoc()
+  const vis = createTransitionVisuals({ doc, win: { innerWidth: 1280, innerHeight: 720 } })
+  vis.captureMapOrigin(origin)
+  vis.update({ phase: 'streaming', from: 'studio-hub', to: 'game', percent: 45, cancellable: true, outcome: null, packs: new Map() })
+  assert.equal(vis.activeKind(), 'map-zoom')
+  vis.update({ phase: 'idle', from: null, to: null, percent: 100, cancellable: false, outcome: 'done', packs: new Map() })
+  assert.equal(vis.activeKind(), 'none')
+  vis.update({ phase: 'streaming', from: 'podium', to: 'game', percent: 60, cancellable: true, outcome: null, packs: new Map() })
+  assert.equal(vis.activeKind(), 'diagonal-split')
+  vis.dispose()
+  assert.equal(vis.activeKind(), 'none')
+})
+
+await check('live Studio modes (/studio, /finish, /ui-kit, /podium, /audio) round-trip cleanly with zero leaked GPU resources', async () => {
+  const b = browser('/studio')
+  const w = keyWindow()
+  const win = {
+    history: b.history, location: b.location, innerWidth: 1280, innerHeight: 720,
+    addEventListener: (t, f, o) => (t === 'popstate' ? b.win : w).addEventListener(t, f, o),
+    removeEventListener: (t, f, o) => (t === 'popstate' ? b.win : w).removeEventListener(t, f, o),
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+  }
+  const keys = createKeyGate(win)
+  const ui = gameOverlays()
+  const visuals = createTransitionVisuals({ doc: ui.doc, win })
+  const modes = createStudioModes({ doc: ui.doc, win, keys, visuals, fetchImpl: async () => ({ ok: false, status: 404, text: async () => '', json: async () => ({}), arrayBuffer: async () => new ArrayBuffer(0) }) })
+  const shell = installAppShell({
+    win, doc: ui.doc, keys, telemetry: false, setNavigator: () => {}, modes,
+    onStatus: (s) => visuals.update(s),
+    game: gamePageMode({ doc: ui.doc, map: ui.map, phone: ui.phone, run: () => {} }),
+  })
+  await settle(20)
+  for (const path of ['/studio/finish', '/studio/ui-kit', '/studio/podium', '/studio/audio', '/studio', '/']) {
+    assert.equal(await shell.navigate(path), 'done', path)
+  }
+  assert.equal(shell.current(), 'game')
+  assert.equal(shell.ledger.live('podium'), 0, 'podium GPU resource destroyed on teardown')
+  assert.equal(shell.ledger.live(), 0, 'zero leaked GPU resources across all 5 Studio modes')
+  shell.dispose()
+  visuals.dispose()
+})
+
+await check('abandoned late pack load does not release a pack re-acquired by a newer transition', async () => {
+  const b = browser('/studio')
+  let loadCount = 0
+  let releaseFirst, releaseSecond
+  const released = []
+  const customLoader = {
+    async load(pack) {
+      if (pack !== 'sf-world-core') return
+      const n = ++loadCount
+      if (n === 1) await new Promise((r) => { releaseFirst = r })
+      else await new Promise((r) => { releaseSecond = r })
+    },
+    release(pack) { released.push(pack); return true },
+  }
+  const shell = createAppShell({ history: b.history, location: b.location, events: b.win, loader: customLoader, settleMs: 10, warn: () => {} })
+  for (const r of SHELL_ROUTES) shell.register(r.mode, () => ({ mount() {}, unmount() {}, disposeGpuResources() {} }))
+  await shell.start()
+  const firstGo = shell.navigate('/')
+  await settle()
+  shell.cancel()
+  assert.equal(await firstGo, 'cancelled')
+  const secondGo = shell.navigate('/')
+  await new Promise((r) => setTimeout(r, 25))
+  // Now resolve the second (winning) load, then resolve the stale first load late:
+  releaseSecond?.()
+  await settle(20)
+  assert.equal(await secondGo, 'done')
+  assert.equal(shell.current(), 'game')
+  const releasesBeforeStale = released.length
+  releaseFirst?.()
+  await settle(10)
+  assert.equal(released.length, releasesBeforeStale, 'stale abandoned load must NOT release the newly acquired pack')
+})
+
+await check('scope.track() on an aborted scope immediately destroys the late GPU resource', async () => {
+  const r = rig('/')
+  let capturedScope = null
+  let resolveMount
+  r.shell.register('studio-hub', () => ({
+    async mount(scope) {
+      capturedScope = scope
+      await new Promise((res) => { resolveMount = res })
+    },
+    unmount() {},
+    disposeGpuResources() {},
+  }))
+  await r.shell.adopt('game')
+  const going = r.shell.navigate('/studio')
+  await settle(10)
+  r.shell.cancel()
+  await settle(10)
+  let lateDestroyed = false
+  capturedScope.track({ destroy() { lateDestroyed = true } }, 512)
+  assert.equal(lateDestroyed, true, 'late tracked resource destroyed immediately when scope is aborted')
+  assert.equal(r.shell.ledger.live('studio-hub'), 0, 'aborted scope never adds to ledger')
+  resolveMount?.()
+  assert.equal(await going, 'cancelled')
+})
+
+await check('main.ts wires default-on app shell, cold Studio skip, real SF release, and serve.mjs routes /studio/*', () => {
   const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const serve = readFileSync(new URL('../serve.mjs', import.meta.url), 'utf8')
   const gate = main.indexOf('createKeyGate(window)'), controls = main.indexOf('= input(canvas')
   assert.ok(gate > 0 && controls > gate, 'the gate is the first keydown listener')
-  assert.match(main, /slow: shellMod\.appShellSlow\(location\.search\), keys,/)
-  assert.match(main, /game: shellMod\.gamePageMode\(\{\s*doc: document, map: \(\) => slots\.getMapSys\(\), phone: \(\) => slots\.getPhoneOs\(\),/)
+  assert.match(main, /COLD_STUDIO_PATH/)
+  assert.match(main, /frameLoop\.setShellSuspended\(!running\)/)
+  assert.match(main, /world\.releaseForStudio\(\)/)
+  assert.match(main, /farModel\.releaseHeld\(\)/)
+  assert.match(main, /world\.resumeFromStudio\(\)/)
+  assert.match(main, /studioMod\.createStudioModes\(/)
+  assert.match(main, /studioMod\.createTransitionVisuals\(/)
+  assert.match(main, /slow: shellMod\.appShellSlow\(location\.search\),/)
+  assert.match(serve, /isStudioSpaRoute/)
+  assert.match(serve, /\/studio\/bootstrap/)
 })
 
 if (failures.length) {

@@ -329,6 +329,9 @@ export interface FrameLoopController {
   readonly soloSimTime: number
   readonly rainTime: number
   paused: boolean
+  /** Independent pause/suspend owner for the App Shell (#1367), never colliding with Graphics Auto-detect `paused`. */
+  readonly shellSuspended: boolean
+  setShellSuspended(on: boolean): void
   saying: string
   podiumPicturePending: 'hero' | 'pieces' | null
   sunMost(budget: number, moving: boolean): number
@@ -489,7 +492,17 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   const watchers = new Set<(gap: number) => void>()
-  let paused = false, saying = '', wasMenuPaused = false
+  let paused = false, shellSuspended = false, rafHandle: number | null = null, saying = '', wasMenuPaused = false
+  const scheduleFrame = () => {
+    if (rafHandle !== null || isLost() || bursting || shellSuspended) return
+    rafHandle = requestAnimationFrame(frame)
+  }
+  const cancelScheduledFrame = () => {
+    if (rafHandle !== null) {
+      cancelAnimationFrame(rafHandle)
+      rafHandle = null
+    }
+  }
   const isMenuPaused = () => !joined && (!first || first.engaged) && (Boolean(getSettingsOpen()) || MENU_MODES.has(controls.top))
 
   let soloSimTime = 0
@@ -739,10 +752,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   }
 
   const frame = (now: number, inBurst?: boolean) => {
-    if (isLost()) return
+    if (inBurst !== true) rafHandle = null
+    if (isLost() || (shellSuspended && inBurst !== true)) return
     const podiumActive = getPodiumActive ? getPodiumActive() : initialPodiumActive
     // (While a burst draws, the screen's own frames wait: the burst's frames are all the GPU is given.)
-    if ((bursting || document.hidden) && inBurst !== true) { requestAnimationFrame(frame); return }
+    if ((bursting || document.hidden) && inBurst !== true) { scheduleFrame(); return }
     streamProbe.raf(now)
     try {
       // At rest, a screen frame that comes too soon after the last one drawn is let go by, unseen by the watchers too: what
@@ -1385,7 +1399,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         over.notice(`A frame error occurred: ${msg.slice(0, 140)}`, 6000)
       }
     } finally {
-      if (!isLost() && !bursting) requestAnimationFrame(frame)
+      if (!isLost() && !bursting && !shellSuspended) scheduleFrame()
     }
   }
 
@@ -1432,7 +1446,20 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     if (startedLoop) return
     startedLoop = true
     if (bayOn) void afterDissolve.then(() => { if (!marksAsked) markRoads(4) })
-    requestAnimationFrame(frame)
+    scheduleFrame()
+  }
+  const setShellSuspended = (on: boolean): void => {
+    const want = Boolean(on)
+    if (want === shellSuspended) return
+    shellSuspended = want
+    if (want) {
+      cancelScheduledFrame()
+      getEars()?.setPaused(true)
+    } else if (startedLoop) {
+      frameClock.last = performance.now()
+      if (!paused) getEars()?.setPaused(false)
+      scheduleFrame()
+    }
   }
 
   return {
@@ -1476,6 +1503,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get rainTime() { return rainTime },
     get paused() { return paused },
     set paused(v: boolean) { paused = v },
+    get shellSuspended() { return shellSuspended },
+    setShellSuspended,
     get saying() { return saying },
     set saying(v: string) { saying = v },
     get podiumPicturePending() { return podiumPicturePending },

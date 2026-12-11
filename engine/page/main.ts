@@ -101,7 +101,100 @@ let explores: (() => void) | null = null
 let explored = false
 if (embedded) hear((m) => { if (m.type === 'explore') { if (explores) explores(); else explored = true } })
 
-async function main() {
+interface GameRuntime {
+  readonly device: GPUDevice
+  setRunning(running: boolean): void
+  releaseWorldCore(): boolean
+  releaseWorldChunks(): boolean
+  resumeWorldChunks(): void
+  getMap(): MapSystem | null
+  getPhone(): PhoneOS | null
+}
+
+let activeGame: GameRuntime | null = null
+let activeGameBoot: Promise<GameRuntime> | null = null
+let appShellStarted = false
+
+async function installUnifiedShell(coldStudio: boolean): Promise<void> {
+  if (appShellStarted || stageWorkbench || embedded) return
+  let store: Storage | null = null
+  try { store = localStorage } catch { store = null }
+  const [shellMod, studioMod, { setSettingsNavigator }] = await Promise.all([
+    import('./app-shell.ts'),
+    import('./studio-modes.ts'),
+    import('./settings-console.ts'),
+  ])
+  if (!shellMod.appShellAsked(location.search, store)) return
+  if (appShellStarted) return
+  appShellStarted = true
+
+  const visuals = studioMod.createTransitionVisuals({ doc: document, win: window })
+  const ensureGame = async (progress: (f: number) => void): Promise<GameRuntime> => {
+    if (activeGame) {
+      progress(1)
+      return activeGame
+    }
+    progress(0.25)
+    activeGameBoot ??= bootGame(true)
+    const runtime = await activeGameBoot
+    progress(1)
+    return runtime
+  }
+  const loader = shellMod.createPackLoader({
+    loadWorldCore: async ({ signal, progress }) => {
+      const runtime = await ensureGame(progress)
+      if (signal.aborted) {
+        runtime.setRunning(false)
+        runtime.releaseWorldChunks()
+        runtime.releaseWorldCore()
+      }
+    },
+    loadWorldChunks: async ({ signal, progress }) => {
+      progress(0.35)
+      if (signal.aborted) return
+      activeGame?.resumeWorldChunks()
+      progress(1)
+    },
+    releaseWorldCore: () => activeGame?.releaseWorldCore() ?? true,
+    releaseWorldChunks: () => activeGame?.releaseWorldChunks() ?? true,
+  })
+  const modes = studioMod.createStudioModes({
+    doc: document,
+    win: window,
+    keys,
+    visuals,
+    getDevice: () => activeGame?.device ?? null,
+  })
+  shellMod.installAppShell({
+    win: window,
+    doc: document,
+    telemetry: shellMod.shellTelemetryOn(query),
+    setNavigator: setSettingsNavigator,
+    slow: shellMod.appShellSlow(location.search),
+    keys,
+    loader,
+    modes,
+    coldStudio,
+    onStatus: (s) => visuals.update(s),
+    game: shellMod.gamePageMode({
+      doc: document,
+      map: () => activeGame?.getMap() ?? null,
+      phone: () => activeGame?.getPhone() ?? null,
+      run(running) {
+        activeGame?.setRunning(running)
+        if (running) {
+          document.documentElement.removeAttribute('data-vx-studio-active')
+          canvas.style.removeProperty('visibility')
+        } else {
+          document.documentElement.setAttribute('data-vx-studio-active', '1')
+          canvas.style.visibility = 'hidden'
+        }
+      },
+    }),
+  })
+}
+
+async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   report.env = environment()
 
   // Late-bound Tier 2 simulation slots read by Tier 1 systems before and after Tier 2 boots.
@@ -162,7 +255,7 @@ async function main() {
     underfootPromise, releasedPromise, upright, directLL, arrive, startX, startZ,
     farAsked, askNowDefault,
   } = shell
-  if (deviceLoss?.isLost()) return
+  if (deviceLoss?.isLost()) throw new Error('WebGPU device lost during boot')
 
   let flags =
     ((shell.bootFeatures.shadows && query.get('shadows') !== '0') ? SHADOWS : 0)
@@ -441,28 +534,53 @@ async function main() {
   })
   frameLoop.start()
 
-  // The app shell (#1367, app-shell.ts): Game ↔ Studio without a page load, behind `?appshell=1` or `vw.appShell` until
-  // the Studio's own modes are built into this page (#1371) and `/studio` is served beside it (#1354). Off, nothing
-  // of it loads (only the key gate above, which stays open) and the settings console keeps no Studio key. Leaving the
-  // game closes its overlays and pauses it (a paused frame loop also pauses the world's sound; `silenceAudio` is not
-  // used, as it ends sound for the session): the SF world stays in memory, because this page boots it once and cannot
-  // boot it again.
-  if (!stageWorkbench && (location.search.includes('appshell') || hwUiStore?.getItem('vw.appShell') != null)) {
-    void Promise.all([import('./app-shell.ts'), import('./settings-console.ts')]).then(([shellMod, { setSettingsNavigator }]) => {
-      if (!shellMod.appShellAsked(location.search, hwUiStore)) return
-      shellMod.installAppShell({
-        win: window, doc: document, telemetry: shellMod.shellTelemetryOn(query), setNavigator: setSettingsNavigator,
-        slow: shellMod.appShellSlow(location.search), keys,
-        game: shellMod.gamePageMode({
-          doc: document, map: () => slots.getMapSys(), phone: () => slots.getPhoneOs(),
-          run(running) {
-            frameLoop.paused = !running
-            if (running) canvas.style.removeProperty('visibility')
-            else canvas.style.visibility = 'hidden'
-          },
-        }),
-      })
-    }, (e) => console.warn('app shell did not start', e))
+  let worldChunksReleased = false
+  let worldCoreReleased = false
+  const runtime: GameRuntime = {
+    device,
+    setRunning(running) {
+      frameLoop.setShellSuspended(!running)
+      if (running) {
+        sceneRenderer.taaNeedsReset = true
+        sceneRenderer.prevOverlayValid = false
+        sceneRenderer.giNeedsReset = true
+      }
+    },
+    releaseWorldChunks() {
+      if (worldChunksReleased) return true
+      worldChunksReleased = true
+      slots.getStreetLife()?.reset()
+      world.releaseForStudio()
+      farModel.releaseHeld()
+      return true
+    },
+    releaseWorldCore() {
+      if (worldCoreReleased) return true
+      worldCoreReleased = true
+      try { core.world_forget() } catch { /* ignore if core lost */ }
+      return true
+    },
+    resumeWorldChunks() {
+      if (!worldChunksReleased && !worldCoreReleased) return
+      worldChunksReleased = false
+      worldCoreReleased = false
+      world.resumeFromStudio()
+      sceneRenderer.taaNeedsReset = true
+      sceneRenderer.prevOverlayValid = false
+      sceneRenderer.giNeedsReset = true
+      sceneRenderer.giForceFullFrames = 2
+    },
+    getMap: () => slots.getMapSys(),
+    getPhone: () => slots.getPhoneOs(),
+  }
+  activeGame = runtime
+
+  // The unified Game ↔ Studio App Shell (#1367, app-shell.ts): active by default (disable with `?appshell=0` or
+  // `vw.appShell=0`). When booting straight into the game, adopt `'game'` and connect the Escape Settings Console's
+  // Studio (`S`) keycap & Finish badge (`setSettingsNavigator`). Leaving for `/studio` suspends `frameLoop`
+  // independently of Graphics Auto-detect, pauses SF audio beds, and releases SF world GPU/Wasm/worker memory.
+  if (!fromColdStudio && !stageWorkbench && !embedded) {
+    void installUnifiedShell(false).catch((e) => console.warn('app shell did not start', e))
   }
 
   if (LOCAL) {
@@ -509,18 +627,40 @@ async function main() {
     LOCAL && !shell.eagerAll && !camera.deliveryAsked && !camera.introAsked && !camera.scenarioAsked
     && query.get('boards') !== 'edit' && !shell.joined && !query.has('realm') && !query.has('shared'),
   )
-  if (deferTier2) await (camera.arrivalAsked ? pipelines.nearPicture : pipelines.afterNearPaint)
-
-  const { bootTier2 } = await import('./main/tier2.ts')
-  await bootTier2({
-    query, canvas, laid, phone, podiumHost, stageWorkbench, headlessSession, flying, controls, over, pwa,
-    report, post, deviceLoss: deviceLoss!, shell, pipelines, camera, atmos, localLights, graphics,
-    scene: sceneRenderer, overlays: overlayRenderer, frameLoop, pluginDraws, seen, off, spoiled, tempo, started,
-    getFlags: () => flags, setFlags: (v) => { flags = v },
-    folkSeen, features, pacing, carplay, tireRubber, racingMix, engineFrame, probePixels,
-    getPodiumActive: () => podiumActive, setPodiumActive: (active) => { podiumActive = active },
-    slots,
+  void (async () => {
+    if (deferTier2) await (camera.arrivalAsked ? pipelines.nearPicture : pipelines.afterNearPaint)
+    const { bootTier2 } = await import('./main/tier2.ts')
+    await bootTier2({
+      query, canvas, laid, phone, podiumHost, stageWorkbench, headlessSession, flying, controls, over, pwa,
+      report, post, deviceLoss: deviceLoss!, shell, pipelines, camera, atmos, localLights, graphics,
+      scene: sceneRenderer, overlays: overlayRenderer, frameLoop, pluginDraws, seen, off, spoiled, tempo, started,
+      getFlags: () => flags, setFlags: (v) => { flags = v },
+      folkSeen, features, pacing, carplay, tireRubber, racingMix, engineFrame, probePixels,
+      getPodiumActive: () => podiumActive, setPodiumActive: (active) => { podiumActive = active },
+      slots,
+    })
+  })().catch((e: unknown) => {
+    if (!deviceLoss?.isLost()) return handleBootFailure(e, { over, report, post, podiumHost })
   })
+
+  return runtime
+}
+
+const COLD_STUDIO_PATH = /^\/studio(?:\/(?:podium|audio|finish|ui-kit))?\/?$/
+
+async function main() {
+  let store: Storage | null = null
+  try { store = localStorage } catch { store = null }
+  const shellOff = new URLSearchParams(location.search).get('appshell') === '0' || store?.getItem('vw.appShell') === '0'
+  // Cold Studio boot (#1367): skip booting the SF world completely until the player starts the game.
+  if (!stageWorkbench && !embedded && !shellOff && COLD_STUDIO_PATH.test(location.pathname)) {
+    document.documentElement.setAttribute('data-vx-studio-active', '1')
+    canvas.style.visibility = 'hidden'
+    await installUnifiedShell(true)
+    return
+  }
+  activeGameBoot = bootGame(false)
+  await activeGameBoot
 }
 
 main().catch((e: unknown) => {

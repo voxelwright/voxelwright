@@ -322,10 +322,12 @@ export function createAppShell(env: ShellEnv): AppShell {
   const packState = new Map<PackId, PackState>()
   let mounted: Mounted | null = null
   let running: Running | null = null
-  let pending: { route: ShellRoute; how: 'push' | 'pop'; resolve(o: ShellOutcome): void } | null = null
+  let pending: { route: ShellRoute; how: 'push' | 'pop'; repairOnSame: boolean; resolve(o: ShellOutcome): void } | null = null
   let generation = 0
   let mounts = 0
   let disposed = false
+  let nextLoadToken = 0
+  const packLoadToken = new Map<PackId, number>()
 
   let phase: ShellPhase = 'idle'
   let percent = 0
@@ -383,7 +385,13 @@ export function createAppShell(env: ShellEnv): AppShell {
     signal.addEventListener('abort', onOuter, { once: true })
     const scope: ModeScope = {
       mode, from, signal: ctrl.signal,
-      track: (res, bytes) => ledger.track(mode, res, bytes),
+      track: (res, bytes) => {
+        if (ctrl.signal.aborted) {
+          try { res.destroy() } catch (e) { warn(`app-shell: destroying a late ${mode} resource failed`, e) }
+          return res
+        }
+        return ledger.track(mode, res, bytes)
+      },
       frame: (fn) => {
         if (ctrl.signal.aborted) return
         m.frames.add(fn)
@@ -461,16 +469,25 @@ export function createAppShell(env: ShellEnv): AppShell {
       const was = packState.get(p)
       packState.set(p, 'streaming')
       emit()
+      const loadToken = ++nextLoadToken
+      packLoadToken.set(p, loadToken)
       const loading = Promise.resolve().then(() => env.loader.load(p, {
         signal,
         progress: (f) => { if (counted && !signal.aborted) { unitPart = Math.max(0, Math.min(1, f)); progress() } },
       }))
       // A pack that finishes after the shell stopped waiting is kept warm only if the mode now mounted needs it.
+      // Guard by loadToken so an abandoned load never frees a pack already re-acquired by a newer transition.
       const settled = loading.then(() => {
         if (!signal.aborted) return
-        const needed = mounted ? MODE_PACKS[mounted.mode].includes(p) : false
-        if (PACKS[p].heavy && !needed) { try { env.loader.release(p) } catch { /* reported on the next release */ } }
-        else { warm.add(p); packState.set(p, 'warm') }
+        if (packLoadToken.get(p) !== loadToken) return
+        const neededByMounted = mounted ? MODE_PACKS[mounted.mode].includes(p) : false
+        const neededByRunning = running ? MODE_PACKS[running.to].includes(p) : false
+        if (PACKS[p].heavy && !neededByMounted && !neededByRunning) {
+          try { env.loader.release(p) } catch { /* reported on the next release */ }
+        } else {
+          warm.add(p)
+          packState.set(p, 'warm')
+        }
       }, () => {})
       inflight.add(settled)
       void settled.then(() => { inflight.delete(settled) })
@@ -491,7 +508,8 @@ export function createAppShell(env: ShellEnv): AppShell {
   const urlFor = (route: ShellRoute) => (route.mode === 'game' ? gamePath : route.path) + (env.location.search ?? '')
   const isCancel = (e: unknown) => e instanceof Cancelled || (e as { name?: string } | null)?.name === 'AbortError'
 
-  const run = async (route: ShellRoute, how: 'push' | 'pop' | 'boot', ctrl: AbortController, gen: number): Promise<ShellOutcome> => {
+  const run = async (r: Running, route: ShellRoute): Promise<ShellOutcome> => {
+    const { ctrl, gen } = r
     const from = mounted?.mode ?? null
     const signal = ctrl.signal
     const live = () => { if (signal.aborted || gen !== generation) throw new Cancelled() }
@@ -517,14 +535,16 @@ export function createAppShell(env: ShellEnv): AppShell {
       await mountMode(route.mode, from, signal)
       if (signal.aborted || gen !== generation) { teardown(); throw new Cancelled() }
       finishUnit()
-      if (how === 'push') env.history.pushState({ vwShell: route.mode }, '', urlFor(route))
+      if (r.how === 'push') env.history.pushState({ vwShell: route.mode }, '', urlFor(route))
       return 'done'
     } catch (e) {
       const cancelled = isCancel(e)
       if (!cancelled) warn(`app-shell: going to ${route.path} failed`, e)
       const result: ShellOutcome = cancelled ? 'cancelled' : 'failed'
+      const shouldRepairNow = r.how === 'pop' && !pending && from !== null
+      if (r.how === 'pop' && pending) pending.repairOnSame = true
       if (!releasedOrigin || from === null) {
-        if (how === 'pop' && !pending && from) env.history.replaceState({ vwShell: from }, '', urlFor(routeOf(from)))
+        if (shouldRepairNow) env.history.replaceState({ vwShell: from }, '', urlFor(routeOf(from)))
         return result
       }
       // The outgoing mode is gone: run the transition back to it. Cancel does nothing while this runs.
@@ -542,28 +562,38 @@ export function createAppShell(env: ShellEnv): AppShell {
         env.location.assign(urlFor(routeOf(from)))
         return 'failed'
       }
-      if (how === 'pop' && !pending) env.history.replaceState({ vwShell: from }, '', urlFor(routeOf(from)))
+      if (r.how === 'pop' && !pending) env.history.replaceState({ vwShell: from }, '', urlFor(routeOf(from)))
+      else if (r.how === 'pop' && pending) pending.repairOnSame = true
       return result
     }
   }
 
-  const begin = (route: ShellRoute, how: 'push' | 'pop' | 'boot'): Promise<ShellOutcome> => {
+  const begin = (route: ShellRoute, how: 'push' | 'pop' | 'boot', repairOnFail = false): Promise<ShellOutcome> => {
     const gen = ++generation
     const ctrl = new AbortController()
     const from = mounted?.mode ?? null
     const r: Running = { gen, ctrl, from, to: route.mode, how, done: Promise.resolve('done' as ShellOutcome) }
     running = r
-    r.done = run(route, how, ctrl, gen).then((o) => {
+    r.done = run(r, route).then((o) => {
       if (running === r) running = null
       outcome = o
       phase = 'idle'
       if (o === 'done') percent = 100
+      if (o !== 'done' && repairOnFail && !pending && mounted) {
+        env.history.replaceState({ vwShell: mounted.mode }, '', urlFor(routeOf(mounted.mode)))
+      }
       emit()
       const next = pending
       pending = null
       if (next && !disposed) {
-        if (mounted?.mode === next.route.mode) next.resolve('same')
-        else begin(next.route, next.how).then(next.resolve)
+        if (mounted?.mode === next.route.mode) {
+          if (next.repairOnSame && next.how === 'push') {
+            env.history.replaceState({ vwShell: mounted.mode }, '', urlFor(routeOf(mounted.mode)))
+          }
+          next.resolve('same')
+        } else {
+          begin(next.route, next.how, next.repairOnSame).then(next.resolve)
+        }
       }
       return o
     })
@@ -572,10 +602,15 @@ export function createAppShell(env: ShellEnv): AppShell {
 
   const request = (route: ShellRoute, how: 'push' | 'pop'): Promise<ShellOutcome> => {
     if (running) {
-      if (running.to === route.mode && !running.ctrl.signal.aborted) return running.done
+      if (running.to === route.mode && !running.ctrl.signal.aborted) {
+        // Browser Back/Forward already moved history; do not push a duplicate entry on top of it.
+        if (how === 'pop' && running.how === 'push') running.how = 'pop'
+        return running.done
+      }
+      const carryRepair = pending?.repairOnSame || running.how === 'pop'
       if (pending) pending.resolve('superseded')
       return new Promise<ShellOutcome>((resolve) => {
-        pending = { route, how, resolve }
+        pending = { route, how, repairOnSame: carryRepair, resolve }
         running?.ctrl.abort()
       })
     }
@@ -895,12 +930,17 @@ export function createTransitionStrip(o: {
 
 // ── Switches ──
 
-/** Whether this visit runs the app shell: `?appshell=1` or a stored `vw.appShell` = `1` (`?appshell=0` wins). */
+/** Whether this visit runs the app shell: on by default (#1367); `?appshell=0` or `vw.appShell` = `0` disables it. */
 export function appShellAsked(search: string, storage?: Pick<Storage, 'getItem'> | null): boolean {
   const q = new URLSearchParams(search).get('appshell')
   if (q === '0') return false
   if (q === '1' || q === '' || q === 'slow') return true
-  try { return storage?.getItem('vw.appShell') === '1' } catch { return false }
+  try {
+    const stored = storage?.getItem('vw.appShell')
+    if (stored === '0') return false
+    if (stored === '1') return true
+  } catch { /* storage blocked */ }
+  return true
 }
 
 /** Whether each pack is slowed so a person can watch the strip: any `appshell=slow`, as in `?appshell=1&appshell=slow`. */
@@ -1021,31 +1061,62 @@ export const bundledLoader: PackLoader = {
 }
 
 /**
- * The bundled loader, slowed for a person to watch (`?appshell=slow`): each pack takes `ms`, reporting progress in
- * steps, and stops on Cancel. Bundled packs load in no time, so without it a transition ends before a frame is drawn
- * and the strip and its Cancel key are never seen.
+ * Creates a pack loader wired to real SF world / Studio pack hooks. When `releaseWorld` is provided, releasing
+ * `sf-world-core` and `sf-city-chunks` actually frees SF world memory and reports `RELEASED` instead of `PARKED`.
  */
-export function slowLoader(ms = 1500, steps = 10): PackLoader {
+export function createPackLoader(o: {
+  loadWorldCore?: (ctx: { signal: AbortSignal; progress(f: number): void }) => Promise<void>
+  loadWorldChunks?: (ctx: { signal: AbortSignal; progress(f: number): void }) => Promise<void>
+  releaseWorldCore?: () => boolean
+  releaseWorldChunks?: () => boolean
+  loadPack?: (pack: PackId, ctx: { signal: AbortSignal; progress(f: number): void }) => Promise<void>
+  releasePack?: (pack: PackId) => boolean
+}): PackLoader {
   return {
-    load: (_pack, { signal, progress }) => new Promise<void>((resolve, reject) => {
-      let step = 0
-      const timer = setInterval(() => {
-        if (signal.aborted) { clearInterval(timer); reject(new Cancelled()); return }
-        progress(++step / steps)
-        if (step >= steps) { clearInterval(timer); resolve() }
-      }, ms / steps)
-    }),
-    release: bundledLoader.release,
+    async load(pack, ctx) {
+      if (pack === 'sf-world-core' && o.loadWorldCore) { await o.loadWorldCore(ctx); return }
+      if (pack === 'sf-city-chunks' && o.loadWorldChunks) { await o.loadWorldChunks(ctx); return }
+      if (o.loadPack) { await o.loadPack(pack, ctx); return }
+      ctx.progress(1)
+    },
+    release(pack) {
+      if (pack === 'sf-world-core' && o.releaseWorldCore) return o.releaseWorldCore()
+      if (pack === 'sf-city-chunks' && o.releaseWorldChunks) return o.releaseWorldChunks()
+      if (o.releasePack) return o.releasePack(pack)
+      return !PACKS[pack].world
+    },
   }
 }
 
 /**
- * Runs the shell on the game page: the game as its first mode, a stand-in for each Studio route, the transition strip,
- * and the settings console's Studio key. While the game is away `keys` is shut, so no key reaches it; the strip and
- * the Studio's modes hear keys through the gate. main.ts calls it only when {@link appShellAsked}.
+ * The bundled loader, slowed for a person to watch (`?appshell=slow`): each pack takes `ms`, reporting progress in
+ * steps, and stops on Cancel. Optionally wraps a real `inner` PackLoader so real release/load still runs.
+ */
+export function slowLoader(ms = 1500, steps = 10, inner: PackLoader = bundledLoader): PackLoader {
+  return {
+    load: async (pack, { signal, progress }) => {
+      await inner.load(pack, { signal, progress: () => {} })
+      await new Promise<void>((resolve, reject) => {
+        let step = 0
+        const timer = setInterval(() => {
+          if (signal.aborted) { clearInterval(timer); reject(new Cancelled()); return }
+          progress(++step / steps)
+          if (step >= steps) { clearInterval(timer); resolve() }
+        }, ms / steps)
+      })
+    },
+    release: (pack) => inner.release(pack),
+  }
+}
+
+/**
+ * Runs the shell on the game page: the game mode, live Studio modes (or stand-ins for tests), the transition strip,
+ * and the settings console's Studio key. Supports both warm Game adoption (`/` / `/city`) and cold Studio boot
+ * (`/studio`, `/studio/podium`, `/studio/audio`, `/studio/finish`, `/studio/ui-kit`) without booting SF world.
+ * While the game is away `keys` is shut, so no key reaches it; the strip and Studio modes hear keys through the gate.
  */
 export function installAppShell(o: {
-  game: AppMode
+  game: AppMode | ModeFactory
   /** Made before any of the game's own key listeners (key-gate.ts). */
   keys: KeyGate
   win: Window
@@ -1053,37 +1124,65 @@ export function installAppShell(o: {
   telemetry: boolean
   /** Slow each pack down so a person can watch the strip (`?appshell=slow`). */
   slow?: boolean
+  /** Custom pack loader (defaults to `bundledLoader`; wrapped by `slowLoader` when `slow` is true). */
+  loader?: PackLoader
+  /** Live Studio mode factories (any omitted Studio mode falls back to `studioStandInMode`). */
+  modes?: Partial<Record<Exclude<ModeId, 'game'>, (shell: AppShell) => AppMode | Promise<AppMode>>>
+  /** Optional status listener (e.g. for map-zoom / diagonal-split transition overlays). */
+  onStatus?: (status: ShellStatus) => void
+  /** Explicit cold Studio boot override; defaults to true when the current URL is a Studio route. */
+  coldStudio?: boolean
+  /** Path the game uses when navigating back to `'game'` (defaults to `/` when on a Studio route, else current path). */
+  gamePath?: string
   setNavigator: (fn: ((route: string) => void) | null) => void
 }): AppShell {
   const win = o.win as unknown as ListenTarget
   let storage: Storage | null = null
   try { storage = o.win.localStorage } catch { storage = null }
   const coarse = typeof o.win.matchMedia === 'function' ? o.win.matchMedia('(pointer: coarse)') : null
+  const baseLoader = o.loader ?? bundledLoader
+  const initialRoute = routeForPath(o.win.location.pathname)
+  const coldStudio = o.coldStudio ?? Boolean(initialRoute && initialRoute.mode !== 'game')
   let strip: TransitionStrip | null = null
   const shell = createAppShell({
     history: o.win.history,
     location: o.win.location,
     events: win,
-    loader: o.slow ? slowLoader() : bundledLoader,
-    gamePath: routeForPath(o.win.location.pathname) ? '/' : o.win.location.pathname,
+    loader: o.slow ? slowLoader(1500, 10, baseLoader) : baseLoader,
+    gamePath: o.gamePath ?? (initialRoute ? '/' : o.win.location.pathname),
     raf: (fn) => o.win.requestAnimationFrame(fn),
     caf: (id) => o.win.cancelAnimationFrame(id),
-    onStatus: (s) => strip?.update(s),
+    onStatus: (s) => {
+      strip?.update(s)
+      o.onStatus?.(s)
+    },
   })
   strip = createTransitionStrip({
     doc: o.doc as unknown as StripDoc, win: o.keys, storage,
     cancel: () => shell.cancel(), telemetry: () => o.telemetry, touch: () => coarse?.matches ?? false,
   })
-  shell.register('game', () => ({
-    mount: (scope) => { o.keys.setShut(false); return o.game.mount(scope) },
-    unmount: () => { o.keys.setShut(true); o.game.unmount() },
-    disposeGpuResources: () => o.game.disposeGpuResources(),
-  }))
+  const gameFactory = typeof o.game === 'function' ? o.game : () => o.game as AppMode
+  shell.register('game', async () => {
+    const inner = await gameFactory()
+    return {
+      mount: (scope) => { o.keys.setShut(false); return inner.mount(scope) },
+      unmount: () => { o.keys.setShut(true); inner.unmount() },
+      disposeGpuResources: () => inner.disposeGpuResources(),
+    }
+  })
   for (const r of SHELL_ROUTES) {
     if (r.mode === 'game') continue
-    shell.register(r.mode, () => studioStandInMode({ doc: o.doc as unknown as StubDoc, win: o.keys, mode: r.mode, navigate: (p) => { void shell.navigate(p) } }))
+    const custom = o.modes?.[r.mode]
+    shell.register(r.mode, custom
+      ? () => custom(shell)
+      : () => studioStandInMode({ doc: o.doc as unknown as StubDoc, win: o.keys, mode: r.mode, navigate: (p) => { void shell.navigate(p) } }))
   }
-  void shell.adopt('game')
+  if (coldStudio) {
+    o.keys.setShut(true)
+    void shell.start()
+  } else {
+    void shell.adopt('game')
+  }
   connectSettings(shell, o.setNavigator)
   return shell
 }
