@@ -358,7 +358,7 @@ if (!parts.includes('sf')) {
       const car = await page.evaluate(([x, z]) => { const e = globalThis.engine, all = e.street.cars(x, z, 1500).filter((c) => c.kind === 'parked' && !c.living), alive = e.alive.things.map((t) => e.alive.where(t)).filter(Boolean).map((w) => w.at); return all.filter((c) => c.model === 'car' && all.every((o) => o === c || Math.hypot(o.x - c.x, o.z - c.z) > 160) && alive.every((a) => Math.hypot(a[0] - c.x, a[2] - c.z) > 300)).sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0] ?? null }, spots[1])
       check(!!car, `sf: a parked car standing alone to walk up to${car ? ` (${car.name})` : ''}`)
       if (car) {
-        await page.evaluate((c) => { const e = globalThis.engine; e.me.walk(false); const side = c.heading + Math.PI / 2, x = c.x + Math.cos(side) * 30, z = c.z + Math.sin(side) * 30; Object.assign(e.pose, { x: x / 10, z: z / 10, y: e.ground(x / 10, z / 10) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)), pitch: -0.1 }); e.me.walk(true) }, car)
+        await page.evaluate((c) => { const e = globalThis.engine; e.me.walk(false); const side = c.heading + Math.PI / 2, x = c.x + Math.cos(side) * 24, z = c.z + Math.sin(side) * 24; Object.assign(e.pose, { x: x / 10, z: z / 10, y: e.ground(x / 10, z / 10) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)), pitch: -0.1 }); e.me.walk(true) }, car)
         const woke = await page.waitForFunction(() => globalThis.engine.alive.near !== null, null, { timeout: 30_000 }).then(() => true, () => false)
         // Watch the waking car's body over 1.5 s on rAF to verify it stays planted at its drawn stance with no jump (#147).
         const motion = woke ? await page.evaluate((c) => new Promise((resolve) => {

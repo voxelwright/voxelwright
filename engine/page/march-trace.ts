@@ -1463,64 +1463,6 @@ fn cs_vis_podium(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 /**
- * Generates Pass 1.5a — Lightweight depth + normal pre-pass reading `vis0`/`vis1` and writing
- * hardware `depth24plus` + world normals into `aux.visNormal` (`rgba16float`) so screen-space
- * compute GTAO (`gtao.ts`) can run between Pass 1 and Pass 2 without adding any octree walks or
- * storage writes to `cs_vis`.
- */
-export function visDepthCode(deps: Pick<TraceCodeDeps, 'GLOBALS'>): string {
-  return /* wgsl */ `
-${deps.GLOBALS}
-${TRACE_PARAMS_WGSL}
-${VIS_PACK_WGSL}
-${VIS_SURF_TAG_WGSL}
-
-@group(0) @binding(0) var<uniform> g: Globals;
-@group(1) @binding(0) var<uniform> tp: TraceParams;
-@group(1) @binding(1) var vis0Tex: texture_2d<u32>;
-@group(1) @binding(2) var vis1Tex: texture_2d<f32>;
-
-const NEAR = 1.0;
-const FAR = 100000.0;
-
-struct VisPreOut {
-  @location(0) normal: vec4f,
-  @builtin(frag_depth) depth: f32,
-}
-
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-  return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
-}
-
-@fragment fn fs_depth(@builtin(position) at: vec4f) -> VisPreOut {
-  let px = vec2i(at.xy);
-  let v1 = textureLoad(vis1Tex, px, 0);
-  if (v1.x < 0.0) { return VisPreOut(vec4f(0.0), 1.0); }
-  let jitUV = (at.xy + tp.jitter.xy) / g.res;
-  let uv = jitUV * 2.0 - 1.0;
-  let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
-  let d = clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(v1.x * dot(rd, g.forward), NEAR)), 0.0, 1.0);
-  let v0 = textureLoad(vis0Tex, px, 0);
-  var n = unpackFace((v0.w >> 20u) & 7u);
-  if (dot(n, n) < 0.5) { n = -rd; }
-  let stuff = v0.w & 15u;
-  if (abs(n.y) < 0.5) {
-    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
-      n = vec3f(0.0, 1.0, 0.0);
-    } else if (stuff == 7u && px.y > 0) {
-      let above = textureLoad(vis0Tex, vec2i(px.x, px.y - 1), 0);
-      if (((above.w >> 20u) & 7u) == 3u && above.y == v0.y) {
-        n = vec3f(0.0, 1.0, 0.0);
-      }
-    }
-  }
-  return VisPreOut(vec4f(n, f32(visSurfTag(v0, true)) / 255.0), d);
-}
-`
-}
-
-/**
  * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
  * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
  * Outputs half-res depth (`depth24plus`), world normal + linearZ (`rgba16float`), analytic motion

@@ -122,6 +122,8 @@ console.log('wiring')
   check(log.slice(-2).join() === 'claim,unclaim', 'an arrival cancelled before landing gives the seat back')
   const first = homecoming({ ...needs, place: null, car: null })
   check(first.arrival.goal.name === 'North Beach' && first.arrival.goal.sub === 'San Francisco' && !first.arrival.goal.exact && first.arrived.car === 'none', 'a first visit: North Beach, San Francisco, the nearest place with a view')
+  const noRestore = homecoming({ ...needs, restore: undefined })
+  check(noRestore.arrived.car === 'none' && noRestore.arrival.playable(), 'a saved car without a restore hook never leaves arrival.playable() permanently false (#1071)')
 }
 
 console.log('the swoop round what stands by the player')

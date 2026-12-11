@@ -2,9 +2,10 @@
 //
 // Zero-cost when unused: allocates no GPU buffers, textures, or pipelines until a character model is loaded.
 // Renders up to `MAX_CHAR_INSTANCES` (96) concurrent skinned characters in the shared TBDR overlay pass using
-// Voxelwright's exact world lighting (`march.ts` `SUNLIT` & `LIGHT`, `lights.ts` `evalLocalLights`, `people.ts`
-// night visibility fill, behind-glass `panes` attenuation), per-vertex skeletal TAA velocity (`prevJoints` +
-// `prevModel`), and TSR albedo demodulation (`recordAux`).
+// Voxelwright's exact world lighting (`march.ts` `SUNLIT` & `LIGHT`, `lights.ts` `evalLocalLights`, the voxel GI's
+// radiance cache through a per-body ambient probe (`recordGiProbe`, #1066), `people.ts` night visibility fill where GI
+// is off, behind-glass `panes` attenuation), per-vertex skeletal TAA velocity (`prevJoints` + `prevModel`), and TSR
+// albedo demodulation (`recordAux`).
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Offscreen } from '../probe/gpu.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
@@ -28,6 +29,7 @@ import {
 import { PEOPLE_LAMPLIGHT_WGSL, isTownEye, type Person } from './people.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './march-shade-wgsl.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
@@ -60,10 +62,32 @@ const RADIUS_GROWTH = 80
 const INIT_JOINT_CAPACITY = 2048
 /** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 = 40 floats = 160 bytes). */
 const INSTANCE_FLOATS = 40
-/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 = 48 floats = 192 bytes). */
-const FRAME_UNIFORM_FLOATS = 48
+/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 + gi 4 = 52 floats = 208 bytes). */
+const FRAME_UNIFORM_FLOATS = 52
 /** Float index of `FrameU.dynOn`: 1 once this frame's dynamic sun shadow map holds this frame's casters (#1066). */
 const FRAME_DYN_ON = 47
+/** Float index of `FrameU.giOn` (then `giGain`): 1 once this frame's GI probes are written (`recordGiProbe`, #1066). */
+const FRAME_GI_ON = 48
+/**
+ * Skinned people take their ambient light from the voxel GI's radiance cache (#1066), through one ambient cube per body
+ * that `recordGiProbe` traces after the march's GI inject. `?charGi=0` keeps the scene-wide fill and the strong night
+ * fill, for before/after frames.
+ */
+const CHAR_GI_DEFAULT = typeof location === 'undefined' || new URLSearchParams(location.search).get('charGi') !== '0'
+/**
+ * What the march multiplies its GI irradiance by (`march.ts` `ShadeExtra.moonshotInfo.z`, `extra.giGain ?? 0.87`). That
+ * literal has no exported owner and `march.ts` belongs to another lane, so this copy must change with it.
+ */
+export const CHAR_GI_GAIN = 0.87
+/** Faces of a body's ambient cube: +x, -x, +y, -y, +z, -z. */
+export const GI_PROBE_FACES = 6
+/**
+ * How high above the feet a body's ambient probe sits (cells): the waist of a 17.6-cell person, so the -y face sees
+ * the ground it stands on and the +y face the sky or awning over it.
+ */
+export const GI_PROBE_HEIGHT = 9
+/** Each face is five cones: the axis and four tilted 45 degrees from it, each this tangent of a half-angle (30 deg). */
+export const GI_PROBE_CONE_TAN = 0.577
 /**
  * Skinned people cast their own bodies into the dynamic sun shadow cascades and receive them (#1066), in place of
  * the two boxes `people.ts` casts for a voxel figure. `?charShadows=0` keeps the boxes and the static-map-only
@@ -112,18 +136,7 @@ export function shadowCascadeMask(
 /** Floats per `CharMaterialU` uniform (baseColor 4 + emissive/metallic 4 + rough/cutoff/hasNormal/isMask 4 = 12 floats = 48 bytes). */
 const MAT_UNIFORM_FLOATS = 12
 
-const CHAR_COMMON_WGSL = /* wgsl */ `
-struct FrameU {
-  vp: mat4x4f,
-  prevVp: mat4x4f,
-  eye: vec3f, hasPrevCam: f32,
-  ndcJitter: vec2f, res: vec2f,
-  block: vec2f, lamps: f32,
-  // 1: draw only the ambient occlusion term (?charDebug=ao), to look at the bake on its own
-  debugAo: f32,
-  // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
-  anchor: vec3f, dynOn: f32,
-}
+const CHAR_INST_WGSL = /* wgsl */ `
 struct CharInst {
   model: mat4x4f,
   prevModel: mat4x4f,
@@ -136,6 +149,23 @@ struct CharInst {
   fade: f32,
   _pad0: f32, _pad1: f32, _pad2: f32,
 }
+`
+
+const CHAR_COMMON_WGSL = /* wgsl */ `
+struct FrameU {
+  vp: mat4x4f,
+  prevVp: mat4x4f,
+  eye: vec3f, hasPrevCam: f32,
+  ndcJitter: vec2f, res: vec2f,
+  block: vec2f, lamps: f32,
+  // 1: draw only the ambient occlusion term (?charDebug=ao), to look at the bake on its own
+  debugAo: f32,
+  // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
+  anchor: vec3f, dynOn: f32,
+  // x: this frame's GI ambient probes are live (1) or not (0), y: the march's GI gain, zw: pad
+  giOn: f32, giGain: f32, _gi0: f32, _gi1: f32,
+}
+${CHAR_INST_WGSL}
 // Screen-door dither for a fading body: interleaved gradient noise (Jimenez 2014) on the pixel, 0..1.
 fn fadeDither(pix: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(floor(pix), vec2f(0.06711056, 0.00583715))));
@@ -169,7 +199,7 @@ fn skinMatrix(base: u32, jCount: u32, j: vec4<u32>, w: vec4f, usePrev: bool) -> 
  * projected the way `dynamic-shadows.ts` projects its boxes. `sel.delta` is the people anchor minus the cascade's
  * snapped origin, subtracted in f64 on the CPU so no absolute coordinate reaches f32.
  */
-const CHAR_SHADOW_WGSL = /* wgsl */ `
+export const CHAR_SHADOW_WGSL = /* wgsl */ `
 ${CHAR_COMMON_WGSL}
 ${DYN_SHADOW_STRUCTS_WGSL}
 struct ShadowSel { delta: vec4f }
@@ -194,7 +224,58 @@ struct ShadowSel { delta: vec4f }
 }
 `
 
-const CHAR_WGSL = /* wgsl */ `
+/**
+ * One ambient cube per drawn body from the voxel GI's radiance cache (#1066): six faces, each the cosine-weighted mean
+ * of five cones through the cascades (`GI_SPECULAR_WGSL` `giSpecCone`), so a face holds what `giTex` holds for a wall
+ * facing that way (irradiance over pi). Probe positions are absolute cells in f32, as `giSpecCone` keeps its cascade
+ * origins: in San Francisco that is 0.06 cells of error against 8-cell voxels, which trilinear filtering hides.
+ * Fixed cone directions and no history: instance slots are reassigned every frame, so a blend would bleed between
+ * people, and the filtered cascades already change smoothly as a body walks through them.
+ */
+export const CHAR_GI_PROBE_WGSL = /* wgsl */ `
+${CHAR_INST_WGSL}
+struct ProbeU {
+  // xyz: the anchor instance positions are relative to (absolute cells), w: bodies to probe
+  anchor: vec3f, count: u32,
+}
+@group(0) @binding(0) var<uniform> pu: ProbeU;
+@group(0) @binding(1) var<storage, read> instances: array<CharInst>;
+@group(0) @binding(2) var<storage, read_write> probes: array<vec4f>;
+${giSpecularBindings(1, 0)}
+${GI_SPECULAR_WGSL}
+
+fn probeAxis(face: u32) -> vec3f {
+  let s = select(-1.0, 1.0, (face & 1u) == 0u);
+  if (face < 2u) { return vec3f(s, 0.0, 0.0); }
+  if (face < 4u) { return vec3f(0.0, s, 0.0); }
+  return vec3f(0.0, 0.0, s);
+}
+
+@compute @workgroup_size(64) fn cs_probe(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= pu.count * ${GI_PROBE_FACES}u) { return; }
+  let inst = instances[idx / ${GI_PROBE_FACES}u];
+  let axis = probeAxis(idx % ${GI_PROBE_FACES}u);
+  let at = vec3f(inst.model[3].x, inst.feetY + ${GI_PROBE_HEIGHT.toFixed(1)}, inst.model[3].z) + pu.anchor;
+  let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(axis.y) > 0.5);
+  let t = normalize(cross(helper, axis));
+  let b = cross(axis, t);
+  var sum = giSpecCone(at, axis, ${GI_PROBE_CONE_TAN}, 0.5).rgb;
+  var weight = 1.0;
+  let tilt = 0.70710678;
+  for (var k = 0u; k < 4u; k++) {
+    let ang = f32(k) * 1.57079633;
+    let dir = normalize(axis * tilt + (t * cos(ang) + b * sin(ang)) * tilt);
+    sum += giSpecCone(at, dir, ${GI_PROBE_CONE_TAN}, 0.5).rgb * tilt;
+    weight += tilt;
+  }
+  let mean = sum / weight;
+  // NaN fails the comparison and becomes 0, as in sampleSpecularGI.
+  probes[idx] = vec4f(min(select(vec3f(0.0), mean, mean >= vec3f(0.0)), vec3f(60000.0)), 1.0);
+}
+`
+
+export const CHAR_WGSL = /* wgsl */ `
 ${CHAR_COMMON_WGSL}
 struct MatU {
   baseColor: vec4f,
@@ -208,6 +289,7 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(2) var panes: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> localLights: LocalLights;
 ${dynamicShadowBindings(1, 4)}
+@group(1) @binding(7) var<storage, read> giProbes: array<vec4f>;
 ${DYNAMIC_SHADOW_WGSL}
 ${SUNLIT}
 ${LIGHT}
@@ -234,6 +316,7 @@ struct VertOut {
   @location(7) ao: f32,
   @location(8) @interpolate(flat) hasAo: f32,
   @location(9) @interpolate(flat) fade: f32,
+  @location(10) @interpolate(flat) slot: u32,
 }
 
 @vertex fn vs(
@@ -274,6 +357,7 @@ struct VertOut {
   out.ao = aoIn.x;
   out.hasAo = inst.hasAo;
   out.fade = inst.fade;
+  out.slot = instIdx;
   return out;
 }
 
@@ -327,7 +411,19 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   }
   // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
   if (u.debugAo > 0.5) { return vec4f(vec3f(open * 0.22), 1.0); }
+  // Ambient light from the world's voxel GI at this body (#1066): its ambient cube, blended by the normal, goes through
+  // the march's own rule (giOverride in ambientLight: the GI replaces sky, bounce and room light, floored by nightFill
+  // and GI_FLOOR; giOpenness dims the sky reflection under cover), in the march's units and gain.
+  if (u.giOn > 0.5) {
+    let pb = in.slot * ${GI_PROBE_FACES}u;
+    let nn = n * n;
+    let cube = nn.x * select(giProbes[pb + 1u].rgb, giProbes[pb].rgb, n.x >= 0.0)
+      + nn.y * select(giProbes[pb + 3u].rgb, giProbes[pb + 2u].rgb, n.y >= 0.0)
+      + nn.z * select(giProbes[pb + 5u].rgb, giProbes[pb + 4u].rgb, n.z >= 0.0);
+    giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
+  }
   var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
+  giOverride = vec4f(0.0);
 
   // Add material emissive if present
   col += mat.emissive * 1.5;
@@ -338,12 +434,14 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
   }
 
-  // Night visibility fill + rim (matching people.ts so player & NPCs read clearly at night)
+  // Night visibility fill + rim (matching people.ts so player & NPCs read clearly at night). Where the GI ambient is
+  // live the fill is gone: it was ten times the world's nightFill on top of it, so a body glowed against a black wall
+  // and read the same under a lamp as under neon (#1066). The faint rim stays for the silhouette.
   let night = 1.0 - smoothstep(0.1, 0.5, g.day);
   if (night > 0.0) {
     let toEye = max(dot(n, -rd), 0.0);
     let bright = max(albedo.r, max(albedo.g, albedo.b));
-    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night;
+    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night * (1.0 - u.giOn);
     col += (NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(n.y, 0.0)) * night;
   }
 
@@ -438,6 +536,8 @@ export interface CharacterRendererStats {
   readonly drawnTriangles: number
   /** Skinned bodies drawn into the dynamic sun shadow map this frame (0 with `?charShadows=0`). */
   readonly shadowCasters: number
+  /** Skinned bodies lit by their own GI ambient probe this frame (0 where GI did not run, or with `?charGi=0`). */
+  readonly giProbed: number
   readonly activePlayerClip: string | null
   readonly activePlayerUpperClip: string | null
   readonly activePlayerTime: number
@@ -506,6 +606,12 @@ export interface CharacterRenderer {
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
   /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
   setDynamicShadowLive(live: boolean): void
+  /**
+   * Traces this frame's bodies' ambient probes through the voxel GI's radiance cache (#1066). Call after the march's
+   * GI inject and before the overlay pass, with the GI pass only when it ran this frame (`march.giRan`); with `null`
+   * the bodies keep the scene-wide ambient and night fill. The probe pipeline is built on first use.
+   */
+  recordGiProbe(encoder: GPUCommandEncoder, gi: VoxelGIPass | null): void
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
   /** The animation state drawn for a person (by seed) last frame, for Studio and check probes that measure the drawn joints (#1059); read only. */
@@ -582,6 +688,8 @@ interface CharGpuState {
   jointCapacity: number
   group0: GPUBindGroup
   pipelines: Map<string, GPURenderPipeline>
+  /** One ambient cube (`GI_PROBE_FACES` x `vec4f`) per instance slot, written by `cs_probe`, read by the colour pass. */
+  giProbeBuf: GPUBuffer
 }
 
 export function createCharacterRenderer(
@@ -610,6 +718,21 @@ export function createCharacterRenderer(
 
   let worldGroupCache: { panes: GPUTextureView; dyn: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
   let shadowGroupCache: { uniform: GPUBuffer; groups: readonly [GPUBindGroup, GPUBindGroup] } | null = null
+  /** The GI probe pass, built on first use (`recordGiProbe`): null until then, and null for good if it failed to build. */
+  let giProbe: {
+    readonly pipeline: GPUComputePipeline
+    readonly uniform: GPUBuffer
+    readonly group0: GPUBindGroup
+    readonly bgl1: GPUBindGroupLayout
+  } | null = null
+  let giProbeBuilding = false
+  /** Bind groups over the GI pass's cascades, by view set: `inject` swaps between two sets, and a new pass clears them. */
+  let giCascadeGroups: { pass: VoxelGIPass; byViews: Map<GPUTextureView, GPUBindGroup> } | null = null
+  const giProbeUniformRaw = new ArrayBuffer(16)
+  const giProbeUniformF32 = new Float32Array(giProbeUniformRaw)
+  const giProbeUniformU32 = new Uint32Array(giProbeUniformRaw)
+  let giProbedCount = 0
+  const giProbesOn = CHAR_GI_DEFAULT
   const castsOwnShadows = SKINNED_SHADOWS_DEFAULT
   /** Per queued draw, which cascades it is drawn into (bit 0: cascade 0, bit 1: cascade 1). */
   const shadowCascades = new Uint8Array(MAX_CHAR_INSTANCES)
@@ -684,6 +807,7 @@ export function createCharacterRenderer(
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
           { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
           { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+          { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         ],
       })
       const bgl2 = device.createBindGroupLayout({
@@ -775,6 +899,11 @@ export function createCharacterRenderer(
         size: INIT_JOINT_CAPACITY * 64,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       })
+      const giProbeBuf = device.createBuffer({
+        label: 'char-gi-probes',
+        size: MAX_CHAR_INSTANCES * GI_PROBE_FACES * 16,
+        usage: GPUBufferUsage.STORAGE,
+      })
       const group0 = device.createBindGroup({
         label: 'char-bg0',
         layout: bgl0,
@@ -789,7 +918,7 @@ export function createCharacterRenderer(
         bgl0, bgl1, bgl2, layout, module, sampler,
         whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
-        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf,
+        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
         pipelines: new Map(),
@@ -880,6 +1009,50 @@ export function createCharacterRenderer(
     return p
   }
 
+  /** Builds the GI probe compute pass once; on failure GI ambient stays off and the error is kept in `lastError`. */
+  async function buildGiProbe(g: CharGpuState): Promise<void> {
+    giProbeBuilding = true
+    try {
+      const bgl0 = device.createBindGroupLayout({
+        label: 'char-gi-probe-bgl0',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      })
+      const bgl1 = device.createBindGroupLayout({
+        label: 'char-gi-probe-bgl1',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        ],
+      })
+      const module = await shader(device, 'character-gi-probe', CHAR_GI_PROBE_WGSL)
+      const pipeline = await device.createComputePipelineAsync({
+        label: 'char-gi-probe',
+        layout: device.createPipelineLayout({ label: 'char-gi-probe-layout', bindGroupLayouts: [bgl0, bgl1] }),
+        compute: { module, entryPoint: 'cs_probe' },
+      })
+      const uniform = device.createBuffer({ label: 'char-gi-probe-u', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const group0 = device.createBindGroup({
+        label: 'char-gi-probe-bg0',
+        layout: bgl0,
+        entries: [
+          { binding: 0, resource: { buffer: uniform } },
+          { binding: 1, resource: { buffer: g.instanceBuf } },
+          { binding: 2, resource: { buffer: g.giProbeBuf } },
+        ],
+      })
+      giProbe = { pipeline, uniform, group0, bgl1 }
+    } catch (err) {
+      lastError = `GI probe: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+
   function worldGroupFor(g: CharGpuState, panes: GPUTextureView): GPUBindGroup {
     // The dynamic shadow map is made lazily and replaced when the quality changes: key on it too.
     const dyn = march.dynShadowSource()
@@ -898,6 +1071,7 @@ export function createCharacterRenderer(
             { binding: 4, resource: { buffer: dyn.uniform } },
             { binding: 5, resource: dyn.view },
             { binding: 6, resource: dyn.sampler },
+            { binding: 7, resource: { buffer: g.giProbeBuf } },
           ],
         }),
       }
@@ -1511,6 +1685,10 @@ export function createCharacterRenderer(
       frameUniformData[46] = anchorScratch[2]
       // Off until this frame's cascades are drawn: `setDynamicShadowLive` turns it on after `shadows.render`.
       frameUniformData[FRAME_DYN_ON] = 0
+      // Off until this frame's probes are traced: `recordGiProbe` turns it on after the march's GI inject.
+      frameUniformData[FRAME_GI_ON] = 0
+      frameUniformData[FRAME_GI_ON + 1] = CHAR_GI_GAIN
+      giProbedCount = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
       device.queue.writeBuffer(gpu.instanceBuf, 0, instanceData, 0, queued.length * INSTANCE_FLOATS)
@@ -1652,6 +1830,48 @@ export function createCharacterRenderer(
       frameUniformData[FRAME_DYN_ON] = live && castsOwnShadows ? 1 : 0
       device.queue.writeBuffer(gpu.frameUniform, FRAME_DYN_ON * 4, frameUniformData, FRAME_DYN_ON, 1)
     },
+    recordGiProbe(encoder, gi) {
+      if (!gpu || !queued.length || !preparedFormat) return
+      const g = gpu
+      let live = false
+      if (gi && giProbesOn) {
+        if (!giProbe && !giProbeBuilding) void buildGiProbe(g)
+        if (giProbe) {
+          const views = gi.cascadeViews
+          if (giCascadeGroups?.pass !== gi) giCascadeGroups = { pass: gi, byViews: new Map() }
+          let group1 = giCascadeGroups.byViews.get(views[0])
+          if (!group1) {
+            group1 = device.createBindGroup({
+              label: 'char-gi-probe-bg1',
+              layout: giProbe.bgl1,
+              entries: [
+                { binding: 0, resource: views[0] },
+                { binding: 1, resource: views[1] },
+                { binding: 2, resource: views[2] },
+                { binding: 3, resource: gi.cascadeSampler },
+                { binding: 4, resource: { buffer: gi.specularParams } },
+              ],
+            })
+            giCascadeGroups.byViews.set(views[0], group1)
+          }
+          giProbeUniformF32[0] = anchorScratch[0]
+          giProbeUniformF32[1] = anchorScratch[1]
+          giProbeUniformF32[2] = anchorScratch[2]
+          giProbeUniformU32[3] = queued.length
+          device.queue.writeBuffer(giProbe.uniform, 0, giProbeUniformRaw)
+          const pass = encoder.beginComputePass({ label: 'char-gi-probe' })
+          pass.setPipeline(giProbe.pipeline)
+          pass.setBindGroup(0, giProbe.group0)
+          pass.setBindGroup(1, group1)
+          pass.dispatchWorkgroups(Math.ceil((queued.length * GI_PROBE_FACES) / 64))
+          pass.end()
+          live = true
+          giProbedCount = queued.length
+        }
+      }
+      frameUniformData[FRAME_GI_ON] = live ? 1 : 0
+      device.queue.writeBuffer(g.frameUniform, FRAME_GI_ON * 4, frameUniformData, FRAME_GI_ON, 1)
+    },
     stats() {
       return {
         loadedModels: [...models.values()].map(modelInfo),
@@ -1661,6 +1881,7 @@ export function createCharacterRenderer(
         drawnInstances: queued.length,
         drawnTriangles: lastDrawnTris,
         shadowCasters: shadowCasterCount,
+        giProbed: giProbedCount,
         activePlayerClip: lastPlayerClip,
         activePlayerUpperClip: lastPlayerUpperClip,
         activePlayerTime: +lastPlayerTime.toFixed(3),

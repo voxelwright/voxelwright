@@ -399,7 +399,7 @@ export function hud(input: Input): Hud {
   // A cue's size is kept in screen px, so a new HUD zoom measures it again and writes its place again (#1184).
   if (typeof addEventListener === 'function') addEventListener(HUD_SCALE_EVENT, () => { for (const c of shown) { c.w = 0; c.h = 0; c.lastX = NaN; c.lastY = NaN } })
   type HudRect = { left: number; top: number; right: number; bottom: number }
-  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
   let cachedClear: HudRect[] = []
   let cachedChrome: HudRect[] = []
   let cachedRightCol: HudRect[] = []

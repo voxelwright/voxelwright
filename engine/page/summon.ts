@@ -132,12 +132,12 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   const isTouch = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
 
   // Clear the delivery prompt synchronously on direct alive.mount() calls without editing living.ts.
-  const aliveObj = opts.alive as unknown as { mount?: (thing: Thing | null) => void }
+  const aliveObj = opts.alive as unknown as { mount?: (thing: Thing | null, o?: unknown) => void }
   if (typeof aliveObj.mount === 'function') {
     const origMount = aliveObj.mount
-    aliveObj.mount = function (thing: Thing | null) {
+    aliveObj.mount = function (thing: Thing | null, o?: unknown) {
       if (thing) dismissNotice()
-      return origMount.call(this, thing)
+      return origMount.call(this, thing, o)
     }
   }
 
@@ -488,7 +488,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         active = thing
         dismissNotice()
         if (!opts.alive.riding) {
-          const prompt = isTouch() ? 'Car delivered nearby: tap to drive' : `Car delivered nearby: press ${actions.glyph('vehicle', 'keyboard')} to drive`
+          const prompt = isTouch() ? 'Car delivered nearby: walk up to it, look at it and tap the wheel' : `Car delivered nearby: walk up to it and press ${actions.glyph('vehicle', 'keyboard')}`
           clearDeliveredNotice = opts.hud.notice(prompt, 4000) ?? null
         }
         return thing

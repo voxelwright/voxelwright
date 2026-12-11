@@ -135,11 +135,15 @@
   @media (pointer: fine) {
     html:has([data-panel="phone-toast"].show) #notices { max-width: min(420px, calc(100vw - 780px)); }
   }
+  /* By touch no popup stands in the middle of the picture, where the road ahead and the player are (#1276,
+     test/hud-popups.mjs). Upright, notices, the stunt score and phone messages stand in a column at the left edge under
+     the minimap and the street's name; the keys of the car above them are at the right. */
   @media (pointer: coarse) and (orientation: portrait) {
-    #notices { top: calc(env(safe-area-inset-top, 0px) + 132px); max-width: min(362px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px)); }
-    html.riding #notices { top: calc(env(safe-area-inset-top, 0px) + 182px); }
-    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 226px); }
-    html.riding:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 278px); }
+    #notices { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; max-width: min(232px, 62vw); }
+    #notices p { text-align: left; font-size: 12px; line-height: 1.25; padding: 4px 10px; }
+    /* (The police's stars push the street's name down a line, and this column with it.) */
+    html:not(.in-interior):has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) #notices { top: calc(env(safe-area-inset-top, 0px) + 160px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 190px); }
     html.in-interior #notices,
     html.in-interior.riding #notices,
     html.in-interior:has([data-panel="phone-toast"].show) #notices,
@@ -156,8 +160,9 @@
   @media (pointer: coarse) and (orientation: landscape) {
     #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
     html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
-    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 108px); }
-    html.driving:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 170px); }
+    html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 72px); }
+    /* (At the wheel a phone message takes the top band: the notice goes to the bottom edge, between the two thumbs.) */
+    html.driving:has([data-panel="phone-toast"].show) #notices { top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
     html.in-interior #notices,
     html.in-interior.driving #notices,
     html.in-interior:has([data-panel="phone-toast"].show) #notices,
@@ -270,9 +275,35 @@
     [data-panel="stunts"] .st-score { font-size: 19px; }
     [data-panel="stunts"] .st-mult { min-width: 24px; height: 19px; font-size: 11px; }
     [data-panel="stunts"] .st-chain { font-size: 10px; }
+    /* A long name with a big score takes a second line, never cut off at the panel's ends. */
+    [data-panel="stunts"] .st-row { flex-wrap: wrap; row-gap: 3px; }
+  }
+  /* On its side the panel stays narrow enough to stand clear of the speed beside it. */
+  @media (pointer: coarse) and (orientation: landscape) {
+    [data-panel="stunts"] { max-width: min(210px, calc(100vw - 28px)); }
   }
   @media (pointer: coarse) and (orientation: portrait) {
-    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 212px); }
+    [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(256px, 70vw); padding: 4px 8px 6px; gap: 2px; border-radius: 8px; }
+    [data-panel="stunts"].pop { transform: scale(1.04); transform-origin: left center; }
+    /* Upright the figures never wrap: Apple's wider fonts put the multiplier on a second line, which pushed the notice
+       under the panel into the middle of the screen. Smaller type leaves them room on the one line. */
+    [data-panel="stunts"] .st-row { flex-wrap: nowrap; justify-content: flex-start; column-gap: 5px; }
+    [data-panel="stunts"] .st-label { font-size: 10px; letter-spacing: 0.02em; }
+    [data-panel="stunts"] .st-score { font-size: 17px; }
+    [data-panel="stunts"] .st-mult { min-width: 22px; height: 17px; padding: 0 5px; font-size: 10px; white-space: nowrap; }
+    /* The score and a phone message stand where the street's name does at the wheel: the name steps aside for them. */
+    html.driving:has([data-panel="phone-toast"].show) #where,
+    html.driving:has([data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #where { visibility: hidden; }
+    [data-panel="stunts"] .st-chain { display: none; }
+    html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 154px); }
+    /* (A message from the phone has the column's top while it is up.) */
+    html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
+  }
+  /* On its side, at the very top, right of the speed. */
+  @media (pointer: coarse) and (orientation: landscape) {
+    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 8px); left: calc(50% + 46px); padding: 4px 10px 6px; }
+    [data-panel="stunts"] .st-chain { display: none; }
+    html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }
   @media (prefers-reduced-motion: reduce) {
     [data-panel="stunts"], [data-panel="stunts"].pop { animation: none !important; transition: opacity 0.12s linear !important; }

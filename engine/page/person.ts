@@ -12,6 +12,7 @@ import type { FootSound } from './sound/environment.ts'
 // are, as it always said where its eye was; the world's process is the judge of what that body is struck by.
 import { actions } from './actions.ts'
 import type { Extra } from './wear.ts'
+import type { WeaponMesh } from './weapon-mesh.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
@@ -131,8 +132,8 @@ export interface Me {
   canopy: boolean
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
-  /** Equipped combat weapon visual state (weapon-pose.ts): boxes on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
-  weapon: { carry?: Extra[]; move?: Doing; strafe?: boolean; anim?: PersonWeaponAnim } | null
+  /** Equipped combat weapon visual state (weapon-pose.ts): mesh on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
+  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; anim?: PersonWeaponAnim } | null
   /** Whether the player's own character figure was drawn in third-person on the last prepare. */
   readonly visible: boolean
   /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
@@ -280,13 +281,13 @@ export function person(o: {
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
-    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, vaulting: vaultingOut, gettingUp: gettingUpOut })
+    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut })
     return [shown]
   })
-  // What it has on: a rule's look, and what its hand carries (picked-up thing, or equipped weapon). Made again only when one of them is another.
+  // What it has on: a rule's look and the thing picked up by its hand. Rebuild when either changes.
   let worn: { of: Limbs['look']; carry: Extra[] | undefined; look: Limbs['look'] } | null = null
   const dressed = () => {
-    const heldCarry = carry ?? (!phoneReading ? weapon?.carry : undefined)
+    const heldCarry = carry
     if (worn && worn.of === limbs.look && worn.carry === heldCarry) return worn.look
     worn = { of: limbs.look, carry: heldCarry, look: heldCarry ? { ...(limbs.look ?? {}), carry: heldCarry } : limbs.look }
     return worn.look

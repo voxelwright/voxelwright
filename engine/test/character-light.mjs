@@ -2,13 +2,20 @@
 // (noon sun, building shade, night under a street lamp, a storefront at night) at play distance, saves the
 // frames and the luminance of the character, the voxel figure, the wall behind them and the ground.
 //
-//   node test/character-light.mjs [--out dir] [--query 'charShadows=0'] [--pack resident-01-tech-founder]
+// At night (the lamp and the storefront) it fails when the skinned body reads much brighter than the street it stands
+// in: a body can be no brighter than its clothes' albedo (at most about 4 times the street's) lets it be under the
+// same light, plus a little for its rim. Main's strong night fill read 0.14 to 0.18 against about 0 (#1066); with the
+// voxel GI ambient it is off (`?charGi=0` brings it back for the "before" frames). The check needs the GI, so it reads
+// only frames where the world's GI ran (Ultra here), and passes there only when the bodies are lit by it too.
+//
+//   node test/character-light.mjs [--out dir] [--query 'charGi=0'] [--pack resident-01-tech-founder]
 //
 // Without --out it writes to the system temp folder and prints where.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { shotBuffer, start, still } from './kit.mjs'
+import { decodePng } from './sf-towers.mjs'
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -41,6 +48,22 @@ const settledView = (page) => page.waitForFunction(() => {
 
 const { city, check, failures, finish } = await start()
 const results = []
+/** Linear luminance, the mean of a 20 x 20 pixel box round a point given in fractions of the frame. */
+const boxLuma = (img, at) => {
+  const lin = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+  const cx = Math.round(at[0] * img.w), cy = Math.round(at[1] * img.h)
+  let sum = 0, n = 0
+  for (let y = cy - 10; y < cy + 10; y++) for (let x = cx - 10; x < cx + 10; x++) {
+    if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue
+    const o = (y * img.w + x) * 4
+    sum += 0.2126 * lin(img.data[o]) + 0.7152 * lin(img.data[o + 1]) + 0.0722 * lin(img.data[o + 2])
+    n++
+  }
+  return n ? sum / n : NaN
+}
+/** Clothes against the street: the most a body's albedo outweighs asphalt and pavement (0.5 against 0.12), and its rim. */
+const NIGHT_ALBEDO_RATIO = 4
+const NIGHT_RIM = 0.03
 try {
   const page = await city(`quality=ultra&fire=0&rest=0${extra ? `&${extra}` : ''}`)
   await still(page)
@@ -103,12 +126,27 @@ try {
         wall: proj([mid[0], mid[1] + 13, mid[2]]),
         ground: proj(mid),
         drawn: s.drawnInstances,
+        giProbed: s.giProbed ?? 0,
+        giActive: Boolean(e.gi?.active),
+        charError: s.lastError ?? null,
         dynActive: Boolean(d?.active),
         preset: e.graphics?.preset,
       }
     })
-    results.push({ light: L.name, ...spots })
-    console.log(`  ${L.name}: skinned ${spots.drawn}, dynamic shadows ${spots.dynActive ? 'on' : 'off'}, preset ${spots.preset}`)
+    const img = decodePng(png)
+    const luma = Object.fromEntries(['skinnedChest', 'skinnedLegs', 'voxelChest', 'wall', 'ground'].map((k) => [k, +boxLuma(img, spots[k]).toFixed(4)]))
+    results.push({ light: L.name, ...spots, luma })
+    console.log(`  ${L.name}: skinned ${spots.drawn} (${spots.giProbed} GI-lit, world GI ${spots.giActive ? 'on' : 'off'}), dynamic shadows ${spots.dynActive ? 'on' : 'off'}, preset ${spots.preset}, luminance ${JSON.stringify(luma)}`)
+    // A probe pass that failed to build leaves the bodies on the old ambient with only `lastError` to say so.
+    if (spots.giActive && !extra.includes('charGi=0')) {
+      check(spots.giProbed > 0, `${L.name}: the world's GI ran and ${spots.giProbed} bodies were lit by it${spots.charError ? ` (character error: ${spots.charError})` : ''}`)
+    }
+    // Wherever the world's GI runs, whatever the characters do with it (main and `?charGi=0` fail here).
+    if ((L.name === 'lamp' || L.name === 'neon') && spots.giActive) {
+      const street = Math.max(luma.wall, luma.ground)
+      const most = NIGHT_ALBEDO_RATIO * street + NIGHT_RIM
+      check(luma.skinnedChest <= most, `${L.name}: the skinned chest reads ${luma.skinnedChest} against the street's ${street}, at most ${most.toFixed(3)} (no glow in the dark, #1066)`)
+    }
   }
 } catch (e) {
   failures.push(String(e.stack ?? e))

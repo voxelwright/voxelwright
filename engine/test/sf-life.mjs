@@ -390,14 +390,14 @@ try {
     // (In the realm from here, #450: in its first view, a still picture, no key means anything.)
     await page.evaluate(() => globalThis.engine.first?.engage())
     // (The eye there first: on foot, the person is set down where the eye is, and moving the eye after leaves them.)
-    await page.evaluate((c) => { const e = globalThis.engine; e.me.walk(false); const side = c.heading + Math.PI / 2; Object.assign(e.pose, { x: (c.x + Math.cos(side) * 30) / 10, z: (c.z + Math.sin(side) * 30) / 10, y: e.ground((c.x + Math.cos(side) * 30) / 10, (c.z + Math.sin(side) * 30) / 10) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)) }); e.me.walk(true) }, car)
+    await page.evaluate((c) => { const e = globalThis.engine; e.me.walk(false); const side = c.heading + Math.PI / 2; Object.assign(e.pose, { x: (c.x + Math.cos(side) * 24) / 10, z: (c.z + Math.sin(side) * 24) / 10, y: e.ground((c.x + Math.cos(side) * 24) / 10, (c.z + Math.sin(side) * 24) / 10) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)) }); e.me.walk(true) }, car)
     await page.evaluate(() => { const e = globalThis.engine; globalThis.__gaps = []; globalThis.__stop = e.watch((g) => globalThis.__gaps.push(g)) })
     const woke = await page.waitForFunction(() => globalThis.engine.alive.near !== null, null, { timeout: 30_000 }).then(() => true, () => false)
     await page.waitForTimeout(1000)
     // What F would take is the living thing nearest; if that is another (a van woken beside it), from its other side.
     const isIt = () => page.evaluate((c) => { const e = globalThis.engine, w = e.alive.near && e.alive.where(e.alive.near); return !!w && Math.hypot(w.at[0] - c.x, w.at[2] - c.z) < 20 }, car)
     if (woke && !(await isIt())) {
-      await page.evaluate((c) => { const e = globalThis.engine, side = c.heading - Math.PI / 2, x = (c.x + Math.cos(side) * 30) / 10, z = (c.z + Math.sin(side) * 30) / 10; e.me.walk(false); Object.assign(e.pose, { x, z, y: e.ground(x, z) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)) }); e.me.walk(true) }, car)
+      await page.evaluate((c) => { const e = globalThis.engine, side = c.heading - Math.PI / 2, x = (c.x + Math.cos(side) * 24) / 10, z = (c.z + Math.sin(side) * 24) / 10; e.me.walk(false); Object.assign(e.pose, { x, z, y: e.ground(x, z) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)) }); e.me.walk(true) }, car)
       await page.waitForTimeout(2500)
     }
     results.nearIsChosen = woke && await isIt()

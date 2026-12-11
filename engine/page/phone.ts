@@ -289,25 +289,30 @@ html[data-input="pad"] .ph-trig-kbd { display: none; }
   transform: translateY(0) scale(1);
 }
 @media (pointer: coarse) and (orientation: portrait) {
+  /* At the left edge under the minimap, never over the middle of the picture (#1276). */
   [data-panel="phone-toast"] {
-    top: calc(env(safe-area-inset-top, 0px) + 130px);
-    left: 50%;
+    top: calc(env(safe-area-inset-top, 0px) + 134px);
+    left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px));
     right: auto;
-    transform: translateX(-50%) translateY(-12px) scale(0.95);
+    transform: translateY(-12px) scale(0.95);
   }
-  html.riding [data-panel="phone-toast"] {
-    top: calc(env(safe-area-inset-top, 0px) + 182px);
+  html:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="phone-toast"] {
+    top: calc(env(safe-area-inset-top, 0px) + 160px);
   }
   [data-panel="phone-toast"].show {
-    transform: translateX(-50%) translateY(0) scale(1);
+    transform: translateY(0) scale(1);
   }
   [data-panel="phone-toast"] .ph-island {
     min-width: 0;
-    max-width: min(362px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+    max-width: min(250px, calc(66vw / var(--hud-scale, 1)));
+    gap: 8px;
+    padding: 6px 10px 6px 9px;
+    border-radius: 16px;
   }
   html.in-interior [data-panel="phone-toast"],
   html.in-interior.riding [data-panel="phone-toast"] {
     top: auto;
+    left: 50%;
     bottom: calc(env(safe-area-inset-bottom, 0px) + 198px);
     transform: translateX(-50%) translateY(12px) scale(0.95);
   }
