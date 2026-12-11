@@ -521,10 +521,13 @@ try {
       ['https://voxels.world/studio/audio', null, '/studio/finish'],
       ['https://host.example/audio/', '/audio/api/status', '/finish'],
       ['https://host.example/audio', null, '/finish'],
+      // A doubled slash must not turn the API route into another origin's address.
+      ['https://host.example//elsewhere.example/', '/elsewhere.example/api/status', '/studio/finish'],
     ]
     const misrouted = mounts.filter(([href, api, finish]) => {
       const at = new URL(href)
-      const finishAt = new URL(helpers.resolveFinishUrl(at.pathname), at).pathname
+      const to = new URL(helpers.resolveFinishUrl(at.pathname), at)
+      const finishAt = to.pathname
       // (A bare mount has no API case: the page's own ./ assets need the trailing slash.)
       const apiAt = api && runInNewContext(`${baseSrc}\n;workbenchPath('/api/status')`, { URL, location: at })
       return finishAt !== finish || apiAt !== api
@@ -825,6 +828,10 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk
     const probeOut = JSON.parse(execFileSync(process.execPath, [probeScript], { encoding: 'utf8' }).trim())
     check(probeOut.dialBound, 'a mounted monitor dial stays bound: turning its range moves the knob')
     check(probeOut.arrowPicks, 'arrow keys pick through a radio bank, with one tab stop')
+    check(
+      !/querySelector(All)?\(`[^`]*aria-label="\$\{(?!CSS\.escape)/.test(js),
+      'a label put into a selector is escaped (a station name may hold a quote)',
+    )
     check(
       probeOut.cv0 > 0 &&
         probeOut.cv1 === probeOut.cv0 &&

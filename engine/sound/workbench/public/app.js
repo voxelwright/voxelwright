@@ -24,7 +24,8 @@ import {
 } from '/kit/src/index.js'
 
 // Resolve workbench-relative routes from the page, even when this module is bundled in assets/.
-const workbenchBase = new URL('.', location.href).pathname.replace(/\/$/, '')
+// (Leading slashes collapse to one: a base of `//host` would send the API calls, uploads included, to another origin.)
+const workbenchBase = new URL('.', location.href).pathname.replace(/\/$/, '').replace(/^\/+/, '/')
 const workbenchPath = (path) => workbenchBase + path
 
 // ── Audio-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
@@ -437,7 +438,7 @@ function radioKeys(group) {
     // A pick may rebuild the pane: focus the same key in the bank that is there now.
     const now = radios[to].isConnected
       ? radios[to]
-      : document.querySelectorAll(`[role="radiogroup"][aria-label="${group.getAttribute('aria-label')}"] [role="radio"]`)[to]
+      : document.querySelectorAll(`[role="radiogroup"][aria-label="${CSS.escape(group.getAttribute('aria-label'))}"] [role="radio"]`)[to]
     now?.focus()
   })
   group.addEventListener('click', oneStop)
@@ -518,7 +519,7 @@ function tabs(label, items, current, onPick, { cls = 'workshop-tabs' } = {}) {
     const held = list.contains(document.activeElement)
     onPick(picked)
     // The pick rebuilds the pane, this bank included, so focus follows to the new bank's key.
-    if (held) queueMicrotask(() => document.querySelector(`[role="tablist"][aria-label="${label}"] [data-value="${picked}"]`)?.focus())
+    if (held) queueMicrotask(() => document.querySelector(`[role="tablist"][aria-label="${CSS.escape(label)}"] [data-value="${CSS.escape(picked)}"]`)?.focus())
   })
   return el('div', { class: 'workshop-tabs-well' }, list)
 }
