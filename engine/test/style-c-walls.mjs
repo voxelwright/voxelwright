@@ -6,6 +6,8 @@
 //   node engine/test/style-c-walls.mjs --png DIR --off DIR   captured frames (style-c-anchors.mjs): skyline-day,
 //                                                       hill-day-car, golden-hour; --png and --off may each be given
 //                                                       more than once (the first that holds a camera is read)
+//   node engine/test/style-c-walls.mjs --tiles DIR     also the city's mix of wall hues on real tiles (a release's
+//                                                       tiles/0, BAY1): the 40 densest and hill-day-car's 204_263
 //   node engine/test/style-c-walls.mjs --plates DIR    re-measure the artbook plates (private, not in the repo)
 //   node engine/test/style-c-walls.mjs --self-check    the classifier and the frame judge on made-up boxes
 //
@@ -118,6 +120,8 @@ export const FRAMES = {
 /** The fails of one camera's frame: hues off the plates, too many pale walls, walls darker than with the style off. */
 export function judgeFrame(on, off) {
   const fails = []
+  // A camera none of whose boxes could be read (every one in deep shadow, or the frame black) proves nothing: a fail.
+  if (!on.boxes) fails.push('no wall box could be read (all under the 0.35 light floor)')
   if (on.coloured && on.offPlate / on.coloured > BOUNDS.offPlateMax) {
     const which = on.read.filter((r) => r.kind === 'colour' && offPlate(r.h)).map((r) => `H${r.h.toFixed(0)}`).join(' ')
     fails.push(`${on.offPlate} of ${on.coloured} coloured walls in hues the plates never paint (${which}; max share ${BOUNDS.offPlateMax.toFixed(3)})`)
@@ -128,6 +132,7 @@ export function judgeFrame(on, off) {
   if (off) {
     const diffs = on.read.map((r) => { const o = off.read.find((q) => q.box === r.box); return o ? r.v - o.v : null }).filter((d) => d !== null).sort((a, b) => a - b)
     drop = diffs.length ? diffs[diffs.length >> 1] : null
+    if (on.boxes && !diffs.length) fails.push('no wall box could be read in both this frame and the style-off one')
     if (drop !== null && drop < -BOUNDS.valueTol) fails.push(`walls darker than with the style off: median value ${drop >= 0 ? '+' : ''}${drop.toFixed(3)} (min -${BOUNDS.valueTol})`)
   }
   return { fails, share, drop }
@@ -204,6 +209,14 @@ function selfCheck() {
   b.forEach((r, i) => { r.box = a[i].box })
   if (!judgeFrame(set(a), set(b)).fails.length) fails.push('the judge passed walls 0.1 darker than with the style off')
   if (judgeFrame(set(b), set(b)).fails.length) fails.push('the judge failed walls as light as with the style off')
+  if (!judgeFrame(set([]), null).fails.length) fails.push('the judge passed a frame with no readable wall')
+  const dark = set([box(0.7, 30)]); dark.read[0].box = ['elsewhere']
+  if (!judgeFrame(dark, set(b)).fails.length) fails.push('the judge passed a frame with no wall read in the style-off one too')
+  // The city's mix (--tiles): a street all gold and orange fails, a coastal mix passes.
+  const mono = Array.from({ length: 100 }, (_, i) => (i % 3 ? 3 : 2)), mixed = Array.from({ length: 100 }, (_, i) => [3, 1, 2, 13, 14, 23, 9, 0][i % 8])
+  if (!judgeMix(mono, 'made-up').length) fails.push('the mix judge passed a street of gold and orange')
+  if (judgeMix(mixed, 'made-up').length) fails.push(`the mix judge failed a coastal mix: ${judgeMix(mixed, 'made-up')}`)
+  if (!judgeMix([...mixed.slice(0, 99), 4], 'made-up', true).length) fails.push('the mix judge passed a lemon wall')
   for (const f of fails) console.log(`  FAIL ${f}`)
   console.log(`style-c-walls self-check: ${fails.length ? 'FAIL' : 'ok'}`)
   process.exit(fails.length ? 1 : 0)
@@ -288,6 +301,66 @@ function intFn(wgsl, name, consts) {
   return new Function(...Object.keys(consts), `return function ${name}(${params.join(', ')}) {${body}}`)(...Object.values(consts))
 }
 
+/** The most of a city's (or a street's) coloured plaster walls one hue may hold under Style C: the hill-day-car street
+ * of Wave 7A-1 (#1103) read as one amber with gold at 34% of coloured walls on the 40 densest tiles; the plates show
+ * no colour on more than about a fifth of their fronts. */
+export const MIX_MAX_SHARE = 0.22
+/** The families a street's guessed walls must span (hues of the 24-step wheel, kinds.rs): warm terracotta, coral,
+ * orange and blush; coastal blue; warm ochre. */
+export const MIX_FAMILIES = { warm: [0, 1, 2, 23], blue: [12, 13, 14], ochre: [3] }
+/** The fails of a mix of wall hues (0 to 23): one hue over `MIX_MAX_SHARE`. With `guessed` (walls the bake guessed;
+ * a measured wall keeps its hue, on the plates or not), also any wall in a hue no plate paints, and a mix that does not
+ * span every family in `MIX_FAMILIES`. */
+export function judgeMix(hues, where, guessed = false) {
+  const fails = [], n = hues.length, count = new Array(24).fill(0)
+  for (const h of hues) count[h]++
+  if (!n) return [`${where}: no coloured plaster wall`]
+  const top = count.indexOf(Math.max(...count))
+  if (count[top] / n > MIX_MAX_SHARE) fails.push(`${where}: hue ${top} holds ${(100 * count[top] / n).toFixed(1)}% of ${n} coloured walls (max ${MIX_MAX_SHARE * 100}%)`)
+  const off = guessed ? hues.filter((h) => h === 4 || h === 5 || (h >= 15 && h <= 22)).length : 0
+  if (off) fails.push(`${where}: ${off} coloured walls in hues no plate paints`)
+  if (guessed) for (const [name, hs] of Object.entries(MIX_FAMILIES)) if (!hs.some((h) => count[h])) fails.push(`${where}: no ${name} wall among ${n} guessed ones`)
+  return fails
+}
+
+/** The city's mix on real tiles: the 40 densest (by size, where the streets are) and hill-day-car's tile. */
+async function tiles(core, dir, fail, notes) {
+  const { readdirSync, statSync } = await import('node:fs')
+  if (!existsSync(dir)) return fail(`--tiles ${dir}: no such directory`)
+  const files = readdirSync(dir).filter((f) => /^-?\d+_-?\d+\.bay$/.test(f)).map((f) => ({ f, size: statSync(join(dir, f)).size })).sort((a, b) => b.size - a.size)
+  const HILL = '204_263.bay'
+  if (!files.some((x) => x.f === HILL)) return fail(`--tiles ${dir}: no ${HILL} (hill-day-car's tile)`)
+  const hued = (k) => (k & 15) === PLASTER && (k >> 8) >= 16
+  const read = (f) => {
+    const bytes = readFileSync(join(dir, f))
+    if (bytes.subarray(0, 4).toString() !== 'BAY1') return null
+    const off = cook(core, bytes, false).walls, on = cook(core, bytes, true).walls, raw = rawRows(bytes)
+    if (raw.length !== on.length) { fail(`--tiles ${f}: ${raw.length} raw rows, ${on.length} cooked buildings`); return null }
+    // Guessed as bay.rs's read_bay1 has it: no evidence bit over the trim, no painted cells (the cooked wall is the
+    // row's own), and a kind in the bake's guessed signature.
+    const guessed = (i) => !raw[i].evidence && off[i] === (raw[i].wall & 0xffff) && bakeGuessed(off[i])
+    return { all: on.filter(hued).map(hueOf), guessed: on.filter((k, i) => hued(k) && guessed(i)).map(hueOf) }
+  }
+  const dense = files.slice(0, 40).map((x) => read(x.f)).filter(Boolean)
+  if (dense.length < 40) fail(`--tiles: only ${dense.length} of the 40 densest tiles are raw BAY1`)
+  const city = dense.flatMap((t) => t.all), hill = read(HILL)
+  for (const f of judgeMix(city, '40 densest tiles')) fail(f)
+  for (const f of judgeMix(dense.flatMap((t) => t.guessed), '40 densest tiles, guessed walls', true)) fail(f)
+  for (const f of judgeMix(hill.all, `hill-day-car's tile ${HILL}`)) fail(f)
+  for (const f of judgeMix(hill.guessed, `hill-day-car's tile ${HILL}, guessed walls`, true)) fail(f)
+  const share = (hs) => { const c = new Array(24).fill(0); hs.forEach((h) => c[h]++); const top = c.indexOf(Math.max(...c)); return `gold ${(100 * c[3] / hs.length).toFixed(1)}%, most hue ${top} ${(100 * c[top] / hs.length).toFixed(1)}%` }
+  notes.push(`tiles: 40 densest, ${city.length} coloured plaster walls, ${share(city)}; ${HILL}: ${hill.all.length}, ${share(hill.all)}`)
+}
+/** A raw BAY1 pack's building rows (bay.rs `read_bay1`): each one's wall kind and whether photographs measured it. */
+function rawRows(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), head = Array.from({ length: 16 }, (_, i) => v.getInt32(4 * i, true))
+  const gw = head[5], tw = head[8] > 0 ? head[9] : 0
+  let o = 64 + gw * gw * 2 + tw * tw * 2 + tw * tw * 2 + (head[15] & 1 ? tw * tw * 2 : 0)
+  return Array.from({ length: head[12] }, (_, i) => ({ wall: v.getInt32(o + 24 * i + 8, true), evidence: ((v.getInt32(o + 24 * i + 12, true) >>> 16) & 1) === 1 }))
+}
+/** Whether a wall kind is one the bake's guess gives (bay.rs `style_c_guessed`), from bake.py's own lists. */
+let bakeGuessed = () => false
+
 async function check() {
   const fails = [], notes = []
   const fail = (x) => fails.push(x)
@@ -314,6 +387,7 @@ async function check() {
   const wasm = resolve(here, arg('--wasm', 'page/core.wasm'))
   const core = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasm)), {}).exports
   const guess = bakeGuess()
+  bakeGuessed = (k) => (k & 15) === PLASTER && (k >> 8) >= 16 && guess.hues.includes(hueOf(k)) && guess.tones.includes(toneOf(k))
   const lone = (wall, trim = kind(PLASTER, WHITE)) => bay1([{ lo: [100, 100], hi: [176, 300], wall, trim, seed: 7 }])
   const near = new Map(), offPlateHue = (h) => h === 4 || h === 5 || (h >= 15 && h <= 22)
   const guessed = [...new Set(guess.hues)].flatMap((h) => [...new Set(guess.tones)].map((t) => kind(PLASTER, colour(h, t))))
@@ -335,8 +409,8 @@ async function check() {
     if (vOn < vOff - 1e-4) fail(`a measured ${h}/${t} wall is drawn darker under Style C (value ${vOn.toFixed(3)} against ${vOff.toFixed(3)})`)
   }
   // A guess that moves to a hue its trim already has: the trim goes white, so the two still part.
-  const lemon = cook(core, lone(kind(PLASTER, colour(4, 0)), kind(PLASTER, colour(3, 3))), true)
-  if (lemon.walls[0] !== kind(PLASTER, colour(3, 3)) || lemon.trims[0] !== kind(PLASTER, WHITE)) fail(`a lemon guess with gold trim came out wall ${lemon.walls[0] >> 8}, trim ${lemon.trims[0] >> 8} (want gold ${colour(3, 3)} and white trim)`)
+  const lemon = cook(core, lone(kind(PLASTER, colour(4, 0)), kind(PLASTER, colour(13, 3))), true)
+  if (lemon.walls[0] !== kind(PLASTER, colour(13, 3)) || lemon.trims[0] !== kind(PLASTER, WHITE)) fail(`a lemon guess with cerulean trim came out wall ${lemon.walls[0] >> 8}, trim ${lemon.trims[0] >> 8} (want cerulean ${colour(13, 3)} and white trim)`)
   // A street of guesses wall to wall: moved apart by the nudge, never back off the plates.
   const street = Array.from({ length: 12 }, (_, i) => ({ lo: [i * 30, 100], hi: [i * 30 + 30, 300], wall: guessed[(i * 5) % guessed.length], trim: kind(PLASTER, WHITE), seed: i * 37 }))
   const moved = cook(core, bay1(street), true).walls
@@ -376,7 +450,7 @@ async function check() {
     }
     // Every house of the census as both bakes colour it, alone (not nudged): the far's slot, and whether it draws the
     // near's colour. The near's grey guesses cannot match (the far cannot tell them); they are counted, not failed.
-    let found = 0, agree = 0, coloured = 0, greys = 0
+    let found = 0, agree = 0, coloured = 0, greys = 0, split = 0
     for (const s of seeds) {
       const slot = slotOf(looks.face(s, 'house'))
       // (LOW's first two are one colour, and both are the bake's hue 3: either slot is the guess.)
@@ -386,12 +460,17 @@ async function check() {
       coloured++
       const n = lin((near.get(k) >> 8) & 255), top = Math.max(...n), far = FAR_C_WALL[slot]
       if (far && far.every((x, i) => Math.abs(x - n[i] / top) < 2e-4)) agree++
+      // The near draws the dusty pale gold guesses (hue 3, tone 7) coral by their tone, which the far cannot know.
+      else if (hueOf(k) === 3 && toneOf(k) === 7) split++
     }
     if (found !== N) fail(`the far finds the bake's guessed hue for ${found} of ${N} houses from their LOW colour`)
-    if (agree !== coloured) fail(`far and near agree on ${agree} of ${coloured} coloured guessed houses`)
-    notes.push(`far finds the guessed hue of ${found}/${N} houses; far and near agree on ${agree}/${N} guessed houses (${(100 * agree / N).toFixed(1)}%): all ${coloured} coloured ones, none of the ${greys} grey ones; nudged ones are not counted here`)
+    if (agree + split !== coloured) fail(`far and near agree on ${agree} of ${coloured} coloured guessed houses, and ${coloured - agree - split} of the rest are not the coral third of the gold guesses`)
+    if (agree < 0.65 * N) fail(`far and near agree on only ${agree} of ${N} guessed houses (min 65%)`)
+    notes.push(`far finds the guessed hue of ${found}/${N} houses; far and near agree on ${agree}/${N} guessed houses (${(100 * agree / N).toFixed(1)}%): ${agree} of ${coloured} coloured ones (the ${split} others are gold guesses the near draws coral by their tone), none of the ${greys} grey ones; nudged ones are not counted here`)
   }
   notes.push(`${guessed.length} guessed and ${measured} measured walls through core.wasm; march lift ${lift.toFixed(4)}`)
+  if (many('--tiles').length) await tiles(core, resolve(arg('--tiles')), fail, notes)
+  else notes.push('tiles: not read (give --tiles <release>/tiles/0 for the city mix)')
   return { fails, notes }
 }
 

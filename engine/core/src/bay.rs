@@ -4184,16 +4184,22 @@ fn style_c_off_plate(hue: u8) -> bool {
     matches!(hue, 4 | 5 | 15..=22)
 }
 
-/// The hue a guessed wall is drawn in (#1103, owner 2026-12-09): the three hues of the bake's guess that no plate
-/// paints move within their family, royal blue (16) to cerulean (13), magenta (22, and 20 and 21) to strawberry pink
-/// (23), lemon and lime (4, 5) to butter gold (3). Every other hue is its own.
+/// The hue a guessed wall is drawn in (#1103, owner 2026-12-09). The hues of the bake's guess that no plate paints
+/// move onto the plates: royal blue (16) to bay blue (14), magenta (22, and 20 and 21) and lime (5) to strawberry pink
+/// (23), lemon (4) to cerulean (13); and the dusty pale third of the gold guesses (hue 3 in tone 7) to coral (1). The
+/// bake gives hue 3 to three of its twelve slots and lemon to two (`STYLE_C_GUESS_HUES`), so before this every other
+/// guessed wall was gold or orange, and a street of guesses read as one amber (hill-day-car, Wave 7A-1). Now no hue
+/// holds more than two slots' worth (a sixth of the guesses): gold, coral, cerulean, bay blue and pink a sixth each,
+/// orange and green a twelfth. Every other hue is its own. The far (page/far.ts `FAR_STYLE_C_WALL_BYTES`) follows by
+/// slot, which it knows, and not by tone, which it does not: its gold slots stay gold for the coral third.
 #[inline]
-fn style_c_in_family(hue: u8) -> u8 {
-    match hue {
-        16 => 13,
-        20..=22 => 23,
-        4 | 5 => 3,
-        h => h,
+fn style_c_in_family(hue: u8, tone: u8) -> u8 {
+    match (hue, tone) {
+        (16, _) => 14,
+        (20..=22 | 5, _) => 23,
+        (4, _) => 13,
+        (3, 7) => 1,
+        (h, _) => h,
     }
 }
 
@@ -4208,8 +4214,8 @@ fn style_c_wall(k: Kind, guessed: bool) -> Kind {
     if !style_c_pale(k) {
         return k;
     }
-    let own = ((k >> 8) as u8 - 16) / 10;
-    let hue = if guessed { style_c_in_family(own) } else { own };
+    let (own, tone) = (((k >> 8) as u8 - 16) / 10, ((k >> 8) as u8 - 16) % 10);
+    let hue = if guessed { style_c_in_family(own, tone) } else { own };
     kind(PLASTER, colour(hue, if style_c_loud(hue) { 2 } else { 3 }))
 }
 
@@ -4254,7 +4260,9 @@ fn style_c_settle(own: &[u8], keys: &[u32], lows: &[[i32; 2]], near: &[Vec<u32>]
         let was = hue.clone();
         for j in 0..own.len() {
             let around = || near[j].iter().map(|&q| q as usize);
-            if fixed[j] || !around().any(|q| was[q] == was[j] && rank(q) > rank(j)) {
+            // A same-hue neighbour that is fixed (it never moves) is a conflict whatever its rank; between two that may
+            // move, the one that outranks keeps the hue.
+            if fixed[j] || !around().any(|q| was[q] == was[j] && (fixed[q] || rank(q) > rank(j))) {
                 continue;
             }
             let h0 = i32::from(own[j]);
@@ -16257,7 +16265,7 @@ mod style_c_walls_tests {
                 let ((h0, t0), (h1, t1)) = (tone_of(a.0), tone_of(b.0));
                 moved += usize::from(h0 != h1);
                 if style_c_guessed(a.0) {
-                    assert!(hue_gap(style_c_in_family(h0), h1) <= 2, "building {i}: guessed hue {h0} became {h1}");
+                    assert!(hue_gap(style_c_in_family(h0, t0), h1) <= 2, "building {i}: guessed hue {h0} became {h1}");
                     assert!(!style_c_off_plate(h1), "building {i}: guessed hue {h0} became the off-plate {h1}");
                 } else {
                     assert_eq!(h1, h0, "building {i}: a wall the bake did not guess keeps its hue");
@@ -16287,7 +16295,7 @@ mod style_c_walls_tests {
                 rows[1].wall = rows[0].wall;
                 let got = walls(&pack(&rows), true);
                 let guessed = style_c_guessed(rows[0].wall as Kind);
-                let to = if guessed { style_c_in_family(hue) } else { hue };
+                let to = if guessed { style_c_in_family(hue, tone) } else { hue };
                 // The two lots share a hue and touch: a guessed pair, the one that outranks keeps it and the other is
                 // nudged; a pair the bake did not guess both keep theirs (#1103).
                 let kept = got.iter().filter(|w| tone_of(w.0) == (to, 3)).count();
@@ -16314,7 +16322,7 @@ mod style_c_walls_tests {
             for tone in [0u8, 1, 2, 7] {
                 let mut rows = street(1, 0, 4);
                 rows[0].wall = kind(PLASTER, colour(hue, tone)) as i32;
-                let to = if style_c_guessed(rows[0].wall as Kind) { style_c_in_family(hue) } else { hue };
+                let to = if style_c_guessed(rows[0].wall as Kind) { style_c_in_family(hue, tone) } else { hue };
                 let want = if style_c_loud(to) { 2 } else { 3 };
                 assert_eq!(tone_of(walls(&pack(&rows), true)[0].0), (to, want), "hue {hue} tone {tone}");
             }
@@ -16350,7 +16358,7 @@ mod style_c_walls_tests {
             before += b;
             after += a;
             for (x, y) in off.iter().zip(&on) {
-                assert!(hue_gap(style_c_in_family(tone_of(x.0).0), tone_of(y.0).0) <= 2);
+                assert!(hue_gap(style_c_in_family(tone_of(x.0).0, tone_of(x.0).1), tone_of(y.0).0) <= 2);
                 assert!(!style_c_off_plate(tone_of(y.0).0), "hue {hue} nudged off the plates");
             }
         }
@@ -16371,7 +16379,7 @@ mod style_c_walls_tests {
             assert_eq!(wa[i].0, whole[i].0, "lot {i} in the first pack");
             assert_eq!(wb[i - 30].0, whole[i].0, "lot {i} in the second pack");
         }
-        assert!(whole.iter().any(|w| tone_of(w.0).0 != 3), "the street was nudged");
+        assert!(whole.iter().any(|w| tone_of(w.0).0 != 13), "the street was nudged");
     }
 
     /// #1103: a wall its photographs measured keeps its hue exactly, even an off-plate one in a street that shares it;
@@ -16393,9 +16401,25 @@ mod style_c_walls_tests {
                     assert_eq!(h, hue, "lot {i}: a measured wall keeps hue {hue}");
                 } else {
                     assert!(!style_c_off_plate(h), "lot {i}: guessed hue {hue} drawn in the off-plate {h}");
-                    assert!(hue_gap(h, style_c_in_family(hue)) <= 2, "lot {i}: guessed hue {hue} became {h}");
+                    assert!(hue_gap(h, style_c_in_family(hue, [0, 1, 7][i % 3])) <= 2, "lot {i}: guessed hue {hue} became {h}");
                 }
                 assert_eq!(tone_of(w.0).1, if style_c_loud(h) { 2 } else { 3 }, "lot {i}: wall {}", r.wall);
+            }
+        }
+    }
+
+    /// #1103 (CodeRabbit on #1363): a guess that shares its hue with a measured neighbour moves off it whichever of the
+    /// two outranks, since the measured wall never moves.
+    #[test]
+    fn style_on_a_guess_moves_off_a_measured_neighbours_hue_whatever_the_rank() {
+        for salt in 0..16u32 {
+            for measured in 0..2 {
+                let mut rows = street(2, 0, salt);
+                rows.iter_mut().for_each(|r| r.wall = kind(PLASTER, colour(3, 0)) as i32);
+                rows[measured].trim |= 1 << 16;
+                let on = walls(&pack(&rows), true);
+                assert_eq!(tone_of(on[measured].0).0, 3, "salt {salt}: the measured wall keeps gold");
+                assert_ne!(tone_of(on[1 - measured].0).0, 3, "salt {salt}: the guess beside it moved off gold");
             }
         }
     }
@@ -17074,8 +17098,8 @@ mod style_c_census {
                     }
                     if style_c_guessed(a.wall) {
                         signature += 1;
-                        let (own, now) = (((a.wall >> 8) as u8 - 16) / 10, (b.wall >> 8) as u8);
-                        nudged += usize::from(now >= 16 && (now - 16) / 10 != own && (now - 16) / 10 != style_c_in_family(own));
+                        let (own, tone, now) = (((a.wall >> 8) as u8 - 16) / 10, ((a.wall >> 8) as u8 - 16) % 10, (b.wall >> 8) as u8);
+                        nudged += usize::from(now >= 16 && (now - 16) / 10 != own && (now - 16) / 10 != style_c_in_family(own, tone));
                     }
                     for (k, hues, at) in [(a.wall, &mut hues_off, 0), (b.wall, &mut hues_on, 1)] {
                         let c = (k >> 8) as u8;
@@ -17092,6 +17116,9 @@ mod style_c_census {
         println!("buildings {all}, repainted {ruled} ({:.0}%), homes among them {homes}", 100.0 * ruled as f64 / all.max(1) as f64);
         println!("hued plaster by hue, off {hues_off:?}\n                     on  {hues_on:?}; off the plates: off {}, on {}", off_plate[0], off_plate[1]);
         println!("guessed-signature plaster walls {signature}, nudged off their family hue {nudged}");
+        let hued: usize = hues_on.iter().sum();
+        let (top, most) = hues_on.iter().enumerate().max_by_key(|(_, n)| **n).map_or((0, 0), |(h, n)| (h, *n));
+        println!("Style C hue shares of {hued} hued plaster walls: gold (3) {:.1}%, most {top} {:.1}%", 100.0 * hues_on[3] as f64 / hued.max(1) as f64, 100.0 * most as f64 / hued.max(1) as f64);
     }
     /// Roof tint bytes over built samples of the densest packs (#1101): `VW_STYLE_C_TILES=<dir> cargo test --lib
     /// style_c_census::roofs -- --ignored --nocapture`.
