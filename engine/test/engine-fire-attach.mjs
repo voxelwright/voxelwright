@@ -50,17 +50,18 @@ const turned = (q, v) => {
   ]
 }
 const invTurned = (q, v) => turned([-q[0], -q[1], -q[2], q[3]], v)
-const eulerQuat = (yaw, pitch, roll) => {
-  const cy = Math.cos(yaw * 0.5), sy = Math.sin(yaw * 0.5)
-  const cp = Math.cos(pitch * 0.5), sp = Math.sin(pitch * 0.5)
-  const cr = Math.cos(roll * 0.5), sr = Math.sin(roll * 0.5)
-  return [
-    sr * cp * cy - cr * sp * sy,
-    cr * sp * cy + sr * cp * sy,
-    cr * cp * sy - sr * sp * cy,
-    cr * cp * cy + sr * sp * sy,
-  ]
-}
+const qmul = (a, b) => [
+  a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+  a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+  a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+  a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+]
+/** Y is up: yaw turns about Y, then pitch about the car's Z (its side, for a +X front), then roll about its X. */
+const eulerQuat = (yaw, pitch, roll) => qmul(
+  qmul([0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], [0, 0, Math.sin(pitch / 2), Math.cos(pitch / 2)]),
+  [Math.sin(roll / 2), 0, 0, Math.cos(roll / 2)],
+)
+assert.ok(Math.hypot(...turned(eulerQuat(Math.PI / 2, 0, 0), [1, 0, 0]).map((v, i) => v - [0, 0, -1][i])) < 1e-9, 'a quarter turn of yaw heads along -Z')
 const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
 /** Encode a small float as IEEE 754 binary16 for synthetic CrashGridShown tests. */
