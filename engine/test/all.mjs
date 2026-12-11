@@ -160,6 +160,7 @@ let checks = [
   ['combat-aim-rig', 'node', ['test/combat-aim-rig.mjs'], false, here, { noCore: true }],
   ['player-recovery', 'node', ['--test', 'test/player-recovery.mjs'], false, here, { noCore: true }],
   ['police-hud', 'node', ['test/police-hud.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
+  ['tach-fit', 'node', ['test/tach-fit.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-thumb-keys', 'node', ['test/hud-thumb-keys.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['feedback-phone', 'node', ['test/feedback-phone.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['hud-popups', 'node', ['test/hud-popups.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],

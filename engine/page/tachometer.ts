@@ -77,14 +77,15 @@ const LIMITER_HZ = 6
  * One step of the needle toward the revs: a damped spring, so a blip overshoots a hair and a shift falls back with
  * weight. On the limiter the target itself dips and recovers ~12 times a second, as a fuel cut does. `dt` is clamped to
  * 0..0.1 s and stepped in pieces of at most 1/120 s, so a long frame neither explodes nor skips the spring; with
- * `still` (reduced motion) the needle is simply where the revs are.
+ * `still` (reduced motion) the needle is simply where the revs are. An electric motor has no fuel cut: `limiter` false
+ * holds it steady at the top of the dial.
  */
-export function needleStep(n: Needle, rpm: number, dt: number, still = false): Needle {
+export function needleStep(n: Needle, rpm: number, dt: number, still = false, limiter = true): Needle {
   let target = tachTarget(rpm)
   const step = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0
   if (still) return { deg: target, vel: 0, t: n.t + step }
   const t = n.t + step
-  if (clamp01(rpm) >= TACH_LIMITER) target -= LIMITER_DIP_DEG * Math.abs(Math.sin(Math.PI * LIMITER_HZ * t))
+  if (limiter && clamp01(rpm) >= TACH_LIMITER) target -= LIMITER_DIP_DEG * Math.abs(Math.sin(Math.PI * LIMITER_HZ * t))
   let { deg, vel } = n
   if (!Number.isFinite(deg) || !Number.isFinite(vel)) { deg = target; vel = 0 }
   const k = NEEDLE_OMEGA * NEEDLE_OMEGA, c = 2 * NEEDLE_ZETA * NEEDLE_OMEGA

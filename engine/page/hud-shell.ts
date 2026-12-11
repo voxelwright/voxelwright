@@ -750,13 +750,16 @@ export const HUD_ENCLOSURES: readonly string[] = HARDWARE_OPTIONS.enclosure
  * The enclosure the HUD wears: `?hw=<preset>` (a preview for captures, e.g. `?hw=atomic-purple`, never saved), else
  * the build the player saved in a hardware surface (the kit's `vw.hwBuild`), else none, and the Settings console's
  * finish (`data-vx-finish`) dresses the HUD alone. Reads the kit's own key in the kit's own form; a blocked or broken
- * store reads as none.
+ * store reads as none. The key is per origin: a build saved by a Studio served from another origin reaches the game
+ * only once both share one (`voxels.world/studio`, #1354).
  */
-export function hudEnclosure(search = '', storage: Pick<Storage, 'getItem'> | null = typeof localStorage === 'object' ? localStorage : null): string | null {
+export function hudEnclosure(search = '', storage?: Pick<Storage, 'getItem'> | null): string | null {
   const preview = new URLSearchParams(search).get('hw')
   if (preview && Object.hasOwn(HARDWARE_PRESETS, preview)) return (HARDWARE_PRESETS as Record<string, { build: { enclosure: string } }>)[preview].build.enclosure
   try {
-    const saved = JSON.parse(storage?.getItem(HARDWARE_BUILD_KEY) ?? 'null') as { enclosure?: unknown } | null
+    // (Inside the try: where storage is blocked, merely reading `localStorage` throws a SecurityError.)
+    const store = storage === undefined ? (typeof localStorage === 'object' ? localStorage : null) : storage
+    const saved = JSON.parse(store?.getItem(HARDWARE_BUILD_KEY) ?? 'null') as { enclosure?: unknown } | null
     return typeof saved?.enclosure === 'string' && HUD_ENCLOSURES.includes(saved.enclosure) ? saved.enclosure : null
   } catch {
     return null
@@ -770,7 +773,7 @@ export function hudEnclosure(search = '', storage: Pick<Storage, 'getItem'> | nu
  */
 export function applyHudEnclosure(root: HTMLElement, search = typeof location === 'object' ? location.search : '', events: Pick<EventTarget, 'addEventListener'> | null = typeof addEventListener === 'function' ? globalThis : null, storage?: Pick<Storage, 'getItem'> | null): string | null {
   const set = () => {
-    const enclosure = storage === undefined ? hudEnclosure(search) : hudEnclosure(search, storage)
+    const enclosure = hudEnclosure(search, storage)
     if (enclosure) root.setAttribute('data-vx-enclosure', enclosure)
     else root.removeAttribute('data-vx-enclosure')
     return enclosure
@@ -809,19 +812,25 @@ export interface HealthVisibility {
  * maximum) reads as full, so bad data never pins the bar on screen.
  */
 export function createHealthVisibility(lingerMs = HEALTH_LINGER_MS): HealthVisibility {
-  let lastHealth = Number.NaN
+  let lastFrac = Number.NaN
   let hurtAt = Number.NEGATIVE_INFINITY
   return {
     update(health, maxHealth, now) {
       const valid = Number.isFinite(health) && Number.isFinite(maxHealth) && maxHealth > 0
       const frac = valid ? Math.max(0, Math.min(1, health / maxHealth)) : 1
-      // Only a drop is a hit: healing back up (regeneration, a medkit) never restarts the linger.
-      if (valid && Number.isFinite(lastHealth) && health < lastHealth) hurtAt = now
-      if (valid) lastHealth = health
+      if (valid && Number.isFinite(lastFrac)) {
+        // Only a drop in the share of health is a hit (a smaller maximum at full health is not); healing back up
+        // (regeneration, a medkit) never restarts the linger. A jump of a quarter or more straight to full is a restore
+        // (respawn, recovery, a full repair): the last hit is forgotten and the bar hides. Regeneration's small steps never
+        // count.
+        if (frac < lastFrac - 1e-9) hurtAt = now
+        else if (frac >= 1 && frac - lastFrac >= 0.25) hurtAt = Number.NEGATIVE_INFINITY
+      }
+      if (valid) lastFrac = frac
       return healthVisible(frac, now - hurtAt, lingerMs)
     },
     hurt(now) { hurtAt = now },
-    reset() { lastHealth = Number.NaN; hurtAt = Number.NEGATIVE_INFINITY },
+    reset() { lastFrac = Number.NaN; hurtAt = Number.NEGATIVE_INFINITY },
   }
 }
 

@@ -869,7 +869,7 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   const now = prefs.now ?? (() => (typeof performance === 'object' ? performance.now() : Date.now()))
   const reduceQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
   const still = prefs.still ?? (() => reduceQuery?.matches === true || globalThis.document?.documentElement?.dataset?.vxMotion === 'reduce')
-  let hand = needleAt(0), lastAt = Number.NaN
+  let hand = needleAt(0), lastAt = Number.NaN, limiter = true
   const writeSpeed = () => {
     const s = speedInUnit(Math.max(0, lastKmh) / 3.6, unit)
     if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
@@ -877,7 +877,10 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   const turnNeedle = (r: number) => {
     const t = now(), dt = Number.isFinite(lastAt) ? (t - lastAt) / 1000 : 0
     lastAt = t
-    hand = needleStep(hand, r, dt, still())
+    // (After a pause of more than half a second, a new drive or a menu, the needle starts where the revs are: it does
+    // not carry the last drive's swing into this one.)
+    if (dt > 0.5) hand = needleAt(r)
+    hand = needleStep(hand, r, dt, still(), limiter)
     const deg = Math.round(hand.deg * 2) / 2
     if (deg !== lastDeg) { needle.style.transform = `rotate(${deg}deg)`; lastDeg = deg }
   }
@@ -900,8 +903,9 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
   fillArc(1)
   const events = prefs.events === undefined ? (typeof addEventListener === 'function' ? globalThis : null) : prefs.events
   events?.addEventListener(HUD_PREFS_EVENT, applyPrefs)
-  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
+  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0, electric = false) => {
     lastKmh = kmh
+    limiter = !electric
     writeSpeed()
     turnNeedle(r)
     const shift = atShiftPoint(r)
@@ -910,7 +914,11 @@ export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<t
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
     if (lit !== lastBars) {
-      for (let i = 0; i < 12; i++) bars[i].className = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+      // (Only the bars that change are written: on a desk the bars are not shown, and each write restyles.)
+      for (let i = 0; i < 12; i++) {
+        const want = i < lit ? (i >= 10 ? 'red' : i >= 7 ? 'hot' : 'on') : ''
+        if (bars[i].className !== want) bars[i].className = want
+      }
       lastBars = lit
     }
     // (DRIFT is shown and put away by its style, not `hidden`: rules on the page watch `hidden` inside html:has(), so
@@ -4486,7 +4494,7 @@ export function living(o: {
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)
         boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - boostEnergyPunch) * Math.min(1, dt * 5.5)
-        updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge)
+        updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         telemetryNow = { kmh, gear, rpm, slip: slipAmt, drifting, cam: cam.mode, fovAdd: cam.fovAdd + boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
         wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
         // Sync dynamic vehicle lamp emissives (brake, reverse, headlights) on the vehicle body & fine look pieces.

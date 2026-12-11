@@ -12,6 +12,7 @@
 // What only a browser can say (how it looks, what really shows) is sf-hud.mjs, hud-ui.mjs and a driving capture.
 //
 //   node test/driving-hud.mjs
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
@@ -23,14 +24,14 @@ const check = (what, fn) => {
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
 
 // ── A stand-in DOM that counts what a frame writes ──
-const counts = { childList: 0, transform: 0, offset: 0 }
+const counts = { childList: 0, transform: 0, offset: 0, cls: 0 }
 class Text {
   constructor(data) { this.data = String(data) }
   get textContent() { return this.data }
 }
 class El {
   constructor(tag, attrs = {}) {
-    this.tagName = tag.toUpperCase(); this.childNodes = []; this.className = attrs.class ?? ''; this.hidden = 'hidden' in attrs
+    this.tagName = tag.toUpperCase(); this.childNodes = []; this.cls = attrs.class ?? ''; this.hidden = 'hidden' in attrs
     this.attrs = new Map(Object.entries(attrs)); this.dataset = {}
     const kept = {}
     this.style = new Proxy(kept, { set: (o, k, v) => { if (k === 'transform') counts.transform++; if (k === 'strokeDashoffset') counts.offset++; o[k] = v; return true } })
@@ -43,6 +44,8 @@ class El {
       contains: (c) => set().has(c),
     }
   }
+  get className() { return this.cls }
+  set className(v) { counts.cls++; this.cls = String(v) }
   setAttribute(k, v) { this.attrs.set(k, String(v)) }
   removeAttribute(k) { this.attrs.delete(k); if (k === 'data-state') delete this.dataset.state }
   get firstChild() { return this.childNodes[0] ?? null }
@@ -169,6 +172,13 @@ check('a steady frame writes nothing, and no frame changes a child list', () => 
   for (let i = 0; i < 600; i++) update(i % 160, 1 + (i % 6), (i % 100) / 100, i % 90 > 60, (i % 50) / 50, i % 120 > 100)
   assert.equal(counts.childList, before.childList)
 })
+check('a small change in revs rewrites only the touch bars that change, not all twelve (review of #1387)', () => {
+  update(60, 3, 0.5, false)
+  const before = counts.cls
+  update(60, 3, 0.53, false)
+  const wrote = counts.cls - before
+  assert.ok(wrote >= 1 && wrote <= 2, `${wrote} class writes for one more bar lit`)
+})
 check('with reduced motion the needle is where the revs are at once (the spring is section 7)', () => {
   update(50, 2, 0.37, false)
   assert.equal(needle.style.transform, `rotate(${tachAngle(0.37)}deg)`)
@@ -221,6 +231,25 @@ check('health: nothing at full, there on a hit, gone 10 s after it unless below 
   assert.equal(h.update(30, 100, 20_000), true)
   assert.equal(h.update(30, 100, 60_000), true, 'below half it stays')
   assert.match(read('page/police-ui.ts'), /healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
+})
+check('health: a smaller maximum is no hit, a restore to full hides it, one fading flash is one hit (review of #1387)', () => {
+  const h = createHealthVisibility()
+  h.update(100, 100, 0)
+  assert.equal(h.update(80, 80, 100), false, '100 of 100, then 80 of 80: still full')
+  assert.equal(h.update(55, 80, 200), true, 'a drop in the share is a hit')
+  assert.equal(h.update(80, 80, 1000), false, 'respawned to full: the last life\'s hit is gone')
+  assert.equal(h.update(20, 80, 2000), true)
+  assert.equal(h.update(80, 80, 2500), false, 'a restore from below half too')
+  const g = createHealthVisibility()
+  g.update(100, 100, 0)
+  assert.equal(g.update(75, 100, 1000), true)
+  assert.equal(g.update(75, 100, 10_999), true)
+  assert.equal(g.update(75, 100, 11_001), false, 'one 25 HP hit: gone 10 s after it')
+  const police = read('page/police-ui.ts')
+  assert.match(police, /if \(v\.hitFlash > lastFlash \+ 0\.02\) healthShown\.hurt\(now\)\n\s*lastFlash = v\.hitFlash/, 'only the flash rising is a hit, not each frame it fades over')
+})
+check('the health LEDs stay Signal Emerald at every level: only the + glyph takes the warning tones', () => {
+  for (const src of [read('page/police-ui.ts'), read('page/play-hud.ts'), html]) assert.doesNotMatch(src, /data-tone="(warn|low)"\][^{]*\.ph-health-seg/)
 })
 
 console.log('\n4. the stunt combo in the event banner')
@@ -525,6 +554,29 @@ check('the rev limiter: on the cut the needle bounces back off it, a few degrees
   assert.ok(hi - lo < 0.2, 'off the limiter it holds still')
   assert.ok(TACH_LIMITER > TACH_REDLINE / TACH_MAX)
 })
+check('an electric motor has no fuel cut: at the top of the dial its needle holds still (review of #1387)', () => {
+  let n = needleAt(0.99), lo = Infinity, hi = -Infinity
+  for (let i = 0; i < 120; i++) { n = needleStep(n, 1, 1 / 60, false, false); if (i > 40) { lo = Math.min(lo, n.deg); hi = Math.max(hi, n.deg) } }
+  assert.ok(hi - lo < 0.2, `it swings ${(hi - lo).toFixed(2)}°`)
+  let clock = 0
+  const p = new El('div')
+  const r = driveReadout(p, { storage, events: null, now: () => clock, still: () => false })
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
+  const before = counts.transform
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
+  assert.equal(counts.transform, before, 'a steady electric car at full revs writes no needle')
+  assert.match(read('page/living.ts'), /updateDriveHud\(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
+})
+check('a new drive after a pause starts the needle at its revs, not swinging on from the last one (review of #1387)', () => {
+  let clock = 0
+  const p = new El('div')
+  const r = driveReadout(p, { storage, events: null, now: () => clock, still: () => false })
+  const hand = p.querySelector('.dh-needle')
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(150, 5, 0.9, false) }
+  clock += 3000
+  r.update(0, 0, 0.15, false)
+  assert.equal(hand.style.transform, `rotate(${tachAngle(0.15)}deg)`)
+})
 check('the read-out on a clock: the needle swings to the revs over frames; .shift from the redline; still frames write nothing', () => {
   let clock = 0
   const p = new El('div')
@@ -562,6 +614,19 @@ check('every Settings finish and every one of the seven enclosures dresses the b
   assert.match(fine, /\.dh-bezel \{[^}]*background: var\(--dh-case\)/, 'the bezel is cut from the finish')
   for (const cls of ['tc-num', 'tc-blade', 'dh-gear', 'dh-spd']) assert.doesNotMatch(fine, new RegExp(`\\[data-vx-(finish|enclosure)="[^"]+"\\][^{]*\\.${cls}`), `${cls} stays the same in every finish`)
 })
+check('an enclosure sets every token a finish does, so no finish shows through it (review of #1387)', () => {
+  const tokens = (sel) => [...fine.matchAll(new RegExp(`${sel} \\[data-panel="drive-hud"\\] \\{([^}]*)\\}`, 'g'))].flatMap((m) => [...m[1].matchAll(/(--dh-[\w-]+):/g)].map((t) => t[1]))
+  const byFinish = new Set(tokens('\\[data-vx-finish="[a-z]+"\\]'))
+  assert.ok(byFinish.size >= 4, [...byFinish].join(' '))
+  for (const e of HUD_ENCLOSURES) {
+    const own = new Set(tokens(`html\\[data-vx-enclosure="${e}"\\]`))
+    for (const t of byFinish) assert.ok(own.has(t), `${e} leaves ${t} to the finish`)
+  }
+})
+check('the kit\'s bundled stylesheet is what its parts make, so the new tokens reach the game', () => {
+  const run = spawnSync(process.execPath, ['kit/tools/css.mjs', '--check'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+})
 check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else none; another tab\'s save reaches it', () => {
   const store = (v) => ({ getItem: (k) => (k === 'vw.hwBuild' ? v : null) })
   assert.equal(hudEnclosure('?hw=atomic-purple', store(null)), 'purple-poly')
@@ -571,6 +636,18 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
   assert.equal(hudEnclosure('', store('{broken')), null)
   assert.equal(hudEnclosure('', store(JSON.stringify({ enclosure: 'paper' }))), null)
   assert.equal(hudEnclosure('', { getItem: () => { throw new Error('blocked') } }), null)
+  // Where storage is blocked, reading `localStorage` itself throws: the HUD reads none, a preview still shows.
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new DOMException('blocked', 'SecurityError') } })
+  try {
+    assert.equal(hudEnclosure(''), null)
+    assert.equal(hudEnclosure('?hw=atomic-purple'), 'purple-poly')
+    const a = new Map()
+    assert.equal(applyHudEnclosure({ setAttribute: (k, v) => a.set(k, v), removeAttribute: (k) => a.delete(k) }, '', null), null)
+  } finally {
+    if (had) Object.defineProperty(globalThis, 'localStorage', had)
+    else delete globalThis.localStorage
+  }
   const attrs = new Map(), root = { setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k) }
   const ev = new EventTarget()
   let saved = null

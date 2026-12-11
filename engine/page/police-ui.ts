@@ -373,14 +373,8 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   box-shadow: 0 0 4px rgb(46 229 120 / 0.45);
   transition: width 80ms linear, background-color 140ms ease;
 }
-.police-hud .ph-health[data-tone="warn"] .ph-health-seg > i {
-  background: var(--vx-hw-amber, #ffbe66);
-  box-shadow: 0 0 4px rgb(255 190 102 / 0.45);
-}
-.police-hud .ph-health[data-tone="low"] .ph-health-seg > i {
-  background: var(--vx-hw-stop, #e84f40);
-  box-shadow: 0 0 5px rgb(232 79 64 / 0.58);
-}
+/* (The LEDs stay Signal Emerald at every level, #1378: how many are lit says how much is left; the + glyph above turns
+   amber, then red and pulsing, as it runs low.) */
 
 /* ── Mobile Portrait & Landscape: unified top-left status stack (#minimap -> Health -> Stars), zero top-right overlap ── */
 @media (pointer: coarse) {
@@ -682,6 +676,7 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
 
   let lastMmClass = ''
   let lastHp = -1
+  let lastFlash = 0
   // Health shows only while it matters (#1378, locked December 11): for 10 s after a hit, and while below half.
   const healthShown = createHealthVisibility()
 
@@ -727,7 +722,9 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
       }
 
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      if (v.hitFlash > 0.02) healthShown.hurt(now)
+      // A hit is the flash rising, not every frame it fades over: the 10 s run from the hit itself.
+      if (v.hitFlash > lastFlash + 0.02) healthShown.hurt(now)
+      lastFlash = v.hitFlash
       const showHealth = v.showHealth && healthShown.update(snap.health, snap.maxHealth, now)
       if (healthCard.hidden !== !showHealth) healthCard.hidden = !showHealth
       if (showHealth) {
