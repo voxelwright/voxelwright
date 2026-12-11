@@ -1,6 +1,6 @@
 // What a player sees of a garage (#711, #1334, garages.ts): the goal line while a car is to be delivered, the dark
 // machined anodized-graphite respray enclosure in the bay (matching the v1 hardware system with Golden Gate Vermilion
-// #FF4F24 accents, real physical finishes only, and the Custom Colour picker from paint.ts), and the city-wide tip.
+// #FF4F24 accents, real physical finishes only, and the shared curated Paint & Finish selector from paint.ts), and the city-wide tip.
 // Kit cards and keys (DESIGN.md, game-ux): one primary Vermilion action at a time, keyboard/touch/gamepad parity,
 // zero low-contrast labels, and clean desktop + mobile portrait/landscape safe-area fit.
 import { paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
@@ -149,8 +149,6 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
   }
   #garage-card header { gap: 2px; }
   #garage-card h2 { font-size: 14px; }
-  #garage-card .paint-swatch { block-size: 38px; }
-  #garage-card .paint-swatches { gap: 5px; padding: 6px; }
 }
 @media (max-height: 480px) and (orientation: landscape) {
   #garage-card {
@@ -165,8 +163,6 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
     gap: 7px;
   }
   #garage-card h2 { font-size: 13.5px; }
-  #garage-card .paint-swatch { block-size: 32px; }
-  #garage-card .paint-swatches { gap: 4px; padding: 5px; }
   #garage-card .finishes > label { min-block-size: 34px; }
   #garage-card .keys > button { min-block-size: 38px; }
 }
@@ -303,7 +299,6 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   const work = $<HTMLDivElement>('.work'), bar = $<HTMLElement>('.bar > i')
   const paintBox = $<HTMLDivElement>('.paint-box'), footGroove = $<HTMLHRElement>('.foot-groove'), keys = $<HTMLDivElement>('.keys')
   const sprayKey = $<HTMLButtonElement>('.spray'), outKey = $<HTMLButtonElement>('.out')
-  const customBtn = $<HTMLButtonElement>('.paint-custom-btn')
   const picker = paintPicker(paintBox, 'garage', () => n.pick(picker.colour || picker.finish !== null ? { colour: picker.colour, finish: picker.finish } : null))
   sprayKey.onclick = () => n.spray()
   outKey.onclick = () => n.finish()
@@ -371,15 +366,8 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       if (e.key !== 'Escape' && e.key !== 'Enter') return
     }
     const curInCard = active && card.contains(active) ? active : null
-    const isHexInput = curInCard instanceof HTMLInputElement && curInCard.classList.contains('paint-hex')
-    const isRangeInput = curInCard instanceof HTMLInputElement && curInCard.type === 'range'
     if (e.key === 'Escape') {
       e.preventDefault(); e.stopPropagation()
-      if (picker.customOpen && (isHexInput || isRangeInput || curInCard?.closest('.paint-custom-drawer'))) {
-        picker.setCustomOpen(false)
-        customBtn?.focus()
-        return
-      }
       n.finish()
       return
     }
@@ -397,8 +385,6 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       return
     }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      // Let text cursor & range sliders handle horizontal arrows naturally.
-      if ((isHexInput || isRangeInput) && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return
       const next = arrowMove(e.key)
       e.preventDefault(); e.stopPropagation()
       if (next) {
@@ -412,12 +398,8 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       return
     }
     if (e.key === 'Enter') {
-      if (isHexInput) {
-        e.preventDefault(); e.stopPropagation()
-        picker.applyHex(curInCard.value)
-        return
-      }
-      if (curInCard && (curInCard.classList.contains('out') || curInCard.classList.contains('paint-custom-btn'))) {
+      // A focused key (family, more, RESET, Drive out, Spray) does its own job; anywhere else Enter sprays.
+      if (curInCard instanceof HTMLButtonElement) {
         e.preventDefault(); e.stopPropagation(); curInCard.click(); return
       }
       e.preventDefault(); e.stopPropagation(); n.spray()

@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
-import { colourHex, SWATCHES } from '../page/paint.ts'
+import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
 import { defaultCar } from '../page/summon.ts'
 
 const dist = arg('dist', join(here, 'dist-sf'))
@@ -46,13 +46,17 @@ const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
 /** The way into Avenue Body Shop from the K3's start (metres): up South Van Ness in the northbound lane, clear of the cars parked at the kerbs, then a right through the door. */
 const ROUTE = [[51284.5, 69845], [51284.5, 69792], [51285.5, 69783], [51288.5, 69777], [51292, 69774.8], [51299, 69774.4]]
-/** The colour and finish picked: Signal red, Satin (matte). */
-const RED = SWATCHES.find(([name]) => name === 'Signal red')
-/** Its colour as the card's swatch has it, and the save keeps it. */
+/** A curated shade as the card offers it: its name, the cell colour a car wears in it, the `#rrggbb` the save keeps, and its family. */
+const shade = (family, name) => {
+  const hex = PAINT_FAMILIES.find((f) => f.id === family).shades.find(([n]) => n === name)[1]
+  return [name, nearestColour(hex), hex, family]
+}
+/** The colour and finish picked: Flare Red, Satin (which does not shine). */
+const RED = shade('red', 'Flare Red')
 const SATIN = 2
 /** The second garage driven into (#733): Fix Auto Folsom at 11th Street, in SoMa, its front at 45° to the grid, and the colour sprayed there (the garage's coupe is red from the factory). */
 const SECOND = 'Fix Auto Folsom'
-const TEAL = SWATCHES.find(([name]) => name === 'Teal')
+const TEAL = shade('green', 'Teal')
 /** Whether a car's paint is mostly `colour`: a fifth or more of its coloured cells (glass, tyres and trim are the rest). */
 const wears = (paint, colour) => { const all = paint?.colours.reduce((a, [, n]) => a + n, 0) ?? 0, mine = paint?.colours.find(([c]) => c === colour)?.[1] ?? 0; return all > 0 && mine / all >= 0.2 }
 
@@ -154,15 +158,16 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})
-  const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.impactCount ?? 0, card: !document.getElementById('garage-card').hidden, customBtn: !!document.querySelector('#garage-card .paint-custom-btn'), hasFactory: /factory/i.test(document.getElementById('garage-card')?.textContent ?? '') } })
+  const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.impactCount ?? 0, card: !document.getElementById('garage-card').hidden, resetKey: !!document.querySelector('#garage-card .paint-reset') && !document.querySelector('#garage-card .paint-custom-btn'), hasFactory: /factory/i.test(document.getElementById('garage-card')?.textContent ?? '') } })
   check(mended.phase === 'paint' && mended.dents === 0 && mended.card, `the car is mended (${mended.dents} dents) and the respray card is up (${mended.phase})`)
-  check(mended.customBtn && !mended.hasFactory, 'the v1 respray card offers Custom Colour and zero Factory buttons (#1334)')
+  check(mended.resetKey && !mended.hasFactory, 'the v1 respray card offers the curated selector with RESET, no freeform picker and zero Factory buttons (#1334, #1359)')
   await page.waitForTimeout(500)
   await shot('paint')
 
   // Pick a colour and a finish on the card, and spray.
   const pick = mobile ? 'tap' : 'click'
-  await page.locator(`#garage-card input[aria-label="${colour[0]}"]`).locator('..')[pick]()
+  await page.locator(`#garage-card [data-paint-family="${colour[3]}"]`)[pick]()
+  await page.locator(`#garage-card [data-paint-grid="${colour[3]}"] input[aria-label="${colour[0]}"]`).locator('..')[pick]()
   await page.locator(`#garage-card input[name="garage-finish"][value="${SATIN}"]`).locator('..')[pick]()
   const activeCustom = await page.evaluate(() => document.querySelector('#garage-card .paint-name')?.textContent ?? '')
   check(activeCustom.includes(colour[0]), `picking ${colour[0]} updates the live colour readout (${activeCustom})`)
@@ -199,7 +204,7 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   const downOut = await downNearDoor(page, site)
   check(downOut.bay && downOut.street && downOut.down.length === 0, `no walker near ${site}'s door is down after driving out (checked ${downOut.checked}, down ${JSON.stringify(downOut.down)})`)
   check(after.phase === 'idle' && !after.hold && !after.work, `driving out ends the work and lets the car go (${after.phase}, at ${out.at?.map((v) => v.toFixed(1))})`)
-  check(after.saved?.respray?.colour === colourHex(colour[1]) && after.saved?.respray?.finish === SATIN, `the paint is saved with the car (${JSON.stringify(after.saved?.respray)})`)
+  check(after.saved?.respray?.colour === colour[2] && after.saved?.respray?.finish === SATIN, `the paint is saved with the car (${JSON.stringify(after.saved?.respray)})`)
   return after
 }
 

@@ -1575,6 +1575,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     if (id === 2) return HUSK_PAINT_FINISHES.satinWrap
     if (id === 3) return { roughness: 0.30, metallic: 0.92, clearcoat: 0.15, flake: 0.30 }
     if (id === 4) return HUSK_PAINT_FINISHES.solidGloss
+    if (id === 10) return HUSK_PAINT_FINISHES.matteWrap
     return null
   }
   const workbench: AssetWorkbench = {

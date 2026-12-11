@@ -30,7 +30,7 @@
 //
 // Secrets (provider keys, sign-in tokens, the helper's secret) are not kept here and must never be: they stay in their
 // own keys with their own lifetimes (models.ts, connect.ts, ask.ts, sound/radio-providers.ts, studio/).
-import { isRespray, type Respray } from './paint.ts'
+import { MATTE_FINISH, isRespray, type Respray } from './paint.ts'
 
 /** Where the save lives in localStorage. */
 export const SAVE_KEY = 'voxelwright.save'
@@ -236,6 +236,34 @@ const CHECKS: { [K in RecordName]: (v: unknown) => v is Records[K] } = {
   money: (v): v is MoneyRecord => obj(v) && finite(v.balance) && (v.balance as number) >= 0 && finite(v.earned) && (v.earned as number) >= 0 && finite(v.spent) && (v.spent as number) >= 0,
 }
 const isRecordName = (n: string): n is RecordName => Object.hasOwn(CHECKS, n)
+
+// Builds before Matte (#1359) refuse its finish id and put the whole record aside, every other owned car with it. So
+// storage keeps Matte as Satin with a `matte` mark those builds ignore and carry along; `get` and `watch` undo it.
+const SATIN_FINISH = 2
+type KeptRespray = Respray & { matte?: boolean }
+const keepRespray = (r: Respray): KeptRespray => (r.finish === MATTE_FINISH ? { ...r, finish: SATIN_FINISH, matte: true } : r)
+const readRespray = (r: KeptRespray): Respray => {
+  if (r.matte !== true || r.finish !== SATIN_FINISH) return r
+  const { matte: _, ...rest } = r
+  return { ...rest, finish: MATTE_FINISH }
+}
+/** A record with `f` applied to each respray in it (the owned cars' and the last car's); itself when nothing changed. */
+function mapResprays(name: string, value: unknown, f: (r: Respray) => Respray): unknown {
+  const car = <C>(c: C): C => {
+    const was = (c as { respray?: Respray }).respray
+    const now = was && f(was)
+    return now === was ? c : { ...c, respray: now }
+  }
+  if (name === 'owned') {
+    const v = value as OwnedRecord, cars = v.cars.map(car)
+    return cars.some((c, i) => c !== v.cars[i]) ? { ...v, cars } : v
+  }
+  if (name === 'car') {
+    const v = value as CarRecord, now = car(v.car)
+    return now === v.car ? v : { ...v, car: now }
+  }
+  return value
+}
 const PREF = 'pref:'
 
 /** Whether a stored entry is well formed for its name. Unknown names pass (a newer build's, carried through). */
@@ -307,7 +335,7 @@ export function openSave(o: SaveOptions): Save {
       if (mine && mine.at >= e.at) continue
       mem.set(name, e)
       dirty.delete(name)
-      if (tell) for (const fn of watchers.get(name) ?? []) fn('gone' in e ? null : e.value)
+      if (tell) for (const fn of watchers.get(name) ?? []) fn('gone' in e ? null : mapResprays(name, e.value, readRespray))
     }
   }
 
@@ -445,12 +473,12 @@ export function openSave(o: SaveOptions): Save {
   return {
     get(name) {
       const e = mem.get(name)
-      return e && 'value' in e ? (e.value as Records[typeof name]) : null
+      return e && 'value' in e ? (mapResprays(name, e.value, readRespray) as Records[typeof name]) : null
     },
     set(name, value) {
       if (!CHECKS[name](value)) throw new Error(`save.set: the ${name} record is not well formed`)
       // A copy: a caller that changes its object later does not change what is saved.
-      write(name, { at: now(), value: JSON.parse(JSON.stringify(value)) })
+      write(name, { at: now(), value: JSON.parse(JSON.stringify(mapResprays(name, value, keepRespray))) })
     },
     clear(name) {
       const e = mem.get(name)
