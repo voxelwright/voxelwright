@@ -1,5 +1,5 @@
 // What a player sees in an Auto Store (#1088, #1335, auto-stores.ts): the Car Podium's choices for a visitor (the car,
-// its colour and 5 real finishes via the shared v1 picker, paint.ts) and none of its workshop ones, with Buy and Test
+// its colour and six finishes via the shared curated Paint & Finish selector, paint.ts) and none of its workshop ones, with Buy and Test
 // Drive, aligned with the v1 machined anodized-graphite + Golden Gate Vermilion chassis. A native dialog, so keys, a
 // pad (d-pad, A, B) and touch all work it; the picture beside it can be dragged to turn round the car.
 // Strictly erasable TypeScript.
@@ -34,7 +34,6 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .cars small { font-size: 11.5px; color: var(--vx-hw-ink-dim, rgb(214 224 234 / 0.78)); font-variant-numeric: tabular-nums; }
 #auto-store .paint-box { display: grid; gap: 9px; }
 ${paintPickerCss('#auto-store')}
-#auto-store .paint-swatch { block-size: 38px; }
 #auto-store .finishes > label { min-block-size: 36px; }
 #auto-store .said:empty { display: none; }
 #auto-store .said { font-weight: 600; color: var(--vx-hw-accent-ink, #ff6a2e); }

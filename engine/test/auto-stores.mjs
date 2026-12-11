@@ -410,8 +410,8 @@ await check('showroom UI toggles auto-store-open cleanly and preserves .vx-canva
   const nameEl = makeEl('h2'), whereEl = makeEl('p'), moneyEl = makeEl('b'), saidEl = makeEl('p')
   const buy = makeButton('buy', 'Buy'), drive = makeButton('drive', 'Test Drive')
   const leave = makeButton('leave', 'Leave'), turnL = makeButton('turn-left', '⟲'), turnR = makeButton('turn-right', '⟳')
-  const paintBox = makeEl('div'), paintName = makeEl('span'), customBtn = makeButton('paint-custom-btn', 'Custom Colour')
-  paintBox._query = (sel) => ({ '.paint-name': paintName, '.paint-custom-btn': customBtn.btn }[sel] ?? null)
+  const paintBox = makeEl('div'), paintName = makeEl('span'), resetKey = makeButton('paint-reset', 'Reset')
+  paintBox._query = (sel) => ({ '.paint-name': paintName, '.paint-reset': resetKey.btn }[sel] ?? null)
   paintBox._queryAll = () => []
   const modelRadio = makeEl('input')
   modelRadio.value = 'saloon'

@@ -212,7 +212,11 @@ for (const surface of ['podium', 'garage', 'auto-store']) {
     assert.equal(seen(dom, surface).readout, '-- / 18 Custom #123456', 'a hex from an older save is shown, not hidden')
     h.set(null)
     assert.equal(seen(dom, surface).readout, '-- / 18 Stock paint')
-    assert.equal(h.customOpen, false)
+    h.set({ colour: '#b5121b', finish: null })
+    h.setFamily('blue')
+    now = seen(dom, surface)
+    assert.deepEqual([now.family, now.chip, now.readout], [['blue'], [], '-- / 18 Signal Crimson'], 'browsing another family keeps the worn shade named')
+    assert.equal(h.colour, '#b5121b', 'browsing a family does not repaint')
   })
 }
 check('the Garage Respray panel, the Car Podium and Auto Stores mount the same selector; RESET sends stock paint on each', () => {
@@ -226,6 +230,9 @@ check('the Garage Respray panel, the Car Podium and Auto Stores mount the same s
   for (const text of [garage, store]) assert.match(text, /picker\.colour \|\| picker\.finish !== null \? \{ colour: picker\.colour, finish: picker\.finish \} : null/)
   assert.match(podium, /if \(c\.reset\) \{ sendPaint\(\{ reset: true \}\); return \}/, 'the podium asks workbench-vehicle for the variant\'s own paint')
   assert.match(read('page/workbench-vehicle.ts'), /if \(params\.reset\) \{/)
+  // Enter on a focused family key, `›` or RESET does that key's job; it must not spray the car instead.
+  assert.match(garage, /if \(curInCard instanceof HTMLButtonElement\) \{\s*e\.preventDefault\(\); e\.stopPropagation\(\); curInCard\.click\(\); return/, 'garage Enter clicks the focused key')
+  for (const [file, text] of [['garage-ui.ts', garage], ['auto-store-ui.ts', store]]) assert.ok(!/\.paint-swatch \{ block-size/.test(text), `${file} leaves chip sizes to paint.ts`)
 })
 
 console.log('Podium-01 rail & chrome')
@@ -325,7 +332,7 @@ check('walnut/enclosure side cheeks stay strictly inside env(safe-area-inset-*) 
   assert.match(css, /#podium-cheeks \.cheek-l \{ left: env\(safe-area-inset-left, 0px\); \}/)
   assert.match(css, /#podium-cheeks \.cheek-r \{ right: env\(safe-area-inset-right, 0px\); \}/)
   assert.match(phoneCss, /#podium-cheeks \.cheek \{ display: block; \}/)
-  assert.match(css, /#podium-cheeks \{ position: fixed; inset: 0; z-index: 5; pointer-events: none; \}/, 'cheeks never take a tap')
+  assert.match(css, /#podium-cheeks \{ position: fixed; inset: 0 auto auto 0; inline-size: 0; block-size: 0; z-index: 5; pointer-events: none; \}/, 'the cheek wrapper is zero-size and never takes a tap')
   // The phone sheet and dock sit inside the cheeks (14px gutter > 7px cheek).
   assert.match(phoneCss, /#podium-panel \{\s*top: auto;\s*left: max\(14px, env\(safe-area-inset-left/)
 })

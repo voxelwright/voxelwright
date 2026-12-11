@@ -981,7 +981,7 @@ ${paintPickerCss('#podium-panel')}
 #podium-gear .gear-cap { color: #2a0d06; }
 #podium-gear { box-shadow: 0 3px 6px rgb(0 0 0 / 0.7) inset, 0 0 0 1px rgb(0 0 0 / 0.6), 0 1px 0 var(--vx-hw-rim-hi, rgb(255 255 255 / 0.12)); }
 /* Enclosure side cheeks: the build's case material, never under the OS or browser bars (safe-area insets). */
-#podium-cheeks { position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+#podium-cheeks { position: fixed; inset: 0 auto auto 0; inline-size: 0; block-size: 0; z-index: 5; pointer-events: none; }
 #podium-cheeks .cheek {
   position: fixed;
   display: none;
@@ -1203,7 +1203,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     }
     return '01/01'
   }
-  caption.innerHTML = `<div class="podium-badge-plate vx-machined-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag" aria-label="Model ${esc(badgeTagText())}">${esc(badgeTagText())}</span><span class="podium-badge-model">${PODIUM_BADGE}</span></div>`
+  caption.innerHTML = `<div class="podium-badge-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag" aria-label="Model ${esc(badgeTagText())}">${esc(badgeTagText())}</span><span class="podium-badge-model">${PODIUM_BADGE}</span></div>`
   const badgeName = caption.querySelector<HTMLElement>('.podium-badge-name')!
   const badgeTag = caption.querySelector<HTMLElement>('.podium-badge-tag')!
 
@@ -1269,7 +1269,6 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     <i class="vx-bolt bl" aria-hidden="true"></i>
     <i class="vx-bolt br" aria-hidden="true"></i>
     <div class="pod-inner">
-      <i class="pod-cheek" aria-hidden="true"></i>
       <header>
         <div class="pod-title-wrap"><div class="pod-titles"><h1>${esc(record.carName)}</h1><p class="pod-sub">Car Podium · <span class="pod-model-badge">${PODIUM_BADGE}</span></p></div><span class="pod-status" aria-hidden="true"></span></div>
         <button class="vx-hw-key fold vx-hit-44" type="button" title="Collapse the inspector" aria-label="Collapse the inspector">×</button>

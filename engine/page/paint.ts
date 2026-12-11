@@ -364,16 +364,10 @@ export interface PaintPickerHandle {
   readonly finish: number | null
   /** The family key lit in the bank (`rec`, `red`, …). */
   readonly family: string
-  /** Always false: there is no freeform drawer any more (kept for callers that ask, garage-ui.ts). */
-  readonly customOpen: boolean
   set(r: Respray | null): void
   setFamily(id: string): void
   /** Puts back the stock paint and finish, as the RESET key does, and reports it. */
   reset(): void
-  /** No drawer to open; kept so older callers stay valid. */
-  setCustomOpen(open: boolean): void
-  /** Applies a hex colour from code (e.g. `#ff4f24`); returns the normalized hex or `null` if invalid. */
-  applyHex(raw: string): string | null
 }
 
 type Box = { scrollLeft?: number; scrollWidth?: number; clientWidth?: number; offsetLeft?: number; offsetWidth?: number }
@@ -440,7 +434,8 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
     const at = colour ? f.shades.findIndex(([, h]) => h === colour) : -1
     if (idxEl) idxEl.textContent = at >= 0 ? pad2(at + 1) : '--'
     if (countEl) countEl.textContent = pad2(f.shades.length)
-    if (nameEl) nameEl.textContent = at >= 0 ? f.shades[at][0] : colour ? `Custom ${colour.toUpperCase()}` : 'Stock paint'
+    // A shade from another family keeps its name while you browse (`-- / 18 Signal Crimson`).
+    if (nameEl) nameEl.textContent = at >= 0 ? f.shades[at][0] : colour ? (paintShadeOf(colour)?.name ?? `Custom ${colour.toUpperCase()}`) : 'Stock paint'
     picker?.setAttribute('data-finish', finish === null ? 'stock' : FINISH_SLUGS[finish] ?? 'stock')
     if (resetKey) resetKey.disabled = !colour && finish === null
     syncTrack()
@@ -497,7 +492,6 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
     get colour() { return colour },
     get finish() { return finish },
     get family() { return family },
-    get customOpen() { return false },
     set(r) {
       const nextColour = r?.colour ? (normalizeHex(r.colour) ?? '') : ''
       const nextFinish = r?.finish ?? null
@@ -511,16 +505,5 @@ export function paintPicker(root: ParentNode, name: string, change: (c: PaintCha
     },
     setFamily,
     reset,
-    setCustomOpen() { /* no freeform drawer (#1359) */ },
-    applyHex(raw) {
-      const norm = normalizeHex(raw)
-      if (!norm) return null
-      colour = norm
-      const at = paintShadeOf(colour, family)
-      if (at) family = at.family
-      show()
-      change({ colour })
-      return norm
-    },
   }
 }
