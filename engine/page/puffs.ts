@@ -109,8 +109,8 @@ const LASTS = 8, KEPT = 384
 const GLOWS = 0.08
 /** How far (cells) a fire nobody names may move in a frame and still be the same fire: 20 m/s at 10 frames a second. */
 const FIRE_REACH = 30
-/** Where a burning engine is this frame; its glowing puffs go with it (#1296). `fed` is the last step it burned. */
-interface FireSeat { readonly car: object | undefined; x: number; y: number; z: number; fed: number }
+/** Where a burning engine is this frame; its glowing puffs go with it (#1296). `lit` is the step it was first seen, `fed` the last it burned. */
+interface FireSeat { readonly car: object | undefined; readonly lit: number; x: number; y: number; z: number; fed: number }
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
@@ -631,7 +631,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // One already fed this frame is another engine's, unless this is the very same spot again.
       if (d < nearest && (fire.fed !== steps || d < 0.5)) { found = fire; nearest = d }
     }
-    if (!found) fires.push(found = { car, x: 0, y: 0, z: 0, fed: steps })
+    if (!found) fires.push(found = { car, lit: steps, x: 0, y: 0, z: 0, fed: steps })
     found.x = at[0]; found.y = at[1]; found.z = at[2]; found.fed = steps
     dirty = true
     return found
@@ -639,6 +639,20 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   /** Puts out what still glows on a fire (repaired, garaged, gone): none of it stays burning where the car was. */
   const putOut = (fire: FireSeat) => {
     for (let i = 0; i < MOST; i++) if (rides[i] === fire) { rides[i] = null; span[i] = 0; life[i] = 0 }
+  }
+  /**
+   * Ends a fire nobody fed this step. One first seen this step where it was is the same engine under a new name (a
+   * finer look worn, another part now the hottest, a car become a wreck), and takes its flames over.
+   */
+  const lose = (fire: FireSeat) => {
+    let heir: FireSeat | undefined, nearest = FIRE_REACH
+    for (const next of fires) {
+      if (next.lit !== steps) continue
+      const d = Math.hypot(next.x - fire.x, next.y - fire.y, next.z - fire.z)
+      if (d < nearest) { heir = next; nearest = d }
+    }
+    if (!heir) return putOut(fire)
+    for (let i = 0; i < MOST; i++) if (rides[i] === fire) rides[i] = heir
   }
 
   /** One puff. `out` is how fast it leaves `at`, in a direction of its own. */
@@ -703,7 +717,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const dx = fire.x - rodeFrom[j], dy = fire.y - rodeFrom[j + 1], dz = fire.z - rodeFrom[j + 2]
         p[j] += dx; p[j + 1] += dy; p[j + 2] += dz
         // Cooled to smoke: it is left in the air where it has got to, and the car drives out from under it.
-        if (heat[i] <= GLOWS) { p0[j] += dx; p0[j + 1] += dy; p0[j + 2] += dz; rides[i] = null }
+        // (Its heat goes too: Time Rewind would otherwise light it again there, with no car under it.)
+        if (heat[i] <= GLOWS) { p0[j] += dx; p0[j + 1] += dy; p0[j + 2] += dz; heat0[i] = heat[i] = 0; rides[i] = null }
       }
     }
     evaluatedClock = clock
@@ -1240,7 +1255,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (h > 0) {
         for (let k = fires.length - 1; k >= 0; k--) {
           if (fires[k].fed === steps) continue
-          putOut(fires[k])
+          lose(fires[k])
           fires.splice(k, 1)
           dirty = true
         }

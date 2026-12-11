@@ -666,6 +666,46 @@ function wiringDeps() {
     check(kept > 2000 && dragged === 0, `${name} in recycled flame slots stays where it was born (${kept} puffs, ${dragged} dragged)`)
   }
 
+  // 9g. The piece that names the engine changes mid-fire (a finer look worn, another part now the hottest, a car
+  // become a wreck with no piece): its flames carry over instead of going out and starting again.
+  for (const [what, renamed] of [['a new piece', (piece) => ({ ...piece })], ['no piece at all', () => undefined]]) {
+    const { smoke, particles } = await realPuffs()
+    const car = burningCar(65)
+    const dt = 1 / 60
+    let name = car.piece, before = 0, after = 0, worst = 0
+    for (let step = 0; step < 91; step++) {
+      const { vent } = car.pose([5000 + 200 * step * dt, 405, 6000], 0)
+      if (step === 90) name = renamed(car.piece)
+      smoke.engine(vent, 0.95, dt, undefined, undefined, name)
+      smoke.step(dt)
+      const fire = particles([vent[0], vent[1] + 30, vent[2] + 60]).filter(isFire)
+      if (step === 89) before = fire.length
+      if (step === 90) { after = fire.length; worst = Math.max(...fire.map((p) => flat(p.at, vent))) }
+    }
+    check(after > before * 0.75 && worst < ENVELOPE, `renamed to ${what} at 20 m/s, the fire carries over (${before} -> ${after} glowing, worst ${(worst / CELLS).toFixed(2)} m)`)
+  }
+
+  // 9h. Time Rewind turns the clock back: smoke already let go must not light up again out on the road.
+  {
+    const { smoke, particles } = await realPuffs()
+    const car = burningCar(66)
+    const dt = 1 / 60
+    let vent
+    for (let step = 0; step < 90; step++) {
+      vent = car.pose([5000 + 200 * step * dt, 405, 6000], 0).vent
+      smoke.engine(vent, 0.95, dt, undefined, undefined, car.piece)
+      smoke.step(dt)
+    }
+    let worst = 0, glowing = 0
+    for (let back = 0.1; back < 0.95; back += 0.1) {
+      smoke.setClock(1.5 - back)
+      for (const p of particles([vent[0], vent[1] + 30, vent[2] + 60])) {
+        if (isFire(p) && p.late >= 0) { glowing++; worst = Math.max(worst, flat(p.at, vent)) }
+      }
+    }
+    check(glowing > 0 && worst < ENVELOPE, `rewinding relights nothing behind the car (worst ${(worst / CELLS).toFixed(2)} m over ${glowing} glowing)`)
+  }
+
   Math.random = realRandom
 }
 
