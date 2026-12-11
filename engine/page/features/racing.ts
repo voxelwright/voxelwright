@@ -55,6 +55,7 @@ import type { GridSlot } from '../street.ts'
 import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
 import { MENU_KEY, menuCourses, raceMenu, type RaceConfig, type RaceMenu } from '../racing/race-menu.ts'
+import { loadSpeedUnit } from '../hud-shell.ts'
 import { drawRaceMapLayer, type RaceMapContext, type RaceMapState, type RaceMapTransform } from '../racing/race-minimap.ts'
 import { P_CHECKPOINT, P_EDGE, P_LANE, P_SPEED, P_T, P_X, P_Z, RIVAL_ARCHETYPES, RivalPack } from '../racing/rivals.ts'
 
@@ -310,7 +311,7 @@ const fallQ = new Float64Array(9)
 const hudState: RaceHudState = {
   phase: 'grid', countdown: 3, raceTime: 0, position: 1, racers: 1, lap: 1, laps: 1, circuit: false, speed: 0, rpm: 0, nitro: NITRO_PIPS,
   nitroActive: false, ability: { kind: 'zone', charge: 0, active: false }, splitDelta: null, heat: { status: 'clear', level: 0 },
-  checkpoint: null, unit: 'kmh',
+  checkpoint: null, unit: 'mph',
 }
 const guide = { bearing: 0, distance: 0 }
 /** The arrow along the road (race-route.ts), made with the race when the street has its router and the course is ordered; null: the straight line to the gate. */
@@ -841,6 +842,7 @@ export const racingFeature: RacingFeature = {
     await setupBreakers(found, street)
     if (mine !== run) return false
     if (o.mount && !hud) hud = (o.ui ?? { menu: raceMenu, hud: raceHud }).hud({ mount: o.mount, kit: o.kit, onAction: finishAction })
+    hudState.unit = loadSpeedUnit()
     hudState.ability.kind = c.ability
     hudState.splitDelta = null // (the last race's delta is not this race's)
     hudState.laps = found.laps

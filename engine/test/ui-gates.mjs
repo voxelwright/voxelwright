@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { here } from './kit.mjs'
@@ -570,6 +570,171 @@ check('uiAccess prefs round-trip, clamp scale, and recover from invalid payloads
   assert.equal(isWorstData('?data=worst'), true)
   assert.equal(isWorstData('?data=ok'), false)
   assert.ok(WORST_DATA.localeUa.length > 20 && WORST_DATA.counts.large === 1284)
+})
+
+// ── 6. UI v1 foundation (#1328): Vermilion accent, machined primitives, speed prefs, contextual health, event banner ──
+const rootBlock = (css) => {
+  const m = /:root\s*\{([^}]+)\}/.exec(stripCssComments(css))
+  assert.ok(m, 'expected a :root token block')
+  return m[1]
+}
+const ruleBody = (css, selector) => {
+  const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`(?:^|[},\\s])${esc}\\s*\\{([^}]*)\\}`, 'm').exec(stripCssComments(css))
+  assert.ok(m, `expected a rule for ${selector}`)
+  return m[1]
+}
+
+check('hardware-v2.css pins Golden Gate Vermilion #FF4F24 and its glow, LED, track and primary-cap tokens', () => {
+  const root = rootBlock(hwCss)
+  assert.match(root, /--vx-vermilion:\s*#ff4f24\s*;/i, '--vx-vermilion must be exactly #FF4F24')
+  for (const t of ['--vx-vermilion-glow', '--vx-vermilion-led', '--vx-vermilion-led-off', '--vx-vermilion-track', '--vx-vermilion-cap', '--vx-nav-teal']) {
+    assert.match(root, new RegExp(`${t}\\s*:`), `missing token ${t}`)
+  }
+  const kitCss = read('kit/voxelmorphism.css')
+  assert.match(kitCss, /--vx-vermilion:\s*#ff4f24\s*;/i, 'voxelmorphism.css is stale: run node kit/tools/css.mjs')
+})
+
+check('primary keycap, active keys, selected swatches, faders and LED pips use Vermilion, never cyan', () => {
+  const css = stripCssComments(hwCss)
+  const main = ruleBody(css, '.vx-hw-key[data-vx-kind="main"]')
+  assert.match(main, /var\(--vx-vermilion-cap\)/)
+  const active = /\.vx-hw-key\.is-on\s*\{([^}]+)\}/.exec(css)?.[1] ?? ''
+  assert.match(active, /--vx-vermilion/, 'active key LED must be Vermilion')
+  assert.match(ruleBody(css, '.vx-swatch[aria-pressed="true"]'), /--vx-vermilion/)
+  assert.match(ruleBody(css, '.vx-fader::before'), /--vx-vermilion-track/)
+  assert.match(css, /\.vx-led-pip\[data-on\][\s\S]*?\{[^}]*--vx-vermilion-led/)
+  // Cyan is navigation's colour: no action, selection or focus rule may use it.
+  for (const sel of ['.vx-hw-key[data-vx-kind="main"]', '.vx-hw-key:focus-visible', '.vx-swatch[aria-pressed="true"]', '.vx-swatch:focus-visible', '.vx-fader::before', '.vx-slide-toggle:focus-visible']) {
+    assert.doesNotMatch(ruleBody(css, sel), /cyan|#6ef7e6|110 247 230|92 242 224/i, `${sel} still uses cyan`)
+  }
+  assert.doesNotMatch(active, /cyan|110 247 230|92 242 224/i, 'active key still uses cyan')
+})
+
+check('machined primitives exist across all 4 finishes and honour reduced transparency / contrast / motion', () => {
+  const css = stripCssComments(hwCss)
+  for (const cls of ['.vx-machined', '.vx-bolt', '.vx-groove', '.vx-vents', '.vx-led-pip', '.vx-fader', '.vx-fader-thumb', '.vx-slide-toggle', '.vx-slide-toggle-paddle', '.vx-event-banner', '.vx-rail-key']) {
+    assert.ok(css.includes(cls), `missing primitive ${cls}`)
+  }
+  assert.match(ruleBody(css, '.vx-machined'), /clip-path:\s*polygon\(/, 'machined housings use chamfers, not rounded pills')
+  assert.doesNotMatch(ruleBody(css, '.vx-machined'), /border-radius/)
+  for (const fin of ['alloy', 'walnut', 'smoke', 'opal']) {
+    const block = new RegExp(`\\[data-vx-finish="${fin}"\\]\\s*\\{([^}]+)\\}`).exec(css)?.[1] ?? ''
+    for (const t of ['--vx-hw-glass:', '--vx-hw-glass-blur:', '--vx-hw-focus:', '--vx-hw-trim:']) assert.ok(block.includes(t), `${fin} finish missing ${t}`)
+  }
+  const reduced = /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
+  assert.match(reduced, /--vx-hw-glass-blur:\s*none/, 'reduced transparency must drop the glass blur')
+  assert.match(reduced, /\.vx-machined/, 'reduced transparency must solidify machined housings')
+  const contrast = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
+  assert.match(contrast, /\.vx-machined/)
+  assert.match(contrast, /\.vx-slide-toggle/)
+  const motion = /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
+  assert.match(motion, /\.vx-slide-toggle-paddle/)
+  assert.match(motion, /\.vx-led-pip/)
+  assert.doesNotMatch(css, /\btransition\s*:\s*all\b/i)
+})
+
+check('slide toggle keeps paddle and pip in agreement and a >=44px hit target', () => {
+  const css = stripCssComments(hwCss)
+  assert.match(css, /\.vx-slide-toggle\[aria-checked="true"\]\s+\.vx-slide-toggle-paddle\s*\{[^}]*transform:\s*translateX\(/)
+  assert.match(css, /\[aria-checked="true"\]\s+\.vx-slide-toggle-paddle\s*>\s*\.vx-led-pip/)
+  assert.match(ruleBody(css, '.vx-slide-toggle'), /width:\s*44px/)
+})
+
+check('HUD edge margin is ~50% tighter: 9 px at 720p, 12-16 px at 1080p, honours safe areas', () => {
+  assert.equal(HUD_EDGE_PX, 9)
+  assert.equal(hudEdgeScreenPx(1280, 720), 9)
+  const at1080 = hudEdgeScreenPx(1920, 1080)
+  assert.ok(at1080 >= 12 && at1080 <= 16, `1080p edge ${at1080}px outside 12-16`)
+  assert.equal(hudEdgeScreenPx(390, 844, 1, false), 9, 'touch keeps the unscaled edge')
+  const root = rootBlock(hwCss)
+  assert.match(root, new RegExp(`--vx-hud-edge:\\s*${HUD_EDGE_PX}px`), 'CSS --vx-hud-edge must match HUD_EDGE_PX')
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    assert.match(root, new RegExp(`--vx-hud-edge-${side}:\\s*max\\(var\\(--vx-hud-edge\\),\\s*env\\(safe-area-inset-${side}`))
+  }
+})
+
+check('vw.speedUnit defaults to mph and vw.showSpeedo to on, persist, and recover from bad values', () => {
+  assert.ok(Object.hasOwn(PREFS, SPEED_UNIT_KEY) && SPEED_UNIT_KEY === 'vw.speedUnit')
+  assert.ok(Object.hasOwn(PREFS, SHOW_SPEEDO_KEY) && SHOW_SPEEDO_KEY === 'vw.showSpeedo')
+  assert.equal(DEFAULT_SPEED_UNIT, 'mph')
+  assert.equal(DEFAULT_SHOW_SPEEDO, true)
+  const s = memStorage()
+  assert.equal(loadSpeedUnit(s), 'mph')
+  assert.equal(loadShowSpeedo(s), true)
+  saveSpeedUnit('kmh', s)
+  saveShowSpeedo(false, s)
+  assert.equal(s.getItem(SPEED_UNIT_KEY), 'kmh')
+  assert.equal(s.getItem(SHOW_SPEEDO_KEY), 'false')
+  assert.equal(loadSpeedUnit(s), 'kmh')
+  assert.equal(loadShowSpeedo(s), false)
+  saveSpeedUnit('mph', s)
+  saveShowSpeedo(true, s)
+  assert.equal(loadSpeedUnit(s), 'mph')
+  assert.equal(loadShowSpeedo(s), true)
+  for (const bad of ['KMH', 'km/h', '{', '']) {
+    s.setItem(SPEED_UNIT_KEY, bad)
+    assert.equal(loadSpeedUnit(s), 'mph', `corrupt unit ${JSON.stringify(bad)} must fall back to mph`)
+  }
+  s.setItem(SHOW_SPEEDO_KEY, 'garbage')
+  assert.equal(loadShowSpeedo(s), true)
+  const throwing = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() {} }
+  assert.equal(loadSpeedUnit(throwing), 'mph')
+  assert.equal(loadShowSpeedo(throwing), true)
+  saveSpeedUnit('kmh', throwing)
+  saveShowSpeedo(false, throwing)
+  assert.equal(loadSpeedUnit(null), 'mph')
+  assert.equal(loadShowSpeedo(null), true)
+  assert.equal(speedInUnit(30, 'mph'), 67)
+  assert.equal(speedInUnit(30, 'kmh'), 108)
+  assert.equal(speedInUnit(-30, 'mph'), 67, 'reverse reads as a magnitude')
+  assert.equal(speedInUnit(Number.NaN, 'kmh'), 0)
+  assert.equal(speedUnitLabel('mph'), 'MPH')
+  assert.equal(speedUnitLabel('kmh'), 'KM/H')
+})
+
+check('contextual health bar: hidden at full rest, shown on damage and below full, hides 10 s after the last reason', () => {
+  assert.equal(HEALTH_LINGER_MS, 10_000)
+  assert.equal(healthVisible(1, Number.POSITIVE_INFINITY), false)
+  assert.equal(healthVisible(0.5, Number.POSITIVE_INFINITY), true)
+  assert.equal(healthVisible(1, 9_999), true)
+  assert.equal(healthVisible(1, 10_000), false)
+  const hv = createHealthVisibility()
+  assert.equal(hv.update(100, 100, 0), false, 'full health at rest is hidden')
+  assert.equal(hv.update(100, 100, 5_000), false)
+  assert.equal(hv.update(80, 100, 6_000), true, 'a hit shows it')
+  assert.equal(hv.update(90, 100, 12_000), true, 'still below full: stays')
+  assert.equal(hv.update(100, 100, 20_000), true, 'back to full: lingers')
+  assert.equal(hv.update(100, 100, 29_999), true)
+  assert.equal(hv.update(100, 100, 30_001), false, '10 s after the last reason it hides')
+  hv.hurt(40_000)
+  assert.equal(hv.update(100, 100, 40_001), true, 'a hit that took no health still shows it')
+  assert.equal(hv.update(100, 100, 50_001), false)
+  assert.equal(hv.update(Number.NaN, 100, 60_000), false, 'bad data never pins it on')
+  assert.equal(hv.update(100, 0, 60_000), false)
+  assert.equal(hv.update(0, 100, 61_000), true, 'dead is below full')
+  hv.reset()
+  assert.equal(hv.update(100, 100, 61_001), false, 'reset (respawn) hides it')
+})
+
+check('top-centre slot:event banner contract: two tones, progress or draining timer fill, live politeness', () => {
+  assert.equal(EVENT_BANNER_SLOT, 'event')
+  assert.deepEqual([...EVENT_BANNER_TONES], ['mission', 'stunt'])
+  const m = eventBannerView({ tone: 'mission', headline: 'Dispatch', progress: 0.25, priority: 'high' }, 0)
+  assert.deepEqual(m, { tone: 'mission', headline: 'Dispatch', detail: '', fill: 0.25, live: 'assertive' })
+  const t = eventBannerView({ tone: 'stunt', headline: 'Big air', startedAt: 1000, durationMs: 4000 }, 2000)
+  assert.equal(t.tone, 'stunt')
+  assert.equal(t.fill, 0.75)
+  assert.equal(t.live, 'polite')
+  assert.equal(eventBannerView({ tone: 'stunt', headline: 'x', startedAt: 0, durationMs: 1000 }, 5000).fill, 0)
+  assert.equal(eventBannerView({ tone: 'mission', headline: 'x', progress: 7 }, 0).fill, 1)
+  assert.equal(eventBannerView({ tone: 'mission', headline: 'x' }, 0).fill, null)
+  assert.equal(eventBannerView({ tone: /** @type {any} */ ('bogus'), headline: 'x' }, 0).tone, 'mission')
+  const css = stripCssComments(hwCss)
+  assert.match(css, /\.vx-event-banner\[data-tone="mission"\]/)
+  assert.match(css, /\.vx-event-banner\[data-tone="stunt"\]/)
+  assert.match(css, /\.vx-event-banner\[data-fill\]::after\s*\{[^}]*scaleX\(var\(--vx-banner-fill\)\)/)
+  assert.match(rootBlock(hwCss), /--vx-banner-h:\s*30px/)
 })
 
 if (failures.length) {
