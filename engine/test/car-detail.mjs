@@ -27,7 +27,7 @@ import { spawnSync } from 'node:child_process'
 import { outsideAir } from '../page/car-sculpt.ts'
 import { read } from '../make/cells.mjs'
 import { cutSheet, DETAIL_SIZE, detailOf, readPng, writePng } from '../sf/detail.mjs'
-import { loadBadge, stampAtlasBadge } from '../sf/badges.mjs'
+import { BRANDS, loadBadge, stampAtlasBadge } from '../sf/badges.mjs'
 import { cleanShell, hollowShell, paintOf, polishShelfCar } from '../sf/sculpt-cars.mjs'
 import { here } from './kit.mjs'
 
@@ -171,20 +171,22 @@ console.log('a small car and its sheet')
   check(odd === 0, `the car is the same either side (${odd} cells differ)`)
 }
 
-console.log('fictional brand badges (Marconi & Richter)')
+console.log(`fictional brand badges (${BRANDS.length} brands)`)
 {
-  for (const brand of ['marconi', 'richter']) {
+  const uiBrandsDir = join(here, 'page', 'brands')
+  for (const brand of BRANDS) {
     const b = loadBadge(brand)
     let opaque = 0
     for (let i = 0; i < b.width * b.height; i++) if (b.data[i * 4 + 3] >= 200) opaque++
     const cornersClear = [0, b.width - 1, (b.height - 1) * b.width, b.height * b.width - 1].every((i) => b.data[i * 4 + 3] === 0)
-    // Badges are square RGBA at 128 or 256 (the Richter roundel is 256 x 256 for the close podium crops).
+    // Badges are square RGBA at 128 or 256 (all 9 shipped brands are 256 x 256).
     check((b.width === 128 || b.width === 256) && b.width === b.height && opaque > 2500 && cornersClear, `${brand}: ${b.width}x${b.height} square RGBA badge loads with clean transparent corners (${opaque} opaque px)`)
     const atlas = new Uint8Array(DETAIL_SIZE[0] * DETAIL_SIZE[1] * 4)
     const stampedFront = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'front', 320, 240, b, 160, 120, 20)
     const stampedRear = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'rear', 320, 240, b, 160, 120, 20)
     const stampedTop = stampAtlasBadge(atlas, DETAIL_SIZE[0], 'top', 720, 320, b, 680, 160, 20)
     check(stampedFront > 80 && stampedRear > 80 && stampedTop > 80, `${brand}: stamps cleanly onto front (${stampedFront}), rear (${stampedRear}), and top (${stampedTop}) slots`)
+    check(existsSync(join(uiBrandsDir, `${brand}-icon.webp`)) && existsSync(join(uiBrandsDir, `${brand}-badge.webp`)), `${brand}: UI icon and 3D badge WebP assets present in engine/page/brands/`)
   }
 }
 
