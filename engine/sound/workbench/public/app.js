@@ -122,8 +122,11 @@ function checkMobileHeaderBudget(budget = AUDIO03_HEADER_BUDGET) {
 
 function resolveFinishUrl(pathname = '/') {
   const p = String(pathname || '/')
-  if (p === '/audio' || p.startsWith('/audio/')) return '../finish'
-  return 'https://studio.voxels.world/finish'
+  // Mounted at /audio/ or /studio/audio/, Finish is the page's sibling. Without the trailing slash the
+  // browser already resolves from the parent, so the sibling is `./`.
+  const mount = /^(?:\/studio)?\/audio(\/|$)/.exec(p)
+  if (mount) return mount[1] ? '../finish' : './finish'
+  return 'https://voxels.world/studio/finish'
 }
 // ── End Audio-03 pure helpers ──
 

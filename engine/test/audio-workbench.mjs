@@ -409,7 +409,9 @@ try {
         html.includes('./app.js') &&
         js.includes("resolveFinishUrl") &&
         js.includes("'../finish'") &&
-        js.includes("'https://studio.voxels.world/finish'"),
+        js.includes("'https://voxels.world/studio/finish'") &&
+        html.includes('href="https://voxels.world/studio/finish"') &&
+        !(html + js).includes('studio.voxels.world'),
       '4 quick-switch theme dots removed; Finish & Fittings keycap and base-path-safe ./ + ../finish links present',
     )
     check(
@@ -507,11 +509,27 @@ try {
         barsFromPeaks.length === 8 &&
         barsFallback.length === 24 &&
         helpers.resolveFinishUrl('/audio/') === '../finish' &&
-        helpers.resolveFinishUrl('/') === 'https://studio.voxels.world/finish' &&
+        helpers.resolveFinishUrl('/') === 'https://voxels.world/studio/finish' &&
         budget.fits &&
         budget.remaining >= 10,
       `Audio-03 pure helpers verify -24..0 dBFS VU mapping, semantic zones, mini waveforms, Finish URL routing, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
     )
+
+    const baseSrc = /const workbenchBase = .*\nconst workbenchPath = .*\n/.exec(js)?.[0] ?? ''
+    const mounts = [
+      ['https://voxels.world/studio/audio/', '/studio/audio/api/status', '/studio/finish'],
+      ['https://voxels.world/studio/audio', null, '/studio/finish'],
+      ['https://host.example/audio/', '/audio/api/status', '/finish'],
+      ['https://host.example/audio', null, '/finish'],
+    ]
+    const misrouted = mounts.filter(([href, api, finish]) => {
+      const at = new URL(href)
+      const finishAt = new URL(helpers.resolveFinishUrl(at.pathname), at).pathname
+      // (A bare mount has no API case: the page's own ./ assets need the trailing slash.)
+      const apiAt = api && runInNewContext(`${baseSrc}\n;workbenchPath('/api/status')`, { URL, location: at })
+      return finishAt !== finish || apiAt !== api
+    })
+    check(misrouted.length === 0, `Finish and API routes resolve under /studio/audio/ and /audio/${misrouted.length ? ` (wrong: ${misrouted.map(([href]) => href).join(', ')})` : ''}`)
 
     // 7) Headless DOM canvas lifecycle regression check (reproduces 41->38 tooltip canvas loss when
     //    async renderer adoption finishes before switchTab() re-runs updateTopBar()).
