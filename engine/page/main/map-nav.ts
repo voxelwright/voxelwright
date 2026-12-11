@@ -23,6 +23,7 @@ import type { PillarsLoop } from '../pillars-loop.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { RadioState } from '../sound/radio.ts'
+import { releaseBuffer } from '../wasm.ts'
 import { M, type Core } from './types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
@@ -125,6 +126,8 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       } catch {
         sfPlacesPromise = null
         return null
+      } finally {
+        releaseBuffer(buf)
       }
     }).catch(() => { sfPlacesPromise = null; return null }))
   }

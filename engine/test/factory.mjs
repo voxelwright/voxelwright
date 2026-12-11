@@ -206,7 +206,10 @@ try {
   assert.deepEqual(job.review.rows.filter((r) => !r.pass).map((r) => r.row), ['wheels_round'])
   assert.equal(job.review.pics.length, 1)
   assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).lengthMm, 4600, 'programs get CAR_MM')
-  ok('a dropped-in file runs the rest; review carries 2 gate rows (1 failing, first) and the renders')
+  // #1373: the drawn badge is kept for the brand, not in the job's inputs (fixed when the job was made); the assembler still gets it.
+  assert.equal(job.inputs.brand.badge, null)
+  assert.equal(JSON.parse(readFileSync(join(factory.runner.nodeDir(job, 'assemble'), 'out/car.json'), 'utf8')).badge, join(factory.runner.nodeDir(job, 'badge'), 'badge.png'), 'the assembler gets the drawn badge')
+  ok('a dropped-in file runs the rest; review carries 2 gate rows (1 failing, first) and the renders; the assembler gets the job\'s drawn badge')
 
   // Sent back unchanged: every step is reused and nothing is paid for again.
   const before = fal.submits.length
@@ -361,6 +364,40 @@ try {
   assert.equal(back.nodes.mesh.reused, false, 'the mesh step took the answer to the request it had already sent')
   assert.ok(fal.polls.includes('r-live'))
   ok('after a restart a paid step waits on its saved request, and one cut off while sending fails without being resent')
+
+  // #1373: every badge a brand can have reaches the assembler, and a branded job whose picture is gone fails with the reason
+  // instead of making the car unbranded. (fal and the assembler are stand-ins: this proves what the factory hands over; the badge
+  // stage's own handling of each picture is engine/sf/assemble/badgegate.py --selftest.)
+  const badgeRun = async (brand, want = 'review') => {
+    const j = factory.runner.createJob({ workflow: 'tiny', inputs: { photos: [photo], brand }, by: 'test' })
+    await until(j.id, 'waiting')
+    factory.runner.importStep(j.id, 'edit', factory.store.saveUpload(Buffer.concat([PNG, Buffer.from('edit')])).id, { by: 'test' })
+    const done = await until(j.id, want)
+    const out = join(factory.runner.nodeDir(done, 'assemble'), 'out/car.json')
+    return { job: done, badge: existsSync(out) ? JSON.parse(readFileSync(out, 'utf8')).badge : undefined }
+  }
+  assert.equal((await badgeRun({ id: 'richter' })).badge, 'richter', 'a shipped brand goes by its id (the stage reads its flat icon)')
+  const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1])
+  for (const [name, pic] of [['Cutout Motors', PNG], ['Photo Motors', JPEG]]) {
+    const r = await badgeRun({ name, badge: factory.store.saveUpload(pic).id })
+    assert.ok(r.badge && r.badge === factory.store.brand(r.job.inputs.brand.id).badge && existsSync(r.badge), `${name}: the uploaded picture goes as a path`)
+  }
+  assert.equal((await badgeRun(null)).badge, '', 'no brand: no badge')
+  // A file dropped in on the finished badge step replaces the drawn one for this job, although the brand keeps the first picture.
+  const drawn = await badgeRun({ name: 'Redrawn Motors' })
+  const kept = factory.store.brand('redrawn-motors').badge
+  const replacement = Buffer.concat([PNG, Buffer.from('cut-out')])
+  factory.runner.importStep(drawn.job.id, 'badge', factory.store.saveUpload(replacement).id, { by: 'test' })
+  const redone = await until(drawn.job.id, 'review')
+  const handed = JSON.parse(readFileSync(join(factory.runner.nodeDir(redone, 'assemble'), 'out/car.json'), 'utf8')).badge
+  assert.deepEqual(readFileSync(handed), replacement, 'the assembler runs again with the replacement badge, not the brand\'s stored one')
+  assert.notDeepEqual(readFileSync(kept), replacement)
+  const ghost = factory.store.addBrand({ name: 'Ghost Motors', badgeFile: (() => { const f = join(data, 'ghost.png'); writeFileSync(f, PNG); return f })() })
+  rmSync(ghost.badge)
+  const lost = await badgeRun({ id: 'ghost-motors' }, 'failed')
+  assert.equal(lost.badge, undefined, 'the assembler did not run')
+  assert.match(lost.job.nodes.assemble.error, /the brand Ghost Motors has no badge picture to build on the car/)
+  ok('a shipped brand goes by id, an uploaded PNG or JPEG by its path, none without a brand; a replaced badge step wins over the stored picture; a brand whose picture is gone fails the assembler with the reason')
 
   // The podium: the pack goes where the workbench's ?husk= reads it, before Add.
   // Before it sends anyone there it asks the engine server whether the podium can show the car.

@@ -1884,7 +1884,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     // Optional pre-bloom linear HDR stages: Stage A (McGuire 2-stage velocity-tile motion blur) -> Stage B (Halo-free DoF + anamorphic bokeh).
     let workSrc: GlowSource = from
     if (ls && (wantMotion || wantDof)) {
-      ensureLookComputeTargets(ls, srcW, srcH, wantMotion, wantDof)
+      const lookAlloc = from.allocSize ?? from.size
+      ensureLookComputeTargets(ls, Math.max(srcW, lookAlloc[0]), Math.max(srcH, lookAlloc[1]), wantMotion, wantDof)
       const groupsX = (srcW + 7) >> 3
       const groupsY = (srcH + 7) >> 3
 

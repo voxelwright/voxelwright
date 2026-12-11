@@ -8,8 +8,11 @@
 // v1 Paint & Finish selector (`paintPicker`, `paintPickerHtml`, `paintPickerCss`: family keys with REC first, the
 // named shade and its index, RESET to the car's stock paint, finish-aware lacquered chips and the 2×3 finish bank)
 // powers the Garage Respray panel (garage-ui.ts), the Car Podium and Auto Stores from one owner. No freeform picker.
+// The garage asks for its bay variant (`bay: true` and `paintBayCss`, #1379): the same catalog and binder, laid out as
+// the machined deck, with 2 rows of 7 chips, the 2×3 finish matrix led by Matte, and RESET worded FACTORY.
 //
-// Strictly erasable TypeScript: Node checks it (test/garages.mjs, test/ui-gates.mjs, test/podium-craft.mjs).
+// Strictly erasable TypeScript: Node checks it (test/garages.mjs, test/ui-gates.mjs, test/podium-craft.mjs,
+// test/garage-craft.mjs).
 import { palette } from './palette.ts'
 
 /** Hero-mesh OEM id of the matte wrap (`OEM_MATERIALS_PACKED[10]`): no clearcoat, no metal, high roughness (#1359). */
@@ -27,6 +30,9 @@ export const FINISHES: readonly (readonly [number, string])[] = [
   [MATTE_FINISH, 'Matte'],
   [3, 'Brushed'],
 ]
+
+/** The order the garage's 2×3 finish matrix shows the same 6 in (#1379): Matte first. */
+export const BAY_FINISH_ORDER: readonly number[] = [MATTE_FINISH, 4, 0, 1, 2, 3]
 
 /** The sheen each finish puts on a chip (`.paint-picker[data-finish]`); `stock` is the car's own, drawn as gloss. */
 export const FINISH_SLUGS: Readonly<Record<number, string>> = { 4: 'gloss', 0: 'metallic', 1: 'pearl', 2: 'satin', [MATTE_FINISH]: 'matte', 3: 'brushed' }
@@ -327,19 +333,64 @@ ${s} .finishes > label:active { transform: translateY(1px); }
 }
 
 /**
+ * The garage's variant of the selector (`paintPickerHtml({ bay: true })`), laid over `paintPickerCss` (#1379): the tab
+ * strip and the finish matrix in recessed switch plates with deeper unlit grooves, the shade on a dark OLED, and 2 rows
+ * of 7 chips in a tray, each in a socket that lights when picked. The surface sets the row heights (`--g-tab`,
+ * `--g-readout`, `--g-chip`, `--g-finish`, `--g-gap`); the caps and the accent come from its #1351 build.
+ */
+export function paintBayCss(scope: string): string {
+  const s = `${scope} .paint-bay`
+  const well = 'background: #0b0c0f; box-shadow: inset 0 3px 6px rgb(0 0 0 / 0.85), 0 1px 0 var(--vx-craft-bevel, rgb(255 255 255 / 0.14));'
+  const cap = 'inset 0 1px 0 rgb(255 255 255 / 0.18), inset 0 -3px 0 rgb(0 0 0 / 0.34), 0 2px 3px rgb(0 0 0 / 0.7)'
+  return /* css */ `
+${s} { --paint-gap: 5px; gap: var(--g-gap, 8px); }
+${s}:is([data-finish="stock"], [data-finish="gloss"]) { --paint-sheen: linear-gradient(135deg, rgb(255 255 255 / 0.3) 0%, rgb(255 255 255 / 0.12) 49%, transparent 50%, rgb(0 0 0 / 0.26) 100%); }
+${s} .paint-lbl { font: 700 12px/13px var(--vx-font, system-ui, sans-serif); letter-spacing: 0.04em; color: var(--vx-craft-ink, #f4f1ea); }
+${s} .paint-family-row { grid-template-columns: minmax(0, 1fr) 28px; padding: 3px; border-radius: 7px; ${well} }
+${s} .paint-families { padding-block-end: 0; }
+${s} .paint-family { block-size: var(--g-tab, 40px); min-block-size: 0; padding: 0 2px 10px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }
+${s} .paint-family-more { block-size: var(--g-tab, 40px); min-block-size: 0; font-size: 17px; }
+${s} .paint-family[aria-pressed="true"] { box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.6), 0 3px 9px -2px var(--paint-accent); }
+${s} :is(.paint-family, .finishes > label) > .led { inline-size: 54%; block-size: 4px; bottom: 5px; border-radius: 2px; background: #08090b; box-shadow: inset 0 1px 2px #000, 0 1px 0 rgb(255 255 255 / 0.22); }
+${s} .paint-family[aria-pressed="true"] > .led,
+${s} .finishes > label:has(> input:checked) > .led { background: var(--paint-accent); box-shadow: inset 0 0 2px rgb(255 255 255 / 0.65), 0 0 8px var(--paint-accent); }
+${s} .paint-readout-row { gap: 12px; }
+${s} .paint-readout { block-size: var(--g-readout, 36px); align-items: center; gap: 6px; padding: 0 12px; border-radius: 7px; ${well} color: #f4f1ea; font-size: 12.5px; }
+${s} :is(.paint-idx, .paint-of, .paint-count) { color: #aaa8a2; }
+${s} .paint-name { margin-inline-start: 6px; font-weight: 700; }
+${s} .paint-reset { block-size: var(--g-readout, 36px); min-block-size: 0; min-inline-size: 76px; padding: 0 12px; font-size: 10.5px; font-weight: 700; }
+${s} .paint-tray { display: grid; grid-template-columns: minmax(0, 1fr); padding: 3px 4px; border-radius: 9px; ${well} }
+${s} .paint-chips { grid-template-columns: repeat(var(--paint-cols, 9), calc((100% - 6 * var(--paint-gap)) / 7)); row-gap: 5px; padding: 2px; scroll-padding-inline: 2px; }
+${s} .paint-swatch { block-size: var(--g-chip, 40px); }
+${s} .paint-swatch:has(> input:checked) { box-shadow: 0 0 0 2px var(--paint-accent), 0 0 9px var(--paint-accent), inset 0 2px 4px rgb(0 0 0 / 0.85); }
+${s} .paint-swatch input:checked + i { box-shadow: 0 1px 0 rgb(255 255 255 / 0.4) inset, 0 -2px 3px rgb(0 0 0 / 0.45) inset; }
+${s} .paint-track { block-size: 3px; margin-block-start: 4px; }
+${s} .finishes { gap: 5px; row-gap: 4px; padding: 3px; border-radius: 9px; ${well} }
+${s} .finishes > label { block-size: var(--g-finish, 56px); min-block-size: 0; padding: 0 3px 10px; border-radius: 6px; font-size: 13px; letter-spacing: 0.01em; text-transform: none; box-shadow: ${cap}; }
+${s} .finishes > label:has(> input:checked) { box-shadow: ${cap}, 0 0 13px -2px var(--paint-accent); }
+`
+}
+
+/**
  * Shared v1 Paint & Finish markup: the family bank (REC first), the named-shade readout with RESET, one 2-row chip grid
  * per family (the active one shown), a scroll track, and the 2×3 bank of the 6 real finishes. `name` keeps each
- * surface's radio groups apart. (`swatches` is accepted for older callers; the chips are always drawn.)
+ * surface's radio groups apart. (`swatches` is accepted for older callers; the chips are always drawn.) `bay` is the
+ * garage's variant (`paintBayCss`): its two headings, the chips in a tray, Matte first, and RESET worded FACTORY.
  */
-export function paintPickerHtml(o: { name: string; swatches?: boolean }): string {
-  const n = esc(o.name)
+export function paintPickerHtml(o: { name: string; swatches?: boolean; bay?: boolean }): string {
+  const n = esc(o.name), bay = o.bay === true
+  const finishes = bay ? BAY_FINISH_ORDER.map((id) => FINISHES.find(([f]) => f === id)!) : FINISHES
   const grids = PAINT_FAMILIES.map((f) => {
     const cols = Math.ceil(f.shades.length / 2)
     return `<div class="paint-chips" id="${n}-paint-${f.id}" data-paint-grid="${f.id}" role="radiogroup" aria-label="${esc(f.label)} paints" style="--paint-cols:${cols};--paint-count:${f.shades.length}"${f.id === 'rec' ? '' : ' hidden'}>${f.shades.map(([name, hex], i) =>
       `<label class="paint-swatch" title="${esc(name)}" style="--paint:${hex}"><input type="radio" name="${n}-colour" value="${hex}" data-family="${f.id}" data-index="${i}" aria-label="${esc(name)}"><i></i></label>`).join('')}</div>`
   }).join('')
-  return /* html */ `<div class="paint-picker paint-section" data-finish="stock">
-  <div class="paint-head"><span class="paint-lbl">Paint &amp; Finish</span></div>
+  const track = '<div class="paint-track" aria-hidden="true"><i></i></div>'
+  const reset = bay
+    ? `<button class="paint-key paint-reset" type="button" title="Factory paint: put back the car's stock paint and finish" aria-label="Factory paint: reset colour and finish to stock">FACTORY</button>`
+    : `<button class="paint-key paint-reset" type="button" title="Put back the car's stock paint and finish" aria-label="Reset to stock paint and finish">RESET<i class="led" aria-hidden="true"></i></button>`
+  return /* html */ `<div class="paint-picker paint-section${bay ? ' paint-bay' : ''}" data-finish="stock">
+  <div class="paint-head"><span class="paint-lbl">${bay ? 'Curated Paint Selector' : 'Paint &amp; Finish'}</span></div>
   <div class="paint-family-row">
     <div class="paint-families" role="group" aria-label="Paint family">${PAINT_FAMILIES.map((f) =>
       `<button class="paint-key paint-family" type="button" data-paint-family="${f.id}" aria-controls="${n}-paint-${f.id}" aria-pressed="${String(f.id === 'rec')}">${esc(f.label.toUpperCase())}<i class="led" aria-hidden="true"></i></button>`).join('')}</div>
@@ -347,11 +398,12 @@ export function paintPickerHtml(o: { name: string; swatches?: boolean }): string
   </div>
   <div class="paint-readout-row">
     <output class="paint-readout" aria-live="polite"><span class="paint-idx">--</span><span class="paint-of">/</span><span class="paint-count">${pad2(PAINT_FAMILIES[0].shades.length)}</span><span class="paint-name">Stock paint</span></output>
-    <button class="paint-key paint-reset" type="button" title="Put back the car's stock paint and finish" aria-label="Reset to stock paint and finish">RESET<i class="led" aria-hidden="true"></i></button>
+    ${reset}
   </div>
-  ${grids}
-  <div class="paint-track" aria-hidden="true"><i></i></div>
-  <div class="finishes" role="radiogroup" aria-label="Finish">${FINISHES.map(([id, name]) =>
+  ${bay ? `<div class="paint-tray">${grids}${track}</div>
+  <span class="paint-lbl paint-finish-lbl">Finish Matrix</span>` : `${grids}
+  ${track}`}
+  <div class="finishes" role="radiogroup" aria-label="Finish">${finishes.map(([id, name]) =>
     `<label><input type="radio" name="${n}-finish" value="${id}">${esc(name)}<i class="led" aria-hidden="true"></i></label>`).join('')}</div>
 </div>`
 }

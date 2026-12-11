@@ -8,7 +8,7 @@ import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { Street } from './street.ts'
-import { FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
+import { DEVICE, FRAME, latLon, ON as BAY_ON, TIER, tileOf } from './bay.ts'
 import {
   buildFeedbackFormData,
   createFeedbackQueue,
@@ -2617,7 +2617,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   // Passive 0.2 Hz (+ on reset) memory pressure / leak detector: JS heap (Chromium) + WASM/GPU budget (all browsers incl. iPhone Safari, #395).
   // Phone default matches `engine/test/phone-memory.mjs` BUDGET.total (1200 MiB, leaving headroom under the 2048 MiB iOS jetsam limit;
   // normal phone play peaks around ~440 MiB WASM+GPU).
-  const nativeBudgetBytes = deps.memoryBudgetBytes ?? (TIER === 'phone' ? 1200 << 20 : TIER === 'tablet' ? 1600 << 20 : 2560 << 20)
+  const nativeBudgetBytes = deps.memoryBudgetBytes ?? (DEVICE === 'phone' ? 1200 << 20 : TIER === 'tablet' ? 1600 << 20 : 2560 << 20)
   const checkNativeMemory = (now: number, trigger: 'periodic' | 'reset', center: readonly [number, number, number]) => {
     const cs = deps.crashState?.()
     if (!cs || nativeBudgetBytes <= 0) return

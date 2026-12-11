@@ -41,8 +41,13 @@ bytes (`runWorkerFirst` excludes `!/releases/*.br` and `!/bay/*.br`). The page t
   - CI's `engine/page/core.wasm` cache (keyed by `engine/core/**`) holds both files.
 - **Bundling.** [sf/bundle.mjs](../../../engine/sf/bundle.mjs) writes it as `assets/brotli-<hash>.wasm`, maps
   `brotli-worker.ts` to its own chunk, and fails the build when it is missing (as for `engine/page/core.wasm`).
-- **ABI.** The exports are `input(n) -> ptr`, `decode(n) -> len | -1`, `output() -> ptr`, with no
-  imports and no glue. One input and one output buffer are reused, and the caller copies the output out.
+- **ABI.** The exports are `input(n) -> ptr`, `decode(n) -> len | -1`, `output() -> ptr`, and `trim()`, with no
+  imports and no glue. One input and one output buffer are reused, the caller copies the output out, and `trim()`
+  releases scratch capacities above 256 KiB after each decode.
+- **Phone idle teardown (#544).** On constrained/phone tiers (`memoryTierOf(...) === 'constrained'`, synced by
+  `bay.ts` `setBudgetTier`), `brotli.ts` terminates `brotli-worker.ts` after 3 s idle (shortened to 250 ms after any
+  decode `>= 4 MiB`) and respawns it cleanly on the next decode so `page/brotli.wasm`'s non-shrinkable linear memory is
+  reclaimed instead of sitting in `wasmMakers` (`engine/test/phone-streaming-lifecycle.mjs`).
 
 ## Measured (December 9, 2026, macbook)
 

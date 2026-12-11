@@ -70,7 +70,7 @@ export interface PlayFeaturesDeps {
   readonly sceneFormat: GPUTextureFormat
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y'>
   readonly getInner: () => object
-  readonly world: Pick<World, 'done'>
+  readonly world: Pick<World, 'done' | 'editCount' | 'hasLiveEdit'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly getHeard: () => number
@@ -205,9 +205,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     change(edit, false)
     mover.postMessage({ edit: edit.words, after: deps.getHeard() } satisfies Ask)
     deps.setGrassNeedsRefresh(true)
-    return world.done().length - 1
+    return world.editCount
   }
-  const laidStill = (index: number) => (world.done()[index]?.words.length ?? 0) > 2
+  const laidStill = (seq: number) => world.hasLiveEdit(seq)
 
   const ensurePlayFeatures = (): Promise<void> => (playFeaturesPromise ??= Promise.all([
     import('../social.ts'),

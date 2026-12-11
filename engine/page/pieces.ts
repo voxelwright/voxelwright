@@ -2531,9 +2531,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         drawnFrame++
         pumpRefits(pumpBent(t0))
       }
-      if ((drawnFrame & 63) === 0 && pieceCrashGrids.size) {
+      const crashSweepMask = DEVICE === 'phone' ? 31 : 63
+      const crashIdleFrames = DEVICE === 'phone' ? 120 : 600
+      if ((drawnFrame & crashSweepMask) === 0 && pieceCrashGrids.size) {
         for (const [st, entry] of pieceCrashGrids) {
-          if (drawnFrame - entry.seen < 600) continue
+          if (drawnFrame - entry.seen < crashIdleFrames) continue
           if (entry.texture) {
             const oldTex = entry.texture
             const done = device.queue.onSubmittedWorkDone?.()
@@ -2608,11 +2610,12 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       let glassPieces = 0
 
       const sweepBent = DEVICE === 'phone' && minYCells === undefined
+      const phoneBentIdleMs = 1_500
       for (let idx = 0; idx < n; idx++) {
         const piece = liveList[idx]
         // A piece of no size or no faces is not drawn: a living thing's own cells while it wears a finer look (living.ts), or what is held out of sight.
         if (!piece.cell || !piece.count || piece.meshDrawn) {
-          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) releaseBent(piece)
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
           continue
         }
         if (minYCells !== undefined && piece.pos[1] < minYCells) {
@@ -2621,7 +2624,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
         if (farCut !== Infinity) {
           const fdx = piece.pos[0] - ex, fdy = piece.pos[1] - ey, fdz = piece.pos[2] - ez
-          if (fdx * fdx + fdy * fdy + fdz * fdz > farCut * farCut) { culled++; continue }
+          if (fdx * fdx + fdy * fdy + fdz * fdz > farCut * farCut) {
+            if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
+            culled++
+            continue
+          }
         }
         activeTotal++
         const [x, y, z, w] = piece.rot, b = piece.born, cell = piece.cell
@@ -2655,7 +2662,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
 
         if (!testFrustum6(cx, cy, cz, rad, minX, minY, minZ, maxX, maxY, maxZ)) {
-          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) releaseBent(piece)
+          if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
           culled++
           continue
         }
@@ -2665,7 +2672,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         if (depthAlong > rad && !piece.ghost && !piece.hasLamp && !(piece.lamps && piece.lamps.length > 0)) {
           const ang = rad / (depthAlong * tanHalf)
           if (ang < 0.004 || (cell < 0.9 && piece.count > 2000 && ang < 0.012)) {
-            if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= 3_000) releaseBent(piece)
+            if (sweepBent && piece.bent && t0 - piece.bent.usedAt >= phoneBentIdleMs) releaseBent(piece)
             culled++
             continue
           }
@@ -2748,6 +2755,23 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         visibleBinds[visibleCount] = crash?.bind ?? ownBind
         visibleOpaqueGlass[visibleCount] = opaqueGlass
         visibleCount++
+      }
+      // On phones, cap live `piece.bent` GPU buffers to at most 4 by evicting the oldest non-current entries (#544).
+      if (sweepBent && (drawnFrame & 15) === 0) {
+        const PHONE_MAX_BENT = 4
+        let bentCount = 0
+        for (let idx = 0; idx < n; idx++) if (liveList[idx].bent) bentCount++
+        while (bentCount > PHONE_MAX_BENT) {
+          let victim: Held | null = null
+          for (let idx = 0; idx < n; idx++) {
+            const p = liveList[idx]
+            if (!p.bent || p.bent.usedAt === t0) continue
+            if (!victim || p.bent.usedAt < victim.bent!.usedAt) victim = p
+          }
+          if (!victim) break
+          releaseBent(victim)
+          bentCount--
+        }
       }
       // Clear trailing slots so destroyed pieces and their `skin`/mesh buffers are never pinned across frames (#544).
       if (visiblePieces.length > visibleCount) {
