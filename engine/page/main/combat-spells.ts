@@ -575,6 +575,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (!localRagdolls || blockIfShielded()) return
     const policeFeat = getPoliceFeat()
     for (const p of folkSeen.values()) {
+      if (p.inCar) continue
       const poseNow = ragdolls.poseFor(p.seed)
       const cx = poseNow ? poseNow.pelvisPos[0] : p.at[0]
       const cy = poseNow ? poseNow.pelvisPos[1] : p.at[1] + 9
@@ -735,6 +736,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
     // (whoever the sheet passed through: within a metre and a half of it, within 45 m)
     for (const p of folkSeen.values()) {
+      if (p.inCar) continue
       const o = [p.at[0] - cutData.eye[0], p.at[1] + 9 - cutData.eye[1], p.at[2] - cutData.eye[2]]
       const planeDist = Math.abs(o[0] * cutData.normal[0] + o[1] * cutData.normal[1] + o[2] * cutData.normal[2])
       if (planeDist < 15 && Math.hypot(o[0], o[1], o[2]) < Math.min(cutData.reach, 450)) knock([p.at[0], p.at[1] + 9 - cutData.normal[1] * 4, p.at[2]], 6, 30, 400)
