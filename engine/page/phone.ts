@@ -547,11 +547,11 @@ html.riding.driving [data-panel="phone"].form-desk {
 }
 /* Keep the lifted driving handset below the top-right Settings gear (.fold, y <= 62 at 1x): bottom 106 + top clearance 78 = 184px. */
 html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
-  height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(106px, calc(env(safe-area-inset-bottom, 0px) + 102px), var(--ph-keyboard, 0px)) - 78px));
+  height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(0px, max(106px, calc(env(safe-area-inset-bottom, 0px) + 102px)) - var(--ph-keyboard, 0px)) - 78px));
 }
 @media (max-height: 690px) {
   html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
-    height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px), var(--ph-keyboard, 0px)) - 78px));
+    height: min(590px, calc(var(--ph-seen, calc(100dvh / var(--hud-scale, 1))) - env(safe-area-inset-top, 0px) - max(0px, max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px)) - var(--ph-keyboard, 0px)) - 78px));
   }
 }
 /* The Vermilion side key, milled into the titanium rail. */

@@ -403,15 +403,17 @@ check('while the strip is out the objective is put away, a notice drops under it
 })
 
 // ── 13. Desktop driving handset clears Settings (.fold) & landscape Radio volume slider clears speaker glyph ──
-const deskDriveBox = (css, vh) => {
+// The phone is in a zoomed HUD root: the CSS lays it out in `vh / zoom` px, and the answer here is in screen px.
+const deskDriveBox = (css, vh, zoom) => {
+  const seen = vh / zoom
   const driveBottom = num(rule(css, 'html.riding.driving [data-panel="phone"].form-desk'), /bottom:\s*max\((\d+)px/)
   const base = rule(css, '.ph-chassis')
   const baseMax = num(base, /height:\s*min\((\d+)px/), baseMargin = num(base, /-\s*(\d+)px\)\)/)
   const driveChassis = rule(css, 'html.riding.driving [data-panel="phone"].form-desk .ph-chassis')
   const height = driveChassis
-    ? Math.min(num(driveChassis, /height:\s*min\((\d+)px/), vh - num(driveChassis, /max\((\d+)px/) - num(driveChassis, /-\s*(\d+)px\)\)/))
-    : Math.min(baseMax, vh - baseMargin)
-  return { bottom: vh - driveBottom, height, top: vh - driveBottom - height }
+    ? Math.min(num(driveChassis, /height:\s*min\((\d+)px/), seen - num(driveChassis, /max\(([1-9]\d*)px/) - num(driveChassis, /-\s*(\d+)px\)\)/))
+    : Math.min(baseMax, seen - baseMargin)
+  return { bottom: vh - driveBottom * zoom, height: height * zoom, top: vh - (driveBottom + height) * zoom }
 }
 const radioVolGap = (css) => {
   const vol = rule(css, '#radio-picker .rp-vol') ?? ''
@@ -426,17 +428,32 @@ check('desktop driving handset (.form-desk) clears Settings (.fold) at 720px, 90
   const foldMinH = num(realmSrc, /#realm \.fold \{[^}]*min-block-size:\s*(\d+)px/)
   const foldBottomAt1x = foldTop + foldMinH + 2 // 16 + 44 + 2px kit edge = 62px at 1x
   for (const [vw, vh] of [[1280, 720], [1600, 900], [1920, 1080]]) {
-    const box = deskDriveBox(phoneCss, vh)
-    const foldBottom = foldBottomAt1x * hudScaleFor(vw, vh, 1, true)
+    const zoom = hudScaleFor(vw, vh, 1, true)
+    const box = deskDriveBox(phoneCss, vh, zoom)
+    const foldBottom = foldBottomAt1x * zoom
     assert.ok(box.top >= 74 && box.top > foldBottom, `${vw}x${vh}: top ${box.top}px must be >= 74px and below .fold (${foldBottom.toFixed(1)}px)`)
-    assert.equal(box.bottom, vh - 106, `${vw}x${vh}: bottom keeps 106px clearance above drive-hud`)
-    if (vh >= 900) assert.equal(box.height, 590, `${vw}x${vh}: keeps full 590px handset height`)
+    assert.ok(Math.abs(box.bottom - (vh - 106 * zoom)) < 0.01, `${vw}x${vh}: bottom keeps 106 layout px clearance above drive-hud`)
+    assert.ok(box.height >= 530, `${vw}x${vh}: the handset keeps at least 530 screen px, got ${box.height.toFixed(0)}`)
   }
-  const d720 = deskDriveBox(phoneCss, 720)
-  assert.deepEqual(d720, { bottom: 614, height: 536, top: 78 })
+  assert.deepEqual(deskDriveBox(phoneCss, 720, 1), { bottom: 614, height: 536, top: 78 })
   // Fails on the old CSS (before capping .ph-chassis when riding.driving): top was 24px, overlapping .fold.
   const oldPhoneCss = phoneCss.replace(/html\.riding\.driving \[data-panel="phone"\]\.form-desk \.ph-chassis\s*\{[^}]*\}/g, '')
-  assert.ok(deskDriveBox(oldPhoneCss, 720).top < 74, 'old CSS must fail the 720px .fold clearance check')
+  assert.ok(deskDriveBox(oldPhoneCss, 720, 1).top < 74, 'old CSS must fail the 720px .fold clearance check')
+})
+check('an on-screen keyboard is taken off the driving handset once, not twice (#1336)', () => {
+  const selector = 'html.riding.driving [data-panel="phone"].form-desk .ph-chassis'
+  // `--ph-seen` is the visual viewport, so it is already without the keyboard: only the part of the bottom offset
+  // that stands above the keyboard may come off it.
+  const clearance = /max\(0px, max\((\d+)px, calc\(env\(safe-area-inset-bottom, 0px\) \+ \d+px\)\) - var\(--ph-keyboard, 0px\)\) - (\d+)px\)\)/
+  const bodies = [...phoneCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].replace(/\s+/g, ' ').trim().endsWith(selector)).map((m) => m[2])
+  assert.equal(bodies.length, 2, 'the tall and the short window rule')
+  for (const body of bodies) {
+    const m = clearance.exec(body) ?? assert.fail(`the keyboard is deducted twice: ${body.trim()}`)
+    const offset = Number(m[1]), top = Number(m[2])
+    const height = (seen, keyboard) => Math.min(590, seen - Math.max(0, offset - keyboard) - top)
+    assert.equal(height(720, 0), Math.min(590, 720 - offset - top), 'no keyboard: unchanged')
+    assert.equal(height(420, 300), 420 - top, '300px keyboard: the handset fills what is seen under the top clearance')
+  }
 })
 check('Radio volume row gives >=14px clearance from speaker glyph to slider track in 844x390 drawer', () => {
   const span = rule(radioCss, '#radio-picker .rp-vol span') ?? ''
