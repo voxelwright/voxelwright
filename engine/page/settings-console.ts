@@ -1152,6 +1152,8 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
   #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-block-size: 44px; min-inline-size: 0; justify-content: center; padding-inline: 6px; }
   #realm-sky[data-vx-surface="hardware"] .esc-hold { grid-area: 2 / 2; min-inline-size: 0; }
   #realm-sky[data-vx-surface="hardware"] .esc-resume { grid-area: 2 / 3; min-inline-size: 0; }
+  /* "Hold to reset world" is wider than a third of a phone in a fallback font, so it takes two lines in its key. */
+  #realm-sky[data-vx-surface="hardware"] .esc-hold .reset-lbl { white-space: normal; text-wrap: balance; text-align: center; font-size: 10px; line-height: 1.15; }
 }
 /* The landing dock (312px): the phone's tab bank, groove under the legend. */
 html.first #realm-sky[data-vx-surface="hardware"] .esc-rail { gap: 6px; padding: 6px; }
@@ -1170,6 +1172,40 @@ html.first #realm-sky .esc-ready,
 html.first #realm-sky kbd.esc-studio-legend { display: none; }
 html.first #realm-sky .esc-badge-short { display: inline; }
 html.first #realm-sky .esc-studio { padding-inline: 10px; }
+/* The dock is too narrow for a one-row header: the brand beside the close key, the build badge beside the Studio key. */
+html.first #realm-sky[data-vx-surface="hardware"] .esc-hdr {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "brand brand close" "badge studio studio";
+  align-items: center;
+  gap: 7px 8px;
+}
+html.first #realm-sky[data-vx-surface="hardware"] .esc-title { display: contents; }
+html.first #realm-sky .esc-brand { grid-area: brand; min-inline-size: 0; }
+html.first #realm-sky .esc-badge { grid-area: badge; justify-self: start; }
+html.first #realm-sky .esc-studio-housing { grid-area: studio; justify-self: end; }
+html.first #realm-sky[data-vx-surface="hardware"] .esc-close { grid-area: close; justify-self: end; }
+/* TIME OF DAY: the clock goes over the fader, which then has the whole width for its hour labels. */
+html.first #realm-sky .esc-tod .esc-fader-row { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
+html.first #realm-sky output.esc-tod-oled { align-self: flex-end; padding: 5px 9px; font-size: 16px; }
+/* The phone's dock (first.ts, 228px) leaves its panes about 150px, whatever the screen: these go by the pane's width. */
+html.first #realm-sky .esc-panes { container: esc-first-panes / inline-size; }
+@container esc-first-panes (max-width: 200px) {
+  html.first #realm-sky .esc-tod .esc-fader-scale > span:nth-child(even) { display: none; }
+  html.first #realm-sky .aim-ctl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  html.first #realm-sky .aim-ctl .esc-num { justify-self: end; }
+  html.first #realm-sky .aim-lbl small { display: block; margin: 2px 0 0; }
+  html.first #realm-sky :is(.modes, .window-fx, .upscale-modes, .graphics) { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html.first #realm-sky :is(.modes, .window-fx, .upscale-modes, .graphics) > label:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  html.first #realm-sky .esc-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  html.first #realm-sky .fin-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Bays and banks give up their margins to the keys, which carry the groove under a legend that may take two lines:
+     "Retrowave" has to fit one in a fallback font. */
+  html.first #realm-sky[data-vx-surface="hardware"] .esc-pane > .esc-field { padding-inline: 6px; }
+  html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group { gap: 4px; padding: 4px; }
+  html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label { padding: 7px 1px 12px; justify-content: center; text-align: center; letter-spacing: 0; white-space: normal; }
+  html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after { top: auto; bottom: 4px; left: 50%; inline-size: 44%; block-size: 3px; translate: -50% 0; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   #realm-sky :is(.esc-scroll-thumb, .esc-tab, .vx-toggle-group > label, .esc-studio) { transition: none; }

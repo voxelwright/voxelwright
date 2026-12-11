@@ -11,7 +11,9 @@
 //     one hook, and S works only while no text field has the keys; touch shows no S;
 //   - on a phone: a 3×2 tab bank, a 3×2 footer bank, a recessed aperture between them whose milled scrollbar follows the
 //     scroll both ways, and side cheeks inside the safe area;
-//   - #1331's rail still lights exactly one tab, the focused one, however the focus moves.
+//   - #1331's rail still lights exactly one tab, the focused one, however the focus moves;
+//   - by arithmetic on the sheets' own sizes: in the first view's 228px and 312px docks the header's rows fit, the faders
+//     keep 100px, no hour labels touch and "SF now" fits; on a phone "Hold to reset world" fits its footer key.
 //
 //   node test/settings-craft.mjs
 import assert from 'node:assert/strict'
@@ -19,7 +21,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import {
-  apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindBankCues, bindHardwareBuild, craftHeaderMarkup, createTabRail, FINISH_ROUTE,
+  apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindBankCues, bindHardwareBuild, craftHeaderMarkup, createTabRail, faderMarks, FINISH_ROUTE,
   HARDWARE_BADGES, HARDWARE_BUILD_EVENT, isStudioShortcut, isTextEntry, KBD_HINTS_MARKUP, navigateSettings, SETTINGS_CRAFT_CSS, SETTINGS_TABS,
   onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
 } from '../page/settings-console.ts'
@@ -503,6 +505,154 @@ check('#1331 still holds under the craft: walking the rail by d-pad, arrows and 
   arrow('ArrowUp'); invariant('ArrowUp'); arrow('Home'); invariant('Home'); arrow('End'); invariant('End')
   tabs[2].fire('pointerdown'); tabs[2].focus(); tabs[2].fire('click', { detail: 1 }); invariant('click')
   assert.equal(lit()[0], tabs[2])
+})
+
+// ── 7. The first view's dock and the phone footer, measured ──
+// No browser here, so these add up the boxes the sheets give and set the text against them at fallback-font widths.
+
+const sheet = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
+const kitCraft = readFileSync(join(here, 'kit/css/hardware-craft.css'), 'utf8')
+const num = (text, re, what) => { const m = text.match(re); assert.ok(m, `cannot read ${what}`); return Number(m[1]) }
+/** The first view's two docks: 228px on an upright phone (first.ts, 76 cells of 3px), 312px on a desktop (realm-ui.ts). */
+const PHONE_DOCK = num(readFileSync(join(here, 'page/first.ts'), 'utf8'), /inline-size: min\([^;]*calc\(var\(--vx\) \* (\d+)\)\)/, 'the phone dock\'s width') * 3
+const DESK_DOCK = num(sheet, /html\.first #realm-sky\.sky \{[^}]*inline-size: min\((\d+)px/, 'the desktop dock\'s width')
+/** What is left for the header and the panes inside the case's cheeks (the widest build's) and the plate's padding. */
+const inside = (dock) => dock - 2 * Math.max(...[...kitCraft.matchAll(/--vx-craft-rail:\s*(\d+)px/g)].map((m) => Number(m[1])))
+  - 2 * num(sheet, /html\.first #realm-sky \.esc-plate \{ padding: \d+px (\d+)px/, 'the dock plate\'s padding')
+// The panes: less the phone aperture's padding (9+7), scrollbar (12), gap (7) and pane padding (2); on a desktop the
+// aperture's padding (4+4), the pane's (4+1) and a classic 15px scrollbar.
+const DOCKS = [['phone dock', inside(PHONE_DOCK) - 16 - 12 - 7 - 2], ['desktop dock', inside(DESK_DOCK) - 8 - 5 - 15]]
+/** A section's room: the pane less the bay's 11px sides. */
+const bay = (pane) => pane - 22
+/** The rules the narrow-pane container query adds at this pane width ('' when it does not apply). */
+const narrowRules = (pane) => {
+  const m = css.match(/@container esc-first-panes \(max-width:\s*(\d+)px\)\s*\{/)
+  if (!m || pane > Number(m[1])) return ''
+  let depth = 1, i = m.index + m[0].length
+  const start = i
+  while (depth && i < css.length) { if (css[i] === '{') depth++; else if (css[i] === '}') depth--; i++ }
+  return css.slice(start, i - 1)
+}
+
+check('first view, TIME OF DAY: the fader keeps its width and no two hour labels touch, at 228px and 312px', () => {
+  const stacked = /html\.first #realm-sky \.esc-tod \.esc-fader-row\s*\{[^}]*flex-direction:\s*column/.test(css)
+  const oled = num(css, /output\.esc-tod-oled\s*\{[^}]*min-inline-size:\s*(\d+)px/, 'the clock\'s width')
+  for (const [name, pane] of DOCKS) {
+    const fader = stacked ? bay(pane) : bay(pane) - oled - 10
+    assert.ok(fader >= 100, `${name}: the fader is ${fader}px wide`)
+    const scale = fader - 16 // .esc-fader-scale's 8px margins
+    const hideEven = /\.esc-tod \.esc-fader-scale > span:nth-child\(even\)\s*\{\s*display:\s*none/.test(narrowRules(pane))
+    const all = faderMarks(0, 24, [0, 6, 12, 18, 24], (h) => `${String(h % 24).padStart(2, '0')}:00`)
+    const w = 5 * 0.62 * 9 // five monospaced characters at 9px
+    const boxes = all.map((m, i) => {
+      const x = m.pos * scale
+      const left = i === 0 ? x - 8 : i === all.length - 1 ? x - w + 8 : x - w / 2
+      return { text: m.text, left, right: left + w, shown: !(hideEven && i % 2 === 1) }
+    }).filter((b) => b.shown)
+    assert.ok(boxes.length >= 3, `${name}: the ends and noon are labelled`)
+    for (let i = 1; i < boxes.length; i++) {
+      const gap = boxes[i].left - boxes[i - 1].right
+      assert.ok(gap >= 4, `${name}: ${boxes[i - 1].text} and ${boxes[i].text} are ${gap.toFixed(1)}px apart`)
+    }
+  }
+})
+
+check('first view, Sensitivity and Zoom ratio: the faders are at least 100px wide', () => {
+  for (const [name, pane] of DOCKS) {
+    const oneColumn = /\.aim-ctl\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)\s*;/.test(narrowRules(pane))
+    const fader = oneColumn ? bay(pane) : bay(pane) - 5.2 * 16 - 10 // the number field and the gap beside it
+    assert.ok(fader >= 100, `${name}: the fader is ${fader.toFixed(0)}px wide`)
+  }
+})
+
+check('first view, phone dock: "SF now" fits its key', () => {
+  const [, pane] = DOCKS[0]
+  const narrow = narrowRules(pane)
+  const cols = /:is\(\.modes, \.window-fx[^)]*\)\s*\{[^}]*grid-template-columns:\s*repeat\(2,/.test(narrow) ? 2 : 3
+  const own = narrow.match(/\.vx-toggle-group > label\s*\{[^}]*padding:\s*\d+px (\d+)px/)
+  const dockPad = one(/^html\.first #realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label$/).match(/padding-inline:\s*(\d+)px (\d+)px/)
+  const pad = own ? 2 * Number(own[1]) : Number(dockPad[1]) + Number(dockPad[2])
+  const room = (bay(pane) - 12 - 7 * (cols - 1)) / cols - pad // the bank's 6px sides and 7px gaps
+  assert.ok(room >= 6 * 0.62 * 10, `"SF now" has ${room.toFixed(0)}px`)
+})
+
+check('first view header: brand beside the close key, build badge beside Studio, each row inside both docks', () => {
+  const hdr = one(/^html\.first #realm-sky\[data-vx-surface="hardware"\] \.esc-hdr$/)
+  const rows = [...(hdr.match(/grid-template-areas:\s*"([^"]+)"\s*"([^"]+)"/) ?? [])].slice(1).map((r) => r.split(' '))
+  assert.equal(rows.length, 2, 'the header is two rows')
+  assert.deepEqual([[...new Set(rows[0])], [...new Set(rows[1])]], [['brand', 'close'], ['badge', 'studio']])
+  assert.match(one(/^html\.first #realm-sky\[data-vx-surface="hardware"\] \.esc-title$/), /display:\s*contents/)
+  for (const [cls, area] of [['esc-brand', 'brand'], ['esc-badge', 'badge'], ['esc-studio-housing', 'studio'], ['esc-close', 'close']]) {
+    assert.match(one(new RegExp(`^html\\.first #realm-sky(\\[data-vx-surface="hardware"\\])? \\.${cls}$`)), new RegExp(`grid-area:\\s*${area}`), cls)
+  }
+  const gap = num(hdr, /gap:\s*\d+px (\d+)px/, 'the header\'s column gap')
+  const longest = Math.max(...Object.values(HARDWARE_BADGES).map((b) => b.short.length))
+  const badge = longest * 9.5 * 0.7 + 16 + 6 + 5 // tracked mono capitals, padding, gap, pip
+  const studio = 20 + 14 + 7 + 6 * 12 * 0.6 // padding, icon, gap, "Studio"
+  // Where Studio sits in the close key's column and nowhere else, that column is as wide as Studio, not the 36px key.
+  const closeAt = rows[0].indexOf('close')
+  const shared = rows[1][closeAt] === 'studio' && rows[1].filter((x) => x === 'studio').length === 1
+  for (const dock of [PHONE_DOCK, DESK_DOCK]) {
+    const brandRoom = inside(dock) - (shared ? Math.max(36, studio) : 36) - gap
+    assert.ok('VOXELWRIGHT /'.length * 13 * 0.76 <= brandRoom, `${dock}px: the brand's longer line has ${brandRoom}px`)
+    assert.ok(badge + gap + studio <= inside(dock), `${dock}px: badge and Studio need ${(badge + gap + studio).toFixed(0)} of ${inside(dock)}px`)
+  }
+})
+
+check('first view, phone dock: every word on an option key fits it in a wide fallback font', () => {
+  const [, pane] = DOCKS[0]
+  const narrow = narrowRules(pane)
+  const side = Number(narrow.match(/\.esc-pane > \.esc-field\s*\{[^}]*padding-inline:\s*(\d+)px/)?.[1] ?? 11)
+  const bank = narrow.match(/\.vx-toggle-group\s*\{([^}]*)\}/)?.[1] ?? ''
+  const gap = Number(bank.match(/gap:\s*(\d+)px/)?.[1] ?? 7), edge = Number(bank.match(/padding:\s*(\d+)px/)?.[1] ?? 6)
+  const key = narrow.match(/\.vx-toggle-group > label\s*\{([^}]*)\}/)?.[1] ?? ''
+  const own = key.match(/padding:\s*\d+px (\d+)px/)
+  const pad = own ? 2 * Number(own[1]) : 19
+  const track = /letter-spacing:\s*0\s*;/.test(key) ? 0 : 0.02
+  const room = (pane - 2 * side - 2 * edge - gap) / 2 - pad
+  // Every three- or four-column bank of words has to be down to two here.
+  for (const cls of ['modes', 'window-fx', 'upscale-modes', 'graphics']) assert.match(narrow, new RegExp(`:is\\([^)]*\\.${cls}\\b[^)]*\\)\\s*\\{[^}]*repeat\\(2,`), `.${cls} is two columns`)
+  assert.match(narrow, /\.esc-row\s*\{\s*grid-template-columns:\s*minmax\(0, 1fr\)/, 'speed units go under their words')
+  const record = (name) => {
+    const src = sheet.match(new RegExp(`const ${name}\\b[^=]*=\\s*\\{([^}]*)\\}`))?.[1]
+    assert.ok(src, `cannot read ${name}`)
+    return [...src.matchAll(/: (?:'([^']*)'|"([^"]*)")/g)].map((m) => m[1] ?? m[2])
+  }
+  const labels = ['themeLabels', 'NAMES', 'MODE_NAMES', 'WINDOW_FX_NAMES', 'UPSCALE_NAMES', 'ENGINE_SOUND_NAMES', 'SETUP_NAMES'].flatMap(record)
+  labels.push(...[...sheet.matchAll(/shortLabel: '([^']+)' \}/g)].map((m) => m[1]))
+  for (const want of ['Retrowave', 'Overcast', 'SF now', 'Simulated', 'Deuteran']) assert.ok(labels.includes(want), `${want} is among the labels read`)
+  // DejaVu Sans Bold's advances in em; a letter not listed counts as a wide one.
+  const em = { a: 0.675, b: 0.716, c: 0.593, d: 0.716, e: 0.678, f: 0.435, g: 0.716, h: 0.712, i: 0.343, k: 0.665, l: 0.343, m: 1.042, n: 0.712, o: 0.687, p: 0.716, r: 0.493, s: 0.595, t: 0.478, u: 0.712, v: 0.652, w: 0.924, x: 0.645, y: 0.652, '-': 0.415, B: 0.762, C: 0.734, D: 0.83, F: 0.683, G: 0.821, N: 0.837, O: 0.85, R: 0.77, S: 0.72 }
+  const wide = []
+  for (const word of labels.flatMap((l) => l.split(/ |(?<=-)/))) {
+    const w = [...word].reduce((n, c) => n + ((em[c] ?? 0.85) + track) * 10, 0)
+    if (w > room) wide.push(`${word} ${w.toFixed(0)}px`)
+  }
+  assert.deepEqual(wide, [], `a key has ${room.toFixed(0)}px`)
+})
+
+check('phone footer: "Hold to reset world" fits its third of the bank in a wide fallback font, at 390px and 320px', () => {
+  const label = 'Hold to reset world'
+  assert.match(sheet, new RegExp(`<span class="reset-lbl">${label}</span>`))
+  const phone = media(/max-width:\s*640px/)
+  const rule = phone.match(/\.esc-hold \.reset-lbl\s*\{([^}]*)\}/)?.[1] ?? ''
+  const wraps = /white-space:\s*normal/.test(rule)
+  const font = Number(rule.match(/font-size:\s*([\d.]+)px/)?.[1] ?? num(css, /\.part\.acts \.foot > :is\(\.vx-hw-key, \.vx-button\) \{[^}]*font:\s*600 ([\d.]+)px/, 'the footer keys\' type'))
+  // DejaVu Sans Bold's advances in em: the widest face a Linux fallback is likely to hand us.
+  const em = { H: 0.837, o: 0.687, l: 0.343, d: 0.716, ' ': 0.348, t: 0.478, r: 0.493, e: 0.678, s: 0.595, w: 0.924 }
+  const width = (s) => [...s].reduce((n, c) => n + (em[c] + 0.01) * font, 0)
+  for (const screen of [390, 320]) {
+    // The console is the screen less 16px, then 8px cheeks, 10px plate sides, three seats with 8px gaps, 6px key sides.
+    const room = (screen - 16 - 16 - 20 - 16) / 3 - 12
+    const lines = []
+    for (const word of wraps ? label.split(' ') : [label]) {
+      const joined = lines.length ? `${lines.at(-1)} ${word}` : word
+      if (lines.length && width(joined) <= room - 2) lines[lines.length - 1] = joined
+      else lines.push(word)
+    }
+    assert.ok(lines.length <= 2, `${screen}px: ${lines.length} lines`)
+    for (const line of lines) assert.ok(width(line) <= room - 2, `${screen}px: "${line}" is ${width(line).toFixed(0)}px in ${room.toFixed(0)}px`)
+  }
 })
 
 if (failures.length) {
