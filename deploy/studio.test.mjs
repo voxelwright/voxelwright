@@ -961,3 +961,46 @@ test('Studio navigation switches pages, goes back in the same document and falls
   await navigators[0](at('hub'))
   assert.deepEqual(events.at(-1), ['reload', at('hub').href])
 })
+
+test('Studio navigation keeps a shared relative stylesheet after pushState moves the URL', async () => {
+  // A link's href property resolves against the current document URL, as in a browser.
+  const win = { location: { href: `${WORLD_ORIGIN}/studio/`, pathname: '/studio/', origin: WORLD_ORIGIN, search: '' } }
+  const sheet = (attr, base) => ({
+    removed: false, dataset: {},
+    getAttribute: () => attr,
+    get href() { return new URL(attr, base ? base() : win.location.href).href },
+    remove() { this.removed = true },
+  })
+  const kit = sheet('./kit/kit.css')
+  const head = []
+  const doc = {
+    head: { append: link => head.push(link) },
+    body: { replaceWith: next => { doc.body = next } },
+    documentElement: { toggleAttribute() {}, hasAttribute: () => false, dataset: {} },
+    querySelector: () => ({ getAttribute: () => '/studio/hub.js' }),
+    querySelectorAll: () => [kit, ...head],
+    createElement: () => { const link = { dataset: {}, media: '' }; queueMicrotask(() => link.onload?.()); return link },
+    importNode: node => node,
+    addEventListener() {},
+  }
+  const finishUrl = `${WORLD_ORIGIN}/studio/finish/`
+  const next = {
+    body: { dataset: { studioPage: 'finish' }, querySelector: () => null },
+    title: 'finish', documentElement: { hasAttribute: () => false, dataset: {} },
+    querySelector: () => ({ getAttribute: () => '/studio/finish.js' }),
+    querySelectorAll: () => [sheet('../kit/kit.css', () => finishUrl)],
+  }
+  Object.assign(win, {
+    addEventListener() {}, scrollTo() {},
+    history: { pushState: (_, __, url) => Object.assign(win.location, { href: url.href, pathname: url.pathname }) },
+    DOMParser: class { parseFromString() { return next } },
+    fetch: async () => ({ ok: true, text: async () => '' }),
+  })
+  let navigate
+  mountStudioNavigation(doc, win, async () => ({ mount(_, __, options) { navigate ??= options.navigate } }))
+  await new Promise(resolve => setImmediate(resolve))
+  await navigate(finishUrl)
+  assert.equal(win.location.pathname, '/studio/finish/')
+  assert.equal(kit.removed, false, 'the shared kit stylesheet was removed after the URL changed')
+  assert.equal(head.length, 0, 'the shared kit stylesheet was fetched again')
+})

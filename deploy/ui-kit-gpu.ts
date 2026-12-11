@@ -4,18 +4,25 @@ import { createHwUiRenderer } from '../engine/page/hw-ui/gpu.ts'
 // The bench and its street window are the scene source of the shared hardware pass.
 // The DOM keeps the original picture for CSS Lite and owns all labels and inputs.
 export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => void) {
+  // Take the page's parts before the first await: Studio navigation can swap the body while the device opens.
+  const city = canvas.ownerDocument.querySelector<HTMLElement>('.ui-city')
+  const picture = city?.querySelector('img')
+  if (!city || !picture) return null
   const nav = navigator.gpu
   const adapter = await nav?.requestAdapter()
   if (!adapter) return null
   const context = canvas.getContext('webgpu')
   if (!context) return null
   const device = await adapter.requestDevice()
+  if (!canvas.isConnected) { device.destroy(); return null }
   const format = nav.getPreferredCanvasFormat()
-  let renderer: Awaited<ReturnType<typeof createHwUiRenderer>>
+  let renderer: Awaited<ReturnType<typeof createHwUiRenderer>> | undefined
   try {
     renderer = await createHwUiRenderer(device, { format })
     context.configure({ device, format, alphaMode: 'premultiplied' })
+    if (!canvas.isConnected) throw new Error('UI Kit page left while WebGPU opened')
   } catch (error) {
+    renderer?.destroy()
     device.destroy()
     throw error
   }
@@ -26,8 +33,6 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
   const w = 768, h = 512
   bench.width = w; bench.height = h
   const paint = bench.getContext('2d')!
-  const city = canvas.ownerDocument.querySelector<HTMLElement>('.ui-city')!
-  const picture = city.querySelector('img')!
   const scene = device.createTexture({
     label: 'workbench-light-field', size: [w, h], format: 'rgba8unorm-srgb',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,

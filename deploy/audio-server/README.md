@@ -7,7 +7,7 @@ Cloudflare Workers Static Assets (`voxelwright-studio`, built by `node deploy/st
 - Live `ffmpeg` / `ffprobe` loudness normalization, seamless loop crossfading, MP3 encoding, and waveform analysis
 - Persistent live saves (local catalog overrides, `manifest.json`, audio files, and owner-only staging drafts)
 - Owner-authenticated AI regeneration (fal.ai / Gemini Lyria 3), file uploads, SSRF-guarded URL imports, and FM radio station/playlist CRUD
-- Authenticated Streamable HTTP MCP (`POST /mcp` on the VPS, `POST /audio/mcp` at the public edge)
+- Authenticated Streamable HTTP MCP (`POST /mcp` on the VPS, `POST /studio/audio/mcp` at the public edge)
 
 ## Security model
 

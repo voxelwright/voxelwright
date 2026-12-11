@@ -147,7 +147,8 @@ export function mountStudio(doc, win, { signal, navigate = href => win.location.
     })
     match.addEventListener('change', () => change({ syncMatToEnclosure: match.checked }))
     metal.addEventListener('change', () => change({ hardwareFinish: metal.value }))
-    const audition = () => void auditionSwitchSound(workspace.build.switchSound)
+    const auditionFailed = () => { if (result) result.textContent = 'This browser could not play the switch sound.' }
+    const audition = () => { auditionSwitchSound(workspace.build.switchSound).catch(auditionFailed) }
     sound.addEventListener('change', () => { change({ switchSound: sound.value }); audition() })
     find('.audition').addEventListener('click', audition)
     const lamps = all('[data-lamp]')

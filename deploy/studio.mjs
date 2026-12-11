@@ -603,10 +603,15 @@ async function writeHub(studio, kitCss, build) {
         locationOf: (data, raw) => (${studioMapLocation})(data, raw, { parseSave, latLon, place }), paintLite: ${liteMapPicture},
       })
     }
+    // The kit keeps one stage for the document, so a Hub mounted again (Hub -> Finish -> Hub) reuses the renderer
+    // and the stage it already accepted instead of opening another device that use() would refuse.
+    let sharedRenderer, acceptedStage
+    const reuseRenderer = () => (sharedRenderer ??= renderer())
+    const useOnce = given => (acceptedStage ??= use(given))
     export function mount(document, window, { signal, navigate }) {
       const map = mountMap(document, window, signal)
       void (${mountHubControls})(document, window, {
-        hardware: { ...hardware, bindHardwareRange }, kit: { adopt, release, use, cue, sound }, renderer,
+        hardware: { ...hardware, bindHardwareRange }, kit: { adopt, release, use: useOnce, cue, sound }, renderer: reuseRenderer,
         shortcut: ${studioShortcut}, onRenderer: map.setRenderer, signal, navigate,
       })
     }

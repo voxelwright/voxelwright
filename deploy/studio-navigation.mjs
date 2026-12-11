@@ -12,6 +12,11 @@ export function mountStudioNavigation(doc, win, load = url => import(url)) {
   let pending = null
   let revision = 0
   let page = studioPath(win.location.pathname)
+  // A link's href property resolves against the document's current URL, so a relative `./kit/...css` would read as a
+  // different file once pushState() moves the URL. Resolve each stylesheet once, against the page that loaded it.
+  const styleUrls = new WeakMap()
+  for (const link of doc.querySelectorAll('link[data-studio-style]')) styleUrls.set(link, link.href)
+  const styleUrl = link => styleUrls.get(link) ?? link.href
   const navigate = async (href, push = true) => {
     const url = new URL(href, win.location.href)
     const path = studioPath(url.pathname)
@@ -37,12 +42,13 @@ export function mountStudioNavigation(doc, win, load = url => import(url)) {
       const incoming = new Set([...next.querySelectorAll('link[data-studio-style]')]
         .map(link => new URL(link.getAttribute('href'), url).href))
       if (request.signal.aborted) return
-      const ready = [...incoming].filter(href => !styles.some(link => link.href === href)).map(href => new Promise((resolve, reject) => {
+      const ready = [...incoming].filter(href => !styles.some(link => styleUrl(link) === href)).map(href => new Promise((resolve, reject) => {
         const link = doc.createElement('link')
         link.rel = 'stylesheet'
         link.href = href
         link.media = 'not all'
         link.dataset.studioStyle = ''
+        styleUrls.set(link, href)
         link.onload = resolve
         link.onerror = reject
         request.signal.addEventListener('abort', reject, { once: true })
@@ -60,7 +66,7 @@ export function mountStudioNavigation(doc, win, load = url => import(url)) {
       doc.documentElement.toggleAttribute('data-theme', next.documentElement.hasAttribute('data-theme'))
       if (next.documentElement.hasAttribute('data-theme')) doc.documentElement.dataset.theme = next.documentElement.dataset.theme
       doc.title = next.title
-      for (const link of styles) if (!incoming.has(link.href)) link.remove()
+      for (const link of styles) if (!incoming.has(styleUrl(link))) link.remove()
       for (const link of added) link.media = 'all'
       doc.body.replaceWith(body)
       module.mount(doc, win, { signal: active.signal, navigate })
@@ -91,7 +97,22 @@ export function mountStudioNavigation(doc, win, load = url => import(url)) {
 
   const signal = active.signal
   const entry = doc.querySelector(marker)?.getAttribute('content')
-  if (entry) void load(entry).then(module => {
+  if (entry) load(entry).then(module => {
     if (!signal.aborted) module.mount(doc, win, { signal, navigate })
-  })
+  }).catch(error => showMountFailure(doc, win, error))
+}
+
+// The page's controls could not start: say so and offer a reload, rather than leave dead controls on screen.
+function showMountFailure(doc, win, error) {
+  console.error('Studio controls failed to start', error)
+  const note = doc.createElement('p')
+  note.setAttribute('role', 'alert')
+  note.className = 'studio-mount-failed'
+  note.textContent = 'The controls on this page did not start. '
+  const retry = doc.createElement('button')
+  retry.type = 'button'
+  retry.textContent = 'Reload'
+  retry.addEventListener('click', () => win.location.reload())
+  note.append(retry)
+  doc.body.prepend(note)
 }

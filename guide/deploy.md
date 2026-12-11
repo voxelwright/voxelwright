@@ -313,7 +313,7 @@ The Studio assembly serves the UI Kit at `/studio/ui-kit` and its assets under `
 
 The assembled output serves Audio Studio’s bundled UI, public fallback catalog and previews. The Worker handles the Audio subpaths `api/*`, `auth/*`, `audio/*`, `staging/*` and `mcp`. It removes the `/studio/audio` prefix before proxying to the VPS, so the local workbench still runs at `/`. [Audio workbench](/sound)
 
-The game's page does not serve `/studio/*` yet (same-origin routing is #1354). The page already carries the [app shell](/engine-page#the-app-shell) (#1367), off by default, which moves between `/` and the `/studio/*` routes with `history.pushState()` once both are served from one origin. A deploy that serves `/studio/*` must answer those paths with the game's page, so that a reload or a shared link reaches the same route, and must keep `/studio/bootstrap` free for the dev server.
+The Studio Worker answers `/studio/*` from the Studio assembly, so a direct visit or a reload of a Studio address gets the Studio page, not the game's. The game's page carries the [app shell](/engine-page#the-app-shell) (#1367), off by default (`?appshell=1`), which moves between `/` and the `/studio/*` routes with `history.pushState()`. Turning the shell on for everyone would need those routes answered with the game's page instead, and `/studio/bootstrap` kept free for the dev server; until then the Studio assembly owns them.
 
 Publish from a machine with the car bakes and their sidecars. Repeat `--car` in the order the models should appear.
 

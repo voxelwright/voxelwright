@@ -144,7 +144,16 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     mobileChoice = body.dataset.preview !== 'mobile'
     showMode()
   })
-  listen(preview, 'change', () => { if (!preview.matches && view !== 'components') showView('components'); showMode() })
+  listen(preview, 'change', () => {
+    // The narrow layout has no category list, so a category picked on a wide screen must not keep filtering there.
+    if (preview.matches && category !== 'all') {
+      category = 'all'
+      for (const peer of categories) setBoolean(peer, 'aria-pressed', peer.dataset.categoryFilter === 'all')
+      filter()
+    }
+    if (!preview.matches && view !== 'components') showView('components')
+    showMode()
+  })
   listen(search, 'input', () => showView('components'))
 
   function setHealth(value) {

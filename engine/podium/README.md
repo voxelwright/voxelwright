@@ -17,7 +17,7 @@ Set `bakes` to the directory holding the workbench outputs, or pass their indivi
 The loading screen and configurator header show the selected car's metallic badge. The corner nameplate uses its flat icon. The build copies both sets of emblems beside its car files.
 
 `dist-podium/` is a folder any host of plain files serves. `deploy/studio.mjs publish` builds and uploads one for the
-current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium-studio-voxels-world) says how the
+current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium) says how the
 pieces fit, and `node test/podium.mjs` checks the build.
 
 On a WebGPU host, serve the built folder and run `node test/podium-visit.mjs <build-url>` from the engine directory. It holds the car mesh request during startup, cycles through the prepared lineup with car downloads blocked, checks the radio, then interrupts a car load to exercise recovery.
