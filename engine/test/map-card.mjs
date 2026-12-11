@@ -75,9 +75,18 @@ const HARNESS = `<!doctype html>
     { name: 'Washington Square', x: 90, z: -190, kind: 'park', featured: true },
   )
   const visits = window.__visits = []
+  // Keys arrive as input.ts delivers them: one window listener (older than the map) hands each to the mode on top,
+  // and with no mode up the map key opens the map. A second listener in the map would run a key twice.
+  const modes = []
+  addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement) return
+    const top = modes[modes.length - 1]
+    if (top) top.key?.(e.code, e)
+    else if (e.code === 'KeyM') window.__map.toggle()
+  })
   const map = window.__map = createMapSystem({
     device: nothing, format: 'bgra8unorm',
-    input: { push: () => () => {} }, hud: { notice() {} },
+    input: { push: (mode) => { modes.push(mode); return () => { const i = modes.indexOf(mode); if (i >= 0) modes.splice(i, 1) } } }, hud: { notice() {} },
     day: () => 1, engaged: () => true, paused: () => false,
     player: () => ({ x: 0, y: 6, z: 0, yaw: 0, speed: 0, driving: false, flying: false, drifting: false, slip: 0 }),
     onVisit: (x, z, name) => { visits.push({ x, z, name }) },
@@ -253,6 +262,37 @@ try {
     await p.waitForTimeout(220)
     check(!(await p.evaluate(() => window.__map.open)) && (await p.evaluate(() => document.documentElement.getAttribute('data-vx-modal-open'))) === null,
       'pressing M closes World Map cleanly and removes data-vx-modal-open')
+    await p.keyboard.press('KeyM')
+    await p.waitForTimeout(220)
+    check(await p.evaluate(() => window.__map.open), 'pressing M on a closed map opens it, and it stays open')
+
+    // One press of + is one zoom step (the target eases, so let it settle).
+    const settledSpan = () => p.evaluate(async () => {
+      for (let i = 0; i < 40; i++) { window.__map.frame(0.1); await new Promise((r) => setTimeout(r, 5)) }
+      return window.__map.camera().span
+    })
+    await p.evaluate(() => window.__map.setDestination(140, 120, 'Pacific Auto Repair'))
+    const spanBefore = await settledSpan()
+    await p.keyboard.press('Equal')
+    const zoomed = (await settledSpan()) / spanBefore
+    check(Math.abs(zoomed - 0.78) < 0.03, `one press of + zooms one step (span x${zoomed.toFixed(3)})`)
+
+    // Another destination never wears the last one's details.
+    await p.evaluate(() => window.__map.setDestination(-120, 90, 'Corner Spot'))
+    const next = await cardState(p)
+    check(!/Respray/.test(next.words), `a new destination drops the garage's details (${JSON.stringify(next.words)})`)
+
+    // A result picked from a kept list on a desk keeps its card and Fast Travel on screen.
+    await p.evaluate(() => { window.__map.clearDestination(); window.__map.search('', { categoryId: 'landmarks' }) })
+    await p.waitForTimeout(150)
+    const rows = p.locator('#world-map .wm-search-body .wm-row')
+    if (await rows.count()) {
+      await rows.first().click()
+      await p.waitForTimeout(250)
+      const picked = await cardState(p)
+      check(picked.shown && picked.buttons.includes('FAST TRAVEL') && picked.box[1] + picked.box[3] <= 720,
+        `a result picked from the list shows FAST TRAVEL on screen (shown=${picked.shown}, box=${JSON.stringify(picked.box)})`)
+    } else check(false, 'the landmarks list has a result to pick')
 
     await p.context().close()
   }
@@ -305,7 +345,8 @@ try {
     await p.mouse.up()
     await p.waitForTimeout(260)
     const half = await cardState(p)
-    check(/translate3d\(0px?, -/.test(midDragTransform), `phase-1 upward drag tracks pointer 1:1 (${midDragTransform})`)
+    const tracked = Number(/translate3d\(0(?:px)?, (-?[\d.]+)px/.exec(midDragTransform)?.[1])
+    check(Math.abs(tracked + 90) <= 2, `phase-1 upward drag tracks pointer 1:1 (${midDragTransform})`)
     check(half.sheet === 'half' && JSON.stringify(half.tags) === JSON.stringify(['Free Respray', 'Clear Wanted Heat']) && half.qjRows.length >= 4,
       `phase-2 release snaps to ~52% half-sheet revealing service tags (${JSON.stringify(half.tags)}) and QUICK JUMP list`)
 
@@ -319,6 +360,17 @@ try {
     await p.waitForTimeout(260)
     const backToPeek = await cardState(p)
     check(backToPeek.sheet === 'peek' && !!backToPeek.destination, `moderate pull down from half-sheet returns to peek (${backToPeek.sheet})`)
+
+    // A drag the browser cancels (a call, an edge swipe) changes nothing, however far it had gone.
+    const cancelGrab = await p.locator('#world-map .wm-sheet-grab').boundingBox()
+    await p.mouse.move(cancelGrab.x + cancelGrab.width / 2, cancelGrab.y + cancelGrab.height / 2)
+    await p.mouse.down()
+    await p.mouse.move(cancelGrab.x + cancelGrab.width / 2, cancelGrab.y + cancelGrab.height / 2 + 80, { steps: 6 })
+    await p.evaluate(() => document.querySelector('#world-map .wm-sheet-grab').dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1, bubbles: true, clientY: 9999 })))
+    await p.mouse.up()
+    await p.waitForTimeout(260)
+    const cancelled = await cardState(p)
+    check(!!cancelled.destination && cancelled.sheet === 'peek', `a cancelled pull-down keeps the route (sheet=${cancelled.sheet}, destination=${cancelled.destination?.name})`)
 
     // 2-phase drag downward from peek -> dismisses sheet AND clears selection back to open map + Quick Jump pill
     const peekGrab = await p.locator('#world-map .wm-sheet-grab').boundingBox()

@@ -325,8 +325,11 @@ assert.equal(clustered.items[1].lead.poi.id, 'far')
   assert.equal(detectShiftActive({ override: null, waypoints: [], phoneChipText: '$25', engineOnShift: false }), false)
   assert.equal(detectShiftActive({ override: true, waypoints: [], phoneChipText: null, engineOnShift: false }), true)
   assert.equal(detectShiftActive({ override: false, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: 'DoorSmash · On shift · $40', engineOnShift: true }), false)
-  assert.equal(detectShiftActive({ override: null, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: null, engineOnShift: false }), true)
-  assert.equal(detectShiftActive({ override: null, waypoints: [], phoneChipText: 'DoorSmash · On shift · $40', engineOnShift: false }), true)
+  assert.equal(detectShiftActive({ override: null, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: null, engineOnShift: false }), false, 'stops kept after signing off are not a shift')
+  assert.equal(detectShiftActive({ override: null, waypoints: [{ id: '1', x: 0, z: 0, name: 'Pickup', kind: 'pickup' }], phoneChipText: null }), true)
+  assert.equal(detectShiftActive({ override: null, waypoints: [], phoneChipText: 'DoorSmash · On shift · $40' }), true)
+  assert.deepEqual(resolveDestinationDetails({ name: 'The Body Shop', categoryId: 'shopping', isGarage: false }).tags, [], 'a known shop is not a garage by its name')
+  assert.deepEqual(resolveDestinationDetails({ name: 'Van Ness Auto Store', categoryLabel: 'Auto Store', isGarage: false }).tags, [], 'a store pin has no respray')
 
   // BayOS CSS & isolation contracts in engine/page/minimap.ts
   const mmSrc = readFileSync(join(import.meta.dirname, '..', 'page', 'minimap.ts'), 'utf8')

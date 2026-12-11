@@ -46,7 +46,9 @@ export type SheetSnap = 'dismissed' | 'peek' | 'half'
 
 export interface SheetDragInput {
   readonly state: SheetSnap
+  /** Finger travel since the press, CSS px, down positive. */
   readonly dy: number
+  /** Release velocity, CSS px per ms, down positive. */
   readonly vy: number
   readonly moved: boolean
   readonly hasDestination: boolean
@@ -152,7 +154,8 @@ export function resolveDestinationDetails(info: {
   readonly isGarage?: boolean
   readonly isDoorSmash?: boolean
 }): DestinationDetails {
-  const isGarage = Boolean(info.isGarage || info.categoryId === 'garages' || GARAGE_NAME_RE.test(info.name))
+  // The name is only a guess for a spot that came with no category ("The Body Shop" is a shop).
+  const isGarage = Boolean(info.isGarage || (info.categoryId ? info.categoryId === 'garages' : info.isGarage === undefined && GARAGE_NAME_RE.test(info.name)))
   if (isGarage) {
     const loc = info.address || info.neighborhood || 'San Francisco'
     return {
@@ -285,7 +288,8 @@ export function detectShiftActive(opts: {
 }): boolean {
   if (opts.override !== null) return opts.override
   if (opts.callback) return Boolean(opts.callback())
-  if (opts.engineOnShift) return true
+  // The delivery engine knows: after signing off it keeps an accepted order's stops, which are not a shift.
+  if (opts.engineOnShift !== undefined) return opts.engineOnShift
   if (opts.waypoints.some((w) => w.kind === 'pickup' || w.kind === 'dropoff' || w.kind === 'shop')) return true
   if (opts.phoneChipText && /on shift/i.test(opts.phoneChipText)) return true
   return false

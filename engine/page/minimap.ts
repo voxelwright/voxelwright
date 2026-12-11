@@ -118,7 +118,7 @@ export interface MapSystemOptions {
 }
 
 /** A pin on both maps (`markers`): where (metres), its name, its badge's colour and glyph (an SVG path in a 24-unit box). */
-export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string }
+export interface MapMarker { x: number; z: number; name: string; colour: string; glyph: string; kind?: 'store' }
 
 const markerGlyphs = new Map<string, Path2D>()
 /**
@@ -1206,6 +1206,11 @@ html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #l
 }
 #world-map .wm-route-card[hidden] { display: none; }
 #world-map.search-open .wm-route-card:not(.entry-keep) { display: none; }
+@media (min-width: 681px) and (min-height: 461px) {
+  /* A result picked from a kept list: its card and Fast Travel stand under the list, which gives them the room. */
+  #world-map.search-open.search-results:not(.entry-pick) .wm-route-card:not([hidden]) { display: flex; flex: none; }
+  #world-map.search-open.search-results:not(.entry-pick):has(.wm-route-card:not([hidden])) .wm-search-body { max-height: max(120px, calc(100dvh - 440px)); }
+}
 #world-map .wm-sheet-grab {
   display: none;
   width: 100%;
@@ -2461,7 +2466,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let lastRenderedShift = false
   let sheetState: SheetSnap = 'dismissed'
   let baseViewportH = typeof innerHeight === 'number' ? innerHeight : 0
-  let destMeta: {
+  type DestMeta = {
     categoryId?: string
     categoryLabel?: string
     address?: string
@@ -2469,7 +2474,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     kind?: string
     isGarage?: boolean
     isDoorSmash?: boolean
-  } | null = null
+  }
+  let destMeta: DestMeta | null = null
 
   const isMobileLayout = () => (typeof innerWidth === 'number' && innerWidth <= 680) || (typeof innerHeight === 'number' && innerHeight <= 460)
 
@@ -2493,7 +2499,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       callback: opts.shiftActive,
       waypoints,
       phoneChipText,
-      engineOnShift: Boolean(eng?.delivery?.onShift),
+      engineOnShift: eng?.delivery ? Boolean(eng.delivery.onShift) : undefined,
     })
   }
 
@@ -2674,8 +2680,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       btn.append(ico, nm, ds)
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
-        destMeta = { kind: row.kind, categoryId: row.kind === 'park' ? 'parks' : 'landmarks' }
-        setDestination(row.x, row.z, row.name)
+        setDestination(row.x, row.z, row.name, { kind: row.kind, categoryId: row.kind === 'park' ? 'parks' : 'landmarks' })
         frameRouteOrPoint(row.x, row.z)
       })
       wmQjList.append(btn)
@@ -2821,8 +2826,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         if (entrySession) {
           selectEntrySpot({ x: p.x, z: p.z, name: p.name, subtitle: p.subtitle, yaw: p.yaw }, true)
         } else {
-          destMeta = { kind: p.kind ?? 'landmark', categoryId: p.kind === 'park' ? 'parks' : 'landmarks' }
-          setDestination(p.x, p.z, p.name)
+          setDestination(p.x, p.z, p.name, { kind: p.kind ?? 'landmark', categoryId: p.kind === 'park' ? 'parks' : 'landmarks' })
           frameRouteOrPoint(p.x, p.z)
         }
       })
@@ -2855,13 +2859,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     clampTargetToMap()
   }
 
-  const setDestination = (x: number, z: number, name?: string): GpsRoute | null => {
+  const setDestination = (x: number, z: number, name?: string, meta?: DestMeta): GpsRoute | null => {
     if (!map) return null
     waypoints = []
     multiRoute = null
     onWaypointsReorder = null
     const p = opts.player()
     const computed = computeRoute(map, p.x, p.z, x, z, name)
+    // Details are kept only for a reroute to the same spot: another destination never wears the last one's.
+    const same = destination?.x === x && destination.z === z
+    destMeta = meta ?? (same ? destMeta : null)
     destination = { x, z, name: computed.destName }
     if (!destMeta) {
       const idx = searchIndex
@@ -3092,7 +3099,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
 
   const handleWorldMapKey = (code: string, e: KeyboardEvent): boolean => {
-    if (e.defaultPrevented) return true
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return false
     if (code === 'Slash' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault()
@@ -3282,15 +3288,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
   }
 
-  wmRoot.addEventListener('keydown', (e) => {
-    if (!isOpen) return
-    handleWorldMapKey(e.code, e)
-  })
-  addEventListener('keydown', (e) => {
-    if (!isOpen) return
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-    handleWorldMapKey(e.code, e)
-  })
   addEventListener('keyup', (e) => wmHeld.delete(e.code))
   addEventListener('blur', () => wmHeld.clear())
 
@@ -3412,6 +3409,9 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     let moved = false
     const isReduced = () => reducedMotion.matches || html.dataset.vxMotion === 'reduce'
 
+    let startDest = ''
+    const destKey = () => (destination ? `${destination.x},${destination.z}` : '')
+
     const startSheetDrag = (e: PointerEvent, targetEl: HTMLElement) => {
       if (entrySession || !isMobileLayout()) return
       if (e.button !== 0 && e.pointerType === 'mouse') return
@@ -3422,6 +3422,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       lastT = performance.now()
       vy = 0
       moved = false
+      startDest = destKey()
       targetEl.setPointerCapture?.(e.pointerId)
       wmRouteCard.style.transition = 'none'
     }
@@ -3454,16 +3455,23 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         hasDestination: Boolean(destination && route),
       })
       if (res.clearSelection) {
-        clearDestination()
+        if (destKey() === startDest) clearDestination()
       } else {
         setSheetState(res.snap)
       }
+    }
+    const cancelSheetDrag = (e: PointerEvent) => {
+      if (activeId !== e.pointerId) return
+      e.stopPropagation()
+      activeId = null
+      wmRouteCard.style.transition = isReduced() ? 'none' : ''
+      wmRouteCard.style.transform = ''
     }
     for (const handle of [wmSheetGrab, wmRouteHead]) {
       handle.addEventListener('pointerdown', (e) => startSheetDrag(e, handle))
       handle.addEventListener('pointermove', moveSheetDrag)
       handle.addEventListener('pointerup', endSheetDrag)
-      handle.addEventListener('pointercancel', endSheetDrag)
+      handle.addEventListener('pointercancel', cancelSheetDrag)
     }
 
     // Dismissed state "Quick Jump ⌃" pill: tap or swipe upward opens ~52% Half-Sheet.
@@ -3508,7 +3516,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       if (res.snap === 'half') setSheetState('half')
     }
     wmQjPill.addEventListener('pointerup', endPillDrag)
-    wmQjPill.addEventListener('pointercancel', endPillDrag)
+    wmQjPill.addEventListener('pointercancel', (e) => {
+      if (pillId !== e.pointerId) return
+      e.stopPropagation()
+      pillId = null
+      wmQjPill.style.transition = isReduced() ? 'none' : ''
+      wmQjPill.style.transform = ''
+    })
     wmQjPill.addEventListener('click', (e) => {
       e.stopPropagation()
       if (!pillMoved) setSheetState('half')
@@ -3638,7 +3652,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (entrySession) {
       selectEntrySpot({ x: poi.x, z: poi.z, name: poi.name, subtitle: subtitleParts.join(' · ') }, true)
     } else {
-      destMeta = {
+      setDestination(poi.x, poi.z, poi.name, {
         categoryId: poi.categoryId,
         categoryLabel: poi.categoryLabel,
         address: poi.address,
@@ -3646,8 +3660,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         kind: poi.source,
         isGarage: poi.categoryId === 'garages',
         isDoorSmash: searchCategoryId === 'doorsmash' || poi.categoryId === 'doorsmash',
-      }
-      setDestination(poi.x, poi.z, poi.name)
+      })
       if (fromList) frameRouteOrPoint(poi.x, poi.z)
     }
     // If the user picked an autocomplete suggestion (not a multi-result category view), collapse the sheet cleanly so the route stands clear!
@@ -4319,14 +4332,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       if (pickedMarker) {
         const idx = getSearchIndex()
         const matched = idx.pois.find((poi) => poi.name === pickedMarker!.name && Math.hypot(poi.x - pickedMarker!.x, poi.z - pickedMarker!.z) < 40)
-        destMeta = {
-          categoryId: matched?.categoryId ?? 'garages',
-          categoryLabel: matched?.categoryLabel ?? 'Body Shop & Respray',
+        const store = pickedMarker.kind === 'store'
+        setDestination(pickedMarker.x, pickedMarker.z, pickedMarker.name, {
+          categoryId: store ? matched?.categoryId : 'garages',
+          categoryLabel: store ? 'Auto Store' : 'Body Shop & Respray',
           address: matched?.address ?? '',
           neighborhood: matched?.neighborhood ?? idx.nearestNeighborhood(pickedMarker.x, pickedMarker.z),
-          isGarage: true,
-        }
-        setDestination(pickedMarker.x, pickedMarker.z, pickedMarker.name)
+          isGarage: !store,
+        })
         return
       }
     }
@@ -4340,12 +4353,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       if (entrySession) {
         selectEntrySpot({ x: pickedPlace.x, z: pickedPlace.z, name: pickedPlace.name })
       } else {
-        destMeta = {
+        setDestination(pickedPlace.x, pickedPlace.z, pickedPlace.name, {
           kind: pickedPlace.kind,
           categoryId: pickedPlace.kind === 'park' ? 'parks' : pickedPlace.kind === 'hospital' ? 'hospitals' : 'landmarks',
           neighborhood: nearestHood(pickedPlace.x, pickedPlace.z) ?? 'San Francisco',
-        }
-        setDestination(pickedPlace.x, pickedPlace.z, pickedPlace.name)
+        })
       }
       return
     }
@@ -4369,7 +4381,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       const sub = snap?.street ? describeSpot(map, cx, cz) : 'Custom starting spot'
       selectEntrySpot({ x: cx, z: cz, name: label, subtitle: sub !== label ? sub : 'Custom starting spot' })
     } else {
-      destMeta = null
       setDestination(cx, cz)
     }
   }
