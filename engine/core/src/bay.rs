@@ -17044,6 +17044,8 @@ mod style_c_census {
         // Plaster walls by the colour byte they start as: [colour 0, grey, hue], all and those Style C changes; and
         // the tones of the hued ones it changes.
         let (mut plaster, mut changed, mut tones) = ([0usize; 3], [0usize; 3], [0usize; 10]);
+        // Plaster walls' hues off and on (#1103), and how many of them are off the plates.
+        let (mut hues_off, mut hues_on, mut off_plate) = ([0usize; 24], [0usize; 24], [0usize; 2]);
         // The densest 40 tiles: where the streets are.
         let mut files: Vec<_> = std::fs::read_dir(dir).expect("dir").flatten().map(|e| (e.metadata().map_or(0, |m| m.len()), e.path())).collect();
         files.sort();
@@ -17067,12 +17069,20 @@ mod style_c_census {
                         changed[class] += 1;
                         if class == 2 { tones[((c - 16) % 10) as usize] += 1; }
                     }
+                    for (k, hues, at) in [(a.wall, &mut hues_off, 0), (b.wall, &mut hues_on, 1)] {
+                        let c = (k >> 8) as u8;
+                        if material(k) == PLASTER && c >= 16 {
+                            hues[((c - 16) / 10) as usize] += 1;
+                            off_plate[at] += usize::from(style_c_off_plate((c - 16) / 10));
+                        }
+                    }
                 }
             }
         }
         println!("tiles raw {raw}, other {other}");
         println!("plaster walls [own, grey, hue] {plaster:?}; changed {changed:?}; changed hued by tone {tones:?}");
         println!("buildings {all}, repainted {ruled} ({:.0}%), homes among them {homes}", 100.0 * ruled as f64 / all.max(1) as f64);
+        println!("hued plaster by hue, off {hues_off:?}\n                     on  {hues_on:?}; off the plates: off {}, on {}", off_plate[0], off_plate[1]);
     }
     /// Roof tint bytes over built samples of the densest packs (#1101): `VW_STYLE_C_TILES=<dir> cargo test --lib
     /// style_c_census::roofs -- --ignored --nocapture`.
