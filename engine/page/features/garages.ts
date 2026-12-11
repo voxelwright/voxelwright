@@ -2,7 +2,7 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
@@ -110,9 +110,6 @@ const EYE_FOLLOW = 3
 const CARD_YAW = 0.26, CARD_PITCH = -0.34
 /** The bay's lens in a tall picture (degrees up and down): wide enough across for the whole car and the mechanic beside it. */
 const TALL_FOV = 74
-
-/** The furthest a drag turns the eye round the car, either way (radians). */
-const ORBIT_MOST = 1.4
 
 const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2)
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }

@@ -155,6 +155,15 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   const inPicture = (q) => !!q && Math.abs(q[0]) < 0.92 && Math.abs(q[1]) < 0.92
   check(bayView.folk === 0, `no mechanic stands in the bay while they are hidden (${bayView.folk})`)
   check(inPicture(bayView.car), `the car is in the picture in the bay (${JSON.stringify(bayView.car?.map((v) => +v.toFixed(2)))})`)
+  // On an upright phone the deck covers the lower half (#1379): the car has to be in the bay's window above it.
+  if (mobile) {
+    const framed = await page.evaluate(() => {
+      const e = globalThis.engine, q = e.project(e.alive.where(e.alive.riding).at), r = document.getElementById('garage-bay').getBoundingClientRect()
+      return { car: q ? [Math.round(q[0]), Math.round(q[1])] : null, window: [r.left, r.top, r.right, r.bottom].map(Math.round) }
+    })
+    const [left, top, right, bottom] = framed.window, c = framed.car
+    check(!!c && bottom > top && c[0] > left && c[0] < right && c[1] > top && c[1] < bottom, `the car is in the bay's window above the deck (${JSON.stringify(framed)})`)
+  }
   await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})

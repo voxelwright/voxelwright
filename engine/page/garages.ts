@@ -320,23 +320,31 @@ export function bayEye(bay: Bay, car: readonly number[], front: readonly number[
 
 /** The camera angles `V` steps through in the bay: turns of the eye round the car, off `bayEye`'s (radians). */
 export const BAY_ANGLES: readonly { name: string; turn: number }[] = [{ name: 'Standard', turn: 0 }, { name: 'Left', turn: 0.65 }, { name: 'Right', turn: -0.65 }]
-/** How near the car's middle a turned eye may come, and how far off the walls it keeps (cells). */
-const ORBIT_NEAR = 28, ORBIT_WALL = 5
+/** The furthest a drag turns the eye, either way (radians). */
+export const ORBIT_MOST = 0.9
+/** How near the car's middle a turned eye may come, and how far off the walls and the door's sides it keeps (cells). */
+const ORBIT_NEAR = 28, ORBIT_WALL = 5, ORBIT_JAMB = 2
 
 /**
- * `bayEye`'s eye turned `turn` radians round the car, still looking at it, kept inside the bay's walls. In a narrow bay
- * where the whole turn would put the eye against the car, as much of it as keeps clear. No turn is the eye as it was.
+ * `bayEye`'s eye turned `turn` radians round the car, still looking at it. It stays inside the bay's walls, or, where
+ * it stands out in front of the door (a tall picture of a car nose in), within the door's sides so the front wall never
+ * hides the car; where it stands now is always allowed, so a turn starts from there. If the whole turn would put it
+ * against the car, as much of it as keeps clear. No turn is the eye as it was.
  */
 export function orbitEye(bay: Bay, car: readonly number[], eye: { at: [number, number, number]; yaw: number; pitch: number }, turn: number): { at: [number, number, number]; yaw: number; pitch: number } {
   if (!turn) return eye
-  const { fit } = bay, W = fit.widthM * M, D = fit.depthM * M
+  const { fit, door } = bay, W = fit.widthM * M, D = fit.depthM * M
+  const [ex, ez] = toRoom(fit, eye.at[0], eye.at[2])
+  const within = (v: number, low: number, high: number) => Math.min(high, Math.max(low, v))
   const dx = eye.at[0] - car[0], dz = eye.at[2] - car[2]
   for (let part = 1; part > 0.05; part -= 0.1) {
     const c = Math.cos(turn * part), s = Math.sin(turn * part)
-    const [lx, lz] = toRoom(fit, car[0] + dx * c - dz * s, car[2] + dx * s + dz * c)
-    const [x, z] = toWorld(fit, Math.min(W - ORBIT_WALL, Math.max(ORBIT_WALL, lx)), Math.min(D - ORBIT_WALL, Math.max(ORBIT_WALL, lz)))
-    const tx = car[0] - x, tz = car[2] - z, flat = Math.hypot(tx, tz)
-    if (flat >= ORBIT_NEAR) return { at: [x, eye.at[1], z], yaw: Math.atan2(tx, -tz), pitch: Math.atan2(car[1] - eye.at[1], flat) }
+    const [tx, tz] = toRoom(fit, car[0] + dx * c - dz * s, car[2] + dx * s + dz * c)
+    const lz = within(tz, Math.min(ORBIT_WALL, ez), Math.max(D - ORBIT_WALL, ez))
+    const [left, right] = lz < ORBIT_WALL ? [door.left + ORBIT_JAMB, door.right - ORBIT_JAMB] : [ORBIT_WALL, W - ORBIT_WALL]
+    const [x, z] = toWorld(fit, within(tx, Math.min(left, ex), Math.max(right, ex)), lz)
+    const flat = Math.hypot(car[0] - x, car[2] - z)
+    if (flat >= ORBIT_NEAR) return { at: [x, eye.at[1], z], yaw: Math.atan2(car[0] - x, -(car[2] - z)), pitch: Math.atan2(car[1] - eye.at[1], flat) }
   }
   return eye
 }

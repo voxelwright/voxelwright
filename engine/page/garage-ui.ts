@@ -310,9 +310,15 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
     --g-finish: 30px;
     --g-key: 38px;
     --g-gap: 5px;
+    top: env(safe-area-inset-top, 0px);
+    right: env(safe-area-inset-right, 0px);
+    bottom: env(safe-area-inset-bottom, 0px);
+    left: auto;
     inline-size: min(320px, 50vw);
+    border-radius: 16px 0 0 16px;
     padding: 8px 12px;
   }
+  #garage-bay:not([hidden]) { display: none; }
   #garage-card h2 { font-size: 14px; }
   #garage-card .where { margin: 0; font-size: 11px; }
   #garage-card .paint-box .paint-head, #garage-card .paint-box .paint-finish-lbl { display: none; }

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BAY_FINISH_ORDER, FINISHES, MATTE_FINISH, PAINT_FAMILIES, paintBayCss, paintPicker, paintPickerHtml, paintShadeOf } from '../page/paint.ts'
 import { GARAGE_BADGE_HTML, GARAGE_CARD_HTML, GARAGE_STYLE, garageKeyAction, garageSubtitle } from '../page/garage-ui.ts'
-import { BAY_ANGLES, bayEye, fitBay, orbitEye, standing, toRoom } from '../page/garages.ts'
+import { BAY_ANGLES, ORBIT_MOST, bayEye, fitBay, orbitEye, standing, toRoom } from '../page/garages.ts'
 import { HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
@@ -186,6 +186,12 @@ check('phone portrait: the deck is the lower half, the bay\'s recessed window th
   assert.match(read('page/garage-ui.ts'), /bayEl\.addEventListener\('pointermove'/)
   for (const f of ['page/garage-ui.ts', 'page/paint.ts']) assert.doesNotMatch(read(f), /voxels\.world/i, `${f}: no watermark in the bay window`)
 })
+check('a short landscape picture keeps the side rail, even one narrow enough to match the phone rules', () => {
+  assert.ok(css.indexOf('(max-height: 480px) and (orientation: landscape)') > css.indexOf(`@media ${PHONE}`), 'the landscape rules come after the phone\'s, so they win')
+  const flat = media(css, '(max-height: 480px) and (orientation: landscape)')
+  assert.match(flat, /#garage-card \{[^}]*top: env\(safe-area-inset-top, 0px\);[^}]*left: auto;/)
+  assert.match(flat, /#garage-bay:not\(\[hidden\]\) \{ display: none; \}/)
+})
 /** `clamp(Apx, Bdvh, Cpx)` or `Apx`, at a viewport height. */
 const px = (value, vh) => {
   const c = /^clamp\(([\d.]+)px, ([\d.]+)dvh, ([\d.]+)px\)$/.exec(value)
@@ -265,21 +271,42 @@ const land = {
   world_kind(x, y, z) { return y <= 400 ? 7 : x >= 1000 && x <= 1200 && z >= 1900 && z <= 2100 && y <= 500 ? 9 : 0 },
 }
 const bay = fitBay({ id: 'test', name: 'Test Body Shop', street: 'Test St', x: 100, z: 200, nx: -1, nz: 0, widthM: 9 }, land)
-check('V\'s angles turn the eye round the car, stay inside the bay, keep their distance and look at the car', () => {
+/** The bay's eye in each way it is seen: a wide or a tall picture, the car nose in (as it is resprayed) or nose out. */
+const eyes = () => {
+  const s = standing(bay), car = [s.x, bay.fit.floorYCells + 7, s.z]
+  return [false, true].flatMap((tall) => [true, false].map((noseIn) => {
+    const way = noseIn ? -1 : 1
+    return { what: `${tall ? 'tall' : 'wide'}, nose ${noseIn ? 'in' : 'out'}`, car, eye: bayEye(bay, car, [way * bay.fit.nx, 0, way * bay.fit.nz], tall) }
+  }))
+}
+const away = (eye, car) => Math.hypot(car[0] - eye.at[0], car[2] - eye.at[2])
+const moved = (a, b) => Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2])
+check('a drag starts from where the eye stands: a small turn moves it a little and keeps its distance (a phone\'s eye is out of the door)', () => {
   assert.ok(bay)
+  assert.ok(eyes().some(({ eye }) => toRoom(bay.fit, eye.at[0], eye.at[2])[1] < 0), 'one of these eyes is outside the front')
+  for (const { what, car, eye } of eyes()) {
+    for (const turn of [0.05, -0.05]) {
+      const to = orbitEye(bay, car, eye, turn), r = away(eye, car)
+      assert.ok(moved(to, eye) <= Math.abs(turn) * r + 2, `${what}: turned ${turn}, it jumped ${moved(to, eye).toFixed(0)} cells (an arc of ${(Math.abs(turn) * r).toFixed(1)})`)
+      assert.ok(Math.abs(away(to, car) - r) <= 2, `${what}: turned ${turn}, its distance went ${r.toFixed(0)} → ${away(to, car).toFixed(0)}`)
+    }
+  }
+})
+check('V\'s angles turn the eye round the car, keep clear of it and look at it, inside the walls or out through the door', () => {
   assert.ok(BAY_ANGLES.length >= 3 && BAY_ANGLES[0].turn === 0)
-  const s = standing(bay), car = [s.x, bay.fit.floorYCells + 7, s.z], W = bay.fit.widthM * 10, D = bay.fit.depthM * 10
-  for (const tall of [false, true]) {
-    const eye = bayEye(bay, car, [bay.fit.nx, 0, bay.fit.nz], tall)
+  assert.ok(BAY_ANGLES.every(({ turn }) => Math.abs(turn) <= ORBIT_MOST), 'a drag can reach every angle V does')
+  const W = bay.fit.widthM * 10, D = bay.fit.depthM * 10
+  for (const { what, car, eye } of eyes()) {
     assert.deepEqual(orbitEye(bay, car, eye, 0), eye, 'no turn is the eye as it was')
-    for (const { name, turn } of BAY_ANGLES.slice(1)) {
-      const to = orbitEye(bay, car, eye, turn)
+    for (const turn of [...BAY_ANGLES.slice(1).map((a) => a.turn), ORBIT_MOST, -ORBIT_MOST]) {
+      const to = orbitEye(bay, car, eye, turn), at = `${what}, turned ${turn}`
       const [lx, lz] = toRoom(bay.fit, to.at[0], to.at[2])
-      assert.ok(lx >= 4 && lx <= W - 4 && lz >= 4 && lz <= D - 4, `${name} (tall ${tall}): inside the walls (${lx.toFixed(0)}, ${lz.toFixed(0)} of ${W}×${D})`)
-      const dx = car[0] - to.at[0], dz = car[2] - to.at[2]
-      assert.ok(Math.hypot(dx, dz) >= 28, `${name}: not inside the car (${Math.hypot(dx, dz).toFixed(0)} cells)`)
-      assert.ok(Math.abs(Math.atan2(dx, -dz) - to.yaw) < 1e-6, `${name}: looks at the car`)
-      assert.notDeepEqual(to.at, eye.at, `${name}: moves`)
+      assert.ok(lz <= D - 2 && lz >= Math.min(4, toRoom(bay.fit, eye.at[0], eye.at[2])[1] - 1), `${at}: depth ${lz.toFixed(0)} of ${D}`)
+      if (lz < 4) assert.ok(lx >= bay.door.left - 1 && lx <= bay.door.right + 1, `${at}: outside the front, it looks through the door (${lx.toFixed(0)}, door ${bay.door.left}–${bay.door.right})`)
+      else assert.ok(lx >= 4 && lx <= W - 4, `${at}: inside the walls (${lx.toFixed(0)} of ${W})`)
+      assert.ok(away(to, car) >= 28, `${at}: not inside the car (${away(to, car).toFixed(0)} cells)`)
+      assert.ok(Math.abs(Math.atan2(car[0] - to.at[0], -(car[2] - to.at[2])) - to.yaw) < 1e-6 || to === eye, `${at}: looks at the car`)
+      assert.ok(moved(to, eye) > 3, `${at}: moves`)
     }
   }
 })
