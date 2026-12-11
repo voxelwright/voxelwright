@@ -1,5 +1,5 @@
 {
-  "about": "The car assembler (#1001): a generated car to the game car, by one of two routes (a node's `routes` names the ones it runs on; none means both). uncut (the default without --glass, #1002): one sealed mesh with glass and no wheels, a key-colour mask map for glass and lamps, wheels from the body's arches. twomesh: two faired meshes, the cabin and the glass cut out of the second. node engine/sf/assemble/run.mjs reads this list; README.md beside it says what each workflow input is. Every node runs in {work} with CAR_MM set; {here} is this folder.",
+  "about": "The car assembler (#1001): a generated car to the game car, by one of two routes (a node's `routes` names the ones it runs on; none means both). uncut (the default without --glass, #1002): one sealed mesh with glass and no wheels, a key-colour mask map for glass and lamps, wheels from the body's arches, and the brand's badge on the nose and the tailgate (badge, #1373). twomesh: two faired meshes, the cabin and the glass cut out of the second. node engine/sf/assemble/run.mjs reads this list; README.md beside it says what each workflow input is. Every node runs in {work} with CAR_MM set; {here} is this folder.",
   "routes": { "uncut": "one sealed mesh (glass, no wheels) + key-view mask map; wheels from the arches", "twomesh": "glassless body + with-glass body; cabin and panes cut" },
   "inputs": {
     "body": "the faired mesh (.glb): glassless on the twomesh route, sealed with glass and without wheels on the uncut route",
@@ -17,7 +17,9 @@
     "sheetMeshViews": "the views the glassless mesh was made from",
     "keyViews": "the key-colour views (front, left, rear, right .png): glass magenta, head lamps green, tail lamps blue, markers and reflectors yellow (required on the uncut route)",
     "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)",
-    "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row"
+    "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row",
+    "badge": "uncut: the brand's emblem, a brand id with an icon in engine/page/brands or a picture with a transparent background (VW_BADGE when not given): the badge node puts it on the nose and the tailgate as chrome, and the badge gate expects it",
+    "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -142,6 +144,16 @@
       "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"]
     },
     {
+      "name": "badge", "routes": ["uncut"], "tool": "python", "program": "badge.py", "budgetS": 20,
+      "uses": ["glbw.py", "glbx.py", "png16.py", "frames.py", "frames.mjs", "../oracle-diff.mjs", "normalbake.py", "matmap.py", "lampmask.py", "cutlamps.py", "lampgate.py"],
+      "when": "keyViews",
+      "args": ["{work}/car-cabin.glb", "{work}/wells/car.json", "{work}/car-badged.glb", "{work}/badge.json"],
+      "inputs": ["{work}/car-cabin.glb", "{work}/wells/car.json"],
+      "outputs": ["{work}/car-badged.glb", "{work}/badge.json"],
+      "optional": [{ "when": "badge", "args": ["--badge", "{badge}"], "inputs": ["{badge}"] },
+        { "when": "badgePlace", "args": ["--place", "{badgePlace}"], "inputs": ["{badgePlace}"] }]
+    },
+    {
       "name": "paintcheck", "routes": ["twomesh"], "tool": "python", "program": "paint_check.py",
       "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
@@ -153,7 +165,7 @@
       "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
       "outputs": ["{out}/car.glb"],
-      "optional": [{ "when": "keyViews", "args": ["{work}/car-cabin.glb"], "inputs": ["{work}/car-cabin.glb"] }]
+      "optional": [{ "when": "keyViews", "args": ["{work}/car-badged.glb"], "inputs": ["{work}/car-badged.glb"] }]
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
@@ -302,11 +314,20 @@
       "outputs": ["{gates}/interiorgate.json"]
     },
     {
+      "name": "badgegate", "routes": ["uncut"], "tool": "python", "program": "badgegate.py", "uses": ["badge.py", "glbw.py", "glbx.py", "png16.py", "lampmask.py", "cutlamps.py", "lampgate.py"],
+      "when": "keyViews",
+      "args": ["{out}/car.glb", "{work}/car-cabin.glb", "{work}/wells/car.json", "{gates}/badgegate.json", "--report", "{work}/badge.json"],
+      "inputs": ["{out}/car.glb", "{work}/car-cabin.glb", "{work}/wells/car.json", "{work}/badge.json"],
+      "outputs": ["{gates}/badgegate.json"],
+      "optional": [{ "when": "badge", "args": ["--expect"] }]
+    },
+    {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
       "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json", "--source-zebra", "{work}/zebra/zebra-source.json", "--interiorgate", "{gates}/interiorgate.json"],
       "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json", "{work}/zebra/zebra-source.json", "{gates}/interiorgate.json"],
       "outputs": ["{out}/gate.json"],
-      "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] }]
+      "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] },
+        { "when": "keyViews", "args": ["--badgegate", "{gates}/badgegate.json"], "inputs": ["{gates}/badgegate.json"] }]
     }
   ]
 }

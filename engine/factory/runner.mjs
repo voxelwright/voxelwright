@@ -110,6 +110,17 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return isValidWheelId(candidate) ? candidate : `wheel_${suffix}`
   }
 
+  /** The badge the assembler stamps on the car's nose and boot (#1373, engine/sf/assemble/badge.py), passed as VW_BADGE: a shipped
+   *  brand by its id (the stage takes its flat icon, engine/page/brands/<id>-icon.webp), an added brand's own picture, or '' for none.
+   *  A badge still to be drawn is '': the drawn one sits on a backdrop, and the stage skips a picture with no alpha. */
+  function badgeOf(job) {
+    const b = job.inputs.brand
+    if (!b?.badge) return ''
+    if (b.badge.startsWith(join(REPO, 'engine/sf/badges') + '/') && existsSync(join(REPO, 'engine/page/brands', `${b.id}-icon.webp`))) return b.id
+    return existsSync(b.badge) ? b.badge : ''
+  }
+  const badgeEnv = (job, node) => (node.assembler ? { VW_BADGE: badgeOf(job) } : {})
+
   /** What a step would be run with, and so whether its last result still holds. */
   function keyOf(job, node) {
     const ctx = ctxOf(job, node)
@@ -119,7 +130,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (node.kind === 'mesh') def.views = fill(node.views, ctx)
     if (node.kind === 'program') {
       def.args = fill(node.args, ctx)
-      def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job) }
+      def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job), ...badgeEnv(job, node) }
+      if (def.env.VW_BADGE) { const f = existsSync(def.env.VW_BADGE) ? def.env.VW_BADGE : join(REPO, 'engine/page/brands', `${def.env.VW_BADGE}-icon.webp`); def.badge = contentHash(f) }
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
     def.upstream = upstreamOf(node).map((u) => job.nodes[u]?.key ?? null)
@@ -194,7 +206,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (!cmd[0]) throw new Error(`no ${node.tool} configured (set it in the factory's config.json)`)
     const env = cleanEnv()
     const safeWheelId = wheelIdOf(job)
-    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId })
+    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId, ...badgeEnv(job, node) })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
     writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)

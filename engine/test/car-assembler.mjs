@@ -75,10 +75,19 @@ assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python
 // #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
 const uncutPaint = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('uncut')), interiorNode = list.nodes.find((n) => n.name === 'interior')
 const uncutVals = { ...lampVals, route: 'uncut', lengthMm: 4470, gates: '/g' }
-assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-cabin.glb'), 'uncut: the car is the masked car with its cabin')
+assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-badged.glb'), 'uncut: the car is the masked car with its cabin and its badge (#1373)')
+// #1373: the badge node takes the car with its cabin and always runs on the uncut route; without --badge it passes the car through, and the
+// badge gate expects a badge only when a brand was given. The uncut gate reads its row.
+const badgeNode = list.nodes.find((n) => n.name === 'badge'), badgeGate = list.nodes.find((n) => n.name === 'badgegate')
+const tools = { python: 'py', blender: 'bl' }
+assert.ok(resolveNode(badgeNode, uncutVals, tools).cmd.includes('/w/car-cabin.glb') && !resolveNode(badgeNode, uncutVals, tools).cmd.includes('--badge'), 'no brand: the badge node runs without --badge (a pass-through)')
+assert.ok(resolveNode(badgeNode, { ...uncutVals, badge: '/b/icon.webp' }, tools).cmd.join(' ').includes('--badge /b/icon.webp'), 'a brand: the badge node gets its emblem')
+assert.ok(!resolveNode(badgeGate, uncutVals, tools).cmd.includes('--expect') && resolveNode(badgeGate, { ...uncutVals, badge: '/b/icon.webp' }, tools).cmd.includes('--expect'), 'the badge gate expects a badge only with a brand')
+assert.equal(resolveNode(badgeNode, { ...uncutVals, route: 'twomesh' }, tools), null, 'the badge node is uncut only')
+assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).optional.some((g) => g.inputs?.includes('{gates}/badgegate.json')), 'the uncut gate reads the badge row')
 assert.equal(resolveNode(interiorNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'interior is off without --key-views (no mask, no glass to fit)')
 assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).inputs.includes('{gates}/interiorgate.json'), 'the uncut gate reads the cabin row')
-console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car (with its cabin on uncut)')
+console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car (with its cabin and its badge on uncut); the badge node and gate run with and without a brand')
 
 // The uncut route (#1002): one sealed mesh, no second mesh. No node of it may read the glass mesh, the labels, the classes, the panes or the split,
 // and the two-mesh nodes (the cabin, panes and pane gates) must be off.
