@@ -13,6 +13,7 @@ import type { PodiumGraphics, PodiumRecord } from './podium.ts'
 // The Paint & Finish selector and its 6 real finishes are shared with the Garage Respray panel (#711, #1334, #1335, #1359): one owner, paint.ts.
 import { hexToPaint, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS, applyHardwareBuild, loadHardwareBuild, saveHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import { hwPreviewBuild } from './hw-ui/dom.ts'
 
 /** The hardware model badge on the rail header and the index plate (#1359). */
 export const PODIUM_BADGE = 'Podium-01'
@@ -92,6 +93,10 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 @media (max-width: 640px) {
   body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: calc(100dvh - var(--podium-shelf, 360px)); }
 }
+/* #1360: while the WebGPU hardware pass draws (data-vx-hwui on <html>, engine/page/hw-ui/mount.ts), the canvas keeps
+   the whole viewport under the rail and the shelf, so the pass draws #podium-panel over the picture it refracts,
+   like the header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. */
+html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: 100vw; height: var(--app-h, 100dvh); }
 
 /* ── Top-left non-overlapping header strip (#podium-header) ──
    Holds the podium Radio trigger on all viewports, and on <= 960px (mobile portrait 390x844 & landscape 844x390)
@@ -1165,7 +1170,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
   document.head.append(sheet, style)
 
-  let build: HardwareBuild = loadHardwareBuild()
+  // `?hw=<preset>` previews a build without saving it (`?hwui=1&hw=atomic-jade`); otherwise the saved one.
+  let build: HardwareBuild = (hwPreviewBuild(location.search) as HardwareBuild | null) ?? loadHardwareBuild()
   let activeFinish: HardwareFinish = slimFinishFor(build)
   document.documentElement.dataset.vxLook = 'slim'
   document.documentElement.style.setProperty('--vx-look', 'slim')

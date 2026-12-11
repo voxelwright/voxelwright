@@ -26,8 +26,8 @@ import { DEFAULT_DEPTH, HW_FINISH, HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM
 import { CENTER_THICKNESS, ENCLOSURES, FINISHES, KEYCAPS, THEME_BYTES, THEME_VEC4S, WALL_THICKNESS, absorptionFrom, hexToLinear, missingMaterials, themeFromBuild } from '../page/hw-ui/theme.ts'
 import { DEFAULT_DISPLAY_WGSL, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, uiWgsl } from '../page/hw-ui/wgsl.ts'
 import { PRIM_ATTRIBUTES, createHwUiRenderer, pyramidSize } from '../page/hw-ui/gpu.ts'
-import { CRAFT_ROLES, HW_ROLES, buildOf, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwUiSwitch } from '../page/hw-ui/dom.ts'
-import { mountHwUi } from '../page/hw-ui/mount.ts'
+import { CLIP_HOLDER, CRAFT_ROLES, HW_ROLES, buildOf, clipChain, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwPreviewBuild, hwUiSwitch } from '../page/hw-ui/dom.ts'
+import { HWUI_PAGE_ATTR, mountHwUi } from '../page/hw-ui/mount.ts'
 import { DISPLAY_TRANSFORM_WGSL } from '../page/glow.ts'
 
 // No browser storage here: the build falls back to the default (Node's own localStorage warns when touched).
@@ -342,6 +342,53 @@ await check('explicit layouts, premultiplied blending, the shared vertex layout 
   for (const b of [0, 3, 4]) assert.ok(ui0.find(e => e.binding === b).visibility & GPUShaderStage.VERTEX, `binding ${b} visible to the vertex stage`)
 })
 
+/** One WGSL function's source, from its `fn` line to the next top-level `fn` (or doc comment). */
+const wgslFn = (name) => { const a = UI.indexOf(`fn ${name}(`); const rest = UI.slice(a + 3); const b = rest.search(/\n(?:\/\*\*|fn |@fragment)/); return UI.slice(a, a + 3 + b) }
+const wgslConst = (name) => Number(new RegExp(`const ${name} = ([\\d.]+);`).exec(UI)?.[1])
+
+await check('a dark scene keeps the studio light: Vermilion stays vivid, resin keeps its colour (Wave 7D)', () => {
+  // On the Ally a dark podium scene turned the Vermilion gear key near black and Jade/Purple resin black: the key light
+  // followed the scene's mean light down to 4%, and resin had only the light through it. The floor is display-relative.
+  const key = wgslConst('STUDIO_KEY'), amb = wgslConst('STUDIO_AMB'), scatter = wgslConst('RESIN_SCATTER')
+  assert.ok(key > 0 && amb > 0 && scatter > 0, 'STUDIO_KEY, STUDIO_AMB and RESIN_SCATTER are defined')
+  assert.match(wgslFn('keyLevel'), /max\([^;]*STUDIO_KEY \/ max\(F\.exposure/, 'the key is floored by the studio, relative to the exposure')
+  assert.match(UI.slice(UI.indexOf('@vertex fn vsUi('), UI.indexOf('// ---------- shapes')), /o\.amb = max\(ambient\(\), vec3f\(STUDIO_AMB \/ max\(F\.exposure/)
+  assert.doesNotMatch(wgslFn('keyLight'), /0\.04, 1\.2/, 'the old 4% floor that followed the scene into the dark is gone')
+  // The shader's own formula on a flat face in a black scene (ambient = the floor), through the standalone display
+  // transform: Vermilion's red channel and jade resin's green must read, not crush to black.
+  const aces = (x) => Math.min(1, Math.max(0, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)))
+  const srgb = (y) => (y <= 0.0031308 ? 12.92 * y : 1.055 * y ** (1 / 2.4) - 0.055)
+  const kd = [-0.36, -0.58, 0.73], kl = Math.hypot(...kd)
+  const lit = (base) => base * (amb * 0.55 + (0.35 + 0.65 * (0.73 / kl)) * key)
+  const vermilion = hexToLinear(KEYCAPS['sculpted-pbt'].primary)
+  assert.ok(srgb(aces(lit(vermilion[0]) * 0.96)) > 0.75, `Vermilion red ${srgb(aces(lit(vermilion[0]) * 0.96)).toFixed(2)}`)
+  const jade = hexToLinear(ENCLOSURES['jade-poly'].plate), purple = hexToLinear(ENCLOSURES['purple-poly'].plate)
+  assert.ok(srgb(aces(lit(jade[1]) * scatter)) > 0.3, `jade resin green ${srgb(aces(lit(jade[1]) * scatter)).toFixed(2)}`)
+  assert.ok(srgb(aces(lit(purple[2]) * scatter)) > 0.3, `purple resin blue ${srgb(aces(lit(purple[2]) * scatter)).toFixed(2)}`)
+  // Resin and frosted caps take the brighter of the light through them and their own scatter.
+  assert.match(wgslFn('shadePanel'), /through = max\(through, body\)/)
+  assert.match(wgslFn('shadeKeycap'), /max\(gl\.col, body\)/)
+  // Bevels separate: the cap's top edge and every dielectric catch the key's highlight, which needs no probe.
+  assert.match(wgslFn('shadeKeycap'), /rim \* \(0\.25 \+ 0\.75 \* facing\)/)
+  assert.match(wgslFn('litDielectric'), /keySpec\(n, rough/)
+  assert.match(wgslFn('shadeChip'), /keySpec\(n, max\(rough/, 'paint chips carry the clear coat highlight')
+})
+
+await check('an OFF toggle shows nothing of the scene: studio-lit opaque metal, a dark bezel, a bat inside its collar', () => {
+  // Wave 7D: FREE CAM (aria-checked="false") over a neon tube mirrored the tube in its ring and bat and read as ON;
+  // its bat ran 1.5R out of a collar the CSS keeps it inside.
+  const fn = wgslFn('shadeToggle')
+  for (const probe of ['envSpec(', 'litMetal(', 'sceneAt(', 'pyrAt(', 'glass(']) assert.ok(!fn.includes(probe), `shadeToggle reads no scene (${probe})`)
+  assert.ok(!wgslFn('litStudioMetal').includes('envSpec('), 'the studio metal has no probe')
+  assert.match(fn, /select\(ringOff, ringOn, on\)/, 'the bezel is dark OFF and emerald only ON')
+  assert.match(fn, /o\.glow = [^;]*select\(0\.0, 1\.0, on\)/, 'no halo OFF')
+  // The bat stays inside the collar (CSS: 8 x 19 px in a 34 px collar): every end within 0.6R plus the cap radius.
+  const ends = [...fn.matchAll(/let s[01] = select\(([^,]+), ([^,]+), on\)/g)].flatMap(m => [m[1], m[2]])
+  assert.equal(ends.length, 4)
+  for (const e of ends) { const k = Math.abs(Number(/(-?[\d.]+) \* R/.exec(e)[1])); assert.ok(k <= 0.6, `bat end ${e}`) }
+  assert.doesNotMatch(wgslFn('quadMargin'), /short \* 0\.9/, 'no quad padding for a bat outside the collar')
+})
+
 await check('quads are padded only where a part draws outside its rect', () => {
   const fn = UI.slice(UI.indexOf('fn quadMargin('), UI.indexOf('@vertex fn vsUi('))
   for (const k of ['cavity', 'roller', 'aperture']) assert.doesNotMatch(fn.split('default:')[0], new RegExp(`case[^:]*\\b${HW_KIND[k]}u[,:]`), `${k} gets no padding`)
@@ -616,6 +663,62 @@ await check('the podium opts its roots in; the settings console and bug report, 
   }
 })
 
+await check('paint swatches are cut by the sideways grid and the scrolling rail they sit in (Wave 7D)', () => {
+  // On the Ally the podium's scrolled 7th swatch column drew past #podium-panel: the grid was no clip holder. The grid's
+  // class and attribute come from the real markup in paint.ts.
+  const markup = /<div class="([\w-]+)" id="\$\{n\}-paint-\$\{f\.id\}" (data-paint-grid)=/.exec(read('page/paint.ts'))
+  assert.ok(markup, 'paint.ts still renders its swatch grid as <div class=... data-paint-grid=...>')
+  const { doc, canvas } = makeDoc()
+  const panel = new El('div', { id: 'podium-panel', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '' }, [600, 20, 300, 480])
+  const scroller = new El('div', { class: 'scroll' }, [610, 60, 280, 400]); scroller.overflow = ['clip', 'auto']
+  const grid = new El('div', { class: markup[1], [markup[2]]: 'rec' }, [615, 50, 270, 50])
+  assert.ok(grid.matches(CLIP_HOLDER), `.${markup[1]}[data-paint-grid] is a clip holder`)
+  // Scrolled sideways: the 7th column straddles the grid's right edge, the 8th is wholly past it.
+  const swatches = Array.from({ length: 8 }, (_, i) => new El('label', { class: 'paint-swatch', 'data-vx-color': '#c01818' }, [615 + i * 45 - 5, 55, 40, 40]))
+  grid.append(...swatches); scroller.append(grid); panel.append(scroller); doc.body.append(panel)
+  globalThis.getComputedStyle = (el) => ({ overflowX: el.overflow?.[0] ?? 'visible', overflowY: el.overflow?.[1] ?? 'visible', borderTopLeftRadius: '0px', backgroundColor: '', getPropertyValue: () => '' })
+  try {
+    assert.deepEqual(clipChain(swatches[0], panel), [grid, scroller], 'the grid by its class, the rail scroller by its overflow')
+    const list = createHwUiAdapter({ canvas, doc }).sync()
+    assert.equal(list.length, 7, 'the column scrolled wholly out of the grid is not drawn')
+    for (const p of list) {
+      assert.ok(p.clip, 'every swatch carries a clip')
+      // The intersection of grid and scroller: x 615..885, y 60 (the scroller's top) .. 100 (the grid's bottom).
+      assert.deepEqual(p.clip, [615 * 2, 60 * 2, 885 * 2, 100 * 2])
+    }
+    assert.ok(list.at(-1).x + list.at(-1).w > list.at(-1).clip[2], 'the straddling 7th column is drawn and cut, not dropped')
+  } finally { delete globalThis.getComputedStyle }
+})
+
+await check('?hw=<preset> previews a build without storage; anything else is ignored', () => {
+  assert.equal(hwPreviewBuild('?hwui=1&hw=atomic-jade').enclosure, 'jade-poly')
+  assert.equal(hwPreviewBuild('?hwui=1&hw=atomic-jade').keycapMaterial, 'frosted-jade')
+  assert.equal(hwPreviewBuild('?hw=atomic-purple&hwui=1').enclosure, 'purple-poly')
+  for (const bad of ['', '?hwui=1', '?hw=', '?hw=jade-poly', '?hw=__proto__', '?hw=constructor', '?hw=toString']) assert.equal(hwPreviewBuild(bad), null, bad)
+  assert.equal(buildOf(null, '?hwui=1&hw=atomic-purple').enclosure, 'purple-poly', 'the pass reads the preview where no root wears a build')
+  assert.equal(buildOf(null, '').enclosure, 'graphite-walnut')
+  for (const [id, preset] of Object.entries(HARDWARE_PRESETS)) assert.equal(hwPreviewBuild(`?hw=${id}`).enclosure, preset.build.enclosure, id)
+  const podium = read('page/podium-ui.ts')
+  assert.match(podium, /let build: HardwareBuild = \(hwPreviewBuild\(location\.search\)[^\n]*\?\? loadHardwareBuild\(\)/, 'the podium wears the preview at mount')
+  assert.doesNotMatch(podium, /saveHardwareBuild\([^)]*hwPreviewBuild/, 'a preview is never saved')
+})
+
+await check('the Car Podium gives the canvas the whole viewport while the pass draws, so #podium-panel is drawn too', () => {
+  // Wave 7D: the desktop rail narrows the canvas, so #podium-panel sat beside it and stayed CSS while its header and
+  // camera rail were drawn. With data-vx-hwui the canvas runs under the rail and the panel is a whole root on it.
+  const podium = read('page/podium-ui.ts')
+  assert.match(podium, new RegExp(`html\\[${HWUI_PAGE_ATTR}="1"\\] body:has\\(#podium-panel:not\\(\\[hidden\\]\\)\\) > canvas:first-of-type \\{ width: 100vw; height: var\\(--app-h, 100dvh\\); \\}`))
+  const { doc, canvas } = makeDoc()
+  const panel = new El('div', { id: 'podium-panel', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [700, 20, 250, 500])
+  panel.append(new El('button', { class: 'vx-hw-key' }, [710, 40, 80, 30]))
+  doc.body.append(panel)
+  // Narrowed canvas (the rail beside it): the panel stays CSS. Whole viewport: the panel is drawn and marked.
+  const narrow = { ...canvas, width: 1300, getBoundingClientRect: () => ({ left: 0, top: 0, width: 650, height: 540, right: 650, bottom: 540 }) }
+  const a = createHwUiAdapter({ canvas: narrow, doc }); assert.equal(a.sync().length, 0); a.destroy()
+  const b = createHwUiAdapter({ canvas, doc }); assert.equal(b.sync().length, 2); b.setActive(true)
+  assert.equal(panel.getAttribute('data-vx-gpu'), '1'); b.destroy()
+})
+
 console.log('hw-ui-gpu: zero-JS CSS fallback')
 
 const gpuCss = stripComments(read('kit/css/hardware-gpu.css')).trim()
@@ -679,21 +782,23 @@ await check('mounted: reduced transparency draws nothing and leaves the CSS', as
     assert.equal(enc.passes.length, 0)
     assert.equal(rail.getAttribute('data-vx-gpu'), null)
     assert.equal(m.stats().reason, 'reduced transparency')
-    assert.ok(doc)
+    assert.equal(doc.documentElement.getAttribute(HWUI_PAGE_ATTR), null, 'the page keeps its CSS layout')
   } finally { delete globalThis.matchMedia }
 })
 
 await check('mounted: draws and marks the root; a lost device takes the mark off and stops drawing', async () => {
-  const { canvas, rail } = scenePage()
+  const { doc, canvas, rail } = scenePage()
   const device = fakeDevice()
   const m = await mountHwUi({ device, format: 'bgra8unorm', canvas })
   const enc = fakeEncoder()
   m.encode(enc, scene, target, [1920, 1080], 1)
   assert.equal(enc.passes.at(-1).label, 'hw-ui')
   assert.equal(rail.getAttribute('data-vx-gpu'), '1')
+  assert.equal(doc.documentElement.getAttribute(HWUI_PAGE_ATTR), '1', 'the page gives the canvas the whole viewport')
   device.lose()
   await new Promise(r => setTimeout(r, 0))
   assert.equal(rail.getAttribute('data-vx-gpu'), null)
+  assert.equal(doc.documentElement.getAttribute(HWUI_PAGE_ATTR), null, 'a lost device restores the CSS layout')
   const after = fakeEncoder()
   m.encode(after, scene, target, [1920, 1080], 1)
   assert.equal(after.passes.length, 0)

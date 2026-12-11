@@ -18,6 +18,11 @@
 //   refracted parallax; Schlick Fresnel for the surface reflection, which looks up the scene just beyond the edge the
 //   normal faces (the perimeter probe), so a streetlamp or a siren beside a panel lights that panel's rim.
 //
+// - a studio light in front of the screen (`STUDIO_KEY`, `STUDIO_AMB`), set relative to the display's white rather than
+//   to the scene, as a floor under the scene's own light: over a black street or a dark neon podium the hardware keeps
+//   the level it has on a desk, and in daylight the scene's light, when brighter, wins. Its key adds a Blinn-Phong
+//   highlight, so bevels and the cap's top edge separate from their sockets even where the probes see nothing.
+//
 // Rules from the raw-webgpu skill: no `discard`, single-exit helpers, no reserved words as names, the material
 // branches behind an `override` with an explicit pipeline layout (gpu.ts).
 
@@ -90,6 +95,14 @@ const KEY_DIR = vec3f(-0.36, -0.58, 0.73);
 const EMERALD = vec3f(0.02, 0.48, 0.21);
 // The most scene light a smoked aperture passes, in scene units (about 3% of the display's white at exposure 1).
 const APERTURE_CAP = 0.03;
+// The studio light, as a share of the display's white (divided by the exposure to put it in scene units): the key's
+// level and the room's ambient floor. With them Vermilion reads about #e33d1a and paint chips near their CSS colour.
+const STUDIO_KEY = 0.8;
+const STUDIO_AMB = 0.12;
+// Diffuse light frosted and polished resin sends back from inside its body, as a share of the light on it.
+const RESIN_SCATTER = 0.6;
+// The ON bezel's emerald, as a share of the display's white.
+const RING_GAIN = 1.2;
 
 struct Frame {
   targetPx: vec2f,   // target size, px
@@ -159,7 +172,7 @@ fn quadMargin(kind: u32, rect: vec4f, depth: f32, scale: f32) -> f32 {
     case ${K.panel}u, ${K.paintChip}u, ${K.knob}u: { m = depth * 2.0 + 2.0 * scale; }
     case ${K.keycap}u: { m = 4.0 * scale; }
     case ${K.grooveLed}u, ${K.pinholeLed}u: { m = 9.0 * scale; }
-    case ${K.metalToggle}u: { m = short * 0.9 + depth * 1.5; }
+    case ${K.metalToggle}u: { m = 8.0 * scale; }
     case ${K.fader}u: { m = short * 0.5 + depth * 1.5; }
     default: { m = 1.0; }
   }
@@ -179,8 +192,9 @@ fn quadMargin(kind: u32, rect: vec4f, depth: f32, scale: f32) -> f32 {
   o.color = p.color;
   o.clip = p.clip;
   o.info = p.info;
-  // The scene's mean light is the same for every pixel: read it four vertices a part, not once a pixel.
-  o.amb = ambient();
+  // The scene's mean light is the same for every pixel: read it four vertices a part, not once a pixel. The studio's
+  // ambient is its floor, so a black scene still leaves the room's light on the hardware.
+  o.amb = max(ambient(), vec3f(STUDIO_AMB / max(F.exposure, 1e-3)));
   return o;
 }
 
@@ -261,18 +275,40 @@ fn schlick(f0: vec3f, cosT: f32) -> vec3f {
   return f0 + (vec3f(1.0) - f0) * k;
 }
 
-/** A small fixed key light so the hardware reads in a black scene, scaled by the scene's own level. */
-fn keyLight(n: vec3f, amb: vec3f) -> f32 {
-  let level = clamp(hwLuma(amb) * 2.0, 0.04, 1.2);
-  return (0.35 + 0.65 * max(dot(n, normalize(KEY_DIR)), 0.0)) * level;
+/** The key light's level: the scene's own, or the studio's when that is brighter (a dark scene). */
+fn keyLevel(amb: vec3f) -> f32 {
+  return max(clamp(hwLuma(amb) * 2.0, 0.0, 1.2), STUDIO_KEY / max(F.exposure, 1e-3));
 }
 
-/** Opaque lacquer, plastic or ceramic: diffuse plus a dielectric Fresnel reflection of the probes. */
+/** The key light on a surface of normal n, from the upper left. */
+fn keyLight(n: vec3f, amb: vec3f) -> f32 {
+  return (0.35 + 0.65 * max(dot(n, normalize(KEY_DIR)), 0.0)) * keyLevel(amb);
+}
+
+/**
+ * The key's highlight (normalised Blinn-Phong, lobe from roughness, Fresnel at the half vector), per unit key level.
+ * A flat face sits outside the lobe; a bevel or shoulder turned toward the key catches a crisp line of it.
+ */
+fn keySpec(n: vec3f, rough: f32, f0: vec3f) -> vec3f {
+  let h = normalize(normalize(KEY_DIR) - VIEW_IN);
+  let a = max(rough * rough, 0.004);
+  let sh = clamp(2.0 / (a * a) - 2.0, 4.0, 512.0);
+  let d = min((sh + 2.0) * 0.15915494 * pow(max(dot(n, h), 0.0), sh), 40.0);
+  return schlick(f0, h.z) * d;
+}
+
+/** Opaque lacquer, plastic or ceramic: diffuse plus a dielectric Fresnel reflection of the probes and the key. */
 fn litDielectric(base: vec3f, n: vec3f, rough: f32, ao: f32, px: vec2f, reach: f32, amb: vec3f) -> vec3f {
   let fr = schlick(vec3f(0.04), n.z);
   let diffuse = base * (amb * 0.55 + vec3f(keyLight(n, amb))) * ao;
   let spec = envSpec(px, n, rough, reach, amb) * fr * (1.0 - rough * 0.6);
-  return diffuse * (vec3f(1.0) - fr) + spec * ao;
+  return diffuse * (vec3f(1.0) - fr) + (spec + keySpec(n, rough, vec3f(0.04)) * keyLevel(amb)) * ao;
+}
+
+/** Metal lit by the studio alone: no probe, so nothing bright beside it shows in it (a toggle's state stays its own). */
+fn litStudioMetal(f0: vec3f, n: vec3f, rough: f32, ao: f32, amb: vec3f, sheen: f32) -> vec3f {
+  let fr = schlick(f0, n.z);
+  return (fr * (amb * 0.3 + vec3f(keyLight(n, amb) * (0.25 + sheen))) + keySpec(n, rough, f0) * keyLevel(amb)) * ao;
 }
 
 /** Metal: no diffuse, coloured Fresnel reflection of the probes plus the key light's sheen. */
@@ -390,8 +426,13 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
     through = mix(through, board.rgb * lightIn * (1.0 - wall * 0.5), board.a * T.sigma.a);
     let brass = litMetal(T.metal.rgb, normalize(vec3f((cq / max(length(cq), 1e-3)) * 0.8, 1.0)), T.metal.a, 1.0, p.px, reach, amb, 0.4);
     through = mix(through, brass, post * T.trace.a);
+    // Over a dark backdrop the resin still glows its own colour with the studio light it scatters back (deeper where
+    // the wall is thick); over a bright one the light through it is the brighter and wins.
+    let body = mix(T.plate.rgb, T.cheek.rgb, wall * 0.6) * (amb * 0.55 + vec3f(keyLight(n, amb))) * RESIN_SCATTER;
+    through = max(through, body);
     let fr = schlick(vec3f(0.04), n.z);
-    col = through * (vec3f(1.0) - fr) + envSpec(p.px, n, T.optics.y, reach, amb) * fr;
+    col = through * (vec3f(1.0) - fr) + envSpec(p.px, n, T.optics.y, reach, amb) * fr
+      + keySpec(n, T.optics.y, vec3f(0.04)) * keyLevel(amb);
   } else {
     // Opaque: plate face, the side cheek a rim band (walnut grain, titanium, glaze), bevel catching the probes.
     let cheekW = max(p.depth * 0.8, 5.0 * p.scale);
@@ -476,7 +517,9 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     // The stem's cross shows through frosted resin as a softer, darker silhouette.
     let arm = min(cb.x, cb.y) * 0.34;
     let stem = max(step(abs(p.q.x), arm * 0.22) * step(abs(p.q.y), arm), step(abs(p.q.y), arm * 0.22) * step(abs(p.q.x), arm));
-    var through = gl.col * (1.0 - 0.45 * stem);
+    // Frosted resin scatters the studio light back in its own colour, so a cap over a black scene is still jade.
+    let body = capBase * (amb * 0.55 + vec3f(keyLight(n, amb))) * RESIN_SCATTER;
+    var through = max(gl.col, body) * (1.0 - 0.45 * stem);
     // The key's own LED lights the resin from inside.
     through += ledColor(p.color, p.flags, p.px) * p.led * 0.08 * (1.0 - dish * 0.5);
     let fr = schlick(vec3f(0.04), n.z);
@@ -484,6 +527,11 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   }
   // Glazed ceramic wears a clear coat.
   cap += envSpec(p.px, n, 0.04, p.depth + 10.0 * p.scale, amb) * schlick(vec3f(0.04), n.z) * T.capSigma.a * 0.6;
+  // The cap's top edge catches the key: a crisp rim, brightest where it faces the light, darkest opposite, so a row of
+  // dark caps reads as caps rather than one strip.
+  let facing = max(dot(cg, normalize(KEY_DIR.xy)), 0.0);
+  let rim = 1.0 - smoothstep(0.5 * p.scale, 1.6 * p.scale, -csd);
+  cap += vec3f(rim * (0.25 + 0.75 * facing) * 0.12 * keyLevel(amb) * ao);
   let inCap = coverage(csd);
   col = mix(col, cap, inCap);
   // Focus ring, outside the socket.
@@ -545,36 +593,60 @@ fn shadeKnob(p: Prim, amb: vec3f) -> Shaded {
   return o;
 }
 
+/**
+ * A machined toggle as the podium's CSS draws it: an opaque collar (34 px), a bezel ring inset 3 px, a dark well and an
+ * 8 x 19 px bat thrown up when ON, dropped and foreshortened when OFF. Every part is opaque metal lit by the studio
+ * alone: a bright light beside it never shows through it or in it, so only the emerald bezel says ON.
+ */
 fn shadeToggle(p: Prim, amb: vec3f) -> Shaded {
   var o: Shaded;
   let R = min(p.b.x, p.b.y);
   let rho = length(p.q);
   let on = p.value > 0.5;
   let vertical = p.b.y >= p.b.x || (p.flags & 4u) != 0u;
-  // Bezel ring, emerald when on.
-  let ringSd = abs(rho - R * 0.8) - R * 0.2;
   let dir = select(vec2f(0.0, -1.0), p.q / rho, rho > 1e-3);
-  let rn = normalize(vec3f(dir * clamp((rho - R * 0.8) / (R * 0.2), -1.0, 1.0) * 1.4, 1.0));
-  let ringMetal = mix(T.metal.rgb, EMERALD, select(0.0, 0.8, on));
-  var col = litMetal(ringMetal, rn, T.metal.a * 0.6, 1.0, p.px, p.depth + 10.0 * p.scale, amb, 0.3);
-  let hole = 1.0 - smoothstep(R * 0.58, R * 0.62, rho);
-  col = mix(col, T.plate.rgb * 0.08, hole);
-  // The bat: a tapered chrome capsule thrown up (on) or down (off).
-  let ax = select(vec2f(select(-1.0, 1.0, on), 0.0), vec2f(0.0, select(1.0, -1.0, on)), vertical);
-  let len = R * 1.5;
-  let h = clamp(dot(p.q, ax) / len, 0.0, 1.0);
-  let w = mix(R * 0.3, R * 0.2, h);
-  let toBat = p.q - ax * h * len;
+  // The collar's lip and floor: dark brushed metal.
+  let collarN = bevelNormal(dir, rho - R, R * 0.14, 1.4);
+  var col = litStudioMetal(T.metal.rgb * 0.3, collarN, 0.45, 1.0, amb, 0.15);
+  // The bezel ring: dark and unlit OFF, emerald ON.
+  let ringBand = 1.0 - smoothstep(R * 0.06, R * 0.1, abs(rho - R * 0.84));
+  let rn = normalize(vec3f(dir * clamp((rho - R * 0.84) / (R * 0.1), -1.0, 1.0) * 1.2, 1.0));
+  let ringOff = litStudioMetal(vec3f(0.03), rn, 0.5, 1.0, amb, 0.1);
+  let ringOn = litStudioMetal(mix(T.metal.rgb, EMERALD, 0.8), rn, 0.3, 1.0, amb, 0.3) + EMERALD * (RING_GAIN / max(F.exposure, 1e-3));
+  col = mix(col, select(ringOff, ringOn, on), ringBand);
+  // The well inside the ring, lit from the top.
+  let well = 1.0 - smoothstep(R * 0.7, R * 0.75, rho);
+  var wellCol = vec3f(0.01) * (amb * 0.55 + vec3f(keyLight(vec3f(0.0, 0.0, 1.0), amb))) * (0.55 + 0.45 * clamp(-p.q.y / R + 0.5, 0.0, 1.0));
+  // The bat: a brushed capsule along the throw (up or +x ON). A slide's longer slot lengthens its travel.
+  let up = select(vec2f(1.0, 0.0), vec2f(0.0, -1.0), vertical);
+  let ext = max(max(p.b.x, p.b.y) - R, 0.0);
+  let s0 = select(-0.49 * R - ext, -0.12 * R, on);
+  let s1 = select(0.01 * R, 0.59 * R + ext, on);
+  let along = clamp(dot(p.q, up), s0, s1);
+  let tipAt = select(s0, s1, on);
+  let toTip = abs(along - tipAt) / max(s1 - s0, 1e-3);
+  let w = R * mix(0.21, 0.24, toTip);
+  let toBat = p.q - up * along;
   let batSd = length(toBat) - w;
-  let across = clamp(dot(toBat, vec2f(-ax.y, ax.x)) / w, -1.0, 1.0);
-  let bn = normalize(vec3f(vec2f(-ax.y, ax.x) * across, sqrt(max(1.0 - across * across, 0.05))));
-  let bat = litMetal(T.metal.rgb, bn, min(T.metal.a, 0.15), 1.0, p.px, p.depth + 10.0 * p.scale, amb, 0.6 * select(1.0, 1.6, T.capOptics.w > 0.5));
+  let side = vec2f(-up.y, up.x);
+  let across = clamp(dot(toBat, side) / w, -1.0, 1.0);
+  let bn = normalize(vec3f(side * across, sqrt(max(1.0 - across * across, 0.05))));
+  let grain = 0.9 + 0.1 * hash21(vec2f(floor(dot(p.q, side) / (0.5 * p.scale)), 3.0));
+  var bat = litStudioMetal(T.metal.rgb * grain, bn, max(T.metal.a, 0.28), 1.0, amb, 0.6 * select(1.0, 1.6, T.capOptics.w > 0.5));
+  // The polished ball at the free end.
+  let ball = 1.0 - smoothstep(w * 0.35, w * 0.7, length(p.q - up * (tipAt - select(-0.5, 0.5, on) * w)));
+  bat += vec3f(ball * 0.35 * keyLevel(amb));
+  // The bat's shadow falls on the well below it.
+  let shadowSd = length(p.q - vec2f(0.0, 0.18 * R) - up * clamp(dot(p.q - vec2f(0.0, 0.18 * R), up), s0, s1)) - w;
+  wellCol *= 1.0 - 0.6 * exp(-max(shadowSd, 0.0) / (2.0 * p.scale));
+  col = mix(col, wellCol, well);
   let batCov = coverage(batSd);
   col = mix(col, bat, batCov);
   o.col = col;
-  o.cov = max(coverage(ringSd) + hole, batCov);
-  o.glow = vec3f(0.0);
-  o.shade = dropShadow(batSd - p.depth * 0.3, p.depth, 0.35);
+  o.cov = max(coverage(rho - R), batCov);
+  // ON: the emerald bezel's halo on the plate round the collar.
+  o.glow = EMERALD * (RING_GAIN * 0.35 / max(F.exposure, 1e-3)) * exp(-max(rho - R, 0.0) / (3.0 * p.scale)) * select(0.0, 1.0, on);
+  o.shade = 0.0;
   return o;
 }
 
@@ -666,6 +738,8 @@ fn shadeChip(p: Prim, amb: vec3f) -> Shaded {
   }
   var col = litDielectric(base, n, rough, 1.0, p.px, reach, amb);
   col += envSpec(p.px, n, rough, reach, amb) * schlick(f0, n.z) * (0.4 + coat);
+  // The clear coat's (or the flake's) highlight of the studio key along the chip's upper-left bevel.
+  col += keySpec(n, max(rough, 0.08), f0) * keyLevel(amb) * (0.4 + coat);
   // Selected: a ring of the LED colour round the chip.
   let sel = select(0.0, 1.0, (p.flags & 2u) != 0u) * (1.0 - smoothstep(0.0, 1.2 * p.scale, abs(sd + 1.2 * p.scale)));
   col = mix(col, ledColor(vec4f(0.0), p.flags, p.px), sel);

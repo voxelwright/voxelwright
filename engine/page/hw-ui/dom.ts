@@ -14,7 +14,7 @@
 // DOM sits over the canvas, so a root that keeps an opaque plate of its own (the settings console's case and
 // `.esc-plate`) would hide every part the pass draws under it while the CSS strips those parts' paint.
 
-import { loadHardwareBuild } from '../../kit/src/core/hardware-theme.js'
+import { HARDWARE_PRESETS, loadHardwareBuild } from '../../kit/src/core/hardware-theme.js'
 import { HW_FINISH, HW_FLAG, type HwFinish, type HwKind, type HwPrimitive } from './primitives.ts'
 import { resolveBuild, type HwBuild } from './theme.ts'
 
@@ -67,7 +67,42 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
 
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
 const STATE_HOLDER = '.vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
-const CLIP_HOLDER = '[data-vx-hw-clip], [data-vx-hw="roller"], .vx-craft-aperture, .vx-scroll'
+/**
+ * Scrollers and wells whose box cuts what they hold. The shared paint selector scrolls its swatch grid
+ * (`.paint-chips`, marked `data-paint-grid`) and its family keys (`.paint-families`) sideways inside the podium's
+ * rail: a swatch scrolled out of view must not be drawn past the rail's edge. Any other ancestor whose computed
+ * overflow clips is found by its style (`clipsOverflow`).
+ */
+export const CLIP_HOLDER = '[data-vx-hw-clip], [data-vx-hw="roller"], .vx-craft-aperture, .vx-scroll, .paint-chips, [data-paint-grid], .paint-grid, .paint-families'
+
+/** Whether an element's computed overflow cuts its content on either axis. */
+function clipsOverflow(el: Element): boolean {
+  if (typeof getComputedStyle !== 'function') return false
+  const s = getComputedStyle(el)
+  return s.overflowX !== 'visible' || s.overflowY !== 'visible'
+}
+
+/** Every ancestor of a part, up to and including its root, that cuts it: the nearest first. */
+export function clipChain(el: Element, root: Element): Element[] {
+  const chain: Element[] = []
+  if (el === root || !root.contains(el)) return chain
+  for (let a = el.parentElement; a; a = a.parentElement) {
+    if (a.matches(CLIP_HOLDER) || clipsOverflow(a)) chain.push(a)
+    if (a === root) break
+  }
+  return chain
+}
+
+/**
+ * The build a `?hw=<preset>` asks to preview (a `HARDWARE_PRESETS` id: `?hwui=1&hw=atomic-jade`), or null. A preview
+ * is never saved: the stored `vw.hwBuild` stays the player's.
+ */
+export function hwPreviewBuild(search: string): HwBuild | null {
+  let id: string | null = null
+  try { id = new URLSearchParams(search).get('hw') } catch { id = null }
+  if (!id || !Object.hasOwn(HARDWARE_PRESETS, id)) return null
+  return resolveBuild((HARDWARE_PRESETS as Record<string, { build: unknown }>)[id].build)
+}
 
 /** The role of one element, or null when it is not a part (or opts out with `data-vx-hw="none"`). */
 export function roleOf(el: Element, aspect = 1): HwKind | null {
@@ -138,9 +173,9 @@ export function cssColorToLinear(value: string | null | undefined): [number, num
 
 const BUILD_ATTRS = ['enclosure', 'keycap-material', 'lighting-mode', 'lighting-color', 'lighting-brightness', 'hardware-finish', 'desk-mat'] as const
 
-/** The build a root wears (the attributes `applyHardwareBuild` wrote), or the saved one. */
-export function buildOf(root: Element | null): HwBuild {
-  if (!root || !root.hasAttribute('data-vx-enclosure')) return loadHardwareBuild() as HwBuild
+/** The build a root wears (the attributes `applyHardwareBuild` wrote), or a `?hw=` preview, or the saved one. */
+export function buildOf(root: Element | null, search = typeof location === 'undefined' ? '' : location.search): HwBuild {
+  if (!root || !root.hasAttribute('data-vx-enclosure')) return hwPreviewBuild(search) ?? loadHardwareBuild() as HwBuild
   const choices: Record<string, unknown> = {}
   for (const name of BUILD_ATTRS) {
     const value = root.getAttribute(`data-vx-${name}`)
@@ -167,7 +202,10 @@ interface Part {
   kind: HwKind
   stateEl: Element | null
   input: HTMLInputElement | null
+  /** The nearest clip holder (a roller's scroller). */
   clipEl: Element | null
+  /** Every ancestor up to the root that cuts the part, the nearest first. */
+  clips: Element[]
   radius: number
   chamfer: number
   depth: number | undefined
@@ -308,12 +346,13 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
         if (!kind) continue
         seen.add(el)
         const style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null
-        const clipEl = el.parentElement?.closest(CLIP_HOLDER) ?? null
+        const clips = clipChain(el, root)
         parts.push({
           el, root, kind,
           stateEl: el.closest(STATE_HOLDER),
           input: el.closest('.vx-craft-range, .vx-craft-toggle, label')?.querySelector('input') ?? (el.querySelector('input') as HTMLInputElement | null),
-          clipEl: clipEl && root.contains(clipEl) ? clipEl : null,
+          clipEl: clips.find(c => c.matches(CLIP_HOLDER)) ?? null,
+          clips,
           radius: num(style?.borderTopLeftRadius),
           // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
           chamfer: num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue('--_c')),
@@ -353,6 +392,18 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
         if (!(r.width > 0 && r.height > 0)) continue
         // A part moved off the canvas (a closed drawer, a hidden popover) is skipped; its root still draws.
         if (r.right < box.left || r.bottom < box.top || r.left > box.right || r.top > box.bottom) continue
+        // The intersection of every clipping box it sits in: a swatch in a sideways grid in a scrolling rail.
+        let clip: [number, number, number, number] | undefined
+        if (part.clips.length) {
+          let x0 = -Infinity, y0 = -Infinity, x1 = Infinity, y1 = Infinity
+          for (const c of part.clips) {
+            const cr = c.getBoundingClientRect()
+            x0 = Math.max(x0, cr.left); y0 = Math.max(y0, cr.top); x1 = Math.min(x1, cr.right); y1 = Math.min(y1, cr.bottom)
+          }
+          // Scrolled wholly out of view: nothing to draw.
+          if (!(x1 > x0 && y1 > y0) || r.right <= x0 || r.left >= x1 || r.bottom <= y0 || r.top >= y1) continue
+          clip = [(x0 - box.left) * sx, (y0 - box.top) * sy, (x1 - box.left) * sx, (y1 - box.top) * sy]
+        }
         drawnRoots.add(part.root)
         const [x, y, w, h] = map(r, box, sx, sy)
         const p = pool[i] ?? (pool[i] = { kind: part.kind, x: 0, y: 0, w: 0, h: 0 })
@@ -369,13 +420,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
         const on = isOn(part.stateEl ?? part.el)
         p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
           | (part.el.matches(':focus-visible') ? HW_FLAG.focus : 0)
-        if (part.clipEl) {
-          const c = part.clipEl.getBoundingClientRect()
-          const [cx, cy, cw, ch] = map(c, box, sx, sy)
-          p.clip = [cx, cy, cx + cw, cy + ch]
-        } else {
-          p.clip = undefined
-        }
+        p.clip = clip
         out.push(p)
       }
       return out

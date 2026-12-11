@@ -5,6 +5,14 @@
 // takes `data-vx-gpu` off every root and the CSS fallback shows, as it does before WebGPU starts.
 
 import { createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter } from './dom.ts'
+
+/**
+ * Set on `<html>` while the pass can draw. A page that shrinks the canvas beside a hardware rail (the Car Podium's
+ * desktop rail, its phone shelf) gives the canvas the whole viewport under it instead, so the rail sits over the
+ * picture it refracts and is drawn whole, like the podium's header and camera rail, rather than left to the CSS.
+ * Off whenever the pass stops, so the CSS layout comes back with the CSS hardware.
+ */
+export const HWUI_PAGE_ATTR = 'data-vx-hwui'
 import { createHwUiRenderer, type HwSceneSource, type HwUiRenderer, type HwUiStats } from './gpu.ts'
 
 export interface HwUiMount {
@@ -55,6 +63,15 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
   const onForced = (e: MediaQueryListEvent) => { forced = e.matches }
   query?.addEventListener('change', onReduced)
   forcedQuery?.addEventListener('change', onForced)
+  const page = canvas.ownerDocument?.documentElement ?? null
+  let pageMarked = false
+  const markPage = (on: boolean) => {
+    if (on === pageMarked || !page) return
+    pageMarked = on
+    if (on) page.setAttribute(HWUI_PAGE_ATTR, '1')
+    else page.removeAttribute(HWUI_PAGE_ATTR)
+  }
+  void device.lost.then(() => markPage(false))
   let themeKey = ''
   let themeAt = -Infinity
   const started = performance.now()
@@ -63,6 +80,8 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     encode(encoder, scene, target, targetSize, exposure) {
       const decision = hwGpuDecision({ switchedOn: true, webgpu: !lost && !failed, reducedTransparency: reduced, forcedColors: forced, lowGpu: options.lowGpu?.() })
       reason = decision.reason
+      // Gated on whether the pass can draw, not on what it drew: the rail is only wholly on the canvas once this is set.
+      markPage(decision.gpu)
       if (!decision.gpu) { adapter.setActive(false); return }
       try {
         const list = adapter.sync()
@@ -83,6 +102,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
         failed = true
         reason = 'failed'
         adapter.setActive(false)
+        markPage(false)
         console.warn('hardware UI pass failed; the CSS hardware stays', e)
       }
     },
@@ -90,6 +110,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     destroy() {
       query?.removeEventListener('change', onReduced)
       forcedQuery?.removeEventListener('change', onForced)
+      markPage(false)
       adapter.destroy()
       renderer.destroy()
     },
