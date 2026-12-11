@@ -46,6 +46,52 @@ export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Wand', 'Torch']
 /** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
 export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
 
+/** Handles a keydown while the radial weapon wheel's `choosing` mode is on top of the input stack. */
+export function handleWheelKey(
+  code: string,
+  e: Pick<KeyboardEvent, 'preventDefault' | 'repeat' | 'shiftKey'>,
+  ops: {
+    readonly byHold: boolean
+    readonly isPad: boolean
+    readonly count: number
+    readonly hasSlot: (slot: number) => boolean
+    readonly ensureMarked: () => void
+    readonly point: (slot: number) => void
+    readonly step: (delta: number) => void
+    readonly cycle: (delta: number) => void
+    readonly close: (pick?: boolean) => void
+  },
+): boolean {
+  // (Opened by the keys, toolWheel goes round the wedges and stays in the wheel: the one focused is always the one marked,
+  // which Enter picks. Held open by toolWheel, toolWheel is the hold's: its letting go picks.)
+  if (actions.matches('toolWheel', code)) {
+    e.preventDefault()
+    if (!e.repeat && !ops.byHold) ops.step(e.shiftKey ? -1 : 1)
+    return true
+  }
+  if (e.repeat) return true
+  // 1 to 8: the slot of that number (an empty one is no choice).
+  const d = /^Digit([1-8])$/.exec(code)
+  const pickSlot = d ? Number(d[1]) - 1 : -1
+  if (pickSlot >= 0 && pickSlot < ops.count && ops.hasSlot(pickSlot)) { ops.point(pickSlot); ops.close(true); return true }
+  // A pad's d-pad is the arrows here (input.ts `nav`): left and right go through the marked slot's tools, up
+  // and down through the slots.
+  if (ops.isPad && (code === 'ArrowRight' || code === 'ArrowLeft')) { ops.ensureMarked(); ops.cycle(code === 'ArrowRight' ? 1 : -1); return true }
+  if (code === 'ArrowRight' || code === 'ArrowDown') { ops.step(1); return true }
+  if (code === 'ArrowLeft' || code === 'ArrowUp') { ops.step(-1); return true }
+  // interact / wand go through the tools of the wedge marked, in place.
+  if (actions.matches('interact', code) || actions.matches('wand', code)) { ops.cycle(actions.matches('interact', code) ? 1 : -1); return true }
+  // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
+  if (code === TOOL_WHEEL) { ops.close(true); return true }
+  if (actions.matches('jump', code)) { e.preventDefault(); return true }
+  // (Not Jump: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
+  // with nothing marked it puts the wheel away as it was.
+  if (code === 'Enter') { e.preventDefault(); ops.close(true); return true }
+  // Mark Escape handled so the window listener in realm-ui.ts does not also open the Settings console (#1330).
+  if (code === 'Escape') { e.preventDefault(); ops.close(false); return true }
+  return true
+}
+
 /** True when the player's equipped state needs a center targeting reticle (weapon, wand, or screen-center aimed spell). */
 export function hasAimReticle(opts: {
   readonly shooterActive?: boolean
@@ -1985,35 +2031,17 @@ export function playHud(o: {
       // Every key is its own while it is open (`every`: Enter, B, Q and the rest mean nothing else meanwhile), and a key
       // held down that repeats is not pressed again: holding E to aim must not pick on its first repeat.
       name: 'choosing', solid: true, every: true,
-      key(code, e) {
-        // (Opened by the keys, toolWheel goes round the wedges and stays in the wheel: the one focused is always the one marked,
-        // which Enter picks. Held open by toolWheel, toolWheel is the hold's: its letting go picks.)
-        if (actions.matches('toolWheel', code)) {
-          e.preventDefault()
-          if (!e.repeat && !byHold) step(e.shiftKey ? -1 : 1)
-          return true
-        }
-        if (e.repeat) return true
-        // 1 to 8: the slot of that number (an empty one is no choice).
-        const d = /^Digit([1-8])$/.exec(code)
-        const pickSlot = d ? Number(d[1]) - 1 : -1
-        if (pickSlot >= 0 && pickSlot < count() && L.groups[pickSlot].length) { point(pickSlot); choose(false, true); return true }
-        // A pad's d-pad is the arrows here (input.ts `nav`): left and right go through the marked slot's tools, up
-        // and down through the slots.
-        if (o.input.device === 'pad' && (code === 'ArrowRight' || code === 'ArrowLeft')) { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } cycle(code === 'ArrowRight' ? 1 : -1); return true }
-        if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
-        if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
-        // interact / wand go through the tools of the wedge marked, in place.
-        if (actions.matches('interact', code) || actions.matches('wand', code)) { cycle(actions.matches('interact', code) ? 1 : -1); return true }
-        // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
-        if (code === TOOL_WHEEL) { choose(false, true); return true }
-        if (actions.matches('jump', code)) { e.preventDefault(); return true }
-        // (Not Jump: by touch the key that jumps sends one, and a jump is not a choice.) Enter picks what is marked;
-        // with nothing marked it puts the wheel away as it was.
-        if (code === 'Enter') { e.preventDefault(); choose(false, true); return true }
-        if (code === 'Escape') { choose(false); return true }
-        return true
-      },
+      key: (code, e) => handleWheelKey(code, e, {
+        byHold,
+        isPad: o.input.device === 'pad',
+        count: count(),
+        hasSlot: (slot) => Boolean(L.groups[slot]?.length),
+        ensureMarked: () => { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } },
+        point,
+        step,
+        cycle,
+        close: (pick = false) => choose(false, pick),
+      }),
       // A click while the picture holds the pointer: the wedge pointed at. On none, the wheel stays (it is put away by a choice, Escape or Tab let go).
       use() { if (at >= 0) choose(false, true); return true },
       // A right click pins (or unpins) what the wedge pointed at shows, for the quick swap.

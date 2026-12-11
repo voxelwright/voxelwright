@@ -11,7 +11,7 @@ import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBIND
 import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
-import { FISTS_SLOT, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../page/play-hud.ts'
+import { FISTS_SLOT, handleWheelKey, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../page/play-hud.ts'
 import { WHEEL_TIME_SCALE, wheelTimeScale } from '../page/radial.ts'
 import { generalStreet, gpsHeaderView, nextTurn, TURN_CALL_M, turnDistance } from '../page/hud-shell.ts'
 import { here } from './kit.mjs'
@@ -877,8 +877,56 @@ check('the wheel offers the Wand only with experimental tools on, Fists is no wa
   const play = read('page/play-hud.ts')
   assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
   assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
-  const pad = play.indexOf("o.input.device === 'pad' && (code === 'ArrowRight' || code === 'ArrowLeft')")
-  assert.ok(pad > 0 && pad < play.indexOf("if (code === 'ArrowRight' || code === 'ArrowDown') { step(1)"), 'the pad\'s left and right are taken before they step the slots')
+  const cycled = []
+  const stepped = []
+  let ensured = 0
+  const ev = { repeat: false, shiftKey: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true } }
+  const ops = (isPad) => ({
+    byHold: false,
+    isPad,
+    count: 8,
+    hasSlot: () => true,
+    ensureMarked: () => { ensured++ },
+    point: () => {},
+    step: (d) => stepped.push(d),
+    cycle: (d) => cycled.push(d),
+    close: () => {},
+  })
+  assert.equal(handleWheelKey('ArrowRight', ev, ops(true)), true)
+  assert.deepEqual(cycled, [1], 'pad d-pad right cycles within the slot')
+  assert.equal(ensured, 1)
+  assert.deepEqual(stepped, [])
+  assert.equal(handleWheelKey('ArrowRight', ev, ops(false)), true)
+  assert.deepEqual(stepped, [1], 'keyboard ArrowRight steps to the next slot')
+})
+check('Escape closing the open radial wheel marks the event handled so Settings does not open', () => {
+  const closed = []
+  const ev = {
+    code: 'Escape',
+    key: 'Escape',
+    repeat: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true },
+  }
+  const handled = handleWheelKey('Escape', ev, {
+    byHold: true,
+    isPad: false,
+    count: 8,
+    hasSlot: () => true,
+    ensureMarked: () => {},
+    point: () => {},
+    step: () => {},
+    cycle: () => {},
+    close: (pick = false) => closed.push(pick),
+  })
+  assert.equal(handled, true, 'choosing mode consumes Escape')
+  assert.deepEqual(closed, [false], 'Escape closes the wheel without picking a new slot')
+  assert.equal(ev.defaultPrevented, true, 'Escape calls preventDefault() so realm-ui.ts does not open Settings')
+  const play = read('page/play-hud.ts')
+  assert.match(play, /name:\s*'choosing'[\s\S]*?key:\s*\(code,\s*e\)\s*=>\s*handleWheelKey\(code,\s*e,/)
+  const rui = read('page/realm-ui.ts')
+  assert.match(rui, /\(e\.key === 'Escape' \|\| e\.code === 'Escape'\) && !e\.repeat && !e\.defaultPrevented/)
 })
 check('the street line over the map goes only while the map and its header are up', () => {
   assert.match(stripCssComments(read('page/minimap.ts')), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)
