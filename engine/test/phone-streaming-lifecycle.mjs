@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync } from 'node:zlib'
+import { installWebKitResponse } from './webkit-response.mjs'
 
 // Mock WebGPU constants and phone-like browser globals before importing page modules.
 Object.defineProperty(globalThis, 'navigator', {
@@ -1317,8 +1318,8 @@ console.log('\n8. World over-32-MiB recycle before refill & mover.ts phone tier 
     'physics-bridge.ts forwards resolved tier query param to both mover.ts and shadow mover worker URLs')
 }
 
-// ── 9. Phone jsPageBacking: stored.ts detaches decoded Brotli body & bay.ts keeps phone tiles detachable ──
-console.log('\n9. Phone jsPageBacking: stored.ts detaches decoded .br body & bay.ts phone tile buffers')
+// ── 9. Phone jsPageBacking: stored.ts hands WebKit a live decoded body & bay.ts keeps phone tiles detachable ──
+console.log('\n9. Phone jsPageBacking: stored.ts decoded .br body survives WebKit & bay.ts phone tile buffers')
 {
   const prevFetch = globalThis.fetch
   const payload = new Uint8Array(64 * 1024)
@@ -1330,12 +1331,16 @@ console.log('\n9. Phone jsPageBacking: stored.ts detaches decoded .br body & bay
     }
     return new Response(null, { status: 404 })
   }
+  // Read as an iPhone reads it: WebKit's Response keeps the decoded buffer rather than copying it, so detaching that
+  // buffer once the Response is made empties the body there (the 2026-12-11 phone loader stall, webkit-response.mjs).
+  const restoreResponse = installWebKitResponse()
   try {
     const res = await fetchStored('http://localhost/bay/test-tile.bay')
     const got = new Uint8Array(await res.arrayBuffer())
     check(res.ok && got.byteLength === payload.byteLength && got[0] === payload[0] && got[got.length - 1] === payload[payload.length - 1],
-      `fetchStored returns exact Brotli-decoded bytes after releasing intermediate body (${got.byteLength} B)`)
+      `fetchStored returns the exact Brotli-decoded bytes under WebKit's Response, which keeps its buffer (${got.byteLength} B)`)
   } finally {
+    restoreResponse()
     globalThis.fetch = prevFetch
   }
   const baySrc = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')

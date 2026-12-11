@@ -276,15 +276,14 @@ export function createPackFetch(
           if (bytes) releaseBuffer(bytes.buffer)
           throw signal.reason ?? new DOMException('aborted', 'AbortError')
         }
+        // `bytes` is not detached once the Response holds it: WebKit's Response keeps the buffer rather than copying
+        // it, so detaching it served iPhones an empty member (2026-12-11).
         if (bytes) {
-          const response = new Response(bytes, {
+          return new Response(bytes, {
             status: 200,
             statusText: 'OK',
             headers: { 'content-type': packContentType(member) },
           })
-          // `new Response(BufferSource)` copies `bytes` per Fetch spec; free the transient slice immediately.
-          releaseBuffer(bytes.buffer)
-          return response
         }
       }
     }
