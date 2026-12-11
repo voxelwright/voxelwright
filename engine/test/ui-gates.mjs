@@ -1052,18 +1052,19 @@ check('paint.ts exposes the 6 real finishes (Matte, zero Factory) and no freefor
   assert.ok(h >= 10 && h <= 14 && s >= 95 && l >= 55 && l <= 59)
 })
 
-check('Garage Respray Panel (#1334) uses v1 machined Vermilion chassis, Spray right / Drive out left, and safe mobile portrait & landscape layout', () => {
+// (#1379 moved Spray to the left, as its mockups have it, and the stock reset's wording to the bay variant in paint.ts.)
+check('Garage Respray Panel (#1334, #1379) uses v1 machined Vermilion chassis, Spray left / Drive out right, and safe mobile portrait & landscape layout', () => {
   const garageTs = read('page/garage-ui.ts')
   const css = stripCssComments(GARAGE_STYLE)
-  assert.doesNotMatch(garageTs, /factory/i, 'garage-ui.ts must not mention Factory')
+  assert.doesNotMatch(paintPickerHtml({ name: 'garage', bay: true }), /name="garage-finish"[^>]*>factory/i, 'Factory is the reset key, never a finish')
   assert.doesNotMatch(css, /cyan|#6ef7e6|110 247 230|92 242 224/i, 'garage-ui.ts must use Vermilion, never cyan')
   assert.match(garageTs, /card\.className\s*=\s*'vx-machined'/)
   assert.match(garageTs, /vx-bolt tl[\s\S]*vx-bolt tr[\s\S]*vx-bolt bl[\s\S]*vx-bolt br/)
-  assert.match(garageTs, /class="garage-led-bar"/)
-  // Footer action order: Drive out [Esc] left, Spray [Enter] Vermilion primary right.
+  assert.match(garageTs, /class="garage-pinhole"/)
+  // Footer action order: Spray [Enter] Vermilion primary left, Drive out [Esc] right.
   const outIdx = garageTs.indexOf('class="vx-hw-key out"')
   const sprayIdx = garageTs.indexOf('class="vx-hw-key spray"')
-  assert.ok(outIdx > 0 && sprayIdx > outIdx, 'Drive out [Esc] must sit left of Spray [Enter]')
+  assert.ok(sprayIdx > 0 && outIdx > sprayIdx, 'Spray [Enter] must sit left of Drive out [Esc]')
   assert.match(garageTs, /class="vx-hw-key spray"[^>]*data-vx-kind="main"/)
   // Safe-area & zero horizontal overflow/clipping rules on desktop, mobile portrait, and landscape.
   assert.match(css, /#garage-card\s*\{[^}]*overflow-x:\s*clip/)

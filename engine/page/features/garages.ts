@@ -2,7 +2,7 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { DELIVERY_GARAGE, GARAGES, bayEdit, bayEye, fitBay, inBay, mechanicAt, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
@@ -111,6 +111,9 @@ const CARD_YAW = 0.26, CARD_PITCH = -0.34
 /** The bay's lens in a tall picture (degrees up and down): wide enough across for the whole car and the mechanic beside it. */
 const TALL_FOV = 74
 
+/** The furthest a drag turns the eye round the car, either way (radians). */
+const ORBIT_MOST = 1.4
+
 const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2)
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
 
@@ -135,6 +138,8 @@ let eyeFrom: { at: number[]; yaw: number; pitch: number } | null = null
 let eyeLast: { at: number[]; yaw: number; pitch: number } | null = null
 let eyeT = 0, eyeLeaving = false
 let shotOn = false
+/** How far the player has turned the eye round the car (radians), and which of `BAY_ANGLES` `V` is at. */
+let orbit = 0, angle = 0
 /** The lens before the bay's eye took over, given back as it lets go, and the one the bay last set (degrees). */
 let fovWas: number | null = null, fovNow: number | null = null
 const lensBack = (o: GaragesInit) => { if (fovWas !== null) o.setFov(fovWas); fovWas = fovNow = null }
@@ -200,6 +205,7 @@ function takeEye(o: GaragesInit, on: boolean) {
   eyeFrom = { at: [...e.at], yaw: e.yaw, pitch: e.pitch }
   eyeT = 0
   eyeLeaving = false
+  orbit = angle = 0
   o.shot({
     after(dt) {
       eyeT += dt
@@ -214,7 +220,7 @@ function takeEye(o: GaragesInit, on: boolean) {
         return
       }
       if (!bay || !w) { if (eyeLast) o.setEye(eyeLast.at, eyeLast.yaw, eyeLast.pitch); return }
-      const tall = o.tall(), to = bayEye(bay, w.at, w.front, tall)
+      const tall = o.tall(), to = orbitEye(bay, w.at, bayEye(bay, w.at, w.front, tall), orbit)
       to.yaw += tall ? 0 : CARD_YAW
       to.pitch += tall ? CARD_PITCH : 0
       const lens = fovWas === null ? null : tall ? Math.max(fovWas, TALL_FOV) : fovWas
@@ -277,7 +283,13 @@ export const garagesFeature: GaragesFeature = {
     init = o
     sites = o.open.map(site).filter((s): s is GarageSite => !!s)
     markers = sites.map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#d9822b', glyph: WRENCH }))
-    ui = garageUi({ pick: (p) => work?.pick(p), spray: () => work?.spray(), finish: () => work?.finish() })
+    ui = garageUi({
+      pick: (p) => work?.pick(p),
+      spray: () => work?.spray(),
+      finish: () => work?.finish(),
+      camera: () => { angle = (angle + 1) % BAY_ANGLES.length; orbit = BAY_ANGLES[angle].turn; return BAY_ANGLES[angle].name },
+      orbit: (radians) => { orbit = Math.max(-ORBIT_MOST, Math.min(ORBIT_MOST, orbit + radians)) },
+    })
     work = service<Thing>({
       riding: () => o.riding(),
       where: (car) => { const w = o.where(car); return w ? { at: w.at, front: w.front, speed: car === o.riding() ? o.speed() : 0 } : null },

@@ -138,6 +138,7 @@ let checks = [
   ['bayos', 'node', ['test/bayos.mjs'], false, here, { noCore: true }],
   ['hardware-craft', 'node', ['test/hardware-craft.mjs'], false, here, { noCore: true }],
   ['podium-craft', 'node', ['test/podium-craft.mjs'], false, here, { noCore: true }],
+  ['garage-craft', 'node', ['test/garage-craft.mjs'], false, here, { noCore: true }],
   ['settings-console', 'node', ['test/settings-console.mjs'], false, here, { noCore: true }],
   ['ambience-gate', 'node', ['test/ambience-gate.mjs'], false, here, { noCore: true }],
   ['input-stack', 'node', ['test/input-stack.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
