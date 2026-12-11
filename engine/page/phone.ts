@@ -149,7 +149,8 @@ export function computeMobileDriveDock(opts: {
 //           the top 24% stays on the world and the minimap, a tap there or a swipe down stows it;
 //   drawer  touch, on its side, on foot: a full-height drawer docked right, 34% of the width, under the right thumb;
 //           the left 66% (street, minimap, thumbstick) stays live;
-//   strip   touch, on its side, driving, at the home screen: one row at the top centre, clear of the pedals and paddles;
+//   strip   touch, on its side, driving, at the home screen: one row at the top centre, under the speed and the car's
+//           keys, clear of the pedals and paddles;
 //   dock    touch, driving, upright or with an app open: placed clear of the car and the driving keys
 //           (`computeMobileDriveDock`, #255).
 
@@ -903,9 +904,11 @@ html.riding.driving [data-panel="phone"].form-desk {
 }
 .form-drawer .ph-homebar { height: max(14px, env(safe-area-inset-bottom, 0px)); }
 
-/* ── Landscape, driving: one compact row at the top centre; paddles, tachometer and pedals stay clear and live. ── */
+/* ── Landscape, driving: one compact row at the top centre; paddles, tachometer and pedals stay clear and live.
+   It is the second row: the top one (minimap, speed, the car's keys, Settings) has no room for it, and at 8 px it
+   covered the speed's right half (#1336). 80 px is 12 under the speed, which ends at 68. ── */
 [data-panel="phone"].form-strip {
-  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  top: calc(env(safe-area-inset-top, 0px) + 80px);
   left: 50%;
   right: auto;
   bottom: auto;
@@ -917,7 +920,8 @@ html.riding.driving [data-panel="phone"].form-desk {
 [data-panel="phone"].form-strip.open { translate: 0 0; }
 .form-strip .ph-chassis {
   width: auto;
-  max-width: min(560px, calc(100vw / var(--hud-scale, 1) - 300px));
+  /* (Centred, and 12 px clear of the minimap's 124 on either side.) */
+  max-width: min(560px, calc(100vw / var(--hud-scale, 1) - 272px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
   height: 60px;
   border-radius: 20px;
   padding: 3px;
@@ -939,6 +943,15 @@ html.riding.driving [data-panel="phone"].form-desk {
 .form-strip .ph-app-badge { top: -4px; right: -4px; min-width: 17px; font-size: 10px; line-height: 17px; }
 .form-strip .ph-foot { height: auto; padding: 0 8px 0 2px; }
 .form-strip .ph-btn-close { min-height: 44px; }
+/* While the strip is out: the objective, the garage's tip and the street's name step aside, a notice drops under it,
+   and the speed keeps to its own height (no camera or note line growing down into the strip). */
+html.phone-open[data-phone-form="strip"] :is(#garage-goal, #garage-tip, #where) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html.phone-open[data-phone-form="strip"] #notices { top: calc(env(safe-area-inset-top, 0px) + 148px) !important; bottom: auto !important; }
+html.phone-open[data-phone-form="strip"] [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { display: none !important; }
 
 /* While the sheet or drawer is out, the on-foot combat keys (Shoot, Aim, Jump, Reload, Weapon: the right arc) fade
    out and take no touch, so nothing pokes out behind it. Keyed on phone-open: closing restores them however it closes. */

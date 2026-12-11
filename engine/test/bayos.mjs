@@ -2,7 +2,8 @@
 // upright phone, a phone on its side and while driving; how it stows (swipe, sky tap); the Stow key read from the live
 // binding; the weather line; that every app route exists with its own icon; that no app name or header can break
 // inside a word ("DoorSma / sh" in the Dec 10 landscape drawer); that the sheet and drawer rules match the numbers the
-// code uses; that the combat keys fade under them and come back however the phone closes; and that live ticks write
+// code uses; that the combat keys fade under them and come back however the phone closes; that the driving strip
+// covers nothing else on the screen and the objective steps aside for it; and that live ticks write
 // in place. What it looks like is left to the batched GPU look (desktop, 390x844 portrait, 844x390 landscape).
 //
 //   node engine/test/bayos.mjs
@@ -11,7 +12,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions } from '../page/actions.ts'
 import { createDoorSmashApp } from '../page/delivery-ui.ts'
-import { BAYOS_HOME_ORDER, BAYOS_ROUTES, bayosForm, DRAWER_MAX_PX, DRAWER_MIN_PX, DRAWER_SHARE, drawerWidth, isSkyTap, SHEET_SHARE, sfWeatherLine, stowKey, swipeStows } from '../page/phone.ts'
+import { findOverlaps } from '../page/hud-shell.ts'
+import { BAYOS_HOME_ORDER, BAYOS_ROUTES, bayosForm, DRAWER_MAX_PX, DRAWER_MIN_PX, DRAWER_SHARE, drawerWidth, isSkyTap, ROAD_AHEAD, SHEET_SHARE, sfWeatherLine, stowKey, swipeStows } from '../page/phone.ts'
 import { createFixerApp, fixerView } from '../page/police-ui.ts'
 import { createGarageApp } from '../page/garage.ts'
 import { here } from './kit.mjs'
@@ -304,7 +306,7 @@ check('motion, transparency and safe areas: the waveform and LED stop, the glass
   assert.match(phoneCss, /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?\.ph-live \{ background: #2a2628; \}/)
   assert.match(phoneCss, /\.form-sheet \.ph-homebar \{ height: max\(18px, env\(safe-area-inset-bottom, 0px\)\); \}/)
   assert.match(phoneCss, /\.form-drawer \.ph-screen \{[^}]*padding-right: env\(safe-area-inset-right, 0px\)/)
-  assert.match(phoneCss, /\[data-panel="phone"\]\.form-strip \{\s*top: calc\(env\(safe-area-inset-top, 0px\) \+ 8px\)/)
+  assert.match(phoneCss, /\[data-panel="phone"\]\.form-strip \{\s*top: calc\(env\(safe-area-inset-top, 0px\) \+ 80px\)/)
 })
 check('one accent: the phone, DoorSmash, Fixer and Radio take Golden Gate Vermilion, focus rings never do', () => {
   assert.match(phoneCss, /--ph-accent: var\(--vx-vermilion, #ff4f24\)/)
@@ -313,6 +315,73 @@ check('one accent: the phone, DoorSmash, Fixer and Radio take Golden Gate Vermil
   assert.match(radioCss, /--rp-accent: var\(--vx-vermilion, #ff4f24\)/)
   assert.doesNotMatch(phoneCss, /focus-visible[^{]*\{[^}]*outline: 2px solid var\(--ph-accent\)/)
   assert.doesNotMatch(dsCss, /focus-visible[^{]*\{[^}]*outline: 2px solid var\(--ds-accent\)/)
+})
+
+// ── 12. The driving strip against what else stands there ──
+// Live at 844×390 (#1336): the strip stood at 231..613 × 8..68 over the speed (164..298 × 12..68), hiding the unit's
+// "H", the gear and half the bars, and the garage's "DELIVER THE K3" lay on top of its five app keys. No browser runs
+// here: each box is worked out from the rule of the file that places it, with the two sizes only a browser knows (the
+// speed's 134×56 and the strip's 381 of content) taken from that live look.
+const num = (src, re) => Number(re.exec(src ?? '')?.[1] ?? assert.fail(`no match for ${re}`))
+const SPEED = { width: 134, height: 56 }, STRIP_CONTENT = 381
+const indexHtml = read('page/index.html'), minimapSrc = read('page/minimap.ts'), playHudSrc = read('page/play-hud.ts'), realmSrc = read('page/realm-ui.ts')
+const stripBox = (vw, safe) => {
+  const pos = rule(phoneCss, '[data-panel="phone"].form-strip'), chassis = rule(phoneCss, '.form-strip .ph-chassis')
+  const top = safe.top + num(pos, /top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\)/)
+  const insets = /- env\(safe-area-inset-left, 0px\) - env\(safe-area-inset-right, 0px\)/.test(chassis) ? safe.left + safe.right : 0
+  // At its widest (the Live pill showing) it takes its whole max-width.
+  const width = Math.min(num(chassis, /max-width:\s*min\((\d+)px/), vw - num(chassis, /100vw \/ var\(--hud-scale, 1\) - (\d+)px/) - insets)
+  return { id: 'form-strip', left: (vw - width) / 2, right: (vw + width) / 2, top, bottom: top + num(chassis, /height:\s*(\d+)px/) }
+}
+const speedBox = (safe) => {
+  const left = Math.max(14, safe.left + 14) + num(indexHtml, /orientation: landscape\) \{\s*\[data-panel="drive-hud"\] \{ left: calc\(max\(14px, env\(safe-area-inset-left, 0px\) \+ 14px\) \+ (\d+)px\)/)
+  const top = safe.top + num(indexHtml, /\[data-panel="drive-hud"\] \{ right: auto; bottom: auto; left: 50%; top: calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\)/)
+  return { id: 'drive-hud', left, right: left + SPEED.width, top, bottom: top + SPEED.height }
+}
+const otherBoxes = (vw, safe) => {
+  const map = /orientation: landscape\) \{\s*#minimap \{\s*top: calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\);\s*bottom: auto;\s*left: max\((\d+)px[^;]*;\s*width: (\d+)px;\s*height: (\d+)px/.exec(minimapSrc)
+  assert.ok(map, 'no landscape touch minimap rule')
+  const [mapTop, mapLeft, mapW, mapH] = map.slice(1).map(Number)
+  const left = Math.max(mapLeft, safe.left + mapLeft)
+  // The car's keys along the top (Horn, Radio, Cam, Get off: four of 44 px, 8 apart), Settings at the corner, and Repair under it.
+  const keysRight = vw - Math.max(14, safe.right + 14) - num(playHudSrc, /\.drive-util \{\s*top: calc\(env\(safe-area-inset-top, 0px\) \+ 14px\);\s*right: calc\(max\(14px, env\(safe-area-inset-right, 0px\) \+ 14px\) \+ (\d+)px\)/)
+  const fold = num(realmSrc, /#realm \.fold \{ display: block; position: absolute; right: max\((\d+)px/)
+  const foldRight = vw - Math.max(fold, safe.right)
+  const repairTop = safe.top + num(playHudSrc, /\.drive-util \[data-act="repair"\] \{\s*top: calc\(env\(safe-area-inset-top, 0px\) \+ (66)px\)/)
+  const repairRight = vw - Math.max(14, safe.right + 14)
+  return [
+    { id: 'minimap', left, right: left + mapW, top: safe.top + mapTop, bottom: safe.top + mapTop + mapH },
+    { id: 'car-keys', left: keysRight - (4 * 44 + 3 * 8), right: keysRight, top: safe.top + 14, bottom: safe.top + 58 },
+    { id: 'settings', left: foldRight - 44, right: foldRight, top: Math.max(fold, safe.top), bottom: Math.max(fold, safe.top) + 44 },
+    { id: 'repair', left: repairRight - 44, right: repairRight, top: repairTop, bottom: repairTop + 44 },
+  ]
+}
+const NO_INSETS = { top: 0, left: 0, right: 0 }
+const SCREENS = [['844×390', 844, NO_INSETS], ['667×375 (iPhone SE)', 667, NO_INSETS], ['844×390 notched', 844, { top: 0, left: 59, right: 59 }]]
+
+check('the driving strip covers nothing: speed, minimap, the car\'s keys, Settings and Repair all stay clear (#1336)', () => {
+  assert.deepEqual(speedBox(NO_INSETS), { id: 'drive-hud', left: 164, right: 298, top: 12, bottom: 68 }, 'the speed is where the live look measured it')
+  for (const [name, vw, safe] of SCREENS) {
+    const strip = stripBox(vw, safe), speed = speedBox(safe)
+    const hits = findOverlaps([strip, speed, ...otherBoxes(vw, safe)]).filter((o) => o.a === 'form-strip' || o.b === 'form-strip')
+    assert.deepEqual(hits, [], `${name}: strip ${JSON.stringify(strip)} overlaps ${hits.map((o) => `${o.a === 'form-strip' ? o.b : o.a} (${o.area} px²)`).join(', ')}`)
+    assert.ok(strip.top - speed.bottom >= 12, `${name}: ${strip.top - speed.bottom}px between the speed and the strip`)
+    assert.ok(strip.left >= 0 && strip.right <= vw, `${name}: the strip is on the screen`)
+  }
+  for (const [name, vw] of SCREENS.slice(0, 2)) assert.ok(stripBox(vw, NO_INSETS).right - stripBox(vw, NO_INSETS).left >= STRIP_CONTENT, `${name}: all five app keys show without scrolling`)
+  // The car stands from y 211 at 844×390 (test/delivery.mjs), and the road just ahead of it is kept clear too.
+  assert.ok(stripBox(844, NO_INSETS).bottom <= 211 - ROAD_AHEAD, 'the strip stays off the road ahead')
+})
+check('while the strip is out the objective is put away, a notice drops under it and the speed cannot grow into it (#1336)', () => {
+  const on = 'html.phone-open[data-phone-form="strip"]'
+  const aside = rule(phoneCss, `${on} :is(#garage-goal, #garage-tip, #where)`) ?? ''
+  for (const re of [/opacity:\s*0 !important/, /visibility:\s*hidden !important/, /pointer-events:\s*none !important/]) assert.match(aside, re, '#garage-goal must be put away under the strip')
+  assert.match(read('page/garage-ui.ts'), /goalEl\.id = 'garage-goal'/)
+  // The mark is on <html> only while the phone is open (closing and destroying delete it, checked above), and follows the form.
+  assert.match(phoneSrc, /if \(isOpen\) html\.dataset\.phoneForm = form\s*else delete html\.dataset\.phoneForm/)
+  const noticeTop = num(rule(phoneCss, `${on} #notices`), /top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\) !important/)
+  assert.ok(noticeTop >= stripBox(844, NO_INSETS).bottom, `a notice at ${noticeTop}px would lie on the strip`)
+  assert.match(rule(phoneCss, `${on} [data-panel="drive-hud"] :is(.dh-cam, .dh-note)`) ?? '', /display:\s*none !important/)
 })
 
 console.log(failures.length ? `bayos: ${failures.length} failed` : 'bayos: ok')
