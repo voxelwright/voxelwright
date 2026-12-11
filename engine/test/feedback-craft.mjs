@@ -249,6 +249,11 @@ test('CSS covers desktop (58), mobile portrait kbd (59), and mobile landscape kb
   assert.match(styleBlock, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*portrait\)\s*\{[\s\S]*?\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-shot-wrap\s*\{[^}]*height:\s*56px;/s)
   assert.match(styleBlock, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*portrait\)\s*\{[\s\S]*?\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-cats\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/s)
   assert.match(styleBlock, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*portrait\)\s*\{[\s\S]*?\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-cats\s+\.vx-craft-led\s*\{[^}]*inline-size:\s*3px;/s)
+  const portraitBlock = /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*portrait\)\s*\{([\s\S]*?)@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)/s.exec(styleBlock)?.[1] ?? ''
+  assert.match(portraitBlock, /\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-groove\.g2\s*\{[^}]*display:\s*none;/s)
+  assert.match(portraitBlock, /\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-status\s*\{[^}]*grid-column:\s*1\s*\/\s*-1;[^}]*order:\s*1;/s)
+  assert.match(portraitBlock, /\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-meta\s*\{[^}]*grid-column:\s*1;/s)
+  assert.match(portraitBlock, /\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-row\s*\{[^}]*grid-column:\s*2;/s)
   // Mobile landscape kbd (60): 2-row hardware toolbar anchored to visualViewport with dark PBT switches + sole SEND keycap
   assert.match(styleBlock, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)\s*\{[\s\S]*?\[data-panel="feedback"\]\[data-vx-kbd="1"\]\s+\.fb-cats\s+\.vx-craft-key\s*\{[^}]*text-transform:\s*uppercase;/s)
   assert.doesNotMatch(

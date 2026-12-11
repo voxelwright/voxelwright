@@ -611,9 +611,9 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
     grid-column: 1 / -1;
     min-height: 48px;
   }
-  [data-panel="feedback"][data-vx-kbd="1"] .fb-groove.g1,
-  [data-panel="feedback"][data-vx-kbd="1"] .fb-groove.g2,
-  [data-panel="feedback"][data-vx-kbd="1"] .fb-status { grid-column: 1 / -1; }
+  [data-panel="feedback"][data-vx-kbd="1"] .fb-groove.g1 { grid-column: 1 / -1; }
+  [data-panel="feedback"][data-vx-kbd="1"] .fb-groove.g2 { display: none; }
+  [data-panel="feedback"][data-vx-kbd="1"] .fb-status { grid-column: 1 / -1; order: 1; }
   [data-panel="feedback"][data-vx-kbd="1"] .fb-meta {
     grid-column: 1;
     padding: 0 2px;
