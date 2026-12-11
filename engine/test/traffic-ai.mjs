@@ -602,8 +602,9 @@ console.log('6. Pedestrian-vehicle coupling (crosswalk yield, rain, & near-miss 
     for (let tick = 0; tick < 50; tick++) {
       step(0.05)
       const folk = st.folk(view, getClock())
-      seen += folk.length
-      overlaps += folk.filter(p => p.at[2] < 40).length
+      const walkers = folk.filter((p) => !p.inCar)
+      seen += walkers.length
+      overlaps += walkers.filter((p) => p.at[2] < 40).length
     }
     check(seen > 0 && overlaps === 0, `fallback pedestrians stay clear of storefront props (${overlaps} overlaps in ${seen} samples)`)
   })
@@ -1153,7 +1154,7 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     )
     // Read-only `st.people` and omitted-seconds `st.folk(view)` return the current sim-clock crowd without
     // injecting a wall-clock jump or rewinding/resetting pedestrians on the next frame (#431).
-    const snapPeople = new Map(st.people.map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    const snapPeople = new Map(st.people.map((p) => [p.seed, [p.at[0], p.at[2], Boolean(p.inCar)]]))
     const omittedFolk = new Map(st.folk(view).map((p) => [p.seed, [p.at[0], p.at[2]]]))
     let maxOmittedDrift = 0
     let matchedSeeds = 0
@@ -1168,11 +1169,11 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     const nextFolk = new Map(st.folk(view, simSec).map((p) => [p.seed, [p.at[0], p.at[2]]]))
     let maxNextStep = 0
     let matchedNext = 0
-    for (const [seed, [x0, z0]] of snapPeople) {
+    for (const [seed, [x0, z0, inCar]] of snapPeople) {
       const p2 = nextFolk.get(seed)
       if (!p2) continue
       matchedNext++
-      maxNextStep = Math.max(maxNextStep, Math.hypot(p2[0] - x0, p2[1] - z0))
+      if (!inCar) maxNextStep = Math.max(maxNextStep, Math.hypot(p2[0] - x0, p2[1] - z0))
     }
     check(
       snapPeople.size > 0 && omittedFolk.size === snapPeople.size && matchedSeeds === snapPeople.size && maxOmittedDrift < 1e-3 && matchedNext >= snapPeople.size - 2 && maxNextStep < 2.5,

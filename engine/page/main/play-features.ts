@@ -1,5 +1,5 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
-// garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+// garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
 import type { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
@@ -8,6 +8,7 @@ import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
+import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { DeliveryFeature } from '../features/delivery.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
@@ -49,6 +50,7 @@ import { wasmView } from '../wasm.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import { M, headingQuat, type Core } from './types.ts'
+import type { Atmosphere } from './atmosphere.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -92,6 +94,9 @@ export interface PlayFeaturesDeps {
   readonly grip: Hands
   readonly march: Marcher
   readonly marine: Fog
+  /** The sky and its sun, which an Auto Store's showroom turns to night and back. */
+  readonly sky: Pick<Atmosphere, 'hour' | 'shown' | 'grade' | 'setHour' | 'setSunAngles' | 'lightBy'>
+  readonly resetTaa: () => void
   readonly getHour: () => number | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly falling: Pieces
@@ -148,6 +153,7 @@ export interface PlayFeaturesController {
   readonly walkIn: WalkInManager | null
   readonly delivery: DeliveryFeature | null
   readonly garages: GaragesFeature | null
+  readonly autoStores: AutoStoresFeature | null
   readonly police: PoliceFeature | null
   readonly ready: Promise<void>
   ensurePlayFeatures(): Promise<void>
@@ -160,7 +166,7 @@ export interface PlayFeaturesController {
 
 /**
  * Wires client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
- * garages, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
+ * garages, Auto Stores, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
  */
 export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesController {
   const {
@@ -182,6 +188,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
+  let storesFeat: AutoStoresFeature | null = null
   let garagesOpen: string[] = []
   let beforeDoorFn: typeof beforeDoor | null = null
   let wasAfootBeforeInterior = false
@@ -211,7 +218,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     garagesWanted ? import('../garages.ts') : Promise.resolve(null),
     garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
     !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
+    !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' ? import('../features/auto-stores.ts') : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -393,6 +401,53 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       resetting.add(() => g.reset())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => g.folk(seconds)))
     }
+    if (storesMod) {
+      const s = features.registerAndStart(storesMod.autoStoresFeature, {
+        input: controls,
+        player: () => {
+          if (first && !first.engaged) return null
+          const r = alive.riding
+          if (r) {
+            const w = r.alive && (r.controls ?? 'drive') === 'drive' ? alive.where(r) : null
+            return w ? { x: w.at[0] / M, z: w.at[2] / M, speed: (alive.telemetry?.kmh ?? 0) / 3.6, driving: true } : null
+          }
+          const f = me.on ? me.feet : null
+          return f ? { x: f.at[0] / M, z: f.at[2] / M, speed: me.moveSpeed / M, driving: false } : null
+        },
+        // A showroom holds the player still, so it stays shut while anything is after them or already has the screen.
+        closedBecause: () => {
+          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
+          const racing = deps.getRacing()
+          if (policeFeat && policeFeat.stars > 0) return 'The Auto Store won’t open its doors with the police after you.'
+          if (racing && racing.state !== 'idle') return 'The Auto Store opens after the race.'
+          if (introSt === 'pursuit' || introSt === 'chase') return 'No time to shop: lose them first.'
+          if (garagesFeat && garagesFeat.phase !== 'idle') return 'The Auto Store opens once the garage is done.'
+          if (interiorSys?.active || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
+          return null
+        },
+        riding: () => alive.riding,
+        hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
+        cars: carSummon,
+        there: (car) => car.alive,
+        remove: (car) => { if (car.alive) alive.vanish(car) },
+        drive: (car, kind) => {
+          carKinds.set(car, kind)
+          // (Mounting stops the walking itself and remembers to start it again on getting out: living-wiring.ts.)
+          alive.mount(car)
+          deps.getTelemetry()?.event('auto_store_drive')
+        },
+        notice: (text) => over.notice(text, 4000),
+        light: storesMod.showroomLight({ march, fog: marine, sky: deps.sky, resetTaa: deps.resetTaa }),
+        shot: (by) => { deps.setShot(by) },
+        eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
+        setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
+        fov: () => deps.getFov(),
+        setFov: (v) => { deps.setFov(v) },
+        tall: () => laid.h > laid.w,
+      })
+      storesFeat = s
+      resetting.add(() => s.reset())
+    }
     if (policeFeatMod && !far && BAY_ON && lively) {
       const p = features.registerAndStart(policeFeatMod.policeFeature, {
         mount: over.panel('police'),
@@ -453,6 +508,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           return Boolean(
             far ||
             deps.getPodiumActive() ||
+            storesFeat?.open ||
             (first && !first.engaged) ||
             (racing && racing.state !== 'idle') ||
             introSt === 'pursuit' ||
@@ -523,6 +579,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
     get garages() { return garagesFeat },
+    get autoStores() { return storesFeat },
     get police() { return policeFeat },
     carSummon,
   }))
@@ -665,6 +722,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get walkIn() { return walkInSys },
     get delivery() { return delivery },
     get garages() { return garagesFeat },
+    get autoStores() { return storesFeat },
     get police() { return policeFeat },
     ready,
     ensurePlayFeatures,

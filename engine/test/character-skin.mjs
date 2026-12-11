@@ -601,7 +601,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   // Fire AK47 -> bumps fireSeq from 0 to 1
   s = tr.step({ tool: 'ak47', fireAge: 0.03, ads: false, dt: 0.016, hasSkinnedPlayer: true })
   assert.equal(s.anim?.fireSeq, 1)
-  // Switch to Six-Seven Pistol (rifleToPistol), then switch BACK to AK47 while act.lastFireAge for AK47 is still finite (2.5s)!
+  // Switch to the 6.7 Pistol (rifleToPistol), then switch BACK to AK47 while act.lastFireAge for AK47 is still finite (2.5s)!
   s = tr.step({ tool: 'sixSeven', fireAge: Infinity, ads: false, dt: 0.016, hasSkinnedPlayer: true })
   assert.equal(s.anim?.transition?.kind, 'rifleToPistol')
   s = tr.step({ tool: 'ak47', fireAge: 2.5, ads: false, dt: 0.016, hasSkinnedPlayer: true })
