@@ -426,7 +426,11 @@ function dial(input, label, fmt = (v) => v) {
 /** Arrow keys move through a bank of radio keys and pick, with one tab stop, as native radios do. */
 function radioKeys(group) {
   const radios = [...group.querySelectorAll('[role="radio"]')]
-  const oneStop = () => { for (const r of radios) r.setAttribute('tabindex', r.getAttribute('aria-checked') === 'true' ? '0' : '-1') }
+  const oneStop = () => {
+    // With nothing picked the first key keeps the stop, so the bank stays reachable by Tab.
+    const on = Math.max(0, radios.findIndex((r) => r.getAttribute('aria-checked') === 'true'))
+    radios.forEach((r, i) => r.setAttribute('tabindex', i === on ? '0' : '-1'))
+  }
   group.addEventListener('keydown', (e) => {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
     const at = radios.indexOf(e.target.closest('[role="radio"]'))
