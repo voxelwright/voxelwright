@@ -212,7 +212,7 @@ const FAR_GLASS_STEP = '0.72'
  */
 export const FAR_GUESS_LOW: readonly (readonly [number, number, number])[] = [[236, 232, 222], [236, 232, 222], [230, 224, 208], [226, 218, 198], [214, 208, 198], [198, 194, 188], [220, 204, 178], [206, 186, 168], [190, 200, 204], [214, 214, 196], [232, 226, 214], [176, 170, 164]]
 /** The colour byte (kinds.rs: 16 + hue * 10 + tone) core.wasm's `style_c_boost` gives a pale guessed wall of each slot. */
-export const FAR_STYLE_C_WALL_BYTES: readonly number[] = [49, 49, 149, 39, 149, 49, 159, 159, 108, 249, 29, 249]
+export const FAR_STYLE_C_WALL_BYTES: readonly number[] = [49, 49, 149, 39, 149, 49, 139, 159, 108, 249, 29, 249]
 /** The far's house window style (looks.py STYLES). */
 const FAR_HOUSE = 1
 const farGuessWgsl = (): string => {

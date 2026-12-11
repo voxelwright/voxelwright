@@ -4185,17 +4185,17 @@ fn style_c_off_plate(hue: u8) -> bool {
 }
 
 /// The hue a guessed wall is drawn in (#1103). The hues of the bake's guess that no plate paints
-/// move onto the plates: royal blue (16) to bay blue (14), magenta (22, and 20 and 21) and lime (5) to strawberry pink
+/// move onto the plates: royal blue (16) to aqua (12; bay blue 14 drew at 230 degrees under a blue sky), magenta (22, and 20 and 21) and lime (5) to strawberry pink
 /// (23), lemon (4) to cerulean (13); and the dusty pale third of the gold guesses (hue 3 in tone 7) to coral (1). The
 /// bake gives hue 3 to three of its twelve slots and lemon to two (`STYLE_C_GUESS_HUES`), so before this every other
 /// guessed wall was gold or orange, and a street of guesses read as one amber (hill-day-car, Wave 7A-1). Now no hue
-/// holds more than two slots' worth (a sixth of the guesses): gold, coral, cerulean, bay blue and pink a sixth each,
+/// holds more than two slots' worth (a sixth of the guesses): gold, coral, cerulean and pink a sixth each, aqua, bay blue,
 /// orange and green a twelfth. Every other hue is its own. The far (page/far.ts `FAR_STYLE_C_WALL_BYTES`) follows by
 /// slot, which it knows, and not by tone, which it does not: its gold slots stay gold for the coral third.
 #[inline]
 fn style_c_in_family(hue: u8, tone: u8) -> u8 {
     match (hue, tone) {
-        (16, _) => 14,
+        (16, _) => 12,
         (20..=22 | 5, _) => 23,
         (4, _) => 13,
         (3, 7) => 1,
