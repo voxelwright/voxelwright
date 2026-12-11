@@ -879,6 +879,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => slots.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
     getPlayerSiren: () => playerSiren, getResetInProgress: () => slots.isResetInProgress(),
+    isCarEntryActive: () => Boolean(carEntry?.active),
     recoveryBusy, playerHealth,
     onPoliceRelease: (from) => {
       playFeat?.interiors?.exit()

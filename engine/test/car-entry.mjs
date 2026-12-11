@@ -44,6 +44,8 @@ import { parseCharacterPack } from '../page/character-format.ts'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { heroDoorFLHinge } from '../page/hero-mesh.ts'
 import { NAMED } from '../page/moves.ts'
+import { createCarEntryRuntime, ENTRY_CAM_OVER } from '../page/main/car-entry-runtime.ts'
+import { createSocial } from '../page/social.ts'
 import { street, trafficDriverSeed } from '../page/street.ts'
 
 const CHAR_DIR = new URL('../sf/characters/', import.meta.url).pathname
@@ -949,6 +951,203 @@ console.log('\n5. Walls: the body never passes through one on its way to the doo
     assert.equal(ctrl.start(makeMockTarget(), from(25), 0), true)
     assert.equal(run(ctrl, 1 / 60)?.completed, true)
     ok('kerb-high cells do not block the way to the door')
+  }
+}
+
+console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1279)')
+{
+  const M = 10
+  /** Projects a world-cell point through the exact `camera.ts` view-projection math at 16:9 720p (`fov = 58°`). */
+  const projectNdc = (pose, worldAt, fovDeg = 58, aspect = 1280 / 720) => {
+    const cp = Math.cos(pose.pitch)
+    const forward = [Math.sin(pose.yaw) * cp, Math.sin(pose.pitch), -Math.cos(pose.yaw) * cp]
+    const right = [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)]
+    const up = [
+      right[1] * forward[2] - right[2] * forward[1],
+      right[2] * forward[0] - right[0] * forward[2],
+      right[0] * forward[1] - right[1] * forward[0],
+    ]
+    const eye = [pose.x * M, pose.y * M, pose.z * M]
+    const dx = worldAt[0] - eye[0]
+    const dy = worldAt[1] - eye[1]
+    const dz = worldAt[2] - eye[2]
+    const z = forward[0] * dx + forward[1] * dy + forward[2] * dz
+    const rx = right[0] * dx + right[1] * dy + right[2] * dz
+    const ux = up[0] * dx + up[1] * dy + up[2] * dz
+    const tanHalf = Math.tan((fovDeg * Math.PI) / 360)
+    return { z, ndcX: rx / z / (tanHalf * aspect), ndcY: ux / z / tanHalf }
+  }
+
+  assert.ok(ENTRY_CAM_OVER <= 2.5, `ENTRY_CAM_OVER (${ENTRY_CAM_OVER}) stays low instead of 6.5 cells above eyes`)
+
+  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch) => {
+    const pose = { x: startFeet[0] / M, y: (startFeet[1] + 16.5) / M, z: startFeet[2] / M, yaw: initYaw, pitch: initPitch }
+    const me = {
+      on: true,
+      feet: { at: [...startFeet], yaw: initYaw, speed: 0 },
+      isDown: false,
+      carEntryPose: null,
+      walk() {},
+    }
+    const input = {
+      held: () => false,
+      stick: [0, 0],
+      turn: () => [0, 0],
+      push: () => () => {},
+      onPointerEscape: () => () => {},
+    }
+    const runtime = createCarEntryRuntime({
+      getMe: () => me,
+      getAlive: () => ({ riding: null }),
+      getStreetLife: () => null,
+      input,
+      pose,
+      playerHealth: { health: 100 },
+      kind: (_x, y, _z) => (y < 40 ? 1 : 0),
+      groundUnder: () => 40,
+    })
+    return { runtime, pose, me }
+  }
+
+  // Test across multiple realistic arrival angles (facing driver door, rear-left 3/4, front-left 3/4) and pitches.
+  const car0 = makeMockTarget({ occupied: true })
+  const anc0 = computeCarEntryAnchors(car0.spec)
+  const doorW0 = car0.sample().placeLocal(anc0.doorStandLocal)
+  const doorFaceYaw = Math.PI // front=+X -> right=+Z -> facing into door (+Z) has yaw = PI
+  const scenarios = [
+    { label: 'facing driver door, level pitch', yaw: doorFaceYaw, pitch: 0, offset: [0, 0] },
+    { label: 'rear-left 3/4, level pitch', yaw: doorFaceYaw - 0.55, pitch: 0, offset: [-12, -12] },
+    { label: 'front-left 3/4, upward initial pitch', yaw: doorFaceYaw + 0.45, pitch: 0.18, offset: [12, -10] },
+  ]
+  for (const sc of scenarios) {
+    const car = makeMockTarget({ occupied: true })
+    const anc = computeCarEntryAnchors(car.spec)
+    const startFeet = [doorW0[0] + sc.offset[0], 40, doorW0[2] + sc.offset[1]]
+    const { runtime, pose } = makeMockRuntimeEnv(startFeet, sc.yaw, sc.pitch)
+    assert.equal(runtime.startForStreet(car), true, `${sc.label}: entry starts`)
+
+    const seenPhases = new Set()
+    const stats = { open: { minY: Infinity, maxY: -Infinity }, pull: { minY: Infinity, maxY: -Infinity }, enter: { minY: Infinity, maxY: -Infinity } }
+
+    for (let i = 0; i < 600 && runtime.active; i++) {
+      runtime.frame(1 / 60)
+      const phase = runtime.controller.phase
+      const p = runtime.controller.pose
+      const sample = car.sample()
+      if (!p || !sample || (phase !== 'open' && phase !== 'pull' && phase !== 'enter')) continue
+      seenPhases.add(phase)
+
+      const waistY = p.at[1] + (phase === 'enter' ? 9.0 - p.seatBlend * 3.5 : 9.0)
+      const waistPt = [p.at[0], waistY, p.at[2]]
+      // Driver door mid-panel center (halfway along door width from hinge on the driver flank).
+      const doorAngle = runtime.controller.doorAngle
+      const hingeLocal = [car.spec.size[0] * 0.5 + anc.doorAlong + 5.5, car.spec.size[1] * 0.5, car.spec.size[2] * 0.5 - anc.halfWide]
+      const doorCenterLocal = [
+        hingeLocal[0] - Math.cos(doorAngle) * 5.5,
+        hingeLocal[1],
+        hingeLocal[2] - Math.sin(doorAngle) * 5.5,
+      ]
+      const doorPt = sample.placeLocal(doorCenterLocal)
+      const subjects = [
+        ['player waist', waistPt],
+        ['DOOR_FL center', doorPt],
+        ['car center', sample.center],
+      ]
+      if (phase === 'pull' && car.state.ejections.length > 0) {
+        const ej = car.state.ejections[0].worldAt
+        subjects.push(['ejected driver waist', [ej[0], ej[1] + 9.0, ej[2]]])
+      }
+      for (const [name, pt] of subjects) {
+        const proj = projectNdc(pose, pt)
+        assert.ok(proj.z > 1, `${sc.label} [${phase}] ${name} in front of camera (z=${proj.z.toFixed(1)})`)
+        assert.ok(
+          proj.ndcY >= -0.55 && proj.ndcY <= 0.45,
+          `${sc.label} [${phase}] ${name} NDC y=${proj.ndcY.toFixed(3)} must stay within [-0.55, +0.45]`,
+        )
+        assert.ok(
+          Math.abs(proj.ndcX) <= 0.85,
+          `${sc.label} [${phase}] ${name} NDC x=${proj.ndcX.toFixed(3)} must stay inside [-0.85, +0.85]`,
+        )
+        if (proj.ndcY < stats[phase].minY) stats[phase].minY = proj.ndcY
+        if (proj.ndcY > stats[phase].maxY) stats[phase].maxY = proj.ndcY
+      }
+      // During exterior phases, player feet must also remain cleanly inside the 720p viewport (never cropped below -1).
+      if (phase === 'open' || phase === 'pull') {
+        const feetProj = projectNdc(pose, p.at)
+        assert.ok(feetProj.ndcY > -0.85, `${sc.label} [${phase}] player feet NDC y=${feetProj.ndcY.toFixed(3)} stays visible above bottom edge`)
+      }
+    }
+    assert.deepEqual([...seenPhases].sort(), ['enter', 'open', 'pull'], `${sc.label}: visited open, pull, enter`)
+    ok(`${sc.label}: waist/door/car/driver NDC y in [${Math.min(stats.open.minY, stats.pull.minY, stats.enter.minY).toFixed(2)}, ${Math.max(stats.open.maxY, stats.pull.maxY, stats.enter.maxY).toFixed(2)}]`)
+  }
+
+  // Social prompt (`Greet / Antagonize`) must be suppressed throughout every active car-entry phase.
+  {
+    const car = makeMockTarget({ occupied: true })
+    const startFeet = [doorW0[0] - 18, 40, doorW0[2]]
+    const { runtime, me } = makeMockRuntimeEnv(startFeet, 0, 0)
+    const nearbyResident = {
+      id: 'local:resident-driver',
+      seed: 42,
+      name: 'Resident',
+      at: [startFeet[0], startFeet[1], startFeet[2] - 25],
+      remote: false,
+    }
+    let nowMs = 1000
+    const makeSocial = (withDisabled) => createSocial({
+      observer: () => ({ at: me.carEntryPose?.at ?? me.feet.at, forward: [0, 0, -1], yaw: 0 }),
+      candidates: () => [nearbyResident],
+      ...(withDisabled ? { disabled: () => Boolean(me.carEntryPose || runtime.active) } : {}),
+      now: () => nowMs,
+    })
+
+    const socWired = makeSocial(true)
+    const socGlobal = makeSocial(false)
+    const prevEngine = globalThis.engine
+    globalThis.engine = { me }
+    try {
+      socWired.frame(nowMs)
+      socGlobal.frame(nowMs)
+      assert.equal(socWired.promptVisible, true, 'social prompt shows normally on foot before car entry')
+      assert.equal(socGlobal.promptVisible, true, 'global fallback social prompt shows before car entry')
+
+      assert.equal(runtime.startForStreet(car), true)
+      const suppressedPhases = new Set()
+      for (let i = 0; i < 600 && runtime.active; i++) {
+        const phase = runtime.controller.phase
+        nowMs += 16
+        socWired.frame(nowMs)
+        socGlobal.frame(nowMs)
+        assert.equal(socWired.promptVisible, false, `wired social prompt hidden during ${phase}`)
+        assert.equal(socWired.target, null, `wired social target cleared during ${phase}`)
+        assert.equal(socGlobal.promptVisible, false, `global fallback social prompt hidden during ${phase}`)
+        suppressedPhases.add(phase)
+        if (phase === 'pull' && runtime.controller.phaseTime > 0.8) {
+          // Verify aborting entry cleanly restores the social prompt on foot.
+          runtime.cancel('cancel')
+          break
+        }
+        runtime.frame(1 / 60)
+      }
+      assert.ok(suppressedPhases.has('approach') && suppressedPhases.has('open') && suppressedPhases.has('pull'), 'checked suppression across approach, open, and pull')
+      nowMs += 16
+      socWired.frame(nowMs)
+      socGlobal.frame(nowMs)
+      assert.equal(socWired.promptVisible, true, 'social prompt returns once car entry ends on foot')
+      assert.equal(socGlobal.promptVisible, true, 'global fallback social prompt returns once car entry ends')
+    } finally {
+      socWired.destroy()
+      socGlobal.destroy()
+      if (prevEngine === undefined) delete globalThis.engine
+      else globalThis.engine = prevEngine
+    }
+
+    // Also verify live wiring in play-features.ts and tier2.ts passes car-entry state into social.disabled.
+    const playFeatSrc = readFileSync(new URL('../page/main/play-features.ts', import.meta.url), 'utf8')
+    const tier2Src = readFileSync(new URL('../page/main/tier2.ts', import.meta.url), 'utf8')
+    assert.match(playFeatSrc, /me\.carEntryPose\s*\|\|\s*deps\.isCarEntryActive\?\.\(\)/, 'play-features.ts disables social during carEntry')
+    assert.match(tier2Src, /isCarEntryActive:\s*\(\)\s*=>\s*Boolean\(carEntry\?\.active\)/, 'tier2.ts wires carEntry.active into play-features')
+    ok('social Greet/Antagonize prompt is suppressed throughout carEntry and restored on exit')
   }
 }
 

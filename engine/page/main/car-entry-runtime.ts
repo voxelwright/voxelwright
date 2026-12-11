@@ -19,9 +19,16 @@ import type { Street } from '../street.ts'
 import { M } from './types.ts'
 
 const EYES_CELLS = 16.5
-const ENTRY_CAM_BACK = 48
-const ENTRY_CAM_OVER = 6.5
-const ENTRY_CAM_ASIDE = 5.5
+/** Vertical focus height above the player's feet during car entry (cells; 1.2 m chest/door beltline). */
+export const ENTRY_CAM_FOCUS_Y = 12.0
+/** Camera distance behind focus during approach/open/pull (cells; expands toward `drive-cam` `close` during `enter`). */
+export const ENTRY_CAM_BACK = 50
+/** Vertical offset above focus (cells; compared to `BEHIND.desk.over = 2` on `EYES = 16.5` in `person.ts`). */
+export const ENTRY_CAM_OVER = 1.5
+/** Horizontal shoulder offset during exterior phases (cells; fades to 0 by seated handoff). */
+export const ENTRY_CAM_ASIDE = 5.0
+/** Gentle downward framing pitch matching `drive-cam.ts` `close` mode (radians; ~-6 deg). */
+export const ENTRY_CAM_PITCH = -0.105
 
 export interface CarEntryRuntimeDeps {
   readonly getMe: () => Me
@@ -56,8 +63,11 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   let jumpWas = false
   let escapeLeave: (() => void) | null = null
   let camRoom = 1
+  let camFocusX = 0
   let camFocusY = 0
-  let hasCamFocusY = false
+  let camFocusZ = 0
+  let hasCamFocus = false
+  let userPitched = false
 
   const releaseMode = (): void => {
     modeLeave?.()
@@ -71,7 +81,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const attachMode = (): void => {
     releaseMode()
     camRoom = 1
-    hasCamFocusY = false
+    hasCamFocus = false
+    userPitched = false
     jumpWas = actions.held(input, 'jump')
     // A browser may release the pointer on Escape without ever sending the key.
     escapeLeave = input.onPointerEscape?.(() => { cancelPressed = true }) ?? null
@@ -197,39 +208,55 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     if (!p) return
     const [rightTurn, upTurn] = input.turn()
     pose.yaw += rightTurn
-    pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + upTurn))
+    if (Math.abs(upTurn) > 1e-4) userPitched = true
+    if (userPitched) {
+      pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + upTurn))
+    } else {
+      const pitchK = 1 - Math.exp(-Math.max(dt, 1 / 120) * 5)
+      pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + (ENTRY_CAM_PITCH - pose.pitch) * pitchK))
+    }
     pose.tilt = undefined
 
     const sample = ctrl.target?.sample()
     const seatBlend = p.seatBlend
     let fx = p.at[0]
-    let fy = p.at[1] + EYES_CELLS
+    let fy = p.at[1] + ENTRY_CAM_FOCUS_Y
     let fz = p.at[2]
-    if (sample && seatBlend > 0) {
-      const carTop = sample.center[1] + (ctrl.target?.spec.size[1] ?? 15) * 0.55 + 4
-      fx += (sample.center[0] - fx) * seatBlend * 0.6
-      fy += (Math.max(fy, carTop) - fy) * seatBlend * 0.55
-      fz += (sample.center[2] - fz) * seatBlend * 0.6
+    if (sample && p.carEntry) {
+      // Frame player + swinging driver door + hijacked car together during open/pull,
+      // then center cleanly on the vehicle roofline as `seatBlend -> 1` for a seamless handoff to `drive-cam`.
+      const carBias = 0.25 + seatBlend * 0.55
+      fx += (sample.center[0] - fx) * carBias
+      fz += (sample.center[2] - fz) * carBias
+      if (seatBlend > 0) {
+        const carFocusY = sample.center[1] + (ctrl.target?.spec.size[1] ?? 15) * 0.45
+        fy += (carFocusY - fy) * seatBlend
+      }
     }
-    if (!hasCamFocusY) {
+    if (!hasCamFocus) {
+      camFocusX = fx
       camFocusY = fy
-      hasCamFocusY = true
+      camFocusZ = fz
+      hasCamFocus = true
     } else {
-      camFocusY += (fy - camFocusY) * (1 - Math.exp(-Math.max(dt, 1 / 120) * 12))
+      const k = 1 - Math.exp(-Math.max(dt, 1 / 120) * 12)
+      camFocusX += (fx - camFocusX) * k
+      camFocusY += (fy - camFocusY) * k
+      camFocusZ += (fz - camFocusZ) * k
     }
 
     const cp = Math.cos(pose.pitch)
     const look = [Math.sin(pose.yaw) * cp, Math.sin(pose.pitch), -Math.cos(pose.yaw) * cp]
     const right = [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)]
-    const back = ENTRY_CAM_BACK + seatBlend * 8
-    const over = ENTRY_CAM_OVER + seatBlend * 2
+    const back = ENTRY_CAM_BACK + seatBlend * 12
+    const over = ENTRY_CAM_OVER
     const aside = ENTRY_CAM_ASIDE * (1 - seatBlend)
     const offset = [
       -look[0] * back + right[0] * aside,
       over - look[1] * back,
       -look[2] * back + right[2] * aside,
     ]
-    const focus = [fx, camFocusY, fz]
+    const focus = [camFocusX, camFocusY, camFocusZ]
     camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
     pose.x = (focus[0] + offset[0] * camRoom) / M
     pose.y = (focus[1] + offset[1] * camRoom) / M
