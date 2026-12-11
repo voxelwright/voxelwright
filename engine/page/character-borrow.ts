@@ -7,9 +7,9 @@
 // back into the target's local turns; the hips' path is scaled by the ratio of standing hip heights. The result is
 // an ordinary linear clip on the target, baked once per pack.
 //
-// No retarget can pose an arm whose joints are not inside it. The bodega clerk's elbows and hands are rigged across its
-// chest while its mesh arms hang at its sides (#1293; re-rigging it is #1319), so it is not lent the phone clip: its own idle, which hardly
-// turns the arms, plays instead.
+// No retarget can pose an arm whose joints are not inside it, so a pack whose wrists are not in its hands is not lent
+// the phone clip: its own idle, which hardly turns the arms, plays instead (#1293). Every shipped pack passes since
+// the bodega clerk was re-rigged (#1319).
 //
 // Pure TypeScript with no GPU imports, so `engine/test/character-skin.mjs` runs it in Node on the shipped packs.
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from './character-format.ts'
@@ -28,7 +28,7 @@ const BAKE_FPS = 30
 const NEEDS_HANDS: ReadonlySet<CanonicalClipKey> = new Set(['phoneRead'])
 /**
  * The furthest the middle of a hand's skin may be from its wrist joint, in forearm lengths. A hand is shorter than a
- * forearm, so a well rigged one is far inside this (the shipped packs reach 0.21; the clerk is at 2.7).
+ * forearm, so a well rigged one is far inside this (the shipped packs stay under 0.25; the clerk was at 2.7 before #1319).
  */
 const HAND_SKIN_MAX = 0.5
 
