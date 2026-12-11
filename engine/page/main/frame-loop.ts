@@ -816,7 +816,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!menuPaused) {
         shot?.before?.()
         ph?.drawAhead(now)
-        if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
+        if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.carEntry?.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
         ph?.stuntHud.frame(dt)
         getPhoneOs()?.frame(dt)
         shot?.after(dt)

@@ -107,6 +107,10 @@ export interface LivingWiringDeps {
   readonly engineVentRest: typeof engineVentRestFn
   readonly engineOut: typeof engineOutFn
   readonly introPlant: typeof introPlantFn
+  /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
+  readonly onEnterThing?: (thing: Thing) => boolean
+  /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
+  readonly suppressEnter?: () => boolean
 }
 
 export interface LivingWiringController {
@@ -166,6 +170,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     refitLook,
     rollsOnCarWheels,
     introPlant,
+    onEnterThing,
+    suppressEnter,
   } = deps
 
   /** Whether the person was on foot when they got on what they ride: they are set down on foot again. */
@@ -188,6 +194,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     heroRenderer,
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
+    onEnter: onEnterThing,
+    suppressEnter,
     kind: (x, y, z) => core.world_kind(x, y, z),
     send: (ask) => { if (!far) mover.postMessage(ask) },
     wake,

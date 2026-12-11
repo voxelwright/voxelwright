@@ -194,6 +194,7 @@ let checks = [
   ['character-skin', 'node', ['test/character-skin.mjs'], false, here, { noCore: true }],
   ['character-motion', 'node', ['test/character-motion.mjs'], false, here, { noCore: true }],
   ['car-entry-clips', 'node', ['test/car-entry-clips.mjs'], false, here, { noCore: true }],
+  ['car-entry', 'node', ['test/car-entry.mjs'], false, here, { noCore: true }],
   ['character-gpu', 'node', ['test/character-gpu.mjs'], true],
   ['character-shadow', 'node', ['test/character-shadow.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],
