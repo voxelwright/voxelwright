@@ -47,6 +47,8 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; opacity: 0; } #ke
   controls.push({ name: 'moving', key: foot, wheel: () => { log.push('fly-speed') } })
   controls.always('ArrowUp', () => { log.push('phone'); return true })
   window.__drive = () => controls.push({ name: 'mounted', solid: true, key: (code, e) => (code === 'KeyQ' ? quickRadio.key(code, e) : false) })
+  // The car HUD's key already acts as soon as it is touched (living.ts button()): the binding has to come before that.
+  document.querySelector('#key').addEventListener('pointerdown', () => log.push('old-press'))
   quickRadio.bind(document.querySelector('#key'))
   window.__ready = true
 </script></body></html>`

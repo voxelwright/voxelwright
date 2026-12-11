@@ -179,7 +179,8 @@ export const quickRadio = {
       if (!live || pointer !== null || (e.pointerType === 'mouse' && (touchOnly || e.button !== 0))) return
       if (!live.core.press('touch')) return
       e.preventDefault()
-      e.stopPropagation()
+      // The button may already act the moment it is touched (the car HUD's does): this press is the radio's alone.
+      e.stopImmediatePropagation()
       pointer = e.pointerId
       try { el.setPointerCapture(e.pointerId) } catch { /* synthetic pointer */ }
       el.dataset.radioHeld = ''
@@ -206,14 +207,14 @@ export const quickRadio = {
       e.preventDefault()
       e.stopImmediatePropagation()
     }
-    el.addEventListener('pointerdown', down)
+    el.addEventListener('pointerdown', down, true)
     el.addEventListener('pointerup', up)
     el.addEventListener('pointercancel', lost)
     el.addEventListener('lostpointercapture', lost)
     el.addEventListener('click', click, true)
     return () => {
       if (pointer !== null) { live?.core.cancel(); end() }
-      el.removeEventListener('pointerdown', down)
+      el.removeEventListener('pointerdown', down, true)
       el.removeEventListener('pointerup', up)
       el.removeEventListener('pointercancel', lost)
       el.removeEventListener('lostpointercapture', lost)

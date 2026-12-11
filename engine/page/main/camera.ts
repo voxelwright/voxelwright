@@ -251,9 +251,14 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
       else if (!quickRadio.key(code, e)) void startSound().then((h) => h?.radio.cycle(1))
       return true
     }
-    if (actions.matches('radioNextTrack', code)) return quickRadio.step(1)
-    if (actions.matches('radioPrevTrack', code)) return quickRadio.step(-1)
-    return false
+    const to = actions.matches('radioNextTrack', code) ? 1 : actions.matches('radioPrevTrack', code) ? -1 : 0
+    if (!to) return false
+    if (quickRadio.step(to)) return true
+    // On the still first view a radio that is already playing steps too.
+    const radio = getEars()?.radio
+    if (!radio?.state.active) return false
+    radio.cycle(to)
+    return true
   }
   const own: { use: () => boolean | void; actionKey?: (code: string, e?: KeyboardEvent) => boolean; readonly keys: Map<string, () => void> } = { use: (): boolean | void => {}, keys: new Map<string, () => void>() }
   controls.push({
