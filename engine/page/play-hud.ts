@@ -1273,7 +1273,7 @@ html .hud-lens { display: none; }
     /* The garage's goal line (garage-ui.ts) stands in the top row between the dial and Horn: centred on the screen it
        stood on Horn. (232 px in from the left clears the dial; the rail's Horn is 304 px in from the right.) Two lines,
        the address cut with an ellipsis where it is narrow: wrapped, it hung into the notices' band under the row. */
-    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 8px 7px; }
+    html[data-hud].driving #garage-goal { top: var(--m-top); left: calc(var(--m-left) + 232px); right: calc(var(--m-right) + 312px); inline-size: fit-content; max-inline-size: calc(100vw / var(--hud-scale, 1) - var(--m-left) - var(--m-right) - 544px); margin-inline: auto; transform: none; padding: 6px 8px 7px; }
     html[data-hud].driving #garage-goal :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     html[data-hud].driving #garage-goal b { letter-spacing: 0.06em; }
   }

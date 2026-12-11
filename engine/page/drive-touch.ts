@@ -426,7 +426,9 @@ export function driveTouch(o: {
     const lens = document.createElement('span')
     lens.className = 'hud-lens'
     lens.setAttribute('aria-hidden', 'true')
-    b.prepend(lens)
+    if (typeof b.prepend === 'function') b.prepend(lens)
+    else if (typeof b.insertBefore === 'function') b.insertBefore(lens, b.firstChild)
+    else b.append?.(lens)
     b.dataset.act = act
     b.setAttribute('aria-pressed', 'false')
     b.tabIndex = -1
