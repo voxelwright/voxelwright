@@ -7,7 +7,6 @@
 // fetched the first time it is needed. When the `.br` is not there (a file Brotli did not shrink, the page server, a
 // release built without copies), will not decode, or the decoder will not load, it asks the plain address as before.
 import { decodeBrotli, NOT_BROTLI } from './brotli.ts'
-import { releaseBuffer } from './wasm.ts'
 
 const FORMAT = 'brotli' as CompressionFormat
 
@@ -91,10 +90,10 @@ export async function fetchStored(url: string | URL, init?: RequestInit): Promis
       headers.delete('content-encoding')
       headers.set('content-type', typeOf(at.pathname))
       headers.set(WIRE_HEADER, copy.href)
-      const res = new Response(body, { status: answer.status, statusText: answer.statusText, headers })
-      // `Response(ArrayBuffer)` copies synchronously per Fetch spec; release `body` immediately so decoded `.br` files do not double-bill `jsPageBacking` (#544).
-      releaseBuffer(body)
-      return res
+      // `body` is not detached here: WebKit's Response keeps the buffer instead of copying it, so detaching it emptied
+      // every decoded file on iPhones and the loader never got past "Drawing the view" (2026-12-11). It goes with the
+      // Response once read.
+      return new Response(body, { status: answer.status, statusText: answer.statusText, headers })
     }
   }
   storedTally.plain++

@@ -7,6 +7,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { carsPackFetch, carsPackUrlFor, readPackedJson, setPackBudget, squarePackName, unpack } from '../page/pack.ts'
+import { installWebKitResponse } from './webkit-response.mjs'
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)))
 const repo = dirname(here)
@@ -99,6 +100,9 @@ await check('pack.ts carsPackFetch serves packed .hms/.png/.json without re-fetc
     return new Response('fallback-body', { status: 200 })
   }
 
+  // Read as an iPhone reads them: WebKit's Response keeps the member's bytes rather than copying them, so a member
+  // whose bytes are detached once the Response is made comes back empty there (2026-12-11, webkit-response.mjs).
+  const restoreResponse = installWebKitResponse()
   try {
     // Budget of 2 packs: first verify packed reads, abort isolation, and Valet reuse stay cached.
     setPackBudget(2, 1 << 20)
@@ -152,6 +156,7 @@ await check('pack.ts carsPackFetch serves packed .hms/.png/.json without re-fetc
       `${carsBase}a.hms`,
     ])
   } finally {
+    restoreResponse()
     globalThis.fetch = origFetch
     setPackBudget(24, 128 << 20)
   }

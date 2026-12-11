@@ -101,6 +101,7 @@ export const OUTSIDE_RUNNERS = {
   'ears.mjs': { kind: 'helper', reason: 'audio measurement helper imported by sound checks' },
   'gpu-watch.mjs': { kind: 'helper', reason: 'WebGPU device-loss probe imported by SF checks' },
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
+  'webkit-response.mjs': { kind: 'helper', reason: "WebKit's buffer-keeping Response for Node checks, imported by network-opt.mjs and phone-streaming-lifecycle.mjs" },
   'stream-sim.mjs': { kind: 'helper', reason: 'the stream simulator (#704), imported by stream-at-speed.mjs and run by hand for speed sweeps' },
   'lobby.mjs': { kind: 'helper', reason: 'WebRTC lobby wire client helper imported by lobby checks' },
   'mind-cases.mjs': { kind: 'helper', reason: 'conversation fixtures imported by test/mind.mjs' },
