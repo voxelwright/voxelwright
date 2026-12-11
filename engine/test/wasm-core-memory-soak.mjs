@@ -154,14 +154,16 @@ function linearSlopePerKm(points) {
 }
 
 // Evict the whole incoming window's unwanted LRU entries before taking any pack, as Bay ground() does.
-function streamCore(core, l0Reach, l1Reach) {
+function streamCore(core, l0Reach, l1Reach, l1Cap = 2) {
   const held = [new Map(), new Map()]
   return (x, z) => {
-    for (const [level, size, gstep, reach, cap] of [[0, 2500, 10, l0Reach + 96, 4], [1, 10000, 20, l1Reach, 3]]) {
+    for (const [level, size, gstep, reach, cap] of [[0, 2500, 10, l0Reach + 96, 4], [1, 10000, 20, l1Reach, l1Cap]]) {
       const entries = held[level]
       const wanted = new Map()
-      for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach - 1) / size); tz++) {
-        for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach - 1) / size); tx++) {
+      const x1 = reach > 0 ? x + reach - 1 : x
+      const z1 = reach > 0 ? z + reach - 1 : z
+      for (let tz = Math.floor((z - reach) / size); tz <= Math.floor(z1 / size); tz++) {
+        for (let tx = Math.floor((x - reach) / size); tx <= Math.floor(x1 / size); tx++) {
           wanted.set(`${tx},${tz}`, { x0: tx * size, z0: tz * size })
         }
       }
@@ -180,7 +182,7 @@ function streamCore(core, l0Reach, l1Reach) {
           const ptr = core.bay_room(bytes.byteLength)
           wasmView(Uint8Array, core.memory, ptr, bytes.byteLength).set(bytes)
           if (core.bay_load() < 0) throw new Error(`could not load ${level}/${key}`)
-          core.world_regrow(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
+          if (level === 0) core.world_regrow(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
         }
         entries.set(key, region)
       }
@@ -322,15 +324,15 @@ workerCore.fine_cells(1)
 
 const moverCore = makeCore()
 moverCore.bay_begin()
-moverCore.world_budget(2, 16, 48, 1200)
+moverCore.world_budget(2, 10, 48, 1200)
 
 const mainCore = makeCore()
 mainCore.bay_begin()
-mainCore.world_budget(2, 8, 48, 1200)
+mainCore.world_budget(2, 4, 48, 1200)
 
-const loadMain = streamCore(mainCore, 1000, 2000)
-const loadMover = streamCore(moverCore, 1100, 1000)
-const loadWorker = streamCore(workerCore, 1000, 1000)
+const loadMain = streamCore(mainCore, 1000, 0, 1)
+const loadMover = streamCore(moverCore, 1100, 0, 1)
+const loadWorker = streamCore(workerCore, 1000, 1000, 2)
 
 const STEPS = 100, WARMUP = 10 // 5.0 km total, first 500 m for initial cache fill.
 const ORIGIN_X = 517500
@@ -488,7 +490,7 @@ for (let i = 0; i <= STEPS; i++) {
     rockets++
     mainCore.nav_flow_add_threat(tx, y, tz, 350)
   }
-  if (i % 5 === 0) {
+  if (i % 4 === 0) {
     const y = moverCore.feet_at(cx - 55, cz + 45)
     edits.push(ball(cx - 55, y, cz + 45, 18, 0))
     readMoverEdits(moverCore.bodies_blast(cx - 55, y, cz + 45, 18, -1, 1), edits)

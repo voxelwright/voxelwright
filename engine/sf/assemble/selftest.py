@@ -841,6 +841,18 @@ def uncut_cabin(bad):
     print(f'  ok   uncut cabin gate: empty fails, fitted passes ({gf["share"]:.3f} / worst {gf["worst_view"]:.3f} / upper {gf["upper_share"]:.3f}), 4x subdiv matches ({gs["share"]:.3f} / {gs["worst_view"]:.3f}), lid fails upper ({lid_upper:.3f}), poke fails ({poke_n} tris), headrests aligned, gate_uncut folds cabin row')
 
 
+def badge_stage(bad):
+    """The brand badge stage and its gate (#1373, badgegate.selftest): a pass-through with no brand, a badge part at each end on the
+    centreline, bytes the same twice, pictures on a flat backdrop keyed and a busy one refused, and made faults (repaintable, sunk, lifted,
+    off the centreline, facing the sky, a bitten rim) each failing their row."""
+    import badgegate
+    old = os.environ.get('CAR_MM')
+    try: bad += badgegate.selftest()
+    finally:
+        if old is None: os.environ.pop('CAR_MM', None)
+        else: os.environ['CAR_MM'] = old
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -874,8 +886,9 @@ def main():
     seam_floor(bad)
     zebra_grazing_flip(bad)
     uncut_cabin(bad)
+    badge_stage(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':
     import shutil
     try: main()

@@ -377,7 +377,7 @@ export function bindParts(base, masks, { lengthMm, bodySize = null } = {}) {
   let glassIn = 0, glassAll = 0, paneArea = 0
   for (const p of base) {
     const t = p.index.length / 3
-    if (p.kind === 'paint') {
+    if (p.kind === 'paint' || p.kind === 'badge') {   // a badge (#1373) goes with the panel it sits on
       const png = masks.get(p.name)
       const L = classifyPaint(p.vertex, p.index, grid, png ? readPng(png) : null)
       const first = panes.length
@@ -419,7 +419,7 @@ export function bindParts(base, masks, { lengthMm, bodySize = null } = {}) {
 /** Reorders one level's part by labels (level 0's own, or transferred from it) and returns its index and ranges. */
 export function bindLevelPart(labels, part, isLevel0) {
   const L = labels.get(part.name)
-  const { part: pl, pane } = isLevel0 ? L : part.kind === 'paint' ? transferLabels(L, part.vertex, part.index) : {
+  const { part: pl, pane } = isLevel0 ? L : part.kind === 'paint' || part.kind === 'badge' ? transferLabels(L, part.vertex, part.index) : {
     part: new Uint8Array(part.index.length / 3).fill(L.part[0] ?? 0), pane: new Int16Array(part.index.length / 3).fill(L.pane[0] ?? -1),
   }
   return rangeIndices(part.index, pl, pane)

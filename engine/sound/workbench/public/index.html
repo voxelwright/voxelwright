@@ -1,101 +1,199 @@
 <!doctype html>
-<html lang="en" data-vx-look="slim" data-theme="dark" data-vx-finish="alloy">
+<html lang="en" data-vx-look="slim" data-theme="dark" data-vx-surface="hardware">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <title>Audio Studio · AW-03 · Voxelwright Audio Workbench</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2316181c'/%3E%3Crect x='3' y='6' width='2' height='4' fill='%23ff4f24'/%3E%3Crect x='7' y='3' width='2' height='10' fill='%23ff4f24'/%3E%3Crect x='11' y='5' width='2' height='6' fill='%23ff4f24'/%3E%3C/svg%3E">
+  <title>Audio Studio · Audio-03 · Voxelwright Audio Workbench</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2316181c'/%3E%3Crect x='3' y='6' width='2' height='4' fill='%232dd47a'/%3E%3Crect x='7' y='3' width='2' height='10' fill='%232dd47a'/%3E%3Crect x='11' y='5' width='2' height='6' fill='%232dd47a'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./kit/voxelmorphism.css">
   <link rel="stylesheet" href="./styles.css">
   <script>
-    // Set the case before the first paint, including when storage is unavailable.
+    // Apply persisted #1351 hardware build (or ?preset= preview) before first paint.
     {
+      const PRESETS = {
+        'obsidian-walnut': { enclosure: 'graphite-walnut', keycapMaterial: 'sculpted-pbt', lightingMode: 'steady', lightingColor: '#FF4726', lightingBrightness: 0.8, hardwareFinish: 'brass-gunmetal', deskMat: 'dark-weave', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+        'prism-poly': { enclosure: 'smoke-poly', keycapMaterial: 'clear-poly', lightingMode: 'spectrum', lightingColor: '#4BE8FF', lightingBrightness: 0.8, hardwareFinish: 'silver-chrome', deskMat: 'slate-navy', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+        'bay-mist-horizon': { enclosure: 'walnut-bronze', keycapMaterial: 'ridgeline-pbt', lightingMode: 'steady', lightingColor: '#FF9E3B', lightingBrightness: 0.8, hardwareFinish: 'brushed-brass', deskMat: 'oatmeal', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+        'carbon-low-pro': { enclosure: 'forged-carbon', keycapMaterial: 'low-profile-pbt', lightingMode: 'steady', lightingColor: '#4BE8FF', lightingBrightness: 0.55, hardwareFinish: 'silver-titanium', deskMat: 'sf-topo', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+        'glossy-white-ceramic': { enclosure: 'glazed-ceramic', keycapMaterial: 'glazed-ceramic', lightingMode: 'steady', lightingColor: '#FF4726', lightingBrightness: 0.8, hardwareFinish: 'mirror-chrome', deskMat: 'dove-felt', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+        'atomic-jade': { enclosure: 'jade-poly', keycapMaterial: 'frosted-jade', lightingMode: 'steady', lightingColor: '#FF7A2F', lightingBrightness: 0.8, hardwareFinish: 'satin-brass', deskMat: 'dark-weave', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+        'atomic-purple': { enclosure: 'purple-poly', keycapMaterial: 'frosted-purple', lightingMode: 'steady', lightingColor: '#4BE8FF', lightingBrightness: 0.8, hardwareFinish: 'blasted-chrome', deskMat: 'plum', syncMatToEnclosure: true, switchSound: 'tactile-brown' },
+      }
+      const MAT_FOR = {
+        'graphite-walnut': 'dark-weave',
+        'smoke-poly': 'slate-navy',
+        'walnut-bronze': 'oatmeal',
+        'forged-carbon': 'sf-topo',
+        'glazed-ceramic': 'dove-felt',
+        'jade-poly': 'forest-weave',
+        'purple-poly': 'plum',
+      }
       const params = new URLSearchParams(location.search)
       const theme = params.get('theme')
       if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
-      const finishes = ['alloy', 'walnut', 'smoke', 'opal']
-      let finish = params.get('finish')
-      if (!finishes.includes(finish)) {
-        try { finish = localStorage.getItem('voxelwright-audio-finish') } catch {}
+      const preset = params.get('preset')
+      let build = Object.hasOwn(PRESETS, preset) ? PRESETS[preset] : null
+      if (!build) {
+        try {
+          const saved = JSON.parse(localStorage.getItem('vw.hwBuild') || 'null')
+          if (saved && typeof saved === 'object') build = { ...PRESETS['obsidian-walnut'], ...saved }
+        } catch {}
       }
-      if (finishes.includes(finish)) document.documentElement.dataset.vxFinish = finish
+      build ||= PRESETS['obsidian-walnut']
+      const root = document.documentElement
+      root.setAttribute('data-vx-enclosure', build.enclosure)
+      root.setAttribute('data-vx-keycap-material', build.keycapMaterial)
+      root.setAttribute('data-vx-lighting-mode', build.lightingMode)
+      root.setAttribute('data-vx-lighting-color', build.lightingColor)
+      root.setAttribute('data-vx-lighting-brightness', String(build.lightingBrightness))
+      root.setAttribute('data-vx-hardware-finish', build.hardwareFinish)
+      root.setAttribute('data-vx-desk-mat', build.deskMat)
+      root.setAttribute('data-vx-sync-mat-to-enclosure', String(build.syncMatToEnclosure))
+      root.setAttribute('data-vx-switch-sound', build.switchSound)
+      root.setAttribute('data-vx-mat', build.syncMatToEnclosure ? (MAT_FOR[build.enclosure] || 'dark-weave') : build.deskMat)
+      root.style.setProperty('--vx-craft-led', build.lightingColor)
+      root.style.setProperty('--vx-craft-brightness', String(build.lightingBrightness))
     }
   </script>
 </head>
 <body>
-  <div id="app" class="app vx-deck aw03-chassis" data-vx-finish="alloy">
-    <span class="vx-bolt tl" aria-hidden="true"></span>
-    <span class="vx-bolt tr" aria-hidden="true"></span>
-    <span class="vx-bolt bl" aria-hidden="true"></span>
-    <span class="vx-bolt br" aria-hidden="true"></span>
-    <span class="cheek-screw left" aria-hidden="true"></span>
-    <span class="cheek-screw right" aria-hidden="true"></span>
-    <header class="deck" id="deck">
-      <div class="brand">
-        <span class="brand-led" aria-hidden="true"></span>
-        <div class="brand-copy">
-          <h1>Audio Studio · AW-03</h1>
-          <span class="brand-sub">VOXELWRIGHT</span>
-        </div>
-      </div>
+  <div class="vx-craft-mat desk-mat">
+    <div id="app" class="app vx-craft-deck audio03-chassis">
+      <span class="vx-bolt tl" aria-hidden="true"></span>
+      <span class="vx-bolt tr" aria-hidden="true"></span>
+      <span class="vx-bolt bl" aria-hidden="true"></span>
+      <span class="vx-bolt br" aria-hidden="true"></span>
+      <span class="cheek-screw left" aria-hidden="true"></span>
+      <span class="cheek-screw right" aria-hidden="true"></span>
+      <div class="vx-craft-plate console-plate">
+        <header class="deck" id="deck">
+          <div class="brand">
+            <div class="brand-badge" aria-hidden="true">
+              <span class="brand-led"></span>
+              <svg class="brand-eq" viewBox="0 0 16 14" width="16" height="14">
+                <rect x="1" y="6" width="2.5" height="7" rx="0.8"/>
+                <rect x="5" y="2" width="2.5" height="11" rx="0.8"/>
+                <rect x="9" y="4" width="2.5" height="9" rx="0.8"/>
+                <rect x="13" y="7" width="2.5" height="6" rx="0.8"/>
+              </svg>
+            </div>
+            <div class="brand-copy">
+              <h1>Audio Studio</h1>
+              <span class="brand-sub">VOXELWRIGHT · Audio-03</span>
+            </div>
+          </div>
 
-      <div class="mode-bank aw-mode-rail" role="radiogroup" aria-label="Audio category">
-        <label class="mode-tab vx-rail-key" data-tab="sfx"><input type="radio" name="mode" value="sfx" checked>Effects <span class="tab-count" id="count-sfx">0</span></label>
-        <label class="mode-tab vx-rail-key" data-tab="bed"><input type="radio" name="mode" value="bed">Beds <span class="tab-count" id="count-bed">0</span></label>
-        <label class="mode-tab vx-rail-key" data-tab="music"><input type="radio" name="mode" value="music">Music <span class="tab-count" id="count-music">0</span></label>
-        <label class="mode-tab vx-rail-key" data-tab="radio"><input type="radio" name="mode" value="radio">Radio <span class="tab-count" id="count-radio">0</span></label>
-      </div>
+          <div class="mode-well">
+            <div class="vx-craft-tabs mode-bank" role="tablist" aria-label="Audio category" data-caps="field" style="--vx-craft-tab-count: 4">
+              <button type="button" role="tab" class="vx-craft-key mode-tab" data-tab="sfx" aria-selected="true" style="--vx-craft-tab-position: 0%">
+                <span class="vx-craft-cap"><span class="vx-craft-legend">Effects <span class="tab-count" id="count-sfx">0</span></span></span>
+                <span class="vx-craft-led" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="vx-craft-key mode-tab" data-tab="bed" aria-selected="false" style="--vx-craft-tab-position: 33.333%">
+                <span class="vx-craft-cap"><span class="vx-craft-legend">Beds <span class="tab-count" id="count-bed">0</span></span></span>
+                <span class="vx-craft-led" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="vx-craft-key mode-tab" data-tab="music" aria-selected="false" style="--vx-craft-tab-position: 66.667%">
+                <span class="vx-craft-cap"><span class="vx-craft-legend">Music <span class="tab-count" id="count-music">0</span></span></span>
+                <span class="vx-craft-led" aria-hidden="true"></span>
+              </button>
+              <button type="button" role="tab" class="vx-craft-key mode-tab" data-tab="radio" aria-selected="false" style="--vx-craft-tab-position: 100%">
+                <span class="vx-craft-cap"><span class="vx-craft-legend">Radio <span class="tab-count" id="count-radio">0</span></span></span>
+                <span class="vx-craft-led" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
 
-      <div class="status-strip">
-        <div class="provider-pill">
-          <span class="pilot" id="pill-fal" tabindex="0" aria-describedby="tip-fal"><span class="pilot-lens" id="dot-fal" data-vx-light="warm" aria-hidden="true"></span><span class="pilot-name">fal.ai</span></span>
-          <span class="provider-sep" aria-hidden="true">·</span>
-          <span class="pilot" id="pill-gemini" tabindex="0" aria-describedby="tip-gemini"><span class="pilot-lens" id="dot-gemini" data-vx-light="warm" aria-hidden="true"></span><span class="pilot-name">Lyria 3</span></span>
-        </div>
-        <span class="vx-tooltip" id="tip-fal" role="tooltip" popover="manual" data-vx-side="bottom">fal.ai provider status</span>
-        <span class="vx-tooltip" id="tip-gemini" role="tooltip" popover="manual" data-vx-side="bottom">Lyria 3 provider status</span>
-        <button class="vx-button vx-hw-key pilot drafts-key" id="btn-drafts-pill" hidden aria-describedby="tip-drafts"><span class="pilot-lens" data-vx-light="warm" aria-hidden="true"></span><span id="drafts-count-label">0 drafts</span></button>
-        <span class="vx-tooltip" id="tip-drafts" role="tooltip" popover="manual" data-vx-side="bottom">Open the first unsaved draft</span>
-        <button class="vx-button vx-hw-key pilot" id="btn-mcp-info" aria-describedby="tip-mcp"><span class="pilot-lens" data-vx-light="signal" aria-hidden="true"></span>MCP</button>
-        <span class="vx-tooltip" id="tip-mcp" role="tooltip" popover="manual" data-vx-side="bottom">MCP access for AI agents</span>
-        <button class="vx-button vx-hw-key" data-vx-kind="main" id="btn-save-all" hidden>Save all</button>
-        <button class="vx-button vx-hw-key" data-vx-kind="main" id="btn-auth-login" hidden title="Sign in as owner to edit and regenerate audio">Sign in</button>
-        <button class="vx-button vx-hw-key" id="btn-auth-logout" hidden title="Sign out of owner edit session">Sign out</button>
-        <div class="finish-bank" role="group" aria-label="Console finish">
-          <button type="button" data-finish="alloy" aria-label="Obsidian &amp; Alloy" title="Obsidian" aria-pressed="true"></button>
-          <button type="button" data-finish="walnut" aria-label="Walnut" title="Walnut" aria-pressed="false"></button>
-          <button type="button" data-finish="smoke" aria-label="Smoke" title="Smoke" aria-pressed="false"></button>
-          <button type="button" data-finish="opal" aria-label="Opal" title="Opal" aria-pressed="false"></button>
-        </div>
-      </div>
-    </header>
+          <div class="status-strip">
+            <div class="provider-pill">
+              <span class="pilot" id="pill-fal" tabindex="0" aria-describedby="tip-fal"><span class="pilot-lens" id="dot-fal" data-vx-light="warm" aria-hidden="true"></span><span class="pilot-name">fal.ai</span></span>
+              <span class="pilot" id="pill-gemini" tabindex="0" aria-describedby="tip-gemini"><span class="pilot-lens" id="dot-gemini" data-vx-light="warm" aria-hidden="true"></span><span class="pilot-name">Lyria 3</span></span>
+            </div>
+            <span class="vx-tooltip" id="tip-fal" role="tooltip" popover="manual" data-vx-side="bottom">fal.ai provider status</span>
+            <span class="vx-tooltip" id="tip-gemini" role="tooltip" popover="manual" data-vx-side="bottom">Lyria 3 provider status</span>
+            <button type="button" class="vx-craft-key pilot drafts-key" id="btn-drafts-pill" hidden aria-describedby="tip-drafts">
+              <span class="vx-craft-cap"><span class="vx-craft-legend"><span class="pilot-lens" data-vx-light="warm" aria-hidden="true"></span><span id="drafts-count-label">0 drafts</span></span></span>
+              <span class="vx-craft-led" aria-hidden="true"></span>
+            </button>
+            <span class="vx-tooltip" id="tip-drafts" role="tooltip" popover="manual" data-vx-side="bottom">Open the first unsaved draft</span>
+            <button type="button" class="vx-craft-key pilot" id="btn-mcp-info" aria-describedby="tip-mcp">
+              <span class="vx-craft-cap"><span class="vx-craft-legend"><span class="pilot-lens" data-vx-light="signal" aria-hidden="true"></span>MCP</span></span>
+              <span class="vx-craft-led" aria-hidden="true"></span>
+            </button>
+            <span class="vx-tooltip" id="tip-mcp" role="tooltip" popover="manual" data-vx-side="bottom">MCP access for AI agents</span>
+            <button type="button" class="vx-craft-key" data-vx-kind="main" id="btn-save-all" hidden>
+              <span class="vx-craft-cap"><span class="vx-craft-legend">Save all</span></span>
+              <span class="vx-craft-led" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="vx-craft-key" data-vx-kind="main" id="btn-auth-login" hidden title="Sign in as owner to edit and regenerate audio">
+              <span class="vx-craft-cap"><span class="vx-craft-legend">Sign in</span></span>
+              <span class="vx-craft-led" aria-hidden="true"></span>
+            </button>
+            <button type="button" class="vx-craft-key" id="btn-auth-logout" hidden title="Sign out of owner edit session">
+              <span class="vx-craft-cap"><span class="vx-craft-legend">Sign out</span></span>
+              <span class="vx-craft-led" aria-hidden="true"></span>
+            </button>
+            <a id="btn-finish" class="vx-craft-key finish-link" href="https://voxels.world/studio/finish" aria-label="Finish &amp; Fittings" title="Customize hardware enclosure, keycaps, lighting &amp; desk mat">
+              <span class="vx-craft-cap"><span class="vx-craft-legend"><span class="finish-full">Finish &amp; Fittings</span><span class="finish-short" aria-hidden="true">Finish</span></span></span>
+              <span class="vx-craft-led" aria-hidden="true"></span>
+            </a>
+          </div>
+        </header>
 
-    <main id="workspace" class="workspace">
-      <aside id="sidebar" class="sidebar" aria-label="Library">
-        <div id="sidebar-head" class="sidebar-head"></div>
-        <div id="sidebar-body" class="sidebar-body vx-fade-y"></div>
-      </aside>
-      <div class="vx-groove split" data-vx-way="down" role="separator"></div>
-      <section id="detail" class="detail" aria-live="off"></section>
-    </main>
+        <main id="workspace" class="workspace">
+          <aside id="sidebar" class="sidebar" aria-label="Library">
+            <div id="sidebar-head" class="sidebar-head"></div>
+            <div id="sidebar-body" class="sidebar-body">
+              <div class="vx-scroll vx-craft-aperture" id="cue-aperture">
+                <div class="vx-scroll-well">
+                  <div class="vx-scroll-view" id="cue-scroll-view" tabindex="0" role="region" aria-label="Audio cues"></div>
+                </div>
+                <span class="vx-scroll-bar" id="cue-scroll-bar" data-vx-fader aria-hidden="true"></span>
+              </div>
+            </div>
+          </aside>
+          <div class="vx-groove split" data-vx-way="down" role="separator"></div>
+          <section id="detail" class="detail" aria-live="off"></section>
+        </main>
 
-    <footer class="transport" id="transport">
-      <button id="pb-toggle" class="vx-button vx-hw-key transport-key" data-vx-kind="main" aria-label="Play or stop (Space)"><span class="transport-glyph" aria-hidden="true">▶</span><span class="transport-word">Play</span></button>
-      <div class="vx-recess readout">
-        <div class="readout-text">
-          <div id="pb-title" class="player-title">Ready to audition</div>
-          <div id="pb-sub" class="player-sub">Space plays · ↑ ↓ move · R regenerates · ⌘S saves the draft</div>
-        </div>
-        <div class="readout-clock vx-oled"><span id="pb-time">0:00</span><span class="clock-sep">/</span><span id="pb-dur">0:00</span></div>
+        <footer class="transport" id="transport">
+          <button id="pb-toggle" class="vx-craft-key transport-key" type="button" data-vx-kind="main" aria-pressed="false" aria-label="Play or stop (Space)">
+            <span class="vx-craft-cap"><span class="vx-craft-legend"><span class="transport-glyph" aria-hidden="true">▶</span><span class="transport-word">Play</span></span></span>
+            <span class="vx-craft-led" aria-hidden="true"></span>
+          </button>
+          <div class="vx-craft-display readout">
+            <div class="readout-text">
+              <div id="pb-title" class="player-title">Ready to audition</div>
+              <div id="pb-sub" class="player-sub"><kbd class="vx-craft-kbd">Space</kbd> plays · <kbd class="vx-craft-kbd">↑</kbd> <kbd class="vx-craft-kbd">↓</kbd> move · <kbd class="vx-craft-kbd">R</kbd> regenerates · <kbd class="vx-craft-kbd">⌘S</kbd> saves</div>
+            </div>
+            <div class="readout-clock"><span id="pb-time">0:00</span><span class="clock-sep">/</span><span id="pb-dur">0:00</span></div>
+          </div>
+          <div class="seek">
+            <div class="vx-craft-range seek-fader" id="pb-seek-wrap">
+              <input id="pb-seek" type="range" min="0" max="1000" value="0" aria-label="Seek">
+              <div class="vx-craft-track" aria-hidden="true">
+                <div class="vx-craft-segments" id="pb-seek-segments"></div>
+                <div class="vx-craft-fader-thumb"></div>
+              </div>
+            </div>
+          </div>
+          <button id="pb-loop" class="vx-craft-key loop-key" type="button" aria-pressed="false">
+            <span class="vx-craft-cap"><span class="vx-craft-legend"><span class="loop-glyph" aria-hidden="true">↻</span><span>Loop</span></span></span>
+            <span class="vx-craft-led" aria-hidden="true"></span>
+          </button>
+          <div class="vol">
+            <label class="roller" for="pb-vol">
+              <span class="vx-craft-range vx-craft-roller" id="pb-vol-wrap">
+                <input id="pb-vol" type="range" min="0" max="100" value="85" aria-label="Monitor volume">
+                <span class="vx-craft-track" aria-hidden="true"><span class="vx-craft-cylinder"></span></span>
+              </span>
+              <span class="dial-label">VOL <output id="pb-vol-out" for="pb-vol">85</output></span>
+            </label>
+          </div>
+        </footer>
       </div>
-      <label class="seek" for="pb-seek"><span class="sr-only">Seek</span><span class="vx-slider seek-fader vx-fader" id="pb-seek-wrap" style="--vx-fader-fill: 0"><input id="pb-seek" type="range" min="0" max="1000" value="0"><span class="vx-fader-thumb" aria-hidden="true"></span></span></label>
-      <button id="pb-loop" class="vx-toggle-button vx-hw-key loop-key" type="button" aria-pressed="false"><span class="vx-led-pip" aria-hidden="true"></span>Loop</button>
-      <div class="vol">
-        <span class="vx-rotary vol-dial" data-vx-pips="9"><input id="pb-vol" type="range" min="0" max="100" value="85" aria-label="Monitor volume"></span>
-        <label for="pb-vol" class="dial-label">Vol <output id="pb-vol-out" for="pb-vol">85</output></label>
-      </div>
-    </footer>
+    </div>
   </div>
 
   <dialog id="mcp-dialog" class="vx-dialog modal" aria-labelledby="mcp-title" data-vx-instant>

@@ -16,10 +16,8 @@ than flat CSS glass — by refining the kit itself into a compact, low-profile h
 keycaps with 1.5-voxel press travel, translucent smoked polycarbonate (`transmission: 0.14–0.15`) with Fresnel rim
 gleam, deep cobalt enamel (`transmission: 0.06`) on primary/active actions, and a hollow stepped octagonal voxel
 thumbstick gimbal with backlit compass ticks and a sculpted concave voxel cap. Layout stays lean and contextual: Credits
-moves out of HUD corners (both first view and play) into the Settings panel's keys, and Mapillary attribution moves out of the HUD and minimap into the Credits card; the Make composer collapses to a slim voxel trigger
-(`✦ Make ↵` bottom-right on desktop, `✦` 44×44 voxel key bottom-left on mobile that fades out while steering) and
-expands into a centered composer only when opened; mobile puts the minimap top-left, the Settings (`⚙`) slim voxel key alone top-right, the hollow voxel thumbstick under the left thumb, compact
-icon-led slim voxel thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
+moves out of HUD corners (both first view and play) into the Settings panel's keys, and Mapillary attribution moves out of the HUD and minimap into the Credits card; the Make composer expands into a centered composer only when opened (the earlier Nov 26 bottom-left `✦` Make mobile trigger and Car key were superseded on Dec 10–11 by #1333, which permanently removes `Make`, `Car`, and `Fly` from mobile on-foot HUD); mobile puts the minimap top-left, the hollow voxel thumbstick under the left thumb, compact
+icon-led thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
 
 **Cross-lane slots (November 26):**
 - **Popups by touch (#1276):** nothing in the middle half across by the middle third down. Upright, `#notices`, the
@@ -30,10 +28,7 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   the thumb keys, shown only within 2 m of a vehicle that is looked at. No pill or label floats over a vehicle. At a desk
   or with a pad there is only F / Triangle, plus one top-left line until the player has got in once
   (`test/enter-vehicle.mjs`, `test/hud-thumb-keys.mjs`).
-- **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button`):** `44×44` slim voxel key
-  sitting at `left: safe + 66px, bottom: safe + 14px` beside `✦` Make (`SLIM_ICONS.car`), auto-hiding while steering,
-  riding, choosing a tool, or with a drawer/composer open. At rest it goes as `✦` goes (put away in quiet, dimmed with
-  the wheel) and takes no tap while put away (#255).
+- **On-foot bottom-left mobile zone (#1333 — supersedes Nov 26 `summon` / `Make` keys):** keep bottom-left completely unobstructed for the floating hollow movement thumbstick. `Make`, `Car`, and `Fly` are permanently removed from the mobile on-foot HUD; vehicle entry and world interactions use a single conditional right-arc octagonal lens (steering wheel near a vehicle, hand near an interactable, hidden at rest).
 - **Touch driving schemes (#140, `engine/page/drive-touch.ts`, `.dt-cluster` in `[data-panel="living"]`):** one way to
   steer and one way to drive, never two at once (#75's stick steered and, with no pedal held, drove too). The left half of
   the picture turns the head while driving (`input.stickSide = null`), except with Slide, where it is a slide that steers
@@ -72,17 +67,18 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel
   and the slide's mark beside Boost, or when left-handed a driving cluster only as tall as two short rows). `sf-hud.mjs` counts it among the controls that must not meet; `sf-drive-touch.mjs` shows it over
   each scheme in both hands.
-- **Desk size (#1184):** the HUD is laid out for a window 730 px tall and zoomed by `--hud-scale`
-  (`hud-shell.ts`). The minimap's base is 188 × 117, which is 16% of the height; keep it between 1/7 and 1/5
-  (`test/hud-scale.mjs`). Resize the whole HUD through the scale, never one panel by viewport units.
+- **Desk size (#1184, refined #1376):** the HUD is laid out for a window 730 px tall and zoomed by `--hud-scale`
+  (`hud-shell.ts`). The minimap uses a strict `2:1` aspect ratio with base height ~16% of 730 px (e.g. `234 × 117`
+  or `220 × 110`, keeping height between 1/7 and 1/5 in `test/hud-scale.mjs`). Resize the whole HUD through the scale,
+  never one panel by viewport units.
 - **16:9 HUD (#1184, off by default):** on a wider screen `--hud-inset` brings the corner pieces to the edges of a
   16:9 band. It is a margin on each piece (the two lists beside the zoom rule in `play-hud.ts`), never on a root, so
   marks on the world and the crosshair stay put. A new piece anchored to a side joins its list.
-- **A narrow desk window (#712):** with a fine pointer the minimap stays bottom left and the speed (`drive-hud`) bottom
-  right, so the minimap narrows with the window (`--mm-w: min(188px, 100vw - 250px)`, 140 × 87 at 390 px wide) to keep
-  clear of the speed with DRIFT lit; the street's name and the wand's key over it stand on `--mm-h`. A browser check
-  sized like a phone without touch emulation gets this layout, not the phone's (`test/intro-hud.mjs` checks the two
-  apart in the intro's chase).
+- **A narrow desk window (#712, refined #1376):** with a fine pointer the minimap stays bottom left and the tachometer
+  bottom right, so the minimap narrows with the window while preserving its `2:1` aspect ratio (e.g. `140 × 70` at
+  390 px wide) to keep clear of the right-corner driving cluster; the street header sits inside the top of the frame.
+  A browser check sized like a phone without touch emulation gets this layout, not the phone's (`test/intro-hud.mjs`
+  checks the two apart in the intro's chase).
 
 **Direction (owner, November 26, #75):** the Make bar opened must always have a way out by touch: a × key before the
 line, a press anywhere on the picture (its click is swallowed, so it does nothing else), or Escape; each gives the keys
@@ -116,12 +112,18 @@ else, and `sf-hud` reports the wheel as a menu.
 chamfers, recessed bolts, milled grooves: `css/hardware-v2.css`, kit SPEC "Machined smoked-glass look") with one action
 accent, Golden Gate Vermilion `#FF4F24`; mint-teal is for navigation and N2O only. Pieces stand `--vx-hud-edge` from the
 edges (9 px of HUD layout, about half the old 14–18 px, ~13 px at 1080p), never inside the safe area. A piece shows
-only while it matters (rule 8): health on a hit, below full and 10 s after (`createHealthVisibility`), wanted stars
+only while it matters (rule 8): health only when damaged within the last `10 s` or below `50%` (`createHealthVisibility`, refined Dec 11 below), wanted stars
 while wanted, the weapon pod while armed (no `[TAB]`, no `ACC`). Missions, dispatch and stunts share the top-centre
 `slot:event` banner (`eventBannerView`, `renderEventBanner`, `.vx-event-banner`). The speedometer reads `vw.speedUnit`
 (`mph` by default) and `vw.showSpeedo` through `loadSpeedUnit` / `loadShowSpeedo`. The wheel grows to eight numbered
 slots with the world blurred and single-player time slowed while it is open. `test/ui-gates.mjs` holds the tokens and
 helpers.
+
+**Direction (owner, December 11, #1333, #1376, #1378, #1383):** Wave 2 HUD hardware craft parity.
+- **Health visibility refined:** show the razor-slim 10-segment health strip (`+` glyph on left, matching the exact height of the single-line weapon strip) **only when damaged within the last `10 s` OR health `< 50%`** (not `< 100%`).
+- **Unified `2:1` minimap & clear driving corners:** Desktop, Mobile Portrait and Mobile Landscape share one uniform-border `2:1` minimap with the general street or cross-street header seated **inside** the top of the frame (never specific building numbers; `< 500 ft` GPS next-turn prompt while driving; zero `M` keycap). Desktop driving keeps top-left and top-right clear at rest (>95% open world); mobile driving docks the compact N₂O-crowned circular tachometer top-center-left beside the minimap so bottom touch pads stay clear.
+- **Opacity tiers & theme propagation:** ~72% smoked polycarbonate for corner telemetry (`minimap`, `health`/`weapon`/`wanted`, `N₂O-crowned tachometer`), ~84% for momentary decks (`8-slot Radial Wheel` with visibly present unlit milled LED grooves on all 8 bays + dark smoked-glass center OLED, and `Quick Radio Head Unit` with static etched `⏻ RADIO` emerald LED keycap), and ~55% frosted smoked glass with zero opaque backing plate for chamfered octagonal mobile touch lenses. All live HUD bezels inherit the active 7-theme `Finish & Fittings` build (#1351 / #1360).
+- **Mobile touch & Quick Radio:** keep `Make`, `Car` and `Fly` permanently removed; keep bottom-left open for the floating hollow stick; show one conditional steering-wheel/hand octagonal lens on the right thumb arc only when in range; wire the top-right live-animated `Radio` waveform (`|||`) octagon to tap-toggle power and press-and-hold to drop the Quick Radio deck (mirroring PC `Q` in-car / `N` on-foot and Gamepad D-pad Left tap / double-tap / hold).
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a

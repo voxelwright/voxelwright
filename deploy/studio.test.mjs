@@ -534,7 +534,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.match(csp, /frame-ancestors 'none'/)
     assert.doesNotMatch(csp, /wasm-unsafe-eval|, default-src/)
     const audioHtml = await audioPage.text()
-    assert.match(audioHtml, /AW-03/)
+    assert.match(audioHtml, /Audio-03/)
     const assets = [...audioHtml.matchAll(/(?:href|src)="(\.\/[^"]+)"/g)].map(([, url]) => url)
     assert.equal(assets.length, 3)
     for (const specifier of assets) {

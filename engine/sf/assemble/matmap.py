@@ -257,7 +257,12 @@ def attach(src, dst, mat_png, coat_png, node='outside'):
     """The car plus the map as `extras.materialTexture`, its G/B as the standard metallicRoughnessTexture (factors 1) and its A as a
     KHR_materials_clearcoat texture, so glTF readers show the same material the game reads."""
     import glbw
-    J, B = glbw.load(src); B = bytearray(B)
+    J, B = glbw.load(src); J, B = attach_json(J, B, mat_png, coat_png, node); glbw.save(dst, J, B, {})
+
+
+def attach_json(J, B, mat_png, coat_png, node='outside'):
+    """attach() on a loaded GLB (glbw.load's J and B): returns (J, B) with the map added (badge.py adds a map this way when the car has none)."""
+    B = bytearray(B)
     def add_image(png, name):
         while len(B) % 4: B.append(0)
         J['bufferViews'].append({'buffer': 0, 'byteOffset': len(B), 'byteLength': len(png)}); B.extend(png)
@@ -272,7 +277,7 @@ def attach(src, dst, mat_png, coat_png, node='outside'):
     mat.setdefault('extensions', {})['KHR_materials_clearcoat'] = {'clearcoatFactor': 1.0, 'clearcoatTexture': {'index': tc}, 'clearcoatRoughnessFactor': 0.04}
     used = J.setdefault('extensionsUsed', [])
     if 'KHR_materials_clearcoat' not in used: used.append('KHR_materials_clearcoat')
-    glbw.save(dst, J, bytes(B), {})
+    return J, bytes(B)
 
 
 VIEW_AXES = {'left': ((0, 0, -1.), (-1., 0, 0), (0, 1., 0)), 'front': ((1., 0, 0), (0, 0, -1.), (0, 1., 0)),

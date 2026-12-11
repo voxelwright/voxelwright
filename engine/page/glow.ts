@@ -145,6 +145,14 @@ fn tonemapGt7(rgb: vec3f) -> vec3f {
   return select(12.92*y, 1.055*pow(y,vec3f(1.0/2.4))-.055, y > vec3f(.0031308));
 }
 `
+/**
+ * The picture's display transform alone, defining `fn displayColor(x: vec3f) -> vec3f` (#1360): the hardware UI pass
+ * (hw-ui/) maps the light it refracts through glass with it, so the world seen through a panel is the world around it.
+ */
+export const DISPLAY_TRANSFORM_WGSL = TONE + (GT7 ? GT7_WGSL : '') + `
+fn displayColor(x: vec3f) -> vec3f { return ${GT7 ? 'tonemapGt7' : TONEMAP_ACES ? 'tonemapAces' : 'tonemapAgX'}(x); }
+`
+
 const DISPLAY = TONE + (GT7 ? GT7_WGSL : '') + `
 override RCAS: bool = false;
 override RAIN: bool = false;
@@ -1176,6 +1184,8 @@ export type GlowPass = GlowDraw & {
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
   setExposureScale(scale: number): void
+  /** The exposure the last draw mapped the picture with (before `?adapt=1`'s GPU meter, which it does not read back). */
+  exposure(): number
   destroy(): void
 }
 
@@ -1860,6 +1870,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   }
 
   let exposureScale = 1.0
+  let lastExposure = DAY_EXPOSURE
   const setExposureScale = (scale: number) => {
     exposureScale = Number.isFinite(scale) ? Math.max(0.05, Math.min(8.0, scale)) : 1.0
   }
@@ -1884,7 +1895,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     // Optional pre-bloom linear HDR stages: Stage A (McGuire 2-stage velocity-tile motion blur) -> Stage B (Halo-free DoF + anamorphic bokeh).
     let workSrc: GlowSource = from
     if (ls && (wantMotion || wantDof)) {
-      ensureLookComputeTargets(ls, srcW, srcH, wantMotion, wantDof)
+      const lookAlloc = from.allocSize ?? from.size
+      ensureLookComputeTargets(ls, Math.max(srcW, lookAlloc[0]), Math.max(srcH, lookAlloc[1]), wantMotion, wantDof)
       const groupsX = (srcW + 7) >> 3
       const groupsY = (srcH + 7) >> 3
 
@@ -2069,6 +2081,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const noonScale = GT7 ? 1 - 0.20 * skyDay * highSun * highSun : 1
     const baseExposure = TONEMAP_ACES ? 0.43 : (NIGHT_EXPOSURE + (DAY_EXPOSURE - NIGHT_EXPOSURE) * dayCurve) * noonScale
     const exposure = exposureScale === 1.0 ? baseExposure : baseExposure * exposureScale
+    lastExposure = exposure
     const nightBloom = Math.min(1, night * 1.45)
     const bloomGain = 0.38 + nightBloom * 0.88
     const rcasSharp = Number.isFinite(rcas) ? Math.max(0, Math.min(1, rcas)) : 0
@@ -2273,5 +2286,5 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }
   }
 
-  return Object.assign(draw, { warmFx, warmLook, setExposureScale, destroy })
+  return Object.assign(draw, { warmFx, warmLook, setExposureScale, exposure: () => lastExposure, destroy })
 }

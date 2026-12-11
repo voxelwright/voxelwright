@@ -351,5 +351,24 @@ const stored = (b) => JSON.parse(b.map.get(SAVE_KEY))
   check(tBad.save.get('money') === null && JSON.parse(bBad.map.get(ASIDE_KEY)).some((a) => a.why === 'record money'), 'a negative money record is quarantined aside')
 }
 
+// ── Matte (#1359) is kept in a form a build from before it still reads: its check would otherwise drop the whole record.
+{
+  const OLD_FINISHES = [null, 0, 1, 2, 3, 4]
+  const b = browser(), a = b.tab(), c = b.tab()
+  const seen = []
+  c.save.watch('owned', (v) => seen.push(v?.cars[0].respray.finish))
+  const matte = { colour: '#d81f1c', finish: 10 }
+  a.save.set('owned', { cars: [{ model: 'first', bought: 1, respray: matte }, { model: 'second', bought: 2 }] })
+  a.save.set('car', { car: { from: 'summon', model: 'first', color: 'red', respray: matte }, pose: { x: 0, y: 0, z: 0, yaw: 0 }, left: 1, realm: null, release: null })
+  a.save.flush()
+  const kept = [stored(b).records.owned.value.cars[0].respray, stored(b).records.car.value.car.respray]
+  check(kept.every((r) => OLD_FINISHES.includes(r.finish)), `a Matte respray is stored with a finish an older build accepts (${kept.map((r) => r.finish)})`)
+  const again = b.tab().save
+  check(again.get('owned')?.cars[0].respray.finish === 10 && again.get('car')?.car.respray?.finish === 10 && again.get('owned')?.cars.length === 2, 'and reads back as Matte')
+  check(seen.join() === '10', `another tab's watcher is told Matte too (${seen})`)
+  a.save.set('owned', { cars: [{ model: 'first', bought: 1, respray: { colour: '#d81f1c', finish: 2 } }] })
+  check(a.save.get('owned')?.cars[0].respray?.finish === 2, 'Satin stays Satin')
+}
+
 if (failures.length) { console.error(`\n${failures.length} failed`); process.exit(1) }
 console.log('\nsave: all checks passed')

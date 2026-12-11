@@ -20,6 +20,42 @@
   A fixed top plate and its lip hide the lower skirt as a cap descends. A latched key rises back
   to rest while its own fitting stays lit. Show the dark fitting on every inactive tab, list
   row, switch and VU pinhole. Light stays in the fitting and on its immediate walls.
+- **Physical fittings (#1351, owner, December 11, 2026):** caps descend into fixed sockets and return
+  to full height after release (disclosure triggers are the sole exception per `engine/kit/SPEC.md`
+  and stay seated while their panel is open). Dark LED grooves and lenses remain visible at rest on
+  every inactive tab, list row, finish switch, radial weapon bay, radio control, health segment,
+  wanted star, N₂O crown segment, sidebar item, mobile nav tab and VU pinhole — zero LEDs appearing
+  out of nowhere. Light stays in the fitting and bounces softly off its immediate cavity walls.
+  Two-state switches (such as `Headlamps`, `Play All Animations`, and mobile `Desktop/Mobile` mode)
+  use horizontal or vertical machined brushed-metal bat-handle toggles with recessed LED dots for
+  consistency across consoles and the UI Kit workbench (`#1385`).
+- **Static etched legends & carved desktop dual-legends (owner, December 11, 2026):** etched hardware
+  legends never rewrite themselves to show state — e.g. the radio power switch stays etched `⏻ RADIO`
+  and expresses state solely through its recessed LED bar (Signal Emerald when ON, dark unlit groove
+  when OFF). Primary desktop keycap shortcuts sit as subtle muted bone-white (`~65%` brightness)
+  carved top-left legends directly on the keycap face (`P` on `Start`, `1`/`2`/`3`/`4` on Studio Hub
+  bays — with Bay 3 pairing `3 Customize hardware` and `4 UI Kit` side-by-side — `S` on Escape
+  Settings `Studio`, `Enter`/`Esc` on `Spray`/`Drive out` & `Send report`/`Cancel`, `ESC` on
+  transition `Cancel`, `,`/`.` and `Q`/`N` and `↑`/`↓` on Quick Radio) — never as dangling side pills
+  or bare unboxed etches, and **always omitted on touch/mobile**. Inline text shortcuts render as
+  raised miniature 3D `<kbd>` keycaps.
+- **Curated hardware banks over raw pickers & zero decorative clutter (owner, December 11, 2026):**
+  prefer curated color-family keycap strips (`REC`, `RED`, `BLACK`, `GRAY`, `WHITE`, `BLUE`...) with
+  named shades, a dedicated `FACTORY` stock reset key, and recessed finish-aware enamel paint chips
+  over freeform HSV pickers — shared identically across Car Podium (`Podium-01`) and in-game Garage
+  (`#1359`, `#1379`). Never put `Factory` inside a finish matrix; use six real finishes (`Matte`,
+  `Gloss`, `Metallic`, `Pearl`, `Satin`, `Brushed`). Strip developer codenames, status-dot noise,
+  `EARLY BUILD` / `LIVE` pills, `ACC` labels, and developer VRAM stats from player-facing surfaces
+  (keep only subtle tone-on-tone debossed chassis stamps like `VWS-01`, `Podium-01`, `Audio-03`, `FF-03`).
+- **One engine-first WebGPU Hardware UI Library + protected dark OLED apertures (`#1360`):** both
+  the game and Studio render through one WebGPU hardware UI renderer with real cavities, local groove
+  bounce, pre-tonemap HDR Snell refraction + Beer–Lambert thickness + internal PCB/brass standoffs on
+  translucent builds (`Atomic Purple`, `Atomic Jade`, `Prism Poly`), and scene-light Fresnel specular
+  grazing on opaque builds — backed by one semantic HTML + pure-CSS Lite fallback (toggled by the
+  frosted `WebGPU` pushbutton on `VWS-01`). All seven `Finish & Fittings` builds propagate across
+  Studio, menus, live HUD bezels, tachometer and the 8-slot radial wheel, while internal recessed OLED
+  wells (wheel center hub, time/station readouts, note input) stay dark smoked glass for universal
+  legibility over sunlit streets.
 - Match the optics to the material. Opaque caps keep light at the socket or shine-through legend.
   Frosted caps diffuse internal light across a faint stem silhouette. Clear caps show the switch
   inside with the emitter at the north or south edge, clear of the white legend. Glazed plates
@@ -27,7 +63,7 @@
   emerald, amber and Vermilion for signal level.
 - Keep scroll content behind fixed aperture lips. Seat the scrollbar thumb and roller in their
   own slots and keep the mixer scrub strip dark underneath its segments, including on ceramic.
-  Shortcut labels sit on raised caps.
+  <!-- 2026-12-11: Wave 2 Hardware Craft lock (#1351–#1383); visual refs archived privately on knz-omarchy. -->
 - Prove one working specimen for every new physical control family. Verify its shape on the
   shared voxel renderer, then operate it beside its siblings at normal size. The close-up reveals
   how it is built. The bank reveals whether it belongs on the device.
@@ -58,13 +94,15 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   <!-- 2026-12-07: “Mobile looks today bulky ... Yes better. Desktop shall also be less bulky.” -->
 
 - **Physical hardware vs. in-world software exception.** Primary Voxelwright interfaces (gameplay HUD
-  keys, corner minimap bezel, radial tool wheel, in-game `Esc` settings console, Car Podium, and Audio
-  Studio `AW-02`) use machined voxel hardware (`alloy`, `walnut`, `smoke`, `opal` finishes) rendered in
-  3D WebGPU with local emissive groove bounce and a zero-shift CSS fallback — never flat generic boxes
-  or rounded glass pills. The **in-game smartphone OS, phone apps, and full-screen SF Map** are the
-  intentional exception: clean, refined in-world software (warm charcoal/cream and dark slate) rather
-  than chunky voxel hardware. BayOS and the full-screen World Map stay outside the hardware build
-  scope, including when mounted inside a hardware wrapper.
+  keys, corner minimap bezel, radial tool wheel, quick radio head unit, in-game `Esc` settings console,
+  `F8` bug report console, Garage, Studio Hub `VWS-01`, Car Podium `Podium-01`, Audio Studio
+  `Audio-03`, Finish & Fittings `FF-03`, and the Living UI Kit Workbench `/studio/ui-kit`) use
+  machined hardware rendered in WebGPU with real cavities, local emissive groove bounce, and a
+  zero-shift pure-CSS fallback — never flat generic boxes or stepped pixel borders. The **in-game
+  BayOS smartphone OS, phone apps (including full Radio volume/YouTube browsing), and full-screen SF
+  Map** are the intentional exception: clean, refined frosted-obsidian in-world software (`#1336`,
+  `#1340`) rather than physical hardware controls. BayOS and the full-screen World Map stay outside the
+  hardware build scope, including when mounted inside a hardware wrapper.
   <!-- 2026-12-06: Phone apps & full-screen map are clean software inside the world; hardware UI uses 3D voxel craft with local groove lighting. -->
 
 - **Frequency-gated motion & direct manipulation.** Keyboard-initiated and high-frequency actions
@@ -85,20 +123,51 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   (`alloy`, `opal`, `walnut` with brass trim, `smoke`) carry it. The primitives and tokens live in
   `engine/kit/css/hardware-v2.css` ([kit spec](engine/kit/SPEC.md#machined-smoked-glass-look-ui-v1)).
   <!-- 2026-12-10: #1328 foundation for #1329–#1335. -->
+- **WebGPU hardware is the same markup (#1360).** The engine's hardware pass (`engine/page/hw-ui/`)
+  draws hardware surfaces with real cavities, sinking keycaps, groove LEDs and refracting resin. It reads
+  the same semantic HTML and #1351 build the CSS paints, and its `data-vx-gpu="1"` mark removes paint
+  only, never layout. Author every screen once, as CSS hardware that is complete with no script. Never
+  build a surface that only looks right with the pass. A root is drawn only once it sets
+  `data-vx-gpu-ready`, which says its own chrome steps aside under the strip rules. The DOM sits over the
+  canvas, so a root that keeps an opaque plate of its own would hide everything the pass draws.
 
 - **One accent: Golden Gate Vermilion `#FF4F24`.** Primary keys (Resume, Spray), active LEDs and tabs,
   fader fills, the redline, wanted stars and mission headlines use `--vx-vermilion`. Mint-teal and ice-cyan
   (`--vx-nav-teal`) are kept for navigation only (GPS turn tiles) and N2O boost, so an action never looks
-  like a direction. Focus rings are the finish's own ink (`--vx-hw-focus`), never an accent.
+  like a direction. Focus rings are the finish's own ink (`--vx-hw-focus`), never an accent. Instruments add
+  three locked colours (#1378): Ice Cyan `--vx-n2o-ice` (`#4BE8FF`) for the N₂O crown's LEDs, Warm Bone
+  `--vx-bone` (`#F4F1EA`) for read-outs, and Signal Emerald `--vx-signal-emerald` (`#2EE578`) for health's LEDs.
 
-- **Contextual HUD: show a thing only while it matters.** Peaceful on-foot play shows the minimap and
-  nothing else. Health appears on a hit, stays while below full, and hides 10 s after the last of those
-  (`createHealthVisibility` in `engine/page/hud-shell.ts`). Wanted stars show only while wanted. The weapon
-  pod hides when holstered and carries no `ACC` label (the crosshair shows spread). Mission, dispatch and
-  stunt notices share one slim top-centre `slot:event` banner (`eventBannerView`, `.vx-event-banner`),
-  amber-Vermilion for missions and dispatch, green-teal for stunts, with a progress or timer fill along
-  its bottom. The speedometer reads `vw.speedUnit` (`mph` by default, or `kmh`) and hides with
-  `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes while Settings is open.
+- **Contextual HUD & opacity hierarchy (owner, December 10–11, 2026, #1328–#1383):**
+  - **Opacity tiers by intrusion:** `100%` opaque machined hardware rails for full-focus tools
+    (Studio, Escape Settings, Garage, Bug Report); **~84%** smoked polycarbonate for momentary
+    gameplay decks (`8-slot Radial Wheel`, `Quick Radio Head Unit`); **~72%** smoked polycarbonate
+    for corner telemetry (`2:1 Minimap`, slim health/weapon/wanted strips, `N₂O-crowned Tachometer`);
+    **~55%** frosted smoked glass with **zero opaque backing plate** for mobile capacitive octagonal
+    touch pads so the street stays readable behind every thumb target.
+  - **Show a thing only while it matters:** peaceful on-foot play shows only the uniform-border `2:1`
+    minimap (general street or cross-street seated inside the top of the frame, never specific building
+    numbers; `< 500 ft` GPS turn prompt while driving; no `M` keycap). Desktop top-left health strip
+    (`+` + 10 recessed emerald LED segments) matches the exact razor-slim height of the top-right
+    single-line weapon strip and appears **only when damaged within the last `10 s` OR health
+    `< 50%`** (never just `< 100%`; `createHealthVisibility` in `engine/page/hud-shell.ts`); driving on a
+    desk it tucks under the minimap at its width instead (#1378). Wanted stars show only while wanted. The weapon pod hides when
+    holstered and carries no `TAB` or `ACC` label. District names are brief auto-fading arrival toasts.
+    Desktop driving keeps top-left and top-right clear at rest (>95% open world); mobile driving docks
+    the compact N₂O-crowned tachometer top-center beside the minimap. Mobile on-foot drops `Make`,
+    `Car` and `Fly` permanently, keeps bottom-left unobstructed for the floating hollow stick, puts one
+    conditional steering-wheel/hand octagonal lens on the right arc only when in range, and gives the
+    top-right `Radio` waveform (`|||`) octagon live music animation plus tap-to-toggle / hold-to-open
+    quick tuner.
+  - **Modals & iOS Safari guardrails:** every modal sets `data-vx-modal-open="1"` (hiding `#minimap`
+    and live HUD behind backdrop blur), keeps `font-size: 16px` on inputs to prevent Safari auto-zoom,
+    and pins keyboard-open mobile sheets to `window.visualViewport.height` + `offsetTop`. Studio side
+    cheeks on mobile stay strictly inside the webpage viewport between the iOS status bar and URL bar.
+  - Mission, dispatch and stunt notices share one slim top-centre `slot:event` banner (`eventBannerView`,
+    `.vx-event-banner`), amber-Vermilion for missions and dispatch, green-teal for stunts, with a
+    progress or timer fill along its bottom. The speedometer reads `vw.speedUnit` (`mph` by default, or
+    `kmh`) and hides with `vw.showSpeedo`; saving either fires `HUD_PREFS_EVENT` so the HUD changes
+    while Settings is open.
 
 - **Snug edges.** HUD pieces sit `--vx-hud-edge` (9 px of HUD layout, `HUD_EDGE_PX`) from the screen's
   edges, about half the old 14–18 px: ~13 px at 1080p once `--hud-scale` zooms it, and never inside a

@@ -11,7 +11,7 @@
 //   node engine/sf/assemble/run.mjs --body <glassless.glb> --glass <with-glass.glb> --views <dir> --length-mm <n> --out <dir>
 //        [--baseline <one-mesh.glb>] [--sheet-with-glass <dir> --sheet-no-glass <dir> --sheet-mesh-views <dir>] [--key-views <dir> --key-mesh-views <dir>] [--ref-views <dir>]
 //        [--from <node>] [--to <node>] [--only <node>[,<node>...]] [--force] [--list]
-//        [--route uncut|twomesh] [--reduce fast|blender] [--python <path>] [--blender <path>]
+//        [--route uncut|twomesh] [--reduce fast|blender] [--python <path>] [--blender <path>] [--badge <brand id | picture>] [--badge-place <json>]
 //
 // Python: --python, else VW_ASSEMBLE_PYTHON, else ~/.village/engine/assemble/venv/bin/python (open3d, scipy, numpy, Pillow;
 // see .agents/skills/car-assembler). Blender 4.2 LTS: --blender, else VW_BLENDER, else `blender` on PATH (the `reduce` node needs
@@ -114,6 +114,16 @@ export function budgetFaults(list, route, times, selected = null) {
   return routeNodes(list, route).filter((n) => (!selected || selected.has(n.name)) && n.budgetS && times[n.name]?.ms > n.budgetS * 1000)
     .map((n) => `node ${n.name} took ${(times[n.name].ms / 1000).toFixed(1)} s, over its budget of ${n.budgetS} s (nodes.json budgetS)`)
 }
+/** The badge picture for --badge (#1373): '' for none, a picture path as given (the badge node keys out a flat backdrop), or a
+ * brand id to its shipped flat icon (engine/page/brands/<id>-icon.webp: flat colour and a transparent background). Anything else throws. */
+export function resolveBadge(value, icons = join(HERE, '../../page/brands')) {
+  const v = String(value ?? '').trim()
+  if (!v) return null
+  if (existsSync(resolve(v)) && statSync(resolve(v)).isFile()) return resolve(v)
+  if (/^[a-z0-9][a-z0-9_-]{0,63}$/.test(v) && existsSync(join(icons, `${v}-icon.webp`))) return join(icons, `${v}-icon.webp`)
+  throw new Error(`--badge ${v} is neither a picture nor a brand with an icon in ${icons}`)
+}
+
 /** A node's command, environment and files with every {name} filled in from `vals`; null when its `when` is not given. */
 export function resolveNode(base, vals, tools) {
   if (base.routes && !base.routes.includes(vals.route)) return null   // a node of the other route
@@ -184,6 +194,8 @@ const OPTIONS = {
   'key-views': { type: 'string', description: 'the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node, required on the uncut route' },
   'key-mesh-views': { type: 'string', description: 'with --key-views: the views the body was made from (uncut: --views when not given)' },
   'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node and bespoke wheelpack generator' },
+  badge: { type: 'string', description: "optional, uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (else VW_BADGE; empty: no brand, the car passes through the badge node)" },
+  'badge-place': { type: 'string', description: 'optional, uncut: a JSON file of badge placement overrides ({front|rear: {y_mm, z_mm, size_mm} or false})' },
   'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
@@ -245,6 +257,17 @@ function main() {
     vals[camel(k)] = p
   }
   if (route === 'uncut') vals.keyMeshViews ??= vals.views   // the views the body was made from are the views --views names
+  // #1373: the factory hands the job's brand over in VW_BADGE; only the uncut route has the badge node, so another route skips it.
+  const badge = resolveBadge(o.badge ?? (route === 'uncut' ? process.env.VW_BADGE : '') ?? '')
+  if (badge) {
+    if (route !== 'uncut') throw new Error('--badge is for the uncut route')
+    vals.badge = badge
+  }
+  if (o['badge-place']) {
+    const p = resolve(o['badge-place'])
+    if (!existsSync(p)) throw new Error(`--badge-place ${p} does not exist`)
+    vals.badgePlace = p
+  }
   const tools = {
     python: o.python ?? process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python'),
     blender: o.blender ?? process.env.VW_BLENDER ?? 'blender',

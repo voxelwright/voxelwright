@@ -25,7 +25,8 @@
 // The manifest's `engines` entry is rewritten for the profiles built.
 
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -239,11 +240,15 @@ async function buildProfile(p, work) {
   const wav = join(dir, `${p.id}.wav`)
   writeWavFloat(wav, all)
   mkdirSync(OUT_DIR, { recursive: true })
-  const mp3 = join(OUT_DIR, `${p.id}.mp3`)
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', wav, '-ac', '1', '-ar', String(RATE), '-c:a', 'libmp3lame', '-b:a', '80k', mp3])
+  const tmpMp3 = join(dir, `${p.id}.mp3`)
+  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', wav, '-ac', '1', '-ar', String(RATE), '-c:a', 'libmp3lame', '-b:a', '128k', tmpMp3])
+  // Content-hash filename so returning browsers with 7-day cached MP3s never slice old audio with new manifest offsets.
+  const hash = createHash('sha256').update(readFileSync(tmpMp3)).digest('hex').slice(0, 8)
+  const mp3Name = `${p.id}-${hash}.mp3`
+  writeFileSync(join(OUT_DIR, mp3Name), readFileSync(tmpMp3))
   console.log(`${p.id}: ${plan.length} loops, ${(at / RATE).toFixed(1)} s, peak ${peak.toFixed(2)}, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
   return {
-    file: `engines/${p.id}.mp3`, engine: p.engine, cars: p.cars, match: p.match, cylinders: p.cylinders, stroke: p.stroke ?? 4,
+    file: `engines/${mp3Name}`, engine: p.engine, cars: p.cars, match: p.match, cylinders: p.cylinders, stroke: p.stroke ?? 4,
     idle: p.idle, redline: p.redline, renderLoad: load, freeIdle: p.free_idle === true, source: 'engine-sim (Ange Yaghi, MIT) via tools/engine-sim', points,
   }
 }
@@ -264,6 +269,17 @@ async function main() {
   manifest.engines = Object.fromEntries(profiles.filter((p) => engines[p.id]).map((p) => [p.id, engines[p.id]]))
   manifest.engineFallback = engines[fallback] ? fallback : undefined
   writeFileSync(MANIFEST, JSON.stringify(manifest, null, 2) + '\n')
+  // Prune superseded MP3s only after the replacement manifest is safely on disk.
+  if (existsSync(OUT_DIR)) {
+    const active = new Set(Object.values(manifest.engines).map((e) => e.file.replace(/^engines\//, '')))
+    for (const p of chosen) {
+      for (const old of readdirSync(OUT_DIR)) {
+        if ((old === `${p.id}.mp3` || (old.startsWith(`${p.id}-`) && old.endsWith('.mp3'))) && !active.has(old)) {
+          rmSync(join(OUT_DIR, old), { force: true })
+        }
+      }
+    }
+  }
   if (!keep) rmSync(work, { recursive: true, force: true })
   else console.log(`renders kept in ${work}`)
 }

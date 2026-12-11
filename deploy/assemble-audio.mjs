@@ -10,6 +10,7 @@ import { audioCsp } from './audio-worker.mjs'
 import { AUDIO_PREFIX } from './public-routes.mjs'
 import { AudioLibraryService } from '../engine/sound/workbench/library.mjs'
 import { copyAudioBank } from '../engine/sound/bank-write.mjs'
+import { rewriteAudioIndex } from './audio-index.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(here)
@@ -95,11 +96,9 @@ export async function assembleAudio(out, { includeWaveforms = true } = {}) {
 
   // 3. Rewrite index.html to point at the immutable bundled assets and compute inline script CSP hashes.
   const rawHtml = readFileSync(join(workbenchPublic, 'index.html'), 'utf8')
-  const html = rawHtml
-    .replace('href="./kit/voxelmorphism.css"', `href="./kit/${kitCssAsset}"`)
-    .replace('href="./styles.css"', `href="./assets/${stylesAsset}"`)
-    .replace('src="./app.js"', `src="./assets/${appAsset}"`)
+  const html = rewriteAudioIndex(rawHtml, { kitCss: kitCssAsset, styles: stylesAsset, app: appAsset })
   writeFileSync(join(out, 'index.html'), html)
+  writeFileSync(join(out, 'robots.txt'), 'User-agent: *\nAllow: /\nDisallow: /studio/audio/auth/\nDisallow: /studio/audio/staging/\nDisallow: /studio/audio/mcp\n')
 
   // Public previews retain the workbench's audio/ directory, under the Studio mount.
   const copiedAudio = join(out, 'audio')

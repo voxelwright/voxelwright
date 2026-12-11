@@ -61,7 +61,7 @@ export interface Hud {
    */
   choose(text: string, options: readonly string[]): Promise<number>
   /** A short notice that goes by itself. Returns a handle to clear it early. */
-  notice(text: string, ms?: number): (() => void) | void
+  notice(text: string, ms?: number, iconUrl?: string): (() => void) | void
   /** The card of controls (while mounted): a title and pairs of key and what it does. Null takes it away. */
   card(card: { title: string; note?: string; rows: readonly (readonly [string, string])[] } | null): void
   /** A cue beside a place in the world, kept there as the eye moves until it is removed. `at` is asked every frame. With `tap` it can be touched or clicked, and does that: on a phone there is no E. */
@@ -316,12 +316,19 @@ export function hud(input: Input): Hud {
     if (now !== over) { over = now; holdNotices(heldNow()) }
   }, { passive: true })
   document.addEventListener('visibilitychange', () => holdNotices(heldNow()))
-  const notice = (text: string, ms = 4000) => {
+  const notice = (text: string, ms = 4000, iconUrl?: string) => {
     // Bound active notice stack to 2 so a pair (e.g. a new rule's name plus its "could not do yet" note) both stay readable.
     const live = () => notices.querySelectorAll<HTMLElement>('p:not([data-exiting="1"])')
     while (live().length >= 2) live()[0]?.remove()
     const n = document.createElement('p')
-    n.textContent = text
+    if (iconUrl) {
+      const icon = new Image(20, 20)
+      icon.className = 'car-brand-mark'
+      icon.alt = ''
+      icon.src = iconUrl
+      n.append(icon)
+    }
+    n.append(text)
     // Under what a realm's rules show (page/hands.ts puts their cards where notices go): a notice over a card hid both (seen November 14).
     // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
     // held wide, or the driving stunts panel while scoring): a notice over them hid both (#134, #304).

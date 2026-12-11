@@ -1,6 +1,7 @@
 // Five-region non-overlapping HUD shell, declarative ModeDescriptor registry, popLayout notice exit,
 // comfort/accessibility preferences, and shared `?data=worst` stress fixture (#812).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
+import { HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import { save, type StorageLike } from './save.ts'
 
 /** The 5 mutually non-overlapping HUD regions over the live picture. */
@@ -740,14 +741,58 @@ export function speedUnitLabel(unit: SpeedUnit): 'MPH' | 'KM/H' {
 }
 
 /**
- * How long the health bar stays up after the last moment it had a reason to be (a hit, or health below full), ms.
- * The on-foot HUD is empty at rest: health shows only while it matters.
+ * The seven Finish & Fittings enclosures (#1351) the HUD's housings can wear: the tachometer's bezel and crown
+ * (index.html), and any HUD piece that keys its material off `html[data-vx-enclosure]`.
+ */
+export const HUD_ENCLOSURES: readonly string[] = HARDWARE_OPTIONS.enclosure
+
+/**
+ * The enclosure the HUD wears: `?hw=<preset>` (a preview for captures, e.g. `?hw=atomic-purple`, never saved), else
+ * the build the player saved in a hardware surface (the kit's `vw.hwBuild`), else none, and the Settings console's
+ * finish (`data-vx-finish`) dresses the HUD alone. Reads the kit's own key in the kit's own form; a blocked or broken
+ * store reads as none. The key is per origin: a build saved by a Studio served from another origin reaches the game
+ * only once both share one (`voxels.world/studio`, #1354).
+ */
+export function hudEnclosure(search = '', storage?: Pick<Storage, 'getItem'> | null): string | null {
+  const preview = new URLSearchParams(search).get('hw')
+  if (preview && Object.hasOwn(HARDWARE_PRESETS, preview)) return (HARDWARE_PRESETS as Record<string, { build: { enclosure: string } }>)[preview].build.enclosure
+  try {
+    // (Inside the try: where storage is blocked, merely reading `localStorage` throws a SecurityError.)
+    const store = storage === undefined ? (typeof localStorage === 'object' ? localStorage : null) : storage
+    const saved = JSON.parse(store?.getItem(HARDWARE_BUILD_KEY) ?? 'null') as { enclosure?: unknown } | null
+    return typeof saved?.enclosure === 'string' && HUD_ENCLOSURES.includes(saved.enclosure) ? saved.enclosure : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Sets `data-vx-enclosure` on `root` (the page's `<html>`) from {@link hudEnclosure}, or takes it away, and keeps it so:
+ * a build saved in another tab (the studio's Finish & Fittings) reaches the HUD at once through the `storage` event.
+ * Returns what it set.
+ */
+export function applyHudEnclosure(root: HTMLElement, search = typeof location === 'object' ? location.search : '', events: Pick<EventTarget, 'addEventListener'> | null = typeof addEventListener === 'function' ? globalThis : null, storage?: Pick<Storage, 'getItem'> | null): string | null {
+  const set = () => {
+    const enclosure = hudEnclosure(search, storage)
+    if (enclosure) root.setAttribute('data-vx-enclosure', enclosure)
+    else root.removeAttribute('data-vx-enclosure')
+    return enclosure
+  }
+  events?.addEventListener('storage', (e) => { const key = (e as StorageEvent).key; if (key === null || key === HARDWARE_BUILD_KEY) set() })
+  return set()
+}
+
+/**
+ * How long the health bar stays up after the last hit, ms. The HUD is empty at rest: health shows only while it
+ * matters (owner, December 11, 2026, #1378: damaged within the last 10 s, or below half).
  */
 export const HEALTH_LINGER_MS = 10_000
+/** Below this share of full health the bar stays up with no recent hit. */
+export const HEALTH_LOW_FRAC = 0.5
 
-/** True while health is below full or within `lingerMs` of the last hit or of returning to full. */
+/** True while health is below half, or within `lingerMs` of the last hit. Healing never brings it back up. */
 export function healthVisible(healthFrac: number, msSinceHurt: number, lingerMs = HEALTH_LINGER_MS): boolean {
-  if (Number.isFinite(healthFrac) && healthFrac < 1) return true
+  if (Number.isFinite(healthFrac) && healthFrac < HEALTH_LOW_FRAC) return true
   return Number.isFinite(msSinceHurt) && msSinceHurt >= 0 && msSinceHurt < lingerMs
 }
 
@@ -761,25 +806,31 @@ export interface HealthVisibility {
 }
 
 /**
- * Health-bar visibility over time: shown on any hit, while health is below full, and for {@link HEALTH_LINGER_MS}
- * after the last of those; hidden otherwise. Invalid health (NaN, no maximum) reads as full, so bad data never
- * pins the bar on screen.
+ * Health-bar visibility over time, one rule for every HUD (on foot, driving, desk and touch): shown for
+ * {@link HEALTH_LINGER_MS} after the last hit (a drop in health, or `hurt`), and while health is below
+ * {@link HEALTH_LOW_FRAC}; hidden otherwise, however long regeneration takes to reach full. Invalid health (NaN, no
+ * maximum) reads as full, so bad data never pins the bar on screen.
  */
 export function createHealthVisibility(lingerMs = HEALTH_LINGER_MS): HealthVisibility {
-  let lastHealth = Number.NaN
+  let lastFrac = Number.NaN
   let hurtAt = Number.NEGATIVE_INFINITY
   return {
     update(health, maxHealth, now) {
       const valid = Number.isFinite(health) && Number.isFinite(maxHealth) && maxHealth > 0
       const frac = valid ? Math.max(0, Math.min(1, health / maxHealth)) : 1
-      // Below full, a drop, or the moment health is seen back at full: the linger counts from the latest of these.
-      const wasBelow = Number.isFinite(lastHealth) && lastHealth < maxHealth
-      if (valid && (frac < 1 || wasBelow || (Number.isFinite(lastHealth) && health < lastHealth))) hurtAt = now
-      if (valid) lastHealth = health
+      if (valid && Number.isFinite(lastFrac)) {
+        // Only a drop in the share of health is a hit (a smaller maximum at full health is not); healing back up
+        // (regeneration, a medkit) never restarts the linger. A jump of a quarter or more straight to full is a restore
+        // (respawn, recovery, a full repair): the last hit is forgotten and the bar hides. Regeneration's small steps never
+        // count.
+        if (frac < lastFrac - 1e-9) hurtAt = now
+        else if (frac >= 1 && frac - lastFrac >= 0.25) hurtAt = Number.NEGATIVE_INFINITY
+      }
+      if (valid) lastFrac = frac
       return healthVisible(frac, now - hurtAt, lingerMs)
     },
     hurt(now) { hurtAt = now },
-    reset() { lastHealth = Number.NaN; hurtAt = Number.NEGATIVE_INFINITY },
+    reset() { lastFrac = Number.NaN; hurtAt = Number.NEGATIVE_INFINITY },
   }
 }
 

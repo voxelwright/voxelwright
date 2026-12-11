@@ -6,12 +6,13 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
+import { BRAND_IDS, brandForCar as uiBrandForCar } from '../page/brands.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const BADGE_DIR = join(here, 'badges')
 
 /** Supported fictional car brands whose emblems ship in engine/sf/badges/. */
-export const BRANDS = /** @type {const} */ (['marconi', 'richter'])
+export const BRANDS = BRAND_IDS
 
 /** Detail atlas slot rectangles [x, y, w, h] matching sf/detail.mjs & page/pieces.ts. */
 export const ATLAS_SLOTS = {
@@ -22,11 +23,9 @@ export const ATLAS_SLOTS = {
   rear: [1032, 328, 384, 320],
 }
 
-/** Maps a kept vehicle library id to its fictional brand emblem, or null if none. */
+/** Maps a vehicle library or fleet id to its fictional brand emblem, or null if none. */
 export function brandForCar(id) {
-  if (id === 'saloon' || id === 'marconi') return 'marconi'
-  if (id === 'suv' || id === 'richter') return 'richter'
-  return null
+  return uiBrandForCar(id)?.id ?? null
 }
 
 const paeth = (a, b, c) => {

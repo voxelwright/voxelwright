@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach } from 'node:test'
+import { readFileSync } from 'node:fs'
+import { rewriteAudioIndex } from './audio-index.mjs'
 import {
   audioSecurityHeaders,
   clearJwksCache,
@@ -452,4 +454,12 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     }
     assert.ok(jwksFetches <= 2, `expected <= 2 JWKS fetches with cooldown, got ${jwksFetches}`)
   })
+})
+
+it('the hosted Audio Studio page points every local asset link at a file the assembler writes', () => {
+  const source = readFileSync(new URL('../engine/sound/workbench/public/index.html', import.meta.url), 'utf8')
+  const html = rewriteAudioIndex(source, { kitCss: 'voxelmorphism-1.css', styles: 'styles-2.css', app: 'app-3.js' })
+  const links = [...html.matchAll(/<(?:link|script)\b[^>]*?\b(?:href|src)="(\.?\/[^"]*)"/g)].map((m) => m[1])
+  assert.deepEqual(links.sort(), ['./assets/app-3.js', './assets/styles-2.css', './kit/voxelmorphism-1.css'])
+  assert.throws(() => rewriteAudioIndex('<script src="/app.js"></script>', { kitCss: 'a', styles: 'b', app: 'c' }), /has no/)
 })

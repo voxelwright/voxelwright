@@ -884,7 +884,7 @@ impl Bodies {
         }) {
             return 0;
         }
-        let max_jobs = if self.tier == Tier::Phone { 2 } else { 8 };
+        let max_jobs = if self.tier == Tier::Phone { 4 } else { 8 };
         if self.support_jobs.len() >= max_jobs {
             self.finish_front_support_job();
         }

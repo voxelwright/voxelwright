@@ -33,8 +33,19 @@ import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
-import { BORROWED_CLIPS, borrowClips, canBorrow } from './character-borrow.ts'
+import { BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
+import { DEVICE } from './bay.ts'
+import { releaseBuffer } from './wasm.ts'
+
+/** Maximum decoded character texture dimension on phones (512 px = 2.8 MB RGBA8+mips vs 11.2 MB at 1024 px, #544). */
+export const PHONE_MAX_CHAR_TEX = 512
+/** Maximum resident GPU character models kept on phones before LRU eviction of idle skins (#544). */
+export const PHONE_MAX_CHAR_MODELS = 8
+/** Frames a character model must be un-drawn before idle LRU eviction on phone (~1 s at 60 fps). */
+const IDLE_EVICT_FRAMES = 60
+/** Frames an evicted resident skin waits before reloading, avoiding boundary reload/evict thrash (#544). */
+const EVICT_COOLDOWN_FRAMES = 300
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
 export const MAX_CHAR_INSTANCES = 96
@@ -491,6 +502,10 @@ interface GpuCharacterModel {
   readonly id: string
   /** Replaced (same skeleton, more clips) as clips it lacks are baked from donor packs, one a frame (#1059). */
   asset: CharacterAsset
+  /** Whether the pack carried baked per-vertex AO (`aoBuf` holds it; CPU `asset.ao` is shed post-upload, #544). */
+  readonly hasAo: boolean
+  /** Last `frameNo` this model was drawn or uploaded (drives phone LRU eviction of idle character skins, #544). */
+  lastUsedFrame: number
   /** How many donor packs its borrowing last planned against, and the slots still to bake. */
   borrowFor: number
   borrowKeys: CanonicalClipKey[]
@@ -692,9 +707,17 @@ interface CharGpuState {
   giProbeBuf: GPUBuffer
 }
 
+export interface CharacterRendererOptions {
+  /** Maximum cached GPU character models before evicting idle non-pinned skins (defaults to `PHONE_MAX_CHAR_MODELS` on phone, `Infinity` on desktop). */
+  readonly maxModels?: number
+  /** Maximum base texture side in pixels (defaults to `PHONE_MAX_CHAR_TEX` on phone, `Infinity` on desktop). */
+  readonly maxTextureSide?: number
+}
+
 export function createCharacterRenderer(
   device: GPUDevice,
   march: Marcher,
+  rendererOpts?: CharacterRendererOptions,
 ): CharacterRenderer {
   const models = new Map<string, GpuCharacterModel>()
   const loading = new Map<string, Promise<CharacterModelInfo>>()
@@ -702,8 +725,11 @@ export function createCharacterRenderer(
   const npcMap = new Map<number, string>()
   const npcClips = new Map<number, CharacterClipOverride>()
   const failedResidentLoads = new Set<string>()
+  const evictedUntil = new Map<string, number>()
   let residentRoster: readonly string[] = []
   let specialistRoster = new Set<SfSpecialistSkin>()
+  const maxModelsCap = () => rendererOpts?.maxModels ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_MODELS : Infinity)
+  const maxTexSide = () => rendererOpts?.maxTextureSide ?? (DEVICE === 'phone' ? PHONE_MAX_CHAR_TEX : Infinity)
 
   let playerAvatarId: string | null = null
   let npcDefaultId: string | null = null
@@ -1094,11 +1120,32 @@ export function createCharacterRenderer(
     return shadowGroupCache.groups
   }
 
-  async function decodeMippedBitmaps(bytes: Uint8Array<ArrayBuffer>, mimeType: string): Promise<{ width: number; height: number; bitmaps: ImageBitmap[] }> {
-    const full = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/png' }), {
+  async function decodeMippedBitmaps(
+    bytes: Uint8Array<ArrayBuffer>,
+    mimeType: string,
+    maxSide: number,
+  ): Promise<{ width: number; height: number; bitmaps: ImageBitmap[] }> {
+    const raw = await createImageBitmap(new Blob([bytes], { type: mimeType || 'image/png' }), {
       colorSpaceConversion: 'none',
       premultiplyAlpha: 'none',
     })
+    let full = raw
+    if (Number.isFinite(maxSide) && Math.max(raw.width, raw.height) > maxSide) {
+      const scale = maxSide / Math.max(raw.width, raw.height)
+      const w = Math.max(1, Math.round(raw.width * scale))
+      const h = Math.max(1, Math.round(raw.height * scale))
+      try {
+        full = await createImageBitmap(raw, {
+          resizeWidth: w,
+          resizeHeight: h,
+          resizeQuality: 'high',
+          colorSpaceConversion: 'none',
+          premultiplyAlpha: 'none',
+        })
+      } finally {
+        raw.close()
+      }
+    }
     const bitmaps: ImageBitmap[] = [full]
     try {
       const mips = Math.floor(Math.log2(Math.max(full.width, full.height))) + 1
@@ -1161,9 +1208,80 @@ export function createCharacterRenderer(
     for (const mat of m.materials) mat.uniform.destroy()
   }
 
-  async function uploadAsset(id: string, asset: CharacterAsset, bytes: number): Promise<CharacterModelInfo> {
+  function isPinnedModel(id: string, protectId?: string): boolean {
+    if (id === protectId || id === playerAvatarId || id === npcDefaultId) return true
+    if (donorSlugs().includes(id)) return true
+    for (const assigned of npcMap.values()) if (assigned === id) return true
+    return false
+  }
+
+  /** Evicts least-recently-used idle non-pinned character GPU models when over `maxModelsCap()` (phones, #544). */
+  function evictIdleModels(protectId?: string): void {
+    const cap = maxModelsCap()
+    if (!Number.isFinite(cap) || models.size <= cap) return
+    const hardOver = protectId !== undefined && models.size > cap + 2
+    while (models.size > cap) {
+      let victim: GpuCharacterModel | null = null
+      for (const m of models.values()) {
+        if (isPinnedModel(m.id, protectId)) continue
+        const idle = frameNo - m.lastUsedFrame
+        if (idle < IDLE_EVICT_FRAMES && !(hardOver && m.lastUsedFrame < frameNo)) continue
+        if (!victim || m.lastUsedFrame < victim.lastUsedFrame) victim = m
+      }
+      if (!victim) break
+      destroyModel(victim)
+      models.delete(victim.id)
+      evictedUntil.set(victim.id, frameNo + EVICT_COOLDOWN_FRAMES)
+      for (const [seed, ai] of animInstances) {
+        if (ai.asset === victim.asset || ai.asset.nodes === victim.asset.nodes) animInstances.delete(seed)
+      }
+    }
+  }
+
+  /** Sheds already-uploaded CPU geometry and encoded image buffers from `asset` so JS heap only keeps skeleton/clips (#544). */
+  function shedUploadedCpuBuffers(asset: CharacterAsset, keepSource?: ArrayBuffer): CharacterAsset {
+    // Warm `handsInSkin` cache (keyed on `asset.nodes`) before dropping `staticVertices`/`skinJoints`/`skinWeights`.
+    handsInSkin(asset)
+    const keepBufs = new Set<ArrayBufferLike>([
+      asset.inverseBindMatrices.buffer,
+      asset.rootNorm.buffer,
+      asset.bindMeshMatrix.buffer,
+      asset.jointNodes.buffer,
+    ])
+    if (keepSource) keepBufs.add(keepSource)
+    for (const clip of asset.clips) {
+      for (const ch of clip.channels) {
+        keepBufs.add(ch.times.buffer)
+        keepBufs.add(ch.values.buffer)
+      }
+    }
+    const toDrop = new Set<ArrayBuffer>()
+    const queueDrop = (buf: ArrayBuffer | undefined) => {
+      if (buf && buf.byteLength > 0 && !keepBufs.has(buf)) toDrop.add(buf)
+    }
+    queueDrop(asset.staticVertices.buffer)
+    queueDrop(asset.skinJoints.buffer)
+    queueDrop(asset.skinWeights.buffer)
+    queueDrop(asset.indices.buffer)
+    queueDrop(asset.ao?.buffer)
+    for (const img of asset.images) queueDrop(img.bytes.buffer)
+    for (const buf of toDrop) releaseBuffer(buf)
+    return {
+      ...asset,
+      staticVertices: new Float32Array(0),
+      skinJoints: new Uint16Array(0),
+      skinWeights: new Uint16Array(0),
+      indices: new Uint32Array(0),
+      ao: undefined,
+      images: [],
+    }
+  }
+
+  async function uploadAsset(id: string, asset: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
     const t0 = performance.now()
     const g = await ensureGpu()
+    const hasAo = Boolean(asset.ao)
+    const texCap = maxTexSide()
 
     // Interleave skin joints (u16x4) + skin weights (unorm16x4) into one 16-byte/vert GPU buffer
     const skinInterleaved = new Uint16Array(asset.vertexCount * 8)
@@ -1201,7 +1319,7 @@ export function createCharacterRenderer(
     try {
       for (const [key, spec] of neededImageSlots) {
         const img = asset.images[spec.imgIdx]
-        decodedImages.set(key, await decodeMippedBitmaps(img.bytes, img.mimeType))
+        decodedImages.set(key, await decodeMippedBitmaps(img.bytes, img.mimeType, texCap))
       }
     } catch (e) {
       closeAllBitmaps()
@@ -1248,6 +1366,7 @@ export function createCharacterRenderer(
       })
       createdBuffers.push(aoBuf)
       device.queue.writeBuffer(aoBuf, 0, aoBytes)
+      releaseBuffer(aoBytes.buffer)
 
       indexBuf = device.createBuffer({
         label: `char-idx-${id}`,
@@ -1325,9 +1444,12 @@ export function createCharacterRenderer(
       }
     }
 
+    const slimAsset = shedUploadedCpuBuffers(asset, keepSource)
     const loaded: GpuCharacterModel = {
       id,
-      asset,
+      asset: slimAsset,
+      hasAo,
+      lastUsedFrame: frameNo,
       staticBuf,
       skinBuf,
       indexBuf,
@@ -1340,6 +1462,8 @@ export function createCharacterRenderer(
       borrowKeys: [],
     }
     models.set(id, loaded)
+    evictedUntil.delete(id)
+    evictIdleModels(id)
     lastError = null
     return modelInfo(loaded)
   }
@@ -1347,11 +1471,23 @@ export function createCharacterRenderer(
   async function loadBuffer(id: string, buffer: ArrayBuffer, source?: string): Promise<CharacterModelInfo> {
     try {
       const asset = parseCharacterAuto(buffer, { name: id, source: source ?? id })
-      return await uploadAsset(id, asset, buffer.byteLength)
+      return await uploadAsset(id, asset, buffer.byteLength, buffer)
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e)
       throw e
     }
+  }
+
+  /** Serializes phone `.chr` fetches/decodes/uploads so concurrent resident loads never stack 20-40 MB in `jsPageBacking` (#544). */
+  let phoneCharLoadChain: Promise<void> = Promise.resolve()
+  function withPhoneCharLoadSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (DEVICE !== 'phone') return fn()
+    const prev = phoneCharLoadChain
+    let release!: () => void
+    phoneCharLoadChain = new Promise<void>((r) => { release = r })
+    return prev.then(async () => {
+      try { return await fn() } finally { release() }
+    })
   }
 
   async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
@@ -1365,19 +1501,26 @@ export function createCharacterRenderer(
     }
     const fetchUrl = force && !/[?&]v=/.test(url) ? `${url}${url.includes('?') ? '&' : '?'}v=${Date.now()}` : url
     let job!: Promise<CharacterModelInfo>
-    job = (async () => {
+    job = withPhoneCharLoadSlot(async () => {
       try {
+        if (!force) {
+          const cached = models.get(id)
+          if (cached) return modelInfo(cached)
+        }
         const res = await fetch(fetchUrl, force ? { cache: 'no-store' } : undefined)
         if (!res.ok) throw new Error(`character fetch failed (${res.status}): ${url}`)
         const buf = await res.arrayBuffer()
-        return await loadBuffer(id, buf, url)
+        const asset = parseCharacterAuto(buf, { name: id, source: url })
+        const byteLength = buf.byteLength
+        releaseBuffer(buf)
+        return await uploadAsset(id, asset, byteLength)
       } catch (e) {
         lastError = e instanceof Error ? e.message : String(e)
         throw e
       } finally {
         if (loading.get(id) === job) loading.delete(id)
       }
-    })()
+    })
     loading.set(id, job)
     return job
   }
@@ -1434,9 +1577,11 @@ export function createCharacterRenderer(
    * The skin a person wears by name: a remote player's own (`avatar`), else their resident or specialist by number. One
    * that failed to load passes them on to the next roster skin that has not (#1097), so they are not left undrawn for good.
    */
-  /** A skin that is loaded is worn, whatever an earlier attempt to load it did; one that failed and is not loaded is not. */
+  /** A skin that is loaded is worn, whatever an earlier attempt to load it did; one that failed or is cooling down after eviction is not. */
   function usable(slug: string): boolean {
-    return models.has(slug) || !failedResidentLoads.has(slug)
+    if (models.has(slug)) return true
+    if (failedResidentLoads.has(slug)) return false
+    return (evictedUntil.get(slug) ?? 0) <= frameNo
   }
 
   function skinFor(p: Person): string | undefined {
@@ -1495,6 +1640,7 @@ export function createCharacterRenderer(
       residentRoster = slugs
       specialistRoster = new Set(specialists)
       failedResidentLoads.clear()
+      evictedUntil.clear()
     },
     setClipOverride(override) {
       clipOverride = override?.clip ? { ...override } : null
@@ -1527,6 +1673,7 @@ export function createCharacterRenderer(
       target = Math.max(MIN_DRAW_RADIUS, target)
       drawRadius = target < drawRadius ? target : Math.min(target, drawRadius + RADIUS_GROWTH * dt)
       frameNo++
+      evictIdleModels()
       stepBorrow()
       frameSeconds = seconds
       anchorScratch[0] = anchor[0]
@@ -1577,6 +1724,7 @@ export function createCharacterRenderer(
       if (!gpu) return decline('loading')
       const model = models.get(id)
       if (!model) return decline('loading')
+      model.lastUsedFrame = frameNo
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {
         const clips = model.asset.clipAliases
@@ -1613,7 +1761,7 @@ export function createCharacterRenderer(
       instanceDataU32[io + 32] = jointCursor
       instanceDataU32[io + 33] = jCount
       instanceData[io + 34] = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - anchorScratch[1]
-      instanceData[io + 35] = model.asset.ao ? 1 : 0
+      instanceData[io + 35] = model.hasAo ? 1 : 0
       // Fully drawn inside the band, dithered out across it: the player is never faded.
       instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
@@ -1910,6 +2058,7 @@ export function createCharacterRenderer(
         models.clear()
         animInstances.clear()
         npcMap.clear()
+        evictedUntil.clear()
         playerAvatarId = null
         npcDefaultId = null
       }

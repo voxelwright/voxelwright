@@ -87,6 +87,9 @@ housing with `data-vx-live` and the painted faces step aside with no layout shif
   `--vx-hw-stunt-ink`, which are darker on opal so every finish keeps 4.5:1 on its opaque glass. It marks the primary key, active LEDs and
   tabs, fader fills, the redline, wanted stars and mission headlines. `--vx-nav-teal` is for navigation
   and N2O only. The older `--vx-hw-cyan` tokens stay for surfaces not yet moved.
+- **Instrument colours (#1378):** `--vx-n2o-ice` (`#4be8ff`, with `--vx-n2o-ice-glow`) lights the driving
+  tachometer's N₂O crown, `--vx-bone` (`#f4f1ea`) is the warm white of its figures and speed, and
+  `--vx-signal-emerald` (`#2ee578`) lights health's LEDs. None of them is an action accent.
 - **Controls:** `.vx-led-pip` (dark socket, lit Vermilion under `[data-on]` or a checked, selected or
   pressed parent); `.vx-fader` with `--vx-fader-fill` (0–1), a recessed track, ticks and a notched
   `.vx-fader-thumb`; `.vx-slide-toggle` (`role="switch"`, `aria-checked`) whose paddle slides to the
@@ -116,6 +119,9 @@ Mark the root `data-vx-surface="hardware"` and call `applyHardwareBuild(root)` t
 saved build. Pass a build explicitly for a preview. `saveHardwareBuild(build)` writes
 `vw.hwBuild` and returns the normalized choices for applying to any mounted surfaces.
 Copy the current build when editing one axis. Each choice has its own `data-vx-*` attribute.
+A picker that saves in the page should then dispatch `vw:hw-build` on `window`, because `storage`
+only reaches other tabs: the Esc Settings console re-applies the build on that event, on
+`storage`, `focus` and `visibilitychange`, and each time it opens.
 
 | Axis | Attribute |
 | --- | --- |
@@ -167,6 +173,13 @@ use software styling. The hardware build does not set the shared HUD or software
 
 The [hardware craft specimen](showcase/hardware-craft.html) shows the markup and wiring with
 each preset. The headless hardware-craft gate checks the presets, DOM, stylesheet and synthesis.
+
+The engine can draw these same parts with WebGPU (#1360, `engine/page/hw-ui/`, behind `?hwui=1`).
+Its adapter reads the craft and machined classes above, or an explicit `data-vx-hw="<role>"`, inside
+roots that opt in with `data-vx-gpu-ready`, and sets `data-vx-gpu="1"` on each root it draws. `css/hardware-gpu.css` then removes only the painted
+fills, borders, shadows and blur inside that root, so the markup, text and layout stay the same
+with or without the pass. A part that must stay CSS takes `data-vx-hw="none"`. A
+`data-vx-surface="software"` boundary stops both the pass and the strip rules.
 
 ## 1. Principles
 

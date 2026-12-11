@@ -81,13 +81,13 @@ export class VehicleAcoustics {
     this.rate = rate
     this.smooth = 1 - Math.exp(-1 / (0.009 * rate))
     // Sparse FIR delays in ms at the driver's two ears. Longest tap is
-    // 1,968 samples at 48 kHz. Tail loop has an 80 ms low-frequency RT60.
+    // 1,968 samples at 48 kHz. Tail loop has a 45 ms low-frequency RT60.
     this.taps = Int32Array.from([1.3, 3.8, 8.2, 31, 2.1, 5.2, 10.7, 41], ms => Math.min(8191, Math.round(rate * ms / 1000)))
     this.tailLength = Math.min(2048, Math.round(rate * 0.0113))
     this.cabin = new Float32Array(2 ** Math.ceil(Math.log2(this.taps[7] + 1)))
     this.cabinMask = this.cabin.length - 1
     this.tail = new Float32Array(this.tailLength)
-    this.feedback = 0.001 ** (this.tailLength / (rate * 0.08))
+    this.feedback = 0.001 ** (this.tailLength / (rate * 0.045))
   }
 
   update(packet: Float32Array, frameSeconds = 1 / 60) {
@@ -119,9 +119,9 @@ export class VehicleAcoustics {
       this.seal += s * (this.target[0] - this.seal)
       this.tunnel += s * (this.target[1] - this.tunnel)
       c[pos & this.cabinMask] = mono
-      const left = 0.23 * c[(pos - t[0]) & this.cabinMask] - 0.16 * c[(pos - t[1]) & this.cabinMask] + 0.09 * c[(pos - t[2]) & this.cabinMask] + 0.04 * c[(pos - t[3]) & this.cabinMask]
-      const right = 0.22 * c[(pos - t[4]) & this.cabinMask] - 0.15 * c[(pos - t[5]) & this.cabinMask] + 0.1 * c[(pos - t[6]) & this.cabinMask] + 0.03 * c[(pos - t[7]) & this.cabinMask]
-      this.tailLow += 0.35 * (this.tail[this.tailPos] - this.tailLow)
+      const left = 0.09 * c[(pos - t[0]) & this.cabinMask] - 0.06 * c[(pos - t[1]) & this.cabinMask] + 0.04 * c[(pos - t[2]) & this.cabinMask] + 0.025 * c[(pos - t[3]) & this.cabinMask]
+      const right = 0.085 * c[(pos - t[4]) & this.cabinMask] - 0.055 * c[(pos - t[5]) & this.cabinMask] + 0.045 * c[(pos - t[6]) & this.cabinMask] + 0.02 * c[(pos - t[7]) & this.cabinMask]
+      this.tailLow += 0.22 * (this.tail[this.tailPos] - this.tailLow)
       this.tail[this.tailPos] = (left + right) * 0.5 + this.tailLow * this.feedback
       if (++this.tailPos >= this.tailLength) this.tailPos = 0
       let wallL = 0, wallR = 0
@@ -145,8 +145,8 @@ export class VehicleAcoustics {
         wallR += path.low * path.gain * (1 + 0.8 * path.pan)
       }
       h[pos] = mono + (wallL + wallR) * 0.22 * this.tunnel
-      wl[i] += l[i] + this.seal * (left + this.tailLow * 0.35 - 0.3 * l[i]) + wallL * (1 - 0.6 * this.seal)
-      wr[i] += r[i] + this.seal * (right + this.tailLow * 0.35 - 0.3 * r[i]) + wallR * (1 - 0.6 * this.seal)
+      wl[i] += l[i] + this.seal * (left + this.tailLow * 0.12 - 0.12 * l[i]) + wallL * (1 - 0.6 * this.seal)
+      wr[i] += r[i] + this.seal * (right + this.tailLow * 0.12 - 0.12 * r[i]) + wallR * (1 - 0.6 * this.seal)
       this.pos = (pos + 1) & 16383
     }
   }
@@ -1301,8 +1301,14 @@ export class EngineLoops {
   private read(r: Rung): number {
     let c = (this.phase + r.shift) % r.cycles
     if (c < 0) c += r.cycles
+    const n = r.n, d = r.data
     const q = c * r.per, i = Math.floor(q), f = q - i
-    return r.data[i % r.n] * (1 - f) + r.data[(i + 1) % r.n] * f
+    const i1 = i % n, i0 = (i1 + n - 1) % n, i2 = (i1 + 1) % n, i3 = (i1 + 2) % n
+    const y0 = d[i0], y1 = d[i1], y2 = d[i2], y3 = d[i3]
+    const a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3
+    const a1 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3
+    const a2 = -0.5 * y0 + 0.5 * y2
+    return ((a0 * f + a1) * f + a2) * f + y1
   }
 }
 

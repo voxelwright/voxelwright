@@ -79,11 +79,12 @@ try {
     for (const p of STUDIO_LIGHT_PRESETS) assert.doesNotMatch(`${p.label} ${p.description}`, /nfs|need for speed/i, p.id)
   })
 
-  check('the podium shares v1 Vermilion hardware, real paint finishes (no Factory), Custom Colour picker, and non-overlapping mobile header (#1335)', () => {
-    assert.deepEqual(FINISHES.map(([, n]) => n), ['Gloss', 'Metallic', 'Pearl', 'Satin', 'Brushed'])
+  check('the podium shares v1 Vermilion hardware, the 6 real paint finishes (no Factory), the curated Paint & Finish selector, and non-overlapping mobile header (#1335, #1359)', () => {
+    assert.deepEqual(FINISHES.map(([, n]) => n), ['Gloss', 'Metallic', 'Pearl', 'Satin', 'Matte', 'Brushed'])
     const html = paintPickerHtml({ name: 'podium', swatches: true })
     assert.doesNotMatch(html, /factory/i)
-    assert.match(html, /Custom Colour/)
+    assert.doesNotMatch(html, /Custom Colour/)
+    assert.match(html, /Paint &amp; Finish/)
     assert.doesNotMatch(PODIUM_STYLE, /--vx-hw-cyan|#6ef7e6/i)
     assert.match(PODIUM_STYLE, /--vx-vermilion/)
     assert.match(PODIUM_STYLE, /#podium-header\s*\{[^}]*display:\s*flex/)
@@ -112,6 +113,7 @@ try {
     const podium = html.indexOf('src="./assets/podium-'), main = html.indexOf('<script type="module" src="./assets/main-')
     assert.ok(podium > 0 && main > podium, 'the podium entry runs before main')
     assert.doesNotMatch(html, /src="\/page\/main\.ts"/)
+    assert.deepEqual(readdirSync(join(out, 'page/brands')).sort(), readdirSync(join(here, 'page/brands')).sort())
     const assets = readdirSync(join(out, 'assets'))
     for (const chunk of [/^c-workbench-[0-9a-f]{8}\.js$/, /^c-workbench-vehicle-[0-9a-f]{8}\.js$/, /^c-podium-ui-[0-9a-f]{8}\.js$/, /^core-[0-9a-f]{8}\.wasm$/]) {
       assert.ok(assets.some((f) => chunk.test(f)), `assets/ has ${chunk}`)

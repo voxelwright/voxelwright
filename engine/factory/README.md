@@ -28,6 +28,8 @@ Jobs keep running when the page is closed. A restart picks up where the last pro
 - **Workflows.** Every step's provider, model, prompt and settings, editable. Each save is a new version with a note. Older versions can be viewed. **Fork** makes a copy under a new name to try other prompts or models.
 - **Garage.** The cars added to the game, with the job each came from.
 
+The Brand field previews the metallic badge for a shipped brand or the saved badge picture for a custom brand.
+
 ## The MCP tools
 
 `voxelwright-factory` (`node engine/factory/mcp.mjs`, stdio) is registered in `.mcp.json`, `.claude/settings.json` and `.codex/config.toml`. If the factory is not running, the tools start it: from the main checkout when that has the factory, otherwise from the agent's own checkout.
@@ -110,6 +112,6 @@ The factory listens on this machine only. Requests must name one of its own host
 ## Not yet
 
 - No hosted door at voxels.world/studio. The factory runs where Blender and the venv are.
-- Generated badges are kept with the brand and the car. They are not yet stamped on the car.
+- The assembler builds the brand's badge on the nose and the tail as a small bevelled chrome part (#1373; `VW_BADGE`, [engine/sf/assemble](../sf/assemble/README.md#badge)): a shipped brand's flat icon, a new brand's uploaded picture, or the badge the workflow drew for it. The drawn badge is kept with the brand, not in the job's inputs, and the assembler waits for the step that draws it. A job that ran that step uses the step's own picture, so a file dropped in on it replaces the badge for that job (the brand keeps the first picture it was given). A picture without a transparent background has its flat backdrop keyed out; one on a busy background, or a brand whose picture is gone, fails the assembler step with the reason instead of making the car unbranded.
 - A car added here reaches the workbench's `?husk=` and the street's `build.mjs --husk`. The release route for generated cars is not built.
 - Subscription image models (Codex, Nano Banana through Antigravity) come in by **Drop in a file**. No provider runs them yet.

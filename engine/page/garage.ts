@@ -1,5 +1,6 @@
 // Vehicle portraits load when the phone app opens. The same choice powers the on-foot quick summon.
 // A car bought at an Auto Store (#1088, save.ts `owned`) is marked as the player's and offers the paint it was bought in.
+import { brandForCar, setBrandMark } from './brands.ts'
 import { paintName } from './paint.ts'
 import type { PhoneApp } from './phone.ts'
 import { save, type OwnedCarRecord } from './save.ts'
@@ -22,9 +23,18 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       container.innerHTML = `
         <div class="garage">
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
-          <div class="garage-hero"><img alt=""></div>
+          <div class="garage-hero">
+            <img class="garage-portrait" alt="">
+            <img class="car-brand-mark garage-badge" alt="" width="56" height="56" hidden>
+          </div>
           <main>
-            <label class="garage-model"><span>Your vehicle · ${Object.keys(carModels).length} models <em class="garage-free" hidden>Free</em></span><select aria-label="Model"></select></label>
+            <label class="garage-model">
+              <span>Your vehicle · ${Object.keys(carModels).length} models <em class="garage-free" hidden>Free</em></span>
+              <span class="garage-model-row">
+                <img class="car-brand-mark garage-icon" alt="" width="20" height="20" hidden>
+                <select aria-label="Model"></select>
+              </span>
+            </label>
             <fieldset><legend>Finish <strong></strong></legend><div class="garage-colors"></div></fieldset>
             <button type="button" class="garage-call"><span>Request vehicle</span><b aria-hidden="true">→</b></button>
             <output aria-live="polite"></output>
@@ -36,16 +46,26 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           .garage header { height:44px; display:flex; align-items:center; gap:9px; padding:0 16px; background:#131614; border-bottom:1px solid #36372f; }
           .garage header i { color:var(--gold); font:italic 25px/1 Georgia,serif; }
           .garage h2 { margin:0; font:600 12px/1 system-ui,sans-serif; letter-spacing:.21em; text-transform:uppercase; }
-          .garage-hero { background:#151412; }
-          .garage-hero img { display:block; width:100%; aspect-ratio:780/355; object-fit:cover; }
+          .garage-hero { position:relative; background:#151412; }
+          .garage-portrait { display:block; width:100%; aspect-ratio:780/355; object-fit:cover; }
+          .garage-badge { position:absolute; inset-block-start:8px; inset-inline-end:8px; }
           .garage main { padding:14px 16px 10px; }
           .garage-model { position:relative; display:block; border-bottom:1px solid #3d4039; }
-          .garage-model span,.garage legend { font:600 10px/1.4 system-ui,sans-serif; text-transform:uppercase; letter-spacing:.13em; color:#bcb8a9; }
+          .garage-model-row { display:flex; align-items:center; gap:7px; }
+          .garage-model > span:first-child,.garage legend { font:600 10px/1.4 system-ui,sans-serif; text-transform:uppercase; letter-spacing:.13em; color:#bcb8a9; }
           .garage-free { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:999px; font-style:normal; font-size:9px; letter-spacing:.1em; color:#18241f; background:#7ce4d2; vertical-align:1px; }
           .garage-free[hidden] { display:none; }
-          .garage-model select { appearance:none; display:block; padding:0 28px 4px 0; width:100%; min-height:44px; border:none; border-radius:0; color:#f4eee0; background:transparent; font:normal 29px/1.15 Georgia,serif; }
+          .garage-model select { appearance:none; display:block; padding:0 28px 4px 0; width:100%; min-width:0; min-height:44px; border:none; border-radius:0; color:#f4eee0; background:transparent; font:normal 29px/1.15 Georgia,serif; }
           .garage-model select option { background:#191d1a; color:#fff; font:16px system-ui; }
           .garage-model::after { content:''; pointer-events:none; position:absolute; right:6px; bottom:20px; width:7px; height:7px; border:solid var(--gold); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
+          @supports (appearance: base-select) and selector(::picker(select)) {
+            .garage-model select, .garage-model select::picker(select) { appearance:base-select; }
+            .garage-model select { display:flex; align-items:center; }
+            .garage-model select::picker-icon { display:none; }
+            .garage-model select::picker(select) { color:#f4eee0; background:#191d1a; border:1px solid #555950; border-radius:6px; }
+            .garage-model select option { display:flex; align-items:center; gap:7px; min-block-size:40px; }
+            .garage-model select option:is(:hover,:focus-visible) { box-shadow:inset 0 0 0 1px currentColor; }
+          }
           .garage fieldset { margin:13px 0 9px; padding:0; border:0; min-width:0; }
           .garage legend { display:block; width:100%; padding:0; }
           .garage legend strong { float:right; color:#ebe6d9; font:500 12px/1.2 system-ui,sans-serif; text-transform:none; letter-spacing:0; }
@@ -68,11 +88,30 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       const colors = container.querySelector('fieldset')!
       const chips = colors.querySelector('.garage-colors')!
       const finish = colors.querySelector('strong')!
-      const portrait = container.querySelector('img')!
+      const portrait = container.querySelector<HTMLImageElement>('.garage-portrait')!
+      const icon = container.querySelector<HTMLImageElement>('.garage-icon')!
+      const badge = container.querySelector<HTMLImageElement>('.garage-badge')!
       const button = container.querySelector('button')!
       const action = button.querySelector('span')!
       const status = container.querySelector('output')!
-      for (const [id, label] of Object.entries(carModels)) model.add(new Option(label, id))
+      const richOptions = CSS.supports('appearance: base-select') && CSS.supports('selector(::picker(select))')
+      const optionNames = new Map<string, Text>()
+      for (const [id, label] of Object.entries(carModels)) {
+        const option = new Option('', id)
+        const brand = richOptions ? brandForCar(id) : null
+        if (brand) {
+          const mark = new Image(18, 18)
+          mark.className = 'car-brand-mark'
+          mark.alt = ''
+          mark.loading = 'lazy'
+          mark.src = brand.iconUrl
+          option.append(mark)
+        }
+        const name = document.createTextNode(label)
+        option.append(name)
+        optionNames.set(id, name)
+        model.add(option)
+      }
       for (const key of Object.keys(carColors) as CarChoice['color'][]) {
         const label = document.createElement('label')
         label.className = 'garage-swatch'
@@ -104,6 +143,9 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       }
       const updateVehicle = () => {
         const paint = finishes[choice.color], bought = mine(), worn = choice.respray
+        const brand = brandForCar(choice.model)
+        setBrandMark(icon, brand?.iconUrl)
+        setBrandMark(badge, brand?.badgeUrl)
         const name = worn ? `Your paint${paintName(worn) ? ` · ${paintName(worn)}` : ''}` : paint.name
         finish.textContent = name
         own.hidden = !bought?.respray
@@ -126,7 +168,9 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         if (now === known) return
         const before = known ? (JSON.parse(known) as OwnedCarRecord[]) : []
         known = now
-        for (const o of model.options) o.text = `${carModels[o.value as CarChoice['model']]}${cars.some((c) => c.model === o.value) ? ' · Owned' : ''}`
+        for (const [id, label] of Object.entries(carModels)) {
+          optionNames.get(id)!.data = `${label}${cars.some((c) => c.model === id) ? ' · Owned' : ''}`
+        }
         // Only a change to the car picked puts its paint on: a stock colour chosen here stays.
         if (JSON.stringify(before.find((c) => c.model === choice.model) ?? null) !== JSON.stringify(mine())) wearOwn()
         updateVehicle()

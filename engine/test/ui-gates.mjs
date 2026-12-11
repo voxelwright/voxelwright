@@ -8,10 +8,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, HEALTH_LOW_FRAC, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
-import { FINISHES, SWATCHES, colourHex, hexToHsl, hslToHex, normalizeHex, paintPicker, paintPickerCss, paintPickerHtml } from '../page/paint.ts'
+import { FINISHES, hexToHsl, hslToHex, normalizeHex, paintPickerCss, paintPickerHtml } from '../page/paint.ts'
 import { GARAGE_STYLE } from '../page/garage-ui.ts'
 import { PODIUM_STYLE } from '../page/podium-ui.ts'
 import { FISTS_SLOT, handleWheelKey, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../page/play-hud.ts'
@@ -759,28 +759,35 @@ check('vw.speedUnit defaults to mph and vw.showSpeedo to on, persist, and recove
   assert.equal(speedUnitLabel('kmh'), 'KM/H')
 })
 
-check('contextual health bar: hidden at full rest, shown on damage and below full, hides 10 s after the last reason', () => {
+check('contextual health bar (locked Dec 11, #1378): shown only when hit within 10 s or below 50%', () => {
   assert.equal(HEALTH_LINGER_MS, 10_000)
+  assert.equal(HEALTH_LOW_FRAC, 0.5)
   assert.equal(healthVisible(1, Number.POSITIVE_INFINITY), false)
-  assert.equal(healthVisible(0.5, Number.POSITIVE_INFINITY), true)
+  assert.equal(healthVisible(0.49, Number.POSITIVE_INFINITY), true, 'below half: always up')
+  assert.equal(healthVisible(0.5, Number.POSITIVE_INFINITY), false, 'at half with no recent hit: hidden')
+  assert.equal(healthVisible(0.8, Number.POSITIVE_INFINITY), false, 'damaged but above half, long ago: hidden (the old rule kept it up)')
   assert.equal(healthVisible(1, 9_999), true)
   assert.equal(healthVisible(1, 10_000), false)
   const hv = createHealthVisibility()
   assert.equal(hv.update(100, 100, 0), false, 'full health at rest is hidden')
   assert.equal(hv.update(100, 100, 5_000), false)
   assert.equal(hv.update(80, 100, 6_000), true, 'a hit shows it')
-  assert.equal(hv.update(90, 100, 12_000), true, 'still below full: stays')
-  assert.equal(hv.update(100, 100, 20_000), true, 'back to full: lingers')
-  assert.equal(hv.update(100, 100, 29_999), true)
-  assert.equal(hv.update(100, 100, 30_001), false, '10 s after the last reason it hides')
-  hv.hurt(40_000)
-  assert.equal(hv.update(100, 100, 40_001), true, 'a hit that took no health still shows it')
-  assert.equal(hv.update(100, 100, 50_001), false)
-  assert.equal(hv.update(Number.NaN, 100, 60_000), false, 'bad data never pins it on')
-  assert.equal(hv.update(100, 0, 60_000), false)
-  assert.equal(hv.update(0, 100, 61_000), true, 'dead is below full')
+  assert.equal(hv.update(85, 100, 12_000), true, 'healing inside the 10 s: still up')
+  assert.equal(hv.update(90, 100, 16_001), false, 'above half, 10 s after the hit: hidden even though not full')
+  assert.equal(hv.update(100, 100, 20_000), false, 'reaching full again is not a hit')
+  assert.equal(hv.update(40, 100, 30_000), true, 'a hit to below half')
+  assert.equal(hv.update(45, 100, 45_000), true, 'still below half long after: stays')
+  assert.equal(hv.update(60, 100, 46_000), false, 'healed past half, last hit 16 s ago: hidden')
+  hv.hurt(50_000)
+  assert.equal(hv.update(60, 100, 50_001), true, 'a hit that took no health still shows it')
+  assert.equal(hv.update(60, 100, 60_001), false)
+  assert.equal(hv.update(Number.NaN, 100, 61_000), false, 'bad data never pins it on')
+  assert.equal(hv.update(100, 0, 61_000), false)
+  assert.equal(hv.update(0, 100, 62_000), true, 'dead is below half')
   hv.reset()
-  assert.equal(hv.update(100, 100, 61_001), false, 'reset (respawn) hides it')
+  assert.equal(hv.update(100, 100, 62_001), false, 'reset (respawn) hides it')
+  hv.reset()
+  assert.equal(hv.update(70, 100, 63_000), false, 'loading in at 70% is not a hit')
 })
 
 check('top-centre slot:event banner contract: two tones, progress or draining timer fill, live politeness', () => {
@@ -950,13 +957,15 @@ check('the scope hides every banner, cue, title and toast above its mask', () =>
   assert.match(rule[0], /:not\(:has\(#ask\.open\)\) :is\(/, 'with Ask open the mask is gone, so its notices show')
   for (const sel of ['#minimap .mm-head', '#notices', '#entry-title', '#cues', '#realm .cues', '#where', '#card', '[data-panel="phone-toast"]', '[data-panel="radio-toast"]', '[data-panel="stunts"]']) assert.ok(rule[1].includes(sel), `the scope hides ${sel}`)
 })
-check('the desk notice is one line, cut with an ellipsis, under the kit banner\'s 30 px', () => {
+check('a short desk notice is one 24 px line, under the kit banner\'s 30 px; a long one stops at two', () => {
   const css = stripCssComments(read('page/index.html'))
   const p = /html:not\(\.plain\) #notices p \{([^}]*)\}/.exec(css)?.[1] ?? ''
-  assert.match(p, /white-space:\s*nowrap/)
-  assert.match(p, /text-overflow:\s*ellipsis/)
+  assert.match(p, /white-space:\s*normal/)
+  assert.match(p, /-webkit-line-clamp:\s*2/)
   assert.match(p, /overflow:\s*hidden/)
-  assert.match(p, /height:\s*calc\(var\(--vx-banner-h, 30px\) \* 0\.8\)/, 'a fifth slimmer than the kit banner')
+  assert.match(p, /min-height:\s*calc\(var\(--vx-banner-h, 30px\) \* 0\.8\)/, 'a fifth slimmer than the kit banner')
+  const [line, pad] = [/font:[^;]*\/(\d+)px/.exec(p)?.[1], /padding:\s*(\d+)px/.exec(p)?.[1]].map(Number)
+  assert.equal(line + 2 * pad, 24, 'one line and its padding are the 24 px strip')
 })
 check('the health pod is wired to show only on damage', () => {
   const police = read('page/police-ui.ts')
@@ -1017,113 +1026,26 @@ check('drawing and holstering a weapon keeps W held', () => {
 })
 
 // ── 8. UI v1 Garage Respray Panel (#1334) & Car Podium Alignment (#1335) ──
-/** Minimal interactive DOM harness for headless `paintPicker()` parity testing (no browser required). */
-function mockPaintDom(name) {
-  const mkNode = (tag) => {
-    const attrs = new Map()
-    const props = new Map()
-    return {
-      tagName: tag.toUpperCase(),
-      value: '',
-      checked: false,
-      hidden: false,
-      textContent: '',
-      dataset: {},
-      style: {
-        setProperty: (k, v) => props.set(k, String(v)),
-        getPropertyValue: (k) => props.get(k) ?? '',
-      },
-      setAttribute: (k, v) => attrs.set(k, String(v)),
-      getAttribute: (k) => attrs.get(k) ?? null,
-      removeAttribute: (k) => attrs.delete(k),
-      focus() {},
-      onclick: null,
-      oninput: null,
-      onchange: null,
-    }
-  }
-  const label = mkNode('span')
-  const customBtn = mkNode('button')
-  const customChip = mkNode('span')
-  const customHexBadge = mkNode('span')
-  const drawer = mkNode('div')
-  drawer.hidden = true
-  const preview = mkNode('span')
-  const hexInput = mkNode('input')
-  hexInput.value = '#ff4f24'
-  const hexErr = mkNode('p')
-  hexErr.hidden = true
-  const sliderH = mkNode('input'); sliderH.value = '12'
-  const sliderS = mkNode('input'); sliderS.value = '100'
-  const sliderL = mkNode('input'); sliderL.value = '57'
-  const outH = mkNode('output')
-  const outS = mkNode('output')
-  const outL = mkNode('output')
-  const swatches = SWATCHES.map(([sName, c]) => {
-    const el = mkNode('input')
-    el.value = colourHex(c)
-    el.setAttribute('aria-label', sName)
-    return el
-  })
-  const finishes = FINISHES.map(([id, fName]) => {
-    const el = mkNode('input')
-    el.value = String(id)
-    el.setAttribute('aria-label', fName)
-    return el
-  })
-  const bySel = {
-    '.paint-name': label,
-    '.paint-custom-btn': customBtn,
-    '.paint-custom-chip': customChip,
-    '.paint-custom-hex': customHexBadge,
-    '.paint-custom-drawer': drawer,
-    '.paint-custom-preview': preview,
-    'input.paint-hex': hexInput,
-    '.paint-hex-err': hexErr,
-    '.hsl-h': sliderH,
-    '.hsl-s': sliderS,
-    '.hsl-l': sliderL,
-    '.hsl-h-val': outH,
-    '.hsl-s-val': outS,
-    '.hsl-l-val': outL,
-  }
-  const root = {
-    querySelector: (sel) => bySel[sel] ?? null,
-    querySelectorAll: (sel) => {
-      if (sel === `input[name="${name}-colour"]`) return swatches
-      if (sel === `input[name="${name}-finish"]`) return finishes
-      return []
-    },
-  }
-  return { root, label, customBtn, customChip, customHexBadge, drawer, preview, hexInput, hexErr, sliderH, sliderS, sliderL, outH, outS, outL, swatches, finishes }
-}
-
-check('paint.ts exposes only 5 real physical finishes (zero Factory) and Custom Colour hex/HSL picker >= 16px (#1334, #1335)', () => {
-  assert.deepEqual(FINISHES.map(([, n]) => n), ['Gloss', 'Metallic', 'Pearl', 'Satin', 'Brushed'])
+// The shared Paint & Finish selector's catalog, state and Podium/Garage parity are held by test/podium-craft.mjs (#1359).
+check('paint.ts exposes the 6 real finishes (Matte, zero Factory) and no freeform colour picker (#1334, #1335, #1359)', () => {
+  assert.deepEqual(FINISHES.map(([, n]) => n), ['Gloss', 'Metallic', 'Pearl', 'Satin', 'Matte', 'Brushed'])
   assert.equal(FINISHES.some(([id, n]) => id === null || /factory/i.test(n)), false, 'Factory finish must be removed')
-  assert.equal(SWATCHES.length, 14, '2 rows of 7 vertical domed paint-sample pills')
 
   for (const name of ['garage', 'podium', 'auto-store']) {
     const html = paintPickerHtml({ name, swatches: true })
     assert.doesNotMatch(html, /factory/i, `${name} paintPickerHtml still mentions Factory`)
-    assert.doesNotMatch(html, /paint-reset/i, `${name} paintPickerHtml still has legacy paint-reset button`)
-    assert.match(html, /Custom Colour/)
-    assert.match(html, /class="vx-hw-key paint-custom-btn"/)
-    assert.match(html, /class="paint-hex"/)
-    assert.match(html, /class="paint-hsl-slider hsl-h"/)
-    assert.match(html, /class="paint-hsl-slider hsl-s"/)
-    assert.match(html, /class="paint-hsl-slider hsl-l"/)
+    assert.doesNotMatch(html, /Custom Colour|paint-hsl|paint-hex|type="color"/, `${name} paintPickerHtml still has a freeform colour picker`)
+    assert.match(html, /Paint &amp; Finish/)
+    assert.match(html, /data-paint-family="rec"/)
+    assert.match(html, /class="paint-key paint-reset"/, `${name} needs the RESET keycap that restores stock paint`)
     for (const [, fin] of FINISHES) assert.ok(html.includes(fin), `${name} missing finish ${fin}`)
   }
 
-  // Custom hex input must be >= 16px unconditionally to prevent iOS Safari zoom.
   const paintCss = paintPickerCss('#garage-card')
-  const hexPx = ruleFontPx(paintCss, /#garage-card\s+input\.paint-hex\s*\{([^}]+)\}/)
-  assert.ok(hexPx >= 16, `input.paint-hex font is ${hexPx}px (< 16px triggers iOS zoom)`)
   assert.doesNotMatch(stripCssComments(paintCss), /cyan|#6ef7e6|110 247 230|92 242 224/i, 'shared paint picker CSS must use Vermilion, never cyan')
   assert.match(paintCss, /--vx-vermilion/)
 
-  // Hex normalization & HSL round-trips.
+  // Hex normalization & HSL round-trips (kept for saves and code that applies a hex).
   assert.equal(normalizeHex('#FF4F24'), '#ff4f24')
   assert.equal(normalizeHex('  22aaee '), '#22aaee')
   assert.equal(normalizeHex('#f42'), '#ff4422')
@@ -1137,76 +1059,19 @@ check('paint.ts exposes only 5 real physical finishes (zero Factory) and Custom 
   assert.ok(h >= 10 && h <= 14 && s >= 95 && l >= 55 && l <= 59)
 })
 
-check('shared paintPicker maintains exact DOM & state parity across Garage and Car Podium (swatches, Custom Colour hex & HSL, finishes)', () => {
-  for (const surface of ['garage', 'podium']) {
-    const dom = mockPaintDom(surface)
-    const events = []
-    const handle = paintPicker(dom.root, surface, (c) => events.push(c))
-
-    assert.equal(handle.colour, '')
-    assert.equal(handle.finish, null)
-    assert.equal(handle.customOpen, false)
-    assert.equal(dom.drawer.hidden, true)
-    assert.equal(dom.label.textContent, 'Current coat')
-
-    // 1. Clicking a curated swatch live-previews immediately and clears custom-active state.
-    dom.swatches[10].checked = true
-    dom.swatches[10].onchange()
-    assert.equal(handle.colour, dom.swatches[10].value)
-    assert.equal(dom.customBtn.getAttribute('data-active'), 'false')
-    assert.equal(events.at(-1)?.colour, dom.swatches[10].value)
-
-    // 2. Opening Custom Colour drawer and typing an invalid hex sets aria-invalid without firing a change.
-    dom.customBtn.onclick()
-    assert.equal(handle.customOpen, true)
-    assert.equal(dom.drawer.hidden, false)
-    assert.equal(dom.customBtn.getAttribute('aria-expanded'), 'true')
-    const countBeforeBad = events.length
-    assert.equal(handle.applyHex('not-a-hex'), null)
-    assert.equal(dom.hexInput.getAttribute('aria-invalid'), 'true')
-    assert.equal(dom.hexErr.hidden, false)
-    assert.equal(events.length, countBeforeBad, 'invalid hex must not emit a paint change')
-
-    // 3. Valid custom hex normalizes, clears error, unchecks swatches, marks Custom active, and emits live preview.
-    assert.equal(handle.applyHex('  #12AB89 '), '#12ab89')
-    assert.equal(handle.colour, '#12ab89')
-    assert.equal(dom.hexInput.getAttribute('aria-invalid'), null)
-    assert.equal(dom.hexErr.hidden, true)
-    assert.equal(dom.customBtn.getAttribute('data-active'), 'true')
-    assert.equal(dom.customHexBadge.textContent, '#12AB89')
-    assert.equal(dom.label.textContent, 'Custom · #12AB89')
-    assert.equal(dom.swatches.some((s) => s.checked), false)
-    assert.equal(events.at(-1)?.colour, '#12ab89')
-
-    // 4. Dragging HSL sliders live-previews immediately in real time.
-    dom.sliderH.value = '210'
-    dom.sliderS.value = '80'
-    dom.sliderL.value = '50'
-    dom.sliderH.oninput()
-    assert.equal(handle.colour, hslToHex(210, 80, 50))
-    assert.equal(dom.outH.textContent, '210°')
-    assert.equal(events.at(-1)?.colour, hslToHex(210, 80, 50))
-
-    // 5. Picking a real finish emits its OEM material id (0..4) while keeping the picked colour.
-    dom.finishes[1].checked = true
-    dom.finishes[1].onchange()
-    assert.equal(handle.finish, FINISHES[1][0])
-    assert.equal(events.at(-1)?.finish, FINISHES[1][0])
-  }
-})
-
-check('Garage Respray Panel (#1334) uses v1 machined Vermilion chassis, Spray right / Drive out left, and safe mobile portrait & landscape layout', () => {
+// (#1379 moved Spray to the left, as its mockups have it, and the stock reset's wording to the bay variant in paint.ts.)
+check('Garage Respray Panel (#1334, #1379) uses v1 machined Vermilion chassis, Spray left / Drive out right, and safe mobile portrait & landscape layout', () => {
   const garageTs = read('page/garage-ui.ts')
   const css = stripCssComments(GARAGE_STYLE)
-  assert.doesNotMatch(garageTs, /factory/i, 'garage-ui.ts must not mention Factory')
+  assert.doesNotMatch(paintPickerHtml({ name: 'garage', bay: true }), /name="garage-finish"[^>]*>factory/i, 'Factory is the reset key, never a finish')
   assert.doesNotMatch(css, /cyan|#6ef7e6|110 247 230|92 242 224/i, 'garage-ui.ts must use Vermilion, never cyan')
   assert.match(garageTs, /card\.className\s*=\s*'vx-machined'/)
   assert.match(garageTs, /vx-bolt tl[\s\S]*vx-bolt tr[\s\S]*vx-bolt bl[\s\S]*vx-bolt br/)
-  assert.match(garageTs, /class="garage-led-bar"/)
-  // Footer action order: Drive out [Esc] left, Spray [Enter] Vermilion primary right.
+  assert.match(garageTs, /class="garage-pinhole"/)
+  // Footer action order: Spray [Enter] Vermilion primary left, Drive out [Esc] right.
   const outIdx = garageTs.indexOf('class="vx-hw-key out"')
   const sprayIdx = garageTs.indexOf('class="vx-hw-key spray"')
-  assert.ok(outIdx > 0 && sprayIdx > outIdx, 'Drive out [Esc] must sit left of Spray [Enter]')
+  assert.ok(sprayIdx > 0 && outIdx > sprayIdx, 'Spray [Enter] must sit left of Drive out [Esc]')
   assert.match(garageTs, /class="vx-hw-key spray"[^>]*data-vx-kind="main"/)
   // Safe-area & zero horizontal overflow/clipping rules on desktop, mobile portrait, and landscape.
   assert.match(css, /#garage-card\s*\{[^}]*overflow-x:\s*clip/)
@@ -1223,11 +1088,11 @@ check('Car Podium (#1335) aligns with v1 machined Vermilion hardware, physical O
   assert.match(podiumTs, /root\.className\s*=\s*'vx-machined'/)
   assert.match(podiumTs, /camRail\.className\s*=\s*'vx-machined sm'/)
   assert.match(podiumTs, /vx-bolt tl[\s\S]*vx-bolt tr[\s\S]*vx-bolt bl[\s\S]*vx-bolt br/)
-  // Physical ON/OFF slide toggles & backlit Vermilion faders.
+  // Studio fixture rows keep the physical slide toggles; LAMPS & CAMERA uses metal toggle bats (#1359, podium-craft.mjs).
   assert.match(podiumTs, /class="vx-slide-toggle vx-hit-44/)
   assert.match(podiumTs, /class="vx-slide-toggle-paddle"><span class="vx-led-pip"><\/span><\/span>/)
-  assert.match(podiumTs, /vx-slide-toggle-label"\s+data-off>OFF</)
-  assert.match(podiumTs, /vx-slide-toggle-label"\s+data-on>ON</)
+  assert.match(podiumTs, /class="pod-toggle-state" data-off aria-hidden="true">OFF</)
+  assert.match(podiumTs, /class="pod-toggle-state" data-on aria-hidden="true">ON</)
   assert.match(podiumTs, /class="vx-fader"><span class="vx-fader-thumb"/)
   // Mobile header non-overlap: Radio trigger and #podium-name share #podium-header flex row on <= 960px (portrait 390x844 & landscape 844x390).
   assert.match(css, /#podium-header\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:\s*8px/)
@@ -1254,27 +1119,22 @@ check('Car Podium right rail cannot overflow sideways: every grid names shrinkab
       if (cols) columns.set(c, cols)
     }
   }
-  for (const c of ['.pod-pane', '.sec', '.paint-section', '.paint-swatches', '.paint-custom-drawer', '.finishes', '.switch-grid']) assert.ok(grids.has(c), `expected ${c} to be a grid in the rail`)
+  for (const c of ['.pod-pane', '.sec', '.paint-section', '.paint-chips', '.finishes', '.switch-grid']) assert.ok(grids.has(c), `expected ${c} to be a grid in the rail`)
   for (const c of grids) {
     const cols = columns.get(c)
     assert.ok(cols, `#podium-panel ${c} is a grid with no grid-template-columns: its auto track grows past the rail`)
     // A bare `1fr` is minmax(auto, 1fr), which grows the same way.
     assert.doesNotMatch(cols.replace(/minmax\(\s*0\s*,[^)]*\)/g, ''), /\dfr\b/, `#podium-panel ${c} has a track that cannot shrink below its content: ${cols}`)
   }
-  assert.match(css, /#podium-panel input\.paint-hex\s*\{[^}]*inline-size:\s*0\s*;/, 'the hex field must not bring its built-in width into the rail')
-  assert.match(css, /#podium-panel :is\(\.pod-pane, \.sec, \.paint-section, \.paint-custom-drawer\) > \*\s*\{[^}]*min-inline-size:\s*0;[^}]*max-inline-size:\s*100%/)
+  assert.match(css, /#podium-panel :is\(\.pod-pane, \.sec, \.paint-section\) > \*\s*\{[^}]*min-inline-size:\s*0;[^}]*max-inline-size:\s*100%/)
 
   const px = (re) => Number(re.exec(css)?.[1] ?? assert.fail(`no match for ${re}`))
   const panel = px(/#podium-panel\s*\{[^}]*inline-size:\s*min\((\d+)px/)
   const rail = panel - 2 * px(/#podium-panel > \.pod-inner\s*\{[^}]*padding:\s*\d+px (\d+)px/) - 2 * px(/#podium-panel \.scroll\s*\{[^}]*padding:\s*\d+px (\d+)px/)
-  assert.equal(rail, 260, 'the rail the live measurement was taken in')
-  const swatch = (rail - 2 * px(/#podium-panel \.paint-swatches\s*\{ gap: \d+px; padding: (\d+)px/) - 6 * px(/#podium-panel \.paint-swatches\s*\{ gap: (\d+)px/)) / 7
-  assert.ok(swatch >= 24, `7 swatches across ${rail}px leave ${swatch.toFixed(1)}px each`)
-  // Five finishes: three across, then two.
+  assert.equal(rail, 264, 'the Podium-01 rail (#1359)')
+  // Six finishes: a 2×3 bank (the chip grid's arithmetic is in podium-craft.mjs).
   const finish = (rail - 2 * px(/#podium-panel \.finishes\s*\{[^}]*gap:\s*(\d+)px/)) / 3
   assert.ok(finish >= 64, `a finish tile is ${finish.toFixed(1)}px, too narrow for METALLIC`)
-  const hexRoom = rail - 2 * px(/#podium-panel \.paint-custom-drawer\s*\{[^}]*padding:\s*(\d+)px/) - px(/#podium-panel \.paint-custom-preview\s*\{[^}]*inline-size:\s*(\d+)px/) - px(/#podium-panel \.paint-hex-row\s*\{[^}]*gap:\s*(\d+)px/)
-  assert.ok(hexRoom >= 112, `the hex field gets ${hexRoom}px, too narrow for #FF4F24 at 16px`)
 })
 
 // Live at 390×844 (#1335): the touch Enter key (hud-enter.ts, `body > .vw-enter-key`, #2f5fd0) showed behind WHEEL and

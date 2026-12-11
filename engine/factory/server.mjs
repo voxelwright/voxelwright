@@ -17,7 +17,9 @@ import { closeSync, createReadStream, existsSync, openSync, readFileSync, rmSync
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { extname, join, normalize, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { brandForCar } from '../page/brands.ts'
 import { falKey } from './fal.mjs'
 import { cleanEnv, createRunner, gateRows } from './runner.mjs'
 import { DEFAULT_DATA, MAX_UPLOAD, openStore, slug, writeJsonAtomic } from './store.mjs'
@@ -262,6 +264,11 @@ export function createHttp(factory, { token, hosts }) {
       if (a === 'brands' && !b) {
         if (req.method === 'POST') { const body = await json(req); return send(res, 200, store.addBrand({ name: body.name, badgeFile: body.badge ? store.uploadPath(body.badge) : null })) }
         return send(res, 200, store.listBrands().map((x) => ({ id: x.id, name: x.name, shipped: Boolean(x.shipped), badge: Boolean(x.badge) })))
+      }
+      if (a === 'brands' && b && c === 'preview' && !d && !mutating) {
+        const brand = brandForCar(b)
+        if (brand?.id !== b) throw httpError(404, 'no brand preview')
+        return sendFile(res, fileURLToPath(brand.badgeUrl))
       }
       if (a === 'brands' && b && c === 'badge') { const br = store.brand(b); if (!br?.badge) throw httpError(404, 'no badge'); return sendFile(res, br.badge) }
       if (a === 'garage') return send(res, 200, store.listGarage())
