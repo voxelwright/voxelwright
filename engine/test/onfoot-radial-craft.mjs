@@ -3,7 +3,7 @@
 //
 //   1. The wheel, built on a stand-in DOM as play-hud.ts builds it: all eight bays carry a milled LED groove at rest,
 //      dark; marking a bay lights only that bay's groove (no LED appears from nowhere); the hub is a dark OLED well that
-//      reads the tool's name, its magazine, its silhouette and `<CATEGORY> · ‹ 1/2 ›` or `<CATEGORY> · SLOT <N>`.
+//      reads the tool's name, its magazine, its silhouette, and the category over `‹ 1/2 ›` or `SLOT <N>`.
 //   2. The wheel wears all seven Finish & Fittings enclosures, live from `html[data-vx-enclosure]`, each lighting its
 //      preset's accent (Vermilion on Obsidian & Walnut, cyan on Atomic Purple); the hub never takes an enclosure's tint;
 //      reduced transparency makes it opaque. Slow motion while open stays 80–90%.
@@ -12,6 +12,9 @@
 //      enclosure.
 //   4. The minimap's header is the street and its cross street, never a house number; the M keycap is gone on the desk;
 //      the district toast is brief and steps aside for the intro, the open map and the scope.
+//   5. Three overlaps seen on the ROG Ally: the held weapon's bar crossing its `1/2`, the hub's foot crossing the
+//      octagon's walls (worked out from the well's own points and the stylesheet's sizes, with estimated text widths),
+//      and the district toast over a notice or the arrival's title.
 //
 // How it looks beside the references is a GPU capture (sf-hud.mjs, the PR's checklist), not this.
 //
@@ -138,7 +141,7 @@ check('each lit groove sits outside its own bay, along its outer rim (bay 1 at t
   assert.ok(Math.abs(x1) < 0.01 && y1 < -96, `bay 1's groove is above it (${x1}, ${y1})`)
   assert.ok(Math.abs(x5) < 0.01 && y5 > 96, `bay 5's groove is below it (${x5}, ${y5})`)
 })
-check('the hub reads name, magazine, silhouette and `CATEGORY · ‹ 1/2 ›` for a slot of two tools', () => {
+check('the hub reads name, magazine, silhouette, the category and `‹ 1/2 ›` for a slot of two tools', () => {
   wheel.set(0, 'AK47', '1/2')
   wheel.ammo(0, '28 / ∞')
   wheel.held(0)
@@ -150,7 +153,7 @@ check('the hub reads name, magazine, silhouette and `CATEGORY · ‹ 1/2 ›` fo
   assert.equal(hub('var').textContent, '‹1/2›')
   assert.equal(hub('slotno').hidden, true)
 })
-check('and `CATEGORY · SLOT N` for a slot of one', () => {
+check('and the category and `SLOT N` for a slot of one', () => {
   wheel.mark(2)
   assert.equal(hub('word').textContent, '6.7 Pistol')
   assert.equal(hub('cat').textContent, 'Sidearm I')
@@ -296,6 +299,96 @@ check('the district toast is brief, slim, and steps aside for the intro, the map
   // toast put away only there would stay up.)
   assert.match(mapSrc, /toastTimer = setTimeout\(\(\) => \{ toastTimer = null; toast\.classList\.remove\('on'\) \}, TOAST_MS\)/)
   assert.doesNotMatch(mapSrc, /toastUntil/)
+})
+
+console.log('\n5. Three overlaps seen on the ROG Ally')
+/** The declarations of the first rule whose selector is exactly `sel`. */
+const decl = (css, sel) => {
+  const at = css.split('\n').find((l) => l.startsWith(`${sel} {`))
+  assert.ok(at, `a rule for ${sel}`)
+  const body = at.slice(at.indexOf('{') + 1, at.indexOf('}'))
+  return Object.fromEntries(body.split(';').filter((d) => d.includes(':')).map((d) => [d.slice(0, d.indexOf(':')).trim(), d.slice(d.indexOf(':') + 1).trim()]))
+}
+/** A CSS length in px: `0`, px, cqi, em, or a clamp() of them. */
+const px = (v, { cqi, em }) => {
+  if (v === undefined) return 0
+  const clamp = /^clamp\(([^,]+),([^,]+),([^)]+)\)/.exec(v)
+  if (clamp) { const [lo, mid, hi] = clamp.slice(1).map((x) => px(x.trim(), { cqi, em })); return Math.min(hi, Math.max(lo, mid)) }
+  const m = /^([\d.]+)(px|cqi|em)?/.exec(v)
+  assert.ok(m, `a length: ${v}`)
+  return Number(m[1]) * (m[2] === 'cqi' ? cqi : m[2] === 'em' ? em : 1)
+}
+/** The font size in a `font:` shorthand, px. */
+const fontPx = (font, cqi) => px(/(clamp\([^)]*\)|[\d.]+(?:px|cqi|em))\//.exec(font)[1], { cqi, em: 0 })
+
+check('the bar under the held weapon\'s name is inside the name\'s own box, so it never crosses `1/2` under it', () => {
+  const label = decl(wheelCss, '.radial .slot .label'), bar = decl(wheelCss, '.radial .slot.mine .label::after')
+  assert.equal(bar.top, undefined, 'not hung below the label, where the count is')
+  assert.equal(bar['margin-top'], undefined)
+  assert.equal(bar.bottom, '0', 'on the label\'s own bottom edge')
+  // The label keeps room under its words for the bar, on every slot (the held one does not jump), at the smallest type.
+  const em = 10, room = px(label['padding-block-end'], { cqi: 0, em }), tall = px(bar['block-size'], { cqi: 0, em })
+  assert.ok(tall > 0 && room >= tall + 1.5, `${room} px under the words for a ${tall} px bar`)
+  wheel.set(1, 'AWP', '1/2')
+  const kids = wheel.slots[1].childNodes.map((n) => n.className)
+  assert.deepEqual(kids.slice(-2), ['label', 'of'], 'the count is the line after the label')
+})
+
+check('the hub\'s foot stays inside the octagon of the OLED well at 1280×720 and 1920×1080', () => {
+  const pts = wheel.el.querySelector('.hole').getAttribute('points').split(' ').map(Number)
+  const corners = Array.from({ length: pts.length / 2 }, (_, k) => [pts[2 * k], pts[2 * k + 1]])
+  assert.equal(corners.length, 8)
+  const box = Number(wheel.el.querySelector('.disc')?.getAttribute('viewBox').split(' ')[2] ?? 208)
+  /** How far a point is inside the well, px (negative: outside), for a wheel `d` px across. */
+  const inside = (x, y, d) => Math.min(...corners.map((a, k) => {
+    const b = corners[(k + 1) % corners.length]
+    let nx = b[1] - a[1], ny = a[0] - b[0]
+    const len = Math.hypot(nx, ny); nx /= len; ny /= len
+    if (nx * a[0] + ny * a[1] < 0) { nx = -nx; ny = -ny }
+    return (nx * a[0] + ny * a[1]) * (d / box) - (nx * x + ny * y)
+  }))
+  const middle = decl(wheelCss, '.radial .middle'), ammo = decl(wheelCss, '.radial .middle .ammo'), ic = decl(wheelCss, '.radial .middle .hub-ic')
+  const foot = decl(wheelCss, '.radial .middle .foot'), arrow = decl(wheelCss, '.radial .middle .hub-arrow'), vary = decl(wheelCss, '.radial .middle .var')
+  const stacked = foot.display === 'grid' || foot['flex-direction'] === 'column'
+  const cat = stacked ? decl(wheelCss, '.radial .middle .cat') : {}
+  // The wheel is min(500px, max(290px, 62vmin)) across: 446 px at 720p, 500 px at 1080p.
+  for (const d of [446.4, 500]) {
+    const cqi = d / 100, f = fontPx(foot.font, cqi), u = { cqi, em: f }
+    const aw = Math.max(px(arrow['inline-size'], u), px(arrow['min-inline-size'], u)), ah = Math.max(px(arrow['block-size'], u), px(arrow['min-block-size'], u))
+    // Advances: ~0.68 em for the sans capitals, 0.6 em for the mono, plus the foot's tracking.
+    const ls = px(foot['letter-spacing'], u), caps = (s) => s.length * (0.68 * f + ls), mono = (s) => s.length * (0.6 * f + ls)
+    const catW = Math.min(caps('LONGARM II'), cat['max-inline-size'] ? px(cat['max-inline-size'], u) : Infinity)
+    const varW = 2 * aw + mono('1/2') + 2 * px(vary.gap, u)
+    const rows = stacked
+      ? [{ w: catW, h: f }, { w: varW, h: Math.max(ah, f) }]
+      : [{ w: catW + varW + caps('·') + 2 * px(foot.gap, u), h: Math.max(ah, f) }]
+    const footH = rows.reduce((s, r) => s + r.h, 0) + (stacked ? px(foot.gap, u) * (rows.length - 1) : 0)
+    // The tallest hub: a name on two lines, the magazine, the silhouette, the foot. It is centred on the wheel.
+    const nameF = fontPx(middle.font, cqi), lh = Number(/\/([\d.]+) /.exec(middle.font)[1])
+    const tall = 2 * nameF * lh + fontPx(ammo.font, cqi) + px(ic['block-size'], u) + footH + 3 * px(middle.gap, u)
+    let bottom = tall / 2
+    for (const r of [...rows].reverse()) {
+      const clear = Math.min(inside(r.w / 2, bottom, d), inside(-r.w / 2, bottom, d))
+      assert.ok(clear >= 6, `at ${d} px a foot row ${r.w.toFixed(0)} px wide ends ${bottom.toFixed(0)} px below the middle: ${clear.toFixed(1)} px inside the well, wants 6`)
+      bottom -= r.h + (stacked ? px(foot.gap, u) : 0)
+    }
+  }
+})
+
+check('the district toast yields to a notice and to the arrival\'s title, which share the top centre', () => {
+  const hide = /html:is\(([^)]*)\) #hood-toast,\s*html:has\(([^)]*\)[^)]*)\) #hood-toast \{ visibility: hidden; \}/.exec(mapCss)
+  assert.ok(hide, 'a hide rule')
+  const has = hide[2].split(',').map((s) => s.trim())
+  assert.ok(has.includes('#notices p'), 'while a notice is up')
+  assert.ok(has.includes('#entry-title.on'), 'while the arrival\'s title is up')
+  assert.ok(hide[1].split(',').map((s) => s.trim()).includes('.arriving'), 'and through the arrival itself')
+  // (What those selectors name is what the page makes.)
+  const hudSrc = read('page/hud.ts'), entrySrc = read('page/entry.ts')
+  assert.match(hudSrc, /notices = el\('div', 'notices'\)/)
+  assert.match(hudSrc, /const n = document\.createElement\('p'\)[\s\S]{0,900}?notices\.append\(n\)/)
+  assert.match(entrySrc, /titleEl\.id = 'entry-title'/)
+  assert.match(entrySrc, /titleEl\.classList\.add\('on'\)/)
+  assert.match(entrySrc, /classList\.toggle\('arriving', on\)/)
 })
 
 console.log(failures.length ? `\nonfoot-radial-craft: ${failures.length} failed` : `\nonfoot-radial-craft: ${passed} checks passed`)

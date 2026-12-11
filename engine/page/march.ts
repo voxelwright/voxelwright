@@ -41,6 +41,7 @@ import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
 import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, NIGHT_GLOW, NIGHT_GLOW_PALE, NIGHT_RAIN_GLOW, STYLE_C, getSkyControls, nightWeight, styleCWallWgsl } from './style.ts'
+import { releaseBuffer } from './wasm.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -4456,11 +4457,13 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     marks(bytes) {
       const words = marksGrid(bytes)
       if (!words) return -1
+      const count = words.length > 8 ? words[7] : 0
       marksBuffer.destroy()
       marksBuffer = device.createBuffer({ label: 'marks', size: Math.max(32, words.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(marksBuffer, 0, words)
+      releaseBuffer(words.buffer)
       shadeBind0 = makeShadeBind0()
-      return words.length > 8 ? words[7] : 0
+      return count
     },
     letters(data) { lit = data ?? new Float32Array((2 + 2 * LIT_LETTERS) * 4) },
     get lights() { return lightsNow() },

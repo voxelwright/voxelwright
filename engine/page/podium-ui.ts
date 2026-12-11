@@ -10,9 +10,11 @@ import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { UpscaleMode, UpscalePreset } from './taa.ts'
 import type { PodiumCamera } from './podium-camera.ts'
 import type { PodiumGraphics, PodiumRecord } from './podium.ts'
+import { brandForBake, setBrandMark } from './brands.ts'
 // The Paint & Finish selector and its 6 real finishes are shared with the Garage Respray panel (#711, #1334, #1335, #1359): one owner, paint.ts.
 import { hexToPaint, paintPicker, paintPickerCss, paintPickerHtml } from './paint.ts'
 import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS, applyHardwareBuild, loadHardwareBuild, saveHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import { hwPreviewBuild } from './hw-ui/dom.ts'
 
 /** The hardware model badge on the rail header and the index plate (#1359). */
 export const PODIUM_BADGE = 'Podium-01'
@@ -91,6 +93,12 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 @media (max-width: 640px) {
   body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: calc(100dvh - var(--podium-shelf, 360px)); }
+}
+/* #1360: while the WebGPU hardware pass draws (data-vx-hwui on <html>, engine/page/hw-ui/mount.ts), a desktop canvas
+   keeps the whole viewport under the rail, so the pass draws #podium-panel over the picture it refracts, like the
+   header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. A phone keeps its shelf. */
+@media (min-width: 641px) {
+  html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: 100vw; }
 }
 
 /* ── Top-left non-overlapping header strip (#podium-header) ──
@@ -1165,7 +1173,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   sheet.href = new URL('../kit/voxelmorphism.css', import.meta.url).href
   document.head.append(sheet, style)
 
-  let build: HardwareBuild = loadHardwareBuild()
+  // `?hw=<preset>` previews a build without saving it (`?hwui=1&hw=atomic-jade`); otherwise the saved one.
+  let build: HardwareBuild = (hwPreviewBuild(location.search) as HardwareBuild | null) ?? loadHardwareBuild()
   let activeFinish: HardwareFinish = slimFinishFor(build)
   document.documentElement.dataset.vxLook = 'slim'
   document.documentElement.style.setProperty('--vx-look', 'slim')
@@ -1203,9 +1212,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     }
     return '01/01'
   }
-  caption.innerHTML = `<div class="podium-badge-plate"><span class="podium-badge-dot" aria-hidden="true"></span><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag" aria-label="Model ${esc(badgeTagText())}">${esc(badgeTagText())}</span><span class="podium-badge-model">${PODIUM_BADGE}</span></div>`
+  caption.innerHTML = `<div class="podium-badge-plate"><span class="podium-badge-dot" aria-hidden="true"></span><img class="car-brand-mark" alt="" width="18" height="18" hidden><span class="podium-badge-name">${esc(record.carName)}</span><span class="podium-badge-tag" aria-label="Model ${esc(badgeTagText())}">${esc(badgeTagText())}</span><span class="podium-badge-model">${PODIUM_BADGE}</span></div>`
   const badgeName = caption.querySelector<HTMLElement>('.podium-badge-name')!
   const badgeTag = caption.querySelector<HTMLElement>('.podium-badge-tag')!
+  const brandIcon = caption.querySelector('img')!
 
   const adoptPodiumRadio = (): boolean => {
     const radio = document.querySelector<HTMLElement>('[data-panel="radio-trigger"].podium-radio')
@@ -1260,7 +1270,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   // A machined metal toggle bat in a recessed collar; its bezel ring is dark at rest and lights emerald when ON (#1359).
   const toggleHtml = (cls: string, id: string, label: string) => /* html */ `
     <button type="button" role="switch" aria-checked="false" aria-labelledby="${id}" class="pod-toggle vx-hit-44 ${cls}">
-      <span class="pod-toggle-collar" aria-hidden="true"><span class="pod-toggle-ring"></span><span class="pod-toggle-bat"></span></span>
+      <span class="pod-toggle-collar" data-vx-hw="toggle" aria-hidden="true"><span class="pod-toggle-ring"></span><span class="pod-toggle-bat"></span></span>
       <span class="pod-toggle-text"><span class="pod-toggle-lbl" id="${id}">${esc(label)}</span><span class="pod-toggle-state" data-off aria-hidden="true">OFF</span><span class="pod-toggle-state" data-on aria-hidden="true">ON</span></span>
     </button>`
   root.innerHTML = /* html */ `
@@ -1270,7 +1280,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     <i class="vx-bolt br" aria-hidden="true"></i>
     <div class="pod-inner">
       <header>
-        <div class="pod-title-wrap"><div class="pod-titles"><h1>${esc(record.carName)}</h1><p class="pod-sub">Car Podium · <span class="pod-model-badge">${PODIUM_BADGE}</span></p></div><span class="pod-status" aria-hidden="true"></span></div>
+        <div class="pod-title-wrap"><img class="car-brand-mark" alt="" width="48" height="48" hidden><div class="pod-titles"><h1>${esc(record.carName)}</h1><p class="pod-sub">Car Podium · <span class="pod-model-badge">${PODIUM_BADGE}</span></p></div><span class="pod-status" aria-hidden="true"></span></div>
         <button class="vx-hw-key fold vx-hit-44" type="button" title="Collapse the inspector" aria-label="Collapse the inspector">×</button>
       </header>
       <div class="vx-key-bank pod-tabs" role="tablist" aria-label="Podium controls">
@@ -1379,7 +1389,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── #1351 hardware build: every podium surface opts in and wears the build saved on this origin (vw.hwBuild) ──
   const surfaces: HTMLElement[] = [cheeks, header, camRail, gear, root]
-  for (const el of surfaces) el.setAttribute('data-vx-surface', 'hardware')
+  // data-vx-gpu-ready: every podium root's own chrome steps aside under hardware-gpu.css, so the #1360 pass may draw it.
+  for (const el of surfaces) { el.setAttribute('data-vx-surface', 'hardware'); el.setAttribute('data-vx-gpu-ready', '') }
   const wearBuild = (next: HardwareBuild) => {
     build = next
     for (const el of surfaces) applyHardwareBuild(el, build)
@@ -1390,6 +1401,13 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     obs.observe(document.body, { childList: true })
   }
   const $ = <T extends Element>(sel: string) => root.querySelector(sel) as T
+  const brandBadge = $<HTMLImageElement>('.pod-title-wrap .car-brand-mark')
+  const syncBrand = () => {
+    const brand = brandForBake(record.car, record.carName)
+    setBrandMark(brandIcon, brand?.iconUrl)
+    setBrandMark(brandBadge, brand?.badgeUrl)
+  }
+  syncBrand()
 
   // ── Stage sizing (uses layout offsetWidth/offsetHeight so CSS entrance transforms never skew the rail/shelf) ──
   const fitStage = () => {
@@ -1704,6 +1722,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
       finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked, brakes: brakes.checked, reverse: reverse.checked })
       choose(next.car)
       Object.assign(record, next)
+      syncBrand()
       badgeName.textContent = next.carName
       badgeTag.textContent = badgeTagText()
       badgeTag.setAttribute('aria-label', `Model ${badgeTagText()}`)

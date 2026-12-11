@@ -96,6 +96,10 @@ private node _engine => __engine_sim__engine {
     input tailpipe [float];
     input silencer_loss [float];
     input flow_noise [float];
+    input intake_sound [float];
+    input block_sound [float];
+    input mechanical_sound [float];
+    input cylinder_spread [float];
 
     alias output __out [engine_channel];
 }
@@ -126,6 +130,10 @@ public node engine {
     input tailpipe: 0.0;
     input silencer_loss: 15.0;
     input flow_noise: 0.5;
+    input intake_sound: 1.0;
+    input block_sound: 1.0;
+    input mechanical_sound: 1.0;
+    input cylinder_spread: 0.04;
 
     alias output __out [_engine]:
         _engine(
@@ -147,7 +155,11 @@ public node engine {
             noise: noise,
             tailpipe: tailpipe,
             silencer_loss: silencer_loss,
-            flow_noise: flow_noise
+            flow_noise: flow_noise,
+            intake_sound: intake_sound,
+            block_sound: block_sound,
+            mechanical_sound: mechanical_sound,
+            cylinder_spread: cylinder_spread
         );
 }
 

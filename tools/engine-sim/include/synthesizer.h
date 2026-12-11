@@ -19,6 +19,25 @@
 
 class Synthesizer {
     public:
+        // Direct Form II Transposed biquad for physical exhaust/intake/block acoustic shaping.
+        struct Biquad {
+            float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+            float z1 = 0.0f, z2 = 0.0f;
+            void setLowPass(float fc, float q, float sr);
+            void setHighPass(float fc, float q, float sr);
+            void setBandPass(float fc, float q, float sr);
+            void setPeaking(float fc, float q, float gainDb, float sr);
+            void setLowShelf(float fc, float q, float gainDb, float sr);
+            inline float f(float x) {
+                const float y = b0 * x + z1;
+                z1 = b1 * x - a1 * y + z2;
+                z2 = b2 * x - a2 * y;
+                return y;
+            }
+        };
+
+        static constexpr int AUX_CHANNELS = 3; // [0]=intake wave, [1]=block force, [2]=mechanical+throttle bed RMS
+
         struct AudioParameters {
             float volume = 1.0f;
             float convolution = 1.0f;
@@ -32,6 +51,11 @@ class Synthesizer {
             float levelerMinGain = 0.00001f;
             // Low-pass on each exhaust input before synthesis (upstream fd005fe hard-coded 1900 Hz, no reason given).
             float inputLowPass = 1900.0f;
+            // Voxelwright: when true (tailpipe > 0), replaces upstream's scooped WAV IR + jitter path
+            // with physically parameterized exhaust body, intake induction, block sub-body, and steady bay noise.
+            bool physicalExhaust = false;
+            float exhaustLengthM = 3.0f;
+            float silencerLossDb = 15.0f;
         };
 
         struct Parameters {
@@ -65,20 +89,47 @@ class Synthesizer {
             LowPassFilter flowNoiseLow;
             ButterworthLowPassFilter<float> flowNoiseHigh;
             LowPassFilter flowNoiseAir, flowNoiseAir2;
+
+            // Voxelwright: physical exhaust body shaper (replaces notched legacy WAV IR when physicalExhaust is true).
+            Biquad exhaustSubShelf;
+            Biquad exhaustBody1;
+            Biquad exhaustBody2;
+            Biquad exhaustSilencerLp;
+            Biquad flowNoiseTilt;
+            float turbEnv = 0.0f;
         };
 
-        // Voxelwright: the flow noise's shape before the exhaust's response: a hump from a few hundred
-        // hertz to two kilohertz, and above it a share of the white noise itself (FlowNoiseAir, over two
-        // one-pole corners at FlowNoiseAirCutoff), because the hump alone left the top octave empty
-        // (-58 to -70 dB of the whole in the 8 kHz band) where every recording has air (-25 to -39).
-        // After the response the bands fall from two kilohertz up roughly as exhaust recordings do
-        // (#715); the 8 kHz band is still some 7 dB under them, which is the response's own roll-off.
-        // The level may move as fast as a burst a firing.
-        static constexpr float FlowNoiseLowCutoff = 300.0f;
-        static constexpr float FlowNoiseHighCutoff = 2000.0f;
-        static constexpr float FlowNoiseAirCutoff = 6000.0f;
-        static constexpr float FlowNoiseAir = 0.3f;
-        static constexpr float FlowNoiseLevelCutoff = 1500.0f;
+        struct AuxFilters {
+            // Aux 0: Intake / airbox induction
+            ButterworthLowPassFilter<double> intakeAa;
+            DerivativeFilter intakeDeriv;
+            Biquad intakeHp;
+            Biquad intakeRes1;
+            Biquad intakeRes2;
+            Biquad intakeLp;
+            // Aux 1: Engine-block / chassis torque sub-body
+            ButterworthLowPassFilter<double> blockAa;
+            LowPassFilter blockDc;
+            Biquad blockSubRes;
+            Biquad blockLp;
+            // Aux 2: Steady mechanical + throttle-plate engine-bay bed
+            ButterworthLowPassFilter<double> mechLevelLp;
+            SeededRandom mechRng;
+            Biquad mechHp;
+            Biquad mechMidPeak;
+            Biquad mechLp;
+            // Pink-noise state (Paul Kellet 3-pole) for organic engine-bay broadband texture
+            float pk0 = 0.0f, pk1 = 0.0f, pk2 = 0.0f;
+            // Subtle Poisson valvetrain/injector micro-transients (uncorrelated with firing phase)
+            float clickEnv = 0.0f;
+            Biquad clickBp;
+        };
+
+        static constexpr float FlowNoiseLowCutoff = 220.0f;
+        static constexpr float FlowNoiseHighCutoff = 2800.0f;
+        static constexpr float FlowNoiseAirCutoff = 5500.0f;
+        static constexpr float FlowNoiseAir = 0.22f;
+        static constexpr float FlowNoiseLevelCutoff = 600.0f;
 
     public:
         Synthesizer();
@@ -96,8 +147,8 @@ class Synthesizer {
 
         int readAudioOutput(int samples, int16_t *buffer);
 
-        // Voxelwright: `data` holds two numbers an input channel: the sound input for each exhaust, then
-        // the flow-noise level for each (0 for none).
+        // Voxelwright: `data` holds 2*E + AUX_CHANNELS numbers: E exhaust waves, E flow-noise levels,
+        // then intake wave, block force, and mechanical+throttle steady bed RMS.
         void writeInput(const double *data);
         void endInputBlock();
 
@@ -121,9 +172,9 @@ class Synthesizer {
         double getLevelerGain();
         AudioParameters getAudioParameters();
         void setAudioParameters(const AudioParameters &params);
-        // Voxelwright: another run of the flow noise (engine-sim-render --seed).
         void seedFlowNoise(uint64_t seed) {
             for (int i = 0; i < m_inputChannelCount; ++i) m_filters[i].flowNoiseRandom.seed(seed, (uint64_t)i + 0x715);
+            m_aux.mechRng.seed(seed ^ 0xbeefULL, 0x999);
         }
 
     //protected:
@@ -132,6 +183,7 @@ class Synthesizer {
         InputChannel *m_inputChannels;
         AudioParameters m_audioParameters;
         int m_inputChannelCount;
+        int m_totalInputChannels = 0;
         int m_inputBufferSize;
         int m_inputSamplesRead;
         int m_latency;
@@ -153,9 +205,11 @@ class Synthesizer {
         std::condition_variable m_cv0;
 
         ProcessingFilters *m_filters;
+        AuxFilters m_aux;
 
-        // Voxelwright: the white noise's level after the band filters, so the flow noise's level is its rms.
         float m_flowNoiseNorm = 1.0f;
+        float m_mechNoiseNorm = 1.0f;
+        void updatePhysicalFilters();
 };
 
 #endif /* ATG_ENGINE_SIM_ENGINE_SYNTHESIZER_H */

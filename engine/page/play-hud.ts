@@ -36,6 +36,7 @@ import { radial, TOOL_ICONS, toolIcon } from './radial.ts'
 import { save } from './save.ts'
 import { cue as kitCue } from '../kit/src/core/sound.js'
 import { placeEnterKey } from './hud-enter.ts'
+import { RADIO_WAVE } from './radio-tuner.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
@@ -208,8 +209,6 @@ const DOWN_SVG = '<svg class="hud-ic" viewBox="0 0 20 20" width="16" height="16"
 const SHOOT_SVG = '<svg class="hud-ic ic-shoot" viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z" fill="currentColor" fill-opacity="0.22"/><path d="M14.5 4.5c2.2 0 4.5 2.3 4.5 4.5l-6.8 6.8-4.5-4.5z"/><path d="M6.2 12.8l4.5 4.5-2.2 2.2-4.5-4.5z" fill="currentColor"/><path d="M17.5 3.5l3-1M20 7.5l2.5-.5M16 1l.5-0.5" opacity="0.72"/></svg>'
 const RELOAD_SVG = '<svg class="hud-ic ic-reload" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15.5 7.5A6 6 0 1 0 16 12"/><path d="M16 4v3.8h-3.8"/><path d="M10 7.5v5" stroke-width="2.1"/></svg>'
 const AIM_SVG = '<svg class="hud-ic ic-aim" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/></svg>'
-/** Radio's lens by touch (#1333): five bars that move while music plays (play-hud's STYLE, rt-wave). */
-const RT_WAVE = '<span class="hud-ic rt-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>'
 const GEAR_SVG = '<svg class="hud-ic ic-gear" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.6 2.4 2.8-.8.6 2.9 2.8.9-.9 2.8 2.3 1.9-2.3 1.9.9 2.8-2.8.9-.6 2.9-2.8-.8L12 21.2l-1.6-2.4-2.8.8-.6-2.9-2.8-.9.9-2.8L2.8 12l2.3-1.9-.9-2.8 2.8-.9.6-2.9 2.8.8z"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
   // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
@@ -222,7 +221,7 @@ const DRIVE_ICONS: Record<string, string> = {
   // (Exit: an open car door and the arrow out of it, ref 54.)
   leave: '<svg class="hud-ic ic-exit" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 19.5V9.6L9 4.5h6.5v15z"/><path d="M4 10h11.5"/><path d="M12 14h1.6"/><path d="M15.5 12.5h6M18.8 9.8l2.7 2.7-2.7 2.7"/></svg>',
   // (Radio: the live waveform, |||: its bars move while music plays, #1333.)
-  radio: RT_WAVE,
+  radio: RADIO_WAVE,
   repair: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.8a3.8 3.8 0 0 0-4.9 4.9L4 13.3a1.6 1.6 0 1 0 2.3 2.3l4.6-4.6a3.8 3.8 0 0 0 4.9-4.9l-2.1 2.1-2.3-2.3 2.1-2.1z"/></svg>',
   lights: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6a4 4 0 0 0 0 8H11V6H9.5z"/><path d="M13.5 7l3.5-1M13.5 10H17.5M13.5 13l3.5 1"/></svg>',
   rear: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5L3 11l2.5 2.5"/><path d="M3.5 11h9a3.5 3.5 0 0 0 0-7H9"/></svg>',
@@ -1220,13 +1219,14 @@ html .hud-lens { display: none; }
   /* Radio is the waveform (|||): its bars move while music plays and rest dim while it is off. Driving, the rail has it. */
   html[data-hud]:not(.first) [data-panel="radio-trigger"] .rt-trig :is(.rt-trig-ic, .rt-trig-lbl, .rt-trig-kbd, .rt-trig-dot) { display: none; }
   html[data-hud].driving [data-panel="radio-trigger"]:not(.podium-radio) { display: none !important; }
-  html[data-hud] .rt-wave { display: inline-flex; align-items: center; gap: 2px; block-size: 18px; }
+  html[data-hud] .rt-wave { display: inline-flex; align-items: center; gap: 2px; inline-size: auto; block-size: 18px; }
   html[data-hud] .rt-wave i { display: block; inline-size: 2.5px; block-size: 100%; border-radius: 1px; background: currentColor; opacity: 0.55; transform: scaleY(var(--h, 0.5)); }
   html[data-hud] .rt-wave i:nth-child(1) { --h: 0.34; animation-delay: -0.5s; }
   html[data-hud] .rt-wave i:nth-child(2) { --h: 0.7; animation-delay: -0.15s; }
   html[data-hud] .rt-wave i:nth-child(3) { --h: 1; animation-delay: -0.7s; }
   html[data-hud] .rt-wave i:nth-child(4) { --h: 0.6; animation-delay: -0.3s; }
   html[data-hud] .rt-wave i:nth-child(5) { --h: 0.3; animation-delay: -0.85s; }
+  html[data-hud] .is-radio-on .rt-wave i { opacity: 1; }
   html[data-hud]:has([data-panel="radio-trigger"] .rt-trig.playing) .rt-wave i { opacity: 1; animation: rt-wave 0.46s ease-in-out infinite alternate; }
   @media (prefers-reduced-motion: reduce) { html[data-hud] .rt-wave i { animation: none !important; } }
   html[data-vx-motion="reduce"] .rt-wave i { animation: none !important; }
@@ -2023,7 +2023,8 @@ export function playHud(o: {
   // ── Sleek SVG icon decoration for touch action keys (.use, .up, .down, .walks) ──
   const styledKeys = new WeakSet<HTMLElement>()
   const decorateAction = (el: HTMLElement | null, svg: string, fallback: string) => {
-    if (!el || styledKeys.has(el)) return
+    // (The quick tuner's radio key keeps the markup living.ts gave it: its waveform shows the radio's state, #1383.)
+    if (!el || styledKeys.has(el) || el.hasAttribute('data-radio-waveform')) return
     styledKeys.add(el)
     const host = el.querySelector<HTMLElement>(':scope > .vx-label') ?? el
     const label = host.textContent?.trim() || fallback
@@ -2048,7 +2049,7 @@ export function playHud(o: {
         for (const x of extra) x.remove()
         if (!gear) el.insertAdjacentHTML('beforeend', GEAR_SVG)
       }
-      if (el.classList.contains('rt-trig') && !el.querySelector('.rt-wave')) el.insertAdjacentHTML('beforeend', RT_WAVE)
+      if (el.classList.contains('rt-trig') && !el.querySelector('.rt-wave')) el.insertAdjacentHTML('beforeend', RADIO_WAVE)
       let [lens, ...extra] = el.querySelectorAll('.hud-lens')
       for (const x of extra) x.remove()
       if (!lens) {

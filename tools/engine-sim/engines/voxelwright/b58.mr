@@ -186,9 +186,13 @@ public node b58 {
         // throttle sit inside the spread of four recordings of revving engines (which differ by
         // 25 dB among themselves), and at idle inside or just under three recorded idles.
         tailpipe: 1.0,
-        silencer_loss: 15.0,
-        flow_noise: 0.5,
-        simulation_frequency: 10000
+        silencer_loss: 14.0,
+        flow_noise: 0.65,
+        intake_sound: 1.0,
+        block_sound: 1.0,
+        mechanical_sound: 1.0,
+        cylinder_spread: 0.04,
+        simulation_frequency: 22050
     )
 
     label bore(82.0 * units.mm)

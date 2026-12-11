@@ -16,8 +16,10 @@
 // Seen: the colour drains to a cold silver, out from the middle of the view as a wave (gold while it winds back),
 // fire keeps its own, and motes hang in the stopped air. The grading is the last pass's (`postFx`, glow.ts).
 import { shader, type Gpu, type Target, NEAR, FAR } from '../probe/gpu.ts'
+import { DEVICE } from './bay.ts'
 import type { PostFx } from './glow.ts'
 import type { View } from './march.ts'
+import { releaseBuffer } from './wasm.ts'
 
 type V3 = [number, number, number]
 
@@ -25,8 +27,13 @@ type V3 = [number, number, number]
 const M = 10
 /** Entries a second while things are happening. */
 const RATE = 30
-/** Bytes of it kept; the oldest goes first. */
-const MOST = 64e6
+/** Bytes of rewind history kept per device tier; the oldest goes first (#544: 4 MB on phone, 64 MB elsewhere). */
+export const rewindBudgetBytes = (device: string = DEVICE): number => (device === 'phone' ? 4e6 : 64e6)
+const releaseEntry = (e: { ids: Int32Array; a: Float64Array; b: Float64Array }) => {
+  releaseBuffer(e.ids.buffer)
+  releaseBuffer(e.a.buffer)
+  releaseBuffer(e.b.buffer)
+}
 /** How far a piece must have moved (cells) or turned (in its quaternion) since it was last written down to be written again. */
 const MOVED = 4e-4 * M, TURNED = 4e-4
 /** Wall seconds taken to glide across a quiet stretch before the last recorded entry when rewinding, so billows/puffs wind back smoothly instead of popping. */
@@ -1405,7 +1412,12 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
     if (quiet || (!n && edits === was)) return
     const e: Entry = { t: wt, dt, ids: ids.slice(0, n), a: from.slice(0, n * 7), b: to.slice(0, n * 7), editsA: was, editsB: edits, size: 96 + n * 116 }
     log.push(e); bytes += e.size
-    while (bytes > MOST && log.length > 1) bytes -= log.shift()!.size
+    const mostBytes = rewindBudgetBytes()
+    while (bytes > mostBytes && log.length > 1) {
+      const gone = log.shift()!
+      bytes -= gone.size
+      releaseEntry(gone)
+    }
   }
 
   // ── going back over it ──
@@ -1462,7 +1474,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
   /** Time is let go: if it was wound back, each piece it moved is handed back as it is now drawn, going as it was. */
   const letGo = () => {
     if (wound) {
-      if (frac > 0 && log.length) { const e = log.pop()!; bytes -= e.size; undo(e); wt = e.t - e.dt; frac = 0 }
+      if (frac > 0 && log.length) { const e = log.pop()!; bytes -= e.size; undo(e); releaseEntry(e); wt = e.t - e.dt; frac = 0 }
       const e = log[log.length - 1], going = new Map<number, number>()
       if (e && e.dt >= 0.5 / RATE) for (let i = 0; i < e.ids.length; i++) going.set(e.ids[i], i)
       for (const id of moved) {
@@ -1592,7 +1604,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
           skipTo = NaN; skipRate = 0
           wt -= by
         }
-        while (log.length && wt <= log[log.length - 1].t - log[log.length - 1].dt) { const e = log.pop()!; bytes -= e.size; undo(e) }
+        while (log.length && wt <= log[log.length - 1].t - log[log.length - 1].dt) { const e = log.pop()!; bytes -= e.size; undo(e); releaseEntry(e) }
         frac = 0
         if (!log.length) { state = 'frozen'; speed = 0; skipTo = NaN; skipRate = 0; cue('still') }
         else { const e = log[log.length - 1]; if (wt < e.t) { frac = Math.min(1, (e.t - wt) / e.dt); put(e, frac) } }
@@ -1610,7 +1622,7 @@ export async function createRewind(gpu: Gpu, format: GPUTextureFormat = gpu.scen
       return { state, rate: state === 'live' ? 1 : 0, rewinding: state === 'rewinding' && log.length ? speed : 0, went, left: state === 'live' ? 0 : Math.min(1, log.length / most) }
     },
     end() { pressed = false; if (state !== 'live') { letGo(); cue('go') } },
-    forget(secs = 2.5) { pressed = false; if (state !== 'live') letGo(); log = []; bytes = 0; forgetting = secs; skipTo = NaN; skipRate = 0; known.clear(); editsNow = -1; bubbles.clear(); timeClone.stopPlayback() },
+    forget(secs = 2.5) { pressed = false; if (state !== 'live') letGo(); for (const e of log) releaseEntry(e); log = []; bytes = 0; forgetting = secs; skipTo = NaN; skipRate = 0; known.clear(); editsNow = -1; bubbles.clear(); timeClone.stopPlayback() },
     draw(encoder, to, view, time) {
       if (on <= 0.004 || !strewnOnce) return
       let bind = binds.get(to.depth)

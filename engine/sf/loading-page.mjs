@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
+import { brandForBake } from '../page/brands.ts'
 
 /** `stem-<first 12 of its sha-256>.ext`, for bytes named by what they are. */
 const named = (stem, bytes, ext) => `${stem}-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}${ext}`
@@ -45,6 +46,11 @@ export const loaderPage = ({ root, name, release, put, say = console.log }) => {
       carried += f.bytes + p.bytes + stills.reduce((n, s) => n + s.bytes, 0)
       return [k, { film: f.as, poster: p.as, stills: stills.map((s) => s.as), size: film[k].size }]
     }))
+    const feature = film.podium
+    if (feature?.car && feature?.carName) {
+      const badge = brandForBake(feature.car, feature.carName)
+      if (badge) podium.feature = { name: feature.carName, badge: `../page/brands/${badge.id}-badge.webp` }
+    }
   }
   const cards = json(join(dir, 'postcards.json'))
   if (!cards?.cards?.length) say('  no sf/loaders/postcards.json: the postcards load under the fog (node sf/loading-postcards.mjs)')
@@ -67,6 +73,6 @@ export const loaderPage = ({ root, name, release, put, say = console.log }) => {
   return html
     .replaceAll('{{name}}', () => escaped)
     .replace('/*pictures*/null', () => JSON.stringify(pictures))
-    .replace('/*podium*/null', () => JSON.stringify(podium))
+    .replace('/*podium*/null', () => JSON.stringify(podium).replace(/</g, '\\u003c'))
     .replace('/*postcards*/null', () => JSON.stringify(postcards))
 }

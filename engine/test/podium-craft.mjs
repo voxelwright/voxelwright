@@ -241,7 +241,7 @@ const ts = read('page/podium-ui.ts')
 check('Podium-01 is the badge on the rail header and the index plate; the plate has an emerald pinhole and an amber OLED counter', () => {
   assert.equal(PODIUM_BADGE, 'Podium-01')
   assert.match(ts, /<p class="pod-sub">Car Podium · <span class="pod-model-badge">\$\{PODIUM_BADGE\}<\/span><\/p>/)
-  assert.match(ts, /<span class="podium-badge-dot" aria-hidden="true"><\/span><span class="podium-badge-name">\$\{esc\(record\.carName\)\}<\/span><span class="podium-badge-tag"[^>]*>\$\{esc\(badgeTagText\(\)\)\}<\/span><span class="podium-badge-model">\$\{PODIUM_BADGE\}<\/span>/)
+  assert.match(ts, /<span class="podium-badge-dot" aria-hidden="true"><\/span><img class="car-brand-mark"[^>]*><span class="podium-badge-name">\$\{esc\(record\.carName\)\}<\/span><span class="podium-badge-tag"[^>]*>\$\{esc\(badgeTagText\(\)\)\}<\/span><span class="podium-badge-model">\$\{PODIUM_BADGE\}<\/span>/)
   assert.match(ts, /return `\$\{pad2\(idx \+ 1\)\}\/\$\{pad2\(cars\.length\)\}`/)
   assert.match(css, /:is\(#podium-panel \.pod-status, #podium-name \.podium-badge-dot\) \{[^}]*var\(--pod-emerald, #36d977\)/)
   assert.match(css, /#podium-name \.podium-badge-tag \{[^}]*color: var\(--pod-amber, #ffb43a\)/)
@@ -270,7 +270,7 @@ check('LAMPS & CAMERA: four metal toggle bats in recessed collars, the bezel rin
   for (const [cls, label] of [['lamps', 'Headlamps'], ['brakes', 'Brake'], ['reverse', 'Reverse'], ['free-camera', 'Free cam']]) {
     assert.match(ts, new RegExp(`toggleHtml\\('${cls}', 'pod-sw-[a-z]+', '${label}'\\)`), label)
   }
-  assert.match(ts, /<button type="button" role="switch" aria-checked="false" aria-labelledby="\$\{id\}" class="pod-toggle vx-hit-44 \$\{cls\}">\s*<span class="pod-toggle-collar" aria-hidden="true"><span class="pod-toggle-ring"><\/span><span class="pod-toggle-bat"><\/span><\/span>/)
+  assert.match(ts, /<button type="button" role="switch" aria-checked="false" aria-labelledby="\$\{id\}" class="pod-toggle vx-hit-44 \$\{cls\}">\s*<span class="pod-toggle-collar" data-vx-hw="toggle" aria-hidden="true"><span class="pod-toggle-ring"><\/span><span class="pod-toggle-bat"><\/span><\/span>/)
   assert.match(css, /#podium-panel \.pod-toggle-ring \{[^}]*box-shadow: 0 0 0 2px #0a0b0d/, 'the bezel ring is drawn dark at rest')
   assert.match(css, /#podium-panel \.pod-toggle\[aria-checked="true"\] \.pod-toggle-ring \{\s*box-shadow: 0 0 0 2px var\(--pod-emerald, #36d977\)/)
   assert.match(css, /--pod-emerald: #36d977;/)
@@ -290,7 +290,7 @@ check('the seven builds in the kit\'s order, each with its own enclosure, read a
   for (const [id, preset] of Object.entries(HARDWARE_PRESETS)) assert.equal(podiumBuildId(preset.build), id)
   assert.equal(slimFinishFor(HARDWARE_PRESETS['glossy-white-ceramic'].build), 'opal', 'light ceramic gets dark ink')
   assert.equal(slimFinishFor(HARDWARE_PRESETS['obsidian-walnut'].build), 'alloy')
-  assert.match(ts, /for \(const el of surfaces\) el\.setAttribute\('data-vx-surface', 'hardware'\)/)
+  assert.match(ts, /for \(const el of surfaces\) \{ el\.setAttribute\('data-vx-surface', 'hardware'\)/)
   assert.match(ts, /for \(const el of surfaces\) applyHardwareBuild\(el, build\)/)
   assert.match(ts, /wearBuild\(saveHardwareBuild\(preset\.build\)/)
   assert.match(ts, /addEventListener\('storage', \(event\) => \{ if \(event\.key === HARDWARE_BUILD_KEY\) wearBuild\(loadHardwareBuild\(\)\) \}\)/)

@@ -6,22 +6,13 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
+import { BRAND_IDS, brandForCar as uiBrandForCar } from '../page/brands.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const BADGE_DIR = join(here, 'badges')
 
 /** Supported fictional car brands whose emblems ship in engine/sf/badges/. */
-export const BRANDS = /** @type {const} */ ([
-  'adler',
-  'caliber',
-  'hoshi',
-  'kensho',
-  'marconi',
-  'richter',
-  'steiner',
-  'toro',
-  'valor',
-])
+export const BRANDS = BRAND_IDS
 
 /** Detail atlas slot rectangles [x, y, w, h] matching sf/detail.mjs & page/pieces.ts. */
 export const ATLAS_SLOTS = {
@@ -34,17 +25,7 @@ export const ATLAS_SLOTS = {
 
 /** Maps a vehicle library or fleet id to its fictional brand emblem, or null if none. */
 export function brandForCar(id) {
-  if (!id) return null
-  if (id === 'saloon' || id === 'polygon' || id.startsWith('marconi')) return 'marconi'
-  if (id === 'suv' || id.startsWith('richter')) return 'richter'
-  if (id === 'patrol' || id.startsWith('caliber')) return 'caliber'
-  if (id === 'pious' || id.startsWith('kensho')) return 'kensho'
-  if (id === 'furia' || id.startsWith('toro')) return 'toro'
-  if (id.startsWith('adler')) return 'adler'
-  if (id.startsWith('steiner')) return 'steiner'
-  if (id.startsWith('hoshi')) return 'hoshi'
-  if (id.startsWith('valor')) return 'valor'
-  return null
+  return uiBrandForCar(id)?.id ?? null
 }
 
 const paeth = (a, b, c) => {

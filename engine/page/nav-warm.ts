@@ -14,8 +14,9 @@ export interface NavWarmLand {
   nav_upkeep?(fx: number, fz: number, radiusTiles: number, budgetCells: number): number
 }
 
-/** Tiles warmed round a slow eye, and round a fast one. */
+/** Tiles warmed round a slow eye, on phone, and round a fast one. */
 export const WARM_TILES = 4
+export const WARM_TILES_PHONE = 2
 export const WARM_TILES_FAST = 1
 /** Cells a second (10 cm cells: 15 m/s) above which the eye is fast. */
 export const FAST_EYE = 150
@@ -30,9 +31,9 @@ export interface NavWarm { x: number; z: number; seen: boolean }
 export const createNavWarm = (): NavWarm => ({ x: 0, z: 0, seen: false })
 
 /** One frame's upkeep at the eye `(x, z)` after `dt` seconds of play. */
-export function warmNav(land: object, at: NavWarm, x: number, z: number, dt: number): void {
+export function warmNav(land: object, at: NavWarm, x: number, z: number, dt: number, slowRadius = WARM_TILES): void {
   const speed = at.seen && dt > 0 ? Math.hypot(x - at.x, z - at.z) / dt : 0
   at.x = x; at.z = z; at.seen = true
   if (dt > LONG_FRAME) return
-  ;(land as NavWarmLand).nav_upkeep?.(x, z, speed > FAST_EYE ? WARM_TILES_FAST : WARM_TILES, UPKEEP_CELLS)
+  ;(land as NavWarmLand).nav_upkeep?.(x, z, speed > FAST_EYE ? WARM_TILES_FAST : slowRadius, UPKEEP_CELLS)
 }

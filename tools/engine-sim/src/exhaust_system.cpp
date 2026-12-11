@@ -13,6 +13,7 @@ ExhaustSystem::ExhaustSystem() {
     m_velocityDecay = 0;
     m_flow = 0;
     m_outletVolume = 0;
+    m_acousticFlow = 0;
     m_index = -1;
     m_impulseResponse = nullptr;
 }
@@ -82,6 +83,17 @@ void ExhaustSystem::process(double dt) {
     // in, it is air.
     const double temperature = m_flow < 0 ? m_system.temperature() : units::celcius(25.0);
     m_outletVolume += -m_flow * constants::R * temperature / units::pressure(1.0, units::atm);
+
+    // Voxelwright: linear acoustic tailpipe outlet flow (inertance M_a = rho*L_eff/A, radiation
+    // resistance R_a = rho*c/A). Smooth through P_collector = 1 atm without the sqrt(|dP|) orifice
+    // singularity or hot/cold temperature switch discontinuity that made closed-throttle overrun
+    // radiate 21x louder than full throttle at 7000 rpm.
+    constexpr double AIR_RHO = 1.2, AIR_C = 343.0, L_EFF = 0.28;
+    const double area = std::max(m_collectorCrossSectionArea, 1.0e-3);
+    const double dp = m_system.pressure() - units::pressure(1.0, units::atm);
+    const double q_eq = dp * area / (AIR_RHO * AIR_C);
+    const double alpha = 1.0 - std::exp(-dt * (AIR_C / L_EFF));
+    m_acousticFlow += alpha * (q_eq - m_acousticFlow);
 
     m_system.dissipateExcessVelocity();
     m_system.updateVelocity(dt, m_velocityDecay);

@@ -6,8 +6,8 @@
 // marked bay lifts outward and only its groove lights, in the enclosure's lighting accent (Golden Gate Vermilion on
 // Obsidian & Walnut, electric cyan on Atomic Purple), bouncing off its cavity walls. Nothing lights that was not there
 // at rest. The hub stays a dark OLED well on every enclosure, even ivory ceramic: the tool's name, its magazine (`20 /
-// ∞`, only when the game knows it), its silhouette and `<CATEGORY> · ‹ 1/2 ›` (arrows that go through the slot's tools)
-// or `<CATEGORY> · SLOT <N>`. Behind the wheel the world is blurred. It draws and resolves; who opens it, what each slot
+// ∞`, only when the game knows it), its silhouette, the category and under it `‹ 1/2 ›` (arrows that go through the
+// slot's tools) or `SLOT <N>`. Behind the wheel the world is blurred. It draws and resolves; who opens it, what each slot
 // holds and what a choice does are the caller's (play-hud.ts). A direction picks: from the middle, past the hub,
 // anywhere on the screen. While it is open a single-player world runs at `WHEEL_TIME_SCALE` (`wheelTimeScale`, folded
 // into the world's one pace by main/combat-spells.ts `worldPace`).
@@ -255,15 +255,16 @@ ${FINISH_CSS}
 .radial .slot .n { font: 700 1em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
 .radial .slot svg { inline-size: 15cqi; block-size: 7.5cqi; fill: #f2f4f6; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.6)); }
 .radial .slot .glyph { display: grid; place-items: center; inline-size: 7cqi; block-size: 7cqi; border: 1.5px solid rgb(214 226 236 / 0.38); font-size: 3.2cqi; color: rgb(214 226 236 / 0.6); }
-.radial .slot .label { display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; max-inline-size: 24cqi; }
+.radial .slot .label { display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; max-inline-size: 24cqi; padding-block-end: 0.4em; }
 .radial .slot .name { overflow: hidden; text-overflow: ellipsis; }
 .radial .slot .of { font: 600 clamp(9px, 2.15cqi, 11px)/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: rgb(226 234 240 / 0.72); text-transform: none; }
 .radial .slot.at { opacity: 1; color: #ffffff; }
 .radial .slot.at .tag { color: color-mix(in srgb, var(--rw-led) 30%, #fff); }
 .radial .slot.empty { opacity: 0.42; cursor: default; }
-/* The one in hand: a lit diffuser bar under its name in the groove's colour (never a stray dot beside it, #255). */
+/* The one in hand: a lit diffuser bar under its name in the groove's colour (never a stray dot beside it, #255). It sits
+   in room every label keeps under its words, so the held slot does not jump and the bar never crosses the count (1/2) under it. */
 .radial .slot.mine .label { position: relative; }
-.radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; top: 100%; translate: -50% 0; margin-top: 0.28em; inline-size: 1.65em; block-size: 2px; background: var(--rw-led); box-shadow: 0 0 6px color-mix(in srgb, var(--rw-led) 72%, transparent); }
+.radial .slot.mine .label::after { content: ''; position: absolute; left: 50%; bottom: 0; translate: -50% 0; inline-size: 1.65em; block-size: 2px; background: var(--rw-led); box-shadow: 0 0 4px color-mix(in srgb, var(--rw-led) 72%, transparent); }
 .radial .slot.pinned .tag::before { content: ''; align-self: center; inline-size: 0.5em; block-size: 0.5em; background: var(--rw-led); box-shadow: 0 0 4px color-mix(in srgb, var(--rw-led) 75%, transparent); }
 .radial .pie.dense .slot { max-inline-size: 13cqi; gap: 0.45cqi; }
 .radial .pie.dense .slot svg { inline-size: 11cqi; block-size: 5.5cqi; }
@@ -275,16 +276,19 @@ ${FINISH_CSS}
 .radial .hole-lip { fill: none; stroke: var(--rw-rim); stroke-width: 0.6; stroke-linejoin: round; }
 .radial .hole-sheen { pointer-events: none; }
 .radial .ticks { fill: none; stroke: rgb(214 226 236 / 0.22); stroke-width: 0.5; }
-/* The hub's lines: the tool's name, its magazine, its silhouette and the slot's category with its arrows or number. */
+/* The hub's lines: the tool's name, its magazine, its silhouette and the slot's category over its arrows or number.
+   The well is an octagon that narrows towards its foot, so the foot is two short rows, not one wide one: on one line its
+   ends crossed the angled walls. */
 .radial .middle { position: absolute; left: 50%; top: 50%; translate: -50% -50%; inline-size: 31cqi; display: grid; justify-items: center; gap: 0.9cqi; text-align: center; pointer-events: none; color: #f4f1ec; font: 800 clamp(11px, 3.3cqi, 16px)/1.06 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.03em; text-transform: uppercase; text-shadow: 0 1px 2px rgb(0 0 0 / 0.75); }
 .radial .middle .word { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-inline-size: 100%; overflow-wrap: anywhere; }
 .radial .middle .ammo { font: 700 clamp(16px, 5.6cqi, 29px)/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: var(--vx-hw-accent-ink, #ff6a2e); text-shadow: 0 0 10px rgb(255 79 36 / 0.45); }
 .radial .middle .hub-ic { display: grid; place-items: center; block-size: 6.6cqi; }
 .radial .middle .hub-ic svg { inline-size: 13.2cqi; block-size: 6.6cqi; fill: #f2f4f6; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.6)); }
 .radial .middle :is(.ammo, .hub-ic):empty { display: none; }
-.radial .middle .foot { display: flex; align-items: center; gap: 0.35em; white-space: nowrap; font: 600 clamp(9px, 2.3cqi, 11.5px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.07em; color: rgb(214 226 236 / 0.7); }
+.radial .middle .foot { display: grid; justify-items: center; gap: 0; white-space: nowrap; font: 600 clamp(9px, 2.3cqi, 11.5px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.07em; color: rgb(214 226 236 / 0.7); }
+.radial .middle .cat { max-inline-size: 24cqi; overflow: hidden; text-overflow: ellipsis; }
 .radial .middle .var { display: flex; align-items: center; gap: 0.2em; font: 600 1em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: rgb(226 234 240 / 0.9); }
-.radial .middle :is(.var, .slotno, .sep)[hidden] { display: none; }
+.radial .middle :is(.var, .slotno)[hidden] { display: none; }
 .radial .middle .hub-arrow { pointer-events: auto; display: grid; place-items: center; inline-size: 5.2cqi; block-size: 5.2cqi; min-inline-size: 22px; min-block-size: 22px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: manipulation; }
 @media (pointer: coarse) { .radial .middle .hub-arrow { min-inline-size: 44px; min-block-size: 44px; } }
 @media (hover: hover) and (pointer: fine) { .radial .middle .hub-arrow:hover { color: var(--rw-led); } }
@@ -505,12 +509,11 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
 
   // The hub's lines: the tool's name, its magazine, its silhouette, and the slot's category with its arrows or number.
   const middle = document.createElement('div'), word = document.createElement('span'), ammoEl = document.createElement('span'), hubIc = document.createElement('span')
-  const foot = document.createElement('span'), cat = document.createElement('span'), sep = document.createElement('span'), varEl = document.createElement('span'), slotNo = document.createElement('span')
+  const foot = document.createElement('span'), cat = document.createElement('span'), varEl = document.createElement('span'), slotNo = document.createElement('span')
   middle.className = 'middle'
   word.className = 'word'; ammoEl.className = 'ammo'; hubIc.className = 'hub-ic'
-  foot.className = 'foot'; cat.className = 'cat'; sep.className = 'sep'; varEl.className = 'var'; slotNo.className = 'slotno'
-  sep.textContent = '·'
-  for (const e of [word, ammoEl, hubIc, cat, sep, slotNo]) e.setAttribute('aria-hidden', 'true')
+  foot.className = 'foot'; cat.className = 'cat'; varEl.className = 'var'; slotNo.className = 'slotno'
+  for (const e of [word, ammoEl, hubIc, cat, slotNo]) e.setAttribute('aria-hidden', 'true')
   const arrow = (by: number, glyph: string, name: string) => {
     const b = document.createElement('button')
     b.type = 'button'
@@ -525,7 +528,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
   varEl.append(arrow(-1, '‹', 'Previous tool in this slot'), ofText, arrow(1, '›', 'Next tool in this slot'))
   varEl.hidden = true
   slotNo.hidden = true
-  foot.append(cat, sep, varEl, slotNo)
+  foot.append(cat, varEl, slotNo)
   middle.append(word, ammoEl, hubIc, foot)
   pie.append(middle)
   const dotEl = document.createElement('div')
@@ -570,13 +573,12 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     const of = i < 0 || empty ? undefined : ofs[i]
     const tool = i < 0 ? 'Unarmed' : empty ? '' : shown[i] ?? ''
     cat.textContent = i < 0 ? '' : tags[i]
-    sep.hidden = !cat.textContent
     word.textContent = i < 0 ? 'Unarmed' : empty ? 'Empty' : tool
     ammoEl.textContent = i < 0 || empty ? '' : ammos[i] ?? ''
     // (The silhouette is rewritten only when the tool changes: tell runs as the pointer sweeps the bays.)
     const pic = tool && ICONS[tool] ? tool : ''
     if (pic !== hubPic) { hubPic = pic; hubIc.innerHTML = pic ? toolIcon(pic, 'hub-svg') : '' }
-    // `<CATEGORY> · ‹ 1/2 ›` where the slot holds more than one tool, else `<CATEGORY> · SLOT <N>`.
+    // Under the category: `‹ 1/2 ›` where the slot holds more than one tool, else `SLOT <N>`.
     varEl.hidden = !of
     if (of) ofText.textContent = of
     slotNo.hidden = Boolean(of) || i < 0

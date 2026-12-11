@@ -1,4 +1,4 @@
-/* Made by tools/css.mjs from css/_kit.css and the 70 files beside it. Do not edit: edit those, and run it again. */
+/* Made by tools/css.mjs from css/_kit.css and the 71 files beside it. Do not edit: edit those, and run it again. */
 
 /* Voxelmorphism. Everything here works with no script: it is the plain version.
    Where the script runs, each element gets data-vx-live and its painted faces step aside
@@ -3454,6 +3454,34 @@ p > span.vx-figure:only-child { display: grid; }
     }
     .vx-craft-led, .vx-craft-paddle, .vx-craft-fader-thumb, .vx-craft-knob, .vx-craft-cylinder,
     .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; }
+  }
+}
+
+/* ==== css/hardware-gpu.css ==== */
+
+/* WebGPU hardware UI (#1360). The CSS hardware in hardware-craft.css and hardware-v2.css is the whole look with no
+   script, for crawlers, first paint and any browser without WebGPU. Where the engine's hardware pass draws a root
+   (engine/page/hw-ui/), its adapter sets data-vx-gpu="1" on that root and the painted chrome below steps aside for
+   the GPU's cavities, keycaps, LEDs and glass. Only fills, borders, shadows and backdrop blur go: legends, inputs,
+   focus outlines and layout stay in the DOM, so nothing moves. The adapter never sets the attribute under
+   prefers-reduced-transparency or forced colours, and removes it whenever the pass stops (a lost device, a failed
+   pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope. */
+@scope ([data-vx-surface="hardware"][data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
+  :scope:is(.vx-craft-plate, .vx-machined, .vx-plate, [data-vx-hw]:not([data-vx-hw="none"])),
+  :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .paint-key, .vx-key-socket,
+      .vx-craft-led, .vx-groove, .vx-led-pip, .vx-craft-dial-well, .vx-craft-knob, .vx-craft-toggle-slot,
+      .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
+      .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
+      .paint-swatch, .paint-swatch > i, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
+  :is(.vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::before,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::after {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }
 

@@ -61,16 +61,17 @@ export const HUSK_VARIANTS = Object.freeze({
 })
 await Simplifier.ready
 /**
- * The budgets (triangles) of each level: `body` is shared by the paint parts (outside and lamps), `cabin` by the cabin,
+ * The budgets (triangles) of each level: `body` is shared by the paint parts (outside and lamps), `cabin` by the cabin, `badge` by
+ * the brand's emblem (#1373: its own budget, so a badge never makes the body simplify again; gone from level 2, a few pixels there),
  * `pane` is one pane's, `glass` all panes' together. 0 drops the kind. Screen height thresholds are the street's
  * (page/husk-street.ts). A part already under its budget (or within 5 %) is kept as it is.
  */
 export const HUSK_LEVELS = Object.freeze([
-  Object.freeze({ level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000 }),
-  Object.freeze({ level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000 }),
-  Object.freeze({ level: 2, body: 4000, cabin: 0, pane: 40, glass: 400 }),
-  Object.freeze({ level: 3, body: 1200, cabin: 0, pane: 12, glass: 120 }),
-  Object.freeze({ level: 4, body: 300, cabin: 0, pane: 0, glass: 0 }),
+  Object.freeze({ level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }),
+  Object.freeze({ level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000, badge: 2000 }),
+  Object.freeze({ level: 2, body: 4000, cabin: 0, pane: 40, glass: 400, badge: 0 }),
+  Object.freeze({ level: 3, body: 1200, cabin: 0, pane: 12, glass: 120, badge: 0 }),
+  Object.freeze({ level: 4, body: 300, cabin: 0, pane: 0, glass: 0, badge: 0 }),
 ])
 export const BUDGET_SLACK = 1.05
 
@@ -128,6 +129,8 @@ export function buildLevels(parts, levels = HUSK_LEVELS) {
     const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'), glass = parts.filter((p) => p.kind === 'glass')
     if (paint.length && b.body > 0) share(paint, b.body)
     if (cabin.length && b.cabin > 0) share(cabin, b.cabin)
+    const badge = parts.filter((p) => p.kind === 'badge')
+    if (badge.length && b.badge > 0) share(badge, b.badge)
     const pane = glass.length ? Math.min(b.pane, Math.floor(b.glass / glass.length)) : 0
     if (pane >= 4) for (const p of glass) out.push(simplifyPart(p, pane))
     const kept = b.level >= 2 ? out.map((p) => ({ ...p, frame: null })) : out
@@ -249,7 +252,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
   const lampSums = { head: [[0, 0, 0, 0], [0, 0, 0, 0]], tail: [[0, 0, 0, 0], [0, 0, 0, 0]] }
   for (const p of parts) {
     const kind = partKind(p.name)
-    if (!kind) throw new Error(`node "${p.name}" is not outside, cabin or pane_*`)
+    if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, badge, cabin or pane_*`)
     if (kind !== 'glass' && (!p.uvs || !p.basePng)) throw new Error(`${p.name} needs UVs and a PNG base colour`)
     const n = p.positions.length / 3
     const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)

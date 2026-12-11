@@ -11,7 +11,7 @@ The concepts, the patch form, the signal chain and how sound is judged are in [g
 | File | What it does |
 | --- | --- |
 | `patch.ts` | the patch form: `patch()` checks one, `sounds()` checks a thing's set of sounds, `compile()` turns a checked patch into numbers for the synthesiser |
-| `dsp.ts` | the synthesiser (`Synth`): voice pools, beds, the room, the buses and the ceiling. No runtime imports, so the same file is the page's worklet (`village-voice`) and what the checks render in Node. It also holds `EngineLoops`, the `village-engine` worklet that plays a car's simulated engine loops from one engine phase (#715) |
+| `dsp.ts` | the synthesiser (`Synth`): voice pools, beds, the room, the buses and the ceiling. No runtime imports, so the same file is the page's worklet (`village-voice`) and what the checks render in Node. It also holds `VehicleAcoustics` (cabin FIR/tail and moving-wall Doppler image sources, tuned to ≤2.7 dB comb coloration) and `EngineLoops` (the `village-engine` worklet playing phase-aligned car loops with 4-point Catmull-Rom cubic interpolation, #715) |
 | `sim-engine.ts` | with Settings → Engine sound → Simulated (`ai.simEngines`, switchable live) or `?engines=sim`, chooses the driven car's simulated engine (`engineFor`, by name), cuts its loops out of the decoded file for `village-engine`, and sends it the rpm, throttle and level (#715) |
 | `sound.ts` | `sound()`: the audio context, the unlock on the first gesture, `play()`, `hold()`, `hear()`, user Master/SFX/Music volume & mute scaling, tab-hide suspend, and the shared `-1 dBFS` master ceiling merging `dsp.ts` and `ai.ts` |
 | `audio-prefs.ts` | persists Master, SFX, and Music sliders plus quick Mute state (`vw.audioPrefs.v1`) via `save.ts` |

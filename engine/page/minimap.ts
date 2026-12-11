@@ -498,8 +498,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 
 /* ── The district toast (#1376): entering a neighbourhood, its name in a slim bezel top centre for a few seconds, then it
    fades and the sky is clear again. The same machined housing as the corner strips, and their height; it wears the
-   chosen enclosure with them (play-hud.ts). Desk only; it stands aside for the intro, the open map, the scope, an
-   interior, the phone and the time-stop key, which shares its place. ── */
+   chosen enclosure with them (play-hud.ts). Desk only; it stands aside for the intro, the arrival and its title, the
+   open map, the scope, an interior, the phone, the time-stop key, which shares its place, and any notice: the top centre
+   is the notice's. ── */
 #hood-toast {
   position: fixed;
   left: 50%;
@@ -530,8 +531,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #hood-toast::after { right: 6px; }
 #hood-toast.on { opacity: 1; transition-duration: 0.2s; }
 @media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
-html:is(.first, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
-html:has(#realm .time-stop-pill:not([hidden]), #ask.open) #hood-toast { visibility: hidden; }
+html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
+html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on) #hood-toast { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
 html[data-vx-motion="reduce"] #hood-toast { transition: none; }
 @media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }

@@ -69,12 +69,29 @@ export interface HapticActuator {
   reset?(): Promise<unknown> | unknown
 }
 
+export interface GamepadTouchLike {
+  readonly touchId: number
+  readonly surfaceId?: number
+  readonly position: readonly [number, number]
+}
+
+export interface GamepadRadioHooks {
+  readonly tap: () => void
+  readonly doubleTap: () => void
+  readonly holdOpen: () => void
+  readonly steer: (rx: number, ry: number, dt: number) => void
+  readonly confirm: () => void
+  readonly holdRelease: () => void
+  readonly swipe: (dir: 1 | -1) => void
+}
+
 export interface GamepadLike {
   readonly index: number
   readonly connected: boolean
   readonly mapping?: string
   readonly axes: readonly number[]
   readonly buttons: readonly { readonly pressed: boolean; readonly value: number }[]
+  readonly touches?: readonly GamepadTouchLike[] | null
   readonly vibrationActuator?: HapticActuator | null
 }
 
@@ -101,6 +118,8 @@ export interface GamepadOptions {
   nav?(act: PadNav): boolean
   /** The pad was used this poll: a button went down or a stick left its dead zone (for the last device used). */
   touched?(): void
+  /** Quick radio tuner hooks for D-pad Left tap / double-tap / hold + Right Stick & touchpad swipe. */
+  radio?: GamepadRadioHooks | null
   /** Event target for `gamepadconnected` / `gamepaddisconnected` (defaults to `globalThis`). */
   target?: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | null
   /** Override for `navigator.getGamepads()` (for tests). */
@@ -130,6 +149,8 @@ export interface GamepadController {
   pulse(kind: RumbleImpact, intensity?: number): void
   /** Immediately silences active vibration. */
   stopRumble(): void
+  /** Updates quick radio tuner bindings at runtime. */
+  setRadio?(hooks: GamepadRadioHooks | null): void
   /** Removes event listeners and silences rumble. */
   dispose(): void
 }
@@ -266,6 +287,14 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   /** Buttons a menu or mode transition took: nothing in play until they are let go. */
   const taken = new Uint8Array(18)
   let wasMounted: boolean | null = null
+  let radioHooks: GamepadRadioHooks | null = options.radio ?? null
+  let dLeftDown = false
+  let dLeftHoldMs = 0
+  let dLeftHoldActive = false
+  let dLeftLastTapAt = -Infinity
+  let padClockMs = 0
+  let lastWallNowMs = now()
+  const padTouches = new Map<number, { startY: number }>()
 
   let lastRumbleAt = -Infinity
   let pulseUntil = -Infinity
@@ -280,6 +309,14 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
     prev.fill(0)
     taken.fill(0)
     wasMounted = null
+    if (dLeftHoldActive) {
+      dLeftHoldActive = false
+      radioHooks?.holdRelease()
+    }
+    dLeftDown = false
+    dLeftHoldMs = 0
+    dLeftLastTapAt = -Infinity
+    padTouches.clear()
   }
 
   const pickPad = (): GamepadLike | null => {
@@ -344,6 +381,10 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       active = true
 
       const step = clamp(dt, 0, 0.1)
+      const wallNow = now()
+      const elapsedMs = Math.max(step * 1000, Math.max(0, wallNow - lastWallNowMs))
+      lastWallNowMs = wallNow
+      padClockMs += elapsedMs
       gravelPhase += step
       const text = options.isText?.() ?? false
       const mounted = options.isMounted?.() ?? false
@@ -364,6 +405,89 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       }
       if (options.nav) for (const [idx, act] of NAV) if (btnPressed(pad, idx) && !prev[idx] && options.nav(act)) taken[idx] = 1
       const free = (idx: number) => taken[idx] === 0
+
+      // Quick Radio Tuner: D-pad Left hold + Right Stick steer + X/A confirm + touchpad swipe.
+      let eRadioConfirm = false
+      if (radioHooks && !text) {
+        const leftHeld = btnPressed(pad, 14) && free(14)
+        if (leftHeld) {
+          if (!dLeftDown) {
+            dLeftDown = true
+            dLeftHoldMs = 0
+            dLeftHoldActive = false
+          } else {
+            dLeftHoldMs += elapsedMs
+            if (!dLeftHoldActive && dLeftHoldMs >= 220) {
+              dLeftHoldActive = true
+              radioHooks.holdOpen()
+            }
+          }
+          if (dLeftHoldActive) {
+            const [srx, sry] = radialDeadzone(pad.axes[2] ?? 0, pad.axes[3] ?? 0, STICK_DEADZONE)
+            radioHooks.steer(srx, sry, step)
+            const aPressed = btnPressed(pad, 0) && !prev[0] && free(0)
+            const xPressed = btnPressed(pad, 2) && !prev[2] && free(2)
+            if (aPressed || xPressed) {
+              eRadioConfirm = true
+              if (aPressed) taken[0] = 1
+              if (xPressed) taken[2] = 1
+            }
+          }
+        } else if (dLeftDown) {
+          const wasHold = dLeftHoldActive
+          dLeftDown = false
+          dLeftHoldActive = false
+          dLeftHoldMs = 0
+          if (wasHold) {
+            radioHooks.holdRelease()
+          } else if (free(14)) {
+            if (padClockMs - dLeftLastTapAt <= 340) {
+              dLeftLastTapAt = -Infinity
+              radioHooks.doubleTap()
+            } else {
+              dLeftLastTapAt = padClockMs
+              radioHooks.tap()
+            }
+          }
+        }
+        if (eRadioConfirm) radioHooks.confirm()
+
+        const touches = pad.touches
+        if (touches && touches.length > 0) {
+          const activeIds = new Set<number>()
+          for (let i = 0; i < touches.length; i++) {
+            const t = touches[i]
+            activeIds.add(t.touchId)
+            const y = t.position?.[1] ?? 0
+            const rec = padTouches.get(t.touchId)
+            if (!rec) {
+              padTouches.set(t.touchId, { startY: y })
+            } else {
+              const dy = y - rec.startY
+              if (dy <= -0.22) {
+                rec.startY = y
+                radioHooks.swipe(1)
+              } else if (dy >= 0.22) {
+                rec.startY = y
+                radioHooks.swipe(-1)
+              }
+            }
+          }
+          for (const id of Array.from(padTouches.keys())) {
+            if (!activeIds.has(id)) padTouches.delete(id)
+          }
+        } else if (padTouches.size > 0) {
+          padTouches.clear()
+        }
+      } else {
+        if (dLeftHoldActive) {
+          dLeftHoldActive = false
+          radioHooks?.holdRelease()
+        }
+        dLeftDown = false
+        dLeftHoldMs = 0
+        if (padTouches.size > 0) padTouches.clear()
+      }
 
       // Left stick: smooth radial deadzone for on-foot walking, cubic precision curve for vehicle steering.
       const lxRaw = pad.axes[0] ?? 0
@@ -406,8 +530,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
           if (btnPressed(pad, 1) && free(1)) heldCodes.add(actions.codeOf('crouch'))      // B/Circle: crouch / fly down
           if (btnPressed(pad, 10)) heldCodes.add(actions.codeOf('sprint'))                // L3: sprint
         }
-        // D-pad left: rewind, which stops time and starts it again (main.ts reads it held, as the key is). #382
-        if (btnPressed(pad, 14) && free(14)) heldCodes.add(actions.codeOf('rewind'))
+        // D-pad left: quick radio tuner when bound, else rewind. #382 #1383
+        if (!radioHooks && btnPressed(pad, 14) && free(14)) heldCodes.add(actions.codeOf('rewind'))
       }
 
       // Rising-edge button triggers.
@@ -448,8 +572,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       if (eUp) fireKey(actions.codeOf('phone'))
       // Map (View/Share -> map)
       if (eSelect) fireKey(actions.codeOf('map'))
-      // Time (D-pad left -> rewind)
-      if (eLeft) fireKey(actions.codeOf('rewind'))
+      // Time / Quick Radio Tuner (D-pad left -> radio tuner when bound, else rewind)
+      if (!radioHooks && eLeft) fireKey(actions.codeOf('rewind'))
 
       if (mounted) {
         // Cycle chase camera (RB/R1 or D-pad Down -> cameraDrive)
@@ -481,7 +605,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       }
 
       // Right stick camera orbit.
-      if (text) return ZERO_TURN
+      if (text || dLeftHoldActive) return ZERO_TURN
       const [rx, ry] = lookCurve(pad.axes[2] ?? 0, pad.axes[3] ?? 0)
       if (rx === 0 && ry === 0) return ZERO_TURN
       return [rx * LOOK_YAW_RATE * step, -ry * LOOK_PITCH_RATE * step]
@@ -562,6 +686,15 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
     },
 
     stopRumble,
+
+    setRadio(hooks) {
+      radioHooks = hooks
+      if (!hooks && dLeftHoldActive) {
+        dLeftHoldActive = false
+        dLeftDown = false
+        dLeftHoldMs = 0
+      }
+    },
 
     dispose() {
       stopRumble()

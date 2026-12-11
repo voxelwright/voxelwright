@@ -210,7 +210,8 @@ void PistonEngineSimulator::placeAndInitialize() {
     for (int i = 0; i < cylinderCount; ++i) {
         // Voxelwright: each cylinder draws its burns from its own stream; a driver that wants another
         // run of them seeds the chambers again after this (engine-sim-render --seed).
-        m_engine->getChamber(i)->seed(1, i);
+        const double spread = m_engine->getTailpipe() > 0 ? m_engine->getCylinderSpread() : 0.0;
+        m_engine->getChamber(i)->seed(1, i, spread);
         m_engine->getChamber(i)->m_system.initialize(
             units::pressure(1.0, units::atm),
             m_engine->getChamber(i)->getVolume(),
@@ -220,11 +221,14 @@ void PistonEngineSimulator::placeAndInitialize() {
         Piston *piston = m_engine->getChamber(i)->getPiston();
         CylinderHead *head = m_engine->getChamber(i)->getCylinderHead();
         ExhaustSystem *exhaust = head->getExhaustSystem(piston->getCylinderIndex());
-        const double exhaustLength =
-            head->getHeaderPrimaryLength(piston->getCylinderIndex())
-            + exhaust->getLength();
+        // Voxelwright: in physical tailpipe mode, delay each cylinder's valve wave ONLY by its header
+        // primary length (preserving unequal header geometry) so Part 1 (collector) and Part 2 (valve
+        // bypass) do not comb-cancel across the shared 4 m exhaust pipe length.
+        const double exhaustLength = m_engine->getTailpipe() > 0
+            ? head->getHeaderPrimaryLength(piston->getCylinderIndex())
+            : (head->getHeaderPrimaryLength(piston->getCylinderIndex()) + exhaust->getLength());
         const double speedOfSound = 343.0 * units::m / units::sec;
-        const double delay = exhaustLength / speedOfSound;
+        const double delay = std::max(0.0, exhaustLength / speedOfSound);
         // Voxelwright: the filter advances once a simulation step, so size it at the engine's step
         // rate (upstream sized it at 10 kHz, so pipes were short at any other rate).
         m_delayFilters[i].initialize(delay, m_engine->getSimulationFrequency());
@@ -232,8 +236,8 @@ void PistonEngineSimulator::placeAndInitialize() {
 
     m_engine->getIgnitionModule()->reset();
 
-    // Voxelwright: a sound input and a flow-noise level for each exhaust (Synthesizer::writeInput).
-    m_exhaustFlowStagingBuffer = new double[2 * (size_t)m_engine->getExhaustSystemCount()];
+    // Voxelwright: 2*E exhaust channels (wave + valve-jet noise) plus AUX_CHANNELS (intake, block, mechanical).
+    m_exhaustFlowStagingBuffer = new double[2 * (size_t)m_engine->getExhaustSystemCount() + Synthesizer::AUX_CHANNELS];
 }
 
 void PistonEngineSimulator::placeCylinder(int i) {
@@ -308,6 +312,9 @@ void PistonEngineSimulator::simulateStep_() {
     for (int i = 0; i < m_engine->getExhaustSystemCount(); ++i) {
         m_engine->getExhaustSystem(i)->resetOutletVolume();
     }
+    for (int i = 0; i < m_engine->getIntakeCount(); ++i) {
+        m_engine->getIntake(i)->resetAcousticState();
+    }
 
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
     const int intakeCount = m_engine->getIntakeCount();
@@ -381,7 +388,8 @@ void PistonEngineSimulator::destroy() {
 
 void PistonEngineSimulator::writeToSynthesizer() {
     const int exhaustSystemCount = m_engine->getExhaustSystemCount();
-    for (int i = 0; i < 2 * exhaustSystemCount; ++i) {
+    const int totalChannels = 2 * exhaustSystemCount + Synthesizer::AUX_CHANNELS;
+    for (int i = 0; i < totalChannels; ++i) {
         m_exhaustFlowStagingBuffer[i] = 0;
     }
 
@@ -464,23 +472,31 @@ void PistonEngineSimulator::writeTailpipeToSynthesizer() {
 
     for (int i = 0; i < exhaustSystemCount; ++i) {
         ExhaustSystem *exhaust = m_engine->getExhaustSystem(i);
+        // Smooth linear acoustic tailpipe flow (m3/s) free of the sqrt(|dP|) orifice singularity.
         m_exhaustFlowStagingBuffer[i] =
-            level * attenuation_3 * AIR_DENSITY * spread * exhaust->getOutletVolume() / timestep;
+            level * attenuation_3 * AIR_DENSITY * spread * exhaust->getAcousticFlow();
     }
 
     const int cylinderCount = m_engine->getCylinderCount();
+    double intakeWave = 0.0;
+    double blockForce = 0.0;
+    double mechFrictionPower = 0.0;
     for (int i = 0; i < cylinderCount; ++i) {
         Piston *piston = m_engine->getPiston(i);
         CylinderBank *bank = piston->getCylinderBank();
         CylinderHead *head = m_engine->getHead(bank->getIndex());
         ExhaustSystem *exhaust = head->getExhaustSystem(piston->getCylinderIndex());
+        Intake *intake = head->getIntake(piston->getCylinderIndex());
         CombustionChamber *chamber = m_engine->getChamber(i);
         const GasSystem &primary = chamber->m_exhaustRunnerAndPrimary;
+        const double portScale = chamber->getPortScale();
 
         // The valve's flow as a volume of the gas in the pipe it enters, cubic metres a second.
-        const double valveFlow =
+        // Reverse flow sucked back into a vacuum cylinder on overrun radiates weakly out the tailpipe.
+        const double rawValveFlow =
             chamber->getLastTimestepExhaustFlow() * constants::R * primary.temperature()
             / (primary.pressure() * timestep);
+        const double valveFlow = (rawValveFlow >= 0.0 ? rawValveFlow : rawValveFlow * 0.15) * portScale;
         const double delayed = m_delayFilters[i].fast_f(valveFlow);
 
         m_exhaustFlowStagingBuffer[exhaust->getIndex()] +=
@@ -490,14 +506,55 @@ void PistonEngineSimulator::writeTailpipeToSynthesizer() {
         // Powers add; the square root is taken once for the exhaust below.
         m_exhaustFlowStagingBuffer[exhaustSystemCount + exhaust->getIndex()] +=
             chamber->getValveNoiseEnergy() / timestep;
+
+        // Intake induction pulses gated by throttle opening (loud & throaty at WOT, sealed at overrun).
+        const double plateOpen = std::cos(intake->getThrottlePlatePosition() * constants::pi / 2.0);
+        const double inFlowVol =
+            chamber->getLastTimestepIntakeFlow() * constants::R * units::celcius(25.0)
+            / (units::pressure(1.0, units::atm) * timestep);
+        intakeWave += inFlowVol * (0.12 + 0.88 * plateOpen) * portScale;
+
+        // Engine-block / chassis combustion force pulse (N) and piston-wall friction power (W).
+        blockForce += chamber->getCylinderPressureForce() * portScale;
+        mechFrictionPower += chamber->getWallFrictionPower();
     }
 
+    // filteredEngineSpeed() is already in RPM (simulator.cpp).
+    const double rpmK = std::abs(filteredEngineSpeed()) / 1000.0;
+    // Pipe-turbulence radiation grows steeply with bulk exhaust gas speed (~RPM), keeping low-RPM lugging
+    // harmonically defined while building rich turbulent roar at mid-to-high RPM WOT.
+    const double flowRpmScale = 0.15 + 1.25 * std::min(1.0, std::max(0.0, (rpmK - 0.90) / 1.90));
     for (int i = 0; i < exhaustSystemCount; ++i) {
         const double power = m_exhaustFlowStagingBuffer[exhaustSystemCount + i];
         m_exhaustFlowStagingBuffer[exhaustSystemCount + i] =
-            level * attenuation_3 * m_engine->getFlowNoise() * through
+            level * attenuation_3 * m_engine->getFlowNoise() * flowRpmScale * through
             * std::sqrt(power * AIR_DENSITY * AIR_SOUND_SPEED * spread / LISTENER);
     }
+
+    double throttleNoisePower = 0.0;
+    for (int i = 0; i < m_engine->getIntakeCount(); ++i) {
+        Intake *in = m_engine->getIntake(i);
+        throttleNoisePower += in->getThrottleNoiseEnergy() / timestep;
+        intakeWave += 0.35 * (in->getStepInflowVolume() / timestep);
+    }
+
+    // Aux 0: Intake airbox induction wave (Pa·s before d/dt).
+    const int auxBase = 2 * exhaustSystemCount;
+    m_exhaustFlowStagingBuffer[auxBase + 0] =
+        level * attenuation_3 * m_engine->getIntakeSound() * 0.24 * AIR_DENSITY * spread * intakeWave;
+
+    // Aux 1: Engine-block / chassis low-end positive combustion thrust pulse (Pa at 1 m).
+    m_exhaustFlowStagingBuffer[auxBase + 1] =
+        level * attenuation_3 * m_engine->getBlockSound() * 9.0e-4 * blockForce;
+
+    // Aux 2: Steady engine-bay mechanical + throttle-plate turbulent noise RMS (Pa at 1 m).
+    // Scaled by displacement so small singles (150-206 cc) are not drowned by a 3 L bay floor,
+    // and kept ~10 dB below the harmonic firing train so overrun/idle retain clear pitch & cycle coherence.
+    const double dispScale = std::max(0.05, m_engine->getDisplacement() / (3.0 * units::L));
+    const double bayPower = 2.5e-6 * mechFrictionPower + 0.0045 * dispScale * rpmK * rpmK + 0.015 * throttleNoisePower;
+    m_exhaustFlowStagingBuffer[auxBase + 2] =
+        level * attenuation_3 * m_engine->getMechanicalSound()
+        * std::sqrt(std::max(0.0, bayPower) * AIR_DENSITY * AIR_SOUND_SPEED * spread / LISTENER);
 
     synthesizer().writeInput(m_exhaustFlowStagingBuffer);
 }

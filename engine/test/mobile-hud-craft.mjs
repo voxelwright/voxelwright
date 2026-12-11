@@ -62,7 +62,7 @@ const HARNESS = `<!doctype html>
 <div id="minimap"></div>
 <div id="over">
   <div data-panel="phone-trigger"><button class="vx-button ph-trig" type="button" aria-label="Open phone"><svg class="ph-ic" viewBox="0 0 20 20" width="18" height="18"><rect x="6" y="2" width="8" height="16" rx="2" fill="none" stroke="currentColor"/></svg><span class="ph-trig-badge">3</span></button></div>
-  <div data-panel="radio-trigger"><button class="vx-button rt-trig" type="button" aria-label="Open Radio"><svg class="rt-trig-ic" viewBox="0 0 20 20" width="16" height="16"></svg><span class="rt-trig-lbl">Radio</span><span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span></button></div>
+  <div data-panel="radio-trigger"><button class="vx-button rt-trig" type="button" aria-label="Open Radio" data-radio-waveform="1"></button></div>
   <div data-panel="summon"><button class="vx-button" type="button">Car</button></div>
   <div data-panel="living"></div>
   <div data-panel="drive-hud"></div>
@@ -80,6 +80,9 @@ const HARNESS = `<!doctype html>
   import { createPoliceHud } from '/page/police-ui.ts'
   import { garageUi } from '/page/garage-ui.ts'
   import { wrapLabel } from '/kit/src/components/util.js'
+  import { createRadioWaveMarkup } from '/page/radio-tuner.ts'
+  // Radio's key on foot as main/local-ui.ts fills it when the quick tuner is there.
+  document.querySelector('.rt-trig').innerHTML = createRadioWaveMarkup('Radio').replace('rt-oct-lbl', 'rt-trig-lbl') + '<span class="rt-trig-kbd">N</span><span class="rt-trig-dot" hidden></span>'
   // The police's read-outs as police-ui.ts builds them: two stars, and health at 40% (shown below half).
   const police = createPoliceHud(document.body)
   const snap = { phase: 'wanted', stars: 2, heat: 0.5, seen: true, health: 40, maxHealth: 100, barProgress: 0, barKind: 'none', vehicleSwappedUnseen: false, layingLowIndoors: false, fixerReady: false, fixerCooldown: 0, fixerDialing: false, cruisers: 1, officers: 2, officersDown: 0, cruisersWrecked: 0, lastKnown: [0, 0, 0], time: 0, hitFlash: 0, outcomeTimer: 0 }
@@ -116,6 +119,8 @@ const HARNESS = `<!doctype html>
     const b = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button', textContent: words })
     b.dataset.act = act
     if (act === 'repair') b.hidden = true
+    // Radio's, as living.ts makes it for the quick tuner.
+    if (act === 'radio') { b.dataset.radioWaveform = '1'; b.innerHTML = createRadioWaveMarkup() }
     util.append(b)
   }
   window.__drive = (on) => {
@@ -326,8 +331,8 @@ try {
       await page.setViewportSize({ width: screen.width, height: screen.height })
       await page.evaluate(() => window.__tick())
     }
-    const icons = await page.evaluate(() => ({ exit: !!document.querySelector('[data-act="leave"] .ic-exit'), radio: document.querySelectorAll('[data-act="radio"] .rt-wave i').length, onFootRadio: document.querySelector('[data-panel="radio-trigger"]').checkVisibility() }))
-    check(icons.exit && icons.radio === 5 && !icons.onFootRadio, `Exit is the door and arrow, Radio the waveform, and the on-foot Radio key steps aside (${JSON.stringify(icons)})`)
+    const icons = await page.evaluate(() => ({ exit: !!document.querySelector('[data-act="leave"] .ic-exit'), radio: [...document.querySelectorAll('[data-act="radio"] .rt-wave i')].filter((i) => i.checkVisibility()).length, kept: !!document.querySelector('[data-act="radio"] .rt-oct-lbl'), onFootRadio: document.querySelector('[data-panel="radio-trigger"]').checkVisibility() }))
+    check(icons.exit && icons.radio === 5 && icons.kept && !icons.onFootRadio, `Exit is the door and arrow, Radio the waveform in its own markup, and the on-foot Radio key steps aside (${JSON.stringify(icons)})`)
     const accents = {}
     for (const act of ['gas', 'brake', 'boost']) accents[act] = await thumbOn(page, cdp, `.dt-cluster [data-act="${act}"]`)
     check(/46 229 120/.test(accents.gas.accent) && /255 71 38/.test(accents.brake.accent) && /75 232 255/.test(accents.boost.accent) && Object.values(accents).every((a) => /matrix\(0\.96/.test(a.scale)),

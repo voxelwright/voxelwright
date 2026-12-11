@@ -58,6 +58,8 @@ flowchart TD
 
 ## Street life and street paint
 
+Atlas stamps and UI emblems use the same make lookup in `engine/page/brands.ts`. The baker reads the atlas stamp PNGs. The SF and Podium builds carry the flat icon and metallic badge WebPs for the page.
+
 Two things in the realm come from the street graphs rather than the tiles:
 
 - **Street life.** `life.py` cuts each graph down to what people walk and cars drive, with how busy each pavement is from nearby land use, parked-car places and signal heads. `cars.mjs` writes the kept vehicles. Both go into the release as its `life` and `cars` sections, and `page/street.ts` reads them.

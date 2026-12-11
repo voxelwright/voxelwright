@@ -7,6 +7,7 @@ import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { releaseBuffer } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Far } from '../far.ts'
@@ -16,6 +17,7 @@ import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
 import { isDofActive, isLookCompositeActive } from '../looks.ts'
 import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import type { HwUiMount } from '../hw-ui/mount.ts'
 import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
@@ -193,6 +195,8 @@ export interface FrameLoopDeps {
   readonly getSceneRenderer: () => SceneRenderer
   readonly getOverlayRenderer: () => OverlayRenderer
   readonly blit: GlowPass
+  /** The hardware UI pass (#1360), drawn over the tone-mapped picture; null while off or not built. */
+  readonly getHwUi?: () => HwUiMount | null
   readonly taaGlowSrc: MutableTaaGlowSource
   readonly getTaaPass: () => TaaPass | null
   readonly getTaaSharpness: () => number
@@ -346,7 +350,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const {
     query, canvas, context, gpu, device, isLost, getLostWhy, getPortalAlpha,
     core, world, march, farModel, nearLevels, askNowDefault,
-    getSceneRenderer, getOverlayRenderer, blit, taaGlowSrc,
+    getSceneRenderer, getOverlayRenderer, blit, getHwUi, taaGlowSrc,
     getTaaPass, getTaaSharpness, getUpscaleMode, getFroxelFog, getShaderProbeGpu,
     pacing, choice, fixed, clocked, hasExplicitTier, hasSavedTier,
     getActiveTier, getScale, getFlags, fit, steer, shedding, fixedGpuMs,
@@ -523,6 +527,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const eyeWasScratch: [number, number, number] = [0, 0, 0]
   let eyeWasValid = false
   const taaPrevEyeScratch: [number, number, number] = [0, 0, 0]
+  const hwUiSizeScratch: [number, number] = [1, 1]
   const taaPrevFwdScratch: [number, number, number] = [0, 0, 1]
   let taaPrevValid = false
   let taaPrevTanHalf = 1
@@ -1192,6 +1197,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           shown.low,
           glowRcasSharp,
         )
+        // The hardware UI reads this frame's HDR picture and draws over the tone-mapped one, after the DOM is measured.
+        const hwUi = getHwUi?.()
+        if (hwUi && !off.has('hwui')) {
+          hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
+          hwUi.encode(encoder, blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
+        }
       }
       if (timed && clock) {
         encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
@@ -1409,7 +1420,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const markRoads = (tries: number): void => {
     marksAsked = true
     void roadMarks().then((bytes) => {
-      if (bytes) { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
+      if (bytes) {
+        try { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') }
+        finally { releaseBuffer(bytes) }
+      } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
     })
   }
 
