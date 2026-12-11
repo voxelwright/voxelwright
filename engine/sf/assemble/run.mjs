@@ -114,8 +114,8 @@ export function budgetFaults(list, route, times, selected = null) {
   return routeNodes(list, route).filter((n) => (!selected || selected.has(n.name)) && n.budgetS && times[n.name]?.ms > n.budgetS * 1000)
     .map((n) => `node ${n.name} took ${(times[n.name].ms / 1000).toFixed(1)} s, over its budget of ${n.budgetS} s (nodes.json budgetS)`)
 }
-/** The badge picture for --badge (#1373): '' for none, a picture path as given, or a brand id to its shipped flat icon
- * (engine/page/brands/<id>-icon.webp: flat colour and a transparent background, the shape the badge node bevels). */
+/** The badge picture for --badge (#1373): '' for none, a picture path as given (the badge node keys out a flat backdrop), or a
+ * brand id to its shipped flat icon (engine/page/brands/<id>-icon.webp: flat colour and a transparent background). Anything else throws. */
 export function resolveBadge(value, icons = join(HERE, '../../page/brands')) {
   const v = String(value ?? '').trim()
   if (!v) return null
@@ -194,7 +194,7 @@ const OPTIONS = {
   'key-views': { type: 'string', description: 'the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node, required on the uncut route' },
   'key-mesh-views': { type: 'string', description: 'with --key-views: the views the body was made from (uncut: --views when not given)' },
   'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node and bespoke wheelpack generator' },
-  badge: { type: 'string', description: "optional, uncut: the brand's emblem, a brand id with an icon in engine/page/brands or a picture with a transparent background (else VW_BADGE; empty: no brand, the car passes through the badge node)" },
+  badge: { type: 'string', description: "optional, uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (else VW_BADGE; empty: no brand, the car passes through the badge node)" },
   'badge-place': { type: 'string', description: 'optional, uncut: a JSON file of badge placement overrides ({front|rear: {y_mm, z_mm, size_mm} or false})' },
   'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
