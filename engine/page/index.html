@@ -571,8 +571,10 @@
   [data-panel="radio-toast"] .rt-bars i:nth-child(3) { height: 6px; animation-delay: 0.34s; }
   @keyframes rt-eq { 0% { transform: scaleY(0.35); } 100% { transform: scaleY(1); } }
   @media (pointer: coarse) {
-    [data-panel="radio-toast"],
-    html.first [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
+    html.driving [data-panel="radio-toast"],
+    html.driving.yt-mini [data-panel="radio-toast"],
+    html.first [data-panel="radio-toast"],
+    [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
     [data-panel="radio-toast"].show,
     html.first [data-panel="radio-toast"].show { transform: translateY(0); }
   }

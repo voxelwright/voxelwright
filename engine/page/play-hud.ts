@@ -1227,7 +1227,7 @@ html .hud-lens { display: none; }
   html[data-hud] .rt-wave i:nth-child(4) { --h: 0.6; animation-delay: -0.3s; }
   html[data-hud] .rt-wave i:nth-child(5) { --h: 0.3; animation-delay: -0.85s; }
   html[data-hud] .is-radio-on .rt-wave i { opacity: 1; }
-  html[data-hud]:has([data-panel="radio-trigger"] .rt-trig.playing) .rt-wave i { opacity: 1; animation: rt-wave 0.46s ease-in-out infinite alternate; }
+  html[data-hud]:has([data-panel="radio-trigger"] .rt-trig.playing) .rt-wave i { opacity: 1; animation-name: rt-wave; animation-duration: 0.46s; animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-direction: alternate; }
   @media (prefers-reduced-motion: reduce) { html[data-hud] .rt-wave i { animation: none !important; } }
   html[data-vx-motion="reduce"] .rt-wave i { animation: none !important; }
   /* The weapon strip (#1376's slim pod, one line) under the row, hidden while holstered; by touch it is a read-out

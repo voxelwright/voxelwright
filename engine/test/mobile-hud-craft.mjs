@@ -43,12 +43,14 @@ const moduleCss = (name) => {
   return Function(`return \`${body}\``)()
 }
 const entryCss = ['entry', 'minimap', 'phone'].map(moduleCss).join('\n')
+const radioTunerCss = /style\.textContent = `([\s\S]*?)\n`/.exec(readFileSync(`${here}page/radio-tuner.ts`, 'utf8'))[1]
 
 const HARNESS = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <style>${pageCss}</style>
 <style>${kitCss}</style>
 <style>${entryCss}</style>
+<style>${radioTunerCss}</style>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; }
   /* A busy street to frost: sky, facades and a white crosswalk. */
@@ -63,6 +65,7 @@ const HARNESS = `<!doctype html>
 <div id="over">
   <div data-panel="phone-trigger"><button class="vx-button ph-trig" type="button" aria-label="Open phone"><svg class="ph-ic" viewBox="0 0 20 20" width="18" height="18"><rect x="6" y="2" width="8" height="16" rx="2" fill="none" stroke="currentColor"/></svg><span class="ph-trig-badge">3</span></button></div>
   <div data-panel="radio-trigger"><button class="vx-button rt-trig" type="button" aria-label="Open Radio" data-radio-waveform="1"></button></div>
+  <div data-panel="radio-toast" hidden><span class="rt-note">♪</span><div class="rt-copy"><div class="rt-top"><span class="rt-name">BAY FM</span></div></div></div>
   <div data-panel="summon"><button class="vx-button" type="button">Car</button></div>
   <div data-panel="living"></div>
   <div data-panel="drive-hud"></div>
@@ -255,16 +258,35 @@ try {
     const shoot = await page.evaluate(() => getComputedStyle(document.querySelector('#realm .act .shoot > .hud-lens')).backgroundColor)
     check(/^rgba?\(255, 79, 36/.test(shoot), `Shoot is the Vermilion primary (${shoot})`)
 
-    // Radio's waveform moves only while music plays.
+    // Radio's waveform moves only while music plays, and its five bars are staggered rather than in lockstep.
     const wave = (playing) => page.evaluate(async (playing) => {
       document.querySelector('.rt-trig').classList.toggle('playing', playing)
       await new Promise((r) => requestAnimationFrame(r))
       const bars = [...document.querySelectorAll('[data-panel="radio-trigger"] .rt-wave i')]
-      return { bars: bars.length, moving: bars.filter((i) => getComputedStyle(i).animationName === 'rt-wave').length, icon: document.querySelector('.rt-trig-ic')?.checkVisibility() }
+      return {
+        bars: bars.length,
+        moving: bars.filter((i) => getComputedStyle(i).animationName === 'rt-wave').length,
+        delays: new Set(bars.map((i) => getComputedStyle(i).animationDelay)).size,
+        icon: document.querySelector('.rt-trig-ic')?.checkVisibility(),
+      }
     }, playing)
     const still = await wave(false), live = await wave(true)
-    check(still.bars === 5 && still.moving === 0 && live.moving === 5 && !still.icon, `Radio is the waveform: still while off, all five bars moving while music plays (${JSON.stringify({ still, live })})`)
+    check(still.bars === 5 && still.moving === 0 && live.moving === 5 && live.delays === 5 && !still.icon, `Radio is the waveform: still while off, all five bars moving with staggered delays while music plays (${JSON.stringify({ still, live })})`)
     await wave(false)
+
+    // Held Radio key routes vermilion glow/fill through the octagonal .hud-lens instead of a rectangular box-shadow/background.
+    const heldRadio = await page.evaluate(async () => {
+      const btn = document.querySelector('[data-panel="radio-trigger"] .rt-trig')
+      btn.classList.add('is-radio-held')
+      await new Promise((r) => requestAnimationFrame(r))
+      const bs = getComputedStyle(btn)
+      const ls = getComputedStyle(btn.querySelector(':scope > .hud-lens'))
+      const out = { bg: bs.backgroundColor, shadow: bs.boxShadow, accent: bs.getPropertyValue('--lens-accent').trim(), lensBg: ls.backgroundColor }
+      btn.classList.remove('is-radio-held')
+      return out
+    })
+    check(heldRadio.bg === 'rgba(0, 0, 0, 0)' && heldRadio.shadow === 'none' && /255,\s*79,\s*36/.test(heldRadio.accent) && /255,\s*79,\s*36/.test(heldRadio.lensBg),
+      `held Radio key routes vermilion through .hud-lens with no rectangular background/box-shadow (${JSON.stringify(heldRadio)})`)
 
     // The press, by a real thumb held on Jump: the lens sinks to 0.96 and its accent blooms.
     const jump = await thumbOn(page, cdp, '#realm .act .up')
@@ -333,6 +355,20 @@ try {
     }
     const icons = await page.evaluate(() => ({ exit: !!document.querySelector('[data-act="leave"] .ic-exit'), radio: [...document.querySelectorAll('[data-act="radio"] .rt-wave i')].filter((i) => i.checkVisibility()).length, kept: !!document.querySelector('[data-act="radio"] .rt-oct-lbl'), onFootRadio: document.querySelector('[data-panel="radio-trigger"]').checkVisibility() }))
     check(icons.exit && icons.radio === 5 && icons.kept && !icons.onFootRadio, `Exit is the door and arrow, Radio the waveform in its own markup, and the on-foot Radio key steps aside (${JSON.stringify(icons)})`)
+    // Driving radio-toast keeps bottom: auto on coarse pointer so it never stretches vertically across the viewport.
+    const toast = await page.evaluate(async () => {
+      const el = document.querySelector('[data-panel="radio-toast"]')
+      el.hidden = false
+      el.classList.add('show')
+      await new Promise((r) => requestAnimationFrame(r))
+      const s = getComputedStyle(el)
+      const r = el.getBoundingClientRect()
+      const out = { bottom: s.bottom, height: Math.round(r.height) }
+      el.classList.remove('show')
+      el.hidden = true
+      return out
+    })
+    check(toast.height > 0 && toast.height < 64, `driving radio-toast does not stretch vertically (${JSON.stringify(toast)})`)
     const accents = {}
     for (const act of ['gas', 'brake', 'boost']) accents[act] = await thumbOn(page, cdp, `.dt-cluster [data-act="${act}"]`)
     check(/46 229 120/.test(accents.gas.accent) && /255 71 38/.test(accents.brake.accent) && /75 232 255/.test(accents.boost.accent) && Object.values(accents).every((a) => /matrix\(0\.96/.test(a.scale)),
