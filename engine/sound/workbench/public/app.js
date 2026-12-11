@@ -588,6 +588,16 @@ function setMobileView(view) {
   }
 }
 
+// The phone and narrow layouts hide the inspector until a row opens it, so a row must open from the
+// keyboard too. Its own Play key keeps its keys to itself.
+const rowKeys = (open) => (e) => {
+  if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+  e.preventDefault()
+  e.stopPropagation()
+  open()
+}
+const focusBackKey = () => $('#detail .mobile-back')?.focus()
+
 // ── Transport ───────────────────────────────────────────────────────────────
 
 const pb = {
@@ -1282,16 +1292,19 @@ function renderListOnly() {
     const firstFile = file ? `/audio/${file}` : null
     const playing = state.isPlaying && (state.playingKey === item.id || (firstFile && state.playingUrl === firstFile))
     const selected = state.selectedId === item.id
+    const open = () => {
+      setMobileView('detail')
+      return loadItemDetail(item.id)
+    }
     list.append(el('div', {
       class: `item-row vx-craft-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
       role: 'listitem',
       'aria-current': selected ? 'true' : undefined,
+      tabindex: '0',
       dataset: { id: item.id },
       title,
-      onClick: () => {
-        setMobileView('detail')
-        void loadItemDetail(item.id)
-      },
+      onClick: () => void open(),
+      onKeydown: rowKeys(() => void open().then(focusBackKey)),
     },
       el('span', { class: 'vx-craft-led row-lens', 'aria-hidden': 'true' }),
       el('div', { class: 'row-main' },
@@ -1834,20 +1847,26 @@ function renderStationList(scrollView) {
     const selected = state.selectedStationId === st.id && !state.selectedId
     const firstTrackUrl = st.tracks.find((t) => t.url)?.url
     const playing = state.isPlaying && firstTrackUrl && state.playingUrl === firstTrackUrl
+    const open = () => {
+      state.selectedStationId = st.id
+      state.selectedId = null
+      state.selectedDetail = null
+      setMobileView('detail')
+      renderListOnly()
+      renderRadioDetail()
+    }
     list.append(el('div', {
       class: `station-card vx-craft-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
       role: 'listitem',
       'aria-current': selected ? 'true' : undefined,
       style: { '--st-accent': st.accent },
+      tabindex: '0',
       dataset: { id: st.id },
-      onClick: () => {
-        state.selectedStationId = st.id
-        state.selectedId = null
-        state.selectedDetail = null
-        setMobileView('detail')
-        renderListOnly()
-        renderRadioDetail()
-      },
+      onClick: open,
+      onKeydown: rowKeys(() => {
+        open()
+        focusBackKey()
+      }),
     },
       el('span', { class: 'vx-craft-led row-lens', 'aria-hidden': 'true' }),
       el('div', { class: 'row-main' },
@@ -2430,10 +2449,13 @@ document.addEventListener('keydown', (e) => {
     const list = filteredItems()
     if (!list.length) return
     e.preventDefault()
+    const fromRow = Boolean(focus?.closest?.('.item-row'))
     const idx = list.findIndex((i) => i.id === state.selectedId)
     const nextIdx = e.key === 'ArrowDown' ? Math.min(list.length - 1, idx + 1) : Math.max(0, idx - 1)
     void loadItemDetail(list[nextIdx].id).then(() => {
-      $(`#item-list [data-id="${CSS.escape(list[nextIdx].id)}"]`)?.scrollIntoView({ block: 'nearest' })
+      const row = $(`#item-list [data-id="${CSS.escape(list[nextIdx].id)}"]`)
+      row?.scrollIntoView({ block: 'nearest' })
+      if (fromRow) row?.focus() // the list was redrawn, so focus follows the pick
     })
   } else if (e.key.toLowerCase() === 'r' && canEdit() && state.selectedDetail && !state.busy) {
     e.preventDefault()

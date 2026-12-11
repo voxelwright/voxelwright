@@ -838,12 +838,30 @@ const first = bank().querySelectorAll('[role="radio"]')[0]
 first.dispatchEvent({ type: 'keydown', key: 'ArrowRight', bubbles: true, target: first, preventDefault() {}, stopPropagation() {} })
 await new Promise((r) => setTimeout(r, 10))
 const arrowPicks = bank().querySelectorAll('[role="radio"]').map((r) => r.getAttribute('aria-checked') + '/' + r.getAttribute('tabindex')).join() === 'false/-1,true/0'
-console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk, modeLedsOk, rowLedsOk, vuZonesOk, apertureOk, subTabsOk, transportOk, monitorDialsOk, dialBound, arrowPicks }))
+// A cue row and a station row open the inspector from the keyboard, and focus follows into it.
+let focused = null
+let focusOwner = Object.getPrototypeOf(doc.body)
+while (!Object.hasOwn(focusOwner, 'focus')) focusOwner = Object.getPrototypeOf(focusOwner)
+focusOwner.focus = function () { focused = this }
+const opensByKey = async (rowSelector) => {
+  doc.getElementById('workspace').classList.remove('mobile-detail')
+  focused = null
+  const row = doc.querySelectorAll(rowSelector)[1] ?? doc.querySelectorAll(rowSelector)[0]
+  if (row.getAttribute('tabindex') !== '0') return false
+  row.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true, target: row, preventDefault() {}, stopPropagation() {} })
+  await new Promise((r) => setTimeout(r, 30))
+  return doc.getElementById('workspace').classList.contains('mobile-detail') && Boolean(focused?.classList.contains('mobile-back'))
+}
+const cueOpensByKey = await opensByKey('#item-list .item-row')
+doc.querySelector('.mode-tab[data-tab="radio"]').click(); await new Promise((r) => setTimeout(r, 20))
+const stationOpensByKey = await opensByKey('.station-card')
+console.log(JSON.stringify({ cueOpensByKey, stationOpensByKey, cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk, modeLedsOk, rowLedsOk, vuZonesOk, apertureOk, subTabsOk, transportOk, monitorDialsOk, dialBound, arrowPicks }))
 `,
     )
     const probeOut = JSON.parse(execFileSync(process.execPath, [probeScript], { encoding: 'utf8' }).trim())
     check(probeOut.dialBound, 'a mounted monitor dial stays bound: turning its range moves the knob')
     check(probeOut.arrowPicks, 'arrow keys pick through a radio bank, with one tab stop')
+    check(probeOut.cueOpensByKey && probeOut.stationOpensByKey, 'Enter on a cue or station row opens its inspector and moves focus there')
     check(
       !/querySelector(All)?\(`[^`]*aria-label="\$\{(?!CSS\.escape)/.test(js),
       'a label put into a selector is escaped (a station name may hold a quote)',
