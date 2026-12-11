@@ -5309,6 +5309,26 @@ impl nav::heightfield::VoxelSource for LiveBodiesWorld<'_> {
         nav::heightfield::VoxelSource::tile_region(&mut self.bodies.ground, tx, tz, y_lo, y_hi)
     }
 
+    fn tile_region_slab_into(
+        &mut self,
+        tx: i32,
+        tz: i32,
+        y0: i32,
+        y1: i32,
+        low: [i32; 3],
+        size: [usize; 3],
+        region: &mut Option<support::Region>,
+        buf: &mut Vec<tree::Kind>,
+    ) -> bool {
+        nav::heightfield::VoxelSource::tile_region_slab_into(
+            &mut self.bodies.ground, tx, tz, y0, y1, low, size, region, buf,
+        )
+    }
+
+    fn tile_edited(&mut self, tx: i32, tz: i32) -> bool {
+        nav::heightfield::VoxelSource::tile_edited(&mut self.bodies.ground, tx, tz)
+    }
+
     fn fast_bay_spans(
         &mut self,
         tx: i32,
@@ -5446,6 +5466,17 @@ mod tests {
     use crate::kinds::FINE;
     use crate::scratch::{FINE_BLOCKS, Run, TREE_WORDS};
     use crate::tree::{CELLS, Kind, SIDE, at};
+
+    #[test]
+    fn live_cover_nav_uses_packed_sector_slabs() {
+        let mut bodies = bodies::Bodies::new();
+        let mut live = super::LiveBodiesWorld::new(&mut bodies, [32.0, 128.0, 32.0], 64.0);
+        let mut extract = nav::heightfield::TileExtract::new(&mut live, 0, 0, None);
+        let mut budget = i64::MAX;
+        assert!(extract.step(&mut live, &mut budget));
+        let scratch = extract.take_buffers().heap_bytes();
+        assert!((1..=1 << 20).contains(&scratch), "live cover must reuse the packed slab path ({scratch} bytes)");
+    }
 
     /// A sector made of edits as a page sends them, with cells allowed to hold finer cells.
     fn made(words: &[i32], sx: i32, sy: i32, sz: i32, lod: u32) -> (Scratch, Vec<u32>, Whole) {

@@ -463,8 +463,12 @@ for (let i = 0; i <= STEPS; i++) {
     writeEdits(mainCore, words)
     mainCore.merge_rows(1, cx - 256, cx + 256, cz - 256, cz + 256)
   }
-  mainCore.world_solid_box(cx - 24, g - 4, cz - 24, 2, 24, 14, 24)
-  moverCore.world_solid_box(cx - 32, g - 4, cz - 32, 2, 32, 14, 32)
+  if (!mainCore.world_solid_box(cx - 24, g - 4, cz - 24, 2, 24, 14, 24)) {
+    throw new Error('page solid box returned no samples')
+  }
+  if (!moverCore.world_solid_box(cx - 32, g - 4, cz - 32, 2, 32, 14, 32)) {
+    throw new Error('mover solid box returned no samples')
+  }
 
   // Measure the high-water mark after the first 500 m of driving.
   if (probe && (mb(mainCore) !== beforeLoad[0] || mb(moverCore) !== beforeLoad[1])) {
