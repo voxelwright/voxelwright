@@ -673,9 +673,7 @@ html:not(.first)[data-hud] #ask.open #ask-row .ask-voxel { display: none; }
   }
   html:not(.first)[data-hud] #ask:not(.open) :is(#ask-picture, #ask-camera, #ask-which) { display: none; }
   html:not(.first) #where { bottom: calc(env(safe-area-inset-bottom, 0px) + 26px + var(--mm-h, 108px)) !important; left: max(16px, env(safe-area-inset-left)) !important; font-size: 11.5px !important; letter-spacing: 0.03em; }
-  html:not(.first):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #where { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 32px + var(--mm-h, 108px)) !important; }
-  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px)); left: max(14px, env(safe-area-inset-left)); }
-  html[data-hud]:has(.police-hud:not([hidden]) .ph-health:not([hidden])) [data-panel="wand-take"] { bottom: calc(max(18px, env(safe-area-inset-bottom, 0px)) + 58px + var(--mm-h, 108px)); }
+  html[data-hud] [data-panel="wand-take"] { bottom: calc(env(safe-area-inset-bottom, 0px) + 52px + var(--mm-h, 108px) + var(--mm-head-h, 0px)); left: max(14px, env(safe-area-inset-left)); }
 }
 
 /* Street name: appears smoothly on arrival and fades out cleanly with crisp backdrop contrast. */
