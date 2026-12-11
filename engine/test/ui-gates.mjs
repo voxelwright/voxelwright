@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
 import { activeHudMode, computeCoverage, createEventQueue, createHealthVisibility, DEFAULT_SHOW_SPEEDO, DEFAULT_SPEED_UNIT, EVENT_BANNER_SLOT, EVENT_BANNER_TONES, eventBannerView, HEALTH_LINGER_MS, HUD_PREFS_EVENT, renderEventBanner, healthVisible, HUD_EDGE_PX, hudEdgeScreenPx, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, SHOW_SPEEDO_KEY, SPEED_UNIT_KEY, speedInUnit, speedUnitLabel, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
-import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
+import { DEFAULT_MOUSE_PREFS, input, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { FISTS_SLOT, handleWheelKey, slotGroups, WEAPON_SLOTS, weaponSlotOf } from '../page/play-hud.ts'
 import { WHEEL_TIME_SCALE, wheelTimeScale } from '../page/radial.ts'
@@ -983,6 +983,32 @@ check('the header calls a turn under 500 ft while driving, else the street in ge
   assert.equal(generalStreet('24th St · 3200 24th St'), '24th St', 'a numbered street keeps its number, the address goes')
   assert.equal(turnDistance(152, 'mph'), '500 ft')
   assert.deepEqual(gpsHeaderView({ street: '', hood: null, driving: false, turn: null, unit: 'mph' }), { kind: 'none' })
+})
+
+// A Tab tap holsters through pickTool(-1), which pops `fighting`: a mode without keepHeld lets go of W mid-walk (#1330).
+check('drawing and holstering a weapon keeps W held', () => {
+  // The mode is a local of tools-api, so its flag is read from the source and given to a real input().
+  const fighting = /const fighting: Mode = \{([\s\S]*?)\n {2}\}/.exec(read('page/main/tools-api.ts'))?.[1]
+  assert.ok(fighting, 'the fighting mode is in tools-api.ts')
+  const keepHeld = /^ {4}keepHeld: true,/m.test(fighting)
+  const globals = {
+    addEventListener: () => {},
+    document: { documentElement: { dataset: {} }, addEventListener: () => {}, hidden: false },
+    navigator: { getGamepads: () => [] },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  }
+  const saved = Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)])
+  try {
+    for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true })
+    const controls = input({ addEventListener: () => {} }, { storage: null })
+    controls.hold('KeyW', true)
+    const holster = controls.push({ name: 'fighting', keepHeld })
+    assert.ok(controls.held('KeyW'), 'W is let go as the weapon is drawn')
+    holster()
+    assert.ok(controls.held('KeyW'), 'W is let go as the weapon is put away')
+  } finally {
+    for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k] }
+  }
 })
 
 if (failures.length) {
