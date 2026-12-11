@@ -163,6 +163,8 @@ assert [o[2].name for o in two[0]["outputs"]] == ["entry_s1.bvh", "entry_s2.bvh"
 assert all(o[2].is_absolute() for o in two[0]["outputs"])
 refused("same file", {**a, "seeds": [1]}, {**a, "seeds": [2]})
 refused("same file", {**a, "seeds": [1, 1]})
+refused("empty seed list", {**a, "seeds": []})
+refused("several seeds", {**a, "seeds": [1, 2], "out": "entry.bvh"})
 refused("plain file name", {**a, "name": "../entry"})
 refused("plain file name", {**a, "name": "/tmp"})
 refused("blender", {**a, "format": "fbx"})

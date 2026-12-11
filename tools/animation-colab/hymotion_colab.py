@@ -334,7 +334,7 @@ def convert_bvh_to_fbx_via_blender(bvh_path: Path, fbx_path: Path) -> None:
     py = (
         "import bpy, sys\n"
         "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
-        f"bpy.ops.import_anim.bvh(filepath={str(bvh_path)!r}, global_scale=0.01)\n"
+        f"bpy.ops.import_anim.bvh(filepath={str(bvh_path)!r}, global_scale=0.01, update_scene_fps=True)\n"
         f"bpy.ops.export_scene.fbx(filepath={str(fbx_path)!r}, use_selection=False, add_leaf_bones=False)\n"
     )
     run([blender_bin, "--background", "--python-expr", py])
@@ -402,10 +402,14 @@ def plan_clips(args: argparse.Namespace) -> list[dict]:
                 "FBX export requested but `blender` is not installed on this Colab runtime; use --format bvh instead."
             )
         seeds = [int(s) for s in spec.get("seeds", [spec.get("seed", args.seed)])]
+        if not seeds:
+            raise ValueError(f"Clip {name} has an empty seed list")
+        if len(seeds) > 1 and spec.get("out"):
+            raise ValueError(f"Clip {name} has several seeds, so `out` cannot name them all: use `out_dir`")
         outputs = []
         for seed in seeds:
             stem = name if len(seeds) == 1 else f"{name}_s{seed}"
-            if len(seeds) == 1 and spec.get("out"):
+            if spec.get("out"):
                 target = Path(spec["out"]).resolve()
             else:
                 target = (Path(spec.get("out_dir", DEFAULT_OUT_DIR)) / f"{stem}.{fmt}").resolve()
