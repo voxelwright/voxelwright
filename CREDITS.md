@@ -165,3 +165,20 @@ The owner reserves rights in his personal posts. Both examples entered this repo
 | kitchen-sink | after.glb | Empty glTF container whose generator is “placeholder” |
 | ai-sessions-as-blocks | founding.session.json | Four prompts from the site's founding Claude Code session, trimmed and redacted per the post |
 | ai-sessions-as-blocks | decision-sample.session.json | Handwritten synthetic example of a structured decision per the post |
+
+<!-- sketchfab-weapons:start -->
+## 3D weapon models (Sketchfab)
+
+Third-party 3D weapon meshes imported via `engine/sf/sketchfab-fetch.mjs` into `engine/sf/weapons/`. Each mesh is normalized to canonical glTF 2.0 weapon space (meters, `+Y` up, `-Z` forward, grip origin), pruned of floating detached animation props when present, stripped of baked locomotion bob clips, and capped to 1024 px textures.
+
+| Weapon | Asset | Author | Licence | File |
+| --- | --- | --- | --- | --- |
+| `sixSeven` | [Five_seven](https://sketchfab.com/3d-models/five-seven-76627cc312cd4add9b2d6da974f059e5) | [STALKER](https://sketchfab.com/STALKER72) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/sixSeven.glb` |
+| `deagle` | [Desert Eagle](https://sketchfab.com/3d-models/desert-eagle-a066f14fec6a4aa5878f47e47fc55c77) | [archiezerk](https://sketchfab.com/archiezerk) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/deagle.glb` |
+| `mac10` | [SMG10 (MAC10)](https://sketchfab.com/3d-models/smg10-mac10-b2f3091f493140ab9b26cc48ae0c4429) | [Shorty_Digitan](https://sketchfab.com/Shorty_Digitan) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/mac10.glb` |
+| `ak47` | [Ak47](https://sketchfab.com/3d-models/ak47-831519a097d84e079fd8bc4b15e5b57d) | [wburton](https://sketchfab.com/wburton95) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/ak47.glb` |
+| `awp` | [Low-Poly L118A1](https://sketchfab.com/3d-models/low-poly-l118a1-5e2f001d6e6245bcacf2b1e2de8892f4) | [TastyTony](https://sketchfab.com/TastyTony) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/awp.glb` |
+| `rocket` | [RPG-7](https://sketchfab.com/3d-models/rpg-7-da0deb112e734dd5b00cbb69cfb5f271) | [Willy Decarpentrie](https://sketchfab.com/skudgee) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/rocket.glb` |
+| `laser` | [Laser Gun](https://sketchfab.com/3d-models/laser-gun-40d21fa900cc42ee9393e4459e1d4e60) | [Delincoter](https://sketchfab.com/Delincoter) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/laser.glb` |
+| `saber` | [Lightsaber (Retractable)](https://sketchfab.com/3d-models/lightsaber-retractable-900e70f33acf409799eb19d11f78d60c) | [Bim44](https://sketchfab.com/Bim44) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | `engine/sf/weapons/saber.glb` |
+<!-- sketchfab-weapons:end -->
