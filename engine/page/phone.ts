@@ -178,12 +178,14 @@ export function drawerWidth(vw: number): number {
 }
 
 /** The key named on the Stow button: the phone's key on a keyboard, B on a pad steering the phone as a menu (on foot),
- *  the phone's pad button while driving (the pad is play's then), nothing by touch. Never a fixed letter. */
+ *  the phone's pad button while driving (the pad is play's then), nothing by touch. A phone key the open phone takes for
+ *  itself (an arrow moves its focus, the default ↑ among them) cannot stow it, so Esc is named instead. */
 export function stowKey(device: string | undefined, o: { key: string; pad: string; padMenu: boolean }): string {
   if (device === 'touch') return ''
   if (device === 'pad') return o.padMenu ? 'B' : o.pad
-  return o.key
+  return PHONE_NAV_GLYPHS.has(o.key) ? 'Esc' : o.key
 }
+const PHONE_NAV_GLYPHS = new Set(['↑', '↓', '←', '→'])
 
 /** Whether a drag of a handle stows the phone: tracked 1:1 while held, projected with its release speed after. */
 export function swipeStows(o: { distance: number; speed: number; size: number; moved: boolean }): boolean {
@@ -911,6 +913,8 @@ html.riding.driving [data-panel="phone"].form-desk {
   transform: translateX(-50%);
   translate: 0 var(--ph-stow, -24px);
 }
+/* Open, it sits at its own top: the stowed offset would clip its upper keys. */
+[data-panel="phone"].form-strip.open { translate: 0 0; }
 .form-strip .ph-chassis {
   width: auto;
   max-width: min(560px, calc(100vw / var(--hud-scale, 1) - 300px));
@@ -1257,6 +1261,12 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     syncBadges()
   }
 
+  /** The minimap may be made after the phone: its tile joins once it is there (never under a focused tile). */
+  const syncMapTile = () => {
+    if (gridEl.querySelector('[data-app-id="map"]') || !document.getElementById('minimap')) return
+    if (!gridEl.contains(document.activeElement)) renderHomeGrid()
+  }
+
   const ensureMounted = (app: PhoneApp) => {
     const existing = mounted.get(app.id)
     if (existing) return existing
@@ -1533,6 +1543,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
     panel.inert = false
     scrim.classList.add('open')
     syncClock()
+    syncMapTile()
     onResize()
     lastDriving = opts.driving()
     if (!wasOpen) {
@@ -1797,6 +1808,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       syncClock()
       syncBadges()
       syncStowKey()
+      syncMapTile()
     }
     if (!isOpen) return
     const drv = opts.driving()

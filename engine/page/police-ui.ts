@@ -777,7 +777,7 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
               <button type="button" class="fx-btn fx-danger" data-act="surrender"><span>Surrender to SFPD</span></button>
             </div>
             <output class="fx-out" aria-live="polite"></output>
-            <p class="fx-note">Fixer services require immediate payment. Lose heat by breaking line of sight, swapping cars unseen, or a respray at any garage.</p>
+            <p class="fx-note">Lose heat by breaking line of sight, swapping cars unseen, or a respray at any garage.</p>
           </main>
         </div>
         <style>
@@ -797,7 +797,7 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
           .fx-stars svg.on { fill:var(--fx-accent); stroke:var(--fx-accent); filter:drop-shadow(0 0 6px rgb(255 79 36 / 0.45)); }
           .fx-meta { font:750 17px/1.2 -apple-system,system-ui,sans-serif; color:#f4f1ec; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
           .fx-actions { display:grid; gap:10px; }
-          .fx-btn { width:100%; min-height:48px; border-radius:12px; border:1px solid #3a3b41; background:#24252a; color:#f4f1ec; display:flex; align-items:center; justify-content:center; gap:8px; padding:0 14px; font:650 15px/1.1 -apple-system,system-ui,sans-serif; white-space:nowrap; cursor:pointer; transition:transform 90ms ease; }
+          .fx-btn { width:100%; min-height:48px; border-radius:12px; border:1px solid #3a3b41; background:#24252a; color:#f4f1ec; display:flex; align-items:center; justify-content:center; gap:8px; padding:6px 14px; font:650 15px/1.1 -apple-system,system-ui,sans-serif; text-align:center; cursor:pointer; transition:transform 90ms ease; }
           .fx-btn:active:not(:disabled) { transform:translateY(1px) scale(.985); }
           .fx-btn b { font-weight:500; }
           .fx-btn.fx-primary { background:var(--fx-accent); border-color:var(--fx-accent); color:var(--vx-vermilion-ink, #1c0a05); }

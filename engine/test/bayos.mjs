@@ -159,7 +159,7 @@ check('Stow names the phone key by keyboard, B by pad on foot, the pad button dr
   const store = new Map()
   const acts = createActions({ getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) })
   const k = (device, padMenu) => stowKey(device, { key: acts.glyph('phone', 'keyboard'), pad: acts.glyph('phone', 'pad'), padMenu })
-  assert.equal(k('keys', true), '↑')
+  assert.equal(k('keys', true), 'Esc', 'the open phone takes ↑ to move its focus, so it cannot be named to stow')
   assert.equal(k('touch', true), '')
   assert.equal(k('pad', true), 'B')
   assert.equal(k('pad', false), acts.glyph('phone', 'pad'))
@@ -177,6 +177,21 @@ check('on foot the phone is a pad menu (B backs out to stow); driving, the pad s
 })
 
 // ── 6. Home screen ──
+check('the open driving strip drops its stowed offset', () => {
+  assert.match(rule(phoneCss, '[data-panel="phone"].form-strip.open') ?? '', /translate:\s*0 0/)
+})
+check('the Map tile joins when the minimap is made after the phone', () => {
+  assert.match(phoneSrc, /const syncMapTile = [\s\S]*?renderHomeGrid\(\)/)
+  assert.match(phoneSrc, /syncStowKey\(\)\n\s+syncMapTile\(\)/)
+})
+check('Fixer claims no payment and its button labels wrap', () => {
+  assert.doesNotMatch(policeSrc, /require immediate payment/)
+  assert.doesNotMatch(/\.fx-btn \{[^}]*\}/.exec(policeSrc)?.[0] ?? '', /nowrap/)
+})
+check('the active radio row keeps light swatch text, and Radio Off keeps a visible mark', () => {
+  assert.doesNotMatch(radioSrc, /\.rp-item\.active :is\([^)]*\.rp-swatch/)
+  assert.match(radioSrc, /item\.id === 'off' \? CHECK_GLYPH : EQ_GLYPH/)
+})
 check('the weather line reads the world: "San Francisco · 64°F" mid-afternoon, cooler in fog and at night', () => {
   assert.equal(sfWeatherLine(15, 'clear'), 'San Francisco · 64°F')
   const t = (h, s) => Number(/(\d+)°F$/.exec(sfWeatherLine(h, s))[1])

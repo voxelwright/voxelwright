@@ -76,6 +76,7 @@ const WAVE_BARS = Array.from({ length: 44 }, (_, i) => {
   return `<i style="--h:${h.toFixed(2)};--d:${((i * 37) % 9) * 0.07}s"></i>`
 }).join('')
 const EQ_GLYPH = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M2 6h1.6v4H2zm3-3h1.6v10H5zm3 2h1.6v6H8zm3-3h1.6v12H11zm3 4h1v4h-1z"/></svg>'
+const CHECK_GLYPH = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.5"/></svg>'
 const POWER_GLYPH = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>'
 
 const STYLE = /* css */ `
@@ -563,7 +564,7 @@ const STYLE = /* css */ `
   background: color-mix(in srgb, var(--rp-accent) 12%, #1a1b1f);
   border-color: var(--rp-accent);
 }
-#radio-picker .rp-item.active :is(.rp-item-name, .rp-swatch) { color: var(--rp-accent); }
+#radio-picker .rp-item.active .rp-item-name { color: var(--rp-accent); }
 #radio-picker .rp-on { display: inline-flex; align-items: center; background: transparent; color: var(--rp-accent); }
 #radio-picker .rp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #radio-picker .rp-swatch-off { background: transparent; color: var(--rp-muted); }
@@ -862,7 +863,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     if (isActive) {
       const tag = document.createElement('span')
       tag.className = 'rp-tag rp-on'
-      tag.innerHTML = item.id === 'off' ? '' : EQ_GLYPH
+      tag.innerHTML = item.id === 'off' ? CHECK_GLYPH : EQ_GLYPH
       const said = document.createElement('span')
       said.className = 'rp-sr'
       said.textContent = 'On'
