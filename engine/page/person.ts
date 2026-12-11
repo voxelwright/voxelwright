@@ -20,6 +20,7 @@ import { numbers, type Motor } from './living.ts'
 import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
 import { runningAt, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
+import type { CarEntryPose } from './car-entry.ts'
 import { NAMED, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import type { Told } from './told.ts'
@@ -148,6 +149,10 @@ export interface Me {
   push(speed: readonly [number, number, number]): void
   /** Puts the body on the ground for so many seconds: it does not walk meanwhile. None gets it up. */
   down(seconds: number): void
+  /** True while the player is knocked down or lying on the ground (`down()`). */
+  readonly isDown: boolean
+  /** Active physical car-entry visual pose override (`car-entry.ts`, #1279). Null when walking normally. */
+  carEntryPose: CarEntryPose | null
   /** Vaults forward over low waist-high cover (automatically triggered by Space near low cover when `hasVaultAnim` is true, or callable directly). Returns true if started. */
   vault(): boolean
   /** True when the equipped skinned character has a `vaultLow` clip; gates automatic Space-to-vault so voxel figures keep their normal jump. */
@@ -231,6 +236,7 @@ export function person(o: {
   type Under = { n: number; move: Move; since: number; aim?: [number, number, number] }
   let limbs: Limbs = {}, doing: Under | null = null, before: Under | null = null, carry: Extra[] | undefined, phoneReading = false
   let weapon: Me['weapon'] = null, visible = false
+  let carEntryPose: CarEntryPose | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
   const moved = () => {
     const m = limbs.move, now = playClock.now() / 1000
@@ -245,6 +251,38 @@ export function person(o: {
   o.folk.from.push((_view, seconds) => {
     // Read while hidden too: a knockdown has to end first-person ADS, which is what hid it.
     shown.down = lying
+    if (on && carEntryPose) {
+      visible = true
+      Object.assign(shown, {
+        at: carEntryPose.at,
+        yaw: carEntryPose.yaw,
+        frame: carEntryPose.frame,
+        canopy: 0,
+        stride: carEntryPose.stride,
+        walking: carEntryPose.walking,
+        running: carEntryPose.running,
+        pace: carEntryPose.pace,
+        down: 0,
+        struck: undefined,
+        reading: 0,
+        time: seconds,
+        look: dressed(),
+        move: carEntryPose.move,
+        was: undefined,
+        aloft: false,
+        crouching: false,
+        moveName: carEntryPose.moveName,
+        weaponAnim: undefined,
+        weaponMesh: undefined,
+        vaulting: undefined,
+        gettingUp: undefined,
+        carEntry: carEntryPose.carEntry,
+        inCar: false,
+        cabinHeight: carEntryPose.cabinHeight,
+        cabinHalfW: carEntryPose.cabinHalfW,
+      })
+      return [shown]
+    }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
     if (!on || !at || view === 'head' || scoped || tilted() || backNow < NEAR) { visible = false; return [] }
     visible = true
@@ -281,7 +319,7 @@ export function person(o: {
     const gettingUpOut = getUpAge >= 0 && getUpAge < GETUP_DURATION && lying < 0.85 ? { t: getUpAge, duration: GETUP_DURATION } : undefined
     const weaponAnimOut = !air && !ruleActive && !phoneReading && lying < 0.2 ? weapon?.anim : undefined
     // The canopy is drawn by people.ts (`CHUTE`): it fills from folded to whole over its first half second.
-    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut })
+    Object.assign(shown, { at: [at[0] + d[0], at[1] + d[1], at[2] + d[2]], yaw: heading + Math.PI / 2, frame: tilted() ? frame : undefined, canopy: canopy ? Math.min(1, (playClock.now() - opened) / 500) : 0, stride, walking: air ? 0 : walking, running: runningAt(speed), pace: speed, down: lying, struck: struckOut, reading: phoneReading && !air ? 0.92 : 0, time: seconds, look: dressed(), move: moveOut, was: wasOut, aloft: off, crouching, moveName: limbs.move?.name, weaponAnim: weaponAnimOut, weaponMesh: carry || phoneReading ? undefined : weapon?.model, vaulting: vaultingOut, gettingUp: gettingUpOut, carEntry: undefined, inCar: false, cabinHeight: undefined, cabinHalfW: undefined })
     return [shown]
   })
   // What it has on: a rule's look and the thing picked up by its hand. Rebuild when either changes.
@@ -346,7 +384,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -428,6 +466,9 @@ export function person(o: {
         downUntil = 0
       }
     },
+    get isDown() { return on && (playClock.now() < downUntil || lying > 0.35) },
+    get carEntryPose() { return carEntryPose },
+    set carEntryPose(p) { carEntryPose = p },
     vault: doVault,
     get hasVaultAnim() { return hasVaultAnim },
     set hasVaultAnim(v) { hasVaultAnim = Boolean(v) },

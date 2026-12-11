@@ -211,6 +211,15 @@ export function isTownEye(eyeX: number, eyeZ: number): boolean {
   return Math.hypot((Math.floor(eyeX / 1280) + 0.5) * 1280 - 700, (Math.floor(eyeZ / 800) + 0.5) * 800 - 4070) < 35000
 }
 
+/** Active physical car-entry skeletal clip phase (#1279), played directly from `car_open` / `car_pull` / `car_enter`. */
+export interface PersonCarEntryAnim {
+  readonly phase: 'open' | 'pull' | 'enter'
+  readonly t: number
+  readonly duration: number
+  /** 0..1 smooth blend from standing root scale/height into `inCar` cabin-fitted scale/yLift during `enter`. */
+  readonly seatBlend?: number
+}
+
 export interface Person {
   ragdollPose?: RagdollRenderPose
   /** Where the feet are. */
@@ -288,6 +297,8 @@ export interface Person {
   vaulting?: { readonly t: number; readonly duration: number }
   /** Active prone get-up recovery progress after a knockdown (`person.ts`). */
   gettingUp?: { readonly t: number; readonly duration: number }
+  /** Active physical car-entry clip playback (`car-entry.ts`, #1279). */
+  carEntry?: PersonCarEntryAnim
   /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
   footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */

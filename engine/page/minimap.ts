@@ -6,7 +6,7 @@ import { actions } from './actions.ts'
 import { MapGpu, cameraMatrices, projectMapPoint, unprojectToGround, type MapCamera } from './map-gpu.ts'
 import { computeMultiStopRoute, computeRoute, describeSpot, formatDistance, snapTargetRoad, snapToRoad, trackRoute, type GpsRoute, type GpsStop, type MultiStopRoute, type RouteProgress } from './gps.ts'
 import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
-import { hudZoom, isWorstData, WORST_DATA } from './hud-shell.ts'
+import { gpsHeaderView, hudZoom, HUD_PREFS_EVENT, isWorstData, loadSpeedUnit, nextTurn, WORST_DATA, type SpeedUnit } from './hud-shell.ts'
 import {
   SEARCH_CATEGORIES,
   buildSearchIndex,
@@ -258,10 +258,12 @@ export interface MapSystem {
 
 const STYLE = /* css */ `
 /* ── Surface 3: Slim Bolted Voxelmorphism 2.0 Corner Minimap (#812) ── */
-/* The desktop footprint, 188x117 in the HUD's 730 px layout: times --hud-scale, 16% of the window's height at 1080p,
-   1440p and 4K, inside the 1/7 to 1/5 a map must be to read from a sofa (#1184, test/hud-scale.mjs). Touch layouts set
-   their own below. play-hud.ts #where stands cleanly on --mm-h. */
-:root { --mm-w: min(188px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) * 117 / 188); }
+/* The desktop footprint (#1329): a 2:1 map, 216x108 in the HUD's 730 px layout, under a header bar of --mm-head-h
+   in the same machined chassis. Times --hud-scale the map is 14.8% of the window's height at 1080p, 1440p and 4K,
+   inside the 1/7 to 1/5 a map must be to read from a sofa (#1184, test/hud-scale.mjs), and the whole chassis 17.8%.
+   Touch layouts set their own below and show no header. Whatever stands on the map adds --mm-head-h to --mm-h. */
+:root { --mm-w: min(216px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) / 2); --mm-head-h: 0px; }
+@media (pointer: fine) { :root { --mm-head-h: 22px; } }
 #minimap {
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
@@ -297,9 +299,63 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
    :has() on html it made every inline style write on the page restyle about sixty elements, #974; nor :empty, which
    would do the same for text. test/hud-mutations.mjs keeps both out.) */
 @media (pointer: fine) {
-  html:has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(18px, env(safe-area-inset-bottom)) + 24px); }
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
-  html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button):has(.police-hud:not([hidden]) .ph-health:not([hidden])) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px); }
+}
+
+/* ── The header bar (#1329): the same smoked, bolted chassis carried up over the map. It says the street in general
+   and its neighbourhood, or, driving a route with the next turn under 500 ft, the turn, its distance and a mint-teal
+   arrow. Desk only: touch has the street label and the phone's own nav. ── */
+#minimap .mm-head {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: var(--mm-head-h);
+  box-sizing: border-box;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 0;
+  border-radius: 7px 7px 0 0;
+  background: var(--vx-hw-bezel, linear-gradient(180deg, #52636e 0%, #3a4a54 7%, #2e3b44 93%, #1e272e 100%));
+  box-shadow: 0 1px 0 var(--vx-hw-rim-hi, rgb(196 222 236 / 0.30)) inset, 0 -8px 18px rgb(0 0 0 / 0.32);
+  color: var(--vx-hw-ink, #ede7dc);
+  font: 700 10.5px/1 var(--vx-font-ui, system-ui, sans-serif);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 5;
+}
+#minimap .mm-head::before, #minimap .mm-head::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  background: var(--vx-hw-screw, linear-gradient(135deg, #748894, #28333a));
+}
+#minimap .mm-head::before { left: 2px; }
+#minimap .mm-head::after { right: 2px; }
+#minimap .mm-words { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgb(0 0 0 / 0.6); }
+#minimap .mm-dist { flex: none; font: 700 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--vx-nav-teal, #3ee6c4); }
+#minimap .mm-turn { flex: none; display: none; width: 16px; height: 14px; place-items: center; border-radius: 3px; background: var(--vx-nav-teal, #3ee6c4); color: #06211b; box-shadow: 0 0 6px rgb(62 230 196 / 0.45); }
+#minimap .mm-turn svg { width: 11px; height: 11px; display: block; }
+#minimap .mm-head.left .mm-turn svg { transform: scaleX(-1); }
+#minimap .mm-head:not(.uturn) .mm-turn .tu, #minimap .mm-head.uturn .mm-turn .tr { display: none; }
+#minimap .mm-head.turn .mm-turn { display: grid; }
+#minimap .mm-head:not(.turn) .mm-dist { display: none; }
+@media (pointer: fine) {
+  html.mm-headed:not(.first) #minimap { border-top-left-radius: 0; border-top-right-radius: 0; }
+  html.mm-headed:not(.first) #minimap .mm-head { display: flex; }
+  /* (The header says the street now: the street's line over the map stays out of the way on the desk, wherever the
+     header itself shows. With no map up, as when it did not load, the line stays. The sources' credit line under it,
+     when the page puts it there, stays.) */
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked):not([data-hud="quiet"].away):has(#minimap:not([hidden])) #where > :first-child { opacity: 0 !important; }
+}
+@media (pointer: fine) and (hover: hover) {
+  html.mm-headed:not(.first) #minimap:hover { transform: none; }
 }
 
 #minimap .mm-screw {
@@ -1787,11 +1843,48 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     </div>
     <canvas class="mm-ov"></canvas>
     <span class="mm-key" aria-hidden="true">M</span>
+    <div class="mm-head" aria-hidden="true"><b class="mm-turn"><svg viewBox="0 0 12 12" fill="currentColor"><path class="tr" d="M2 11V6.5Q2 4 4.5 4H8V1.5L11 5 8 8.5V6H4.5Q4 6 4 6.5V11Z"/><path class="tu" d="M3 11V5a3 3 0 0 1 6 0v2h2l-3 4-3-4h2V5a1 1 0 0 0-2 0v6Z"/></svg></b><span class="mm-words"></span><span class="mm-dist"></span></div>
   `
   document.body.append(mmRoot)
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
   const mmKey = mmRoot.querySelector<HTMLElement>('.mm-key')!
+  // ── The header bar (#1329): written into kept text nodes, and only when its words change (#974). ──
+  const mmHead = mmRoot.querySelector<HTMLElement>('.mm-head')!
+  const mmHeadWords = mmHead.querySelector('.mm-words')!.appendChild(document.createTextNode(''))
+  const mmHeadDist = mmHead.querySelector('.mm-dist')!.appendChild(document.createTextNode(''))
+  let headUnit: SpeedUnit = loadSpeedUnit()
+  if (typeof addEventListener === 'function') addEventListener(HUD_PREFS_EVENT, () => { headUnit = loadSpeedUnit(); headAt = -1e9 })
+  let headAt = -1e9, headKey = '', hoodName: string | null = null, hoodAt = -1e9
+  html.classList.toggle('mm-headed', !coarse.matches)
+  coarse.addEventListener?.('change', () => html.classList.toggle('mm-headed', !coarse.matches))
+  const nearestHood = (x: number, z: number): string | null => {
+    let best: string | null = null, d2 = 1600 * 1600
+    for (const p of map?.places ?? []) {
+      if (p.kind !== 'hood') continue
+      const d = (p.x - x) ** 2 + (p.z - z) ** 2
+      if (d < d2) { d2 = d; best = p.name }
+    }
+    return best
+  }
+  const updateHead = (nowMs: number, px: number, pz: number, driving: boolean) => {
+    if (coarse.matches || nowMs - headAt < 250) return
+    headAt = nowMs
+    if (nowMs - hoodAt > 2000) { hoodAt = nowMs; hoodName = nearestHood(px, pz) }
+    const leg = multiRoute?.legs[0] ?? route
+    const turn = destination && leg && progress && !progress.arrived ? nextTurn(leg.points, leg.cum, progress.alongM) : null
+    const line = document.getElementById('where')?.firstElementChild?.textContent ?? ''
+    const v = gpsHeaderView({ street: line, hood: hoodName, driving, turn, unit: headUnit })
+    const words = v.kind === 'none' ? '' : v.words, dist = v.kind === 'turn' ? v.distance : ''
+    const key = `${v.kind}|${v.kind === 'turn' ? v.dir : ''}|${words}|${dist}`
+    if (key === headKey) return
+    headKey = key
+    if (mmHeadWords.data !== words) mmHeadWords.data = words
+    if (mmHeadDist.data !== dist) mmHeadDist.data = dist
+    mmHead.classList.toggle('turn', v.kind === 'turn')
+    mmHead.classList.toggle('left', v.kind === 'turn' && v.dir === 'left')
+    mmHead.classList.toggle('uturn', v.kind === 'turn' && v.dir === 'uturn')
+  }
   // Painted in memory: the car's screen draws this canvas on its own paper, which is in memory too (screens.ts), and a
   // canvas the GPU holds drawn on one in memory is read back from the GPU while the page's thread waits (#942).
   const mmCtx = mmOv.getContext('2d', { willReadFrequently: true })!
@@ -4472,6 +4565,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (docked !== lastMmDocked) { lastMmDocked = docked; invalidateMmLayout(); lastMmPx = NaN }
     const mmLayout = readMmLayout(docked, nowPerf)
     if (!mmLayout.visible) return
+    if (!docked) updateHead(nowPerf, p.x, p.z, p.driving)
     const cssW = mmLayout.w
     const cssH = mmLayout.h
 

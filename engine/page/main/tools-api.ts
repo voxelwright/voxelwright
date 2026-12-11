@@ -399,6 +399,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
   const fighting: Mode = {
     name: 'fighting',
+    // Drawing or holstering mid-walk keeps W down (#1330). The trigger and zoom are let go by pickTool.
+    keepHeld: true,
     pointerDown: () => { const combat = getCombat(); noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
     pointerUp: () => { const v = view(); getCombat()?.primary(v.eye, baseAimForward(), false); return true },
     rightClick: () => {

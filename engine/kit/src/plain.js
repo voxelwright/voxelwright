@@ -90,25 +90,29 @@ export function menuTarget(key, items, from) {
   return null;
 }
 
+export function wireTabs(el, on) {
+  const all = () => [...el.querySelectorAll(':scope > [role="tab"]')];
+  const current = () => Math.max(0, all().findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+  const choose = (i) => {
+    if (i === current() && all()[i]?.getAttribute('aria-selected') === 'true') return;
+    chooseTab(all(), i);
+    el.dispatchEvent(new CustomEvent('vx-change', { bubbles: true, detail: { index: i } }));
+  };
+  chooseTab(all(), current());
+  on(el, 'click', (e) => { const t = e.target.closest('[role="tab"]'); if (t) choose(all().indexOf(t)); });
+  on(el, 'keydown', (e) => {
+    const tabs = all();
+    if (!tabs.length) return;
+    const to = keyTarget(e.key, current(), tabs.length, tabKeys(el));
+    if (to < 0) return;
+    e.preventDefault();
+    choose(to);
+    tabs[to].focus();
+  });
+}
+
 const parts = [
-  ['.vx-tabs', (el, on) => {
-    const all = () => [...el.querySelectorAll(':scope > [role="tab"]')];
-    const current = () => Math.max(0, all().findIndex((t) => t.getAttribute('aria-selected') === 'true'));
-    const choose = (i) => {
-      if (i === current() && all()[i]?.getAttribute('aria-selected') === 'true') return;
-      chooseTab(all(), i);
-      el.dispatchEvent(new CustomEvent('vx-change', { bubbles: true, detail: { index: i } }));
-    };
-    chooseTab(all(), current());
-    on(el, 'click', (e) => { const t = e.target.closest('[role="tab"]'); if (t) choose(all().indexOf(t)); });
-    on(el, 'keydown', (e) => {
-      const to = keyTarget(e.key, current(), all().length, tabKeys(el));
-      if (to < 0) return;
-      e.preventDefault();
-      choose(to);
-      all()[to].focus();
-    });
-  }],
+  ['.vx-tabs', wireTabs],
   ['dialog.vx-dialog', wireDialog],
   ['.vx-menu', (el, on) => {
     const items = () => [...el.querySelectorAll('[role^="menuitem"]')];
