@@ -338,6 +338,17 @@ check('in a window too short for that the handset stands beside the dial', () =>
   const right = Number(/@media \(max-height: 690px\) and \(min-width: 521px\) \{\s*html\.riding\.driving \[data-panel="phone"\]\.form-desk \{\s*right: max\((\d+)px/.exec(phoneCss)?.[1])
   assert.ok(right >= dialBottom + size + 15, `right ${right}px, the dial reaches ${dialBottom + size}px in`)
 })
+check('the wanted stars step out from under the open handset, below a two-line notice', () => {
+  const stars = /html\.riding\.driving\.phone-open\[data-phone-form="desk"\] \.police-hud \.ph-wanted \{\s*top: (\d+)px !important;\s*right: max\((\d+)px/.exec(phoneCss)
+  assert.ok(stars, 'no rule moves them')
+  const wide = Number(/\.ph-chassis \{[^}]*?width: min\((\d+)px/.exec(phoneCss)?.[1])
+  const edge = Number(/\n  right: max\((\d+)px, calc\(env\(safe-area-inset-right, 0px\) \+ 18px\)\);/.exec(phoneCss)?.[1])
+  assert.ok(Number(stars[2]) >= edge + wide + 8, `stars end ${stars[2]}px in, the handset reaches ${edge + wide}px`)
+  // Two notices of two lines each from 20 px down end at 104.
+  assert.ok(Number(stars[1]) >= 104, `top ${stars[1]}`)
+  const short = /@media \(max-height: 690px\) and \(min-width: 521px\) \{[\s\S]*?\.ph-wanted \{\s*right: max\((\d+)px/.exec(phoneCss)
+  assert.ok(Number(short?.[1]) >= dialBottom + size + 15 + wide, 'beside the dial the handset reaches further in')
+})
 check('a long desk notice widens to 560 px and wraps to a second line; it is not cut at one', () => {
   assert.match(fine, /html #notices, html:not\(\.plain\) #notices \{ width: max-content; max-width: min\(560px, 56vw\);/)
   const p = ruleOf('html:not(.plain) #notices p')

@@ -521,10 +521,21 @@ html.riding.driving [data-panel="phone"].form-desk {
     bottom: max(14px, calc(env(safe-area-inset-bottom, 0px) + 12px), var(--ph-keyboard, 0px));
   }
 }
+/* The open handset takes the top right corner, so the wanted stars (there while driving, play-hud.ts) step to its left,
+   under where a two-line notice ends. 346 = its 22 px edge + 312 px wide + 12. */
+@media (min-width: 521px) {
+  html.riding.driving.phone-open[data-phone-form="desk"] .police-hud .ph-wanted {
+    top: 120px !important;
+    right: max(346px, calc(env(safe-area-inset-right, 0px) + 342px)) !important;
+  }
+}
 /* A window too short to hold it above the dial: it stands beside the dial instead. */
 @media (max-height: 690px) and (min-width: 521px) {
   html.riding.driving [data-panel="phone"].form-desk {
     right: max(156px, calc(env(safe-area-inset-right, 0px) + 152px));
+  }
+  html.riding.driving.phone-open[data-phone-form="desk"] .police-hud .ph-wanted {
+    right: max(480px, calc(env(safe-area-inset-right, 0px) + 476px)) !important;
   }
 }
 @media (max-width: 520px) {
