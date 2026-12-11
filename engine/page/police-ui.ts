@@ -440,10 +440,10 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 
 /* ── Desk (#1329): health top left only while it matters; stars top right under the weapon pod, flush to the top
-   when no pod shows. Both machined smoked glass, zoomed with the HUD (--hud-scale) as the pod is. ── */
+   when no pod shows. Both machined smoked glass. (#over, their panel's root, already grows with --hud-scale, as #realm
+   and the pod do: their offsets share one scale.) ── */
 @media (pointer: fine) {
   .police-hud :is(.ph-wanted, .ph-health) {
-    zoom: var(--hud-scale, 1);
     border: 0;
     border-radius: 0;
     background: var(--vx-hw-glass, rgb(26 31 38 / 0.72));

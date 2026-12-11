@@ -1065,12 +1065,12 @@ try {
           check(!arrowed.choosing && arrowed.tool !== unholstered.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${unholstered.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
-          // Q / E go through a slot's tools in place: the pistols' wedge (6.7 Pistol, Deagle .50), E once.
+          // Q / E go through a slot's tools in place: Sidearm I, the third slot (6.7 Pistol, Deagle .50, Laser), E once.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
-          const pistols = await slot(0); await page.mouse.move(pistols.x + 40, pistols.y + 40); await page.mouse.move(pistols.x, pistols.y, { steps: 4 }); await page.waitForTimeout(150)
+          const pistols = await slot(2); await page.mouse.move(pistols.x + 40, pistols.y + 40); await page.mouse.move(pistols.x, pistols.y, { steps: 4 }); await page.waitForTimeout(150)
           await page.keyboard.press('KeyE'); await page.waitForTimeout(100)
-          const cycled = await slot(0)
+          const cycled = await slot(2)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
           check(pistols.name === '6.7 Pistol' && cycled.name === 'Deagle .50' && (await now()).tool === 'Deagle .50', `Q and E go through a slot in place, and letting go takes what it shows (${pistols.name} to ${cycled.name}, ${(await now()).tool} taken)`)
           // Held, the mouse over a wedge (the pointer free), let go: what it shows, three round from the one held.

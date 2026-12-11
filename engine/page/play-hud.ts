@@ -34,6 +34,7 @@ import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS, toolIcon } from './radial.ts'
 import { save } from './save.ts'
+import { cue as kitCue } from '../kit/src/core/sound.js'
 import { placeEnterKey } from './hud-enter.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
@@ -1976,6 +1977,9 @@ export function playHud(o: {
     L.groups.forEach((_, e) => paint(e))
     open = true; aim = [0, 0]; from = null; moved = false; at = -1
     pie.held(mine); pie.mark(-1); pie.dot(null); pie.show(true); root.classList.add('choosing'); html.classList.add('choosing'); held.setAttribute('aria-expanded', 'true')
+    // (One crisp mechanical click as it opens, #1330: the kit's recorded switch at a light cap's mass, silent unless the
+    // player's click sounds are on.)
+    kitCue('detent')
     // While it is open the keys and the mouse are its own: the body stands, and the mouse points at a tool.
     leave = o.input.push({
       // Every key is its own while it is open (`every`: Enter, B, Q and the rest mean nothing else meanwhile), and a key
