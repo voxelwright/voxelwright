@@ -583,7 +583,7 @@
       "name": "style-c",
       "file": "style-c.chr",
       "url": "/characters/style-c.chr",
-      "source": "Voxelwright Style C - Combat Animation Master.glb",
+      "source": "Voxelwright Style C - Combat Animation Master (2).glb",
       "vertices": 10477,
       "triangles": 15997,
       "sourceTriangles": 1178960,
@@ -616,7 +616,10 @@
         "Rifle Fire",
         "AWP Fire",
         "Rifle To Pistol",
-        "Pistol To Rifle"
+        "Pistol To Rifle",
+        "car_open",
+        "car_pull",
+        "car_enter"
       ],
       "clipAliases": {
         "sprint": 6,
@@ -651,9 +654,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 3692360,
-      "sourceBytes": 208462948,
-      "updatedAt": "2026-12-09T08:45:15.983Z"
+      "bytes": 3773280,
+      "sourceBytes": 208511836,
+      "updatedAt": "2026-12-11T00:45:24.201Z"
     }
   ]
 }

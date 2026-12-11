@@ -22,11 +22,17 @@ node tools/animation-colab/generate_motion.test.mjs
 - `--duration <seconds>`: Clip duration in seconds (`0.5`–`15`, default `3.0`).
 - `--fps <hz>`: Output frame rate (native `30` fps only).
 - `--out <dir>`: Local destination folder (default `~/.local/share/just-add-z/inbox`).
-- `--gpu <variant>`: Colab GPU (`L4`, `G4`, `A100`, `H100`, default `L4`; `>=24 GB` VRAM required for `HY-Motion-1.0-Lite`, `>=26 GB` for `HY-Motion-1.0`).
+- `--gpu <variant>`: Colab GPU (`L4`, `G4`, `A100`, `H100`, default `L4`; `24 GB`-class GPU with `>=22 GB` usable VRAM required for `HY-Motion-1.0-Lite`, `>=26 GB` for `HY-Motion-1.0`).
 - `--format <bvh|fbx>`: Output format (default `bvh`).
 - `--seed <int>`: Random seed (default `42`).
 - `--colab-bin <path>`: Path to `colab` CLI (default `/home/pasha_knz/.local/bin/colab`).
 - `--dry-run`: Print planned `colab run` / `download` / `stop` commands without executing.
+
+## Remote runner details (`hymotion_colab.py`)
+
+- Installs `git-lfs` if missing and runs `git lfs pull` inside the cloned HY-Motion checkout so `WoodenMesh` binary templates and normalization stats are hydrated.
+- Invokes `T2MRuntime` directly (one seed at a time to stay inside 24 GB-class L4 VRAM), supporting both single-clip CLI runs and `--batch` JSON arrays (`[{name, prompt, duration, seeds, out}]`) to reuse one loaded model across multiple clips.
+- Subtracts HY-Motion `WoodenMesh`'s standing root offset (`1.175 m`) when converting `trans[:, 1]` into Mixamo BVH Y-channels so feet ground cleanly at `Y = 0` in Just Add Z without floating.
 
 ## Next steps after download
 

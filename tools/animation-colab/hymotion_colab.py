@@ -19,7 +19,8 @@ HYMOTION_REPO_URL = "https://github.com/Tencent-Hunyuan/HY-Motion-1.0.git"
 HYMOTION_HF_REPO = "tencent/HY-Motion-1.0"
 HYMOTION_VARIANT_LITE = "HY-Motion-1.0-Lite"
 HYMOTION_VARIANT_FULL = "HY-Motion-1.0"
-MIN_VRAM_LITE_GB = 24.0
+# Real 24 GB L4 GPUs report ~23.7 GB total_memory after firmware/ECC reservation.
+MIN_VRAM_LITE_GB = 22.0
 MIN_VRAM_FULL_GB = 26.0
 SOURCE_FPS = 30
 HYMOTION_DIR = Path("/content/HY-Motion-1.0")
@@ -145,10 +146,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=int(env_cfg.get("seed", 42)), help="Random seed")
     parser.add_argument("--out", default=env_cfg.get("out"), help="Output file path")
     parser.add_argument("--model-id", default=env_cfg.get("modelId", "auto"), help="Model variant: auto | HY-Motion-1.0 | HY-Motion-1.0-Lite")
+    parser.add_argument("--batch", default=env_cfg.get("batch"), help="Optional JSON list of clip specs [{name, prompt, duration, seeds, out}]")
     parser.add_argument("--skip-setup", action="store_true", default=bool(env_cfg.get("skipSetup", False)), help="Skip git clone and pip install")
     args = parser.parse_args(argv)
-    if not args.prompt:
-        parser.error("--prompt (or HYMOTION_CONFIG.prompt) is required")
+    if not args.batch and not args.prompt:
+        parser.error("--prompt (or HYMOTION_CONFIG.prompt / --batch) is required")
     if args.fps != SOURCE_FPS:
         parser.error(f"--fps must be {SOURCE_FPS} (HY-Motion outputs native {SOURCE_FPS} fps; resample externally for other rates)")
     if not args.name:
@@ -185,7 +187,7 @@ def resolve_model_variant(model_id: str, vram_gb: float) -> tuple[str, str]:
             variant = HYMOTION_VARIANT_LITE
         else:
             raise RuntimeError(
-                f"GPU VRAM ({vram_gb:.1f} GB) is below the {MIN_VRAM_LITE_GB:.0f} GB minimum for "
+                f"GPU VRAM ({vram_gb:.1f} GB) is below the 24 GB-class ({MIN_VRAM_LITE_GB:.0f} GB usable) minimum for "
                 f"{HYMOTION_VARIANT_LITE} (use --gpu L4, A100, or H100)."
             )
         return (HYMOTION_HF_REPO, variant)
@@ -194,7 +196,7 @@ def resolve_model_variant(model_id: str, vram_gb: float) -> tuple[str, str]:
     if tail == HYMOTION_VARIANT_LITE:
         if vram_gb < MIN_VRAM_LITE_GB:
             raise RuntimeError(
-                f"GPU VRAM ({vram_gb:.1f} GB) is below the {MIN_VRAM_LITE_GB:.0f} GB minimum for {HYMOTION_VARIANT_LITE}."
+                f"GPU VRAM ({vram_gb:.1f} GB) is below the 24 GB-class ({MIN_VRAM_LITE_GB:.0f} GB usable) minimum for {HYMOTION_VARIANT_LITE}."
             )
         return (HYMOTION_HF_REPO, HYMOTION_VARIANT_LITE)
     if tail == HYMOTION_VARIANT_FULL:
@@ -207,13 +209,31 @@ def resolve_model_variant(model_id: str, vram_gb: float) -> tuple[str, str]:
 
 
 def ensure_hymotion_installed() -> None:
+    # Ensure git-lfs is available before cloning/pulling (stats/*.npy & WoodenMesh *.bin are in LFS).
+    lfs_check = subprocess.run(["git", "lfs", "version"], capture_output=True, text=True)
+    if lfs_check.returncode != 0:
+        run(["apt-get", "update", "-qq"])
+        run(["apt-get", "install", "-qq", "-y", "git-lfs"])
+    run(["git", "lfs", "install"])
     if not HYMOTION_DIR.exists():
         run(["git", "clone", "--depth", "1", HYMOTION_REPO_URL, str(HYMOTION_DIR)])
+    run(["git", "lfs", "pull"], cwd=HYMOTION_DIR)
 
-    req_file = HYMOTION_DIR / "requirements.txt"
-    if req_file.exists():
-        run([sys.executable, "-m", "pip", "install", "-q", "-r", str(req_file)])
-    run([sys.executable, "-m", "pip", "install", "-q", "huggingface_hub", "scipy", "einops"])
+    # Keep Colab's preinstalled CUDA PyTorch/torchvision/numpy intact and skip optional fbxsdkpy wheel issues.
+    pkgs = [
+        "huggingface_hub>=0.30.0",
+        "torchdiffeq==0.2.5",
+        "accelerate>=0.30.1",
+        "diffusers>=0.26.3",
+        "transformers>=4.53.3",
+        "einops>=0.8.1",
+        "safetensors>=0.5.3",
+        "scipy>=1.10.0",
+        "transforms3d==0.4.2",
+        "PyYAML>=6.0",
+        "omegaconf>=2.3.0",
+    ]
+    run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
 
 
 def rotmat_to_euler_zyx_deg(mat) -> tuple[float, float, float]:
@@ -318,17 +338,59 @@ def convert_bvh_to_fbx_via_blender(bvh_path: Path, fbx_path: Path) -> None:
     run([blender_bin, "--background", "--python-expr", py])
 
 
-def run_hymotion(args: argparse.Namespace) -> Path:
+# HY-Motion WoodenMesh SMPL-H outputs absolute `trans[:, 1]` ~= 1.175 m for a standing figure on Y=0
+# because its template feet sit ~1.175 m below the template origin; subtract this to get pelvis delta from standing.
+HYMOTION_STANDING_TRANS_Y_M = 1.175
+
+
+def _export_npz_to_target(npz_path: Path, out_path: Path, fmt: str, fps: int) -> Path:
+    import numpy as np  # type: ignore
+
+    bvh_path = out_path if fmt == "bvh" else out_path.with_suffix(".bvh")
+    data = np.load(npz_path, allow_pickle=True)
+    poses = data["poses"] if "poses" in data else data["rot6d"] if "rot6d" in data else data["body_pose"]
+    trans = np.array(data["trans"], dtype=np.float32, copy=True) if "trans" in data else np.zeros((len(poses), 3), dtype=np.float32)
+
+    # Convert HY-Motion absolute Y translation into displacement relative to standing T-pose.
+    if trans.ndim == 2 and trans.shape[1] >= 2 and float(np.max(trans[:, 1])) > 0.4:
+        trans[:, 1] -= HYMOTION_STANDING_TRANS_Y_M
+
+    # Reshape axis-angle flat vector (F, >=66) -> (F, 22, 3) when needed.
+    if poses.ndim == 2 and poses.shape[1] >= 66:
+        poses = poses[:, :66].reshape(poses.shape[0], 22, 3)
+
+    write_smpl_to_mixamo_bvh(bvh_path, poses.tolist(), trans.tolist(), fps=fps)
+
+    if fmt == "fbx":
+        convert_bvh_to_fbx_via_blender(bvh_path, out_path)
+        return out_path
+    return bvh_path
+
+
+def run_hymotion(args: argparse.Namespace) -> list[Path]:
     if args.fps != SOURCE_FPS:
         raise ValueError(f"HY-Motion 1.0 outputs native {SOURCE_FPS} fps; got --fps={args.fps}")
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    bvh_path = out_path if args.format == "bvh" else out_path.with_suffix(".bvh")
 
     vram_gb = detect_gpu_vram_gb()
     hf_repo, variant = resolve_model_variant(args.model_id, vram_gb)
 
-    print(f"[hymotion] VRAM={vram_gb:.1f} GB repo={hf_repo} variant={variant} duration={args.duration}s fps={SOURCE_FPS} seed={args.seed}", flush=True)
+    if args.batch:
+        batch_specs = json.loads(args.batch) if isinstance(args.batch, str) else list(args.batch)
+    else:
+        batch_specs = [{
+            "name": args.name,
+            "prompt": args.prompt,
+            "duration": args.duration,
+            "seeds": [args.seed],
+            "out": args.out,
+            "format": args.format,
+        }]
+
+    print(
+        f"[hymotion] VRAM={vram_gb:.1f} GB repo={hf_repo} variant={variant} "
+        f"clips={len(batch_specs)} fps={SOURCE_FPS}",
+        flush=True,
+    )
 
     from huggingface_hub import snapshot_download  # type: ignore
 
@@ -337,95 +399,88 @@ def run_hymotion(args: argparse.Namespace) -> Path:
     # Called every time: files already complete are not fetched again, and a download cut short is finished.
     snapshot_download(repo_id=hf_repo, allow_patterns=[f"{variant}/*"], local_dir=str(ckpt_root))
 
-    work_dir = Path("/content/hymotion_work")
-    prompt_dir = work_dir / "prompts"
-    prompt_dir.mkdir(parents=True, exist_ok=True)
-    for old in prompt_dir.glob("*"):
-        if old.is_file():
-            old.unlink()
-    prompt_file = prompt_dir / f"{args.name}.json"
-    prompt_file.write_text(
-        json.dumps({"text": args.prompt, "duration": args.duration}),
-        encoding="utf-8",
-    )
+    cfg_path = ckpt_dir / "config.yml"
+    ckpt_path = ckpt_dir / "latest.ckpt"
+    if not cfg_path.exists() or not ckpt_path.exists():
+        raise RuntimeError(f"Missing HY-Motion checkpoint files in {ckpt_dir}")
 
-    infer_script = HYMOTION_DIR / "local_infer.py"
-    if not infer_script.exists():
-        raise RuntimeError(f"HY-Motion inference script not found at {infer_script}")
+    # Load T2MRuntime directly so we pass exact seeds/durations and reuse the loaded model across clips.
+    os.environ.setdefault("USE_HF_MODELS", "1")
+    sys.path.insert(0, str(HYMOTION_DIR))
+    prev_cwd = os.getcwd()
+    os.chdir(str(HYMOTION_DIR))
+    saved_paths: list[Path] = []
+    try:
+        from hymotion.utils.t2m_runtime import T2MRuntime  # type: ignore
 
-    infer_out = work_dir / "outputs"
-    infer_out.mkdir(parents=True, exist_ok=True)
-    # Seed Python & PyTorch RNGs before running local_infer.py so its seed generator deterministically uses --seed.
-    seed_bootstrap = (
-        "import random, runpy, sys\n"
-        "seed = int(sys.argv[1])\n"
-        "random.seed(seed)\n"
-        "try:\n"
-        "    import torch\n"
-        "    torch.manual_seed(seed)\n"
-        "    if torch.cuda.is_available(): torch.cuda.manual_seed_all(seed)\n"
-        "except Exception:\n"
-        "    pass\n"
-        "sys.argv = sys.argv[2:]\n"
-        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
-    )
-    run(
-        [
-            sys.executable,
-            "-c",
-            seed_bootstrap,
-            str(args.seed),
-            str(infer_script),
-            "--model_path",
-            str(ckpt_dir),
-            "--input_text_dir",
-            str(prompt_dir),
-            "--output_dir",
-            str(infer_out),
-            "--num_seeds",
-            "1",
-            "--disable_rewrite",
-            "--disable_duration_est",
-        ],
-        cwd=HYMOTION_DIR,
-    )
+        runtime = T2MRuntime(
+            config_path=str(cfg_path),
+            ckpt_name=str(ckpt_path),
+            disable_prompt_engineering=True,
+        )
 
-    # Locate generated motion artifact (.npz or .json/.pkl/.fbx) from HY-Motion output.
-    fbx_candidates = sorted(infer_out.rglob("*.fbx"))
-    if args.format == "fbx" and fbx_candidates:
-        fbx_candidates[0].replace(out_path)
-        return out_path
+        work_dir = Path("/content/hymotion_work/outputs")
+        work_dir.mkdir(parents=True, exist_ok=True)
 
-    npz_candidates = sorted(infer_out.rglob("*.npz"))
-    if not npz_candidates:
-        raise RuntimeError(f"HY-Motion finished without writing .npz or .fbx in {infer_out}")
+        for spec in batch_specs:
+            name = str(spec["name"])
+            prompt = str(spec["prompt"])
+            duration = float(spec.get("duration", args.duration))
+            seeds = [int(s) for s in spec.get("seeds", [spec.get("seed", args.seed)])]
+            fmt = str(spec.get("format", args.format))
+            cfg_scale = float(spec.get("cfg_scale", 5.0))
+            out_dir = Path(spec.get("out_dir", DEFAULT_OUT_DIR))
+            out_dir.mkdir(parents=True, exist_ok=True)
 
-    import numpy as np  # type: ignore
+            print(f"[hymotion] Generating {name}: duration={duration}s seeds={seeds} prompt={prompt!r}", flush=True)
+            clip_work = work_dir / name
+            clip_work.mkdir(parents=True, exist_ok=True)
 
-    data = np.load(npz_candidates[0], allow_pickle=True)
-    poses = data["poses"] if "poses" in data else data["rot6d"] if "rot6d" in data else data["body_pose"]
-    trans = data["trans"] if "trans" in data else np.zeros((len(poses), 3), dtype=np.float32)
+            # Generate one seed at a time to stay within 24 GB-class L4 VRAM limits.
+            for seed in seeds:
+                for old in clip_work.glob("*"):
+                    if old.is_file():
+                        old.unlink()
+                stem = name if len(seeds) == 1 else f"{name}_s{seed}"
+                runtime.generate_motion(
+                    text=prompt,
+                    seeds_csv=str(seed),
+                    duration=duration,
+                    cfg_scale=cfg_scale,
+                    output_format="dict",
+                    original_text=prompt,
+                    output_dir=str(clip_work),
+                    output_filename=stem,
+                )
 
-    # Reshape axis-angle flat vector (F, >=66) -> (F, 22, 3) when needed.
-    if poses.ndim == 2 and poses.shape[1] >= 66:
-        poses = poses[:, :66].reshape(poses.shape[0], 22, 3)
+                npz_files = sorted(clip_work.glob(f"{stem}_*.npz"))
+                if not npz_files:
+                    raise RuntimeError(f"HY-Motion finished without writing .npz for {stem} in {clip_work}")
 
-    write_smpl_to_mixamo_bvh(bvh_path, poses.tolist(), trans.tolist(), fps=args.fps)
+                if len(seeds) == 1 and spec.get("out"):
+                    target = Path(spec["out"])
+                else:
+                    target = out_dir / f"{stem}.{fmt}"
+                saved = _export_npz_to_target(npz_files[0], target, fmt, args.fps)
+                print(f"[hymotion] Exported {saved} ({saved.stat().st_size} bytes)", flush=True)
+                saved_paths.append(saved)
+    finally:
+        os.chdir(prev_cwd)
 
-    if args.format == "fbx":
-        convert_bvh_to_fbx_via_blender(bvh_path, out_path)
-        return out_path
-    return bvh_path
+    return saved_paths
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if not args.skip_setup:
         ensure_hymotion_installed()
-    saved = run_hymotion(args)
-    if not saved.exists() or saved.stat().st_size == 0:
-        raise RuntimeError(f"Generated animation file is missing or empty: {saved}")
-    print(f"[hymotion] Wrote {saved} ({saved.stat().st_size} bytes)", flush=True)
+    saved_list = run_hymotion(args)
+    if not saved_list:
+        raise RuntimeError("HY-Motion produced no output files")
+    for saved in saved_list:
+        if not saved.exists() or saved.stat().st_size == 0:
+            raise RuntimeError(f"Generated animation file is missing or empty: {saved}")
+        print(f"[hymotion] Wrote {saved} ({saved.stat().st_size} bytes)", flush=True)
     return 0
 
 
