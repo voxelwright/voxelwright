@@ -1,10 +1,18 @@
-// The full map's destination card and the minimap indoors (page/minimap.ts), under real presses in headless Chrome with
-// no GPU and no world: the real module over a town map made in the page, a GPU device that does nothing.
-//   - a press on the map sets the GPS route at once: there is no Set Route button, and nothing to confirm (#1300);
-//   - the card has two controls, × and Fast Travel, and only Fast Travel's press travels (#1300);
-//   - the card does not drag: no handle, and pulling it down leaves it and its route where they were (#1300);
-//   - standing in a shop puts no store floorplan or "STORE RADAR" label on the minimap, even with a shop's floorplan
-//     handed to it (#1295).
+// BayOS Full-Screen World Map (#1340) & indoors minimap verification (page/minimap.ts, map-search.ts, world-map-ui.ts),
+// under real DOM presses, drags, and keyboard shortcuts in headless Chromium with NO GPU and NO world:
+//   - standing in a shop puts no store floorplan or "STORE RADAR" label on #minimap (#1295);
+//   - opening World Map sets html[data-vx-modal-open="1"] (suppressing #minimap/HUD) & data-vx-surface="software";
+//   - clicking/tapping anywhere immediately activates the GPS route (`Route active · <dist> · <eta>`) with direct
+//     Vermilion `FAST TRAVEL` CTA and zero "Set Route" double-confirm;
+//   - dynamic DoorSmash filter chip prepends ONLY during active delivery shifts and hides when off-shift;
+//   - desktop (1280x720): top-left stationary Selected Location Card, top-right dynamic `× Close [M]` pill,
+//     bottom-right Vermilion `3D`/`2D` capsule, bottom-center unclipped Quick-Jump Bar + interaction hint;
+//   - mobile portrait (390x844) & landscape (844x390): unified top search bar + integrated Close, 2-phase 1:1
+//     swipeable bottom sheet across Dismissed (`Quick Jump ⌃`) <-> Peek <-> ~52% Half-Sheet (address, Garage
+//     service tags `Free Respray` / `Clear Wanted Heat`, `QUICK JUMP` list), pull-down clears selection,
+//     and keyboard-aware `visualViewport` hiding of sheet & right control capsule;
+//   - keyboard shortcuts: `/` focuses search, `Space` fast-travels when routed, `Backspace`/`Delete` clears route,
+//     `M`/`Esc`/`B` closes map cleanly.
 //
 //   node test/map-card.mjs
 import { chromium } from 'playwright'
@@ -15,10 +23,11 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 
 const HARNESS = `<!doctype html>
 <html data-hud class="arrived"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<style>html, body { margin: 0; height: 100%; background: #223 } [hidden] { display: none !important }</style></head>
+<style>html, body { margin: 0; height: 100%; background: #121215 } [hidden] { display: none !important }</style></head>
 <body>
+<div data-panel="drive-hud" style="position:fixed;right:12px;bottom:12px;width:90px;height:40px;background:#222">HUD</div>
 <script type="module">
-  // No GPU: every call on the device is taken and does nothing, and no canvas gives a WebGPU context.
+  // Pure CPU headless harness: no WebGPU device or GPU context.
   for (const name of ['GPUBufferUsage', 'GPUTextureUsage', 'GPUShaderStage']) globalThis[name] ??= new Proxy({}, { get: () => 1 })
   const nothing = new Proxy(function () {}, {
     get: (_, key) => key === 'then' ? undefined : String(key).endsWith('Async') ? () => Promise.resolve(nothing) : nothing,
@@ -30,9 +39,41 @@ const HARNESS = `<!doctype html>
   const fillText = CanvasRenderingContext2D.prototype.fillText
   CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) { written.push(String(text)); return fillText.call(this, text, ...rest) }
 
+  // Controllable visualViewport shim for headless mobile virtual-keyboard tests.
+  let mockVvH = null
+  const vvListeners = new Map()
+  const origVv = window.visualViewport
+  const vvProxy = {
+    get height() { return mockVvH ?? (origVv?.height ?? window.innerHeight) },
+    get width() { return origVv?.width ?? window.innerWidth },
+    get offsetTop() { return 0 },
+    get offsetLeft() { return 0 },
+    addEventListener(type, fn) {
+      let set = vvListeners.get(type)
+      if (!set) vvListeners.set(type, (set = new Set()))
+      set.add(fn)
+    },
+    removeEventListener(type, fn) { vvListeners.get(type)?.delete(fn) },
+  }
+  Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => vvProxy })
+  window.__setVisualViewportHeight = (h) => {
+    mockVvH = h
+    for (const fn of vvListeners.get('resize') ?? []) fn(new Event('resize'))
+  }
+
   const { createMapSystem } = await import('/page/minimap.ts')
   const { buildTownMap } = await import('/page/nav-data.ts')
+  const { actions } = await import('/page/actions.ts')
+  window.__actions = actions
   const town = buildTownMap({ ground_at: () => 50, feet_at: () => 50, top_at: () => 4, paving_at: () => 1 }, 0, 0)
+  // Add the 4 flagship BayOS Quick-Jump landmarks inside the town bounds for desktop & mobile sheet verification.
+  town.places.push(
+    { name: 'Golden Gate Bridge', x: -320, z: -260, kind: 'landmark', featured: true },
+    { name: 'Transamerica Pyramid', x: 180, z: -120, kind: 'landmark', featured: true },
+    { name: 'Salesforce Tower', x: 240, z: 160, kind: 'landmark', featured: true },
+    { name: 'Pier 39', x: -80, z: -310, kind: 'landmark', featured: true },
+    { name: 'Washington Square', x: 90, z: -190, kind: 'park', featured: true },
+  )
   const visits = window.__visits = []
   const map = window.__map = createMapSystem({
     device: nothing, format: 'bgra8unorm',
@@ -40,7 +81,7 @@ const HARNESS = `<!doctype html>
     day: () => 1, engaged: () => true, paused: () => false,
     player: () => ({ x: 0, y: 6, z: 0, yaw: 0, speed: 0, driving: false, flying: false, drifting: false, slip: 0 }),
     onVisit: (x, z, name) => { visits.push({ x, z, name }) },
-    // A shop's floorplan, as the interiors give one. The minimap has no use for it.
+    markers: () => [{ x: 140, z: 120, name: 'Pacific Auto Repair', colour: '#FF9F2E', glyph: 'M21 6.5a5 5 0 0 1-6.8 6.4L7.2 20a2.1 2.1 0 0 1-3-3l7.1-7a5 5 0 0 1 6.4-6.8z' }],
     interior: () => ({ widthM: 12, depthM: 14, playerX: 6, playerZ: 3, playerYaw: 0, storeName: 'Corner Market', fixtures: [{ x: 4, z: 6, hw: 1, hd: 2, kind: 'aisle' }], targets: [], exitX: 6, exitZ: 0 }),
   })
   map.setMapData(town)
@@ -48,9 +89,9 @@ const HARNESS = `<!doctype html>
 </script></body></html>`
 
 const server = await serve()
-const browser = await chromium.launch({ headless: true })
+const browser = await chromium.launch({ headless: true, args: ['--disable-gpu'] })
 const errors = []
-const open = async (options) => {
+const openPage = async (options) => {
   const ctx = await browser.newContext(options)
   const p = await ctx.newPage()
   p.on('pageerror', (e) => errors.push(String(e)))
@@ -60,73 +101,287 @@ const open = async (options) => {
   return p
 }
 
-const state = (p) => p.evaluate(() => {
+const cardState = (p) => p.evaluate(() => {
+  const wm = document.querySelector('#world-map')
   const card = document.querySelector('#world-map .wm-route-card')
   const box = card.getBoundingClientRect()
+  const qjPill = document.querySelector('#world-map .wm-qj-pill')
+  const tools = document.querySelector('#world-map .wm-tools')
+  const pills = [...document.querySelectorAll('#world-map .wm-cat-pill')].map((el) => ({ cat: el.dataset.cat, text: el.textContent.trim() }))
+  const tags = [...document.querySelectorAll('#world-map .wm-service-tag')].filter((el) => el.checkVisibility()).map((el) => el.textContent.trim())
+  const qjRows = [...document.querySelectorAll('#world-map .wm-qj-row')].filter((el) => el.checkVisibility()).map((el) => ({
+    name: el.querySelector('.wm-qj-row-name')?.textContent?.trim(),
+    dist: el.querySelector('.wm-qj-row-dist')?.textContent?.trim(),
+  }))
   return {
+    open: window.__map.open,
+    modalAttr: document.documentElement.getAttribute('data-vx-modal-open'),
+    surface: wm.getAttribute('data-vx-surface'),
+    minimapOpacity: Number(getComputedStyle(document.querySelector('#minimap')).opacity),
+    hudOpacity: Number(getComputedStyle(document.querySelector('[data-panel="drive-hud"]')).opacity),
     destination: window.__map.destination,
     routeM: Math.round(window.__map.route?.totalM ?? 0),
     shown: card.checkVisibility(),
-    buttons: [...card.querySelectorAll('button')].filter((b) => b.checkVisibility()).map((b) => b.textContent.trim()),
-    handle: !!card.querySelector('.wm-sheet-grab, [class*="grab"]'),
+    sheet: card.dataset.sheet,
+    sheetState: window.__map.sheetState,
+    qjPillShown: qjPill.checkVisibility(),
+    toolsShown: tools.checkVisibility(),
+    kbdOpen: wm.classList.contains('kbd-open'),
+    buttons: [...card.querySelectorAll('button')].filter((b) => b.checkVisibility() && !b.classList.contains('wm-sheet-grab') && !b.classList.contains('wm-qj-row')).map((b) => b.textContent.trim()),
+    grabVisible: document.querySelector('#world-map .wm-sheet-grab').checkVisibility(),
+    meta: document.querySelector('#world-map .wm-route-meta')?.textContent?.trim() ?? '',
     words: card.innerText,
+    tags,
+    qjRows,
+    pills,
     box: [Math.round(box.x), Math.round(box.y), Math.round(box.width), Math.round(box.height)],
     visits: window.__visits.length,
   }
 })
 
 try {
-  for (const [what, options, at] of [
-    ['desk 1280 x 720', { viewport: { width: 1280, height: 720 } }, [820, 300]],
-    ['upright phone 390 x 844', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, [200, 360]],
-  ]) {
-    console.log(`\n${what}`)
-    const p = await open(options)
+  // ── 1. Desktop (1280 x 720) ──
+  console.log('\ndesk 1280 x 720')
+  {
+    const p = await openPage({ viewport: { width: 1280, height: 720 } })
 
-    // ── In a shop, with the full map closed ──
+    // Indoors minimap check
     await p.evaluate(async () => {
-      for (let i = 0; i < 6; i++) { window.__map.frame(0.05); await new Promise((r) => setTimeout(r, 40)) }
+      for (let i = 0; i < 6; i++) { window.__map.frame(0.05); await new Promise((r) => setTimeout(r, 30)) }
     })
     const indoors = await p.evaluate(() => ({ w: document.querySelector('#minimap').clientWidth, radar: window.__written.filter((t) => /STORE|CHECKOUT/.test(t)) }))
-    check(indoors.w >= 96 && indoors.radar.length === 0, `in a shop the minimap (${indoors.w} px wide) writes no store label (${JSON.stringify(indoors.radar.slice(0, 2))})`)
+    check(indoors.w >= 96 && indoors.radar.length === 0, `in a shop the minimap (${indoors.w} px wide) writes no store label`)
 
-    // ── A press on the map ──
+    // Open World Map -> modal HUD suppression + BayOS surface isolation + desktop chrome
     await p.evaluate(() => window.__map.toggle(true))
-    await p.waitForTimeout(350)
-    const before = await state(p)
-    check(!before.destination && !before.shown, 'the map opens with no destination and no card')
-    await p.mouse.click(...at)
-    await p.waitForTimeout(350)
-    const set = await state(p)
-    check(!!set.destination && set.routeM > 0 && set.shown, `one press sets the GPS route at once (${set.destination?.name}, ${set.routeM} m)`)
-    check(JSON.stringify(set.buttons) === JSON.stringify(['×', 'Fast Travel']), `the card's controls are × and Fast Travel (${JSON.stringify(set.buttons)})`)
-    check(!/set route|swipe/i.test(set.words), `the card asks for no Set Route and speaks of no swipe (${JSON.stringify(set.words)})`)
-    check(set.visits === 0, 'setting a route travels nowhere')
+    await p.waitForTimeout(250)
+    const open = await cardState(p)
+    check(open.modalAttr === '1' && open.minimapOpacity === 0 && open.hudOpacity === 0,
+      `opening World Map sets data-vx-modal-open="1" and suppresses #minimap & HUD (modal=${open.modalAttr}, mm=${open.minimapOpacity}, hud=${open.hudOpacity})`)
+    check(open.surface === 'software', `World Map isolates from hardware craft themes (data-vx-surface="${open.surface}")`)
+    check(!open.destination && !open.shown && !open.qjPillShown, 'desktop map opens clean with no destination card and no mobile pill')
 
-    // ── The card does not drag ──
-    check(!set.handle, 'the card has no drag handle')
-    const [x, y, w] = set.box
-    await p.mouse.move(x + w / 2, y + 6)
+    // Top-right Close [M] dynamic key + bottom-center unclipped Quick-Jump Bar + Vermilion 2D/3D capsule
+    const deskChrome = await p.evaluate(() => {
+      const closeBtn = document.querySelector('#world-map .wm-close')
+      const dock = document.querySelector('#world-map .wm-dock')
+      const places = document.querySelector('#world-map .wm-places')
+      const chips = [...document.querySelectorAll('#world-map .wm-chip')].map((b) => b.textContent.trim())
+      const hint = document.querySelector('#world-map .wm-hint')?.textContent?.trim() ?? ''
+      const active2dBg = getComputedStyle(document.querySelector('#world-map .wm-2d')).backgroundColor
+      return {
+        closeText: closeBtn.textContent.replace(/\s+/g, ' ').trim(),
+        closeKey: closeBtn.querySelector('kbd')?.textContent?.trim(),
+        dockVisible: dock.checkVisibility(),
+        unclipped: places.scrollWidth <= places.clientWidth + 2,
+        firstFour: chips.slice(0, 4),
+        hint,
+        active2dBg,
+      }
+    })
+    check(deskChrome.closeKey === 'M' && /Close/.test(deskChrome.closeText), `top-right Close pill reads dynamic key from actions.ts (${JSON.stringify(deskChrome.closeText)})`)
+    check(
+      deskChrome.dockVisible &&
+      deskChrome.unclipped &&
+      JSON.stringify(deskChrome.firstFour) === JSON.stringify(['Golden Gate Bridge', 'Transamerica Pyramid', 'Salesforce Tower', 'Pier 39']),
+      `bottom-center Quick-Jump Bar shows 4 flagship landmarks unclipped (${JSON.stringify(deskChrome.firstFour)})`,
+    )
+    check(/Click anywhere to route.*Drag to pan.*Scroll to zoom/.test(deskChrome.hint), `compact interaction hint matches spec (${JSON.stringify(deskChrome.hint)})`)
+    check(deskChrome.active2dBg === 'rgb(255, 85, 51)', `active 2D control button uses Golden Gate Vermilion #FF5533 (${deskChrome.active2dBg})`)
+
+    // Dynamic DoorSmash filter chip: hidden off-shift, prepended first on-shift, removed on sign-off
+    check(!open.pills.some((c) => c.cat === 'doorsmash'), 'DoorSmash chip is hidden when off-shift')
+    await p.evaluate(() => window.__map.setShiftActive(true))
+    const onShift = await cardState(p)
+    check(onShift.pills[0]?.cat === 'doorsmash' && onShift.pills[0]?.text === 'DoorSmash',
+      `DoorSmash chip prepends first when delivery shift is active (${JSON.stringify(onShift.pills.slice(0, 4))})`)
+    await p.evaluate(() => window.__map.setShiftActive(false))
+    const offShift = await cardState(p)
+    check(!offShift.pills.some((c) => c.cat === 'doorsmash'), 'DoorSmash chip hides cleanly when shift ends')
+
+    // Instant auto-routing on map click -> Top-Left stationary card with Route active & Vermilion FAST TRAVEL CTA
+    await p.mouse.click(820, 340)
+    await p.waitForTimeout(250)
+    const routed = await cardState(p)
+    check(!!routed.destination && routed.routeM > 0 && routed.shown, `one click immediately activates GPS route (${routed.destination?.name}, ${routed.routeM} m)`)
+    check(/^Route active · .+ · \d+ min$/.test(routed.meta), `route status reads "Route active · <dist> · <eta>" (${JSON.stringify(routed.meta)})`)
+    check(JSON.stringify(routed.buttons) === JSON.stringify(['×', 'FAST TRAVEL']), `desktop card buttons are × and FAST TRAVEL (${JSON.stringify(routed.buttons)})`)
+    check(!/set (gps )?route/i.test(routed.words), 'zero "Set Route" double-confirm copy')
+    check(routed.box[0] < 80 && routed.box[1] < 240, `desktop Selected Location Card sits top-left under chips (box=${JSON.stringify(routed.box)})`)
+    check(!routed.grabVisible, 'desktop Selected Location Card hides mobile drag grabber')
+
+    // Pulling down on desktop card moves nothing (stationary on desktop)
+    const [dx, dy, dw] = routed.box
+    await p.mouse.move(dx + dw / 2, dy + 12)
     await p.mouse.down()
-    await p.mouse.move(x + w / 2, y + 200, { steps: 8 })
-    const held = await state(p)
+    await p.mouse.move(dx + dw / 2, dy + 160, { steps: 6 })
+    const deskHeld = await cardState(p)
     await p.mouse.up()
-    await p.waitForTimeout(300)
-    const pulled = await state(p)
-    check(JSON.stringify(held.box) === JSON.stringify(set.box) && JSON.stringify(pulled.box) === JSON.stringify(set.box) && !!pulled.destination,
-      `pulling the card down moves nothing and keeps the route (${JSON.stringify(set.box)}, held ${JSON.stringify(held.box)}, after ${JSON.stringify(pulled.box)})`)
+    await p.waitForTimeout(150)
+    const deskAfter = await cardState(p)
+    check(JSON.stringify(deskHeld.box) === JSON.stringify(routed.box) && JSON.stringify(deskAfter.box) === JSON.stringify(routed.box) && !!deskAfter.destination,
+      'desktop Selected Location Card stays stationary when dragged')
 
-    // ── Its two controls ──
-    await p.click('#world-map .wm-clear')
-    const cleared = await state(p)
-    check(!cleared.destination && !cleared.shown && cleared.visits === 0, '× clears the route and puts the card away')
-    await p.mouse.click(...at)
-    await p.waitForTimeout(350)
-    await p.click('#world-map .wm-visit')
-    const travelled = await state(p)
-    check(travelled.visits === 1 && !(await p.evaluate(() => window.__map.open)), `Fast Travel's press travels, once (${travelled.visits}), and closes the map`)
+    // Keyboard shortcuts: / focuses search, Esc closes search, Backspace clears route, Space fast-travels, B & M close map
+    await p.keyboard.press('Slash')
+    const searchFocused = await p.evaluate(() => document.activeElement?.matches('#world-map .wm-search-input'))
+    check(searchFocused, 'pressing / focuses the map search input')
+    await p.keyboard.press('Escape')
+    const searchClosed = await p.evaluate(() => !window.__map.searchState.open && window.__map.open)
+    check(searchClosed, 'pressing Escape while searching closes search without closing the map')
+    await p.keyboard.press('Backspace')
+    const afterBackspace = await cardState(p)
+    check(!afterBackspace.destination && !afterBackspace.shown, 'pressing Backspace clears the active GPS route')
+
+    await p.mouse.click(820, 340)
+    await p.waitForTimeout(200)
+    await p.keyboard.press('Space')
+    await p.waitForTimeout(250)
+    const afterSpace = await cardState(p)
+    check(afterSpace.visits === 1 && !afterSpace.open && afterSpace.modalAttr === null,
+      `pressing Space while routed triggers Fast Travel once (${afterSpace.visits}), closes map, and clears data-vx-modal-open`)
+
+    // Reopen and verify B closes map, then reopen and verify M closes map
+    await p.evaluate(() => window.__map.toggle(true))
+    await p.waitForTimeout(150)
+    await p.keyboard.press('KeyB')
+    await p.waitForTimeout(220)
+    check(!(await p.evaluate(() => window.__map.open)), 'pressing B closes World Map cleanly')
+    await p.evaluate(() => window.__map.toggle(true))
+    await p.waitForTimeout(150)
+    await p.keyboard.press('KeyM')
+    await p.waitForTimeout(220)
+    check(!(await p.evaluate(() => window.__map.open)) && (await p.evaluate(() => document.documentElement.getAttribute('data-vx-modal-open'))) === null,
+      'pressing M closes World Map cleanly and removes data-vx-modal-open')
+
     await p.context().close()
   }
+
+  // ── 2. Mobile Portrait (390 x 844) ──
+  console.log('\nmobile portrait 390 x 844')
+  {
+    const p = await openPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    await p.evaluate(() => window.__map.toggle(true))
+    await p.waitForTimeout(250)
+
+    const mobOpen = await p.evaluate(() => ({
+      barCloseVis: document.querySelector('#world-map .wm-bar-close').checkVisibility(),
+      deskCloseVis: document.querySelector('#world-map .wm-close-wrap').checkVisibility(),
+      dockVis: document.querySelector('#world-map .wm-dock').checkVisibility(),
+      qjPillVis: document.querySelector('#world-map .wm-qj-pill').checkVisibility(),
+      qjPillText: document.querySelector('#world-map .wm-qj-pill').textContent.trim(),
+      toolsTop: Math.round(document.querySelector('#world-map .wm-tools').getBoundingClientRect().top),
+      chipsBottom: Math.round(document.querySelector('#world-map .wm-cat-strip').getBoundingClientRect().bottom),
+    }))
+    check(mobOpen.barCloseVis && !mobOpen.deskCloseVis && !mobOpen.dockVis,
+      `portrait mobile uses unified top search bar with integrated Close and hides desktop dock/close`)
+    check(mobOpen.toolsTop >= mobOpen.chipsBottom,
+      `right-edge control capsule sits cleanly below filter chips (toolsTop=${mobOpen.toolsTop}, chipsBottom=${mobOpen.chipsBottom})`)
+    check(mobOpen.qjPillVis && /Quick Jump/i.test(mobOpen.qjPillText),
+      `dismissed state shows subtle Quick Jump pill (${JSON.stringify(mobOpen.qjPillText)})`)
+
+    // Tap Quick Jump pill -> opens ~52% half-sheet with live tabular landmark distances
+    await p.click('#world-map .wm-qj-pill')
+    await p.waitForTimeout(260)
+    const fromPill = await cardState(p)
+    check(fromPill.shown && fromPill.sheet === 'half' && fromPill.qjRows.length >= 4 && fromPill.qjRows.every((r) => /^\d+(\.\d)? (ft|mi)$/.test(r.dist)),
+      `tapping Quick Jump opens half-sheet with ${fromPill.qjRows.length} landmarks and live tabular distances`)
+
+    // Tap map / select Garage destination -> opens Compact Peek with Route active & FAST TRAVEL CTA
+    await p.evaluate(() => { window.__map.setDestination(140, 120, 'Pacific Auto Repair') })
+    await p.waitForTimeout(250)
+    const peek = await cardState(p)
+    check(peek.shown && peek.sheet === 'peek' && peek.grabVisible && peek.tags.length === 0,
+      `selecting destination opens Compact Peek sheet (sheet=${peek.sheet}, grab=${peek.grabVisible})`)
+    check(/^Route active · .+ · \d+ min$/.test(peek.meta) && JSON.stringify(peek.buttons) === JSON.stringify(['×', 'FAST TRAVEL']),
+      `mobile peek shows Route active and direct FAST TRAVEL CTA (${peek.meta}, ${JSON.stringify(peek.buttons)})`)
+
+    // 2-phase drag upward on grabber -> tracks 1:1 and snaps to ~52% Half-Sheet revealing Garage service tags & QUICK JUMP
+    const grabBox = await p.locator('#world-map .wm-sheet-grab').boundingBox()
+    await p.mouse.move(grabBox.x + grabBox.width / 2, grabBox.y + grabBox.height / 2)
+    await p.mouse.down()
+    await p.mouse.move(grabBox.x + grabBox.width / 2, grabBox.y + grabBox.height / 2 - 90, { steps: 6 })
+    const midDragTransform = await p.evaluate(() => document.querySelector('#world-map .wm-route-card').style.transform)
+    await p.mouse.up()
+    await p.waitForTimeout(260)
+    const half = await cardState(p)
+    check(/translate3d\(0px?, -/.test(midDragTransform), `phase-1 upward drag tracks pointer 1:1 (${midDragTransform})`)
+    check(half.sheet === 'half' && JSON.stringify(half.tags) === JSON.stringify(['Free Respray', 'Clear Wanted Heat']) && half.qjRows.length >= 4,
+      `phase-2 release snaps to ~52% half-sheet revealing service tags (${JSON.stringify(half.tags)}) and QUICK JUMP list`)
+
+    // 2-phase drag gently downward from half -> pause at peek height and release -> snaps back to peek
+    const halfGrab = await p.locator('#world-map .wm-sheet-grab').boundingBox()
+    await p.mouse.move(halfGrab.x + halfGrab.width / 2, halfGrab.y + halfGrab.height / 2)
+    await p.mouse.down()
+    await p.mouse.move(halfGrab.x + halfGrab.width / 2, halfGrab.y + halfGrab.height / 2 + 70, { steps: 6 })
+    await p.waitForTimeout(100)
+    await p.mouse.up()
+    await p.waitForTimeout(260)
+    const backToPeek = await cardState(p)
+    check(backToPeek.sheet === 'peek' && !!backToPeek.destination, `moderate pull down from half-sheet returns to peek (${backToPeek.sheet})`)
+
+    // 2-phase drag downward from peek -> dismisses sheet AND clears selection back to open map + Quick Jump pill
+    const peekGrab = await p.locator('#world-map .wm-sheet-grab').boundingBox()
+    await p.mouse.move(peekGrab.x + peekGrab.width / 2, peekGrab.y + peekGrab.height / 2)
+    await p.mouse.down()
+    await p.mouse.move(peekGrab.x + peekGrab.width / 2, peekGrab.y + peekGrab.height / 2 + 95, { steps: 6 })
+    await p.mouse.up()
+    await p.waitForTimeout(260)
+    const dismissed = await cardState(p)
+    check(dismissed.sheet === 'dismissed' && !dismissed.destination && !dismissed.shown && dismissed.qjPillShown,
+      'pulling down from peek collapses sheet, clears route, and restores Quick Jump pill')
+
+    // Keyboard-aware mobile search: focusing input + visualViewport shrink hides bottom sheet & right control capsule
+    await p.evaluate(() => window.__map.setDestination(140, 120, 'Pacific Auto Repair'))
+    await p.waitForTimeout(150)
+    await p.focus('#world-map .wm-search-input')
+    await p.evaluate(() => window.__setVisualViewportHeight(390))
+    await p.waitForTimeout(150)
+    const kbdState = await cardState(p)
+    check(kbdState.kbdOpen && !kbdState.shown && !kbdState.toolsShown && !kbdState.qjPillShown,
+      `shrunk visualViewport hides bottom sheet & map controls cleanly during mobile search (kbd=${kbdState.kbdOpen}, sheet=${kbdState.shown}, tools=${kbdState.toolsShown})`)
+
+    // Restore visualViewport & blur search -> controls return cleanly
+    await p.evaluate(() => {
+      document.querySelector('#world-map .wm-search-input').blur()
+      window.__setVisualViewportHeight(844)
+    })
+    await p.waitForTimeout(150)
+    const afterKbd = await cardState(p)
+    check(!afterKbd.kbdOpen && afterKbd.toolsShown, 'restoring visualViewport brings back map control capsule cleanly')
+
+    await p.context().close()
+  }
+
+  // ── 3. Mobile Landscape (844 x 390) ──
+  console.log('\nmobile landscape 844 x 390')
+  {
+    const p = await openPage({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true })
+    await p.evaluate(() => window.__map.toggle(true))
+    await p.waitForTimeout(250)
+    await p.mouse.click(480, 220)
+    await p.waitForTimeout(250)
+    const land = await p.evaluate(() => {
+      const tools = document.querySelector('#world-map .wm-tools').getBoundingClientRect()
+      const chips = document.querySelector('#world-map .wm-cat-strip').getBoundingClientRect()
+      const card = document.querySelector('#world-map .wm-route-card').getBoundingClientRect()
+      return {
+        barCloseVis: document.querySelector('#world-map .wm-bar-close').checkVisibility(),
+        toolsTop: Math.round(tools.top),
+        toolsBottom: Math.round(tools.bottom),
+        chipsBottom: Math.round(chips.bottom),
+        cardVisible: document.querySelector('#world-map .wm-route-card').checkVisibility(),
+        cardRight: Math.round(card.right),
+        toolsLeft: Math.round(tools.left),
+        dest: !!window.__map.destination,
+      }
+    })
+    check(land.barCloseVis && land.dest && land.cardVisible, 'landscape mobile shows unified Close bar and instant routed peek sheet')
+    check(land.toolsTop >= land.chipsBottom && land.toolsBottom <= 390 && land.cardRight < land.toolsLeft,
+      `landscape right-edge capsule fits inside 390 px height without overlapping chips or sheet (${JSON.stringify(land)})`)
+    await p.context().close()
+  }
+
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
 } catch (e) {
   check(false, e.message)

@@ -25,6 +25,20 @@ import {
   type SearchResultItem,
   type SearchSuggestion,
 } from './map-search.ts'
+import {
+  BAYOS_MAP_TOKENS,
+  buildQuickJumpRows,
+  clampSheetDragOffset,
+  detectShiftActive,
+  formatCompactDistance,
+  formatRouteStatus,
+  isVirtualKeyboardOpen,
+  orderQuickJumpPlaces,
+  resolveDestinationDetails,
+  resolveSheetSnap,
+  uiIconSvg,
+  type SheetSnap,
+} from './world-map-ui.ts'
 import type { MapData, MapPlace } from './nav-data.ts'
 import type { PlacesPayload } from './neighborhood.ts'
 import type { Input } from './input.ts'
@@ -99,6 +113,8 @@ export interface MapSystemOptions {
    * with a glyph, kept at the corner map's edge when off it, named on the full map.
    */
   markers?: () => readonly MapMarker[]
+  /** Optional DoorSmash delivery shift predicate; when active, prepends the dynamic DoorSmash filter chip (#1340). */
+  shiftActive?: () => boolean
 }
 
 /** A pin on both maps (`markers`): where (metres), its name, its badge's colour and glyph (an SVG path in a 24-unit box). */
@@ -110,7 +126,17 @@ const markerGlyphs = new Map<string, Path2D>()
  * each other: the nearer the middle is named first). With `edge`, the nearest one off the canvas (the way to it from
  * the middle) is kept at its edge, so one of a kind is always in reach and a city of them is not a ring round it.
  */
-function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[], project: (x: number, z: number) => readonly number[] | null, w: number, h: number, r: number, edge: boolean, named: boolean) {
+function drawMarkers(
+  ctx: CanvasRenderingContext2D,
+  markers: readonly MapMarker[],
+  project: (x: number, z: number) => readonly number[] | null,
+  w: number,
+  h: number,
+  r: number,
+  edge: boolean,
+  named: boolean,
+  outHits?: { marker: MapMarker; x: number; y: number }[],
+) {
   const seen: { m: MapMarker; x: number; y: number; off: boolean; d: number }[] = []
   let nearestOff: (typeof seen)[number] | null = null
   for (const m of markers) {
@@ -131,31 +157,33 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
     const by = named ? y - (r + 7) : y
     if (named && kept.some((k) => Math.hypot(k.x - x, k.y - by) < r * 2 + 2)) continue
     kept.push({ m, x, y: by, off })
+    if (outHits && !off) outHits.push({ marker: m, x, y: by })
   }
   // The pins first, then their names over them all, so no pin's stem or badge is drawn across a name.
   for (const { m, x, y, off } of kept) {
     ctx.save()
     ctx.globalAlpha = off ? 0.82 : 1
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.4)'
-    ctx.shadowBlur = 4
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
+    ctx.shadowBlur = 6
     // On the full map a pin stands over its place on a stem, so the player's arrow there does not hide it.
+    const pinColour = named && m.colour.toLowerCase() === '#f97316' ? BAYOS_MAP_TOKENS.amber : m.colour
     if (named) {
       const foot = y + r + 7
       ctx.beginPath()
-      ctx.moveTo(x - r * 0.5, foot - r - 4)
-      ctx.lineTo(x + r * 0.5, foot - r - 4)
+      ctx.moveTo(x - r * 0.55, foot - r - 4)
+      ctx.lineTo(x + r * 0.55, foot - r - 4)
       ctx.lineTo(x, foot)
       ctx.closePath()
-      ctx.fillStyle = m.colour
+      ctx.fillStyle = pinColour
       ctx.fill()
     }
     ctx.beginPath()
     ctx.arc(x, y, r, 0, Math.PI * 2)
-    ctx.fillStyle = m.colour
+    ctx.fillStyle = pinColour
     ctx.fill()
     ctx.shadowBlur = 0
-    ctx.lineWidth = 1.6
-    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = 1.8
+    ctx.strokeStyle = BAYOS_MAP_TOKENS.ink
     ctx.stroke()
     let glyph = markerGlyphs.get(m.glyph)
     if (!glyph) { glyph = new Path2D(m.glyph); markerGlyphs.set(m.glyph, glyph) }
@@ -187,12 +215,12 @@ function drawMarkers(ctx: CanvasRenderingContext2D, markers: readonly MapMarker[
     labels.push(box)
     const tx = box === right ? x + r + 5 : x - r - 5
     // (On a dark plate, so the map's own marks, a one-way arrow or a tree, never show between its words.)
-    ctx.fillStyle = 'rgba(13, 17, 25, 0.78)'
+    ctx.fillStyle = 'rgba(18, 18, 21, 0.84)'
     ctx.beginPath()
-    ctx.roundRect(box[0], box[1] + 1, box[2] - box[0], box[3] - box[1] - 2, 4)
+    ctx.roundRect(box[0], box[1] + 1, box[2] - box[0], box[3] - box[1] - 2, 5)
     ctx.fill()
     ctx.textAlign = box === right ? 'left' : 'right'
-    ctx.fillStyle = '#ffffff'
+    ctx.fillStyle = BAYOS_MAP_TOKENS.ink
     ctx.fillText(m.name, tx, y)
   })
   ctx.restore()
@@ -216,6 +244,10 @@ export interface MapSystem {
   readonly places: readonly MapPlace[]
   readonly stats: { nodes: number; edges: number; buildings: number; places: number; renderMs: number; span: number; zoom: number; lookAhead: number }
   readonly searchState: { open: boolean; query: string; categoryId: string | null; count: number; total: number; clusters: number; pois: number }
+  /** True when an active DoorSmash delivery shift is detected (prepends the dynamic DoorSmash chip). */
+  readonly shiftActive: boolean
+  /** Current mobile bottom destination sheet snap state (`dismissed` | `peek` | `half`). */
+  readonly sheetState: SheetSnap
   /** Current parsed map data (null until MAP1 has loaded). */
   readonly data: MapData | null
   /** Live 3D WebGPU minimap canvas (for in-car CarPlay dashboard blitting). */
@@ -250,6 +282,10 @@ export interface MapSystem {
   search(query: string, opts?: { categoryId?: string | null }): void
   /** Close & clear any active quick search results. */
   clearSearch(): void
+  /** Explicitly toggle DoorSmash shift status (`null` restores automatic runtime detection). */
+  setShiftActive(active: boolean | null): void
+  /** Programmatically snap the mobile destination sheet (`dismissed` | `peek` | `half`). */
+  setSheetState(snap: SheetSnap): void
   setMapData(map: MapData): void
   /** Supply compiled SF businesses & plazas (`bay/places.json`) to power full POI search. */
   setPlacesData(places: PlacesPayload): void
@@ -499,24 +535,32 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   }
 }
 
-/* ── Full-Screen Dark-Slate Cartographic SF Map (#812) ── */
+/* Global modal HUD suppression (#1338, #1340): cleanly hides #minimap and live HUD chrome while full-screen World Map is open. */
+html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #lobby-tag, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="living"], [data-panel="summon"], [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="phone-toast"], [data-panel="ammo-vitals"], [data-panel="wand-take"], [data-panel="awp-scope"], [data-panel="optic-scope"], [data-panel="hitmarker"], #card, #ask, #notices, #said, #cues) {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* ── Full-Screen BayOS Navigation World Map (#1340) — Software Exception ── */
 #world-map {
-  --wm-bg: #12161d;
-  --wm-surface: rgb(18 22 29 / 0.86);
-  --wm-surface-hi: rgb(22 27 36 / 0.94);
-  --wm-well: #1a202a;
-  --wm-border: rgb(237 231 220 / 0.13);
-  --wm-border-hi: rgb(237 231 220 / 0.25);
-  --wm-ink: #ede7dc;
-  --wm-ink-dim: rgb(237 231 220 / 0.66);
-  --wm-ink-faint: rgb(237 231 220 / 0.44);
-  --wm-terra: #d47245;
-  --wm-terra-hi: #df8054;
-  --wm-terra-lo: #b85e36;
-  --wm-cyan: #5eead4;
-  --wm-cyan-soft: rgb(94 234 212 / 0.14);
-  --wm-cyan-border: rgb(94 234 212 / 0.38);
-  --wm-blur: blur(16px) saturate(1.2);
+  --wm-bg: #121215;
+  --wm-surface: rgba(18, 18, 21, 0.88);
+  --wm-surface-hi: rgba(22, 22, 26, 0.94);
+  --wm-well: rgba(28, 28, 33, 0.90);
+  --wm-border: rgba(244, 241, 234, 0.12);
+  --wm-border-hi: rgba(244, 241, 234, 0.24);
+  --wm-ink: #F4F1EA;
+  --wm-ink-dim: #A3A09A;
+  --wm-ink-faint: rgba(163, 160, 154, 0.72);
+  --wm-accent: #FF5533;
+  --wm-accent-hi: #FF6B4A;
+  --wm-accent-lo: #E04322;
+  --wm-accent-soft: rgba(255, 85, 51, 0.16);
+  --wm-accent-border: rgba(255, 85, 51, 0.45);
+  --wm-green: #2EE578;
+  --wm-amber: #FF9F2E;
+  --wm-blur: blur(16px);
   --wm-ease: cubic-bezier(0.23, 1, 0.32, 1);
   --wm-sheet-ease: var(--vx-sheet-ease, cubic-bezier(0.32, 0.72, 0, 1));
   position: fixed;
@@ -531,7 +575,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   -webkit-user-select: none;
   font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans", system-ui, sans-serif;
   color: var(--wm-ink);
+  outline: none;
 }
+#world-map * { box-sizing: border-box; }
 @keyframes wm-open {
   from { opacity: 0.04; transform: scale(0.99); }
   to { opacity: 1; transform: scale(1); }
@@ -554,6 +600,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map.dive .wm-close-wrap,
 #world-map.dive .wm-tools,
 #world-map.dive .wm-route-card,
+#world-map.dive .wm-qj-pill,
 #world-map.dive .wm-dock,
 #world-map.dive .wm-search-here {
   opacity: 0;
@@ -571,9 +618,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 
 /* Expanded invisible >=44x44px hitboxes on touch controls without visually bloating chrome. */
 @media (pointer: coarse) {
-  #world-map .vx-hit-44 {
-    position: relative;
-  }
+  #world-map .vx-hit-44 { position: relative; }
   #world-map .vx-hit-44::before {
     content: "";
     position: absolute;
@@ -583,60 +628,48 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   }
 }
 
-/* Floating top-left dark-slate Search card + category filter chips */
+/* ── Top-Left BayOS Navigation Stack (Search + Filter Chips + Contextual Location Card) ── */
 #world-map .wm-head {
   position: absolute;
   top: max(16px, calc(env(safe-area-inset-top) + 10px));
   left: max(16px, calc(env(safe-area-inset-left) + 10px));
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: min(348px, calc(100vw - 128px));
-  max-height: calc(100vh - max(32px, calc(env(safe-area-inset-top) + env(safe-area-inset-bottom) + 28px)));
+  gap: 10px;
+  width: min(378px, calc(100vw - 160px));
+  max-height: calc(100dvh - max(32px, calc(env(safe-area-inset-top) + env(safe-area-inset-bottom) + 28px)));
   pointer-events: none;
   z-index: 6;
 }
 #world-map .wm-search {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 16px;
-  background: var(--wm-surface);
-  border: 1px solid var(--wm-border);
-  backdrop-filter: var(--wm-blur);
-  -webkit-backdrop-filter: var(--wm-blur);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.44), 0 1px 0 rgb(255 255 255 / 0.06) inset;
-  pointer-events: auto;
+  gap: 9px;
+  pointer-events: none;
   min-width: 0;
   min-height: 0;
-  transition: background-color 0.16s ease-out, border-color 0.16s ease-out, box-shadow 0.16s ease-out;
-}
-#world-map .wm-search.open {
-  background: var(--wm-surface-hi);
-  border-color: var(--wm-border-hi);
-  box-shadow: 0 16px 40px rgb(0 0 0 / 0.54), 0 1px 0 rgb(255 255 255 / 0.08) inset;
 }
 #world-map .wm-search-grab {
   display: none;
   width: 100%;
-  height: 16px;
+  height: 18px;
   border: 0;
   padding: 0;
-  margin: -4px 0 -2px;
+  margin: -2px 0 -2px;
   background: transparent;
   cursor: grab;
   touch-action: none;
   place-items: center;
+  pointer-events: auto;
 }
 #world-map .wm-search-grab:active { cursor: grabbing; }
 #world-map .wm-search-grab::after {
   content: "";
   display: block;
-  width: 34px;
-  height: 3.5px;
+  width: 36px;
+  height: 4px;
   border-radius: 999px;
-  background: rgb(237 231 220 / 0.28);
+  background: rgba(244, 241, 234, 0.30);
 }
 #world-map .wm-search-row {
   flex: none;
@@ -644,24 +677,32 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   align-items: center;
   gap: 6px;
   min-width: 0;
+  height: 44px;
+  padding: 0 10px 0 13px;
+  border-radius: 14px;
+  background: var(--wm-surface);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+  pointer-events: auto;
+  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, box-shadow 0.14s ease-out;
+}
+#world-map .wm-search-row:focus-within {
+  background: var(--wm-surface-hi);
+  border-color: var(--wm-accent-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48), 0 0 0 2px rgba(255, 85, 51, 0.18);
 }
 #world-map .wm-search-box {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 9px 0 11px;
-  border-radius: 11px;
-  background: var(--wm-well);
-  border: 1px solid var(--wm-border);
-  transition: background-color 0.14s ease-out, border-color 0.14s ease-out, box-shadow 0.14s ease-out;
-}
-#world-map .wm-search-box:focus-within {
-  background: #202733;
-  border-color: var(--wm-cyan-border);
-  box-shadow: 0 0 0 2px rgb(94 234 212 / 0.16);
+  gap: 9px;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
 }
 #world-map .wm-search-mag {
   flex: none;
@@ -682,25 +723,26 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   font-weight: 400;
   line-height: 1.25;
   padding: 0;
-  caret-color: var(--wm-cyan);
+  caret-color: var(--wm-accent);
   user-select: text;
   -webkit-user-select: text;
 }
-#world-map .wm-search-input::placeholder {
-  color: var(--wm-ink-faint);
-}
+#world-map .wm-search-input::placeholder { color: var(--wm-ink-dim); opacity: 0.84; }
 #world-map .wm-search-input::-webkit-search-cancel-button { display: none; }
 #world-map .wm-search-kbd {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgb(237 231 220 / 0.08);
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgba(244, 241, 234, 0.08);
   border: 1px solid var(--wm-border);
   color: var(--wm-ink-dim);
-  font: 600 11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 600 11px/20px ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
   pointer-events: none;
 }
-#world-map .wm-search-box:focus-within .wm-search-kbd,
+#world-map .wm-search-row:focus-within .wm-search-kbd,
 #world-map .wm-search.has-text .wm-search-kbd { display: none; }
 #world-map .wm-search-clear {
   flex: none;
@@ -708,8 +750,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   height: 22px;
   border-radius: 50%;
   border: 0;
-  background: rgb(237 231 220 / 0.22);
-  color: #12161d;
+  background: rgba(244, 241, 234, 0.20);
+  color: #121215;
   font: 700 13px/1 system-ui, sans-serif;
   cursor: pointer;
   display: grid;
@@ -720,13 +762,13 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-search-clear[hidden] { display: none; }
 #world-map .wm-search-close {
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   border: 1px solid var(--wm-border);
-  background: var(--wm-well);
+  background: rgba(244, 241, 234, 0.07);
   color: var(--wm-ink);
-  font: 500 18px/1 system-ui, sans-serif;
+  font: 500 17px/1 system-ui, sans-serif;
   cursor: pointer;
   display: grid;
   place-items: center;
@@ -735,19 +777,23 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-search-close:active { transform: scale(0.94); }
 #world-map .wm-search-close[hidden] { display: none; }
+/* Integrated right-aligned Close button inside unified top search bar (shown on mobile, hidden on desktop). */
+#world-map .wm-bar-sep,
+#world-map .wm-bar-close { display: none; }
 
-/* Horizontal category filter chips — touch-action: pan-x prevents map pan/scroll bleed */
+/* Horizontal frosted-obsidian category filter chips — touch-action: pan-x prevents map pan/scroll bleed */
 #world-map .wm-cat-strip {
   flex: none;
   display: flex;
-  gap: 5px;
+  gap: 7px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   touch-action: pan-x;
   scrollbar-width: none;
-  padding: 1px 16px 2px 2px;
-  margin: 0 -2px;
+  padding: 1px 18px 2px 1px;
+  margin: 0 -1px;
   -webkit-overflow-scrolling: touch;
+  pointer-events: auto;
   mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
   -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 18px), transparent 100%);
 }
@@ -758,11 +804,14 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 11px 0 8px;
+  height: 31px;
+  padding: 0 12px 0 9px;
   border-radius: 999px;
   border: 1px solid var(--wm-border);
-  background: var(--wm-well);
+  background: var(--wm-surface);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.30);
   color: var(--wm-ink);
   font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   white-space: nowrap;
@@ -772,31 +821,53 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-cat-pill:active { transform: scale(0.97); }
 #world-map .wm-cat-pill.on {
-  background: var(--wm-ink);
+  background: var(--wm-accent);
   border-color: transparent;
-  color: #12161d;
+  color: #ffffff;
   font-weight: 600;
+  box-shadow: 0 4px 16px rgba(255, 85, 51, 0.36);
+}
+#world-map .wm-cat-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--dot-col, var(--wm-ink-dim));
+  box-shadow: 0 0 6px var(--dot-col, transparent);
+}
+#world-map .wm-cat-pill.on .wm-cat-dot {
+  background: #ffffff;
+  box-shadow: none;
 }
 #world-map .wm-cat-ico {
-  width: 16px;
-  height: 16px;
-  display: grid;
+  width: 15px;
+  height: 15px;
+  display: none;
   place-items: center;
-  color: var(--wm-ink-dim);
+  color: var(--wm-ink);
   flex: none;
 }
-#world-map .wm-cat-pill.on .wm-cat-ico {
-  color: #12161d;
+#world-map .wm-cat-pill.on .wm-cat-ico { color: #ffffff; }
+#world-map .wm-cat-pill.wm-cat-doorsmash {
+  border-color: rgba(255, 85, 51, 0.38);
 }
 
-/* Expanded search panel body */
+/* Expanded search panel dropdown */
 #world-map .wm-search-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
   min-height: 0;
-  max-height: min(390px, calc(100vh - 280px));
+  max-height: min(390px, calc(100dvh - 250px));
+  padding: 10px;
+  border-radius: 16px;
+  background: var(--wm-surface-hi);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.54), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  pointer-events: auto;
 }
 #world-map .wm-search-body[hidden] { display: none; }
 #world-map .wm-filter-bar {
@@ -826,7 +897,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-filter-pill.on {
   background: var(--wm-ink);
-  color: #12161d;
+  color: #121215;
   border-color: transparent;
 }
 #world-map .wm-filter-count {
@@ -846,11 +917,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 4px 2px 10px 0;
+  padding: 2px 2px 8px 0;
   scrollbar-width: thin;
-  scrollbar-color: rgb(237 231 220 / 0.2) transparent;
-  mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.5) 2.5%, #000 7%, #000 90%, rgb(0 0 0 / 0.5) 95.5%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.5) 2.5%, #000 7%, #000 90%, rgb(0 0 0 / 0.5) 95.5%, transparent 100%);
+  scrollbar-color: rgba(244, 241, 234, 0.20) transparent;
 }
 #world-map .wm-sec-head {
   display: flex;
@@ -867,7 +936,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-sec-action {
   border: 0;
   background: transparent;
-  color: var(--wm-cyan);
+  color: var(--wm-accent);
   font: 600 11.5px/1 -apple-system, system-ui, sans-serif;
   cursor: pointer;
   padding: 3px 6px;
@@ -878,7 +947,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  background: rgb(26 32 42 / 0.72);
+  background: rgba(28, 28, 33, 0.72);
   border: 1px solid var(--wm-border);
   overflow: hidden;
 }
@@ -888,7 +957,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   gap: 10px;
   padding: 9px 10px;
   border: 0;
-  border-bottom: 1px solid rgb(237 231 220 / 0.07);
+  border-bottom: 1px solid rgba(244, 241, 234, 0.07);
   background: transparent;
   color: var(--wm-ink);
   text-align: left;
@@ -899,12 +968,8 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   transition: background-color 0.12s ease-out;
 }
 #world-map .wm-row:last-child { border-bottom: 0; }
-#world-map .wm-row.hi {
-  background: rgb(237 231 220 / 0.08);
-}
-#world-map .wm-row.sel {
-  background: var(--wm-cyan-soft);
-}
+#world-map .wm-row.hi { background: rgba(244, 241, 234, 0.08); }
+#world-map .wm-row.sel { background: var(--wm-accent-soft); }
 #world-map .wm-row-ico {
   width: 28px;
   height: 28px;
@@ -912,14 +977,14 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: grid;
   place-items: center;
   flex: none;
-  background: #141922;
+  background: rgba(18, 18, 21, 0.92);
   border: 1px solid var(--wm-border-hi);
   color: var(--wm-ink);
 }
 #world-map .wm-row.sel .wm-row-ico {
-  background: var(--wm-ink);
+  background: var(--wm-accent);
   border-color: transparent;
-  color: #12161d;
+  color: #ffffff;
 }
 #world-map .wm-row-info {
   flex: 1;
@@ -953,7 +1018,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-row-dist {
   flex: none;
-  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  font: 600 11.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--wm-ink-dim);
   font-variant-numeric: tabular-nums;
 }
@@ -983,7 +1048,6 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   align-self: flex-start;
   max-width: 100%;
   min-width: 0;
-  box-sizing: border-box;
   padding: 5px 11px;
   border-radius: 999px;
   background: var(--wm-surface);
@@ -1009,13 +1073,13 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   height: 34px;
   padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid var(--wm-cyan-border);
+  border: 1px solid var(--wm-accent-border);
   background: var(--wm-surface-hi);
   backdrop-filter: var(--wm-blur);
   -webkit-backdrop-filter: var(--wm-blur);
   color: var(--wm-ink);
   font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.42);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
   cursor: pointer;
   pointer-events: auto;
   transition: background-color 0.14s ease-out, transform 0.14s var(--wm-ease);
@@ -1023,7 +1087,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #world-map .wm-search-here:active { transform: translateX(-50%) scale(0.97); }
 #world-map .wm-search-here[hidden] { display: none; }
 
-/* Top-right Close button */
+/* Top-Right Compact Close Pill (Desktop: × Close [M]) */
 #world-map .wm-close-wrap {
   position: absolute;
   top: max(16px, calc(env(safe-area-inset-top) + 10px));
@@ -1033,33 +1097,41 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-close {
   border: 1px solid var(--wm-border);
-  border-radius: 999px;
-  height: 36px;
-  padding: 0 13px;
+  border-radius: 12px;
+  height: 40px;
+  padding: 0 12px;
   background: var(--wm-surface);
   backdrop-filter: var(--wm-blur);
   -webkit-backdrop-filter: var(--wm-blur);
   color: var(--wm-ink);
-  font: 600 12.5px/1 -apple-system, system-ui, sans-serif;
+  font: 600 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.36);
+  gap: 8px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.40), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
   touch-action: manipulation;
   transition: background-color 0.14s ease-out, border-color 0.14s ease-out;
 }
-#world-map .wm-close kbd {
-  padding: 1.5px 5px;
-  border-radius: 4px;
-  background: rgb(237 231 220 / 0.1);
-  border: 1px solid var(--wm-border);
-  font: 600 10px/1.2 ui-monospace, SFMono-Regular, monospace;
+#world-map .wm-close-x {
+  display: inline-grid;
+  place-items: center;
   color: var(--wm-ink-dim);
 }
+#world-map .wm-close kbd {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(244, 241, 234, 0.09);
+  border: 1px solid var(--wm-border);
+  font: 600 11px/20px ui-monospace, SFMono-Regular, monospace;
+  color: var(--wm-ink-dim);
+  text-align: center;
+}
 
-/* Compact Right-Side Vertical Map Control Rail (3D / 2D · ◎ · + · −) */
+/* Bottom-Right Vertical Frosted-Obsidian Control Capsule (3D / 2D · Recenter · + / −) */
 #world-map .wm-tools {
   position: absolute;
   right: max(16px, calc(env(safe-area-inset-right) + 10px));
@@ -1067,19 +1139,19 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px;
-  gap: 2px;
-  border-radius: 999px;
+  padding: 5px;
+  gap: 3px;
+  border-radius: 14px;
   background: var(--wm-surface);
   border: 1px solid var(--wm-border);
   backdrop-filter: var(--wm-blur);
   -webkit-backdrop-filter: var(--wm-blur);
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42), 0 1px 0 rgb(255 255 255 / 0.06) inset;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.44), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
   pointer-events: auto;
   z-index: 6;
 }
 #world-map .wm-rail-sep {
-  width: 18px;
+  width: 22px;
   height: 1px;
   background: var(--wm-border);
   margin: 2px 0;
@@ -1087,81 +1159,101 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-btn {
   border: 0;
-  border-radius: 999px;
-  width: 32px;
-  height: 30px;
+  border-radius: 9px;
+  width: 34px;
+  height: 32px;
   padding: 0;
   background: transparent;
   color: var(--wm-ink-dim);
-  font: 600 11px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font: 600 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   touch-action: manipulation;
-  transition: background-color 0.14s ease-out, color 0.14s ease-out;
+  transition: background-color 0.14s ease-out, color 0.14s ease-out, box-shadow 0.14s ease-out;
 }
 #world-map .wm-btn.wm-zoom-in,
 #world-map .wm-btn.wm-zoom-out {
-  font-size: 16px;
-  font-weight: 500;
+  font-size: 18px;
+  font-weight: 400;
 }
-#world-map .wm-btn.wm-center {
-  font-size: 14px;
-}
+#world-map .wm-btn.wm-center { color: var(--wm-ink); }
 #world-map .wm-btn.on {
-  background: var(--wm-cyan-soft);
-  color: var(--wm-cyan);
-  box-shadow: 0 0 0 1px var(--wm-cyan-border) inset;
+  background: var(--wm-accent);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(255, 85, 51, 0.42);
 }
 
-/* Destination card (bottom-left on a desk, along the bottom edge on an upright phone). It does not drag. */
+/* Contextual Selected Location Card (Desktop: Top-Left under filter chips, stationary; Mobile: Swipeable Bottom Sheet) */
 #world-map .wm-route-card {
-  position: absolute;
-  left: max(16px, calc(env(safe-area-inset-left) + 10px));
-  bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
-  width: min(312px, calc(100vw - 88px));
-  box-sizing: border-box;
+  position: relative;
+  width: min(296px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 13px;
+  gap: 10px;
+  padding: 14px;
   border-radius: 16px;
-  background: var(--wm-surface-hi);
+  background: var(--wm-surface);
   border: 1px solid var(--wm-border);
   backdrop-filter: var(--wm-blur);
   -webkit-backdrop-filter: var(--wm-blur);
-  box-shadow: 0 14px 36px rgb(0 0 0 / 0.52), 0 1px 0 rgb(255 255 255 / 0.06) inset;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.50), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
   pointer-events: auto;
   z-index: 7;
   transition: opacity 180ms ease-out;
 }
 #world-map .wm-route-card[hidden] { display: none; }
+#world-map.search-open .wm-route-card:not(.entry-keep) { display: none; }
+#world-map .wm-sheet-grab {
+  display: none;
+  width: 100%;
+  height: 18px;
+  border: 0;
+  padding: 0;
+  margin: -6px 0 -2px;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  place-items: center;
+}
+#world-map .wm-sheet-grab:active { cursor: grabbing; }
+#world-map .wm-sheet-grab::after {
+  content: "";
+  display: block;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(244, 241, 234, 0.28);
+}
 #world-map .wm-route-head {
   display: flex;
   align-items: flex-start;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
 }
-#world-map .wm-route-dot {
-  width: 9px;
-  height: 9px;
-  margin-top: 5px;
+#world-map .wm-route-badge {
+  display: none;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   flex: none;
-  background: var(--wm-cyan);
-  box-shadow: 0 0 0 3px var(--wm-cyan-soft);
+  place-items: center;
+  background: var(--badge-col, var(--wm-accent));
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
 }
 #world-map .wm-route-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
   flex: 1;
 }
 #world-map .wm-route-name {
   font-weight: 600;
-  font-size: 14.5px;
+  font-size: 15px;
   line-height: 1.25;
   letter-spacing: -0.01em;
   color: var(--wm-ink);
@@ -1169,14 +1261,55 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#world-map .wm-route-sub {
+  display: none;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--wm-ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-route-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+#world-map .wm-route-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--wm-green);
+  box-shadow: 0 0 8px rgba(46, 229, 120, 0.72);
+}
 #world-map .wm-route-meta {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.3;
   color: var(--wm-ink-dim);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+#world-map .wm-service-tags {
+  display: none;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+#world-map .wm-service-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(244, 241, 234, 0.08);
+  border: 1px solid var(--wm-border);
+  color: var(--wm-ink);
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  white-space: nowrap;
 }
 #world-map .wm-route-acts {
   display: grid;
@@ -1185,30 +1318,38 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   margin-top: 2px;
 }
 #world-map .wm-visit {
-  height: 36px;
-  padding: 0 12px;
+  height: 40px;
+  padding: 0 14px;
   border-radius: 10px;
   border: 0;
-  background: linear-gradient(180deg, var(--wm-terra-hi) 0%, var(--wm-terra) 100%);
-  color: #fff8f2;
-  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  background: linear-gradient(180deg, var(--wm-accent-hi) 0%, var(--wm-accent) 100%);
+  color: #ffffff;
+  font: 700 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.04em;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 1px 0 rgb(255 224 200 / 0.28) inset, 0 2px 10px rgb(0 0 0 / 0.32);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 4px 16px rgba(255, 85, 51, 0.36);
   transition: filter 0.14s ease-out, transform 0.12s var(--wm-ease);
 }
-#world-map .wm-visit:active { transform: scale(0.97); }
+#world-map .wm-visit:active { transform: scale(0.98); }
 #world-map .wm-visit[hidden] { display: none; }
-#world-map .wm-route-acts:has(.wm-visit[hidden]) {
-  display: none;
+#world-map .wm-visit-ico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
 }
+#world-map .wm-route-acts:has(.wm-visit[hidden]) { display: none; }
 #world-map .wm-clear {
   flex: none;
   width: 26px;
   height: 26px;
-  border-radius: 8px;
+  border-radius: 50%;
   border: 1px solid var(--wm-border);
-  background: var(--wm-well);
+  background: rgba(244, 241, 234, 0.09);
   color: var(--wm-ink-dim);
   font: 600 15px/1 system-ui, sans-serif;
   cursor: pointer;
@@ -1217,6 +1358,83 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   padding: 0;
   transition: background-color 0.14s ease-out, color 0.14s ease-out, border-color 0.14s ease-out;
 }
+#world-map .wm-sheet-extra { display: none; }
+#world-map .wm-qj-head {
+  font: 600 11px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--wm-ink-dim);
+  padding: 4px 2px 6px;
+}
+#world-map .wm-qj-list {
+  display: flex;
+  flex-direction: column;
+}
+#world-map .wm-qj-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 11px 4px;
+  border: 0;
+  border-top: 1px solid rgba(244, 241, 234, 0.08);
+  background: transparent;
+  color: var(--wm-ink);
+  font: 500 14px/1.25 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease-out;
+}
+#world-map .wm-qj-row:first-child { border-top: 0; }
+#world-map .wm-qj-row-ico {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  color: var(--wm-ink-dim);
+  flex: none;
+}
+#world-map .wm-qj-row-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#world-map .wm-qj-row-dist {
+  flex: none;
+  font: 500 13px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  color: var(--wm-ink-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mobile Dismissed Quick-Jump Peek Pill (hidden on desktop) */
+#world-map .wm-qj-pill {
+  display: none;
+  position: fixed;
+  left: 50%;
+  bottom: max(14px, calc(env(safe-area-inset-bottom) + 8px));
+  transform: translateX(-50%);
+  z-index: 7;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--wm-border);
+  background: var(--wm-surface);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink);
+  font: 600 12.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  cursor: pointer;
+  pointer-events: auto;
+  align-items: center;
+  gap: 6px;
+  touch-action: none;
+  transition: transform 0.14s var(--wm-ease), background-color 0.14s ease-out;
+}
+#world-map .wm-qj-pill[hidden] { display: none !important; }
+#world-map .wm-qj-chev { display: inline-grid; place-items: center; color: var(--wm-ink-dim); }
 
 /* Pre-entry starting-location picker preserves centered Play here placement & >=48px CTA */
 #world-map .wm-entry-hint { display: none; }
@@ -1231,9 +1449,15 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   background: var(--wm-surface-hi);
 }
 #world-map.entry-pick .wm-route-dot,
+#world-map.entry-pick .wm-route-badge,
+#world-map.entry-pick .wm-route-sub,
+#world-map.entry-pick .wm-service-tags,
+#world-map.entry-pick .wm-sheet-extra,
+#world-map.entry-pick .wm-sheet-grab,
+#world-map.entry-pick .wm-qj-pill,
 #world-map.entry-pick .wm-clear,
 #world-map.entry-pick .wm-hint,
-#world-map.entry-pick.search-open .wm-dock { display: none; }
+#world-map.entry-pick.search-open .wm-dock { display: none !important; }
 #world-map.entry-pick .wm-route-name {
   font-size: 22px;
   line-height: 1.15;
@@ -1251,11 +1475,12 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   height: auto;
   border-radius: 11px;
   padding: 10px 16px;
-  background: linear-gradient(180deg, var(--wm-terra-hi) 0%, var(--wm-terra-lo) 100%);
+  background: linear-gradient(180deg, var(--wm-accent-hi) 0%, var(--wm-accent-lo) 100%);
   font-size: 17px;
   font-weight: 700;
+  letter-spacing: 0.01em;
   line-height: 1.2;
-  box-shadow: 0 1px 0 rgb(255 224 200 / 0.28) inset, 0 4px 16px rgb(0 0 0 / 0.36);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.24) inset, 0 4px 16px rgba(255, 85, 51, 0.36);
 }
 #world-map.entry-pick .wm-entry-hint {
   display: block;
@@ -1264,10 +1489,6 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   font-size: 12.5px;
   text-align: center;
 }
-#world-map.entry-pick :is(.wm-places, .wm-cat-strip) {
-  padding-inline-end: 18px;
-  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-}
 @media (min-width: 681px) and (min-height: 481px) and (pointer: fine) {
   #world-map.entry-pick .wm-route-card {
     position: fixed;
@@ -1275,7 +1496,6 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
     left: 50%;
     bottom: auto;
     transform: translateX(-50%);
-    box-sizing: border-box;
     width: 320px;
   }
 }
@@ -1304,7 +1524,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   -webkit-backdrop-filter: var(--wm-blur);
   color: var(--wm-ink);
   font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
   pointer-events: none;
 }
 #world-map .wm-loading[hidden] { display: none; }
@@ -1312,44 +1532,37 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  border: 2px solid rgb(237 231 220 / 0.22);
-  border-top-color: var(--wm-cyan);
+  border: 2px solid rgba(244, 241, 234, 0.22);
+  border-top-color: var(--wm-accent);
   animation: wm-spin 0.75s linear infinite;
 }
 @keyframes wm-spin { to { transform: rotate(360deg); } }
 
-/* Quick Places bottom-center dock (clears bottom-left POI card & bottom-right control rail) */
+/* Desktop Bottom-Center Unclipped Quick-Jump Landmark Bar + Compact Interaction Hint */
 #world-map .wm-dock {
   position: absolute;
   left: 50%;
   bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
   transform: translateX(-50%);
-  max-width: min(540px, calc(100vw - 160px));
+  max-width: min(980px, calc(100vw - 160px));
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   pointer-events: none;
   z-index: 5;
 }
-#world-map:has(.wm-route-card:not([hidden])):not(.entry-pick) .wm-dock {
-  max-width: min(500px, calc(100vw - 690px));
-}
-@media (max-width: 980px) {
-  #world-map:has(.wm-route-card:not([hidden])):not(.entry-pick) .wm-dock {
-    display: none;
-  }
-}
 #world-map .wm-places {
   display: flex;
-  gap: 5px;
-  padding: 4px;
-  border-radius: 999px;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border-radius: 14px;
   background: var(--wm-surface);
   border: 1px solid var(--wm-border);
   backdrop-filter: var(--wm-blur);
   -webkit-backdrop-filter: var(--wm-blur);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.36);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.40), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
@@ -1358,35 +1571,54 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   pointer-events: auto;
 }
 #world-map .wm-places::-webkit-scrollbar { display: none; }
+#world-map .wm-chip-sep {
+  flex: none;
+  color: rgba(244, 241, 234, 0.34);
+  font-size: 11px;
+  padding: 0 1px;
+  pointer-events: none;
+}
 #world-map .wm-chip {
   flex: none;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  padding: 6px 11px;
+  border: 0;
+  border-radius: 9px;
+  padding: 6px 10px;
   background: transparent;
-  color: var(--wm-ink-dim);
-  font: 500 12px/1.2 -apple-system, system-ui, sans-serif;
+  color: var(--wm-ink);
+  font: 500 12.5px/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   white-space: nowrap;
   cursor: pointer;
   touch-action: pan-x;
   transition: background-color 0.14s ease-out, color 0.14s ease-out;
 }
 #world-map .wm-chip.on {
-  background: var(--wm-ink);
-  color: #12161d;
+  background: var(--wm-accent);
+  color: #ffffff;
   font-weight: 600;
 }
 #world-map .wm-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   max-width: 100%;
-  padding: 3.5px 11px;
-  border-radius: 999px;
-  background: rgb(18 22 29 / 0.72);
-  border: 1px solid rgb(237 231 220 / 0.09);
-  color: var(--wm-ink-faint);
-  font-size: 11px;
+  padding: 5px 13px;
+  border-radius: 10px;
+  background: rgba(18, 18, 21, 0.80);
+  border: 1px solid var(--wm-border);
+  backdrop-filter: var(--wm-blur);
+  -webkit-backdrop-filter: var(--wm-blur);
+  color: var(--wm-ink-dim);
+  font-size: 11.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+#world-map .wm-hint-ico {
+  display: inline-grid;
+  place-items: center;
+  color: var(--wm-ink-dim);
+  opacity: 0.82;
+  flex: none;
 }
 
 /* Multi-Stop GPS Reorderable Stop List */
@@ -1423,7 +1655,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   padding: 6px 8px;
   border-radius: 9px;
   background: var(--wm-well);
-  border: 1px solid rgb(237 231 220 / 0.08);
+  border: 1px solid rgba(244, 241, 234, 0.08);
   min-width: 0;
 }
 #world-map .wm-stop-num {
@@ -1434,7 +1666,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   align-items: center;
   justify-content: center;
   font: 700 11px/1 ui-monospace, SFMono-Regular, monospace;
-  color: #12161d;
+  color: #121215;
   flex: none;
 }
 #world-map .wm-stop-copy { min-width: 0; flex: 1; }
@@ -1458,7 +1690,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   height: 24px;
   border-radius: 7px;
   border: 1px solid var(--wm-border);
-  background: rgb(237 231 220 / 0.06);
+  background: rgba(244, 241, 234, 0.06);
   color: var(--wm-ink);
   font: 600 11px/1 -apple-system, system-ui, sans-serif;
   cursor: pointer;
@@ -1466,132 +1698,272 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #world-map .wm-stop-mv:disabled { opacity: 0.3; cursor: default; }
 
-/* Keyboard focus indicators */
+/* Keyboard focus indicators (>= 3:1 contrast against worst backdrop) */
 #world-map :is(button, input):focus-visible {
-  outline: 2px solid var(--wm-cyan);
-  outline-offset: 1px;
+  outline: 2px solid var(--wm-ink);
+  outline-offset: 2px;
 }
-#world-map .wm-search-input:focus-visible {
-  outline: none;
-}
+#world-map .wm-search-input:focus-visible { outline: none; }
 
 /* Fine-pointer hover states strictly gated */
 @media (hover: hover) and (pointer: fine) {
-  #world-map .wm-search-clear:hover { background: rgb(237 231 220 / 0.38); }
-  #world-map .wm-search-close:hover { background: #232b38; border-color: var(--wm-border-hi); }
-  #world-map .wm-cat-pill:hover { background: #232b38; border-color: var(--wm-border-hi); }
-  #world-map .wm-cat-pill.on:hover { background: #f5f0e7; border-color: transparent; }
-  #world-map .wm-filter-pill:hover { background: #232b38; color: var(--wm-ink); }
-  #world-map .wm-filter-pill.on:hover { background: #f5f0e7; color: #12161d; }
-  #world-map .wm-sec-action:hover { background: var(--wm-cyan-soft); }
-  #world-map .wm-row:hover { background: rgb(237 231 220 / 0.08); }
-  #world-map .wm-row.sel:hover { background: rgb(94 234 212 / 0.20); }
-  #world-map .wm-empty-btn:hover { background: #232b38; }
-  #world-map .wm-search-here:hover { background: #202733; transform: translateX(-50%) translateY(-1px); }
-  #world-map .wm-close:hover { background: #202733; border-color: var(--wm-border-hi); }
-  #world-map .wm-btn:hover { background: rgb(237 231 220 / 0.10); color: var(--wm-ink); }
-  #world-map .wm-btn.on:hover { background: rgb(94 234 212 / 0.22); color: var(--wm-cyan); }
+  #world-map .wm-search-clear:hover { background: rgba(244, 241, 234, 0.38); }
+  #world-map .wm-search-close:hover { background: rgba(244, 241, 234, 0.16); border-color: var(--wm-border-hi); }
+  #world-map .wm-cat-pill:hover { background: rgba(34, 34, 40, 0.94); border-color: var(--wm-border-hi); }
+  #world-map .wm-cat-pill.on:hover { background: var(--wm-accent-hi); border-color: transparent; }
+  #world-map .wm-filter-pill:hover { background: rgba(40, 40, 46, 0.94); color: var(--wm-ink); }
+  #world-map .wm-filter-pill.on:hover { background: #ffffff; color: #121215; }
+  #world-map .wm-sec-action:hover { background: var(--wm-accent-soft); }
+  #world-map .wm-row:hover { background: rgba(244, 241, 234, 0.08); }
+  #world-map .wm-row.sel:hover { background: rgba(255, 85, 51, 0.24); }
+  #world-map .wm-empty-btn:hover { background: rgba(40, 40, 46, 0.94); }
+  #world-map .wm-search-here:hover { background: rgba(30, 30, 36, 0.96); transform: translateX(-50%) translateY(-1px); }
+  #world-map .wm-close:hover { background: rgba(30, 30, 36, 0.96); border-color: var(--wm-border-hi); }
+  #world-map .wm-btn:hover { background: rgba(244, 241, 234, 0.10); color: var(--wm-ink); }
+  #world-map .wm-btn.on:hover { background: var(--wm-accent-hi); color: #ffffff; }
   #world-map .wm-visit:hover { filter: brightness(1.07); }
-  #world-map .wm-clear:hover { background: rgb(212 114 69 / 0.24); border-color: rgb(212 114 69 / 0.52); color: var(--wm-ink); }
-  #world-map .wm-chip:hover { background: rgb(237 231 220 / 0.10); color: var(--wm-ink); }
-  #world-map .wm-chip.on:hover { background: #f5f0e7; color: #12161d; }
-  #world-map .wm-stop-mv:hover:not(:disabled) { background: rgb(237 231 220 / 0.16); }
+  #world-map .wm-clear:hover { background: rgba(255, 85, 51, 0.24); border-color: var(--wm-accent-border); color: var(--wm-ink); }
+  #world-map .wm-chip:hover { background: rgba(244, 241, 234, 0.10); color: var(--wm-ink); }
+  #world-map .wm-chip.on:hover { background: var(--wm-accent-hi); color: #ffffff; }
+  #world-map .wm-stop-mv:hover:not(:disabled) { background: rgba(244, 241, 234, 0.16); }
+  #world-map .wm-qj-row:hover { background: rgba(244, 241, 234, 0.06); }
 }
 
 @media (pointer: coarse) {
-  #world-map .wm-btn { width: 38px; height: 38px; font-size: 12px; }
-  #world-map .wm-tools { gap: 4px; padding: 5px; }
-  #world-map .wm-close kbd { display: none; }
   #world-map .wm-search-kbd { display: none; }
-  #world-map .wm-chip { padding: 8px 13px; font-size: 13px; }
-  #world-map .wm-hint { font-size: 11px; }
-  #world-map .wm-cat-pill { height: 34px; padding: 0 13px 0 9px; font-size: 12.5px; }
+  #world-map .wm-close kbd { display: none; }
   #world-map .wm-row { padding: 10px 12px; }
-  #world-map .wm-visit { height: 42px; font-size: 13.5px; }
 }
 
-/* Landscape phone: compact left search card + compact bottom-left destination card + right rail */
-@media (max-height: 460px) and (min-width: 560px) {
-  #world-map .wm-head {
-    top: max(10px, calc(env(safe-area-inset-top) + 6px));
-    left: max(12px, calc(env(safe-area-inset-left) + 8px));
-    width: min(304px, 44vw);
-    max-height: calc(100vh - max(20px, calc(env(safe-area-inset-bottom) + 14px)));
-  }
-  #world-map .wm-search { padding: 8px; border-radius: 14px; }
-  #world-map .wm-search-body { max-height: calc(100vh - 148px); }
+/* ── Mobile Portrait & Landscape Adaptive BayOS Layout (#1340) ── */
+@media (max-width: 680px), (max-height: 460px) {
+  #world-map .wm-close-wrap { display: none; }
+  #world-map .wm-dock { display: none; }
   #world-map .wm-hover-pill { display: none; }
-  #world-map.search-open .wm-dock,
-  #world-map.search-open .wm-route-card { display: none; }
-  #world-map .wm-route-card {
-    left: max(12px, calc(env(safe-area-inset-left) + 8px));
-    bottom: max(10px, calc(env(safe-area-inset-bottom) + 6px));
-    width: min(304px, 44vw);
-  }
-  #world-map.search-open .wm-search-here {
-    left: calc(min(304px, 44vw) + (100vw - min(304px, 44vw)) * 0.5);
-  }
-}
 
-/* Narrow / portrait phone: top search bar + top-right close + right vertical rail + bottom card and search sheet */
-@media (max-width: 680px) and (min-height: 461px), (max-width: 559px) {
-  #world-map .wm-close-wrap {
-    top: max(12px, calc(env(safe-area-inset-top) + 8px));
-    right: max(12px, env(safe-area-inset-right));
-  }
-  #world-map .wm-close {
-    height: 38px;
-    padding: 0 12px;
-  }
-  #world-map .wm-tools {
-    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 50px);
-    bottom: auto;
-    right: max(12px, env(safe-area-inset-right));
-  }
   #world-map .wm-head {
     top: max(12px, calc(env(safe-area-inset-top) + 8px));
     left: max(12px, env(safe-area-inset-left));
-    right: calc(max(12px, env(safe-area-inset-right)) + 72px);
+    right: max(12px, env(safe-area-inset-right));
     width: auto;
     max-height: none;
+    gap: 8px;
   }
-  #world-map .wm-hover-pill { display: none; }
-  #world-map.search-open .wm-dock,
-  #world-map.search-open .wm-route-card:not(.entry-keep) { display: none; }
-  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
-  #world-map.entry-pick .wm-head {
-    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 48px);
+  #world-map .wm-search-row {
+    height: 46px;
+    padding: 0 6px 0 13px;
+    border-radius: 14px;
+  }
+  #world-map .wm-bar-sep {
+    display: block;
+    width: 1px;
+    height: 20px;
+    background: var(--wm-border-hi);
+    flex: none;
+    margin: 0 2px;
+  }
+  #world-map .wm-bar-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 36px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--wm-ink);
+    font: 600 14px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  #world-map .wm-cat-pill {
+    height: 35px;
+    padding: 0 13px 0 10px;
+    border-radius: 12px;
+    font-size: 13px;
+    gap: 7px;
+  }
+  #world-map .wm-cat-dot { display: none; }
+  #world-map .wm-cat-ico { display: grid; }
+
+  /* Right-Edge Compact Control Capsule cleanly below search bar + filter chips */
+  #world-map .wm-tools {
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 100px);
+    bottom: auto;
     right: max(12px, env(safe-area-inset-right));
+    padding: 5px;
+    gap: 4px;
+    border-radius: 14px;
   }
+  #world-map .wm-btn {
+    width: 38px;
+    height: 36px;
+    font-size: 12.5px;
+  }
+  #world-map .wm-btn.wm-zoom-in,
+  #world-map .wm-btn.wm-zoom-out { font-size: 19px; }
+
+  /* Mobile Dismissed Quick-Jump Peek Pill */
+  #world-map:not(.entry-pick):not(.search-open):not(.kbd-open) .wm-qj-pill {
+    display: inline-flex;
+  }
+
+  /* Swipeable Bottom Destination Sheet (Dismissed / Compact Peek / ~52% Half-Sheet) */
   #world-map:not(.entry-pick) .wm-route-card {
-    left: max(8px, env(safe-area-inset-left));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: max(8px, env(safe-area-inset-bottom));
+    position: fixed;
+    left: max(0px, env(safe-area-inset-left));
+    right: max(0px, env(safe-area-inset-right));
+    bottom: 0;
     width: auto;
-    border-radius: 18px;
+    border-radius: 22px 22px 0 0;
+    border-bottom: 0;
+    padding: 10px 16px max(16px, calc(env(safe-area-inset-bottom) + 12px));
+    gap: 12px;
+    background: var(--wm-surface-hi);
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.56), 0 1px 0 rgba(244, 241, 234, 0.14) inset;
+    transition: transform 240ms var(--wm-sheet-ease), max-height 240ms var(--wm-sheet-ease), opacity 180ms ease-out;
+    will-change: transform;
+    z-index: 8;
   }
-  #world-map.search-open .wm-search {
+  #world-map:not(.entry-pick) .wm-sheet-grab { display: grid; }
+  #world-map:not(.entry-pick) .wm-route-badge { display: grid; }
+  #world-map:not(.entry-pick) .wm-route-name { font-size: 17px; }
+  #world-map:not(.entry-pick) .wm-route-sub:not([hidden]) { display: block; }
+  #world-map:not(.entry-pick) .wm-route-meta { font-size: 12.5px; color: var(--wm-green); }
+  #world-map:not(.entry-pick) .wm-clear { width: 32px; height: 32px; font-size: 17px; }
+  #world-map:not(.entry-pick) .wm-visit { height: 46px; border-radius: 12px; font-size: 14px; }
+
+  /* Half-Sheet (~52% viewport) reveals service tags + QUICK JUMP landmark list with live tabular distances */
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] {
+    max-height: 54dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] .wm-service-tags:not([hidden]) {
+    display: flex;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] .wm-sheet-extra:not([hidden]) {
+    display: block;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-no-dest="1"] .wm-route-head,
+  #world-map:not(.entry-pick) .wm-route-card[data-no-dest="1"] .wm-service-tags,
+  #world-map:not(.entry-pick) .wm-route-card[data-no-dest="1"] .wm-route-acts {
+    display: none;
+  }
+
+  /* Entry picker on portrait phone */
+  #world-map.entry-pick:not(.search-open) .wm-cat-strip { display: none; }
+  #world-map.entry-pick .wm-route-card {
+    position: fixed;
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    bottom: max(10px, env(safe-area-inset-bottom));
+    width: auto;
+    z-index: 8;
+  }
+
+  /* Committed Search Results Bottom Sheet on Portrait Phone (keeps top half clear for pins) */
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search {
     position: fixed;
     left: max(8px, env(safe-area-inset-left));
     right: max(8px, env(safe-area-inset-right));
     bottom: max(8px, env(safe-area-inset-bottom));
-    z-index: 8;
-    max-height: 70vh;
+    z-index: 9;
+    padding: 8px 10px 10px;
     border-radius: 20px;
-    padding: 8px 11px 12px;
+    background: var(--wm-surface-hi);
+    border: 1px solid var(--wm-border);
+    backdrop-filter: var(--wm-blur);
+    -webkit-backdrop-filter: var(--wm-blur);
+    box-shadow: 0 -8px 34px rgba(0, 0, 0, 0.56);
+    max-height: 44dvh;
+    pointer-events: auto;
     transition: transform 240ms var(--wm-sheet-ease), max-height 220ms var(--wm-sheet-ease);
   }
-  #world-map.search-open .wm-search-grab { display: grid; }
-  #world-map.search-open .wm-search-body { max-height: calc(70vh - 118px); }
-  #world-map.search-open.search-results:not(.search-tall) .wm-search {
-    max-height: 43vh;
+  #world-map.search-open.search-results.search-tall:not(.kbd-open) .wm-search { max-height: 70dvh; }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-grab { display: grid; }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-row {
+    background: var(--wm-well);
+    box-shadow: none;
+    height: 40px;
   }
-  #world-map.search-open.search-results:not(.search-tall) .wm-search-body {
-    max-height: calc(43vh - 112px);
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-body {
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    padding: 2px 0 0;
+    max-height: calc(44dvh - 90px);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  #world-map.search-open.search-results.search-tall:not(.kbd-open) .wm-search-body {
+    max-height: calc(70dvh - 96px);
   }
   #world-map.search-open .wm-search-here {
-    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 48px);
+    top: calc(max(12px, calc(env(safe-area-inset-top) + 8px)) + 54px);
   }
+}
+
+/* Landscape Phone (e.g. 844x390): tight vertical spacing so right rail & sheet never clip */
+@media (max-height: 460px) and (min-width: 560px) {
+  #world-map .wm-head {
+    top: max(8px, calc(env(safe-area-inset-top) + 6px));
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+  #world-map .wm-search-row { height: 38px; }
+  #world-map .wm-cat-pill { height: 30px; font-size: 12px; }
+  #world-map .wm-tools {
+    top: calc(max(8px, calc(env(safe-area-inset-top) + 6px)) + 80px);
+    padding: 4px;
+    gap: 2px;
+  }
+  #world-map .wm-btn { width: 32px; height: 30px; font-size: 11px; }
+  #world-map:not(.entry-pick) .wm-route-card {
+    left: max(12px, env(safe-area-inset-left));
+    right: auto;
+    width: min(360px, 52vw);
+    bottom: max(8px, env(safe-area-inset-bottom));
+    border-radius: 18px;
+    border-bottom: 1px solid var(--wm-border);
+    padding: 8px 13px 12px;
+    gap: 8px;
+  }
+  #world-map:not(.entry-pick) .wm-route-card[data-sheet="half"] { max-height: 68dvh; }
+  #world-map:not(.entry-pick) .wm-visit { height: 38px; font-size: 13px; }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search {
+    left: max(12px, env(safe-area-inset-left));
+    right: auto;
+    width: min(360px, 52vw);
+    max-height: 76dvh;
+  }
+  #world-map.search-open.search-results:not(.kbd-open) .wm-search-body { max-height: calc(76dvh - 82px); }
+}
+
+/* Keyboard-Aware Mobile Search: when visualViewport shrinks on mobile search focus, hide bottom sheet & map controls */
+#world-map.kbd-open .wm-route-card,
+#world-map.kbd-open .wm-qj-pill,
+#world-map.kbd-open .wm-tools,
+#world-map.kbd-open .wm-dock,
+#world-map.kbd-open .wm-search-here {
+  display: none !important;
+}
+#world-map.kbd-open .wm-head {
+  position: fixed;
+  top: calc(var(--wm-vv-top, 0px) + max(8px, env(safe-area-inset-top)));
+  left: max(10px, env(safe-area-inset-left));
+  right: max(10px, env(safe-area-inset-right));
+  width: auto;
+  max-height: calc(var(--wm-vv-h, 100dvh) - max(16px, env(safe-area-inset-top)) - 8px);
+  z-index: 10;
+}
+#world-map.kbd-open .wm-search {
+  max-height: 100%;
+}
+#world-map.kbd-open .wm-search-body {
+  max-height: calc(var(--wm-vv-h, 100dvh) - max(16px, env(safe-area-inset-top)) - 108px);
 }
 
 /* Accessibility: reduced transparency (media query + user toggle html[data-vx-solid="1"]) */
@@ -1602,19 +1974,12 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   }
   #minimap .mm-key { background: #101519; }
   #world-map {
-    --wm-surface: #141920;
-    --wm-surface-hi: #161c24;
+    --wm-surface: #121215;
+    --wm-surface-hi: #16161A;
+    --wm-well: #1C1C21;
     --wm-blur: none;
   }
-  #world-map .wm-search,
-  #world-map .wm-route-card,
-  #world-map .wm-tools,
-  #world-map .wm-close,
-  #world-map .wm-places,
-  #world-map .wm-stops,
-  #world-map .wm-hover-pill,
-  #world-map .wm-search-here,
-  #world-map .wm-loading {
+  #world-map :is(.wm-search-row, .wm-search-body, .wm-cat-pill, .wm-route-card, .wm-qj-pill, .wm-tools, .wm-close, .wm-places, .wm-hint, .wm-stops, .wm-hover-pill, .wm-search-here, .wm-loading) {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
   }
@@ -1631,11 +1996,12 @@ html[data-vx-solid="1"][data-vx-finish="opal"] #minimap {
 }
 html[data-vx-solid="1"] #minimap .mm-key { background: #101519; }
 html[data-vx-solid="1"] #world-map {
-  --wm-surface: #141920;
-  --wm-surface-hi: #161c24;
+  --wm-surface: #121215;
+  --wm-surface-hi: #16161A;
+  --wm-well: #1C1C21;
   --wm-blur: none;
 }
-html[data-vx-solid="1"] #world-map :is(.wm-search, .wm-route-card, .wm-tools, .wm-close, .wm-places, .wm-stops, .wm-hover-pill, .wm-search-here, .wm-loading) {
+html[data-vx-solid="1"] #world-map :is(.wm-search-row, .wm-search-body, .wm-cat-pill, .wm-route-card, .wm-qj-pill, .wm-tools, .wm-close, .wm-places, .wm-hint, .wm-stops, .wm-hover-pill, .wm-search-here, .wm-loading) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -1650,10 +2016,10 @@ html[data-vx-solid="1"] #world-map :is(.wm-search, .wm-route-card, .wm-tools, .w
     opacity: 1;
   }
   #world-map {
-    --wm-border: rgb(237 231 220 / 0.38);
-    --wm-border-hi: rgb(237 231 220 / 0.64);
-    --wm-ink-dim: rgb(237 231 220 / 0.86);
-    --wm-ink-faint: rgb(237 231 220 / 0.68);
+    --wm-border: rgba(244, 241, 234, 0.44);
+    --wm-border-hi: rgba(244, 241, 234, 0.72);
+    --wm-ink-dim: rgba(244, 241, 234, 0.88);
+    --wm-ink-faint: rgba(244, 241, 234, 0.72);
   }
 }
 
@@ -1665,6 +2031,7 @@ html[data-vx-solid="1"] #world-map :is(.wm-search, .wm-route-card, .wm-tools, .w
   #world-map,
   #world-map .wm-search,
   #world-map .wm-route-card,
+  #world-map .wm-qj-pill,
   #world-map .wm-spin {
     transition-duration: 0.001ms !important;
     animation: none !important;
@@ -1676,6 +2043,7 @@ html[data-vx-motion="reduce"] #minimap .mm-key,
 html[data-vx-motion="reduce"] #world-map,
 html[data-vx-motion="reduce"] #world-map .wm-search,
 html[data-vx-motion="reduce"] #world-map .wm-route-card,
+html[data-vx-motion="reduce"] #world-map .wm-qj-pill,
 html[data-vx-motion="reduce"] #world-map .wm-spin {
   transition-duration: 0.001ms !important;
   animation: none !important;
@@ -1934,9 +2302,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const lastMmVp = new Float32Array(16)
   let hasLastMmVp = false
 
-  // ── Fullscreen Interactive Map DOM ──
+  // ── Fullscreen Interactive BayOS World Map DOM (#1340) ──
   const wmRoot = document.createElement('div')
   wmRoot.id = 'world-map'
+  wmRoot.tabIndex = -1
+  wmRoot.setAttribute('data-vx-surface', 'software')
   wmRoot.setAttribute('role', 'dialog')
   wmRoot.setAttribute('aria-modal', 'true')
   wmRoot.setAttribute('aria-label', 'City map and GPS navigation')
@@ -1960,6 +2330,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
             <button class="wm-search-clear vx-hit-44" type="button" aria-label="Clear query" hidden>&times;</button>
           </div>
           <button class="wm-search-close vx-hit-44" type="button" aria-label="Close search" hidden>&times;</button>
+          <span class="wm-bar-sep" aria-hidden="true"></span>
+          <button class="wm-bar-close vx-hit-44" type="button" aria-label="Close map">Close</button>
         </div>
         <div class="wm-cat-strip" role="list" aria-label="Category suggestions"></div>
         <div class="wm-search-body" hidden>
@@ -1971,32 +2343,44 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           <div class="wm-search-scroll vx-fade-y" role="listbox" aria-label="Search results"></div>
         </div>
       </div>
+      <div class="wm-route-card" data-sheet="dismissed" hidden>
+        <button class="wm-sheet-grab" type="button" aria-label="Drag to expand or dismiss destination sheet"></button>
+        <div class="wm-route-head">
+          <span class="wm-route-badge" aria-hidden="true"></span>
+          <div class="wm-route-info">
+            <div class="wm-route-name"></div>
+            <div class="wm-route-sub" hidden></div>
+            <div class="wm-route-status">
+              <span class="wm-route-dot" aria-hidden="true"></span>
+              <span class="wm-route-meta"></span>
+            </div>
+          </div>
+          <button class="wm-clear vx-hit-44" type="button" title="Clear GPS route (Backspace)" aria-label="Clear GPS route">&times;</button>
+        </div>
+        <div class="wm-service-tags" hidden></div>
+        <div class="wm-route-acts">
+          <button class="wm-visit" type="button" title="Fast travel to destination (Space)"><span class="wm-visit-ico" aria-hidden="true">${uiIconSvg('bolt', 14)}</span><span>FAST TRAVEL</span></button>
+        </div>
+        <div class="wm-sheet-extra" hidden>
+          <div class="wm-qj-head">QUICK JUMP</div>
+          <div class="wm-qj-list" role="list" aria-label="Quick jump landmarks"></div>
+        </div>
+        <p class="wm-entry-hint">Pick another spot on the map or search.</p>
+      </div>
       <div class="wm-hover-pill" hidden></div>
       <div class="wm-stops" hidden></div>
     </div>
-    <div class="wm-route-card" hidden>
-      <div class="wm-route-head">
-        <span class="wm-route-dot" aria-hidden="true"></span>
-        <div class="wm-route-info">
-          <div class="wm-route-name"></div>
-          <div class="wm-route-meta"></div>
-        </div>
-        <button class="wm-clear vx-hit-44" type="button" title="Clear GPS route (Backspace)" aria-label="Clear GPS route">&times;</button>
-      </div>
-      <div class="wm-route-acts">
-        <button class="wm-visit" type="button" title="Fast travel to destination">Fast Travel</button>
-      </div>
-      <p class="wm-entry-hint">Pick another spot on the map or search.</p>
-    </div>
+    <button class="wm-qj-pill vx-hit-44" type="button" aria-label="Open Quick Jump landmarks" hidden><span>Quick Jump</span><span class="wm-qj-chev" aria-hidden="true">${uiIconSvg('chevron-up', 14)}</span></button>
     <button class="wm-search-here" type="button" hidden>Search here</button>
     <div class="wm-close-wrap">
-      <button class="wm-close vx-hit-44" type="button" aria-label="Close map">Close <kbd>M</kbd></button>
+      <button class="wm-close vx-hit-44" type="button" aria-label="Close map"><span class="wm-close-x" aria-hidden="true">${uiIconSvg('close', 13)}</span><span>Close</span><kbd>M</kbd></button>
     </div>
     <div class="wm-tools" role="group" aria-label="Map controls">
       <button class="wm-btn wm-3d vx-hit-44" type="button" aria-pressed="false">3D</button>
       <button class="wm-btn wm-2d on vx-hit-44" type="button" aria-pressed="true">2D</button>
       <span class="wm-rail-sep" aria-hidden="true"></span>
-      <button class="wm-btn wm-center vx-hit-44" type="button" title="Center on player" aria-label="Center on player">&#9678;</button>
+      <button class="wm-btn wm-center vx-hit-44" type="button" title="Center on player" aria-label="Center on player">${uiIconSvg('recenter', 16)}</button>
+      <span class="wm-rail-sep" aria-hidden="true"></span>
       <button class="wm-btn wm-zoom-in vx-hit-44" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
       <button class="wm-btn wm-zoom-out vx-hit-44" type="button" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
     </div>
@@ -2017,6 +2401,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const wmSearchInput = wmRoot.querySelector<HTMLInputElement>('.wm-search-input')!
   const wmSearchClear = wmRoot.querySelector<HTMLButtonElement>('.wm-search-clear')!
   const wmSearchClose = wmRoot.querySelector<HTMLButtonElement>('.wm-search-close')!
+  const wmBarClose = wmRoot.querySelector<HTMLButtonElement>('.wm-bar-close')!
   const wmCatStrip = wmRoot.querySelector<HTMLElement>('.wm-cat-strip')!
   const wmSearchBody = wmRoot.querySelector<HTMLElement>('.wm-search-body')!
   const wmFilterBar = wmRoot.querySelector<HTMLElement>('.wm-filter-bar')!
@@ -2027,8 +2412,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const wmHoverPill = wmRoot.querySelector<HTMLElement>('.wm-hover-pill')!
   const wmSearchHereBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-search-here')!
   const wmRouteCard = wmRoot.querySelector<HTMLElement>('.wm-route-card')!
+  const wmSheetGrab = wmRoot.querySelector<HTMLButtonElement>('.wm-sheet-grab')!
+  const wmRouteHead = wmRoot.querySelector<HTMLElement>('.wm-route-head')!
+  const wmRouteBadge = wmRoot.querySelector<HTMLElement>('.wm-route-badge')!
   const wmRouteName = wmRoot.querySelector<HTMLElement>('.wm-route-name')!
+  const wmRouteSub = wmRoot.querySelector<HTMLElement>('.wm-route-sub')!
   const wmRouteMeta = wmRoot.querySelector<HTMLElement>('.wm-route-meta')!
+  const wmServiceTags = wmRoot.querySelector<HTMLElement>('.wm-service-tags')!
+  const wmSheetExtra = wmRoot.querySelector<HTMLElement>('.wm-sheet-extra')!
+  const wmQjList = wmRoot.querySelector<HTMLElement>('.wm-qj-list')!
+  const wmQjPill = wmRoot.querySelector<HTMLButtonElement>('.wm-qj-pill')!
   const wmVisitBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-visit')!
   const wmClearBtn = wmRoot.querySelector<HTMLButtonElement>('.wm-clear')!
   wmVisitBtn.hidden = !opts.onVisit
@@ -2051,6 +2444,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let featuredPlaces: MapPlace[] = []
   let engagedOnce = false
   let isOpen = false
+  let modalOwned = false
+  let mapOpener: HTMLElement | null = null
   let entrySession: EntryPickOptions | null = null
   let entryTarget: EntryPickTarget | null = null
   let entryOpener: HTMLElement | null = null
@@ -2062,6 +2457,58 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let viewMode: '2d' | '3d' = '2d'
   let time = 0
   let renderMs = 0
+  let shiftOverride: boolean | null = null
+  let lastRenderedShift = false
+  let sheetState: SheetSnap = 'dismissed'
+  let baseViewportH = typeof innerHeight === 'number' ? innerHeight : 0
+  let destMeta: {
+    categoryId?: string
+    categoryLabel?: string
+    address?: string
+    neighborhood?: string
+    kind?: string
+    isGarage?: boolean
+    isDoorSmash?: boolean
+  } | null = null
+
+  const isMobileLayout = () => (typeof innerWidth === 'number' && innerWidth <= 680) || (typeof innerHeight === 'number' && innerHeight <= 460)
+
+  const setModalOpen = (on: boolean) => {
+    if (on) {
+      if (html.getAttribute('data-vx-modal-open') !== '1') {
+        html.setAttribute('data-vx-modal-open', '1')
+        modalOwned = true
+      }
+    } else if (modalOwned) {
+      html.removeAttribute('data-vx-modal-open')
+      modalOwned = false
+    }
+  }
+
+  const readShiftActive = (): boolean => {
+    const eng = (globalThis as { engine?: { delivery?: { onShift?: boolean } } }).engine
+    const phoneChipText = typeof document !== 'undefined' ? document.querySelector('[data-panel="phone"] .ph-chip')?.textContent : null
+    return detectShiftActive({
+      override: shiftOverride,
+      callback: opts.shiftActive,
+      waypoints,
+      phoneChipText,
+      engineOnShift: Boolean(eng?.delivery?.onShift),
+    })
+  }
+
+  const setCloseButtonContent = (label: string, keyLabel: string) => {
+    const xSpan = document.createElement('span')
+    xSpan.className = 'wm-close-x'
+    xSpan.setAttribute('aria-hidden', 'true')
+    xSpan.innerHTML = uiIconSvg('close', 13)
+    const textSpan = document.createElement('span')
+    textSpan.textContent = label
+    const kbd = document.createElement('kbd')
+    kbd.textContent = keyLabel
+    wmCloseBtn.replaceChildren(xSpan, textSpan, kbd)
+    wmBarClose.textContent = label
+  }
 
   // ── Quick Search State ──
   let searchOpen = false
@@ -2082,9 +2529,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let recents: SearchRecent[] = loadRecents()
 
   const updateHint = () => {
-    wmHintEl.textContent = coarse.matches
-      ? 'Search or tap anywhere to set GPS route · Drag to pan'
-      : `Search (/) or click anywhere to route · Drag to pan · Scroll to zoom · ${actions.glyph('map', 'keyboard')} to close`
+    const ico = document.createElement('span')
+    ico.className = 'wm-hint-ico'
+    ico.setAttribute('aria-hidden', 'true')
+    ico.innerHTML = uiIconSvg('mouse', 13)
+    const txt = document.createElement('span')
+    txt.textContent = coarse.matches
+      ? 'Tap anywhere to route · Drag to pan · Pinch to zoom'
+      : 'Click anywhere to route · Drag to pan · Scroll to zoom'
+    wmHintEl.replaceChildren(ico, txt)
   }
   const syncMapKeyLabels = () => {
     const g = actions.glyph('map', 'keyboard')
@@ -2092,9 +2545,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     mmKey.textContent = g
     updateHint()
     if (!entrySession) {
-      const kbd = document.createElement('kbd')
-      kbd.textContent = g
-      wmCloseBtn.replaceChildren('Close ', kbd)
+      setCloseButtonContent('Close', g)
     }
   }
   syncMapKeyLabels()
@@ -2187,37 +2638,137 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let lastHoverAt = 0
   let lastWmVP: Float32Array | null = null
   const projectedPlaces: { place: MapPlace; x: number; y: number }[] = []
+  const projectedMarkers: { marker: MapMarker; x: number; y: number }[] = []
   let northBtnPos: { x: number; y: number; r: number } | null = null
 
+  const renderFastTravelButton = () => {
+    wmVisitBtn.innerHTML = `<span class="wm-visit-ico" aria-hidden="true">${uiIconSvg('bolt', 14)}</span><span>FAST TRAVEL</span>`
+    wmVisitBtn.title = 'Fast travel to destination (Space)'
+    wmVisitBtn.setAttribute('aria-label', 'Fast Travel')
+    wmVisitBtn.hidden = !opts.onVisit
+  }
+
+  const rebuildQuickJumpSheet = () => {
+    if (entrySession) {
+      wmSheetExtra.hidden = true
+      return
+    }
+    const p = opts.player()
+    const rows = buildQuickJumpRows(featuredPlaces, p.x, p.z, 6)
+    wmQjList.replaceChildren()
+    for (const row of rows) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'wm-qj-row'
+      btn.setAttribute('role', 'listitem')
+      const ico = document.createElement('span')
+      ico.className = 'wm-qj-row-ico'
+      ico.setAttribute('aria-hidden', 'true')
+      ico.innerHTML = iconSvg(row.icon, 15)
+      const nm = document.createElement('span')
+      nm.className = 'wm-qj-row-name'
+      nm.textContent = row.name
+      const ds = document.createElement('span')
+      ds.className = 'wm-qj-row-dist'
+      ds.textContent = row.distLabel
+      btn.append(ico, nm, ds)
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation()
+        destMeta = { kind: row.kind, categoryId: row.kind === 'park' ? 'parks' : 'landmarks' }
+        setDestination(row.x, row.z, row.name)
+        frameRouteOrPoint(row.x, row.z)
+      })
+      wmQjList.append(btn)
+    }
+    wmSheetExtra.hidden = rows.length === 0
+  }
+
+  const syncSheetVisibility = () => {
+    if (entrySession) {
+      wmQjPill.hidden = true
+      wmRouteCard.dataset.sheet = 'peek'
+      wmRouteCard.removeAttribute('data-no-dest')
+      return
+    }
+    const hasDest = Boolean(destination && route)
+    if (!hasDest && sheetState === 'peek') sheetState = 'dismissed'
+    wmRouteCard.dataset.sheet = sheetState
+    if (hasDest) {
+      wmRouteCard.removeAttribute('data-no-dest')
+      wmRouteCard.hidden = false
+      wmQjPill.hidden = true
+    } else if (sheetState === 'half' && isMobileLayout()) {
+      wmRouteCard.dataset.noDest = '1'
+      wmRouteCard.hidden = false
+      wmQjPill.hidden = true
+      rebuildQuickJumpSheet()
+    } else {
+      wmRouteCard.removeAttribute('data-no-dest')
+      wmRouteCard.hidden = true
+      wmQjPill.hidden = !isOpen || searchOpen || searchCommitted || featuredPlaces.length === 0
+    }
+  }
+
+  const setSheetState = (next: SheetSnap) => {
+    sheetState = next
+    if (next === 'half') rebuildQuickJumpSheet()
+    syncSheetVisibility()
+  }
+
+  let lastCardKey = ''
   const syncRouteCard = () => {
     if (entrySession && entryTarget) {
+      lastCardKey = ''
       wmRouteName.textContent = entryTarget.name
       wmRouteMeta.textContent = entryTarget.subtitle ?? ''
+      wmRouteSub.hidden = true
+      wmServiceTags.hidden = true
+      wmSheetExtra.hidden = true
       wmVisitBtn.textContent = 'Play here'
       wmVisitBtn.title = 'Play here (Enter)'
       wmVisitBtn.setAttribute('aria-label', `Play here, ${entryTarget.name}`)
       wmVisitBtn.hidden = false
       wmRouteCard.hidden = false
+      wmQjPill.hidden = true
       for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
         b.classList.toggle('on', b.dataset.name === entryTarget.name)
       }
       return
     }
-    wmVisitBtn.textContent = 'Fast Travel'
-    wmVisitBtn.title = 'Fast travel to destination'
-    wmVisitBtn.removeAttribute('aria-label')
-    wmVisitBtn.hidden = !opts.onVisit
     if (!destination || !route) {
-      wmRouteCard.hidden = true
+      lastCardKey = ''
+      syncSheetVisibility()
       for (const b of wmPlacesEl.querySelectorAll('.wm-chip')) b.classList.remove('on')
       return
     }
     const rem = progress ? progress.remainingM : route.totalM
-    const driveMin = Math.max(1, Math.round(rem / 420)) // ~25 km/h city pace
-    const walkMin = Math.max(1, Math.round(rem / 85))
-    wmRouteName.textContent = destination.name
-    wmRouteMeta.textContent = `${formatDistance(rem)} · ~${driveMin} min drive · ${walkMin} min walk`
-    wmRouteCard.hidden = false
+    const statusText = formatRouteStatus(rem)
+    const det = resolveDestinationDetails({
+      name: destination.name,
+      ...(destMeta ?? {}),
+    })
+    const key = `${destination.name}|${statusText}|${det.subtitle}|${det.icon}|${det.accent}|${det.tags.map((t) => t.label).join(',')}|${opts.onVisit ? 1 : 0}|${sheetState}`
+    if (key !== lastCardKey) {
+      lastCardKey = key
+      wmRouteName.textContent = destination.name
+      wmRouteMeta.textContent = statusText
+      wmRouteSub.textContent = det.subtitle
+      wmRouteSub.hidden = !det.subtitle
+      wmRouteBadge.style.setProperty('--badge-col', det.accent)
+      wmRouteBadge.innerHTML = iconSvg(det.icon, 20)
+      wmServiceTags.replaceChildren()
+      for (const tag of det.tags) {
+        const chip = document.createElement('span')
+        chip.className = 'wm-service-tag'
+        chip.innerHTML = `${uiIconSvg(tag.icon, 13)}<span></span>`
+        chip.lastElementChild!.textContent = tag.label
+        wmServiceTags.append(chip)
+      }
+      wmServiceTags.hidden = det.tags.length === 0
+      renderFastTravelButton()
+      if (sheetState === 'half') rebuildQuickJumpSheet()
+    }
+    syncSheetVisibility()
     syncStopsPanel()
     for (const b of wmPlacesEl.querySelectorAll<HTMLButtonElement>('.wm-chip')) {
       b.classList.toggle('on', b.dataset.name === destination.name)
@@ -2241,19 +2792,26 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const rebuildChips = () => {
     wmPlacesEl.replaceChildren()
-    const items: { name: string; x: number; z: number; subtitle?: string; yaw?: number }[] = []
+    const items: { name: string; x: number; z: number; kind?: MapPlace['kind']; subtitle?: string; yaw?: number }[] = []
     const seen = new Set<string>()
     if (entrySession) {
       const init = entrySession.initial
       items.push({ name: init.name, x: init.x, z: init.z, subtitle: init.subtitle, yaw: init.yaw })
       seen.add(init.name)
     }
-    for (const p of featuredPlaces) {
+    for (const p of orderQuickJumpPlaces(featuredPlaces)) {
       if (seen.has(p.name)) continue
       seen.add(p.name)
-      items.push({ name: p.name, x: p.x, z: p.z })
+      items.push({ name: p.name, x: p.x, z: p.z, kind: p.kind })
     }
-    for (const p of items) {
+    items.forEach((p, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement('span')
+        sep.className = 'wm-chip-sep'
+        sep.setAttribute('aria-hidden', 'true')
+        sep.textContent = '·'
+        wmPlacesEl.append(sep)
+      }
       const btn = document.createElement('button')
       btn.type = 'button'
       btn.className = 'wm-chip'
@@ -2263,12 +2821,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         if (entrySession) {
           selectEntrySpot({ x: p.x, z: p.z, name: p.name, subtitle: p.subtitle, yaw: p.yaw }, true)
         } else {
+          destMeta = { kind: p.kind ?? 'landmark', categoryId: p.kind === 'park' ? 'parks' : 'landmarks' }
           setDestination(p.x, p.z, p.name)
           frameRouteOrPoint(p.x, p.z)
         }
       })
       wmPlacesEl.append(btn)
-    }
+    })
+    rebuildQuickJumpSheet()
     syncRouteCard()
   }
 
@@ -2303,10 +2863,27 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const p = opts.player()
     const computed = computeRoute(map, p.x, p.z, x, z, name)
     destination = { x, z, name: computed.destName }
+    if (!destMeta) {
+      const idx = searchIndex
+      const nearPoi = idx?.pois.find((poi) => Math.hypot(poi.x - x, poi.z - z) < 35 && (!name || poi.name === name))
+      const hood = idx ? idx.nearestNeighborhood(x, z) : (nearestHood(x, z) ?? '')
+      if (nearPoi) {
+        destMeta = {
+          categoryId: nearPoi.categoryId,
+          categoryLabel: nearPoi.categoryLabel,
+          address: nearPoi.address,
+          neighborhood: nearPoi.neighborhood || hood,
+          isGarage: nearPoi.categoryId === 'garages',
+        }
+      } else {
+        destMeta = { neighborhood: hood || 'San Francisco' }
+      }
+    }
     route = computed
     progress = trackRoute(map, computed, p.x, p.z)
     lastRerouteAt = performance.now()
     pinDropAt = time
+    if (sheetState === 'dismissed' || sheetState === 'half') sheetState = 'peek'
     gpu.setRoute(computed)
     syncRouteCard()
     return computed
@@ -2314,11 +2891,13 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
   const clearDestination = () => {
     destination = null
+    destMeta = null
     waypoints = []
     multiRoute = null
     onWaypointsReorder = null
     route = null
     progress = null
+    sheetState = 'dismissed'
     gpu.setRoute(null)
     syncStopsPanel()
     syncRouteCard()
@@ -2337,6 +2916,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     }
     const first = waypoints[0]
     destination = { x: first.x, z: first.z, name: first.name }
+    const isDsStop = first.kind === 'pickup' || first.kind === 'dropoff' || first.kind === 'shop'
+    destMeta = isDsStop
+      ? {
+          categoryId: 'doorsmash',
+          categoryLabel: first.kind === 'dropoff' ? 'Drop-off Zone' : first.kind === 'shop' ? 'Supermarket Pickup' : 'Pickup Restaurant',
+          address: first.subtitle,
+          isDoorSmash: true,
+        }
+      : { address: first.subtitle }
+    if (readShiftActive() !== lastRenderedShift) rebuildCategoryPills()
     if (!map) {
       syncStopsPanel()
       syncRouteCard()
@@ -2351,6 +2940,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       progress = trackRoute(map, mr.legs[0] ?? mr.combined, p.x, p.z)
       lastRerouteAt = performance.now()
       pinDropAt = time
+      if (sheetState === 'dismissed') sheetState = 'peek'
       gpu.setRoute(mr.combined)
     }
     syncStopsPanel()
@@ -2445,15 +3035,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     entryOpener = null
     wmHeld.clear()
     closeSearch(true)
-    wmRoot.classList.remove('open', 'entry-pick')
+    wmRoot.classList.remove('open', 'entry-pick', 'kbd-open')
+    wmRoot.removeAttribute('data-kbd')
     wmRoot.setAttribute('aria-label', 'City map and GPS navigation')
-    wmHead.after(wmRouteCard)
+    wmSearchCard.after(wmRouteCard)
     html.classList.remove('map-open')
+    setModalOpen(false)
     wmLoading.hidden = true
-    const closeKbd = document.createElement('kbd')
-    closeKbd.textContent = actions.glyph('map', 'keyboard')
-    wmCloseBtn.replaceChildren('Close ', closeKbd)
+    setCloseButtonContent('Close', actions.glyph('map', 'keyboard'))
     wmCloseBtn.setAttribute('aria-label', 'Close map')
+    wmBarClose.setAttribute('aria-label', 'Close map')
     wmCenterBtn.title = 'Center on player'
     wmCenterBtn.setAttribute('aria-label', 'Center on player')
     wmHoverPill.hidden = true
@@ -2486,6 +3077,82 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     teardownEntryDom()
   }
 
+  const triggerFastTravel = () => {
+    if (entrySession) {
+      confirmEntryStart()
+      return
+    }
+    if (!destination || !opts.onVisit) return
+    const { x, z, name } = destination
+    const snap: MapCameraSnapshot = { cx: wmCam.cx, cz: wmCam.cz, yaw: wmCam.yaw, tilt: wmCam.tilt, span: wmCam.span, extrude: wmCam.extrude }
+    clearDestination()
+    // Close interactive map controls cleanly (if onVisit initiates an optical dive, setDive keeps wmRoot live without a flash).
+    toggle(false)
+    void opts.onVisit(x, z, name, snap)
+  }
+
+  const handleWorldMapKey = (code: string, e: KeyboardEvent): boolean => {
+    if (e.defaultPrevented) return true
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return false
+    if (code === 'Slash' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      focusSearch()
+      return true
+    }
+    if (code === 'Escape') {
+      e.preventDefault()
+      if (searchOpen || searchCommitted) closeSearch(true)
+      else if (entrySession) cancelEntry()
+      else toggle(false)
+      return true
+    }
+    if ((actions.matches('map', code) || code === 'KeyB') && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+      e.preventDefault()
+      if (entrySession) cancelEntry()
+      else toggle(false)
+      return true
+    }
+    if (entrySession) {
+      if ((code === 'Enter' || code === 'NumpadEnter') && !e.repeat) {
+        e.preventDefault()
+        if (!searchOpen && !searchCommitted) confirmEntryStart()
+        return true
+      }
+    } else {
+      if (code === 'Space' && !e.repeat && destination && opts.onVisit) {
+        const focused = document.activeElement
+        if (!(focused instanceof HTMLButtonElement) || focused === wmVisitBtn) {
+          e.preventDefault()
+          triggerFastTravel()
+          return true
+        }
+      }
+      if ((code === 'Backspace' || code === 'Delete') && !e.repeat) {
+        if (destination) {
+          e.preventDefault()
+          clearDestination()
+          opts.hud.notice('GPS route cleared', 2200)
+        }
+        return true
+      }
+    }
+    if (code === 'Equal' || code === 'NumpadAdd') { wmCam.tSpan *= 0.78; clampTargetToMap(); return true }
+    if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
+    if (code === 'Digit2') { setMode('2d'); return true }
+    if (code === 'Digit3') { setMode('3d'); return true }
+    if (
+      ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
+      actions.matches('moveForward', code) ||
+      actions.matches('moveBack', code) ||
+      actions.matches('moveLeft', code) ||
+      actions.matches('moveRight', code)
+    ) {
+      wmHeld.add(code)
+      return true
+    }
+    return true
+  }
+
   const openForEntry = (options: EntryPickOptions) => {
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
     diveState = null
@@ -2500,21 +3167,23 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     pinDropAt = time
     document.exitPointerLock?.()
     html.classList.add('map-open')
+    setModalOpen(true)
     wmRoot.classList.add('entry-pick')
     wmRoot.setAttribute('aria-label', 'Choose where to start')
     wmHead.prepend(wmRouteCard)
     wmRoot.hidden = false
     wmLoading.hidden = !!map
     wmHoverPill.hidden = true
-    wmCloseBtn.innerHTML = 'Back <kbd>Esc</kbd>'
+    setCloseButtonContent('Back', 'Esc')
     wmCloseBtn.setAttribute('aria-label', 'Back to first view')
+    wmBarClose.setAttribute('aria-label', 'Back to first view')
     wmCenterBtn.title = 'Center on selected spot'
     wmCenterBtn.setAttribute('aria-label', 'Center on selected spot')
     snapEntryCamera(entryTarget)
     closeSearch(true)
     updateHint()
     rebuildChips()
-    if (categoryPillsDirty) rebuildCategoryPills()
+    if (categoryPillsDirty || readShiftActive() !== lastRenderedShift) rebuildCategoryPills()
     syncRouteCard()
     void wmRoot.offsetWidth
     wmRoot.classList.add('open')
@@ -2524,44 +3193,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       name: 'map',
       solid: true,
       every: true,
-      key(code, e) {
-        if (code === 'Slash' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          e.preventDefault()
-          focusSearch()
-          return true
-        }
-        if (code === 'Escape') {
-          e.preventDefault()
-          if (searchOpen || searchCommitted) closeSearch(true)
-          else cancelEntry()
-          return true
-        }
-        if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
-          e.preventDefault()
-          cancelEntry()
-          return true
-        }
-        if ((code === 'Enter' || code === 'NumpadEnter') && !e.repeat) {
-          e.preventDefault()
-          if (!searchOpen && !searchCommitted) confirmEntryStart()
-          return true
-        }
-        if (code === 'Equal' || code === 'NumpadAdd') { wmCam.tSpan *= 0.78; clampTargetToMap(); return true }
-        if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
-        if (code === 'Digit2') { setMode('2d'); return true }
-        if (code === 'Digit3') { setMode('3d'); return true }
-        if (
-          ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
-          actions.matches('moveForward', code) ||
-          actions.matches('moveBack', code) ||
-          actions.matches('moveLeft', code) ||
-          actions.matches('moveRight', code)
-        ) {
-          wmHeld.add(code)
-          return true
-        }
-        return true
-      },
+      key: handleWorldMapKey,
       wheel() { return true },
       use() { return true },
     })
@@ -2580,22 +3212,27 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     isOpen = want
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
     if (isOpen) {
+      mapOpener = document.activeElement instanceof HTMLElement && !wmRoot.contains(document.activeElement) ? document.activeElement : null
       diveState = null
-      wmRoot.classList.remove('dive', 'entry-pick')
+      wmRoot.classList.remove('dive', 'entry-pick', 'kbd-open')
+      wmRoot.removeAttribute('data-kbd')
       html.classList.remove('map-dive')
       wmRoot.style.removeProperty('opacity')
       wmLoading.hidden = !!map
       openedAt = performance.now()
       document.exitPointerLock?.()
       html.classList.add('map-open')
+      setModalOpen(true)
       wmRoot.hidden = false
       const p = opts.player()
       if (destination && route) {
         frameRouteOrPoint(destination.x, destination.z)
+        if (sheetState === 'dismissed') sheetState = 'peek'
       } else {
         wmCam.tCx = p.x
         wmCam.tCz = p.z
         wmCam.tSpan = map ? clamp(Math.min(map.spanX, map.spanZ) * 0.24, 380, 1050) : 750
+        sheetState = 'dismissed'
       }
       if (!wmCam.init) {
         wmCam.cx = wmCam.tCx; wmCam.cz = wmCam.tCz; wmCam.span = wmCam.tSpan
@@ -2608,7 +3245,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         wmCam.span = wmCam.span + (wmCam.tSpan - wmCam.span) * 0.65
       }
       wmCam.vx = 0; wmCam.vz = 0
-      if (categoryPillsDirty) rebuildCategoryPills()
+      if (categoryPillsDirty || readShiftActive() !== lastRenderedShift) rebuildCategoryPills()
+      rebuildQuickJumpSheet()
       syncRouteCard()
       if (isWorstData() && !searchOpen && !searchCommitted) {
         wmHoverPill.textContent = WORST_DATA.street
@@ -2621,57 +3259,38 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         name: 'map',
         solid: true,
         every: true,
-        key(code, e) {
-          if (code === 'Slash' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            e.preventDefault()
-            focusSearch()
-            return true
-          }
-          if (code === 'Escape') {
-            e.preventDefault()
-            if (searchOpen || searchCommitted) closeSearch(true)
-            else toggle(false)
-            return true
-          }
-          if (actions.matches('map', code) && !e.shiftKey && !e.repeat) {
-            e.preventDefault()
-            toggle(false)
-            return true
-          }
-          if ((code === 'Backspace' || code === 'Delete') && !e.repeat) {
-            if (destination) { clearDestination(); opts.hud.notice('GPS route cleared', 2200) }
-            return true
-          }
-          if (code === 'Equal' || code === 'NumpadAdd') { wmCam.tSpan *= 0.78; clampTargetToMap(); return true }
-          if (code === 'Minus' || code === 'NumpadSubtract') { wmCam.tSpan *= 1.28; clampTargetToMap(); return true }
-          if (code === 'Digit2') { setMode('2d'); return true }
-          if (code === 'Digit3') { setMode('3d'); return true }
-          if (
-            ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) ||
-            actions.matches('moveForward', code) ||
-            actions.matches('moveBack', code) ||
-            actions.matches('moveLeft', code) ||
-            actions.matches('moveRight', code)
-          ) {
-            wmHeld.add(code)
-            return true
-          }
-          return true
-        },
+        key: handleWorldMapKey,
         wheel() { return true },
         use() { return true },
       })
+      wmRoot.focus({ preventScroll: true })
     } else {
       wmHeld.clear()
       wmSearchInput.blur()
       wmHoverPill.hidden = true
-      wmRoot.classList.remove('open')
+      wmRoot.classList.remove('open', 'kbd-open')
+      wmRoot.removeAttribute('data-kbd')
+      wmRoot.style.removeProperty('--wm-vv-h')
+      wmRoot.style.removeProperty('--wm-vv-top')
       html.classList.remove('map-open')
+      setModalOpen(false)
       leaveInput?.(); leaveInput = null
+      const restore = mapOpener
+      mapOpener = null
+      if (restore && restore.isConnected) restore.focus({ preventScroll: true })
       if (!diveState) hideTimer = setTimeout(() => { if (!isOpen && !diveState) { wmRoot.hidden = true; releaseWm() } }, 200)
     }
   }
 
+  wmRoot.addEventListener('keydown', (e) => {
+    if (!isOpen) return
+    handleWorldMapKey(e.code, e)
+  })
+  addEventListener('keydown', (e) => {
+    if (!isOpen) return
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+    handleWorldMapKey(e.code, e)
+  })
   addEventListener('keyup', (e) => wmHeld.delete(e.code))
   addEventListener('blur', () => wmHeld.clear())
 
@@ -2695,21 +3314,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   wmVisitBtn.addEventListener('keydown', (e) => {
     if (entrySession && e.repeat && e.key === 'Enter') e.preventDefault()
   })
-  wmVisitBtn.addEventListener('click', () => {
-    if (entrySession) {
-      confirmEntryStart()
-      return
-    }
-    if (!destination || !opts.onVisit) return
-    const { x, z, name } = destination
-    const snap: MapCameraSnapshot = { cx: wmCam.cx, cz: wmCam.cz, yaw: wmCam.yaw, tilt: wmCam.tilt, span: wmCam.span, extrude: wmCam.extrude }
-    clearDestination()
-    // Close interactive map controls cleanly (if onVisit initiates an optical dive, setDive keeps wmRoot live without a flash).
-    toggle(false)
-    void opts.onVisit(x, z, name, snap)
-  })
+  wmVisitBtn.addEventListener('click', () => triggerFastTravel())
   wmClearBtn.addEventListener('click', () => clearDestination())
-  wmCloseBtn.addEventListener('click', () => { if (entrySession) cancelEntry(); else toggle(false) })
+  const closeWorldMap = () => { if (entrySession) cancelEntry(); else toggle(false) }
+  wmCloseBtn.addEventListener('click', closeWorldMap)
+  wmBarClose.addEventListener('click', (e) => { e.stopPropagation(); closeWorldMap() })
 
   // 2-phase direct-manipulation snap-point sheet physics (1:1 tracking + rubberBand + projectMomentum).
   const bindSnapSheet = (
@@ -2738,7 +3347,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       lastT = performance.now()
       vy = 0
       moved = false
-      grabEl.setPointerCapture(e.pointerId)
+      grabEl.setPointerCapture?.(e.pointerId)
       sheetEl.style.transition = 'none'
     })
 
@@ -2791,6 +3400,151 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     onSnap: (snap) => { wmRoot.classList.toggle('search-tall', snap === 'mid') },
     onDismiss: () => { closeSearch(true) },
   })
+
+  // Mobile Swipeable Bottom Destination Sheet (strict 2-phase 1:1 tracking + velocity projection across Dismissed / Peek / ~52% Half-Sheet).
+  // Completely inactive on desktop (>680px wide & >460px tall) where the top-left Selected Location Card stays stationary.
+  {
+    let activeId: number | null = null
+    let startY = 0
+    let lastY = 0
+    let lastT = 0
+    let vy = 0
+    let moved = false
+    const isReduced = () => reducedMotion.matches || html.dataset.vxMotion === 'reduce'
+
+    const startSheetDrag = (e: PointerEvent, targetEl: HTMLElement) => {
+      if (entrySession || !isMobileLayout()) return
+      if (e.button !== 0 && e.pointerType === 'mouse') return
+      if (e.target instanceof HTMLElement && e.target.closest('button') && e.target.closest('button') !== wmSheetGrab) return
+      e.stopPropagation()
+      activeId = e.pointerId
+      startY = lastY = e.clientY
+      lastT = performance.now()
+      vy = 0
+      moved = false
+      targetEl.setPointerCapture?.(e.pointerId)
+      wmRouteCard.style.transition = 'none'
+    }
+    const moveSheetDrag = (e: PointerEvent) => {
+      if (activeId !== e.pointerId) return
+      e.stopPropagation()
+      const now = performance.now()
+      const dy = e.clientY - startY
+      const dtMs = Math.max(4, now - lastT)
+      vy = vy * 0.55 + ((e.clientY - lastY) / dtMs) * 0.45
+      lastY = e.clientY
+      lastT = now
+      if (Math.abs(dy) > 5) moved = true
+      const visualY = clampSheetDragOffset(dy, sheetState, true)
+      wmRouteCard.style.transform = `translate3d(0, ${visualY.toFixed(1)}px, 0)`
+    }
+    const endSheetDrag = (e: PointerEvent) => {
+      if (activeId !== e.pointerId) return
+      e.stopPropagation()
+      const dy = e.clientY - startY
+      const releaseVy = performance.now() - lastT > 80 ? 0 : vy
+      activeId = null
+      wmRouteCard.style.transition = isReduced() ? 'none' : ''
+      wmRouteCard.style.transform = ''
+      const res = resolveSheetSnap({
+        state: sheetState,
+        dy,
+        vy: releaseVy,
+        moved,
+        hasDestination: Boolean(destination && route),
+      })
+      if (res.clearSelection) {
+        clearDestination()
+      } else {
+        setSheetState(res.snap)
+      }
+    }
+    for (const handle of [wmSheetGrab, wmRouteHead]) {
+      handle.addEventListener('pointerdown', (e) => startSheetDrag(e, handle))
+      handle.addEventListener('pointermove', moveSheetDrag)
+      handle.addEventListener('pointerup', endSheetDrag)
+      handle.addEventListener('pointercancel', endSheetDrag)
+    }
+
+    // Dismissed state "Quick Jump ⌃" pill: tap or swipe upward opens ~52% Half-Sheet.
+    let pillId: number | null = null
+    let pillStartY = 0
+    let pillLastY = 0
+    let pillLastT = 0
+    let pillVy = 0
+    let pillMoved = false
+    wmQjPill.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return
+      e.stopPropagation()
+      pillId = e.pointerId
+      pillStartY = pillLastY = e.clientY
+      pillLastT = performance.now()
+      pillVy = 0
+      pillMoved = false
+      wmQjPill.setPointerCapture?.(e.pointerId)
+      wmQjPill.style.transition = 'none'
+    })
+    wmQjPill.addEventListener('pointermove', (e) => {
+      if (pillId !== e.pointerId) return
+      e.stopPropagation()
+      const now = performance.now()
+      const dy = e.clientY - pillStartY
+      const dtMs = Math.max(4, now - pillLastT)
+      pillVy = pillVy * 0.55 + ((e.clientY - pillLastY) / dtMs) * 0.45
+      pillLastY = e.clientY
+      pillLastT = now
+      if (Math.abs(dy) > 5) pillMoved = true
+      const pull = Math.min(0, dy)
+      wmQjPill.style.transform = `translate3d(-50%, ${pull.toFixed(1)}px, 0)`
+    })
+    const endPillDrag = (e: PointerEvent) => {
+      if (pillId !== e.pointerId) return
+      e.stopPropagation()
+      const dy = e.clientY - pillStartY
+      pillId = null
+      wmQjPill.style.transition = isReduced() ? 'none' : ''
+      wmQjPill.style.transform = ''
+      const res = resolveSheetSnap({ state: 'dismissed', dy, vy: pillVy, moved: pillMoved, hasDestination: false })
+      if (res.snap === 'half') setSheetState('half')
+    }
+    wmQjPill.addEventListener('pointerup', endPillDrag)
+    wmQjPill.addEventListener('pointercancel', endPillDrag)
+    wmQjPill.addEventListener('click', (e) => {
+      e.stopPropagation()
+      if (!pillMoved) setSheetState('half')
+    })
+  }
+
+  // Keyboard-Aware Mobile Search: hide bottom sheet & right control capsule when visualViewport shrinks on mobile search focus.
+  const syncVirtualKeyboard = () => {
+    const vv = window.visualViewport
+    const vvH = vv ? vv.height : innerHeight
+    const vvTop = vv ? vv.offsetTop : 0
+    const focused = document.activeElement === wmSearchInput
+    if (!focused || vvH > baseViewportH) baseViewportH = Math.max(innerHeight, vvH)
+    const kbdOpen = isOpen && isVirtualKeyboardOpen({
+      baseHeight: baseViewportH,
+      viewportHeight: vvH,
+      searchFocused: focused,
+      mobileLayout: isMobileLayout(),
+    })
+    wmRoot.classList.toggle('kbd-open', kbdOpen)
+    wmRoot.dataset.kbd = kbdOpen ? '1' : '0'
+    if (kbdOpen) {
+      wmRoot.style.setProperty('--wm-vv-h', `${Math.round(vvH)}px`)
+      wmRoot.style.setProperty('--wm-vv-top', `${Math.round(vvTop)}px`)
+    } else {
+      wmRoot.style.removeProperty('--wm-vv-h')
+      wmRoot.style.removeProperty('--wm-vv-top')
+    }
+  }
+  window.visualViewport?.addEventListener('resize', syncVirtualKeyboard)
+  window.visualViewport?.addEventListener('scroll', syncVirtualKeyboard)
+  addEventListener('resize', () => {
+    if (document.activeElement !== wmSearchInput) baseViewportH = Math.max(innerHeight, window.visualViewport?.height ?? innerHeight)
+    syncVirtualKeyboard()
+    syncSheetVisibility()
+  }, { passive: true })
 
   // ── Apple Maps-style Quick POI Search & Category Suggestions ──
   const getSearchAnchor = (useMapCenter = false): { x: number; z: number } => {
@@ -2884,6 +3638,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (entrySession) {
       selectEntrySpot({ x: poi.x, z: poi.z, name: poi.name, subtitle: subtitleParts.join(' · ') }, true)
     } else {
+      destMeta = {
+        categoryId: poi.categoryId,
+        categoryLabel: poi.categoryLabel,
+        address: poi.address,
+        neighborhood: poi.neighborhood,
+        kind: poi.source,
+        isGarage: poi.categoryId === 'garages',
+        isDoorSmash: searchCategoryId === 'doorsmash' || poi.categoryId === 'doorsmash',
+      }
       setDestination(poi.x, poi.z, poi.name)
       if (fromList) frameRouteOrPoint(poi.x, poi.z)
     }
@@ -2903,23 +3666,25 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   const rebuildCategoryPills = () => {
     categoryPillsDirty = false
     const idx = getSearchIndex()
+    const onShift = readShiftActive()
+    lastRenderedShift = onShift
     wmCatStrip.replaceChildren()
-    for (const cat of SEARCH_CATEGORIES) {
-      if (!cat.pill) continue
-      const count = idx.countForCategory(cat.id)
-      // Once places are loaded (or on non-SF towns), hide empty categories so every pill always delivers real hits!
-      if (map && count === 0) continue
+    const appendPill = (cat: SearchCategory, extraClass?: string) => {
       const btn = document.createElement('button')
       btn.type = 'button'
-      btn.className = 'wm-cat-pill'
+      btn.className = extraClass ? `wm-cat-pill ${extraClass}` : 'wm-cat-pill'
       btn.dataset.cat = cat.id
       btn.setAttribute('role', 'listitem')
+      const dot = document.createElement('span')
+      dot.className = 'wm-cat-dot'
+      dot.setAttribute('aria-hidden', 'true')
+      dot.style.setProperty('--dot-col', cat.dotColor ?? cat.color)
       const ico = document.createElement('span')
       ico.className = 'wm-cat-ico'
-      ico.innerHTML = iconSvg(cat.icon, 13)
+      ico.innerHTML = iconSvg(cat.icon, 14)
       const lbl = document.createElement('span')
-      lbl.textContent = cat.label
-      btn.append(ico, lbl)
+      lbl.textContent = cat.pillLabel ?? cat.label
+      btn.append(dot, ico, lbl)
       btn.addEventListener('click', (e) => {
         e.stopPropagation()
         if (searchCommitted && searchCategoryId === cat.id) {
@@ -2929,6 +3694,18 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         runSearch(cat.label, { categoryId: cat.id, useMapCenter: false, frame: true })
       })
       wmCatStrip.append(btn)
+    }
+    // Dynamic DoorSmash filter chip: prepended ONLY while an active DoorSmash delivery shift is running (#1340).
+    if (onShift && !entrySession) {
+      const dsCat = getCategory('doorsmash')
+      if (dsCat) appendPill(dsCat, 'wm-cat-doorsmash')
+    }
+    for (const cat of SEARCH_CATEGORIES) {
+      if (!cat.pill) continue
+      const count = idx.countForCategory(cat.id)
+      // Once places are loaded (or on non-SF towns), hide empty categories so every pill always delivers real hits!
+      if (map && count === 0) continue
+      appendPill(cat)
     }
     syncCategoryPillStates()
   }
@@ -3222,6 +3999,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (active) wmHoverPill.hidden = true
     syncCategoryPillStates()
     updateSearchHereVisibility()
+    syncSheetVisibility()
+    syncVirtualKeyboard()
     if (active) renderSearchList()
   }
 
@@ -3241,11 +4020,41 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       bounds,
       limit: 220,
     })
+    let items = res.items
+    let total = res.total
+    const resolvedId = options.categoryId ?? res.resolvedCategory?.id ?? null
+    if (resolvedId === 'doorsmash' && waypoints.length > 0) {
+      // Prepend active DoorSmash pickup & drop-off stops ahead of general SF pickup surge hotspots.
+      const stopItems: SearchResultItem[] = waypoints.map((st, idx) => ({
+        poi: {
+          id: `ds:stop:${st.id || idx}`,
+          name: st.name,
+          x: st.x,
+          z: st.z,
+          categoryId: 'doorsmash',
+          categoryLabel: st.kind === 'dropoff' ? 'Drop-off Zone' : st.kind === 'shop' ? 'Supermarket Pickup' : 'Pickup Restaurant',
+          rawCategory: st.kind ?? 'pickup',
+          address: st.subtitle ?? '',
+          neighborhood: getSearchIndex().nearestNeighborhood(st.x, st.z),
+          tagline: 'ACTIVE DOORSMASH SHIFT',
+          source: 'shop',
+          color: st.kind === 'dropoff' ? BAYOS_MAP_TOKENS.green : BAYOS_MAP_TOKENS.accent,
+          icon: 'bag',
+          priority: 30,
+          nameNorm: st.name.toLowerCase(),
+          hayNorm: st.name.toLowerCase(),
+        },
+        distM: Math.hypot(st.x - anchor.x, st.z - anchor.z),
+        score: 2000 - idx,
+      }))
+      items = [...stopItems, ...items]
+      total += stopItems.length
+    }
     searchQuery = q || res.resolvedCategory?.label || ''
     wmSearchInput.value = searchQuery
-    searchCategoryId = options.categoryId ?? res.resolvedCategory?.id ?? null
-    searchResults = res.items
-    searchTotal = res.total
+    searchCategoryId = resolvedId
+    searchResults = items
+    searchTotal = total
     searchCommitted = true
     searchOpen = true
     activeRowIndex = -1
@@ -3276,8 +4085,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       })
     }
 
-    if (options.frame && res.items.length > 0) {
-      frameSearchResults(res.items, anchor)
+    if (options.frame && items.length > 0) {
+      frameSearchResults(items, anchor)
       searchCamAnchor = { x: wmCam.tCx, z: wmCam.tCz }
     } else {
       searchCamAnchor = { x: wmCam.cx, z: wmCam.cz }
@@ -3327,13 +4136,19 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     wmSearchCard.addEventListener(ev, (e) => e.stopPropagation())
     wmRouteCard.addEventListener(ev, (e) => e.stopPropagation())
     wmSearchHereBtn.addEventListener(ev, (e) => e.stopPropagation())
+    wmQjPill.addEventListener(ev, (e) => e.stopPropagation())
   }
   wmSearchInput.addEventListener('focus', () => {
     if (!searchOpen) {
       searchOpen = true
       if (!searchCommitted) searchAnchor = getSearchAnchor(false)
       syncSearchUi()
+    } else {
+      syncVirtualKeyboard()
     }
+  })
+  wmSearchInput.addEventListener('blur', () => {
+    syncVirtualKeyboard()
   })
   wmSearchInput.addEventListener('input', () => {
     searchQuery = wmSearchInput.value
@@ -3436,10 +4251,12 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       targetOffsetY: 0,
       playerX: p.x,
       playerZ: p.z,
-      routeAlong: entrySession ? 0 : (progress?.alongM ?? 0),
+      // On the BayOS fullscreen map, draw the glowing Golden Gate Vermilion GPS route & chevrons on the crisp 2D overlay
+      // canvas (`drawFullscreenOverlay`), suppressing the GPU shader's legacy neon-pink ribbon and beacon cleanly.
+      routeAlong: 1e9,
       routeFadeLen: 0,
       time,
-      destActive: !!pin,
+      destActive: false,
       destX: pin?.x ?? 0,
       destZ: pin?.z ?? 0,
       night: clamp(1 - opts.day(), 0, 1),
@@ -3492,6 +4309,27 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         return
       }
     }
+    // Check if user clicked near a rendered Garage / Store marker pin (24 px hit radius) for instant auto-routing!
+    if (!entrySession && projectedMarkers.length > 0) {
+      let pickedMarker: MapMarker | null = null, bestMd = 24
+      for (const pm of projectedMarkers) {
+        const d = Math.hypot(pm.x - px, pm.y - py)
+        if (d < bestMd) { bestMd = d; pickedMarker = pm.marker }
+      }
+      if (pickedMarker) {
+        const idx = getSearchIndex()
+        const matched = idx.pois.find((poi) => poi.name === pickedMarker!.name && Math.hypot(poi.x - pickedMarker!.x, poi.z - pickedMarker!.z) < 40)
+        destMeta = {
+          categoryId: matched?.categoryId ?? 'garages',
+          categoryLabel: matched?.categoryLabel ?? 'Body Shop & Respray',
+          address: matched?.address ?? '',
+          neighborhood: matched?.neighborhood ?? idx.nearestNeighborhood(pickedMarker.x, pickedMarker.z),
+          isGarage: true,
+        }
+        setDestination(pickedMarker.x, pickedMarker.z, pickedMarker.name)
+        return
+      }
+    }
     // Check if user clicked near a rendered landmark pin (24 px hit radius) for crisp landmark snapping!
     let pickedPlace: MapPlace | null = null, bestD = 24
     for (const pp of projectedPlaces) {
@@ -3502,6 +4340,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       if (entrySession) {
         selectEntrySpot({ x: pickedPlace.x, z: pickedPlace.z, name: pickedPlace.name })
       } else {
+        destMeta = {
+          kind: pickedPlace.kind,
+          categoryId: pickedPlace.kind === 'park' ? 'parks' : pickedPlace.kind === 'hospital' ? 'hospitals' : 'landmarks',
+          neighborhood: nearestHood(pickedPlace.x, pickedPlace.z) ?? 'San Francisco',
+        }
         setDestination(pickedPlace.x, pickedPlace.z, pickedPlace.name)
       }
       return
@@ -3526,6 +4369,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       const sub = snap?.street ? describeSpot(map, cx, cz) : 'Custom starting spot'
       selectEntrySpot({ x: cx, z: cz, name: label, subtitle: sub !== label ? sub : 'Custom starting spot' })
     } else {
+      destMeta = null
       setDestination(cx, cz)
     }
   }
@@ -3982,7 +4826,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     const used: [number, number, number, number][] = []
     const stageR = wmStage.getBoundingClientRect()
     let leftChromeRight = 14
-    for (const el of wmRoot.querySelectorAll<HTMLElement>('.wm-search, .wm-route-card, .wm-tools, .wm-close-wrap, .wm-dock, .wm-search-here')) {
+    for (const el of wmRoot.querySelectorAll<HTMLElement>('.wm-search, .wm-route-card, .wm-qj-pill, .wm-tools, .wm-close-wrap, .wm-dock, .wm-search-here')) {
       if (el.hidden || !el.offsetParent) continue
       const r = el.getBoundingClientRect()
       if (r.width > 2 && r.height > 2) {
@@ -4050,6 +4894,92 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         const boxH = sub ? 26 : 16
         const show = isHov || isSel || fits(lx - 2, ly - 9, lx + tw + 4, ly - 9 + boxH)
         searchLabelPlacements.push({ cl, label, sub, lx, ly, show })
+      }
+    }
+
+    // 0. Glowing animated Golden Gate Vermilion (#FF5533) GPS route line + travelling directional chevrons (#1340).
+    if (!entrySession && route && route.points.length >= 4) {
+      const pts = route.points
+      const cum = route.cum
+      const nv = pts.length >> 1
+      const startAlong = progress ? Math.max(0, progress.alongM - 2) : 0
+      const screenPts: [number, number][] = []
+      for (let i = 0; i < nv; i++) {
+        if (i + 1 < nv && cum[i + 1] < startAlong) continue
+        let wx = pts[i * 2], wz = pts[i * 2 + 1]
+        if (cum[i] < startAlong && i + 1 < nv && cum[i + 1] > cum[i]) {
+          const t = (startAlong - cum[i]) / (cum[i + 1] - cum[i])
+          wx += (pts[(i + 1) * 2] - wx) * t
+          wz += (pts[(i + 1) * 2 + 1] - wz) * t
+        }
+        const pr = projectMapPoint(vp, wx, 1.2, wz, cssW, cssH)
+        if (!pr) continue
+        const prev = screenPts[screenPts.length - 1]
+        if (!prev || Math.hypot(pr[0] - prev[0], pr[1] - prev[1]) >= 1.5) {
+          screenPts.push([pr[0], pr[1]])
+        }
+      }
+      if (screenPts.length >= 2) {
+        const strokePoly = () => {
+          ctx.beginPath()
+          ctx.moveTo(screenPts[0][0], screenPts[0][1])
+          for (let i = 1; i < screenPts.length; i++) ctx.lineTo(screenPts[i][0], screenPts[i][1])
+          ctx.stroke()
+        }
+        ctx.save()
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        // Wide Vermilion bloom halo
+        ctx.shadowColor = 'rgba(255, 85, 51, 0.62)'
+        ctx.shadowBlur = 14
+        ctx.lineWidth = 14
+        ctx.strokeStyle = 'rgba(255, 85, 51, 0.24)'
+        strokePoly()
+        // Subtle dark obsidian casing for high contrast over bright sunlit streets
+        ctx.shadowBlur = 0
+        ctx.lineWidth = 8.5
+        ctx.strokeStyle = 'rgba(18, 18, 21, 0.56)'
+        strokePoly()
+        // Core Golden Gate Vermilion ribbon
+        ctx.lineWidth = 5.8
+        ctx.strokeStyle = BAYOS_MAP_TOKENS.accent
+        strokePoly()
+        // Warm sunlit filament
+        ctx.lineWidth = 2.2
+        ctx.strokeStyle = '#FFC8A8'
+        strokePoly()
+
+        // Animated travelling directional chevrons pointing toward destination (static under reduced motion).
+        const reduce = reducedMotion.matches || html.dataset.vxMotion === 'reduce'
+        const spacing = 64
+        const phase = reduce ? 0 : (time * 42) % spacing
+        let accPx = 0
+        let nextAt = 24 + phase
+        ctx.lineWidth = 1.9
+        ctx.strokeStyle = '#FFF5EC'
+        for (let i = 1; i < screenPts.length; i++) {
+          const [ax, ay] = screenPts[i - 1], [bx, by] = screenPts[i]
+          const seg = Math.hypot(bx - ax, by - ay)
+          if (seg < 1e-3) continue
+          while (nextAt <= accPx + seg) {
+            const u = (nextAt - accPx) / seg
+            const cx = ax + (bx - ax) * u
+            const cy = ay + (by - ay) * u
+            const ang = Math.atan2(by - ay, bx - ax)
+            ctx.save()
+            ctx.translate(cx, cy)
+            ctx.rotate(ang)
+            ctx.beginPath()
+            ctx.moveTo(-4, -3.5)
+            ctx.lineTo(1.5, 0)
+            ctx.lineTo(-4, 3.5)
+            ctx.stroke()
+            ctx.restore()
+            nextAt += spacing
+          }
+          accPx += seg
+        }
+        ctx.restore()
       }
     }
 
@@ -4129,24 +5059,49 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       const pillW = tw + 22, pillH = 22
       const bx = pr[0] - 8, by = pr[1] - pillH * 0.5
       const showLabel = isDest || isHover || fits(bx, by, bx + pillW, by + pillH)
-      // Calm cartographic dot marker
-      ctx.beginPath()
-      ctx.arc(pr[0], pr[1], isHover || isDest ? 5.2 : 4, 0, Math.PI * 2)
-      ctx.fillStyle = isDest ? '#d47245' : p.kind === 'park' ? '#6ee7b7' : '#ede7dc'
-      ctx.fill()
-      ctx.lineWidth = 1.6
-      ctx.strokeStyle = '#12161d'
-      ctx.stroke()
+      // Signal Green (#2EE578) park pin badge or calm warm-bone landmark dot
+      if (p.kind === 'park' && !isDest) {
+        const prR = isHover ? 11 : 9.5
+        ctx.save()
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'
+        ctx.shadowBlur = 5
+        ctx.beginPath()
+        ctx.moveTo(pr[0] - prR * 0.52, pr[1] - 4)
+        ctx.lineTo(pr[0] + prR * 0.52, pr[1] - 4)
+        ctx.lineTo(pr[0], pr[1] + 2)
+        ctx.closePath()
+        ctx.fillStyle = BAYOS_MAP_TOKENS.green
+        ctx.fill()
+        ctx.beginPath()
+        ctx.arc(pr[0], pr[1] - prR - 2, prR, 0, Math.PI * 2)
+        ctx.fillStyle = BAYOS_MAP_TOKENS.green
+        ctx.fill()
+        ctx.shadowBlur = 0
+        ctx.lineWidth = 1.6
+        ctx.strokeStyle = BAYOS_MAP_TOKENS.ink
+        ctx.stroke()
+        ctx.translate(pr[0], pr[1] - prR - 2)
+        drawPinGlyph(ctx, 'tree', prR, '#121215')
+        ctx.restore()
+      } else {
+        ctx.beginPath()
+        ctx.arc(pr[0], pr[1], isHover || isDest ? 5.2 : 4, 0, Math.PI * 2)
+        ctx.fillStyle = isDest ? BAYOS_MAP_TOKENS.accent : BAYOS_MAP_TOKENS.ink
+        ctx.fill()
+        ctx.lineWidth = 1.6
+        ctx.strokeStyle = BAYOS_MAP_TOKENS.bg
+        ctx.stroke()
+      }
       if (showLabel && !isDest) {
-        const lx = pr[0] + 9, ly = pr[1]
-        ctx.fillStyle = isHover ? 'rgba(22, 27, 36, 0.94)' : 'rgba(18, 22, 29, 0.84)'
+        const lx = pr[0] + (p.kind === 'park' ? 14 : 9), ly = p.kind === 'park' ? pr[1] - 11 : pr[1]
+        ctx.fillStyle = isHover ? 'rgba(22, 22, 26, 0.94)' : 'rgba(18, 18, 21, 0.86)'
         ctx.beginPath()
         ctx.roundRect(lx - 4, ly - 10, tw + 10, 20, 6)
         ctx.fill()
-        ctx.strokeStyle = isHover ? 'rgba(94, 234, 212, 0.55)' : 'rgba(237, 231, 220, 0.16)'
+        ctx.strokeStyle = isHover ? 'rgba(255, 85, 51, 0.55)' : 'rgba(244, 241, 234, 0.14)'
         ctx.lineWidth = 1
         ctx.stroke()
-        ctx.fillStyle = '#ede7dc'
+        ctx.fillStyle = BAYOS_MAP_TOKENS.ink
         ctx.fillText(p.name, lx + 1, ly + 0.5)
       }
     }
@@ -4180,32 +5135,45 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         const isHov = cl === hoveredCluster || (cl.kind === 'single' && poi.id === hoveredSearchPoiId)
         const r = cl.kind === 'cluster' ? (isHov ? 15 : 13.5) : (isHov || isSel ? 14 : 11.5)
 
-        // Subtle mint-cyan / warm-cream halo for hovered/selected result
+        // Semantic BayOS halo & pin fill (Amber Garages, Signal Green Parks, Vermilion DoorSmash/selected)
+        const isGaragePin = poi.categoryId === 'garages'
+        const isParkPin = poi.categoryId === 'parks'
+        const isDsPin = searchCategoryId === 'doorsmash' || poi.categoryId === 'doorsmash'
+        const semanticFill = isSel
+          ? BAYOS_MAP_TOKENS.accent
+          : isGaragePin
+            ? BAYOS_MAP_TOKENS.amber
+            : isParkPin
+              ? BAYOS_MAP_TOKENS.green
+              : isDsPin
+                ? (poi.rawCategory === 'dropoff' ? BAYOS_MAP_TOKENS.green : BAYOS_MAP_TOKENS.accent)
+                : '#1c1c21'
+        const glyphInk = isParkPin && !isSel ? '#121215' : '#ffffff'
+
         if (isHov || isSel) {
           ctx.beginPath()
           ctx.arc(cl.x, cl.y, r + 5, 0, Math.PI * 2)
-          ctx.fillStyle = isSel ? 'rgba(94, 234, 212, 0.24)' : 'rgba(237, 231, 220, 0.20)'
+          ctx.fillStyle = isSel ? 'rgba(255, 85, 51, 0.28)' : 'rgba(244, 241, 234, 0.20)'
           ctx.fill()
         }
 
-        // Monochrome dark-slate disc (inverts to warm cream when selected)
         ctx.save()
         ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
         ctx.shadowBlur = 9
         ctx.shadowOffsetY = 2
         ctx.beginPath()
         ctx.arc(cl.x, cl.y, r, 0, Math.PI * 2)
-        ctx.fillStyle = isSel ? '#ede7dc' : '#1a202a'
+        ctx.fillStyle = cl.kind === 'cluster' ? '#1c1c21' : semanticFill
         ctx.fill()
         ctx.shadowBlur = 0
         ctx.shadowOffsetY = 0
-        ctx.lineWidth = isHov || isSel ? 2 : 1.6
-        ctx.strokeStyle = cl.kind === 'cluster' ? '#5eead4' : isSel ? '#12161d' : 'rgba(237, 231, 220, 0.82)'
+        ctx.lineWidth = isHov || isSel ? 2.1 : 1.7
+        ctx.strokeStyle = cl.kind === 'cluster' ? BAYOS_MAP_TOKENS.accent : BAYOS_MAP_TOKENS.ink
         ctx.stroke()
         ctx.restore()
 
         if (cl.kind === 'cluster') {
-          ctx.fillStyle = '#ede7dc'
+          ctx.fillStyle = BAYOS_MAP_TOKENS.ink
           ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, monospace'
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
@@ -4213,25 +5181,25 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         } else {
           ctx.save()
           ctx.translate(cl.x, cl.y)
-          drawPinGlyph(ctx, poi.icon, r, isSel ? '#12161d' : '#ede7dc')
+          drawPinGlyph(ctx, poi.icon, r, glyphInk)
           ctx.restore()
         }
 
-        // Crisp outlined warm-cream label beside pin
+        // Crisp outlined warm-bone label beside pin
         if (show) {
           ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
           ctx.textAlign = 'left'
           ctx.textBaseline = 'middle'
           ctx.lineWidth = 3.4
-          ctx.strokeStyle = 'rgba(14, 18, 24, 0.92)'
+          ctx.strokeStyle = 'rgba(18, 18, 21, 0.92)'
           ctx.strokeText(label, lx, ly)
-          ctx.fillStyle = '#ede7dc'
+          ctx.fillStyle = BAYOS_MAP_TOKENS.ink
           ctx.fillText(label, lx, ly)
           if (sub) {
             ctx.font = '500 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif'
             ctx.lineWidth = 3.0
             ctx.strokeText(sub, lx, ly + 13)
-            ctx.fillStyle = 'rgba(237, 231, 220, 0.72)'
+            ctx.fillStyle = BAYOS_MAP_TOKENS.inkDim
             ctx.fillText(sub, lx, ly + 13)
           }
         }
@@ -4239,10 +5207,11 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.restore()
     }
 
+    projectedMarkers.length = 0
     const marked = entrySession ? null : opts.markers?.()
-    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true)
+    if (marked?.length) drawMarkers(ctx, marked, (x, z) => projectMapPoint(vp, x, 1.5, z, cssW, cssH), cssW, cssH, 11, false, true, projectedMarkers)
 
-    // 4. Player sight cone + mint-cyan reticle directional arrow badge
+    // 4. Golden Gate Vermilion (#FF5533) player heading arrow with soft Vermilion halo (#1340)
     if (!entrySession) {
       const pProj = projectMapPoint(vp, cam.playerX, 2, cam.playerZ, cssW, cssH)
       if (pProj) {
@@ -4250,39 +5219,40 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         const relYaw = wrapAngle(playerYaw - cam.yaw)
         ctx.save()
         ctx.translate(px, py)
-        ctx.rotate(relYaw)
-        const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 44)
-        grad.addColorStop(0, 'rgba(94, 234, 212, 0.34)')
-        grad.addColorStop(1, 'rgba(94, 234, 212, 0.0)')
+        // Translucent Vermilion radar aura ring
+        const halo = ctx.createRadialGradient(0, 0, 5, 0, 0, 26)
+        halo.addColorStop(0, 'rgba(255, 85, 51, 0.36)')
+        halo.addColorStop(0.65, 'rgba(255, 85, 51, 0.16)')
+        halo.addColorStop(1, 'rgba(255, 85, 51, 0)')
         ctx.beginPath()
-        ctx.moveTo(0, 0)
-        ctx.arc(0, 0, 44, -Math.PI * 0.5 - 0.45, -Math.PI * 0.5 + 0.45)
-        ctx.closePath()
-        ctx.fillStyle = grad
+        ctx.arc(0, 0, 26, 0, Math.PI * 2)
+        ctx.fillStyle = halo
         ctx.fill()
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
-        ctx.shadowBlur = 8
         ctx.beginPath()
-        ctx.arc(0, 0, 11, 0, Math.PI * 2)
-        ctx.fillStyle = '#12161d'
-        ctx.fill()
-        ctx.lineWidth = 2.1
-        ctx.strokeStyle = '#5eead4'
+        ctx.arc(0, 0, 17, 0, Math.PI * 2)
+        ctx.strokeStyle = 'rgba(255, 85, 51, 0.45)'
+        ctx.lineWidth = 1.4
         ctx.stroke()
-        ctx.shadowBlur = 0
+        ctx.rotate(relYaw)
+        ctx.shadowColor = 'rgba(255, 85, 51, 0.65)'
+        ctx.shadowBlur = 10
         ctx.beginPath()
-        ctx.moveTo(0, -6.2)
-        ctx.lineTo(4.8, 4.6)
-        ctx.lineTo(0, 1.8)
-        ctx.lineTo(-4.8, 4.6)
+        ctx.moveTo(0, -11.5)
+        ctx.lineTo(9.2, 8.5)
+        ctx.lineTo(0, 4.2)
+        ctx.lineTo(-9.2, 8.5)
         ctx.closePath()
-        ctx.fillStyle = '#ede7dc'
+        ctx.fillStyle = BAYOS_MAP_TOKENS.accent
         ctx.fill()
+        ctx.shadowBlur = 0
+        ctx.lineWidth = 2.0
+        ctx.strokeStyle = BAYOS_MAP_TOKENS.ink
+        ctx.stroke()
         ctx.restore()
       }
     }
 
-    // 5. Active Terracotta GPS Destination Pin (or Entry Start Pin) + Drop Ripple + Floating Tag
+    // 5. Active Golden Gate Vermilion (#FF5533) GPS Destination Pin (or Entry Start Pin) + Drop Ripple + Floating Tag
     const pinTarget = entrySession ? entryTarget : (destination && route ? destination : null)
     if (pinTarget) {
       const dProj = projectMapPoint(vp, pinTarget.x, 1.5, pinTarget.z, cssW, cssH)
@@ -4294,43 +5264,43 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
           const k = age / 0.85
           ctx.beginPath()
           ctx.arc(dx, dy, 8 + k * 32, 0, Math.PI * 2)
-          ctx.strokeStyle = `rgba(212, 114, 69, ${(1 - k) * 0.85})`
+          ctx.strokeStyle = `rgba(255, 85, 51, ${(1 - k) * 0.85})`
           ctx.lineWidth = 2.2 * (1 - k * 0.5)
           ctx.stroke()
         }
         const bounce = age >= 0 && age < 0.35 && !reducedMotion.matches && html.dataset.vxMotion !== 'reduce'
           ? -Math.sin((age / 0.35) * Math.PI) * 9 : 0
         ctx.translate(dx, dy + bounce)
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.58)'
+        ctx.shadowColor = 'rgba(255, 85, 51, 0.52)'
         ctx.shadowBlur = 12
         ctx.beginPath()
         ctx.moveTo(0, 0)
         ctx.bezierCurveTo(-11, -12, -13, -24, 0, -28)
         ctx.bezierCurveTo(13, -24, 11, -12, 0, 0)
         ctx.closePath()
-        ctx.fillStyle = '#d47245'
+        ctx.fillStyle = destMeta?.isGarage ? BAYOS_MAP_TOKENS.amber : BAYOS_MAP_TOKENS.accent
         ctx.fill()
         ctx.lineWidth = 2
-        ctx.strokeStyle = '#ede7dc'
+        ctx.strokeStyle = BAYOS_MAP_TOKENS.ink
         ctx.stroke()
         ctx.shadowBlur = 0
         ctx.beginPath()
         ctx.arc(0, -17.5, 4, 0, Math.PI * 2)
-        ctx.fillStyle = '#ede7dc'
+        ctx.fillStyle = BAYOS_MAP_TOKENS.ink
         ctx.fill()
 
         const rem = !entrySession && route ? (progress ? progress.remainingM : route.totalM) : 0
-        const tag = entrySession ? pinTarget.name : `${pinTarget.name} · ${formatDistance(rem)}`
+        const tag = entrySession ? pinTarget.name : `${pinTarget.name} · ${formatCompactDistance(rem)}`
         ctx.font = '600 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif'
         const tw = ctx.measureText(tag).width + 18
-        ctx.fillStyle = 'rgba(18, 22, 29, 0.92)'
+        ctx.fillStyle = 'rgba(18, 18, 21, 0.92)'
         ctx.beginPath()
         ctx.roundRect(-tw * 0.5, -56, tw, 23, 8)
         ctx.fill()
-        ctx.strokeStyle = 'rgba(212, 114, 69, 0.56)'
+        ctx.strokeStyle = 'rgba(255, 85, 51, 0.52)'
         ctx.lineWidth = 1.2
         ctx.stroke()
-        ctx.fillStyle = '#ede7dc'
+        ctx.fillStyle = BAYOS_MAP_TOKENS.ink
         ctx.textAlign = 'center'
         ctx.textBaseline = 'middle'
         ctx.fillText(tag, 0, -44.2)
@@ -4516,6 +5486,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     // 2. Fullscreen Map Mode (interactive pan/zoom/tilt + crisp 4x MSAA full-viewport render)
     if (isOpen) {
+      if (readShiftActive() !== lastRenderedShift) {
+        rebuildCategoryPills()
+        if (!readShiftActive() && searchCategoryId === 'doorsmash') closeSearch(true)
+      }
       // Smooth keyboard WASD / Arrow panning
       const moveFwd = (wmHeld.has(actions.codeOf('moveForward')) || wmHeld.has('ArrowUp') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveBack')) || wmHeld.has('ArrowDown') ? 1 : 0)
       const moveSide = (wmHeld.has(actions.codeOf('moveRight')) || wmHeld.has('ArrowRight') ? 1 : 0) - (wmHeld.has(actions.codeOf('moveLeft')) || wmHeld.has('ArrowLeft') ? 1 : 0)
@@ -4692,8 +5666,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       if (isOpen) {
         isOpen = false
         wmHeld.clear()
-        wmRoot.classList.remove('open')
+        wmRoot.classList.remove('open', 'kbd-open')
+        wmRoot.removeAttribute('data-kbd')
         html.classList.remove('map-open')
+        setModalOpen(false)
         leaveInput?.(); leaveInput = null
       }
       wmRoot.hidden = false
@@ -4708,6 +5684,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       html.classList.remove('map-dive')
       wmRoot.style.removeProperty('opacity')
       if (!isOpen) { wmRoot.hidden = true; releaseWm() }
+    }
+  }
+
+  const setShiftActive = (active: boolean | null) => {
+    shiftOverride = active
+    const onShift = readShiftActive()
+    if (onShift !== lastRenderedShift) {
+      rebuildCategoryPills()
+      if (!onShift && searchCategoryId === 'doorsmash') closeSearch(true)
     }
   }
 
@@ -4755,6 +5740,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         pois: getSearchIndex().pois.length,
       }
     },
+    get shiftActive() { return readShiftActive() },
+    get sheetState() { return sheetState },
     camera(): MapCameraSnapshot {
       return { cx: wmCam.cx, cz: wmCam.cz, yaw: wmCam.yaw, tilt: wmCam.tilt, span: wmCam.span, extrude: wmCam.extrude }
     },
@@ -4775,6 +5762,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     clearSearch() {
       closeSearch(true)
     },
+    setShiftActive,
+    setSheetState,
     setMapData(next: MapData) {
       map = next
       featuredPlaces = next.places.filter((p) => p.featured)

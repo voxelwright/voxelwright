@@ -71,10 +71,11 @@ The weapon wheel has eight slots, clockwise from twelve o'clock (`WEAPON_SLOTS` 
 | Straight into the seat, and back (landscape, when enabled in Settings → Controls → Experimental) | V | Seat (hover things); while driving, Cam goes round to the seat. Never on an upright phone | R3 |
 | Get out | F | Exit (top-right utility rail) | Y / Triangle |
 | **Map** | | | |
-| Open and close | M (once in the city), Esc closes | Tap the minimap | View / Share |
-| Quick POI search | `/` focuses search, Enter commits, Esc clears | Tap search bar or category pill | - |
-| Route to a place | Click it, a pin, a search result or a chip | Tap it | - |
-| Clear the route | Backspace, Delete or a right-click | - | - |
+| Open and close | M (once in the city); M, Esc or B closes | Tap the minimap; top-bar Close | View / Share; B / Circle closes |
+| Quick POI search | `/` focuses search, Enter commits, Esc clears | Tap search bar or filter chip (`Garages`, `Coffee`, `Restaurants`, `Landmarks`, plus `DoorSmash` during a shift) | - |
+| Route to a place (instant) | Click any pin, street, search result or Quick-Jump landmark | Tap any pin, street, search result or Quick-Jump row | - |
+| Fast Travel (when routed) | Space, or click `⚡ FAST TRAVEL` | Tap `⚡ FAST TRAVEL` in the bottom sheet | - |
+| Clear the route | Backspace, Delete, `×` or right-click | Tap `×` or pull down the Peek sheet | - |
 | Zoom | Wheel, = and - | Pinch | - |
 | Pan | Drag, W A S D or the arrows | Drag | - |
 | Turn and tilt | Right-drag or Shift-drag | - | - |
@@ -615,7 +616,7 @@ In-game controls use the slim **Voxelmorphism 2.0** hardware layer (`engine/kit/
 - **Unobstructed play:** on desktop on foot, permanent Phone and Radio dock buttons stay hidden until keyboard focus or an unread alert (`ArrowUp` / `P` opens Phone, `N` cycles stations, `Shift+N` opens Radio); the driving cluster shows a slim OLED readout with a 12-segment LED RPM grid; the `Tab` tool wheel is stepped-octagonal; and touch play uses an open hollow thumbstick gimbal that stays transparent even under reduced transparency (`html[data-vx-solid="1"]`).
 - **Four shared hardware finishes:** switch between `alloy`, `walnut`, `smoke`, and `opal` in the five-tab **Settings console (`Esc`)** (`WORLD & SKY`, `GRAPHICS`, `CONTROLS`, `COMFORT`, `AUDIO & SYS`, `engine/page/realm-ui.ts`), saved under `vw.uiFinish` and persisted alongside custom keybinds (`vw.keybinds.v1`), retired first-run cues (`vw.cuesRetired.v1`), and comfort/accessibility flags (`vw.uiAccess.v1`). Opening the phone stows Settings automatically so overlays never collide.
 - **Titanium Phone OS (`ArrowUp` / `P`):** hosts DoorSmash, Valet (garage/summon), and the unified Radio app (with CarPlay alignment while driving), using warm charcoal/cream titanium chrome and 1:1 swipe-to-stow momentum (`engine/page/phone.ts`, `delivery-ui.ts`, `summon.ts`, `radio-ui.ts`, `carplay.ts`).
-- **Hybrid minimap and SF map (`M`):** a compact bolted hardware bezel (`164×102` desktop, `110×66` phone landscape, `104×64` portrait) opens onto a calm dark-slate 2D/3D cartographic map with monochrome SVG POI pins, unconditional `16px` search (`/`), horizontally scrollable category chips, and on mobile a draggable bottom sheet for search under which the destination card stays put (`engine/page/minimap.ts`, `map-search.ts`).
+- **Hybrid minimap and BayOS World Map (`M`):** a compact bolted hardware bezel (`164×102` desktop, `110×66` phone landscape, `104×64` portrait) opens onto the full-screen BayOS Navigation 2D/3D World Map (`#1340`, `data-vx-surface="software"`, `html[data-vx-modal-open="1"]` suppressing underlying HUD chrome). Warm frosted-obsidian chrome (`rgba(18, 18, 21, 0.88)`, `blur(16px)` with solid fallback under reduced transparency) pairs Golden Gate Vermilion (`#FF5533`) active controls, glowing animated GPS routes and direct `⚡ FAST TRAVEL` CTAs with Signal Green (`#2EE578`) route/park markers and Amber (`#FF9F2E`) Garage wrench pins. Clicking or tapping any pin or street calculates and activates the GPS route immediately with zero double-confirm; a dynamic `DoorSmash` filter chip prepends first while a delivery shift is active and hides off-shift. Desktop keeps a top-left stationary Selected Location Card, top-right dynamic `× Close [M]` pill, bottom-right `3D/2D · Recenter · +/−` capsule, and bottom-center unclipped Quick-Jump Landmark Bar (`Golden Gate Bridge · Transamerica Pyramid · Salesforce Tower · Pier 39`). Mobile portrait and landscape switch to a unified top search bar with integrated `Close`, right-edge controls below the filter chips, a 2-phase swipeable bottom destination sheet (`Quick Jump ⌃` ↔ Compact Peek ↔ ~52% Half-Sheet with Garage service tags and tabular Quick-Jump distances, pulling down to clear), and keyboard-aware `visualViewport` hiding during search (`engine/page/minimap.ts`, `map-search.ts`, `world-map-ui.ts`).
 
 ## What the game remembers
 
@@ -728,7 +729,7 @@ Run one from `engine/` with `node test/<name>.mjs`.
 | Auto Stores | `engine/page/auto-stores.ts`, `engine/page/auto-store-ui.ts`, `engine/page/showroom-light.ts`, `engine/page/features/auto-stores.ts` | `engine/test/auto-stores.mjs`, `engine/test/auto-stores-card.mjs` |
 | Traffic & robotaxis | `engine/page/street.ts`, `engine/page/robotaxi-services.ts`, `engine/page/ojai-sculpt.ts`, `engine/page/robotaxi.ts` | `engine/test/street.mjs`, `engine/test/crash-stack.mjs`, `engine/test/sf-robotaxi.mjs` |
 | HUD | `engine/page/hud.ts`, `engine/page/hud-shell.ts`, `engine/page/actions.ts`, `engine/page/play-hud.ts`, `engine/page/radial.ts` | `engine/test/ui-gates.mjs`, `engine/test/hud-ui.mjs`, `engine/test/hud-thumb-keys.mjs`, `engine/test/sf-hud.mjs`, `engine/test/feedback-anomalies.mjs` |
-| Map and GPS | `engine/page/minimap.ts`, `engine/page/map-search.ts`, `engine/page/gps.ts` | `engine/test/sf-map.mjs`, `engine/test/map-search.mjs` |
+| Map and GPS | `engine/page/minimap.ts`, `engine/page/map-search.ts`, `engine/page/world-map-ui.ts`, `engine/page/gps.ts` | `engine/test/sf-map.mjs`, `engine/test/map-search.mjs`, `engine/test/map-card.mjs` |
 | Gamepad | `engine/page/gamepad.ts` | `engine/test/gamepad.mjs` |
 | Sky and weather | `engine/page/modes.ts`, `engine/page/almanac.ts`, `engine/page/weather.ts` | `engine/test/almanac.mjs`, `engine/test/sf-modes.mjs` |
 | Signs | `engine/page/boards.ts`, `engine/page/boards-gate.ts`, `engine/page/signs.ts` | `engine/test/boards-gate.mjs`, `engine/test/sf-boards-gate.mjs`, `engine/test/sf-boards.mjs`, `engine/test/sf-leaving.mjs`, `engine/test/sf-type.mjs` |
