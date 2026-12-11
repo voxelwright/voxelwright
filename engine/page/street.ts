@@ -40,7 +40,7 @@ import type { Me } from './person.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { fitCabin, isWornLook } from './living.ts'
-import type { CarEntryTarget } from './car-entry.ts'
+import { seatTransfer, type CarEntryTarget, type CarEntryTargetPose } from './car-entry.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { KIT_REACH, KITS_KEPT, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
@@ -4152,6 +4152,7 @@ export function street(o: {
       p.yaw = yaw; p.seed = seed
       p.sfResident = true
       p.sfSpecialist = undefined
+      p.carEntry = undefined
       p.inCar = undefined
       p.cabinHeight = undefined
       p.cabinHalfW = undefined
@@ -4279,6 +4280,7 @@ export function street(o: {
       p.seed = trafficDriverSeed(c.id)
       p.sfResident = true
       p.sfSpecialist = c.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined
+      p.carEntry = undefined
       p.inCar = true
       p.cabinHeight = cab.cabinHeight
       p.cabinHalfW = cab.cabinHalfW
@@ -4315,11 +4317,14 @@ export function street(o: {
       const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0, sfResident: true }) as { -readonly [K in keyof Person]: Person[K] }
       const at = p.at as [number, number, number]
       at[0] = ed.x; at[1] = ed.y; at[2] = ed.z
-      p.yaw = ed.yaw
+      // Stagger backwards facing the door, then turn toward the escape path.
+      const turn = Math.min(1, ed.age / 0.63)
+      p.yaw = ed.yaw + Math.PI * (1 - turn * turn * (3 - 2 * turn))
       p.frame = undefined
       p.seed = ed.seed
       p.sfResident = true
       p.sfSpecialist = ed.sfSpecialist
+      p.carEntry = undefined
       p.inCar = undefined
       p.cabinHeight = undefined
       p.cabinHalfW = undefined
@@ -4340,6 +4345,18 @@ export function street(o: {
       p.down = 0
       p.glance = 0
       p.struck = reeling ? { t: ed.age, way: ed.struckWay } : undefined
+      if (ed.rise) {
+        const { seat, rot, cab, doorYaw, t } = ed.rise
+        const frac = 1 - t / DRIVER_RISE_SECONDS
+        const { frame, seatBlend } = seatTransfer(at, at, seat, rot, doorYaw, cab, frac, true)
+        // Leave the final standing frames in world yaw for the turn into the run.
+        p.frame = frac > 0.28 ? frame : undefined
+        p.yaw = p.frame ? 0 : doorYaw
+        p.cabinHeight = cab.cabinHeight
+        p.cabinHalfW = cab.cabinHalfW
+        p.carEntry = { phase: 'enter', t: DRIVER_RISE_SECONDS - t, duration: DRIVER_RISE_SECONDS, seatBlend }
+        p.struck = undefined
+      }
       const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
       qp.lod = 1; qp.archetype = 'driver'; qp.activity = reeling ? 'startled' : 'fleeing'; qp.phase = undefined
@@ -8411,7 +8428,10 @@ export function street(o: {
   }
 
   // ── Ejected NPC drivers pulled out of occupied traffic cars (#1279) ──
+  // The pull has just under a second left when the driver leaves the seat.
+  const DRIVER_RISE_SECONDS = 0.92
   interface EjectedDriver {
+    rise?: { seat: [number, number, number]; rot: [number, number, number, number]; cab: TrafficDriverCabin; doorYaw: number; t: number }
     seed: number
     sfSpecialist?: Person['sfSpecialist']
     x: number; y: number; z: number
@@ -8423,7 +8443,7 @@ export function street(o: {
     stride: number
   }
   const ejectedDrivers: EjectedDriver[] = []
-  const ejectDriver = (car: Car, worldAt: readonly [number, number, number], outDir: readonly [number, number, number]): boolean => {
+  const ejectDriver = (car: Car, worldAt: readonly [number, number, number], outDir: readonly [number, number, number], sample: CarEntryTargetPose): boolean => {
     if (car.driverEjected || car.model.kind === 'robotaxi' || car.model.kind === 'cable' || car.model.kind === 'tram') return false
     car.driverEjected = true
     car.driven = false
@@ -8436,7 +8456,10 @@ export function street(o: {
     const ox = outDir[0] / ol, oz = outDir[2] / ol
     const g = feetAt(worldAt[0], worldAt[2])
     const y = Number.isFinite(g) && Math.abs(g - worldAt[1]) <= 25 ? g : worldAt[1]
+    // Capture the seat at release. A disappearing car must never take the pedestrian with it.
+    const cab = driverCabinOf(car.model)
     ejectedDrivers.push({
+      rise: cab?.enclosed ? { seat: sample.placeLocal(cab.seat), rot: [...sample.rot], cab, doorYaw: Math.atan2(-ox, oz), t: 0 } : undefined,
       seed,
       sfSpecialist: car.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined,
       x: worldAt[0], y, z: worldAt[2],
@@ -8453,6 +8476,11 @@ export function street(o: {
     if (!(dt > 0) || !ejectedDrivers.length) return
     for (let i = ejectedDrivers.length - 1; i >= 0; i--) {
       const ed = ejectedDrivers[i]
+      if (ed.rise) {
+        ed.rise.t += dt
+        if (ed.rise.t < DRIVER_RISE_SECONDS) continue
+        ed.rise = undefined
+      }
       ed.age += dt
       if (ed.age >= ed.maxAge) { ejectedDrivers.splice(i, 1); continue }
       const reeling = ed.age < 0.72
@@ -8571,8 +8599,8 @@ export function street(o: {
         car.doorFL = rad > 0.001 ? rad : 0
         if (car.thing) car.thing.doorFL = car.doorFL
       },
-      ejectOccupant(worldAt, outDir) {
-        return ejectDriver(car, worldAt, outDir)
+      ejectOccupant(worldAt, outDir, sample) {
+        return ejectDriver(car, worldAt, outDir, sample)
       },
       ensureAwake,
       completeMount() {

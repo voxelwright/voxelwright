@@ -287,6 +287,32 @@ try {
   }))
   check(cleared.drawn === 0 && cleared.hasVault === false, 'avatar.clear() restores voxel figure cleanly')
 
+  // #1405. Exercise the actual one-clip-per-frame lending queue on two shipped
+  // rigs. A moving NPC must be able to change actions without losing the run.
+  await page.evaluate(async () => {
+    const e = globalThis.engine, look = e.view()
+    await e.avatar.use('/characters/resident-05-dog-walker.chr')
+    await e.avatar.setNpc(1405, '/characters/npc-s01-sfpd-patrol.chr')
+    const x = look.eye[0] + look.forward[0] * 48, z = look.eye[2] + look.forward[2] * 48
+    const npc = { seed: 1405, at: [x, e.feet(x, z), z], yaw: 0, walking: 1, running: 1, pace: 32,
+      weaponAnim: { tool: 'rifle', ads: true, fireAge: Infinity } }
+    globalThis.motionNpc = npc
+    e.folk.from.push(() => [npc])
+  })
+  await page.waitForFunction(() => {
+    const a = globalThis.engine.folk.characters.animOf(1405)
+    return a && a.asset.clipAliases.rifleFire !== undefined && a.upperClip === a.asset.clipAliases.rifleAim
+  }, null, { timeout: 30_000 })
+  await page.evaluate(() => { globalThis.motionNpc.weaponAnim.fireAge = 0.05 })
+  await waitFrames(page, 3)
+  const runningShot = await page.evaluate(() => {
+    const e = globalThis.engine, a = e.folk.characters.animOf(1405)
+    e.folk.from.pop()
+    e.avatar.clear()
+    return a.activeClip === a.asset.clipAliases.run && a.upperClip === a.asset.clipAliases.rifleFire
+  })
+  check(runningShot, '#1405 an NPC wearing the patrol rig keeps running while switching from aim to fire')
+
   // The same resident seeds keep their models as people enter and leave the near draw range.
   const slugs = ['resident-01-test', 'resident-02-test']
   const chef = 'npc-s05-street-chef'
@@ -391,8 +417,11 @@ try {
     e.folk.from.push(() => [...lost, globalThis.characterTestLost.one])
   })
   // While the failing load is under way they count, so the radius closes in; it then grows back at 8 m a second.
-  await page.waitForTimeout(6000)
-  await waitFrames(page, 6)
+  // Growth uses capped simulation time. Six wall seconds can be less than three
+  // simulated seconds on a busy GPU. Wait for the 40 m subject to come into range.
+  await waitFrames(page, 6) // let the new crowd replace the previous frame’s budget
+  await page.waitForFunction(() => globalThis.engine.avatar.status().drawRadius > 400, null, { timeout: 30_000 })
+  await waitFrames(page, 2)
   // Drawn now: their animation was stepped on frames after this point, not only before the failures were counted.
   const lost = await page.evaluate(async () => {
     const e = globalThis.engine, chars = e.folk.characters

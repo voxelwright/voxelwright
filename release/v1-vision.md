@@ -63,7 +63,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 
 - **No voxel characters ever (hard rule):** Player characters and NPCs — just like cars — must **never** appear as voxels at any distance, crowd count, hit state, or ragdoll. Unlike cars (which keep a 10 cm coarse voxel core underneath their mesh, `#1141`), characters have **no voxel internals either**. Remove the 45 m / >64-NPC voxel fallback (`#1097`) and keep every visible character as a Style C mesh (using mesh LODs / distance culling instead of voxel figures).
 - **Look & world integration:** Character models match Style C planar sculpted design (clean facets, matte-satin roughness) and sit convincingly in the world's lighting (real cast/received dynamic sun shadows, AO, GI, and matching materials — `#1065`, `#1066`, `#1078`).
-- **Animations & crowd feel:** Most common player and NPC interactions — locomotion (idle, walk, run, sprint, step-phase blends, strafing/backwards clips, smooth turn facing — `#1083`) and on-foot combat — are animated competently without jarring snaps; crowds have seeded height variety and staggered clip start phases (`#1097`).
+- **Animations & crowd feel** (#1083, #1405). Player and NPC motion should feel as polished and absorbing as a high-end open-world action game. Running, sprinting, turning, strafing, backing up, shooting, getting into cars and stepping out must carry the character's weight through the whole action. Watch the feet stay planted, the hands meet the door and the hips settle into the seat. Check every rig for twists, sliding and abrupt changes at gameplay speed. Crowds keep seeded height variety and staggered clip phases (#1097).
 - **Real skeletal clips only (hard rule, 2026-12-10):** Never hand-code full-body procedural poses or quaternion animations in TypeScript (`character-anim.ts` procedural layering is strictly limited to micro-adjustments on top of real clips: slope pitch, aim/head look-at, idle timing/phase stagger, slight recoil). Source clips via Mixamo optical mocap (Tier 1, using autonomous browser/desktop only on non-MacBook machines) or Tencent HY-Motion 1.0 on Colab GPU (Tier 2), validate with Just Add Z `motion_check`, and pack once into the `style-c.chr` donor rig so `character-borrow.ts` retargets them across the entire cast.
 
 ---
@@ -218,6 +218,8 @@ Keep these **out** of Milestone `Public Release 1`:
 ---
 
 ## Decision Log
+
+- **2026-12-11 (Owner, #1405)** raised the animation bar for the player and NPCs. The everyday motions and the transitions between them should make the world feel alive enough to keep playing. Judge the rig in motion, including a run into a shot and a complete trip through the driver's door.
 
 - **2026-12-11 (Owner, #1378):** The issue's Vermilion `#FF4726` is read as the existing `--vx-vermilion` (`#FF4F24`) token, not a second accent; Ice Cyan, Warm Bone and Signal Emerald join the kit as `--vx-n2o-ice`, `--vx-bone` and `--vx-signal-emerald`.
 - **2026-12-11 (Owner):** Locked **Wave 2 Hardware Craft, Engine-First WebGPU UI Library, Same-Origin Studio Routing & Complete v1 UI/HUD Spec** (`#1351`–`#1355`, `#1359`, `#1360`, `#1367`, `#1371`, `#1372`, `#1376`, `#1378`, `#1379`, `#1380`, `#1383`, `#1385`; private visual archive `~/.village/ui-refs/v1-hud/01`–`67`):

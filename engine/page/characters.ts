@@ -33,7 +33,7 @@ import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
-import { BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
+import { ACTION_CLIPS, BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from './bay.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -508,6 +508,7 @@ interface GpuCharacterModel {
   lastUsedFrame: number
   /** How many donor packs its borrowing last planned against, and the slots still to bake. */
   borrowFor: number
+  needsActions: boolean
   borrowKeys: CanonicalClipKey[]
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
@@ -1459,6 +1460,7 @@ export function createCharacterRenderer(
       uploadMs: Math.round(performance.now() - t0),
       bytes,
       borrowFor: 0,
+      needsActions: false,
       borrowKeys: [],
     }
     models.set(id, loaded)
@@ -1490,6 +1492,23 @@ export function createCharacterRenderer(
     })
   }
 
+  async function completeDonor(asset: CharacterAsset): Promise<CharacterAsset> {
+    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && asset.clipAliases[k] === undefined)
+    if (!missing.length || asset.bones.leftFoot < 0 || asset.bones.rightFoot < 0) return asset
+    const url = `/characters/${SF_PLAYER_SKIN}.chr?shipped=1`
+    try {
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const buf = await res.arrayBuffer()
+      const donor = parseCharacterAuto(buf, { name: SF_PLAYER_SKIN, source: url })
+      releaseBuffer(buf)
+      return borrowClips(asset, [donor], missing)
+    } catch (e) {
+      lastError = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}`
+      return asset
+    }
+  }
+
   async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
     const { id, url } = resolveCharacterUrl(nameOrUrl)
     const force = Boolean(opts?.force) || /[?&]v=/.test(url)
@@ -1513,7 +1532,10 @@ export function createCharacterRenderer(
         const asset = parseCharacterAuto(buf, { name: id, source: url })
         const byteLength = buf.byteLength
         releaseBuffer(buf)
-        return await uploadAsset(id, asset, byteLength)
+        // A locally imported player can shadow the shipped donor. Fill its
+        // missing slots before lending from it, keeping the local skin and takes.
+        const ready = id === SF_PLAYER_SKIN ? await completeDonor(asset) : asset
+        return await uploadAsset(id, ready, byteLength)
       } catch (e) {
         lastError = e instanceof Error ? e.message : String(e)
         throw e
@@ -1546,7 +1568,11 @@ export function createCharacterRenderer(
 
   /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
   function stepBorrow(): void {
-    if (residentRoster.length === 0 && specialistRoster.size === 0 && models.size <= 1) return
+    if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
+      // A standalone prop or partial rig cannot play full-body donor clips.
+      const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
+      if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
+    }
     const slugs = donorSlugs()
     const donors: CharacterAsset[] = []
     for (const slug of slugs) {
@@ -1555,21 +1581,26 @@ export function createCharacterRenderer(
       else if (!loading.has(slug) && !failedDonors.has(slug)) void load(slug).catch(() => { failedDonors.add(slug) })
     }
     if (!donors.length) return
+    let next: GpuCharacterModel | undefined
     for (const m of models.values()) {
       // The default skin borrows only while someone else is the player (it lacks `sit`, which others lend it).
       if (m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN) continue
       if (m.borrowFor !== donors.length) {
         m.borrowFor = donors.length
-        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined)
+        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined &&
+          (m.needsActions || !ACTION_CLIPS.includes(k)))
       }
-      const key = m.borrowKeys.shift()
-      if (key === undefined) continue
-      try {
-        m.asset = borrowClips(m.asset, donors, [key])
-      } catch (e) {
-        lastError = `lending ${key} to ${m.id}: ${e instanceof Error ? e.message : String(e)}`
-      }
-      return
+      if (!m.borrowKeys.length) continue
+      // Service the player and active combatants first, still only one bake a frame.
+      if (m.id === playerAvatarId) { next = m; break }
+      if (!next || (m.needsActions && !next.needsActions)) next = m
+    }
+    const key = next?.borrowKeys.shift()
+    if (!next || key === undefined) return
+    try {
+      next.asset = borrowClips(next.asset, donors, [key])
+    } catch (e) {
+      lastError = `lending ${key} to ${next.id}: ${e instanceof Error ? e.message : String(e)}`
     }
   }
 
@@ -1620,6 +1651,8 @@ export function createCharacterRenderer(
       const { id } = resolveCharacterUrl(nameOrUrl)
       const info = await load(nameOrUrl, opts)
       playerAvatarId = id
+      const m = models.get(id)
+      if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
     },
     async setNpcDefaultAvatar(nameOrUrl, opts) {
@@ -1725,6 +1758,7 @@ export function createCharacterRenderer(
       const model = models.get(id)
       if (!model) return decline('loading')
       model.lastUsedFrame = frameNo
+      if (p.weaponAnim && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {
         const clips = model.asset.clipAliases

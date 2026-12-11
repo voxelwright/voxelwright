@@ -1,5 +1,5 @@
 // Physical vehicle entry state machine (#1279):
-//   approach -> open -> [pull if occupied] -> enter -> driving
+//   approach -> open -> [pull if occupied] -> enter -> driving -> exit -> close -> on foot
 //
 // Pure TypeScript with zero WebGPU or DOM imports so `engine/test/car-entry.mjs` exercises every phase,
 // fleet door-anchor alignment, OBB-aware approach path, occupant ejection, door swing, and interruption
@@ -9,7 +9,7 @@
 import { NAMED } from './moves.ts'
 import type { Doing, PersonCarEntryAnim } from './people.ts'
 
-export type CarEntryPhase = 'idle' | 'approach' | 'open' | 'pull' | 'enter'
+export type CarEntryPhase = 'idle' | 'approach' | 'open' | 'pull' | 'enter' | 'exit' | 'close'
 
 export type CarEntryAbortReason =
   | 'cancel'
@@ -38,8 +38,8 @@ const FRONTS: readonly (readonly [number, number, number])[] = [
   [0, 0, -1],
 ]
 
-/** Lateral stand-off outside the driver's door flank (cells; 5.5 cells = 0.55 m) so hands reach the handle without clipping. */
-export const DOOR_STANDOFF_CELLS = 5.5
+/** Lateral stand-off outside the driver's door flank (cells; 4.4 cells = 0.44 m) so hands reach the handle without clipping. */
+export const DOOR_STANDOFF_CELLS = 4.4
 /** Lateral stand-off beside an open vehicle with no door (scooter/kart, cells). */
 export const OPEN_VEHICLE_STANDOFF_CELLS = 4.5
 /** Maximum driver-door swing angle (radians; ~62 deg). */
@@ -69,17 +69,22 @@ export const CAR_ENTRY_ENTER_DUR_S = 1.77
 /** Normalized clip progress in `pull` when the seated occupant is yanked out onto the street. */
 export const CAR_ENTRY_PULL_EJECT_FRAC = 0.42
 /** Normalized clip progress in `open` over which the driver's door swings from 0 to `DOOR_OPEN_MAX_RAD`. */
-export const CAR_ENTRY_OPEN_DOOR_START = 0.28
-export const CAR_ENTRY_OPEN_DOOR_END = 0.85
+// The wrist reaches the panel on frame 15 of 41 and pulls back through frame 27.
+export const CAR_ENTRY_OPEN_DOOR_START = 15 / 41
+export const CAR_ENTRY_OPEN_DOOR_END = 27 / 41
 /** Normalized clip progress in `enter` over which the driver's door swings shut from `DOOR_OPEN_MAX_RAD` to 0. */
 export const CAR_ENTRY_CLOSE_DOOR_START = 0.68
 export const CAR_ENTRY_CLOSE_DOOR_END = 0.98
 /**
  * Model-space yaw turn baked into `car_enter` from standing-facing-door (`f=0`) to seated-facing-wheel (`f=1`, radians).
- * Blending root yaw from `doorFaceYaw` (`carYaw + PI/2`) to `carYaw + CAR_ENTRY_ENTER_CLIP_YAW_OFFSET` aligns the
- * seated body straight forward along `carYaw` with zero twist when `inCar` (`Driving`) takes over.
+ * Cancel this turn while the entrance clip is playing. Fade the correction out with that clip.
  */
 export const CAR_ENTRY_ENTER_CLIP_YAW_OFFSET = 0.93
+// Leave a stationary car with the same captured sit and reach, scrubbed in reverse.
+// Keep the quick dismount for a moving or overturned vehicle.
+const EXIT_MAX_SPEED = 3
+const EXIT_RISE_SECONDS = 1.28
+const EXIT_CLOSE_SECONDS = 0.85
 /** Minimum vehicle up-vector Y component (~56 deg tilt); a flipped/rolled vehicle aborts entry cleanly. */
 export const CAR_ENTRY_MAX_TILT_COS = 0.55
 /** Grace window (seconds) ignoring pre-held movement keys after starting entry so walking up + tapping F never self-cancels. */
@@ -150,7 +155,7 @@ export interface CarEntryTarget {
   /** Sets the driver's door open angle in radians (`0` = closed). */
   setDoorAngle?(rad: number): void
   /** Physically ejects the seated NPC occupant out onto the street beside the driver's door. Returns true if ejected. */
-  ejectOccupant?(worldAt: readonly [number, number, number], outDir: readonly [number, number, number]): boolean
+  ejectOccupant?(worldAt: readonly [number, number, number], outDir: readonly [number, number, number], sample: CarEntryTargetPose): boolean
   /** Begins waking a sleeping street vehicle in the background so it is ready by the end of `enter`. */
   ensureAwake?(): void
   /** Finalizes seating the player into driving control. */
@@ -203,6 +208,9 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
   const t = clamp01((x - e0) / Math.max(1e-6, e1 - e0))
   return t * t * (3 - 2 * t)
 }
+/** The captured pelvis reaches the cushion near frame 39 of 53. */
+export const drivingBlend = (fraction: number): number => smoothstep(0.73, 0.98, fraction)
+
 const wrapAngle = (a: number): number => {
   let r = a
   while (r > Math.PI) r -= Math.PI * 2
@@ -252,6 +260,25 @@ function nlerpQuat(a: readonly number[], b: readonly number[], t: number): [numb
   const w = a[3] + (b[3] * s - a[3]) * u
   const l = Math.hypot(x, y, z, w) || 1
   return [x / l, y / l, z / l, w / l]
+}
+
+/** Place a rider at the recorded point in the sit, shared by the player and departing drivers.
+ * The outside foot stays planted until the inner leg lifts. Unwind the take's turn as Driving replaces it. */
+export function seatTransfer(
+  at: [number, number, number], outside: readonly number[], seat: readonly number[],
+  rot: readonly number[], doorYaw: number, cabin: { localYaw: number; enclosed: boolean }, frac: number, pulled = false,
+) {
+  const travel = smoothstep(0.29, 0.81, frac)
+  // A displaced driver travels farther, carried by the pull even after clearing the sill.
+  const across = pulled ? smoothstep(0.04, 0.92, frac) : travel
+  at[0] = outside[0] + (seat[0] - outside[0]) * across
+  at[1] = outside[1] + (seat[1] - outside[1]) * travel
+  at[2] = outside[2] + (seat[2] - outside[2]) * across
+  const seatBlend = cabin.enclosed ? smoothstep(0.35, 0.94, frac) : 0
+  const turn = CAR_ENTRY_ENTER_CLIP_YAW_OFFSET * (1 - drivingBlend(frac))
+  const qStart = quatFromPersonYaw(doorYaw)
+  const qEnd = mulQuat(rot, quatFromPersonYaw(cabin.localYaw + turn))
+  return { seatBlend, frame: nlerpQuat(qStart, qEnd, smoothstep(0.28, 0.78, frac)) }
 }
 
 /**
@@ -396,6 +423,7 @@ export interface CarEntryController {
   readonly target: CarEntryTarget | null
   readonly anchors: CarEntryAnchors | null
   start(target: CarEntryTarget, startFeet: readonly [number, number, number], startYaw: number): boolean
+  startExit(target: CarEntryTarget, groundAt: NonNullable<CarEntryStepInput['groundAt']>): boolean
   step(input: CarEntryStepInput): CarEntryStepResult
   cancel(reason?: CarEntryAbortReason): boolean
   reset(): void
@@ -499,10 +527,9 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     const rx = -fz
     const rz = fx
     const up = rotateQuat(pose.rot, [0, 1, 0])
-    const carYaw = Math.atan2(fx, -fz)
     // Standing outside the driver's left door (-r), facing INTO the vehicle (+r):
     const doorFaceYaw = Math.atan2(rx, -rz)
-    return { fx, fz, rx, rz, upY: up[1], carYaw, doorFaceYaw }
+    return { fx, fz, rx, rz, upY: up[1], doorFaceYaw }
   }
 
   const setSafeExterior = (x: number, y: number, z: number): void => {
@@ -581,8 +608,10 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         seatBlend: 0,
       }
     }
-    const moveName = p === 'open' ? 'car_open' : p === 'pull' ? 'car_pull' : 'car_enter'
-    const move: Doing = { move: NAMED[moveName], t: phaseTime }
+    const clip = p === 'exit' ? 'enter' : p === 'close' ? 'open' : p
+    const moveName = clip === 'open' ? 'car_open' : clip === 'pull' ? 'car_pull' : 'car_enter'
+    const t = p === 'exit' || p === 'close' ? Math.max(0, phaseDuration - phaseTime) : phaseTime
+    const move: Doing = { move: NAMED[moveName], t }
     return {
       at: [curAt[0], curAt[1], curAt[2]],
       yaw: yawOverride ?? curYaw,
@@ -591,7 +620,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       running: 0,
       pace: 0,
       stride: curStride,
-      carEntry: { phase: p, t: phaseTime, duration: phaseDuration, seatBlend },
+      carEntry: { phase: clip, t, duration: phaseDuration, seatBlend },
       move,
       moveName,
       enclosed: anc.enclosed,
@@ -654,6 +683,37 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     return true
   }
 
+  const startExit: CarEntryController['startExit'] = (next, groundAt) => {
+    if (phase !== 'idle') return false
+    const anc = computeCarEntryAnchors(next.spec)
+    const sample = next.sample()
+    if (!anc.hasDoor || !sample?.alive || sample.speed > EXIT_MAX_SPEED) return false
+    const basis = worldBasis(sample, anc)
+    if (basis.upY < CAR_ENTRY_MAX_TILT_COS) return false
+    const [x, refY, z] = sample.placeLocal(anc.doorStandLocal)
+    const y = groundAt(x, z, refY)
+    if (!Number.isFinite(y) || Math.abs(y - refY) > 4) return false
+    // Check the whole landing and the path from the sill. A blocked side keeps
+    // the normal dismount's search for a clear alternative.
+    if (solidAt) {
+      for (let across = -2; across <= anc.doorStandoff; across += 0.5) {
+        for (const along of [-2, 0, 2]) {
+          const px = x + basis.rx * across + basis.fx * along
+          const pz = z + basis.rz * across + basis.fz * along
+          for (let h = 2; h <= 17; h++) if (solidAt(px, y + h, pz)) return false
+        }
+      }
+    }
+    const closing = closingDoors.findIndex(c => c.target.id === next.id)
+    if (closing >= 0) closingDoors.splice(closing, 1)
+    setSafeExterior(x, y, z)
+    target = next
+    anchors = anc
+    lastAbortReason = null
+    startPhase('exit', EXIT_RISE_SECONDS)
+    return step({ dt: 0, groundAt }).active
+  }
+
   const step: CarEntryController['step'] = (input) => {
     const dt = Number.isFinite(input.dt) && input.dt > 0 ? Math.min(0.1, input.dt) : 0
     stepClosingDoors(dt)
@@ -677,7 +737,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     const basis = worldBasis(sample, anc)
     if (basis.upY < CAR_ENTRY_MAX_TILT_COS) return abort('flipped', true)
 
-    const maxSpeed = phase === 'approach' ? CAR_ENTRY_MAX_TARGET_SPEED : CAR_ENTRY_MAX_COMMITTED_SPEED
+    const leaving = phase === 'exit' || phase === 'close'
+    const maxSpeed = leaving ? EXIT_MAX_SPEED : phase === 'approach' ? CAR_ENTRY_MAX_TARGET_SPEED : CAR_ENTRY_MAX_COMMITTED_SPEED
     if (sample.speed > maxSpeed) return abort('too_fast', true)
 
     // Player cancellation & movement override during `approach` or `open`.
@@ -691,12 +752,13 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     }
 
     const doorWorld = sample.placeLocal(anc.doorStandLocal)
+    if (leaving && Math.hypot(doorWorld[0] - safeExterior[0], doorWorld[2] - safeExterior[2]) > 3) return abort('too_far', true)
     const groundY = (x: number, z: number, refY: number): number => {
       if (!input.groundAt) return refY
       const g = input.groundAt(x, z, refY)
       return Number.isFinite(g) && Math.abs(g - refY) <= 25 ? g : refY
     }
-    const doorY = groundY(doorWorld[0], doorWorld[2], sample.center[1] - anc.seatLocal[1] * 0.25)
+    const doorY = leaving ? safeExterior[1] : groundY(doorWorld[0], doorWorld[2], doorWorld[1])
 
     let doorOpenedNow = false
     let occupantEjectedNow = false
@@ -711,10 +773,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
 
       if (distToDoor <= DOOR_APPROACH_ARRIVE_CELLS) {
         if (!wayClear(curAt, doorWorld[0], doorWorld[2])) return abort('blocked', true)
-        curAt[0] = doorWorld[0]
-        curAt[1] = doorY
-        curAt[2] = doorWorld[2]
-        setSafeExterior(curAt[0], curAt[1], curAt[2])
+        // Let followDoor finish the last fraction of the step without a jump.
         curWalking = 0
         curRunning = 0
         curPace = 0
@@ -762,16 +821,25 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       const afterDist = Math.hypot(doorWorld[0] - curAt[0], doorWorld[2] - curAt[2])
       if (afterDist <= DOOR_APPROACH_ARRIVE_CELLS) {
         if (!wayClear(curAt, doorWorld[0], doorWorld[2])) return abort('blocked', true)
-        curAt[0] = doorWorld[0]
-        curAt[1] = doorY
-        curAt[2] = doorWorld[2]
-        setSafeExterior(curAt[0], curAt[1], curAt[2])
+        // Let followDoor finish the last fraction of the step without a jump.
         curWalking = 0
         curRunning = 0
         curPace = 0
         beginCommittedEntry(activeTarget, anc)
       }
       poseOut = buildPose(phase as Exclude<CarEntryPhase, 'idle'>, anc, undefined, 0)
+      return { active: true, phase, completed: false, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
+    }
+
+    if (phase === 'close') {
+      const remaining = 1 - clamp01(phaseTime / phaseDuration)
+      doorAngle = DOOR_OPEN_MAX_RAD * smoothstep(CAR_ENTRY_OPEN_DOOR_START, CAR_ENTRY_OPEN_DOOR_END, remaining)
+      activeTarget.setDoorAngle?.(doorAngle)
+      if (phaseTime >= phaseDuration || (doorAngle === 0 && moveMag > 0.25)) {
+        clearState(null, false)
+        return { active: false, phase: 'idle', completed: true, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
+      }
+      poseOut = buildPose('close', anc, undefined, 0)
       return { active: true, phase, completed: false, aborted: null, doorOpenedNow: false, occupantEjectedNow: false }
     }
 
@@ -813,7 +881,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
         const ejectWorld = sample.placeLocal(anc.ejectLocal)
         const ejectY = groundY(ejectWorld[0], ejectWorld[2], doorY)
         const outDir: [number, number, number] = [-basis.rx, 0, -basis.rz]
-        const didEject = activeTarget.ejectOccupant?.([ejectWorld[0], ejectY, ejectWorld[2]], outDir) ?? false
+        const didEject = activeTarget.ejectOccupant?.([ejectWorld[0], ejectY, ejectWorld[2]], outDir, sample) ?? false
         // Never climb in on top of a driver who is still in the seat.
         if (!didEject && activeTarget.hasOccupant()) return abort('eject_failed', true)
         occupantEjected = didEject
@@ -827,32 +895,32 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return { active: true, phase, completed: false, aborted: null, doorOpenedNow: false, occupantEjectedNow }
     }
 
-    // Phase 4: `enter` — step into the doorway, lower pelvis into driver's seat, shut door, hand off to driving.
-    const frac = clamp01(phaseTime / Math.max(0.05, phaseDuration))
+    // One path in both directions. Keep the outside foot on the street until
+    // the inside leg is lifted, then transfer weight as the pelvis lowers.
+    const progress = clamp01(phaseTime / phaseDuration)
+    const frac = leaving ? 1 - progress : progress
     const seatWorld = sample.placeLocal(anc.seatLocal)
-    if (wayClear(safeExterior, doorWorld[0], doorWorld[2])) setSafeExterior(doorWorld[0], doorY, doorWorld[2])
-
-    const moveT = smoothstep(0.16, 0.88, frac)
-    curAt[0] = doorWorld[0] + (seatWorld[0] - doorWorld[0]) * moveT
-    curAt[1] = doorY + (seatWorld[1] - doorY) * moveT
-    curAt[2] = doorWorld[2] + (seatWorld[2] - doorWorld[2]) * moveT
-
-    const seatYawEnd = wrapAngle(basis.carYaw + CAR_ENTRY_ENTER_CLIP_YAW_OFFSET)
-    const yawT = smoothstep(0.28, 0.95, frac)
-    curYaw = lerpAngle(basis.doorFaceYaw, seatYawEnd, yawT)
-
-    const seatBlend = anc.enclosed ? smoothstep(0.35, 0.98, frac) : 0
-    // Blend the full 3D root orientation from upright `doorFaceYaw` into the vehicle's exact sloped/turned
-    // cabin frame `sample.rot * Ry(localYaw + CAR_ENTRY_ENTER_CLIP_YAW_OFFSET)` (with `yaw = 0` so `sample.rot`
-    // and world yaw are never double-applied on turned or sloped San Francisco streets!).
-    const qStart = quatFromPersonYaw(basis.doorFaceYaw)
-    const qEnd = mulQuat(sample.rot, quatFromPersonYaw(anc.localYaw + CAR_ENTRY_ENTER_CLIP_YAW_OFFSET))
-    const frame = nlerpQuat(qStart, qEnd, yawT)
+    if (!leaving && wayClear(safeExterior, doorWorld[0], doorWorld[2])) setSafeExterior(doorWorld[0], doorY, doorWorld[2])
+    doorWorld[1] = doorY
+    const { seatBlend, frame } = seatTransfer(curAt, leaving ? safeExterior : doorWorld, seatWorld, sample.rot, basis.doorFaceYaw, anc, frac)
 
     if (anc.hasDoor) {
       const closeFactor = smoothstep(CAR_ENTRY_CLOSE_DOOR_START, CAR_ENTRY_CLOSE_DOOR_END, frac)
       doorAngle = DOOR_OPEN_MAX_RAD * (1 - closeFactor)
       activeTarget.setDoorAngle?.(doorAngle)
+    }
+
+    if (phase === 'exit') {
+      if (!doorOpenedSent && doorAngle > 0.01) {
+        doorOpenedSent = true
+        doorOpenedNow = true
+      }
+      if (progress >= 1) {
+        curYaw = basis.doorFaceYaw
+        startPhase('close', EXIT_CLOSE_SECONDS)
+        poseOut = buildPose('close', anc, undefined, 0)
+      } else poseOut = buildPose('exit', anc, frame, seatBlend, 0)
+      return { active: true, phase, completed: false, aborted: null, doorOpenedNow, occupantEjectedNow: false }
     }
 
     if (phaseTime >= phaseDuration) {
@@ -906,6 +974,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     get target() { return target },
     get anchors() { return anchors },
     start,
+    startExit,
     step,
     cancel,
     reset,

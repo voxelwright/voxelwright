@@ -146,14 +146,20 @@
       "label": "v1:chars",
       "targetLevel": "L3",
       "currentLevel": "L1",
-      "summary": "Style C planar characters sit naturally in world light (shadows, AO, GI, materials) with competent locomotion & combat animations.",
+      "summary": "Style C planar characters sit naturally in world light (shadows, AO, GI, materials) with grounded, expressive player and NPC movement through locomotion, combat and vehicle interactions.",
       "gates": [
         "node engine/test/character-gpu.mjs",
-        "node engine/test/character-skin.mjs"
+        "node engine/test/character-skin.mjs",
+        "node engine/test/character-motion.mjs",
+        "node engine/test/car-entry.mjs",
+        "node engine/test/car-collision-entry.mjs"
       ],
       "watchedPaths": [
         "engine/page/characters.ts",
         "engine/page/character-anim.ts",
+        "engine/page/character-borrow.ts",
+        "engine/page/car-entry.ts",
+        "engine/page/main/car-entry-runtime.ts",
         "engine/page/character-ragdoll.ts",
         "engine/page/avatar-ctrl.ts"
       ],
@@ -161,7 +167,8 @@
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
         { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066) + flat-road shoe height (#1078)", "done": false },
-        { "id": "chars-locomotion", "text": "Competent locomotion & combat animations without jarring snaps (#1083)", "done": false }
+        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed, with natural weight shifts through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
+        { "id": "chars-car-motion", "text": "Player and NPC car entry and exit match hand, door, foot and seat contact through the driving handoff (#1405)", "done": false }
       ],
       "signoffs": []
     },

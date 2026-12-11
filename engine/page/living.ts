@@ -965,6 +965,8 @@ export function living(o: {
   person?: (id: number) => boolean
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   onEnter?: (thing: Thing) => boolean
+  /** A voluntary exit only. Wrecks and scripted dismounts must still release immediately. */
+  onExit?: (thing: Thing) => boolean
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   suppressEnter?: () => boolean
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye that rides out of what stands. */
@@ -4300,7 +4302,10 @@ export function living(o: {
       if (blocked) axes.go = axes.turn = axes.rise = 0
       const asked = blocked ? undefined : once
       once = undefined
-      if (asked === 'leave') { mount(null); return false }
+      if (asked === 'leave') {
+        if (!isDrive || !o.onExit?.(riding)) mount(null)
+        return false
+      }
       const boostAsk = isDrive && !blocked && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.

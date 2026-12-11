@@ -23,6 +23,7 @@ export type AnimPath = 'translation' | 'rotation' | 'scale'
 export type CanonicalClipKey =
   | 'idle'
   | 'walk'
+  | 'briskWalk'
   | 'run'
   | 'sprint'
   | 'jump'

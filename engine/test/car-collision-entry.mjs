@@ -6,6 +6,8 @@
 //    and still allows entering the car with KeyF.
 //
 //   node test/car-collision-entry.mjs
+import { readFileSync } from 'node:fs'
+import { parseCharacterPack, writeCharacterPack } from '../page/character-format.ts'
 import { planParkedWakes } from '../page/street.ts'
 import { STRUCK_FIGURE_MASK } from '../page/told.ts'
 import { start, still } from './kit.mjs'
@@ -73,10 +75,17 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 // ── 2. Real Chrome WebGPU check: running on foot into a physical car ──
 const { city, check: kitCheck, finish } = await start()
 try {
-  const page = await city('fire=0&people=0&hour=11', { size: [1280, 720], dpr: 1 })
+  const page = await city('fire=0&people=0&hour=11&scale=0.5', { size: [1280, 720], dpr: 1 })
   await still(page)
+  // Reproduce a local import shadowing the donor on a clean checkout too.
+  // The shipped-only request must still reach the real server.
+  const bytes = readFileSync(new URL('../sf/characters/style-c.chr', import.meta.url))
+  const pack = parseCharacterPack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+  const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) })
+  await page.route('**/characters/style-c.chr', route => route.fulfill({ body: Buffer.from(legacy) }))
   await page.evaluate(async () => {
     const e = globalThis.engine, x = 660, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
+    await e.avatar.use('/characters/style-c.chr')
     globalThis.car = await e.alive.spawn(e.car([x, ground + 5, z]))
   })
   await page.waitForFunction(() => globalThis.engine.bodies === 0 && globalThis.engine.alive.where(globalThis.car), null, { timeout: 20_000 })
@@ -130,8 +139,37 @@ try {
 
   // Pressing F beside the car enters it cleanly.
   await page.keyboard.press('KeyF')
-  await page.waitForFunction(() => globalThis.engine.alive.riding?.id === globalThis.car.id, null, { timeout: 5_000 })
+  await page.waitForFunction(() => globalThis.engine.alive.riding?.id === globalThis.car.id, null, { timeout: 25_000 })
   kitCheck(await page.evaluate(() => globalThis.engine.alive.riding?.id === globalThis.car.id), 'KeyF enters the car cleanly after bumping into it')
+
+  // Exercise the actual F binding, living rider callback, player provider and drawn
+  // motion. Releasing the seat must not bypass the animation or spawn a second body.
+  await page.waitForFunction(() => globalThis.engine.avatar.status().activePlayerClip === 'Driving', null, { timeout: 5000 })
+  await page.keyboard.press('KeyF')
+  const exit = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const seen = new Set()
+    let angle = 0, body = 0, outside = null
+    const until = performance.now() + 15_000
+    while (performance.now() < until) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const frame = e.me.carEntryPose
+      if (frame) {
+        seen.add(e.avatar.status().activePlayerClip?.split(' (from ')[0])
+        if (frame.seatBlend === 0) outside = frame.at
+        angle = Math.max(angle, globalThis.car.doorFL ?? 0)
+        if (e.me.id) body ||= e.me.id
+      } else if (!e.alive.riding && e.me.feet) break
+    }
+    return { clips: [...seen], angle, closed: !globalThis.car.doorFL,
+      walking: !e.alive.riding && !e.me.carEntryPose && body > 0 && body === e.me.id,
+      gap: outside && e.me.feet ? Math.hypot(outside[0] - e.me.feet.at[0], outside[2] - e.me.feet.at[2]) : null }
+  })
+  kitCheck(exit.clips.includes('car_enter') && exit.clips.includes('car_open') && exit.angle > 1 && exit.closed,
+    `F plays the rise and door close on the live avatar (${JSON.stringify(exit)})`)
+  kitCheck(exit.walking && exit.gap !== null && exit.gap < 1.5, 'the same on-foot body takes over at the landing')
+} catch (err) {
+  kitCheck(false, err instanceof Error ? err.stack : String(err))
 } finally {
   for (const f of failures) kitCheck(false, f)
   await finish('car-collision-entry')
