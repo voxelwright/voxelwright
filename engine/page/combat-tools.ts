@@ -793,6 +793,10 @@ export interface CombatTools {
   drawList(eye: Vec3, forward: Vec3): { data: Float32Array; count: number }
   /** Preview the eye-relative prop at the next combat step without advancing simulation. */
   viewWeapon(eye: Vec3, forward: Vec3, dt: number): WeaponMount | null
+  /** Uploads instance/uniform data; returns true when primitives are ready for `record(pass)`. */
+  prepare(to: Target, view: View, time?: number): boolean
+  /** Records prepared combat tool primitives into an active colour-only render pass. */
+  record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, time?: number): void
   /** Live weapon action snapshot for animating a third-person character (`peekDt` previews the upcoming step). */
   action(peekDt?: number): WeaponAction
@@ -2625,6 +2629,15 @@ export async function createCombatTools(
     update,
     drawList,
     viewWeapon,
+    prepare(to, view, time) {
+      void time
+      if (!renderer) return false
+      const { data, count: n } = drawList(view.eye, view.forward)
+      return renderer.prepare(to, view, data, n, now)
+    },
+    record(pass) {
+      renderer?.record(pass)
+    },
     draw(encoder, to, view, time) {
       void time
       if (!renderer) return
@@ -2749,6 +2762,8 @@ struct VOut {
 `
 
 interface CombatRenderer {
+  prepare(to: Target, view: View, data: Float32Array, count: number, time: number): boolean
+  record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, data: Float32Array, count: number, time: number): void
   destroy(): void
 }
@@ -2788,33 +2803,42 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
   let instances: GPUBuffer | null = null
   let capacity = 0
   let bound: { depth: GPUTextureView; group: GPUBindGroup } | null = null
-  return {
-    draw(encoder, to, view, data, count, time) {
-      if (count <= 0) return
+  let preparedCount = 0
+  const self: CombatRenderer = {
+    prepare(to, view, data, count, time) {
+      preparedCount = 0
+      if (count <= 0) return false
       if (count > capacity) {
         instances?.destroy()
         capacity = Math.max(256, 1 << Math.ceil(Math.log2(count)))
         instances = device.createBuffer({ label: 'combat-tools prims', size: capacity * PRIM_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       }
       device.queue.writeBuffer(instances!, 0, data.buffer as ArrayBuffer, data.byteOffset, count * PRIM_FLOATS * 4)
-      u.set([
-        view.right[0], view.right[1], view.right[2], view.tanHalf,
-        view.up[0], view.up[1], view.up[2], to.size[0] / to.size[1],
-        view.forward[0], view.forward[1], view.forward[2], to.size[0],
-        to.size[1], time, 0, 0,
-      ])
+      u[0] = view.right[0]; u[1] = view.right[1]; u[2] = view.right[2]; u[3] = view.tanHalf
+      u[4] = view.up[0]; u[5] = view.up[1]; u[6] = view.up[2]; u[7] = to.size[0] / to.size[1]
+      u[8] = view.forward[0]; u[9] = view.forward[1]; u[10] = view.forward[2]; u[11] = to.size[0]
+      u[12] = to.size[1]; u[13] = time; u[14] = 0; u[15] = 0
       device.queue.writeBuffer(uniforms, 0, u)
       if (bound?.depth !== to.depth) {
         bound = { depth: to.depth, group: device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: to.depth }] }) }
       }
+      preparedCount = count
+      return true
+    },
+    record(pass) {
+      if (preparedCount <= 0 || !instances || !bound) return
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, bound.group)
+      pass.setVertexBuffer(0, instances)
+      pass.draw(4, preparedCount)
+    },
+    draw(encoder, to, view, data, count, time) {
+      if (!self.prepare(to, view, data, count, time)) return
       // No depth attachment: the scene's depth is read as a texture, as puffs.ts does.
       const pass = encoder.beginRenderPass({ label: 'combat-tools', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, bound.group)
-      pass.setVertexBuffer(0, instances!)
-      pass.draw(4, count)
+      self.record(pass)
       pass.end()
     },
     destroy() {
@@ -2822,4 +2846,5 @@ async function createCombatRenderer(device: GPUDevice, format: GPUTextureFormat)
       uniforms.destroy()
     },
   }
+  return self
 }

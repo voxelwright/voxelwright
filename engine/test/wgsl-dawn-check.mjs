@@ -1,4 +1,4 @@
-// Compile the #601 WGSL libraries (and #810's asphalt look and road marks) in headless Chrome without starting the renderer.
+// Compile the #601 WGSL libraries (and #810's asphalt look and road marks, #1066's character shaders) in headless Chrome without starting the renderer.
 // Run with node engine/test/wgsl-dawn-check.mjs.
 import { start } from './kit.mjs'
 
@@ -37,6 +37,7 @@ try {
       { HERO_SHADER, HERO_SHADOW_WGSL },
       { WHEELS_WGSL },
       { NORMAL_OCT_BUILD_WGSL },
+      { CHAR_WGSL, CHAR_SHADOW_WGSL, CHAR_GI_PROBE_WGSL },
     ] = await Promise.all([
       import('/probe/gpu.ts'),
       import('/page/lights-cluster.ts'),
@@ -56,6 +57,7 @@ try {
       import('/page/hero-mesh.ts'),
       import('/page/wheels.ts'),
       import('/page/normal-oct.ts'),
+      import('/page/characters.ts'),
     ])
     const snippets = {
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
@@ -81,6 +83,10 @@ try {
       // The wheels with the world's sun maps (#948).
       WHEELS: WHEELS_WGSL,
       NORMAL_OCT_BUILD: NORMAL_OCT_BUILD_WGSL,
+      // Skinned characters: the colour pass, the shadow caster and the GI ambient probe (#1066).
+      CHAR: CHAR_WGSL,
+      CHAR_SHADOW: CHAR_SHADOW_WGSL,
+      CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
       MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'

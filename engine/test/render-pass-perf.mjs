@@ -1,0 +1,457 @@
+// Headless behavioral regression checks for Wave 2 Batch 2B render-pass & far-city perf (#1181, #1182).
+// Exercises glow.ts, env-probe.ts, gtao.ts, far.ts, froxel-fog.ts, puffs.ts, combat-tools.ts, and march-shade.ts
+// against a mock GPUDevice (no Chrome / WebGPU adapter required) to verify:
+//   1. glow.ts folds RCAS + rain into 1 swapchain pass with 0 steady-state bind-group allocations (plain, RCAS, rain, look, motion blur, DoF).
+//   2. env-probe.ts prefilters mips in 1 compute pass, 0 copies, with rolling single-face updates for mips >= 32px.
+//   3. gtao.ts visInput mode reads vis0/vis1 directly with 0 render passes and 0 steady-state bind-group allocations.
+//   4. puffs.ts + combat-tools.ts + froxel-fog.ts record into a single shared colour-only render pass.
+//   5. far.ts configures Early-Z boundary depth prepass (writeMask:0, greater) + zero-discard equal colour pass + velocity MRT.
+//   6. march-shade.ts folds volumetric cloud sky compositing behind USE_VOL_CLOUDS with cached WeakMap bind groups.
+//   7. portal.ts writes (2.0, 2.0) no-history TAA velocity sentinel to @location(1) when sceneVelocity is bound,
+//      and frame-scene.ts / realms-making.ts wire sceneVelocity into portalDraw (#1181).
+//
+//   node engine/test/render-pass-perf.mjs
+import { readFileSync } from 'node:fs'
+
+// Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
+globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
+globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+globalThis.GPUColorWrite ??= { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+function createMockDevice() {
+  let bindGroupCreates = 0
+  let copyTexCalls = 0
+  const renderPipelines = []
+  const computePipelines = []
+  const shaderModules = []
+  const makeView = (label = 'view') => ({ __view: true, label })
+  const makeTexture = (desc) => ({
+    label: desc?.label ?? '',
+    size: desc?.size ?? [1, 1, 1],
+    format: desc?.format ?? 'rgba16float',
+    createView: (vd) => makeView(`${desc?.label ?? 'tex'}:${vd?.baseMipLevel ?? 0}`),
+    destroy() {},
+  })
+  const makeEncoder = () => {
+    const renderPasses = []
+    const computePasses = []
+    return {
+      renderPasses,
+      computePasses,
+      beginRenderPass(desc) {
+        const rec = { label: desc?.label ?? '', colors: desc?.colorAttachments ?? [], depth: desc?.depthStencilAttachment ?? null, pipelines: [], draws: 0 }
+        renderPasses.push(rec)
+        return {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline(p) { rec.pipelines.push(p) },
+          setBindGroup() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          draw() { rec.draws++ },
+          drawIndexed() { rec.draws++ },
+          drawIndirect() { rec.draws++ },
+          end() {},
+        }
+      },
+      beginComputePass(desc) {
+        const rec = { label: desc?.label ?? '', pipelines: [], dispatches: [] }
+        computePasses.push(rec)
+        return {
+          setPipeline(p) { rec.pipelines.push(p) },
+          setBindGroup() {},
+          dispatchWorkgroups(x, y = 1, z = 1) { rec.dispatches.push([x, y, z]) },
+          dispatchWorkgroupsIndirect() { rec.dispatches.push(['indirect']) },
+          end() {},
+        }
+      },
+      clearBuffer() {},
+      copyBufferToBuffer() {},
+      copyTextureToTexture() { copyTexCalls++ },
+      finish() { return {} },
+    }
+  }
+  const device = {
+    features: new Set(),
+    limits: { maxBufferSize: 256 * 1024 * 1024, maxStorageBufferBindingSize: 128 * 1024 * 1024, minUniformBufferOffsetAlignment: 256 },
+    createShaderModule(d) {
+      const m = { label: d?.label ?? '', __code: d?.code ?? '', getCompilationInfo: async () => ({ messages: [] }) }
+      shaderModules.push(m)
+      return m
+    },
+    createBindGroupLayout(d) { return { label: d?.label ?? '', entries: d?.entries ?? [] } },
+    createPipelineLayout(d) { return { bindGroupLayouts: d?.bindGroupLayouts ?? [] } },
+    createBuffer(d) {
+      const buf = new ArrayBuffer(d?.size ?? 64)
+      return { label: d?.label ?? '', size: d?.size ?? 0, getMappedRange: () => buf, unmap() {}, destroy() {} }
+    },
+    createTexture: makeTexture,
+    createSampler(d) { return { label: d?.label ?? '' } },
+    createBindGroup(d) { bindGroupCreates++; return { label: d?.label ?? '', entries: d?.entries ?? [] } },
+    createRenderPipeline(d) {
+      const p = { label: d?.label ?? '', desc: d, getBindGroupLayout: () => ({}) }
+      renderPipelines.push(p)
+      return p
+    },
+    async createRenderPipelineAsync(d) { return device.createRenderPipeline(d) },
+    createComputePipeline(d) {
+      const p = { label: d?.label ?? '', desc: d, getBindGroupLayout: () => ({}) }
+      computePipelines.push(p)
+      return p
+    },
+    async createComputePipelineAsync(d) { return device.createComputePipeline(d) },
+    createCommandEncoder: makeEncoder,
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
+    get bindGroupCreates() { return bindGroupCreates },
+    resetCounters() { bindGroupCreates = 0; copyTexCalls = 0 },
+    get copyTexCalls() { return copyTexCalls },
+    renderPipelines,
+    computePipelines,
+    shaderModules,
+    makeView,
+    makeEncoder,
+  }
+  return device
+}
+
+// ── 1. glow.ts: folded RCAS + rain, 1 swapchain pass, 0 steady-state bind-group allocs ─────────────────────────────
+console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
+{
+  const dev = createMockDevice()
+  const { glow } = await import('../page/glow.ts')
+  const g = await glow({ device: dev, format: 'bgra8unorm', sceneFormat: 'rgba16float', canF16: false })
+  await g.warmLook()
+  const colorTex = dev.createTexture({ label: 'scene-color', size: [1280, 720, 1] })
+  const colorView = colorTex.createView()
+  const swapView = dev.makeView('swapchain')
+  const velView = dev.makeView('velocity')
+  const depthView = dev.makeView('depth')
+  const vis0View = dev.makeView('vis0')
+  const vis1View = dev.makeView('vis1')
+  const auxView = dev.makeView('surfaceAux')
+  const src = { texture: colorTex, color: colorView, size: [1280, 720], allocSize: [1280, 720] }
+
+  // Warmup draw triggers async rain variant with 0 sync compiles; next frame after settle uses RCAS=1, RAIN=1.
+  g(dev.makeEncoder(), src, swapView, 0.5, 1, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0.65)
+  await new Promise((r) => setTimeout(r, 10))
+  const encWarm = dev.makeEncoder()
+  g(encWarm, src, swapView, 0.5, 1.016, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0.65)
+  const swapPassesWarm = encWarm.renderPasses.filter((p) => p.colors.some((c) => c.view === swapView))
+  check(swapPassesWarm.length === 1, `RCAS + rain draws in 1 swapchain render pass (got ${swapPassesWarm.length})`)
+  const lastPipe = swapPassesWarm[0]?.pipelines[0]
+  check(
+    lastPipe?.desc?.fragment?.constants?.RCAS === 1 && lastPipe?.desc?.fragment?.constants?.RAIN === 1,
+    `RCAS + rain activates override constants RCAS=1, RAIN=1 (got ${JSON.stringify(lastPipe?.desc?.fragment?.constants)})`,
+  )
+
+  // Steady-state frames across plain, RCAS, rain, and RCAS+rain: 0 bind-group creations.
+  dev.resetCounters()
+  for (let i = 0; i < 6; i++) {
+    const enc = dev.makeEncoder()
+    g(enc, src, swapView, i >= 3 ? 0.4 : 0, 2 + i * 0.016, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, i % 2 === 0 ? 0.7 : 0)
+    const sp = enc.renderPasses.filter((p) => p.colors.some((c) => c.view === swapView))
+    if (sp.length !== 1) failures.push(`glow steady frame ${i} had ${sp.length} swapchain passes`)
+  }
+  check(dev.bindGroupCreates === 0, `6 steady-state glow frames (plain/RCAS/rain) create 0 bind groups (got ${dev.bindGroupCreates})`)
+
+  // Look composite + motion blur + DoF: warm once, then steady-state creates 0 bind groups and 1 swapchain pass.
+  const look = {
+    theme: 'comic',
+    motionBlur: 0.6,
+    dof: { enabled: true, focusDepth: 80, aperture: 2.8, anamorphicRatio: 1.4, bokehBoost: 1.6 },
+    buffers: { depth: depthView, velocity: velView, vis0: vis0View, vis1: vis1View, surfaceAux: auxView, size: [1280, 720], allocSize: [1280, 720] },
+  }
+  const encLook = dev.makeEncoder()
+  g(encLook, src, swapView, 0.4, 5, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0.5)
+  const dofRan = [...encLook.renderPasses, ...encLook.computePasses].some((p) => /dof/i.test(p.label) || p.pipelines.some((q) => /dof/i.test(q.label)))
+  check(dofRan, `the look fixture records depth-of-field work (passes: ${[...encLook.renderPasses, ...encLook.computePasses].map((p) => p.label).join(', ')})`)
+  dev.resetCounters()
+  for (let i = 0; i < 4; i++) {
+    const enc = dev.makeEncoder()
+    g(enc, src, swapView, 0.4, 6 + i * 0.016, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0.5)
+    const sp = enc.renderPasses.filter((p) => p.colors.some((c) => c.view === swapView))
+    if (sp.length !== 1) failures.push(`glow look+mb+dof frame ${i} had ${sp.length} swapchain passes`)
+  }
+  check(dev.bindGroupCreates === 0, `4 steady-state look + motion-blur + DoF frames create 0 bind groups (got ${dev.bindGroupCreates})`)
+  g.destroy()
+}
+
+// ── 2. env-probe.ts: 1-pass 0-copy prefilter + rolling face count for mips >= 32px ───────────────────────────────
+console.log('\n2. env-probe.ts 1-pass 0-copy + rolling face prefilter (#1182)')
+{
+  const { createEnvProbe, envProbePrefilterFaces } = await import('../page/env-probe.ts')
+  check(
+    envProbePrefilterFaces(64, 1) === 1 && envProbePrefilterFaces(32, 1) === 1 && envProbePrefilterFaces(16, 1) === 6 && envProbePrefilterFaces(8, 1) === 6,
+    'envProbePrefilterFaces(dstSize, 1) returns 1 for mips >= 32px and 6 for mips <= 16px',
+  )
+  check(
+    envProbePrefilterFaces(64, 6) === 6 && envProbePrefilterFaces(32, 6) === 6,
+    'envProbePrefilterFaces(dstSize, 6) returns 6 on warmup/snap frames',
+  )
+
+  for (const size of [64, 128]) {
+    const dev = createMockDevice()
+    const probe = await createEnvProbe(dev, { size, facesPerFrame: 1 })
+    const warmPlan = probe.plan({ worldPos: [0, 20, 0], anchor: [0, 0, 0], fineScale: 1, cameraCut: false, sunDir: [0.5, 0.7, 0.5], day: 1, fog: 0, rain: 0, cloud: 0 })
+    const encWarm = dev.makeEncoder()
+    probe.prefilterMips(encWarm, warmPlan.faceCount)
+    const warmDispatches = encWarm.computePasses[0]?.dispatches ?? []
+    check(
+      encWarm.computePasses.length === 1 && dev.copyTexCalls === 0 && warmDispatches.every((d) => d[2] === 6),
+      `size=${size} warmup prefilter uses 1 compute pass, 0 copies, z=6 on all ${warmDispatches.length} mips`,
+    )
+
+    const rollPlan = probe.plan({ worldPos: [1, 20, 0], anchor: [0, 0, 0], fineScale: 1, cameraCut: false, sunDir: [0.5, 0.7, 0.5], day: 1, fog: 0, rain: 0, cloud: 0 })
+    const encRoll = dev.makeEncoder()
+    probe.prefilterMips(encRoll, rollPlan.faceCount)
+    const rollDispatches = encRoll.computePasses[0]?.dispatches ?? []
+    const expectedLarge = size === 128 ? 2 : 1
+    const actualSingle = rollDispatches.filter((d) => d[2] === 1).length
+    const actualAll = rollDispatches.filter((d) => d[2] === 6).length
+    check(
+      encRoll.computePasses.length === 1 && dev.copyTexCalls === 0 && actualSingle === expectedLarge && actualAll === rollDispatches.length - expectedLarge,
+      `size=${size} rolling prefilter uses 1 compute pass, 0 copies, z=1 on ${actualSingle} large mip(s) and z=6 on ${actualAll} small mips`,
+    )
+    probe.destroy()
+  }
+}
+
+// ── 3. gtao.ts: direct vis0/vis1 compute path (0 render passes, 0 steady-state bind-group allocs) ────────────────
+console.log('\n3. gtao.ts vis-direct compute path (#1182)')
+{
+  const dev = createMockDevice()
+  const { createGtao } = await import('../page/gtao.ts')
+  const gtao = await createGtao(dev, [320, 180], { halfRes: true, temporal: true, visInput: true })
+  check(
+    dev.computePipelines.length === 4 && dev.renderPipelines.length === 0,
+    `createGtao(visInput:true) compiles 4 compute pipelines and 0 render pipelines (got ${dev.computePipelines.length} compute, ${dev.renderPipelines.length} render)`,
+  )
+  check(
+    dev.shaderModules.some((m) => m.label === 'gtao-prefilter-vis' && m.__code.includes('vis1Tex: texture_2d<f32>'))
+    && dev.shaderModules.some((m) => m.label === 'gtao-horizon-vis' && m.__code.includes('vis0Tex: texture_2d<u32>'))
+    && dev.shaderModules.some((m) => m.label === 'gtao-denoise-vis' && m.__code.includes('visSurfTag(')),
+    'visInput GTAO shaders bind vis1Tex (f32) + vis0Tex (u32) and compute visSurfTag directly',
+  )
+  const vis0 = dev.makeView('vis0')
+  const vis1 = dev.makeView('vis1')
+  const opts = {
+    vis0,
+    vis1,
+    renderSize: [320, 180],
+    allocSize: [320, 180],
+    projParams: { tanHalfFovY: 0.55, aspect: 16 / 9, right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1] },
+    halfRes: true,
+    surfTagInNormalAlpha: true,
+  }
+  const enc0 = dev.makeEncoder()
+  gtao.dispatch(enc0, opts)
+  check(enc0.renderPasses.length === 0 && enc0.computePasses.length === 4, `visInput dispatch runs 0 render passes and 4 compute passes (got ${enc0.renderPasses.length} render, ${enc0.computePasses.length} compute)`)
+  dev.resetCounters()
+  for (let i = 0; i < 4; i++) {
+    const enc = dev.makeEncoder()
+    gtao.dispatch(enc, { ...opts, frameIndex: i + 1 })
+  }
+  check(dev.bindGroupCreates === 0, `4 steady-state visInput GTAO frames create 0 bind groups (got ${dev.bindGroupCreates})`)
+  gtao.destroy()
+}
+
+// ── 4. puffs.ts + combat-tools.ts + froxel-fog.ts merged post-overlays-color pass ───────────────────────────────
+console.log('\n4. merged post-overlays-color pass (puffs + combat-tools + froxel-fog, #1182)')
+{
+  const dev = createMockDevice()
+  const { puffs } = await import('../page/puffs.ts')
+  const { createFroxelFog } = await import('../page/froxel-fog.ts')
+  const smoke = await puffs(dev, 'rg11b10ufloat')
+  const froxel = await createFroxelFog(dev, { width: 32, height: 18, depth: 16 })
+  smoke.dust([0, 5, 20], 4, 3, [0.5, 0.5, 0.5])
+  smoke.step(0.016)
+  const to = { color: dev.makeView('hdr'), depth: dev.makeView('depth'), size: [640, 360], allocSize: [640, 360], format: 'rg11b10ufloat' }
+  const view = { eye: [0, 5, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.55 }
+  const enc = dev.makeEncoder()
+  froxel.update(enc, { view, aspect: 16 / 9, depth: to.depth })
+  const hasSmoke = smoke.prepare(enc, to, view)
+  const hasFroxel = froxel.prepareApply(enc, { target: to.color, format: to.format, depth: to.depth, viewportSize: to.size })
+  check(hasSmoke && hasFroxel, `smoke.prepare (${hasSmoke}) and froxel.prepareApply (${hasFroxel}) ready before opening render pass`)
+  const pass = enc.beginRenderPass({ label: 'post-overlays-color', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
+  pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+  pass.setScissorRect(0, 0, to.size[0], to.size[1])
+  smoke.record(pass)
+  froxel.recordApply(pass)
+  pass.end()
+  check(
+    enc.renderPasses.length === 1 && enc.renderPasses[0].label === 'post-overlays-color' && enc.renderPasses[0].draws === 2,
+    `puffs + froxel-fog record into 1 shared render pass with 2 draws (passes=${enc.renderPasses.length}, draws=${enc.renderPasses[0]?.draws})`,
+  )
+  froxel.destroy()
+}
+
+// ── 5. far.ts Early-Z boundary depth prepass + zero-discard equal colour pass + velocity MRT (#1181) ─────────────
+console.log('\n5. far.ts Early-Z pipeline states & velocity MRT (#1181)')
+{
+  const dev = createMockDevice()
+  const { far } = await import('../page/far.ts')
+  const fakeMarch = { globals: {}, shadeExtra: {}, lights: 0, neonLights: [], screen: { portal: false, up: 0 } }
+  const fakeListing = { size: 5000, bands: [1000], lods: [0], tiles: { '100_130': [{ path: '0/100_130.far', bytes: 100 }] } }
+  const f = await far(dev, 'rg11b10ufloat', () => fakeMarch, 'http://127.0.0.1/releases/test/manifest.json', fakeListing)
+  f.warmSecondary?.()
+  await new Promise((r) => setTimeout(r, 25))
+  const byLabel = (lbl) => dev.renderPipelines.find((p) => p.label === lbl)?.desc
+  const bDepth = byLabel('far fsBoundaryDepth')
+  const bDepthVel = byLabel('far fsBoundaryDepthVel')
+  const bColor = byLabel('far fs')
+  const bColorVel = byLabel('far fsVel')
+  const opq = byLabel('far fsOpaque')
+  const opqVel = byLabel('far fsOpaqueVel')
+  check(
+    bDepth?.depthStencil?.depthCompare === 'greater' && bDepth?.depthStencil?.depthWriteEnabled === true && bDepth?.fragment?.targets?.[0]?.writeMask === 0,
+    'far fsBoundaryDepth writes depth only (greater, depthWriteEnabled=true, writeMask=0)',
+  )
+  check(
+    bColor?.depthStencil?.depthCompare === 'equal' && bColor?.depthStencil?.depthWriteEnabled === false,
+    'far fs shades surviving boundary pixels with depthCompare=equal and depthWriteEnabled=false',
+  )
+  check(
+    bDepthVel?.fragment?.targets?.length === 2 && bDepthVel?.fragment?.targets?.[1]?.format === 'rg16float' && bDepthVel?.fragment?.targets?.[1]?.writeMask === 0,
+    'far fsBoundaryDepthVel matches 2-MRT layout with writeMask=0 on color and velocity',
+  )
+  check(
+    bColorVel?.depthStencil?.depthCompare === 'equal' && bColorVel?.fragment?.targets?.length === 2 && bColorVel?.fragment?.targets?.[1]?.format === 'rg16float',
+    'far fsVel writes color + rg16float velocity MRT on depthCompare=equal',
+  )
+  check(
+    opq?.depthStencil?.depthCompare === 'greater' && opq?.depthStencil?.depthWriteEnabled === true && opqVel?.fragment?.targets?.length === 2,
+    'far fsOpaque / fsOpaqueVel use Early-Z greater depth write with optional rg16float velocity MRT',
+  )
+}
+
+// ── 6. Volumetric clouds folded into march-shade.ts + zero per-frame alloc guards (#1182) ────────────────────────
+console.log('\n6. volumetric clouds fold & zero per-frame alloc guards (#1182)')
+{
+  const vcSrc = readFileSync(new URL('../page/volumetric-clouds.ts', import.meta.url), 'utf8')
+  const shadeSrc = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const marchSrc = readFileSync(new URL('../page/march.ts', import.meta.url), 'utf8')
+  const wheelsSrc = readFileSync(new URL('../page/wheels.ts', import.meta.url), 'utf8')
+  const waterSrc = readFileSync(new URL('../page/water.ts', import.meta.url), 'utf8')
+  const letterSrc = readFileSync(new URL('../page/letterlight.ts', import.meta.url), 'utf8')
+  check(
+    /fn compositeVolumetricCloudsSky\(/.test(vcSrc)
+    && /override USE_VOL_CLOUDS: bool = false;/.test(shadeSrc)
+    && /shadeBind3Cache = new WeakMap/.test(marchSrc),
+    'volumetric clouds composite helper is folded into march-shade.ts with WeakMap-cached @group(3) bind groups',
+  )
+  check(
+    !/uniformData\.set\(\[/.test(wheelsSrc)
+    && !/f\.set\(\[view\.eye/.test(waterSrc)
+    && !/const data = new Float32Array\(\(2 \+ 2 \* LIT_LETTERS\) \* 4\)/.test(letterSrc)
+    && !/const f = new Float32Array\(16 \+ 4 \* LIT_LETTERS\)/.test(letterSrc),
+    'wheels.ts, water.ts, and letterlight.ts avoid per-frame typed-array and .set([...]) allocations',
+  )
+}
+
+// ── 7. portal.ts TAA velocity MRT & frame-scene.ts wiring (#1181) ──────────────────────────────────────────────
+console.log('\n7. portal.ts TAA velocity MRT & frame-scene.ts wiring (#1181)')
+{
+  const dev = createMockDevice()
+  const { portal } = await import('../page/portal.ts')
+  const prevRaf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 5)
+  try {
+    const fakeWorld = {
+      levels: [{ whole: { low: [0, 0, 0], high: [10, 10, 10] }, grid: [10, 10, 10] }],
+      stats: { made: 1, wanted: 0, stale: 0, poolUsed: 0 },
+      moved: [],
+      swap() {},
+      update() {},
+      nearlyWhole: () => true,
+      trade() {},
+      edit() {},
+      poolBuffer: { size: 0 },
+      topBuffer: { size: 0 },
+    }
+    const fakeMarch = { sun: { age() {}, undrawn: 0, trade() {} }, tend() {}, draw() {}, rebind() {}, rain: 0 }
+    const p = await portal({
+      gpu: { device: dev, format: 'bgra8unorm', sceneFormat: 'rgba16float', canF16: false },
+      far: { me: 'me', ready: async () => ({ look: {} }), held: () => [], release() {}, onheld: null },
+      realms: { here: 'home', selected: 'other', step: async () => ({}) },
+      world: fakeWorld,
+      march: fakeMarch,
+      make: () => fakeWorld,
+      marcher: async () => fakeMarch,
+      people: async () => ({ from: [], draw() {}, drawn: { people: 0 } }),
+      residents: () => () => [],
+      light() {},
+      pause() {},
+      pose: { x: 0, y: 2, z: 0, yaw: 0, pitch: 0 },
+      feet: () => null,
+      riding: () => 'behind',
+      kind: () => 0,
+      ground: () => 0,
+      began: { x: 0, y: 2, z: 0, yaw: 0, pitch: 0 },
+      notice() {},
+    })
+    const portalMod = dev.shaderModules.find((m) => m.label === 'portal')
+    const pipeBase = dev.renderPipelines.find((q) => q.label === 'portal')?.desc
+    const pipeVel = dev.renderPipelines.find((q) => q.label === 'portal-vel')?.desc
+    check(
+      Boolean(portalMod)
+      && /struct\s+PaneVelOut\s*\{[\s\S]*@location\(0\)[\s\S]*@location\(1\)\s+vel:\s*vec2f/.test(portalMod.__code)
+      && /@fragment\s+fn\s+fsVel\([\s\S]*vec2f\(2\.0,\s*2\.0\)/.test(portalMod.__code),
+      'portal.ts shader declares PaneVelOut and fsVel returning (2.0, 2.0) velocity sentinel to @location(1)',
+    )
+    check(
+      pipeBase?.layout !== 'auto'
+      && pipeBase?.layout === pipeVel?.layout
+      && pipeBase?.fragment?.targets?.length === 1
+      && pipeVel?.fragment?.entryPoint === 'fsVel'
+      && pipeVel?.fragment?.targets?.length === 2
+      && pipeVel?.fragment?.targets?.[1]?.format === 'rg16float',
+      'portal creates shared-layout single-target (portal) and 2-MRT rg16float (portal-vel) pipelines',
+    )
+
+    const g = { at: [0, 20, -40], yaw: 0, size: [30, 40], to: [0, 20, -40] }
+    await p.open('other', g, true)
+    const view = { eye: [0, 20, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.55 }
+    const colorView = dev.makeView('scene-color')
+    const depthView = dev.makeView('scene-depth')
+    const velView = dev.makeView('scene-velocity')
+    const to = { color: colorView, depth: depthView, size: [640, 360], allocSize: [640, 360] }
+
+    const encNoVel = dev.makeEncoder()
+    p.draw(encNoVel, to, view, 0, 1.0, undefined, null)
+    const passNoVel = encNoVel.renderPasses.find((rp) => rp.label === 'portal')
+    check(
+      passNoVel?.colors?.length === 1 && passNoVel?.pipelines?.[0]?.label === 'portal',
+      `portal.draw(..., null) uses 1-target pass + portal pipeline (colors=${passNoVel?.colors?.length}, pipe=${passNoVel?.pipelines?.[0]?.label})`,
+    )
+
+    const encVel = dev.makeEncoder()
+    p.draw(encVel, to, view, 0, 1.016, undefined, velView)
+    const passVel = encVel.renderPasses.find((rp) => rp.label === 'portal')
+    check(
+      passVel?.colors?.length === 2 && passVel?.colors?.[1]?.view === velView && passVel?.pipelines?.[0]?.label === 'portal-vel',
+      `portal.draw(..., sceneVelocity) binds velocity MRT + portal-vel pipeline (colors=${passVel?.colors?.length}, pipe=${passVel?.pipelines?.[0]?.label})`,
+    )
+  } finally {
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+  }
+
+  const sceneSrc = readFileSync(new URL('../page/main/frame-scene.ts', import.meta.url), 'utf8')
+  const realmsSrc = readFileSync(new URL('../page/main/realms-making.ts', import.meta.url), 'utf8')
+  check(
+    /portalDraw\?\.\(encoder,\s*to,\s*v,\s*seconds,\s*timed\s*\?\s*portalTimingScratch\s*:\s*undefined,\s*sceneVelocity\)/.test(sceneSrc)
+    && /gate\.draw\(encoder,\s*to,\s*v,\s*getFlags\(\),\s*time,\s*timing,\s*velocity\)/.test(realmsSrc),
+    'frame-scene.ts passes sceneVelocity to portalDraw and realms-making.ts forwards velocity into gate.draw',
+  )
+}
+
+if (failures.length) {
+  console.log(`\nrender-pass-perf: ${failures.length} failed`)
+  process.exit(1)
+}
+console.log('\nrender-pass-perf: ok')

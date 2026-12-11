@@ -74,6 +74,11 @@ fn uvToDir(uv: vec2f, fwd: vec3f, right: vec3f, up: vec3f, tanHalf: f32, aspect:
 }
 
 @fragment fn fogFs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return fogColour(at);
+}
+
+// WGSL forbids calling an entry point, so what the variants share is a plain function.
+fn fogColour(at: vec4f) -> vec4f {
   if (!isSky(vec2i(at.xy))) { return vec4f(0.0); }
   let night = smoothstep(0.68, 0.12, g.day);
   // Fog halo swells in warmly as the drones lock into formation and softens while they are sweeping across the sky.
@@ -117,12 +122,31 @@ struct DroneOut {
   @location(3) transit: f32,
 }
 
+struct DroneVelOut {
+  @location(0) colour: vec4f,
+  @location(1) vel: vec2f,
+}
+
 struct PortalDroneOut {
   @location(0) colour: vec4f,
   @location(1) mask: f32,
 }
 
+struct PortalDroneVelOut {
+  @location(0) colour: vec4f,
+  @location(1) mask: f32,
+  @location(2) vel: vec2f,
+}
+
+@fragment fn fogVelFs(@builtin(position) at: vec4f) -> DroneVelOut {
+  return DroneVelOut(fogColour(at), vec2f(0.0));
+}
+
 @fragment fn fogPortalFs(@builtin(position) at: vec4f) -> PortalDroneOut {
+  return fogCutout(at);
+}
+
+fn fogCutout(at: vec4f) -> PortalDroneOut {
   if (!isSky(vec2i(at.xy))) { discard; }
   let night = smoothstep(0.68, 0.12, g.day);
   let presence = smoothstep(0.35, 1.0, u.up) * night * (0.28 + 0.72 * u.settled);
@@ -138,6 +162,11 @@ struct PortalDroneOut {
 
   let veil = select(0.32 * inRect * presence * u.settled, 0.0, full);
   return PortalDroneOut(vec4f(vec3f(0.0), veil), 1.0);
+}
+
+@fragment fn fogPortalVelFs(@builtin(position) at: vec4f) -> PortalDroneVelOut {
+  let r = fogCutout(at);
+  return PortalDroneVelOut(r.colour, r.mask, vec2f(0.0));
 }
 
 @vertex fn droneVs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> DroneOut {
@@ -251,7 +280,23 @@ struct PortalDroneOut {
   return vec4f(rgb, a);
 }
 
+// Writes (2.0, 2.0) "no history" velocity sentinel on animated sky drones (#1181), discarding outside the disc.
+@fragment fn droneVelFs(in: DroneOut) -> DroneVelOut {
+  if (!isSky(vec2i(in.pos.xy))) { discard; }
+  let d = length(in.local);
+  if (d >= 1.0) { discard; }
+  let core = 1.0 - smoothstep(0.20, 0.54, d);
+  let halo = exp(-d * d * 4.2) * (1.0 - smoothstep(0.72, 1.0, d)) * 0.36;
+  let rgb = in.col * (core * 1.10 + halo * 0.56) * in.alpha;
+  let a = core * 0.76 * in.alpha;
+  return DroneVelOut(vec4f(rgb, a), vec2f(2.0, 2.0));
+}
+
 @fragment fn dronePortalFs(in: DroneOut) -> PortalDroneOut {
+  return droneCutout(in);
+}
+
+fn droneCutout(in: DroneOut) -> PortalDroneOut {
   if (!isSky(vec2i(in.pos.xy))) { discard; }
   let d = length(in.local);
   if (d >= 1.0) { discard; }
@@ -263,6 +308,11 @@ struct PortalDroneOut {
   let navGlow = in.col * (core * 1.15 + halo * 0.56) * in.alpha * in.transit * 0.85;
   let navAlpha = core * 0.72 * in.alpha * in.transit;
   return PortalDroneOut(vec4f(navGlow, navAlpha), 1.0 - videoShow);
+}
+
+@fragment fn dronePortalVelFs(in: DroneOut) -> PortalDroneVelOut {
+  let r = droneCutout(in);
+  return PortalDroneVelOut(r.colour, r.mask, vec2f(2.0, 2.0));
 }
 `
 
@@ -326,7 +376,7 @@ function quatAngle(a: Quat, b: Quat): number {
 
 export interface EggSky {
   /** Draws the atmospheric fog halo and animated instanced drone swarm over open sky in `to`, after `march` and `farModel`. */
-  draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number, portalMask?: GPUTextureView | null): void
+  draw(encoder: GPUCommandEncoder, to: Target, faced: GPUTextureView | null, view: View, time: number, portalMask?: GPUTextureView | null, velocity?: GPUTextureView | null): void
 }
 
 export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march: Marcher): Promise<EggSky> {
@@ -351,7 +401,10 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
     color: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
     alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
   }
-  const [fogPipeline, dronePipeline, fogPortalPipeline, dronePortalPipeline] = await Promise.all([
+  const [
+    fogPipeline, dronePipeline, fogPortalPipeline, dronePortalPipeline,
+    fogVelPipeline, droneVelPipeline, fogPortalVelPipeline, dronePortalVelPipeline,
+  ] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'egg-sky-fog', layout: pipelineLayout,
       vertex: { module, entryPoint: 'fogVs' },
@@ -371,6 +424,26 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
       label: 'egg-sky-drones-portal', layout: pipelineLayout,
       vertex: { module, entryPoint: 'droneVs' },
       fragment: { module, entryPoint: 'dronePortalFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }] },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'egg-sky-fog-vel', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'fogVs' },
+      fragment: { module, entryPoint: 'fogVelFs', targets: [{ format, blend }, { format: 'rg16float', writeMask: 0 }] },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'egg-sky-drones-vel', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'droneVs' },
+      fragment: { module, entryPoint: 'droneVelFs', targets: [{ format, blend }, { format: 'rg16float' }] },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'egg-sky-fog-portal-vel', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'fogVs' },
+      fragment: { module, entryPoint: 'fogPortalVelFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }, { format: 'rg16float', writeMask: 0 }] },
+    }),
+    device.createRenderPipelineAsync({
+      label: 'egg-sky-drones-portal-vel', layout: pipelineLayout,
+      vertex: { module, entryPoint: 'droneVs' },
+      fragment: { module, entryPoint: 'dronePortalVelFs', targets: [{ format, blend }, { format: 'r8unorm', blend: maskBlend }, { format: 'rg16float' }] },
     }),
   ])
 
@@ -395,7 +468,7 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
   let lagAspect = 1
 
   return {
-    draw(encoder, to, faced, view, time, portalMask = null) {
+    draw(encoder, to, faced, view, time, portalMask = null, velocity = null) {
       if (march.screen.up <= 0 || !march.screen.sky) { active = false; return }
       const b = faced ?? none
       if (!held || held.a !== to.depth || held.b !== b) {
@@ -457,35 +530,38 @@ export async function eggSky(device: GPUDevice, format: GPUTextureFormat, march:
       const rows = Math.max(12, Math.min(80, Math.round(rectH / pitch)))
       const radiusPx = Math.max(rectW / cols, rectH / rows) * 0.64
 
-      uniformData.set([
-        view.forward[0], view.forward[1], view.forward[2], view.tanHalf,
-        view.right[0], view.right[1], view.right[2], aspect,
-        view.up[0], view.up[1], view.up[2], time,
-        lagBasis.forward[0], lagBasis.forward[1], lagBasis.forward[2], lagTan,
-        lagBasis.right[0], lagBasis.right[1], lagBasis.right[2], lagAspect,
-        lagBasis.up[0], lagBasis.up[1], lagBasis.up[2], march.screen.up,
-        tailBasis.forward[0], tailBasis.forward[1], tailBasis.forward[2], settled,
-        tailBasis.right[0], tailBasis.right[1], tailBasis.right[2], cols,
-        tailBasis.up[0], tailBasis.up[1], tailBasis.up[2], rows,
-        rect[0], rect[1], rect[2], rect[3],
-        lagRect[0], lagRect[1], lagRect[2], lagRect[3],
-        to.size[0], to.size[1], radiusPx, motion,
-      ])
+      uniformData[0] = view.forward[0]; uniformData[1] = view.forward[1]; uniformData[2] = view.forward[2]; uniformData[3] = view.tanHalf
+      uniformData[4] = view.right[0]; uniformData[5] = view.right[1]; uniformData[6] = view.right[2]; uniformData[7] = aspect
+      uniformData[8] = view.up[0]; uniformData[9] = view.up[1]; uniformData[10] = view.up[2]; uniformData[11] = time
+      uniformData[12] = lagBasis.forward[0]; uniformData[13] = lagBasis.forward[1]; uniformData[14] = lagBasis.forward[2]; uniformData[15] = lagTan
+      uniformData[16] = lagBasis.right[0]; uniformData[17] = lagBasis.right[1]; uniformData[18] = lagBasis.right[2]; uniformData[19] = lagAspect
+      uniformData[20] = lagBasis.up[0]; uniformData[21] = lagBasis.up[1]; uniformData[22] = lagBasis.up[2]; uniformData[23] = march.screen.up
+      uniformData[24] = tailBasis.forward[0]; uniformData[25] = tailBasis.forward[1]; uniformData[26] = tailBasis.forward[2]; uniformData[27] = settled
+      uniformData[28] = tailBasis.right[0]; uniformData[29] = tailBasis.right[1]; uniformData[30] = tailBasis.right[2]; uniformData[31] = cols
+      uniformData[32] = tailBasis.up[0]; uniformData[33] = tailBasis.up[1]; uniformData[34] = tailBasis.up[2]; uniformData[35] = rows
+      uniformData[36] = rect[0]; uniformData[37] = rect[1]; uniformData[38] = rect[2]; uniformData[39] = rect[3]
+      uniformData[40] = lagRect[0]; uniformData[41] = lagRect[1]; uniformData[42] = lagRect[2]; uniformData[43] = lagRect[3]
+      uniformData[44] = to.size[0]; uniformData[45] = to.size[1]; uniformData[46] = radiusPx; uniformData[47] = motion
       device.queue.writeBuffer(uniforms, 0, uniformData)
 
       const usePortal = march.screen.portal && !!portalMask
+      const hasVel = Boolean(velocity)
       const pass = encoder.beginRenderPass({
         label: 'egg-sky',
         colorAttachments: usePortal
-          ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: portalMask!, loadOp: 'load', storeOp: 'store' }]
-          : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
+          ? (hasVel
+            ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: portalMask!, loadOp: 'load', storeOp: 'store' }, { view: velocity!, loadOp: 'load', storeOp: 'store' }]
+            : [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: portalMask!, loadOp: 'load', storeOp: 'store' }])
+          : (hasVel
+            ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocity!, loadOp: 'load', storeOp: 'store' }]
+            : [{ view: to.color, loadOp: 'load', storeOp: 'store' }]),
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setBindGroup(0, held.bind)
-      pass.setPipeline(usePortal ? fogPortalPipeline : fogPipeline)
+      pass.setPipeline(usePortal ? (hasVel ? fogPortalVelPipeline : fogPortalPipeline) : (hasVel ? fogVelPipeline : fogPipeline))
       pass.draw(3)
-      pass.setPipeline(usePortal ? dronePortalPipeline : dronePipeline)
+      pass.setPipeline(usePortal ? (hasVel ? dronePortalVelPipeline : dronePortalPipeline) : (hasVel ? droneVelPipeline : dronePipeline))
       pass.draw(6, cols * rows)
       pass.end()
     },
