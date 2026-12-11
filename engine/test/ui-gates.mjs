@@ -859,12 +859,29 @@ check('slow motion while the wheel is open: 0.15x alone, 1x shared, closed, paus
 })
 check('the world pace multiplies in the wheel, and every way out closes it', () => {
   const spells = read('page/main/combat-spells.ts')
-  assert.match(spells, /const worldPace = \(\) => \(isMenuPaused\(\) \? 0 : [^\n]*wheelTimeScale\(\{ open: Boolean\(getPlayedHud\(\)\?\.choosing\), shared: far !== null \}\)/)
+  assert.match(spells, /const wheelPace = \(\) => wheelTimeScale\(\{ open: Boolean\(getPlayedHud\(\)\?\.choosing\), shared: far !== null, dead: deps\.isPlayerDead\?\.\(\) \}\)/, 'the wheel is told of a death')
+  assert.match(spells, /const worldPace = \(\) => \(isMenuPaused\(\) \? 0 : [^\n]*\* wheelPace\(\)\)/)
+  assert.match(read('page/main/tier2.ts'), /isPlayerDead: \(\) => playerHealth\.health === 0/)
   assert.match(read('page/main/tier2.ts'), /new PlayerHealth\(\(death\) => \{[^}]*playedHud\?\.choose\(false\)[^}]*recovery\?\.onDeath\(death\)/, 'death closes the wheel')
   const play = read('page/play-hud.ts')
   assert.match(play, /addEventListener\('blur', \(\) => \{[^\n]*\bif \(open\) choose\(false\) \}\)/, 'window blur closes the wheel, whatever else holds')
   assert.match(play, /visibilitychange[^\n]*choose\(false\)/, 'a hidden tab closes the wheel')
   assert.match(play, /if \(open && !o\.input\.live\('choosing'\)\) choose\(false\)/, 'a pause or menu over the wheel closes it')
+})
+check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the folk\'s and the ragdolls\')', () => {
+  const spells = read('page/main/combat-spells.ts')
+  assert.match(spells, /rewind\.record\(dt \* tempo\.rate \* rate \* wheelPace\(\),/)
+  assert.match(spells, /const simStep = dt \* tempo\.rate \* rate \* wheelPace\(\)/)
+})
+check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
+  const play = read('page/play-hud.ts')
+  assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
+  assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
+  const pad = play.indexOf("o.input.device === 'pad' && (code === 'ArrowRight' || code === 'ArrowLeft')")
+  assert.ok(pad > 0 && pad < play.indexOf("if (code === 'ArrowRight' || code === 'ArrowDown') { step(1)"), 'the pad\'s left and right are taken before they step the slots')
+})
+check('the street line over the map goes only while the map and its header are up', () => {
+  assert.match(stripCssComments(read('page/minimap.ts')), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)
 })
 check('the weapon pod has no [TAB] key and no ACC readout, and hides when holstered', () => {
   const play = read('page/play-hud.ts')
@@ -877,7 +894,8 @@ check('the scope hides every banner, cue, title and toast above its mask', () =>
   const html = read('page/index.html')
   const rule = /html\.scoped[^{]*:is\(([^)]*(?:\([^)]*\))*[^)]*)\)\s*\{\s*visibility:\s*hidden !important;/.exec(html)
   assert.ok(rule, 'an html.scoped hide rule')
-  for (const sel of ['#notices', '#entry-title', '#cues', '#realm .cues', '#where', '#card', '[data-panel="phone-toast"]', '[data-panel="radio-toast"]', '[data-panel="stunts"]']) assert.ok(rule[1].includes(sel), `the scope hides ${sel}`)
+  assert.match(rule[0], /:not\(:has\(#ask\.open\)\) :is\(/, 'with Ask open the mask is gone, so its notices show')
+  for (const sel of ['#minimap .mm-head', '#notices', '#entry-title', '#cues', '#realm .cues', '#where', '#card', '[data-panel="phone-toast"]', '[data-panel="radio-toast"]', '[data-panel="stunts"]']) assert.ok(rule[1].includes(sel), `the scope hides ${sel}`)
 })
 check('the desk notice is one line, cut with an ellipsis, under the kit banner\'s 30 px', () => {
   const css = stripCssComments(read('page/index.html'))

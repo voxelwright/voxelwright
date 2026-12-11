@@ -1810,7 +1810,7 @@ export function playHud(o: {
   const WAND = o.wand && mode === 'wheel' ? o.tools.length : -1
   const choices = WAND < 0 ? [...o.tools] : [...o.tools, 'Wand']
   const current = () => (WAND >= 0 && o.wand!.held ? WAND : o.tool())
-  const take = (i: number) => { if (i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
+  const take = (i: number) => { if (WAND >= 0 && i === WAND) { o.wand!.held = true; return } if (o.wand && WAND >= 0) o.wand.held = false; o.pickTool(i) }
   const name = (i: number) => choices[i] ?? ''
 
   // ── Sleek SVG icon decoration for touch action keys (.use, .up, .down, .walks) ──
@@ -1856,7 +1856,7 @@ export function playHud(o: {
   // tool it is on (`pickIn`); Q / E, the mouse's wheel, a pad's d-pad or the hub's arrows go through its tools in place.
   const showName = (t: number) => t === -1 ? 'Unarmed' : name(t)
   const layout = () => {
-    const groups = slotGroups(choices, (i) => i === WAND || experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
+    const groups = slotGroups(choices, (i) => experimentalEnabled || !EXPERIMENTAL_TOOLS.has(choices[i]))
     const pickIn = groups.map((g) => g[0] ?? NONE)
     const pie = radial(groups.map((g) => (g.length ? showName(g[0]) : '')), 'Choose a weapon', {
       tags: WEAPON_SLOTS,
@@ -1998,12 +1998,13 @@ export function playHud(o: {
         const d = /^Digit([1-8])$/.exec(code)
         const pickSlot = d ? Number(d[1]) - 1 : -1
         if (pickSlot >= 0 && pickSlot < count() && L.groups[pickSlot].length) { point(pickSlot); choose(false, true); return true }
+        // A pad's d-pad is the arrows here (input.ts `nav`): left and right go through the marked slot's tools, up
+        // and down through the slots.
+        if (o.input.device === 'pad' && (code === 'ArrowRight' || code === 'ArrowLeft')) { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } cycle(code === 'ArrowRight' ? 1 : -1); return true }
         if (code === 'ArrowRight' || code === 'ArrowDown') { step(1); return true }
         if (code === 'ArrowLeft' || code === 'ArrowUp') { step(-1); return true }
         // interact / wand go through the tools of the wedge marked, in place.
         if (actions.matches('interact', code) || actions.matches('wand', code)) { cycle(actions.matches('interact', code) ? 1 : -1); return true }
-        // A pad's d-pad goes through them too: right (the quick menu's) on, left (time's) back.
-        if (o.input.device === 'pad' && (actions.matches('quickMenu', code) || actions.matches('rewind', code))) { if (at < 0) { const m = entryOf(current()); if (m >= 0) point(m) } cycle(actions.matches('quickMenu', code) ? 1 : -1); return true }
         // A pad's LB again takes what is marked; nothing marked, the wheel goes as it was.
         if (code === TOOL_WHEEL) { choose(false, true); return true }
         if (actions.matches('jump', code)) { e.preventDefault(); return true }

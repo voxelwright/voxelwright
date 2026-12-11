@@ -350,8 +350,9 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   html.mm-headed:not(.first) #minimap { border-top-left-radius: 0; border-top-right-radius: 0; }
   html.mm-headed:not(.first) #minimap .mm-head { display: flex; }
   /* (The header says the street now: the street's line over the map stays out of the way on the desk, wherever the
-     header itself shows. The sources' credit line under it, when the page puts it there, stays.) */
-  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked):not([data-hud="quiet"].away) #where > :first-child { opacity: 0 !important; }
+     header itself shows. With no map up, as when it did not load, the line stays. The sources' credit line under it,
+     when the page puts it there, stays.) */
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked):not([data-hud="quiet"].away):has(#minimap:not([hidden])) #where > :first-child { opacity: 0 !important; }
 }
 @media (pointer: fine) and (hover: hover) {
   html.mm-headed:not(.first) #minimap:hover { transform: none; }

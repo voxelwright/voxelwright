@@ -563,6 +563,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getRacing: () => racingBoot?.racing ?? null, getInteriorSys: () => playFeat?.interiors ?? null,
     getWalkInSys: () => playFeat?.walkIn ?? null, getPlayedHud: () => localUi?.playedHud ?? null,
+    isPlayerDead: () => playerHealth.health === 0,
     getRealmUiRef: () => localUi?.realmUiRef ?? null, getTelemetry: () => slots.telemetry,
     getTools: () => toolsApi?.tools ?? [], getTool: () => toolsApi?.tool ?? 0, pickTool: (i) => { toolsApi?.pickTool(i) },
     getFlags, getHeard: () => moverBridge.heard, getMoverAge: () => moverBridge.moverAge,
