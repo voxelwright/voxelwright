@@ -1568,8 +1568,9 @@ const GT_DIR: (f32, f32) = (0.8, -0.6);
 const GT_D: f32 = 60.0;
 const GT_RO: f32 = 28.0;
 const GT_RI: f32 = 9.0;
-/// A jersey barrier: its foot's width and its height.
+/// A safety barrier: its foot's width, how high its faces stand upright, and its height.
 const GT_BAR: f32 = 0.7;
+const GT_BAR_FACE: f32 = 0.55;
 const GT_BAR_TOP: f32 = 1.15;
 /// How far past the deck's end the deck's kerb barrier (10.55 m out) has flared out into the connector's side barrier,
 /// on the ocean side and on the bay side: each before the bay opens on its side (the landing is square to u, the
@@ -1625,13 +1626,15 @@ fn gt_owns(u: f32, w: f32) -> bool {
     gt_inside(u, a, o) >= -2.0 || ((GT_D + GT_RO..GT_D + GT_RO + GT_CLOSE + 1.5).contains(&a) && o.abs() <= GT_CLOSE_HALF + 1.0)
 }
 
-/// A jersey barrier's section: solid `d` from its traffic face's foot line (0 at its outer face, `GT_BAR` at the foot of
-/// its traffic face) at `dy` over the deck. Coarse cells hold it where they hold its middle line.
+/// A safety barrier's section: solid `d` from its traffic face's foot line (0 at its outer face, `GT_BAR` at the foot of
+/// its traffic face) at `dy` over the deck. Upright to `GT_BAR_FACE`, then sloping in to its top, as an F-shape is: in
+/// cells a jersey's 25 cm toe and long slope were a stair a wheel went up a cell or two at a time where the barrier
+/// runs across the grid (#1120). Coarse cells hold it where they hold its middle line.
 fn gt_jersey(d: f32, dy: f32, s: f32) -> bool {
     if dy <= 0.0 || dy > GT_BAR_TOP.max(s) {
         return false;
     }
-    let half = if dy < 0.25 { GT_BAR * 0.5 } else { GT_BAR * 0.5 - (dy - 0.25) * 0.24 };
+    let half = if dy < GT_BAR_FACE { GT_BAR * 0.5 } else { GT_BAR * 0.5 - (dy - GT_BAR_FACE) * 0.3 };
     member(d - GT_BAR * 0.5, half, s)
 }
 

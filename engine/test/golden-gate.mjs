@@ -7,8 +7,8 @@
 //      the lane below 2.6 m, and its grade turning no more than 2% between one 16 m stretch and the next (the old south
 //      approach broke from 1.2% to 8.4% at the anchorage and from 8.4% to 3% at the plaza);
 //   2. the rails: on both sides of the deck, every 25 cm from the plaza to the landing, solid a metre over the roadway;
-//   3. the Marin end is closed: from the northern deck a car may go anywhere its wheels take it (a cell up from one
-//      10 cm column to the next, any drop down)
+//   3. the Marin end is closed: from the northern deck a car may go anywhere its wheels take it (three cells up from
+//      one 10 cm column to the next, any drop down)
 //      and must stay on the deck or the turnaround: a flood fill over the world's columns finds no way off past its
 //      barriers, round them, or down off its fill, and does find its way round the island;
 //   4. the two mouths beside the deck at the Toll Plaza are closed: a barrier at least 75 cm over the ground under it
@@ -203,8 +203,7 @@ for (let u = SOUTH + 12; u < NORTH - 1; u += 0.25) {
 check(railGaps === 0, `rails: a metre high on both sides every 25 cm of the deck (${railGaps} gaps)`)
 
 // ── 3. The Marin end: flood the world's columns from the deck and see where a car can get. A wheel goes from one
-// column to the next when the next's top is no more than a cell over this one's (a cell and a half is a kerb), and down
-// any drop; a column it reaches off the deck (to its rails' outer faces) and the turnaround (to its barriers') is a way
+// column to the next when the next's top is no more than three cells over this one's, and down any drop; a column it reaches off the deck (to its rails' outer faces) and the turnaround (to its barriers') is a way
 // off, and the flood goes no further from it.
 {
   const { c, s } = frame, at = (u, w) => [frame.x + (u * c - w * s) * 10, frame.z + (u * s + w * c) * 10]
@@ -226,6 +225,10 @@ check(railGaps === 0, `rails: a metre high on both sides every 25 cm of the deck
     const [u, w] = centre(x, z)
     return (u < NORTH && Math.abs(gg(1, u, w)) <= PLANE + 0.15) || gg(5, u, w) >= 0
   }
+  // Cells a wheel climbs from one column to the next. A car's wheel takes a step of a cell and a half at once (core
+  // bodies/living.rs); its body, 30 cm and more over the road, stops at a face higher than its wheels go. Three cells is
+  // more than a wheel takes; the barriers hold to four (#1120). GG_CLIMB=<cells> to try another.
+  const CLIMB = Number(process.env.GG_CLIMB ?? 3)
   const todo = []
   for (const o of [-5, 5]) {
     const [x, z] = column(...onLine(1302, o)), k = (x - x0) * nz + (z - z0)
@@ -243,7 +246,7 @@ check(railGaps === 0, `rails: a metre high on both sides every 25 cm of the deck
       // (The deck runs on south out of the box: that edge is the bridge.)
       if (a < 0 || b < 0 || a >= nx || b >= nz) { if (centre(x, z)[0] > 1310) edge++; continue }
       const n = a * nz + b
-      if (seen[n] || topOf(n) > here + 1) continue
+      if (seen[n] || topOf(n) > here + CLIMB) continue
       seen[n] = 1
       todo.push(n)
       if (!allowed(x + dx, z + dz)) {
