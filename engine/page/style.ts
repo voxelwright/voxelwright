@@ -370,10 +370,12 @@ export const NIGHT_GLOW_FADE_M = [240, 360] as const
  *  - every storey takes NIGHT_RAIN_FLOOR of the glow, warm, so the upper brick reads as brick rather than a black plane;
  *  - brick beside a lit room takes NIGHT_RAIN_SPILL more (the march's `litWindow` rooms, 1.6 m by one 3 m storey, strongest
  *    at the windows' height), so the upper storeys are lit and dark by room, not one even value.
- * The clear night (rain 0) and every daytime frame take none of it.
+ * Only red-dominant paint takes them (march.ts `nightRed`, (r - max(g, b)) / r from 0.35 to 0.6: brick and red paint, not
+ * concrete, stone or steel): amber on a grey wall under the cobalt lift sums to near-white, which the rain night's neutral
+ * and lavender checks fail. The clear night (rain 0) and every daytime frame take none of it.
  */
-export const NIGHT_RAIN_GLOW = 6.0
-export const NIGHT_RAIN_FLOOR = 1.0
+export const NIGHT_RAIN_GLOW = 5.0
+export const NIGHT_RAIN_FLOOR = 1.1
 export const NIGHT_RAIN_SPILL = 1.6
 /**
  * WGSL expression: the street glow's weights (`nightGlowW`) at point `p` of the march, whose cells are `cellsPerM` to the

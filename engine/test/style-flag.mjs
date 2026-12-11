@@ -115,7 +115,8 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
 
 check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off fill follows the frame\'s GI, so the clear night keeps round 4 (#1117 round 5)', () => {
   const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
-  assert.match(march, /let rain = clamp\(g\.weather\.x, 0\.0, 1\.0\); return .*\(nightGlowW\.x \* \(1\.0 \+ \$\{NIGHT_RAIN_GLOW\.toFixed\(2\)\} \* rain\) \+ nightGlowW\.y \* rain\)/, 'the rain gain and the rain floor and spill are both multiplied by the rain amount')
+  assert.match(march, /let rain = clamp\(g\.weather\.x, 0\.0, 1\.0\); return .*\(nightGlowW\.x \* \(1\.0 \+ \$\{NIGHT_RAIN_GLOW\.toFixed\(2\)\} \* rain \* nightRed\) \+ nightGlowW\.y \* rain \* nightRed\)/, 'the rain gain and the rain floor and spill are both multiplied by the rain amount and kept to red-dominant paint')
+  assert.match(march, /nightRed = smoothstep\(0\.35, 0\.6, \(albedo\.r - max\(albedo\.g, albedo\.b\)\) \/ max\(albedo\.r, 1e-4\)\)/, 'grey walls (concrete, stone, steel) take none of the rain terms')
   for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL', 'HERO_NIGHT_NO_GI']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)
   const hero = readFileSync(join(here, 'page/hero-mesh.ts'), 'utf8')
   assert.match(hero, /export const HERO_VIEW_BYTES = STYLE_C \? 288 : 272/, 'the view grows by exactly the Style C `night` vec4f')
